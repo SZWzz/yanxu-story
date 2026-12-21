@@ -249,7 +249,7 @@ export function ProjectShell({
       blueprintScopeKey:
         workspaceSection === 'blueprint' ? useBlueprintStore.getState().scopeKey : null,
     });
-  }, [projectId, workspaceSection, selectedTaskId, locationRestorePending]);
+  }, [projectId, workspaceSection, selectedTaskId, locationRestorePending, blueprintScopeKey]);
   const sidebarCollapsed = useLayoutStore((state) => state.sidebarCollapsed);
   const sidebarIsDrawer = useLayoutStore((state) => state.sidebarIsDrawer);
   const dockOpen = useLayoutStore((state) => state.dockOpen);
@@ -967,14 +967,16 @@ export function ProjectShell({
         ) : null}
         {versionOpen ? (
           <div className="min-w-0 flex-1" data-testid="version-pane">
-            <Suspense fallback={<LazyFeatureLoading area="版本管理" onReturn={closeVersion} />}>
-              <InitialVersionWorkspace
-                projectId={projectId}
-                onClose={closeVersion}
-                onOpenBlueprint={openBlueprintAt}
-                initialTab={versionTab}
-              />
-            </Suspense>
+            <LazyFeatureRegion area="版本管理" onReturn={closeVersion}>
+              <Suspense fallback={<LazyFeatureLoading area="版本管理" onReturn={closeVersion} />}>
+                <InitialVersionWorkspace
+                  projectId={projectId}
+                  onClose={closeVersion}
+                  onOpenBlueprint={openBlueprintAt}
+                  initialTab={versionTab}
+                />
+              </Suspense>
+            </LazyFeatureRegion>
           </div>
         ) : null}
         {showTask && !settingsOpen && !versionOpen ? (

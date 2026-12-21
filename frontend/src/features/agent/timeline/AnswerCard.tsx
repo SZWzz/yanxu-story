@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import { cn } from '../../../lib/utils';
 import { Button } from '../../../components/ui/Button';
@@ -16,10 +16,12 @@ import type { SearchSource } from './eventProjection';
  */
 
 const ANSWER_CLASS = cn(
-  'answer-body max-w-[var(--answer-max)] px-1 py-1 text-body break-words',
-  '[&_h1]:text-display [&_h2]:text-title [&_h3]:text-body [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold [&_h1]:mt-2 [&_h1]:mb-1 [&_h2]:mt-2 [&_h2]:mb-1 [&_h3]:mt-2 [&_h3]:mb-1',
-  '[&_p]:my-1 [&_ul]:my-1 [&_ol]:my-1 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5',
-  '[&_code]:font-mono [&_code]:text-ui [&_pre]:my-1 [&_pre]:overflow-x-auto [&_blockquote]:border-l-2 [&_blockquote]:pl-2 [&_a]:underline',
+  'answer-body max-w-[var(--answer-max)] px-1 py-1 text-body leading-relaxed break-words',
+  '[&_h1]:text-display [&_h2]:text-title [&_h3]:text-body [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold [&_h1]:mt-3 [&_h1]:mb-1 [&_h2]:mt-3 [&_h2]:mb-1 [&_h3]:mt-2 [&_h3]:mb-1',
+  '[&_p]:my-2 [&_ul]:my-2 [&_ol]:my-2 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5 [&_li]:my-1',
+  '[&_code]:rounded-chip [&_code]:bg-field [&_code]:px-1 [&_code]:font-mono [&_code]:text-ui',
+  '[&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-line-soft [&_pre]:bg-field [&_pre]:p-3 [&_pre_code]:bg-transparent [&_pre_code]:p-0',
+  '[&_blockquote]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-line-strong [&_blockquote]:pl-3 [&_blockquote]:text-ink-2 [&_a]:underline [&_a]:decoration-line-strong [&_a]:underline-offset-2',
 );
 
 /**
@@ -33,6 +35,8 @@ const ANSWER_CLASS = cn(
  * If the pipeline itself throws, the author's text still has to reach the screen: the
  * fallback is the plain string, never an error box and never the HTML source.
  */
+const STREAM_RENDER_INTERVAL_MS = 80;
+
 export function AnswerBody({
   projectId,
   text,
@@ -42,13 +46,31 @@ export function AnswerBody({
   text: string;
   streaming?: boolean;
 }) {
+  const [streamedText, setStreamedText] = useState(text);
+  const lastRenderedAt = useRef(0);
+
+  useEffect(() => {
+    if (!streaming || streamedText === text) return;
+    const elapsed = Date.now() - lastRenderedAt.current;
+    const wait = elapsed >= STREAM_RENDER_INTERVAL_MS ? 0 : STREAM_RENDER_INTERVAL_MS - elapsed;
+    const timer = window.setTimeout(() => {
+      lastRenderedAt.current = Date.now();
+      setStreamedText(text);
+    }, wait);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [streaming, streamedText, text]);
+
+  const renderedSource = streaming ? streamedText : text;
+
   const html = useMemo(() => {
     try {
-      return renderPreview(text, { currentPath: '', projectId });
+      return renderPreview(renderedSource, { currentPath: '', projectId });
     } catch {
       return null;
     }
-  }, [text, projectId]);
+  }, [renderedSource, projectId]);
   const cursor = streaming ? (
     <span
       aria-hidden="true"
@@ -278,7 +300,7 @@ export function AnswerFooter({
 
   return (
     <div className="mt-2 flex flex-col gap-2 px-1" data-testid="answer-footer">
-      <div className="flex min-h-7 items-center gap-2 text-meta text-ink-3">
+      <div className="flex min-h-8 items-center gap-2 border-t border-line-soft pt-2 text-meta text-ink-3">
         <Button
           size="xs"
           variant="quiet"
@@ -314,6 +336,17 @@ export function AnswerFooter({
               <path d="M4 13a8.1 8.1 0 0 0 15.5 3.5L21 14" />
               <path d="M21 20v-6h-6" />
             </svg>
+          </Button>
+        ) : canFollowUp && prompt.trim() ? (
+          <Button
+            size="xs"
+            variant="quiet"
+            className="h-7 px-2 text-meta text-ink-3 hover:text-ink"
+            aria-label="将本轮要求填入输入框重问"
+            title="填入输入框以便微调重发"
+            onClick={() => prefillComposer(prompt)}
+          >
+            填入重问
           </Button>
         ) : null}
         {canFollowUp && attemptId ? (
@@ -416,19 +449,22 @@ export function AnswerFooter({
 
       {canFollowUp && followUps.length > 0 ? (
         <div className="flex flex-col gap-1 pt-1" aria-label="继续追问">
-          <span className="px-2 text-ui text-ink-3">继续追问</span>
+          <span className="px-1 text-meta font-medium text-ink-3">继续追问</span>
           {followUps.map((followUp) => (
             <button
               key={followUp.label}
               type="button"
-              className="flex min-h-9 items-center gap-2 rounded-control border-b border-line px-2 text-left text-ui text-ink transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="group/followup flex min-h-9 items-center gap-2 rounded-control border border-line-soft bg-inset/60 px-3 py-2 text-left text-ui text-ink transition-colors hover:border-line hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               onClick={() => addFollowUp(followUp.prompt)}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--ink-3)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--ink-3)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
                 <path d="m9 14-5 5 5 5" />
                 <path d="M20 4v7a6 6 0 0 1-6 6H4" />
               </svg>
-              <span>{followUp.label}</span>
+              <span className="min-w-0 flex-1">{followUp.label}</span>
+              <span aria-hidden="true" className="shrink-0 text-ink-3 transition-transform duration-150 group-hover/followup:translate-x-0.5 group-hover/followup:text-ink">
+                →
+              </span>
             </button>
           ))}
         </div>

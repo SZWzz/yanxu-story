@@ -292,19 +292,26 @@ function ArtifactCard({
 
   return (
     <li
-      className="flex flex-col gap-1 rounded-control border border-line bg-field px-2.5 py-2 text-ui"
+      className="flex flex-col gap-2 rounded-card border border-line bg-surface p-3 text-ui shadow-hairline"
       data-artifact={row.artifact_id}
       data-status={row.status}
     >
       <p className="flex flex-wrap items-center gap-2">
-        <span className="font-medium text-ink">{artifactKindLabel(row.kind)}</span>
-        <span className="truncate text-ink">{row.title || '未命名成果'}</span>
-        <span className="text-ink-3">第 {row.artifact_version} 版</span>
+        <span className="rounded-chip bg-inset px-2 py-0.5 text-meta font-medium text-ink-2">
+          {artifactKindLabel(row.kind)}
+        </span>
+        <span className="min-w-0 truncate font-medium text-ink">{row.title || '未命名成果'}</span>
+        <span className="text-meta text-ink-3">第 {row.artifact_version} 版</span>
         <span
           className={cn(
-            'rounded-chip px-1.5 text-meta',
-            row.status === 'staged' ? 'bg-inset text-ink-2' : 'bg-hover-2 text-ink-3',
-            row.incomplete && 'text-orange',
+            'ml-auto rounded-chip px-2 py-0.5 text-meta font-medium',
+            row.incomplete
+              ? 'bg-orange-tint text-orange'
+              : row.status === 'applied'
+                ? 'bg-green-tint text-green'
+                : row.status === 'staged'
+                  ? 'bg-accent-tint text-accent-ink'
+                  : 'bg-hover-2 text-ink-3',
           )}
         >
           {row.incomplete
@@ -313,7 +320,7 @@ function ArtifactCard({
         </span>
       </p>
 
-      <p className="text-ink-3">
+      <p className="text-meta text-ink-3 tabular-nums">
         {targetLine} · {row.content_chars} 字
         {row.base_fingerprint ? ` · 基于 ${row.base_fingerprint.slice(0, 8)}` : ''}
         {row.task_id ? ` · 任务 ${row.task_id}` : ''}
@@ -439,7 +446,7 @@ function ArtifactCard({
         </pre>
       ) : null}
 
-      <span className="flex flex-wrap items-center gap-1">
+      <span className="flex flex-wrap items-center gap-2 border-t border-line-soft pt-2">
         {!body ? (
           <Button
             size="xs"

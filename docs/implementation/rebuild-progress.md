@@ -2434,7 +2434,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 
 ### 环境边界
 
-- 当前用户浏览器已有的 `127.0.0.1:4174` 进程保持未重启；新代码已在独立 `127.0.0.1:8765` 实例完成浏览器验证。若 4174 仍使用未 reload 的旧进程，需要重启该进程后才能调用新增 Agent 后端路由。
+- 当轮用户浏览器已有的 `127.0.0.1:4174` 进程保持未重启；新代码已在独立的临时 `127.0.0.1:8765` 验证实例（非默认端口）完成浏览器验证。若 4174 当时仍使用未 reload 的旧进程，需要重启该进程后才能调用当时新增的 Agent 后端路由。此条是当轮现场，不是现行服务配置。
 - 本轮未调用真实外部 Provider；需要模型的 Agent 工具继续遵守显式 Provider 状态和作者确认边界。
 
 ## 0.4.2 Agent 核心收口与全面审计：完成
@@ -2510,7 +2510,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 ### 环境边界
 
 - 项目当前没有随仓库分发的 `sentence-transformers`、`transformers`、ONNX 模型文件或 Qwen/BGE 预训练权重；本轮没有联网下载大模型，也没有把未安装的模型标成已就绪。
-- 8765 本地实例已重启并展示新的内置模型设置；真实云端 provider 仍未调用。
+- 当轮临时 8765 验证实例（非默认端口）已重启并展示新的内置模型设置；真实云端 provider 仍未调用。
 
 ## 0.4.5 设置页工作区化与状态收口：完成
 
@@ -2545,7 +2545,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 | UI RED → GREEN | `test_story_project_entry_and_workflow_tools_have_current_workspace_surfaces`; 故事概览专项浏览器回归 | 先验证缺少连续工作区标记失败，实施后静态测试 **1 passed**、专项浏览器 **1 passed** |
 | Full Python/frontend | `python -m pytest -q`; `npm --prefix frontend run typecheck`; `npm --prefix frontend run build`; `npm --prefix frontend test` | **120 passed / 通过 / 通过 / 3 passed** |
 | Browser full | `npm --prefix frontend run test:browser` | **38 passed** |
-| Live 8765 | 浏览器确认项目概览显示左侧文件树，故事工作区使用中心区布局 | 通过 |
+| Live（当轮临时端口 8765） | 浏览器确认项目概览显示左侧文件树，故事工作区使用中心区布局 | 通过 |
 | Diff | `git diff --check` | 通过 |
 
 ## 0.4.7 故事/设置工作区互斥收口：完成
@@ -2576,7 +2576,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 | Gate | 命令/范围 | 结果 |
 | --- | --- | --- |
 | UI RED → GREEN | 故事主画布布局浏览器回归 | 先复现三栏布局，修正后 **1 passed** |
-| Live 8765 | 新实例确认图标轨道 + 全宽故事主画布，文件面板和上下文栏默认收起 | 通过 |
+| Live（当轮临时端口 8765） | 新实例确认图标轨道 + 全宽故事主画布，文件面板和上下文栏默认收起 | 通过 |
 | Python/frontend full | `python -m pytest -q`; `npm --prefix frontend run typecheck`; `npm --prefix frontend run build`; `npm --prefix frontend test` | **120 passed / 通过 / 通过 / 3 passed** |
 | Browser full | `npm --prefix frontend run test:browser` | **38 passed**；项目删除用例改用唯一名称，避免持久化测试数据同名误判 |
 | Diff | `git diff --check` | 通过 |
@@ -2596,7 +2596,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 | API RED → GREEN | `python -m pytest -q tests/test_story_knowledge.py::test_unified_graph_connects_tags_documents_story_objects_and_backlinks` | 先验证缺少 `dimensions.backlinks` 失败，实施后 **1 passed** |
 | Browser RED → GREEN | `npm --prefix frontend run test:browser -- browser-tests/ui-repair.spec.mjs -g "反向链接入口与统一图谱共享关系工作区"` | 先复现入口打开旧面板及图谱重绘清空外层 UI，修正后 **1 passed** |
 | Browser full | `npm --prefix frontend run test:browser` | **39 passed**；并确认统一图谱打开时旧反向链接窄栏不再重复显示 |
-| Live 8765 | 刷新当前章节，点击“知识图谱与反向链接”入口 | 通过；`ui=35`、画布/工具栏/检查器均正常，左侧保留文件资源导航 |
+| Live（当轮临时端口 8765） | 刷新当前章节，点击“知识图谱与反向链接”入口 | 通过；`ui=35`、画布/工具栏/检查器均正常，左侧保留文件资源导航 |
 | 环境边界 | 未调用真实外部模型；反向链接复用本地笔记索引与现有 backlinks API | 符合本地优先边界 |
 
 ## 0.4.10 统一图谱工作区视觉收口：完成
@@ -2612,7 +2612,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 | Python 全量 | `python -m pytest -q` | **120 passed**，53 warnings |
 | Frontend 静态与单测 | `npm --prefix frontend run typecheck && npm --prefix frontend run build && npm --prefix frontend test` | 全部通过；Node 单测 **3 passed** |
 | Browser 全量 | `npm --prefix frontend run test:browser` | **39 passed** |
-| Live 8765 | 当前章节打开统一图谱，分别检查关系网络与反向链接视图 | 通过；`ui=36`，画布、来源列表、右侧检查器无重叠，节点标签带类型 |
+| Live（当轮临时端口 8765） | 当前章节打开统一图谱，分别检查关系网络与反向链接视图 | 通过；`ui=36`，画布、来源列表、右侧检查器无重叠，节点标签带类型 |
 | Diff hygiene | `git diff --check` | 通过 |
 
 ## 0.4.11 图谱检查器分栏收口：完成
@@ -2626,7 +2626,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 | Gate | 命令/范围 | 结果 |
 | --- | --- | --- |
 | Browser RED → GREEN | `npm --prefix frontend run test:browser -- browser-tests/ui-repair.spec.mjs -g "反向链接入口与统一图谱共享关系工作区"` | 先验证工具栏越过检查器失败，修正后通过 |
-| Live 8765 | 当前章节反向链接视图 | 通过；工具栏右边界停在检查器之前，右栏不再被顶部 UI 压住 |
+| Live（当轮临时端口 8765） | 当前章节反向链接视图 | 通过；工具栏右边界停在检查器之前，右栏不再被顶部 UI 压住 |
 
 ## 0.4.12 图谱工具栏与画布纵向关系收口：完成
 
@@ -2639,7 +2639,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 | --- | --- | --- |
 | Browser RED → GREEN | 统一图谱工作区几何边界断言 | 先验证工具栏越过检查器失败，修正后 **1 passed** |
 | Browser full | `npm --prefix frontend run test:browser -- --reporter=dot` | **39 passed** |
-| Live 8765 | 当前章节反向链接视图 | 通过；关闭按钮固定，画布从工具栏下方开始，右栏独立显示 |
+| Live（当轮临时端口 8765） | 当前章节反向链接视图 | 通过；关闭按钮固定，画布从工具栏下方开始，右栏独立显示 |
 
 ## 0.4.13 反向链接检查器尺寸收口：完成
 
@@ -2653,7 +2653,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 | --- | --- | --- |
 | Browser RED → GREEN | 统一图谱工作区检查器高度断言 | 从 `580px` 失败，收口后通过 |
 | Browser full | `npm --prefix frontend run test:browser -- --reporter=dot` | **39 passed** |
-| Live 8765 | 当前章节反向链接视图 | 通过；检查器缩小为内容面板，不再占满右侧 |
+| Live（当轮临时端口 8765） | 当前章节反向链接视图 | 通过；检查器缩小为内容面板，不再占满右侧 |
 
 ## 0.4.14 图谱与反向链接卡片顶线对齐：完成
 
@@ -2666,7 +2666,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 | Gate | 命令/范围 | 结果 |
 | --- | --- | --- |
 | Browser RED → GREEN | 图谱工具栏与反向链接检查器顶线断言 | 先验证垂直偏移 `108px` 失败，修正后通过 |
-| Live 8765 | 当前章节反向链接视图 | 通过；两个卡片顶部平行对齐 |
+| Live（当轮临时端口 8765） | 当前章节反向链接视图 | 通过；两个卡片顶部平行对齐 |
 
 ## 0.4.15 图谱与反向链接卡片等宽：完成
 
@@ -2679,7 +2679,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 | Gate | 命令/范围 | 结果 |
 | --- | --- | --- |
 | Browser RED → GREEN | 图谱与反向链接卡片宽度断言 | 先验证宽度差 `220px` 失败，等宽双栏后通过 |
-| Live 8765 | 当前章节反向链接视图 | 通过；两个卡片等宽并保持顶线对齐 |
+| Live（当轮临时端口 8765） | 当前章节反向链接视图 | 通过；两个卡片等宽并保持顶线对齐 |
 
 ## 0.4.16 图谱与反向链接卡片等高：完成
 
@@ -2692,7 +2692,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 | Gate | 命令/范围 | 结果 |
 | --- | --- | --- |
 | Browser RED → GREEN | 图谱与反向链接卡片高度断言 | 先验证高度差 `261.5px` 失败，统一固定高度后通过 |
-| Live 8765 | 当前章节反向链接视图 | 通过；两个卡片等高，画布从卡片下方开始 |
+| Live（当轮临时端口 8765） | 当前章节反向链接视图 | 通过；两个卡片等高，画布从卡片下方开始 |
 
 ## 0.4.17 图谱入口去重：完成
 
@@ -2706,7 +2706,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 | Gate | 命令/范围 | 结果 |
 | --- | --- | --- |
 | Browser RED → GREEN | 左侧图谱入口唯一性与视图切换断言 | 先验证旧反向链接入口仍存在失败，移除重复入口后通过 |
-| Live 8765 | 当前章节左侧导航与统一图谱 | 通过；仅保留一个图谱入口，内部可切换反向链接 |
+| Live（当轮临时端口 8765） | 当前章节左侧导航与统一图谱 | 通过；仅保留一个图谱入口，内部可切换反向链接 |
 
 ## 0.4.18 多供应商模型适配：完成
 
@@ -2864,7 +2864,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 
 ### 环境边界
 
-- 本地服务由 `python -m uvicorn backend.main:app --host 127.0.0.1 --port 8765` 保持运行；真实 PydanticAI runtime 仍需显式 `STORYIDE_AGENT_RUNTIME=pydanticai`，当前截图使用默认 legacy 模式。
+- 当轮本地临时验证服务由 `python -m uvicorn backend.main:app --host 127.0.0.1 --port 8765`（非默认端口）保持运行；真实 PydanticAI runtime 仍需显式 `STORYIDE_AGENT_RUNTIME=pydanticai`，当轮截图使用默认 legacy 模式。
 
 ## 2026-09-14 Agent Runtime + Beautiful UI 融合实施（目标模式）：完成
 
@@ -2890,7 +2890,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 
 ### 本阶段环境边界
 
-- 8765 上的现有服务继续以 `/api/config -> mode=legacy` 运行；新 runtime 仍需显式 `STORYIDE_AGENT_RUNTIME=pydanticai`，未改变默认行为。
+- 当轮 8765 临时验证服务（非默认端口）继续以 `/api/config -> mode=legacy` 运行；新 runtime 仍需显式 `STORYIDE_AGENT_RUNTIME=pydanticai`，未改变默认行为。
 - `<REPO>/frontend/src-tauri` 不存在，`cargo fmt --check` 无可执行目标；未伪造 Rust 验证结果。
 - 本轮未提供真实 provider 临时凭证，真实 provider canary 保留为后续发布阶段；fake provider 仅存在于独立浏览器回归配置，不作为生产状态来源。
 
@@ -2992,7 +2992,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 
 ### 环境边界
 
-- 当前服务由 `STORYIDE_AGENT_RUNTIME=pydanticai` 保持运行在 `127.0.0.1:8765`。
+- 当轮临时验证服务由 `STORYIDE_AGENT_RUNTIME=pydanticai` 保持运行在 `127.0.0.1:8765`（非默认端口）。
 - 已检测到本机 OpenCode CLI 的凭据文件并验证 StoryIDE 只公开 `has_api_key`/存储来源，不输出密钥；本轮未点击 retry 或发送新的故事内容，因此没有执行真实 provider canary。
 - `AGENTS.md` 引用的 `RTK.md` 仍在仓库中缺失；`frontend/src-tauri` 仍不存在，故没有可执行的 Rust 格式检查目标。
 
@@ -3054,7 +3054,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 | Frontend | typecheck、Node 单测 **3 passed**、build：通过 |
 | Runtime browser | `npm --prefix frontend run test:browser:runtime`：**2 passed**，覆盖成功回答可见与工作进展默认折叠 |
 | Static | `git diff --check`：通过 |
-| Live smoke | 8765 刷新后检查失败 run：显示“模型服务不可用 + 失败”，工作进展默认折叠 |
+| Live smoke | 当轮临时验证端口 8765 刷新后检查失败 run：显示“模型服务不可用 + 失败”，工作进展默认折叠 |
 
 完整浏览器套件本轮为 **37 passed / 2 failed**；失败仍集中在 Agent 范围外的故事上下文二次录入与工作区 Markdown 同步竞态，Agent 相关浏览器用例全部通过。
 
@@ -3075,7 +3075,7 @@ ERROR: ModuleNotFoundError: No module named 'backend.agent_skills'
 | Frontend | `npm --prefix frontend run typecheck`、`npm --prefix frontend run build`：通过 |
 | Agent browser | `STORYIDE_BROWSER_URL=http://127.0.0.1:8765 npm --prefix frontend run test:browser:runtime`：**2 passed** |
 | Full browser | **37 passed / 2 failed**；剩余失败为既有项目删除确认可见性、手写规则 Markdown 同步竞态，均不在 Agent UI/runtime |
-| Live 8765 | 真实 DOM：`agent-assistant-message=2`、旧 Runtime selectors 为 `0`、`agent-work-details=2`、`Method Not Allowed` 为 `false`；脚本均为 `ui=67` |
+| Live（当轮临时端口 8765） | 真实 DOM：`agent-assistant-message=2`、旧 Runtime selectors 为 `0`、`agent-work-details=2`、`Method Not Allowed` 为 `false`；脚本均为 `ui=67` |
 | Service | `GET /health` healthy；runtime mode `pydanticai`；模型配置已恢复为 `opencode-go / deepseek-v4-flash`，凭据仅来自 `opencode-auth` |
 
 ### 2026-09-15 本地请求链路复核
@@ -3541,7 +3541,7 @@ Provider 真实请求 canary 仍需作者明确授权、有效 key、额度和�
 
 | Gate | 命令/范围 | 结果 |
 | --- | --- | --- |
-| Live UI | 刷新当前 8765 页面并打开设置 | 思考强度显示 **关闭思考/低/中/高/最高** |
+| Live UI | 刷新当轮临时 8765 验证页面并打开设置（非默认端口） | 思考强度显示 **关闭思考/低/中/高/最高** |
 | Settings browser focused | `npm --prefix frontend run test:browser -- --grep '设置页按工作区、设备偏好和后端状态分组呈现' --reporter=line` | **1 passed** |
 | Static/UI | `npm --prefix frontend run build`; typecheck；`test_story_ui.py`、`test_032_branding.py` | 全部通过；聚焦 **9 passed** |
 
@@ -3572,7 +3572,7 @@ Provider 真实请求 canary 仍需作者明确授权、有效 key、额度和�
 
 - LoopGuard 现在区分“有效只读状态”和错误 envelope；相同的 `payload_too_large` 不再伪装成收敛状态，但连续真实工具错误仍会进入 `repeated_tool_error` 保护。
 - `get_current_context` 和 `get_story_rules` 使用独立的 80K 响应预算，与上下文构建器自身的 50K 文本上限配套；Provider 派生的上下文不再被通用 20K 阈值截成假错误。
-- 本轮没有自动重放历史失败回合。历史事件仍保留原始失败原因；点击“重试”会在新代码下重新读取上下文。现场 8765 已重启并加载当前后端，页面刷新后没有活动回合被错误保留为运行中。
+- 本轮没有自动重放历史失败回合。历史事件仍保留原始失败原因；点击“重试”会在新代码下重新读取上下文。当轮临时验证实例 8765 已重启并加载当轮后端，页面刷新后没有活动回合被错误保留为运行中。
 
 ### 本阶段验证
 
@@ -3585,7 +3585,7 @@ Provider 真实请求 canary 仍需作者明确授权、有效 key、额度和�
 | Browser Agent | `npm --prefix frontend run test:browser -- browser-tests/agent-harness-rebuild.spec.mjs --reporter=line` | **13 passed** |
 | Live/static | 8765 根页面资源、`py_compile`、`git diff --check` | `ui=90`；全部通过 |
 
-当前运行服务：`http://127.0.0.1:8765`。真实 Provider 未在修复后自动发起新请求，避免未经作者操作重复消耗 key/额度。
+当轮临时运行服务：`http://127.0.0.1:8765`（非默认端口）。真实 Provider 未在修复后自动发起新请求，避免未经作者操作重复消耗 key/额度。
 
 ## 2026-09-17 Command Code Provider 接入：完成
 
@@ -3608,7 +3608,7 @@ Provider 真实请求 canary 仍需作者明确授权、有效 key、额度和�
 | Browser full | `npm --prefix frontend run test:browser -- --reporter=line` | **44 passed** |
 | Static/config | `python -m json.tool` 两份 locale；`node --check frontend/app.js`; `.venv/bin/python -m py_compile backend/*.py`; `docker compose config --quiet`; `git diff --check` | 全部通过 |
 
-本轮已重启当前 `http://127.0.0.1:8765` 服务加载新后端。未自动调用真实 Command Code 模型或模型目录，避免未经作者确认消耗 API key/额度；请求构造和目录解析通过本地 stub 回归覆盖。
+本轮已重启当轮 `http://127.0.0.1:8765` 临时验证服务（非默认端口）加载新后端。未自动调用真实 Command Code 模型或模型目录，避免未经作者确认消耗 API key/额度；请求构造和目录解析通过本地 stub 回归覆盖。
 
 ## 2026-09-17 Agent 完成回合回答持久化与刷新可见性：完成
 
@@ -3630,7 +3630,7 @@ Provider 真实请求 canary 仍需作者明确授权、有效 key、额度和�
 | Browser full | `STORYIDE_BROWSER_URL=http://127.0.0.1:8765 npm --prefix frontend run test:browser -- --reporter=line` | **45 passed** |
 | Live/static | 8765 健康检查、实际章节刷新、`node --check frontend/app.js`、`git diff --check` | 服务健康；实际页面使用 `ui=92`，完成回合回答可见 |
 
-当前运行服务：`http://127.0.0.1:8765`。本轮没有自动重放真实 Provider 请求，避免重复消耗作者的 key 和额度。
+当轮临时运行服务：`http://127.0.0.1:8765`（非默认端口）。本轮没有自动重放真实 Provider 请求，避免重复消耗作者的 key 和额度。
 
 ## 2026-09-17 Agent 问题卡片恢复链路修复：完成
 
@@ -3655,7 +3655,7 @@ Provider 真实请求 canary 仍需作者明确授权、有效 key、额度和�
 | Static | `.venv/bin/python -m py_compile backend/agent_service.py backend/agent_harness.py tests/test_agent_rebuild.py`; `git diff --check` | 全部通过 |
 | Live | 8765 健康检查、真实 UI 重试、结构化故事线与 `故事线.md` 复核、页面回答可见性 | attempt 4 **succeeded**；六条全量一致 |
 
-当前运行服务：`http://127.0.0.1:8765`。如果 Provider 本身返回新的认证/额度错误，将单独显示其真实诊断，不再与恢复历史错误混淆。
+当轮临时运行服务：`http://127.0.0.1:8765`（非默认端口）。如果 Provider 本身返回新的认证/额度错误，将单独显示其真实诊断，不再与恢复历史错误混淆。
 
 ## 2026-09-18 正文实体语义高亮：完成
 
@@ -3693,7 +3693,7 @@ Provider 真实请求 canary 仍需作者明确授权、有效 key、额度和�
 | Live/static | 8765 `/health`、首页资源键、`ui=93` 脚本内容 | 服务健康；首页加载 `/static/app.js?v=0.3.2&ui=93`，包含实体高亮逻辑 |
 | Static hygiene | `git diff --check`; 两份 locale JSON 解析 | 全部通过 |
 
-当前运行服务仍为 `http://127.0.0.1:8765`。本轮没有自动触发真实 Provider 请求；实体识别
+当轮临时运行服务仍为 `http://127.0.0.1:8765`（非默认端口）。本轮没有自动触发真实 Provider 请求；实体识别
 保持本地确定性匹配，后续若需要模型推断实体，必须另行设计作者可控的提案流程。
 
 ## 2026-09-18 正文实体高亮直达章节修复：完成
@@ -3719,7 +3719,7 @@ Provider 真实请求 canary 仍需作者明确授权、有效 key、额度和�
 | Browser full | `STORYIDE_BROWSER_URL=http://127.0.0.1:8765 npm --prefix frontend run test:browser -- --reporter=line` | **46 passed** |
 | Live | 8765 实际章节刷新、视觉检查、控制台错误检查 | 显示 `实体 51 处 · 10 个 · 歧义 0`，高亮可见；无前端错误 |
 
-当前运行服务仍为 `http://127.0.0.1:8765`。本轮没有自动触发真实 Provider 请求。
+当轮临时运行服务仍为 `http://127.0.0.1:8765`（非默认端口）。本轮没有自动触发真实 Provider 请求。
 
 ## 2026-09-18 目标模式 UI 全面审评与收敛：完成
 
@@ -3731,7 +3731,7 @@ Provider 真实请求 canary 仍需作者明确授权、有效 key、额度和�
 - Story Commit 历史改为默认收起的原生 disclosure；从“正典变更”直达历史时保持父级导航选中，避免长页面信息一次性铺开。
 - Agent 面板拆出状态、当前文档、模型、记忆和输入区层级，补充状态语义与 `aria-busy`；会话选择、授权方式、问题选项、关闭和发送控件在窄屏达到可触摸尺寸。
 - 修复任务坞覆盖编辑器底部的问题：任务坞从绝对定位浮层改为主内容列末端的固定高度区块，编辑器为其预留空间，实体高亮及底部控件不再被拦截。
-- 资源查询键统一提升到 `ui=95`，避免 8765 页面继续命中旧的 Service Worker/浏览器静态缓存。运行服务仍为 `http://127.0.0.1:8765`，没有自动触发真实 Provider 请求。
+- 资源查询键统一提升到 `ui=95`，避免 8765 页面继续命中旧的 Service Worker/浏览器静态缓存。当轮临时运行服务仍为 `http://127.0.0.1:8765`（非默认端口），没有自动触发真实 Provider 请求。
 
 ### 本阶段验证
 
@@ -3743,7 +3743,7 @@ Provider 真实请求 canary 仍需作者明确授权、有效 key、额度和�
 | Python | `.venv/bin/python -m pytest -q` | **333 passed，1 warning**（既有 Starlette 弃用警告） |
 | Browser full | `STORYIDE_BROWSER_URL=http://127.0.0.1:8765 npm --prefix frontend run test:browser -- --reporter=line` | **51 passed** |
 | Static | `git diff --check`; locale JSON 解析；资源键检查 | 全部通过；未发现 `ui=94` 残留 |
-| Visual/AX | 8765 桌面编辑器、故事地图、Agent 面板及窄屏回归路径 | 关键层级、当前状态、实体统计和控件可达；未发现新的前端交互阻塞 |
+| Visual/AX | 当轮临时 8765 验证实例（非默认端口）的桌面编辑器、故事地图、Agent 面板及窄屏回归路径 | 关键层级、当前状态、实体统计和控件可达；未发现新的前端交互阻塞 |
 
 Impeccable detector 仍提示 HTML 注释中的长破折号（`em-dash-overuse`），不属于用户可见 UI 文案，作为非阻塞观察项保留。
 
@@ -3775,7 +3775,7 @@ Impeccable detector 仍提示 HTML 注释中的长破折号（`em-dash-overuse`�
 | Impeccable detector | `node <HOME>/.agents/skills/impeccable/scripts/detect.mjs frontend/index.html` | 仅有既存 HTML 注释破折号提示，非阻塞 |
 | Live visual/AX | 独立预览页打开 Agent、点击顶部与 composer 上下文入口 | 状态可见、故事上下文可展开/收回，用户原标签未操作 |
 
-当前运行服务仍为 `http://127.0.0.1:8765`。本轮没有触发真实 Provider 请求，也没有改变 Agent
+当轮临时运行服务仍为 `http://127.0.0.1:8765`（非默认端口）。本轮没有触发真实 Provider 请求，也没有改变 Agent
 的作者授权边界或自动写入流程。
 
 ## 2026-09-18 Agent 会话与授权入口 compact 化：完成
@@ -3799,7 +3799,7 @@ Impeccable detector 仍提示 HTML 注释中的长破折号（`em-dash-overuse`�
 | Visual/AX | 独立 Agent 预览页桌面截图、AX 树与控件状态检查 | 两个入口显示为 compact button 语言，仍识别为可设置 popup button |
 | Static hygiene | `git diff --check` | 通过 |
 
-当前运行服务仍为 `http://127.0.0.1:8765`。用户原浏览器标签保持打开且未被自动操作。
+当轮临时运行服务仍为 `http://127.0.0.1:8765`（非默认端口）。用户原浏览器标签保持打开且未被自动操作。
 
 ## 2026-09-18 Agent 对话框上下文控件归位：完成
 
@@ -3822,7 +3822,7 @@ Impeccable detector 仍提示 HTML 注释中的长破折号（`em-dash-overuse`�
 | Visual/AX | 独立 Agent 预览页截图、展开授权说明、AX 树检查 | 三个入口位于 Agent composer；两个 select 仍为可设置 popup button |
 | Static hygiene | `git diff --check` | 通过 |
 
-当前运行服务仍为 `http://127.0.0.1:8765`。本轮没有触发真实 Provider 请求，用户浏览器标签
+当轮临时运行服务仍为 `http://127.0.0.1:8765`（非默认端口）。本轮没有触发真实 Provider 请求，用户浏览器标签
 保持未操作。
 
 ## 2026-09-18 Agent composer 三个入口图标化：完成
@@ -3847,7 +3847,7 @@ Impeccable detector 仍提示 HTML 注释中的长破折号（`em-dash-overuse`�
 | Static hygiene | `git diff --check` | 通过 |
 | Live visual/AX | 独立 Agent 预览页桌面截图与 AX 树 | 文档、会话、授权分别显示为图标；三个入口可识别，原生 popup button 语义保留 |
 
-当前运行服务仍为 `http://127.0.0.1:8765`。本轮没有触发真实 Provider 请求，未改变 Agent
+当轮临时运行服务仍为 `http://127.0.0.1:8765`（非默认端口）。本轮没有触发真实 Provider 请求，未改变 Agent
 的作者授权边界或自动写入流程。
 
 ## 2026-09-19 Agent React 对话区缓存失效：完成
@@ -3926,7 +3926,7 @@ API/SSE、授权、项目隔离和作者确认边界没有改变。
 ### 后续范围（历史记录）
 
 本条记录建立时 Stage 2–5 尚未完成；该状态已由上方 `2026-09-19 React 前端迁移 Stage 2–5：目标模式完成`
-条目更新为最终状态。当前服务仍为 `http://127.0.0.1:8765`，本阶段没有触发真实 Provider 请求。
+条目更新为最终状态。当轮临时服务仍为 `http://127.0.0.1:8765`（非默认端口），本阶段没有触发真实 Provider 请求。
 
 ## 2026-09-18 Agent 工具审计修复：目标模式完成
 
@@ -3981,7 +3981,7 @@ API/SSE、授权、项目隔离和作者确认边界没有改变。
 
 ## 2026-09-18 0.4.0 UI 视觉收敛：完成
 
-基于当前 8765 页面和编辑器/Agent 工作区的实际截图，完成一轮以正文为中心的视觉收敛：底部统计与任务坞
+基于当轮临时 8765 验证页面和编辑器/Agent 工作区的实际截图，完成一轮以正文为中心的视觉收敛：底部统计与任务坞
 合并为单行摘要，只保留一个按需展开入口；移除重复的章节标题；侧栏项目树取消嵌套卡片外框，仅保留必要的
 标题分隔；编辑器顶部、格式工具栏和语义栏压缩垂直层级，任务坞去除浮层阴影。另补齐英文内置 locale 的
 章节状态文案，避免状态 chip 显示原始翻译 key；静态资源查询键提升为 `ui=97`，确保当前运行服务和
@@ -4087,7 +4087,7 @@ Service Worker 不继续命中旧的 UI 缓存。
 
 确认侧栏旧乱码在源码修复后仍出现在用户页面的原因是 Service Worker 对 `app.js?v=0.4.0&ui=95`
 使用 immutable 缓存，浏览器持续加载旧静态产物。已将首页脚本、Service Worker 预缓存和语义运行时
-资源统一提升到 `ui=96`，当前 8765 返回的新资源已包含正确的文件夹图标标签。
+资源统一提升到 `ui=96`，当轮临时 8765 验证服务返回的新资源已包含正确的文件夹图标标签。
 
 ### 本阶段验证
 
@@ -4131,7 +4131,7 @@ Service Worker 不继续命中旧的 UI 缓存。
 | Browser full | `STORYIDE_BROWSER_URL=http://127.0.0.1:8765 npm --prefix frontend run test:browser` | **58 passed** |
 | Frontend/Python | `npm --prefix frontend run typecheck`; `npm --prefix frontend test`; `npm --prefix frontend run build`; `.venv/bin/python -m pytest -q tests/test_story_ui.py tests/test_032_branding.py`; `git diff --check` | 全部通过；unit **6 passed**；Python **34 passed** |
 
-当前服务仍为 `http://127.0.0.1:8765`，用户只需刷新当前页面即可看到单一底部详情控件。
+当轮临时服务仍为 `http://127.0.0.1:8765`（非默认端口），用户只需刷新当前页面即可看到单一底部详情控件。
 
 ## 2026-09-18 0.4.0 Phase 1：无障碍语义契约完成
 
@@ -4162,7 +4162,7 @@ Service Worker 不继续命中旧的 UI 缓存。
 | Scroll anchor | `npm --prefix frontend run test:browser -- --grep 'Agent 上滑查看历史时新事件不会强制跳回最新' --reporter=line` | 首轮新事件会抢回底部而失败；加入 pinned-to-latest 状态后 **1 passed** |
 | Static hygiene | `git diff --check` | 通过 |
 
-当前运行服务仍为 `http://127.0.0.1:8765`；源码变更将在后续完成 0.4.0 集成验证和服务重启后
+当轮临时运行服务仍为 `http://127.0.0.1:8765`（非默认端口）；源码变更将在后续完成 0.4.0 集成验证和服务重启后
 统一呈现，用户浏览器标签保持未操作。
 
 ## 2026-09-18 0.4.0 Phase 3：故事地图层级与空状态完成
@@ -4229,7 +4229,7 @@ Provider 请求。当前服务已重启并加载新版本，用户原浏览器�
 - localhost、认证 secret、CORS 和非 loopback 部署的安全默认值；
 - 0.4.0 版本一致性、发布说明和完整回归门禁。
 
-Phase 0 计划门禁已完成：评审快照已保存，当前服务为 `http://127.0.0.1:8765`，用户浏览器标签未操作；实现阶段继续按 RED → GREEN → focused regression → browser evidence 执行。本条只记录计划重排，没有声称上述 P1 已完成。
+Phase 0 计划门禁已完成：评审快照已保存，当轮临时服务为 `http://127.0.0.1:8765`（非默认端口），用户浏览器标签未操作；实现阶段继续按 RED → GREEN → focused regression → browser evidence 执行。本条只记录计划重排，没有声称上述 P1 已完成。
 
 ## 2026-09-18 Agent 授权下拉可读宽度：完成
 
@@ -4250,7 +4250,7 @@ Phase 0 计划门禁已完成：评审快照已保存，当前服务为 `http://
 | Static hygiene | `git diff --check` | 通过 |
 | Live visual/AX | 独立预览页点击授权入口 | 当前值“完全访问”可读，焦点态控件宽 **208px**，原生选择语义保留 |
 
-当前运行服务仍为 `http://127.0.0.1:8765`。本轮没有触发真实 Provider 请求，未改变 Agent
+当轮临时运行服务仍为 `http://127.0.0.1:8765`（非默认端口）。本轮没有触发真实 Provider 请求，未改变 Agent
 的作者授权边界或自动写入流程。
 
 ## 2026-09-21 0.6.0 计划修订：对照 pi-agent-core 重写 Python
@@ -4708,7 +4708,7 @@ RED/GREEN 与检查：请求预算、路由 catalog/router、manifest、discover
 
 ## 2026-10-08：授权模式图标面板适配
 
-按 Codex 权限菜单参考，将 Composer 原生下拉替换为图标入口和应用内三档权限面板；当前档有勾选，完全访问权限保留橙色风险说明，面板通过视口限宽/限高和定位适配窄屏，并支持键盘操作。授权档位仍通过原有会话 API 保存。新增回归覆盖：展开“了解更多”后焦点保持在该控件。验证：`npm --prefix frontend test -- AuthorizationModeControl.test.tsx Composer.test.tsx`（44 passed）、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`npm --prefix frontend run test:browser -- authorization-mode.spec.ts`（1 passed）、`git diff --check` 均通过。浏览器预览截图确认 375×667 窄屏下菜单在视口内完整显示；构建仍报告既有的大 JS chunk 提示。当前手动打开的 8765 页面由另一 worktree 服务，未加载本次构建。
+按 Codex 权限菜单参考，将 Composer 原生下拉替换为图标入口和应用内三档权限面板；当前档有勾选，完全访问权限保留橙色风险说明，面板通过视口限宽/限高和定位适配窄屏，并支持键盘操作。授权档位仍通过原有会话 API 保存。新增回归覆盖：展开“了解更多”后焦点保持在该控件。验证：`npm --prefix frontend test -- AuthorizationModeControl.test.tsx Composer.test.tsx`（44 passed）、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`npm --prefix frontend run test:browser -- authorization-mode.spec.ts`（1 passed）、`git diff --check` 均通过。浏览器预览截图确认 375×667 窄屏下菜单在视口内完整显示；构建仍报告既有的大 JS chunk 提示。当轮手动打开的 8765 临时验证页面由另一 worktree 服务，未加载当轮构建。
 
 ## 2026-10-08：main 合并、重建与启动
 
@@ -5198,7 +5198,7 @@ Hermes Agent 对本项目的参考价值是流协议适配边界：provider reas
 
 复查作者指出的回合后发现，助手询问“要现在再试一次入库吗”未匹配资料写入询问路由；而作者回复“再试一次吧”也没有被视为对该即时询问的肯定，因此这一轮没有暴露资料写入工具。现在识别“要现在”式写入询问，并且只在上一条已完成助手消息的最后一段包含资料写入询问、作者明确要求重试且没有新增资料修改要求时，将回复视为对同一批资料的确认。普通重试仍不会授予新写入权限。
 
-验证：`.venv/bin/python -m py_compile backend/agent_runtime/runner.py` 与 `git diff --check`；未运行测试，按当前会话要求不新增或运行测试。此改动只修复工具暴露的确认路由，不代表资料已写入；实际落库仍须由工具调用成功并返回成功结果。运行时阻塞：8765 上的 Uvicorn 进程启动命令未启用 `--reload`，且进程早于此源码改动；当前浏览器表现来自仍驻留的旧代码，尚未完成重启后的运行验证。
+验证：`.venv/bin/python -m py_compile backend/agent_runtime/runner.py` 与 `git diff --check`；未运行测试，按当前会话要求不新增或运行测试。此改动只修复工具暴露的确认路由，不代表资料已写入；实际落库仍须由工具调用成功并返回成功结果。当轮运行时阻塞：8765 临时验证实例上的 Uvicorn 进程启动命令未启用 `--reload`，且进程早于该源码改动；当轮浏览器表现来自仍驻留的旧代码，尚未完成重启后的运行验证。
 
 ## 2026-10-11：合并设置分组并收起高级检索配置
 
@@ -5337,7 +5337,7 @@ AC15 强化 unknown operation 的 service 测试：公开 operations 列表始�
 
 按作者要求在回归前优雅停止 PID 26301，确认 8765 无监听；回归后重新启动主服务 `backend.main:app`，Uvicorn PID 26484。`GET /health/live` 为 `{"alive":true}`、`GET /` 为 HTTP 200。真实 Provider canary 未重复；本次只跑本地临时测试库。
 
-收口核对：`.venv/bin/python scripts/docs_anchor_check.py` 通过，扫描 2,985 条锚点（OK 2,152、无从判断 773、上游未 vendored 53、上游多处同名 7；不将“无从判断”表述为通过）；`git diff --check` 通过。服务仍运行于 `127.0.0.1:8765`，`/health` 报告 healthy，首页 HTTP 200。
+收口核对：`.venv/bin/python scripts/docs_anchor_check.py` 通过，扫描 2,985 条锚点（OK 2,152、无从判断 773、上游未 vendored 53、上游多处同名 7；不将“无从判断”表述为通过）；`git diff --check` 通过。当轮临时验证服务运行于 `127.0.0.1:8765`（非默认端口），`/health` 报告 healthy，首页 HTTP 200。
 
 ## 2026-10-11：能力状态修复全量回归与文档锚点跟进
 
@@ -5349,7 +5349,7 @@ AC15 强化 unknown operation 的 service 测试：公开 operations 列表始�
 
 按作者最新 UI 决定，普通 Agent 对话不再展示独立能力状态卡。后端持久能力事件和 `public_turn` 状态快照继续保留，前端 reducer 仍将能力状态合并到流投影中，供调试与恢复诊断；这次改动只移除 Timeline 的卡片渲染，不删除状态流、事件或实际审批/业务结果 UI。先增加 Timeline 测试断言状态流仍在 store 中但卡片不显示，测试按预期失败后移除 `CapabilityStatusSummary` 渲染与对应展示文案/标签组件。
 
-验证：`npm --prefix frontend test -- --run src/features/agent/Timeline.test.tsx -t 'Agent 能力状态'` **6 passed / 48 skipped**；`npm --prefix frontend run typecheck` 与 `npm --prefix frontend run build` 通过。Timeline 整文件 **47 passed / 7 failed**，仍有用量、审批/回答控件与即时活动/计时断言失败；目标用例未新增失败。构建产物中已无能力状态卡的标识/文案，`curl http://127.0.0.1:8765/` 返回该新构建入口，服务 PID 44590 保持运行。`git diff --check` 通过；全目标验收仍未闭合。
+验证：`npm --prefix frontend test -- --run src/features/agent/Timeline.test.tsx -t 'Agent 能力状态'` **6 passed / 48 skipped**；`npm --prefix frontend run typecheck` 与 `npm --prefix frontend run build` 通过。Timeline 整文件 **47 passed / 7 failed**，仍有用量、审批/回答控件与即时活动/计时断言失败；目标用例未新增失败。构建产物中已无能力状态卡的标识/文案，`curl http://127.0.0.1:8765/` 返回该新增构建入口，当轮临时服务 PID 44590 保持运行。`git diff --check` 通过；全目标验收仍未闭合。
 
 后续按相同 UI 决定修改专项浏览器断言并重跑：`npm --prefix frontend run test:browser -- browser-tests/capability-status.spec.ts` **8 passed**。覆盖刷新后能力状态卡缺席，同时确认服务端 durable events 中的状态和业务结果未丢；使用隔离临时 vault。计划与专项验收表已同步此结果。
 
@@ -5536,7 +5536,7 @@ AC15 强化 unknown operation 的 service 测试：公开 operations 列表始�
 
 交付页原先直接展示内部问题码，待处理提案会出现两次 `pending_proposals`，且问题卡没有汇总和重新检查入口；空的交付文件区域也没有说明为什么尚无文件。现在将预检问题改成面向作者的标题与说明，显示提案数量及章节当前状态，汇总待处理项并提供重新检查。待处理提案可一键返回任务对话继续审阅；不在交付页自动应用提案，也没有放宽后端预检或生成条件。空状态会根据预检是否通过说明下一步。
 
-验证：先新增两条面板回归用例，确认旧实现会泄露内部问题码且缺少预检阻塞提示；随后 `npm --prefix frontend test -- DeliveryPanel.test.tsx`（8 项通过）、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 均通过。构建仍有既有主 JS chunk 超过 500 kB 的提示；本地服务 `http://127.0.0.1:8765/` 返回 HTTP 200。预检和交付生成仍以服务端结果为准。
+验证：先新增两条面板回归用例，确认旧实现会泄露内部问题码且缺少预检阻塞提示；随后 `npm --prefix frontend test -- DeliveryPanel.test.tsx`（8 项通过）、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`git diff --check` 均通过。构建仍有既有主 JS chunk 超过 500 kB 的提示；当轮临时本地验证服务 `http://127.0.0.1:8765/`（非默认端口）返回 HTTP 200。预检和交付生成仍以服务端结果为准。
 
 ## 2026-10-12：写入完整章节时同步完成状态
 
@@ -5772,7 +5772,7 @@ Agent 可读取与维护时间模型、登记位置、声明先后关系、读�
 
 真实失败回合中的 `write_material_change` 多次在暂存前报 `NoneType` 没有 `get`。根因是 `WriteMaterialChangeArgs.reject_custom_field_suggestions` 在允许普通 `changes` 时漏掉 `return value`，Pydantic 因而把参数字典替换成 `None`；资料写入处理器随后访问 `args.changes.get(...)` 崩溃。现已返回经过校验的原字典，仍拒绝通过此工具创建字段定义，字段定义继续走单独的候选/审批路径。使用隔离的数据库副本重放失败参数确认了修复前的异常，不触碰项目资料；失败回合的扩展值写入未进入暂存。该回合已因 12 次变更预算停止，需要新开较小批次继续。
 
-验证：`.venv/bin/python -m py_compile backend/agent_tool_schemas.py`、`git diff --check -- backend/agent_tool_schemas.py docs/implementation/rebuild-progress.md` 通过；本地热重载服务仍在运行，`http://127.0.0.1:8765/` 返回 200。未新增或运行测试套件、未重放修复后的真实 Agent 请求，未修改生产故事资料。
+验证：`.venv/bin/python -m py_compile backend/agent_tool_schemas.py`、`git diff --check -- backend/agent_tool_schemas.py docs/implementation/rebuild-progress.md` 通过；当轮本地热重载临时验证服务仍在运行（端口 8765，非默认端口），`http://127.0.0.1:8765/` 返回 200。未新增或运行测试套件、未重放修复后的真实 Agent 请求，未修改生产故事资料。
 
 ## 2026-10-13：修复扩展属性写入的 Story Commit 回滚路径
 
@@ -6671,7 +6671,7 @@ RED：新增 4 个单元反例在原实现上失败，原构建中的并排布�
 - 章节状态新增版本绑定、项目隔离、幂等与未知回执核对；状态/Story Commit/回执原子提交，正文与正文 revision 不变。使用临时 vault 验证，没有在作者项目上测试写入或真实 Provider。
 - 完整单元 **1782 passed / 168 文件**，typecheck/build 通过，九个受影响浏览器文件 **51 passed**，后端八文件回归 **140 passed** 且 vaultguard clean。最终全量浏览器 **265 passed / 0 failed / 0 skipped**（10.7m）；追加 `/plan` 入口相关五个 spec **21 passed**。
 - 保留发布前置条件失败：含 release_paths 回归为 **158 passed / 1 failed**，Docker COPY 来源当时有 144 个未跟踪文件，追加入口后单独复跑 release_paths 为 **19 passed / 1 failed**、145 个未跟踪文件；没有通过修改测试、deselect 或操作 index 消除。无完整 Python、真实质量、安装器/签名发布结论。
-- 本地 8765 服务已重启加载新接口，health 与首页正常，可见回合状态和既有未知结果保持；临时验收服务已关闭。
+- 当轮本地临时验证实例 8765（非默认端口）已重启加载新接口，health 与首页正常，可见回合状态和既有未知结果保持；临时验收服务已关闭。
 - [完整实施记录](reviews/2026-11-03-ui-optimization-progress.md)；[截图、测量与门禁证据](evidence/ui-optimization-2026-11-03/README.md)。
 - 作者追加入口要求已完成：普通会话隐藏“执行计划（未启用）”与空计划栏，通过 `/plan` 主动进入；已有计划卡保留。首页命令只建会话，取消后无模型回合或计划。
 
@@ -6885,7 +6885,7 @@ Shell位置反例、真实浏览器原实现3项、长名称边缘裁切反例�
 
 CG-00–08已实现：独立就绪/控制/操作回执、宿主冻结事实与技能衔接、聊天/slash安全预填、具体蓝图审阅、版本绑定资料建议、首章选择与原正文工作流交接。CG-09自动验收执行，修复独立复审的缓存/迟到焦点、人物范围提示与Story Commit误报差异；普通聊天/已有内容/试写例外及首页保持。前端1917通过，typecheck/build通过；相关后端207、后续53、最后状态/API/历史等173通过（重叠、vaultguard clean）。完整浏览器360通过/1失败，唯一回归已修，随后受影响22通过。首次全量Python45失败中本轮两项已修，一项重测转绿，残余42在关闭新策略时仍失败，清单与诊断单列，不报全量通过。
 
-Web 8765已启动，health与新只读API可用，5个入口资源SHA256匹配构建；正常启动前后9张故事内容表摘要不变。所有测试写入都在临时vault，没有真实模型调用/作者故事测试写入/安装包重打/Git index操作。Q01/Q02和实体移动设备仍待真实体验验收。[完整记录](reviews/2026-11-14-story-creation-guidance-implementation.md)。
+当轮临时验证实例 Web 8765（非默认端口）已启动，health与新只读API可用，5个入口资源SHA256匹配构建；正常启动前后9张故事内容表摘要不变。所有测试写入都在临时vault，没有真实模型调用/作者故事测试写入/安装包重打/Git index操作。Q01/Q02和实体移动设备仍待真实体验验收。[完整记录](reviews/2026-11-14-story-creation-guidance-implementation.md)。
 
 
 ### 2026-11-15 起步提示按需显示

@@ -105,7 +105,7 @@ export function ProjectSetupDialog({ setup, projectId, workspaceRoot, onProjects
     finally { if (isCurrent(expected)) setBusy(false); }
   };
   if (!setup.visible) return null;
-  return <Modal.Backdrop isOpen isDismissable={!busy && !switchingWorkspace && !savingModel} isKeyboardDismissDisabled={busy || switchingWorkspace || savingModel} onOpenChange={open => { if (!open) close(); }} className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-4 max-sm:p-0">
+  return <Modal.Backdrop isOpen isDismissable={!busy && !switchingWorkspace && !savingModel} isKeyboardDismissDisabled={busy || switchingWorkspace || savingModel} onOpenChange={open => { if (!open) close(); }} className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 max-sm:p-0">
     <Modal.Container placement="center" scroll="inside" size="lg" className="pointer-events-none flex h-full w-full min-w-0 max-w-[560px] flex-col items-center justify-center p-0 max-sm:max-w-none">
       <Modal.Dialog aria-label="初始化砚叙" className="pointer-events-auto flex max-h-[92dvh] w-full min-w-0 flex-col overflow-hidden rounded-window bg-surface p-0 text-ink shadow-overlay outline-none max-sm:h-dvh max-sm:max-h-dvh max-sm:rounded-none">
         <Modal.Header className="shrink-0 border-b border-line px-6 pb-5 pt-6 max-sm:px-4">

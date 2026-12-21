@@ -27,7 +27,7 @@
 - 从新 DMG 替换本机安装应用，严格签名校验与同一真实流程再次通过；旧应用完整保存在 `build/early-access-20261104/installed-app-before-first-run-fix/Yanxu Story.app`。作者 userData、工作区和 Provider 配置未删除/重置；通过标准应用启动重新打开，等待作者选择工作区。
 - 原 9a 下载目录保留为 `build/early-access-20261104/packages-before-first-run-fix-a148e813/`，同名 `packages/` 只放修复后的包。
 
-修复提交：`ed6db43e575defe34e2a84e02dca4beef34b093f`。[原生构建 41807532912](https://github.com/SZWzz/yanxu-story/actions/runs/41807532912)。作者 main/HEAD/暂存区保持原状，无真实模型请求，8765 开发 Web 服务继续保持关闭。
+修复提交：`ed6db43e575defe34e2a84e02dca4beef34b093f`。[原生构建 41807532912](https://github.com/SZWzz/yanxu-story/actions/runs/41807532912)。作者 main/HEAD/暂存区保持原状，无真实模型请求，当时 8765 临时验证 Web 服务（非默认端口）继续保持关闭。
 
 
 最终原生 CI：Linux x64、Windows x64、macOS arm64/x64 四个 job 全部 success；每个目标均执行了真实 renderer 首次确认、OS 对话框响应夹具、正常 IPC 选择临时工作区和保存后重启恢复。该测试未使用自动工作区 smoke hook。见[CI 状态](../evidence/desktop-first-run-2026-11-04/ci-run.json)。

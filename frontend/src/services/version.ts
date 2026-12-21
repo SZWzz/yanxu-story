@@ -34,22 +34,9 @@ export type RevisionResult =
   | Unauthorized
   | Failure;
 
-const BASE = '/api/story/chapters';
+import { sendJson as send } from './httpClient';
 
-async function send(method: string, url: string): Promise<
-  { response: Response; payload: unknown } | Failure | Unauthorized
-> {
-  let response: Response;
-  try {
-    response = await fetch(url, { method, credentials: 'same-origin' });
-  } catch (error) {
-    if ((error as Error)?.name === 'AbortError') throw error;
-    return { kind: 'failed', detail: 'network' };
-  }
-  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
-  const payload: unknown = await response.json().catch(() => null);
-  return { response, payload };
-}
+const BASE = '/api/story/chapters';
 
 function revisionOf(value: unknown): ChapterRevisionRow | null {
   const body = value as Record<string, unknown> | null;

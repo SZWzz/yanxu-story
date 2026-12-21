@@ -52,7 +52,7 @@ export interface ContextUsage {
  */
 const MODEL_CELL_WIDTH = 'w-[clamp(7.5rem,20vw,12rem)]';
 
-const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * 8;
+const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * 8.5;
 const PROMPT_HEIGHT_FALLBACK_PX = 160;
 
 function resizePromptTextarea(textarea: HTMLTextAreaElement) {
@@ -81,8 +81,11 @@ export interface PromptBarProps {
   onSubmit: (value: string) => void;
   /** The current running turn; when present the send button becomes its stop control. */
   onStop?: () => void;
+  /** Optional interrupt-and-send when the author types a new directive while running. */
+  onStopAndSend?: () => void;
   stopLabel?: string;
   stopping?: boolean;
+  onDropFiles?: (files: File[]) => void;
   contexts: readonly ComposerContext[];
   onRemoveContext: (id: string) => void;
   autocompleteItems?: readonly ComposerAutocompleteItem[];
@@ -130,8 +133,10 @@ export function PromptBar({
   onChange,
   onSubmit,
   onStop,
+  onStopAndSend,
   stopLabel = '中止',
   stopping = false,
+  onDropFiles,
   contexts,
   onRemoveContext,
   autocompleteItems = [],
@@ -159,9 +164,10 @@ export function PromptBar({
   submitting = false,
   retryPending = false,
   error = null,
-  placeholder = '说明这一次想推进什么',
+  placeholder = '说明这一次想推进什么（输入 @ 引用资料，/ 切换工作流或目标）',
   focusToken = 0,
 }: PromptBarProps) {
+  const [draggingFiles, setDraggingFiles] = useState(false);
   const canSend = !disabled && !submitting && !onStop && (
     retryPending || value.trim().length > 0 || canSubmitWithoutText
   );
@@ -318,12 +324,42 @@ export function PromptBar({
 
   return (
     <>
-    <div className="flex shrink-0 flex-col gap-2 rounded-window bg-surface p-2.5 shadow-card" data-testid="composer">
+    <div
+      className={cn(
+        'flex shrink-0 flex-col gap-2 rounded-window bg-surface p-2.5 shadow-card transition-shadow duration-200 focus-within:shadow-raised',
+        draggingFiles && 'ring-2 ring-accent',
+      )}
+      data-testid="composer"
+      onDragOver={(event) => {
+        if (!onDropFiles || attachDisabled) return;
+        if (!event.dataTransfer?.types?.includes('Files')) return;
+        event.preventDefault();
+        setDraggingFiles(true);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setDraggingFiles(false);
+        }
+      }}
+      onDrop={(event) => {
+        if (!onDropFiles || attachDisabled) return;
+        const files = [...(event.dataTransfer?.files ?? [])];
+        setDraggingFiles(false);
+        if (!files.length) return;
+        event.preventDefault();
+        onDropFiles(files);
+      }}
+    >
+      {draggingFiles ? (
+        <p role="status" className="flex items-center gap-2 rounded-control border border-dashed border-accent bg-accent-tint/60 px-3 py-2 text-ui font-medium text-accent-ink">
+          松开即可导入 .md 文档到资料库，或附加 .zip Skill 包
+        </p>
+      ) : null}
       {contexts.length > 0 && (
         <ul className="flex flex-wrap gap-2" aria-label="本次请求的上下文">
           {contexts.map((context) => (
             <li key={context.id}>
-              <span className="inline-flex items-center gap-1 rounded-chip bg-inset py-0.5 pr-1 pl-2 text-ui text-ink-2">
+              <span className="inline-flex items-center gap-1 rounded-chip border border-line-soft bg-inset py-0.5 pr-1 pl-2 text-ui text-ink-2">
                 {context.label}
                 <button
                   type="button"
@@ -420,7 +456,15 @@ export function PromptBar({
         <div className="flex min-w-0 items-center gap-2">
             {leading}
             {onAttach && (
-              <Button variant="quiet" size="xs" className="size-7 rounded-full p-0" onClick={onAttach} disabled={attachDisabled} aria-label="添加附件">
+              <Button
+                variant="quiet"
+                size="xs"
+                className="size-7 rounded-full border border-line-soft bg-inset/60 p-0 hover:border-line hover:bg-hover"
+                onClick={onAttach}
+                disabled={attachDisabled}
+                aria-label="添加附件"
+                title="上传文档 (.md) 或 Skill 包 (.zip)"
+              >
               <Plus className="size-4" aria-hidden />
             </Button>
           )}
@@ -433,7 +477,7 @@ export function PromptBar({
         <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
         {/* 模型那一格是**一个控件**：值写在它身上，按下去打开模型设置。
             以前“值”与“按钮”是两格，输入区于是多出一格永远重复的“模型设置”。 */}
-        <span className="group/context-ring relative mr-1 inline-grid size-6 shrink-0 place-items-center">
+        <span className="group/context-ring relative mr-1 inline-grid size-7 shrink-0 place-items-center rounded-full transition-colors hover:bg-hover">
             <span
               role="progressbar"
               aria-label="上下文使用"
@@ -443,27 +487,33 @@ export function PromptBar({
               aria-valuetext={contextUsageLabel}
               aria-describedby={contextUsageTooltipId}
               tabIndex={0}
-              className="grid size-6 place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="grid size-7 place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
-              <svg className="size-6 -rotate-90" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <svg className="size-5 -rotate-90" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <circle
                   cx="12"
                   cy="12"
-                  r="8"
-                  strokeWidth="4"
+                  r="8.5"
+                  strokeWidth="2.5"
                   stroke="var(--line-strong)"
+                  strokeDasharray={contextRatio === null ? '2.5 2.5' : undefined}
                 />
                 <circle
                   cx="12"
                   cy="12"
-                  r="8"
-                  strokeWidth="7"
+                  r="8.5"
+                  strokeWidth="2.5"
                   strokeLinecap="round"
                   strokeDasharray={CONTEXT_RING_CIRCUMFERENCE}
                   strokeDashoffset={CONTEXT_RING_CIRCUMFERENCE * (1 - (contextRatio ?? 0))}
+                  opacity={contextRatio !== null && contextRatio > 0 ? 1 : 0}
                   className={cn(
-                    'stroke-current transition-[stroke-dashoffset] duration-200 motion-reduce:transition-none',
-                    contextRatio !== null && contextRatio > 0.6 ? 'text-orange' : 'text-accent',
+                    'stroke-current transition-[stroke-dashoffset,opacity] duration-200 motion-reduce:transition-none',
+                    contextRatio !== null && contextRatio >= 0.85
+                      ? 'text-red'
+                      : contextRatio !== null && contextRatio > 0.6
+                        ? 'text-orange'
+                        : 'text-accent',
                   )}
                 />
               </svg>
@@ -471,9 +521,41 @@ export function PromptBar({
             <span
               id={contextUsageTooltipId}
               role="tooltip"
-              className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-max max-w-[min(80vw,24rem)] -translate-x-1/2 whitespace-pre-line rounded-control bg-ink px-2.5 py-1.5 text-[11px] leading-snug text-surface opacity-0 shadow-raised transition-opacity duration-150 group-hover/context-ring:opacity-100 group-focus-within/context-ring:opacity-100"
+              className="pointer-events-none absolute right-0 bottom-full z-50 mb-2 flex w-max max-w-[min(80vw,20rem)] flex-col gap-1 rounded-card bg-surface px-3 py-2 text-meta leading-snug text-ink opacity-0 shadow-raised transition-opacity duration-150 group-hover/context-ring:opacity-100 group-focus-within/context-ring:opacity-100"
             >
-              {contextUsageLabel}
+              <span className="flex items-center justify-between gap-3">
+                <span className="font-medium text-ink">上下文用量</span>
+                {contextPercent !== null ? (
+                  <span
+                    className={cn(
+                      'font-mono font-semibold tabular-nums',
+                      contextRatio !== null && contextRatio >= 0.85
+                        ? 'text-red'
+                        : contextRatio !== null && contextRatio > 0.6
+                          ? 'text-orange'
+                          : 'text-accent-ink',
+                    )}
+                  >
+                    {contextPercent}%
+                  </span>
+                ) : null}
+              </span>
+              {contextRatio !== null ? (
+                <span className="block h-1 w-full overflow-hidden rounded-full bg-inset" aria-hidden="true">
+                  <span
+                    className={cn(
+                      'block h-full rounded-full transition-[width] duration-200',
+                      contextRatio >= 0.85
+                        ? 'bg-red'
+                        : contextRatio > 0.6
+                          ? 'bg-orange'
+                          : 'bg-accent',
+                    )}
+                    style={{ width: `${Math.max(4, contextPercent ?? 0)}%` }}
+                  />
+                </span>
+              ) : null}
+              <span className="whitespace-pre-line text-ink-2 tabular-nums">{contextUsageLabel}</span>
             </span>
         </span>
         {onOpenModelPicker ? (
@@ -490,17 +572,32 @@ export function PromptBar({
               tabIndex={modelPickerPopoverOpen ? -1 : undefined}
               aria-label={`选择模型，当前模型 ${modelSummary.fullLabel ?? modelSummary.label}`}
               title={modelSummary.fullLabel ?? modelSummary.label}
-              className={cn(MODEL_CELL_WIDTH, 'justify-between', modelPickerPopoverOpen && 'invisible pointer-events-none')}
+              className={cn(
+                MODEL_CELL_WIDTH,
+                'h-7 justify-between gap-2 rounded-full border border-line-soft bg-inset/60 px-2.5 hover:border-line hover:bg-hover',
+                modelPickerPopoverOpen && 'invisible pointer-events-none',
+              )}
             >
-              <span
-                data-testid="model-summary"
-                role="status"
-                aria-labelledby="composer-model-label"
-                className={cn('min-w-0 flex-1 truncate text-left', SUMMARY_TONE[modelSummary.tone])}
-              >
-                {modelSummary.label}
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className={cn('size-1.5 shrink-0 rounded-full', {
+                    'bg-accent': modelSummary.tone === 'ok',
+                    'bg-orange': modelSummary.tone === 'warn',
+                    'bg-red': modelSummary.tone === 'error',
+                    'bg-ink-3': modelSummary.tone === 'neutral',
+                  })}
+                />
+                <span
+                  data-testid="model-summary"
+                  role="status"
+                  aria-labelledby="composer-model-label"
+                  className={cn('min-w-0 flex-1 truncate text-left font-medium', SUMMARY_TONE[modelSummary.tone])}
+                >
+                  {modelSummary.label}
+                </span>
               </span>
-              <NavArrowDown className="size-4 shrink-0" aria-hidden />
+              <NavArrowDown className="size-3.5 shrink-0 text-ink-3" aria-hidden />
             </Button>
             {modelPickerPopoverOpen ? (
               <Suspense fallback={<span role="status" className="sr-only">正在打开模型选择器…</span>}>
@@ -519,20 +616,45 @@ export function PromptBar({
             size="xs"
             onClick={onOpenSettings}
             aria-label="打开模型设置"
-            className={cn(MODEL_CELL_WIDTH, 'justify-between')}
+            className={cn(
+              MODEL_CELL_WIDTH,
+              'h-7 justify-between gap-2 rounded-full border border-line-soft bg-inset/60 px-2.5 hover:border-line hover:bg-hover',
+            )}
           >
-            <span
-              data-testid="model-summary"
-              role="status"
-              aria-labelledby="composer-model-label"
-              className={cn('min-w-0 flex-1 truncate text-left', SUMMARY_TONE[modelSummary.tone])}
-            >
-              {modelSummary.label}
+            <span className="flex min-w-0 flex-1 items-center gap-2">
+              <span
+                aria-hidden="true"
+                className={cn('size-1.5 shrink-0 rounded-full', {
+                  'bg-accent': modelSummary.tone === 'ok',
+                  'bg-orange': modelSummary.tone === 'warn',
+                  'bg-red': modelSummary.tone === 'error',
+                  'bg-ink-3': modelSummary.tone === 'neutral',
+                })}
+              />
+              <span
+                data-testid="model-summary"
+                role="status"
+                aria-labelledby="composer-model-label"
+                className={cn('min-w-0 flex-1 truncate text-left font-medium', SUMMARY_TONE[modelSummary.tone])}
+              >
+                {modelSummary.label}
+              </span>
             </span>
-            <NavArrowDown className="size-4 shrink-0" aria-hidden />
+            <NavArrowDown className="size-3.5 shrink-0 text-ink-3" aria-hidden />
           </Button>
         )}
 
+          {onStop && onStopAndSend && value.trim().length > 0 ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="h-7 rounded-full"
+              onClick={onStopAndSend}
+              disabled={stopping || disabled}
+            >
+              中止并改发
+            </Button>
+          ) : null}
           <Button
           variant={onStop ? 'danger' : 'accent'}
             size="sm"

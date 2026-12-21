@@ -3,21 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
   BackgroundVariant,
-  Handle,
   MarkerType,
-  Position,
   ReactFlow,
-  useNodesInitialized,
   useNodesState,
-  useReactFlow,
-  useStore,
   type Connection,
-  type Edge,
-  type Node,
-  type NodeProps,
 } from '@xyflow/react';
 import { Label, SearchField, ToggleButton, ToggleButtonGroup } from '@heroui/react';
-import { NavArrowDown } from 'iconoir-react';
 import './story-graph.css';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { Button } from '../../components/ui/Button';
@@ -26,10 +17,8 @@ import {
   createRelationship,
   fetchRelationTypes,
   fetchStoryGraph,
-  type StoryGraphEdge,
   type StoryGraphNode,
   type StoryGraphProjection,
-  type StoryGraphWithheld,
   type StoryRelationTypeOption,
 } from '../../services/story';
 import { cn } from '../../lib/utils';
@@ -40,371 +29,46 @@ import {
   storyRelationTypeLabel,
 } from '../story/storyLabels';
 import { GraphTimelineView } from './GraphTimelineView';
-import { GRAPH_NODE_MAX_WIDTH, estimateNodeWidth, layoutGraph } from './graphLayout';
+import { estimateNodeWidth, layoutGraph } from './graphLayout';
 import {
-  ENTITY_KIND_LEGEND,
-  matchNode,
-  edgeFamilyLabel,
   edgeLabel,
   edgeVisual,
   entityKindGlyphClass,
+  matchNode,
   normalizeFamily,
-  structuralNodeClass,
 } from './graphVisuals';
 import { useThemeStore } from '../../state/theme';
-
-/**
- * 图谱工作面：同一个投影的三种读法（全项目 / 按视角人物 / 焦点邻域）。
- *
- * 三条不能糊的界线：
- * 1. 全量图与 POV 图**不分页** —— 后端只对焦点邻域给 `page`，所以这里也只在焦点态说上限；
- * 2. 侧栏的「它指向 / 谁指向它」是把这一次响应里的 edges 按方向筛一遍，没有第二条接口；
- * 3. 受限记录（`withheld`）留在图上，画成虚线槽＋「身份未披露」。藏起来会让作者以为那条资料
- *    不存在，而事实是它存在、只是这个名字在这个视角里还没披露。
- */
-
-type RangeMode = 'full' | 'pov';
-type ReadState<T> =
-  | { kind: 'loading' }
-  | { kind: 'ready'; value: T }
-  | { kind: 'failed'; message: string };
-
-type Focus = Pick<StoryGraphNode, 'id' | 'type' | 'label'>;
-
-const CANVAS_WIDTH = 880;
-const GRAPH_LAYOUT_STORAGE_PREFIX = 'storyide:graph-layout:v1:';
-const EMPTY_GRAPH_NODES: StoryGraphNode[] = [];
-const EMPTY_GRAPH_EDGES: StoryGraphEdge[] = [];
-const EMPTY_WITHHELD: StoryGraphWithheld[] = [];
-/** 力导向布图的迭代次数：固定值 ⇒ 同一张图每次落点相同（量具要的是可重复，不是随机好看）。 */
-
-type CanvasPosition = { x: number; y: number };
-type StoredGraphPositions = { projectId: string; positions: Record<string, CanvasPosition> };
-type FlowGraphNodeData = {
-  selectionKey: string;
-  storageKey: string;
-  label: string;
-  kind: string;
-  /** 原始类别（`character` / `place`…），着色用它；`kind` 是给作者看的中文。 */
-  rawKind: string;
-  nodeType: string;
-  /** 焦点邻域的中心：不标出来，作者分不清这是"以谁为中心"的那张图。 */
-  isFocus: boolean;
-  status: string;
-  withheld: boolean;
-  isConnectionSource: boolean;
-  canConnect: boolean;
-};
-type FlowGraphNode = Node<FlowGraphNodeData, 'storyGraphNode'>;
-type FlowGraphEdge = Edge<{ withheld: boolean }>;
-
-function readGraphPositions(projectId: string): Record<string, CanvasPosition> {
-  try {
-    const raw = window.localStorage.getItem(`${GRAPH_LAYOUT_STORAGE_PREFIX}${projectId}`);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    return Object.fromEntries(Object.entries(parsed).flatMap(([key, value]) => {
-      if (!value || typeof value !== 'object') return [];
-      const position = value as Partial<CanvasPosition>;
-      return Number.isFinite(position.x) && Number.isFinite(position.y)
-        ? [[key, { x: position.x as number, y: position.y as number }]]
-        : [];
-    }));
-  } catch {
-    return {};
-  }
-}
-
-function writeGraphPositions(projectId: string, positions: Record<string, CanvasPosition>) {
-  try {
-    window.localStorage.setItem(`${GRAPH_LAYOUT_STORAGE_PREFIX}${projectId}`, JSON.stringify(positions));
-  } catch {
-    // Layout persistence is a convenience; a disabled/full storage must not block graph editing.
-  }
-}
-
-function clearGraphPositions(projectId: string) {
-  try {
-    window.localStorage.removeItem(`${GRAPH_LAYOUT_STORAGE_PREFIX}${projectId}`);
-  } catch {
-    // Keep the in-memory reset available if browser storage is unavailable.
-  }
-}
-
-const TYPE_LABEL: Record<StoryGraphNode['type'], string> = {
-  entity: '资料',
-  chapter: '章节',
-  thread: '故事线',
-};
-
-/** 只有这三种是真的节点；「事实」在图里是边，不是节点，所以不在这里假装有个开关。 */
-const GRAPH_NODE_TYPES: readonly StoryGraphNode['type'][] = ['entity', 'chapter', 'thread'];
-/** 画布最多画这么多点。超出按关联数取前 N，并在工具栏下面说明截掉了多少。 */
-const GRAPH_NODE_RENDER_CAP = 120;
-
-/** 受限存根只报 record_type 字符串；认识的才翻成中文，其余原样说。 */
-function recordTypeLabel(recordType: string) {
-  return TYPE_LABEL[recordType as StoryGraphNode['type']] ?? recordType;
-}
-
-const REASON_LABEL: Record<string, string> = {
-  not_disclosed_in_scope: '这个身份在读者进度里还没披露。',
-  story_time_not_reached: '故事时点还没走到这里。',
-  pov_limited: '这条资料只有名单里点名的人能用。',
-};
-
-function nodeKey(node: { id: string; type: string }) {
-  return `${node.type}:${node.id}`;
-}
-
-/**
- * 类型与状态的中文只从 `storyLabels.ts` 取（2026-11-23 审计 P1-1）。
- *
- * 这里原来自己维护一份 `KIND_LABEL` / `STATUS_LABEL`，与规范表漂移后
- * `world_rule` / `faction` / `planned` / `completed` 都原样显示成英文。
- * 两份表就是两个真相 —— 现在只剩一份。
- */
-function kindLabel(node: StoryGraphNode) {
-  if (node.type !== 'entity') return TYPE_LABEL[node.type];
-  const kind = node.kind ?? '';
-  return kind === '' ? '资料' : storyEntityKindLabel(kind);
-}
-
-function statusLabel(status: string) {
-  return storyGraphStatusLabel(status);
-}
-
-function StoryGraphCanvasNode({ data, selected }: NodeProps<FlowGraphNode>) {
-  return (
-    <div className="relative">
-      <Handle
-        id="target"
-        type="target"
-        position={Position.Left}
-        isConnectable={data.canConnect}
-        aria-label={`连接到${data.label}`}
-        data-testid={data.canConnect ? 'graph-connectable-handle' : undefined}
-        className={cn(
-          '!size-2 !border-2 !border-surface !bg-accent',
-          !data.canConnect && '!pointer-events-none !opacity-0',
-        )}
-      />
-      <button
-        type="button"
-        aria-pressed={selected}
-        title={`${data.label} · ${data.kind} · ${data.status}`}
-        style={{ maxWidth: GRAPH_NODE_MAX_WIDTH }}
-        data-kind={data.kind}
-        data-node-type={data.nodeType}
-        data-focus={data.isFocus ? 'true' : undefined}
-        className={cn(
-          'flex h-7 items-center gap-1 rounded-control border px-2.5 text-ui whitespace-nowrap transition-colors',
-          data.withheld && 'border-dashed',
-          data.isConnectionSource && 'ring-2 ring-accent/40',
-          data.isFocus && !selected && 'ring-2 ring-accent/50',
-          selected
-            ? 'border-accent bg-accent-tint text-accent-ink'
-            : data.withheld
-              ? 'border-line-strong bg-surface text-ink-3 hover:text-ink-2'
-              : cn('border-line-strong hover:bg-hover', structuralNodeClass(data.nodeType)),
-        )}
-      >
-        <span
-          aria-hidden
-          className={cn(
-            'shrink-0',
-            data.withheld
-              ? 'size-1.5 rounded-full border border-dashed border-line-strong'
-              : entityKindGlyphClass(data.rawKind),
-          )}
-        />
-        <span className="min-w-0 truncate">{data.label}</span>
-      </button>
-      <Handle
-        id="source"
-        type="source"
-        position={Position.Right}
-        isConnectable={data.canConnect}
-        aria-label={`从${data.label}连接`}
-        data-testid={data.canConnect ? 'graph-connectable-handle' : undefined}
-        className={cn(
-          '!size-2 !border-2 !border-surface !bg-accent',
-          !data.canConnect && '!pointer-events-none !opacity-0',
-        )}
-      />
-    </div>
-  );
-}
-
-const graphNodeTypes = { storyGraphNode: StoryGraphCanvasNode };
-
-function graphMotionDuration(duration: number): number {
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 0 : duration;
-}
-
-/**
- * 图例。画布上现在有三类连接、五种资料类别和两种结构节点，没有这一行就只能猜。
- * 保持一行、11px：它是"读图的注脚"，不是第二个工具栏。
- */
-function GraphLegend() {
-  // 图例默认展开（第一次读图需要它），但作者可以收起把 24px 还给画布。
-  // 以前它固定占三行：说明文字比图本身还吵（2026-12-13 评审 P2）。
-  const [open, setOpen] = useState(true);
-  return (
-    <div
-      data-testid="graph-legend"
-      aria-label="图谱图例"
-      className="flex min-h-6 shrink-0 flex-col gap-1 text-meta text-ink-3"
-    >
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-label={open ? '收起图例' : '展开图例'}
-        onClick={() => setOpen((value) => !value)}
-        className="flex w-fit items-center gap-1 rounded-chip px-1 text-meta text-ink-3 hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-      >
-        图例
-        <NavArrowDown
-          aria-hidden
-          className={cn('size-3 transition-transform', open && 'rotate-180')}
-        />
-      </button>
-      {open ? (
-      <div className="-mx-1 flex min-h-6 items-center gap-x-4 overflow-x-auto px-1 whitespace-nowrap [scrollbar-width:none]">
-      <span className="flex items-center gap-1">
-        <svg aria-hidden width="18" height="6" viewBox="0 0 18 6">
-          <line x1="0" y1="3" x2="18" y2="3" stroke="var(--story-graph-edge)" strokeWidth="1.6" />
-        </svg>
-        {edgeFamilyLabel('relationship')}
-      </span>
-      <span className="flex items-center gap-1">
-        <svg aria-hidden width="18" height="6" viewBox="0 0 18 6">
-          <line x1="0" y1="3" x2="18" y2="3" stroke="var(--story-graph-fact)" strokeWidth="1.6" strokeDasharray="3 3" />
-        </svg>
-        {edgeFamilyLabel('fact')}
-      </span>
-      <span className="flex items-center gap-1">
-        <svg aria-hidden width="18" height="6" viewBox="0 0 18 6">
-          <line x1="0" y1="3" x2="18" y2="3" stroke="var(--story-graph-thread)" strokeWidth="2" />
-        </svg>
-        {edgeFamilyLabel('thread')}
-      </span>
-      <span className="flex items-center gap-1">
-        <svg aria-hidden width="18" height="6" viewBox="0 0 18 6">
-          <line x1="0" y1="3" x2="18" y2="3" stroke="var(--story-graph-edge)" strokeWidth="1.6" strokeDasharray="6 4" />
-        </svg>
-        身份未披露
-      </span>
-      <span className="flex shrink-0 items-center gap-x-3">
-        {ENTITY_KIND_LEGEND.map((entry) => (
-          <span key={entry.label} className="flex items-center gap-1">
-            <span aria-hidden className={cn('shrink-0', entityKindGlyphClass(entry.kind))} />
-            {entry.label}
-          </span>
-        ))}
-      </span>
-      <span className="flex items-center gap-1">
-        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-ink-2" />
-        章节（灰底）
-      </span>
-      <span className="flex items-center gap-1">
-        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-accent-ink" />
-        故事线（青底）
-      </span>
-      </div>
-      ) : null}
-    </div>
-  );
-}
-
-function GraphCanvasControls({ onResetLayout }: { onResetLayout: () => void }) {
-  const { fitView, zoomIn, zoomOut } = useReactFlow<FlowGraphNode, FlowGraphEdge>();
-  return (
-    <div
-      role="group"
-      aria-label="画布缩放与布局"
-      className="absolute bottom-3 left-3 z-10 flex items-center gap-1 rounded-control border border-line bg-surface/95 p-1 shadow-card backdrop-blur"
-    >
-      <Button size="xs" variant="ghost" aria-label="放大图谱" title="放大" onClick={() => { void zoomIn({ duration: graphMotionDuration(140) }); }}>
-        +
-      </Button>
-      <Button size="xs" variant="ghost" aria-label="缩小图谱" title="缩小" onClick={() => { void zoomOut({ duration: graphMotionDuration(140) }); }}>
-        −
-      </Button>
-      <Button size="xs" variant="ghost" aria-label="适配画布" title="适配画布" onClick={() => { void fitView({ padding: 0.18, maxZoom: 1.25, duration: graphMotionDuration(180) }); }}>
-        适配
-      </Button>
-      <span aria-hidden className="mx-1 h-4 w-px bg-line-strong" />
-      <Button size="xs" variant="ghost" aria-label="重置节点布局" title="重置节点布局" onClick={onResetLayout}>
-        重置布局
-      </Button>
-    </div>
-  );
-}
-
-function FitGraphOnScope({ scopeKey, nodeCount, locateRequest }: {
-  scopeKey: string; nodeCount: number; locateRequest: { id: string; token: number } | null;
-}) {
-  const { fitView, getNodes, getViewport } = useReactFlow<FlowGraphNode, FlowGraphEdge>();
-  const width = useStore((state) => state.width);
-  const height = useStore((state) => state.height);
-  const nodesInitialized = useNodesInitialized();
-  const fittedScope = useRef<string | null>(null);
-  const fittedSize = useRef<{ width: number; height: number } | null>(null);
-  const locatedRequest = useRef<typeof locateRequest>(null);
-  useEffect(() => {
-    if (!nodesInitialized || nodeCount === 0 || !width || !height) return;
-    // 等节点量测和响应式布局稳定；小幅尺寸变化保留平移，大幅缩放重新适配。
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => {
-        const nodes = getNodes(), selected = nodes.filter((node) => node.selected);
-        if (locateRequest && locatedRequest.current !== locateRequest && nodes.some(node => node.id === locateRequest.id)) {
-          locatedRequest.current = locateRequest;
-          fittedScope.current = scopeKey;
-          fittedSize.current = { width, height };
-          void fitView({ nodes: [{ id: locateRequest.id }], padding: 0.3, minZoom: 1, maxZoom: 1.25, duration: graphMotionDuration(160) });
-          return;
-        }
-        const { x, y, zoom } = getViewport();
-        const visible = (node: FlowGraphNode, whole: boolean) => {
-          const left = node.position.x * zoom + x, top = node.position.y * zoom + y;
-          const right = left + (node.measured?.width ?? 120) * zoom;
-          const bottom = top + (node.measured?.height ?? 28) * zoom;
-          return whole ? left >= 0 && right <= width && top >= 0 && bottom <= height : right > 0 && left < width && bottom > 0 && top < height;
-        };
-        const sameScope = fittedScope.current === scopeKey;
-        const prior = fittedSize.current;
-        const resized = prior !== null && (
-          Math.abs(width / prior.width - 1) >= 0.25 || Math.abs(height / prior.height - 1) >= 0.25
-        );
-        if (sameScope && !resized && (selected.length ? selected.every(node => visible(node, true)) : nodes.some(node => visible(node, false)))) return;
-        fittedScope.current = scopeKey;
-        fittedSize.current = { width, height };
-        // 窗口变化后以作者选中的节点为阅读锚点，避免全图适配把文字压到几像素。
-        // 只调整视口；节点坐标和持久化布局保持原值。
-        const anchor = selected[0];
-        const selectionMinZoom = anchor ? Math.max(0.25, Math.min(
-          1,
-          (width - 24) / (anchor.measured?.width ?? 120),
-          (height - 24) / (anchor.measured?.height ?? 28),
-        )) : 1;
-        void fitView({
-          ...(sameScope && selected.length ? { nodes: selected, minZoom: selectionMinZoom } : {}),
-          padding: 0.18, maxZoom: 1.25, duration: graphMotionDuration(160),
-        });
-      });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [fitView, getNodes, getViewport, width, height, locateRequest, nodeCount, nodesInitialized, scopeKey]);
-  return null;
-}
-
-function failureMessage(result: { kind: string; message?: string; detail?: string }) {
-  if (result.kind === 'unauthorized') return '登录状态已失效';
-  if (result.kind === 'not-found') return '焦点资料已不存在，请重新选择。';
-  if (result.kind === 'refused') return result.message ?? '服务端拒绝了这次读取。';
-  return result.detail ?? '未知错误';
-}
+import {
+  CANVAS_WIDTH,
+  EMPTY_GRAPH_EDGES,
+  EMPTY_GRAPH_NODES,
+  EMPTY_WITHHELD,
+  FitGraphOnScope,
+  GRAPH_NODE_RENDER_CAP,
+  GRAPH_NODE_TYPES,
+  GraphCanvasControls,
+  GraphLegend,
+  TYPE_LABEL,
+  clearGraphPositions,
+  failureMessage,
+  graphNodeTypes,
+  kindLabel,
+  nodeKey,
+  readGraphPositions,
+  recordTypeLabel,
+  writeGraphPositions,
+  type FlowGraphEdge,
+  type FlowGraphNode,
+  type Focus,
+  type RangeMode,
+  type ReadState,
+  type StoredGraphPositions,
+} from './graphCanvasParts';
+import {
+  GraphListView,
+  NodeDetail,
+  WithheldDetail,
+} from './GraphInspectorPanels';
 
 export function StoryGraphWorkspace({
   projectId,
@@ -713,7 +377,7 @@ export function StoryGraphWorkspace({
         nodeKey(node),
         node.label,
         kindLabel(node),
-        statusLabel(node.status),
+        storyGraphStatusLabel(node.status),
         false,
         node.type === 'entity',
         node.type,
@@ -804,9 +468,10 @@ export function StoryGraphWorkspace({
     }];
   }), [highlightedNodeKeys, projectId, relationLabels, selectedNode, showAllLabels, visibleEdges, visibleKeys, withheldKeys]);
 
-  const relationTypeOptions = relationTypes.kind === 'ready'
-    ? relationTypes.value.filter((type) => type.active !== false)
-    : [];
+  const relationTypeOptions = useMemo(
+    () => (relationTypes.kind === 'ready' ? relationTypes.value.filter((type) => type.active !== false) : []),
+    [relationTypes],
+  );
   const canEditConnections = range === 'full'
     && focus === null
     && graph !== null
@@ -1366,7 +1031,7 @@ export function StoryGraphWorkspace({
               }}
               nodesConnectable={connectMode && canEditConnections}
               nodesDraggable
-              nodesFocusable
+              nodesFocusable={false}
               edgesFocusable={false}
               elementsSelectable={false}
               panOnDrag
@@ -1429,306 +1094,5 @@ export function StoryGraphWorkspace({
         </div>
       ) : null}
     </section>
-  );
-}
-
-/**
- * 图谱的清单读法（2026-11-22 审计 P1-4）。
- *
- * 画布是 `role="application"`：读屏用户拿不到"哪个节点连着哪个"的空间信息，
- * 键盘用户要按 Tab 逐个走 42 个节点才知道图里有什么。清单把同一份投影摊成两张表，
- * 数量、类型、关系名都来自服务端这一次的响应，不另算。
- *
- * 它**不是**第二套导航：点一条节点只是选中它并回到画布，作者接着看空间关系。
- */
-type GraphSortKey = 'name' | 'kind' | 'status' | 'degree';
-type GraphSort = { key: GraphSortKey; dir: 'asc' | 'desc' } | null;
-
-function GraphListView({
-  nodes,
-  edges,
-  withheld,
-  relationLabels,
-  sort,
-  onSortChange,
-  onSelect,
-}: {
-  nodes: StoryGraphNode[];
-  edges: StoryGraphProjection['edges'];
-  withheld: StoryGraphWithheld[];
-  relationLabels: Record<string, string>;
-  sort: GraphSort;
-  onSortChange: (next: GraphSort) => void;
-  onSelect: (key: string) => void;
-}) {
-  const labelOf = (type: string, id: string) => {
-    const node = nodes.find((row) => row.type === type && row.id === id);
-    if (node) return node.label;
-    const hidden = withheld.find((row) => row.graph_kind !== 'edge' && row.record_type === type && row.record_id === id);
-    return hidden ? '身份未披露' : id;
-  };
-  const degree = new Map<string, number>();
-  for (const edge of edges) {
-    degree.set(`${edge.source_type}:${edge.source}`, (degree.get(`${edge.source_type}:${edge.source}`) ?? 0) + 1);
-    degree.set(`${edge.target_type}:${edge.target}`, (degree.get(`${edge.target_type}:${edge.target}`) ?? 0) + 1);
-  }
-
-  /** 点同一列表头切换方向；换列时从升序开始（度数从高到低更常用，所以它反过来）。 */
-  const toggleSort = (key: GraphSortKey) => {
-    if (sort?.key === key) {
-      onSortChange({ key, dir: sort.dir === 'asc' ? 'desc' : 'asc' });
-      return;
-    }
-    onSortChange({ key, dir: key === 'degree' ? 'desc' : 'asc' });
-  };
-  const ariaSort = (key: GraphSortKey) =>
-    sort?.key === key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none';
-
-  const sortedNodes = (() => {
-    if (!sort) return nodes;
-    const factor = sort.dir === 'asc' ? 1 : -1;
-    const value = (node: StoryGraphNode) => {
-      if (sort.key === 'name') return node.label;
-      if (sort.key === 'kind') return kindLabel(node);
-      if (sort.key === 'status') return statusLabel(node.status);
-      return degree.get(nodeKey(node)) ?? 0;
-    };
-    return [...nodes].sort((left, right) => {
-      const a = value(left);
-      const b = value(right);
-      if (typeof a === 'number' && typeof b === 'number') return (a - b) * factor;
-      return String(a).localeCompare(String(b), 'zh-CN') * factor;
-    });
-  })();
-
-  /**
-   * 表头按钮。写成普通函数而不是内联组件：内联组件每次渲染都是新类型，
-   * React 会卸载重建整棵子树，`aria-sort` 与焦点都会丢。
-   */
-  const sortHeader = (label: string, sortKey: GraphSortKey, align?: 'right') => (
-    <th scope="col" aria-sort={ariaSort(sortKey)} className={`pb-1 font-normal ${align === 'right' ? 'text-right' : ''}`}>
-      <button
-        type="button"
-        onClick={() => toggleSort(sortKey)}
-        className="inline-flex min-h-8 items-center gap-1 rounded-chip px-1 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-      >
-        {label}
-        <span aria-hidden className="text-meta">{sort?.key === sortKey ? (sort.dir === 'asc' ? '↑' : '↓') : '↕'}</span>
-      </button>
-    </th>
-  );
-
-  return (
-    <div
-      data-testid="graph-list"
-      className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto rounded-card bg-surface p-4 shadow-card"
-    >
-      <section aria-label="节点清单">
-        <h2 className="text-ui font-semibold text-ink">节点 · {nodes.length}</h2>
-        <table className="mt-2 w-full table-fixed border-collapse text-ui">
-          <thead>
-            <tr className="text-left text-meta text-ink-3">
-              {sortHeader('名称', 'name')}
-              {sortHeader('类型', 'kind')}
-              {sortHeader('状态', 'status')}
-              {sortHeader('关系', 'degree', 'right')}
-            </tr>
-          </thead>
-          <tbody>
-            {sortedNodes.map((node) => {
-              const key = nodeKey(node);
-              return (
-                <tr key={key} data-testid="graph-list-node" className="border-t border-line-soft">
-                  <td className="min-w-0 py-1 pr-2">
-                    <button
-                      type="button"
-                      onClick={() => onSelect(key)}
-                      className="min-h-11 w-full min-w-0 break-words text-left text-ink hover:text-accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:min-h-8 [overflow-wrap:anywhere]"
-                    >
-                      {node.label}
-                    </button>
-                  </td>
-                  <td className="py-1 pr-2 text-ink-2">{kindLabel(node)}</td>
-                  <td className="py-1 pr-2 text-ink-3">{statusLabel(node.status)}</td>
-                  <td className="py-1 text-right font-mono text-meta text-ink-3">{degree.get(key) ?? 0}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </section>
-
-      <section aria-label="关系清单">
-        <h2 className="text-ui font-semibold text-ink">关系 · {edges.length}</h2>
-        <table className="mt-2 w-full table-fixed border-collapse text-ui">
-          <thead>
-            <tr className="text-left text-meta text-ink-3">
-              <th scope="col" className="w-[38%] pb-1 font-normal">起点</th>
-              <th scope="col" className="w-[24%] pb-1 font-normal">关系</th>
-              <th scope="col" className="w-[38%] pb-1 font-normal">终点</th>
-            </tr>
-          </thead>
-          <tbody>
-            {edges.map((edge) => (
-              <tr key={edge.id} data-testid="graph-list-edge" className="border-t border-line-soft">
-                <td className="min-w-0 py-1 pr-2 break-words text-ink [overflow-wrap:anywhere]">
-                  {labelOf(edge.source_type, edge.source)}
-                </td>
-                <td className="py-1 pr-2 text-ink-2">{edgeLabel(edge, relationLabels)}</td>
-                <td className="min-w-0 py-1 break-words text-ink [overflow-wrap:anywhere]">
-                  {labelOf(edge.target_type, edge.target)}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
-    </div>
-  );
-}
-
-function LinkList({
-  title,
-  rows,
-  direction,
-  selectedKey,
-  byKey,
-  relationLabels,
-  onSelect,
-}: {
-  title: string;
-  rows: StoryGraphProjection['edges'];
-  /** 这一段列的是本节点的出发边还是到达边；另一端就是另一头。 */
-  direction: 'out' | 'in';
-  selectedKey: string;
-  byKey: Map<string, StoryGraphNode>;
-  relationLabels: Record<string, string>;
-  onSelect: (key: string) => void;
-}) {
-  return (
-    <section>
-      <h3 className="text-ui font-medium text-ink">{title}</h3>
-      {rows.length === 0 ? (
-        <p className="mt-2 text-meta text-ink-3">没有。</p>
-      ) : (
-        <ul className="mt-2 flex flex-col gap-2">
-          {rows.map((edge) => {
-            const key = direction === 'out'
-              ? `${edge.target_type}:${edge.target}`
-              : `${edge.source_type}:${edge.source}`;
-            const node = key === selectedKey ? null : byKey.get(key) ?? null;
-            return (
-              <li key={edge.id} className="flex min-h-11 min-w-0 items-start gap-2 rounded-control bg-inset px-2.5 py-2 text-ui sm:min-h-8">
-                <button
-                  type="button"
-                  className="min-w-0 flex-1 break-words text-left text-ink [overflow-wrap:anywhere] hover:text-accent-ink"
-                  onClick={() => onSelect(key)}
-                >
-                  {node?.label ?? '身份未披露'}
-                </button>
-                <span className="shrink-0 text-meta text-ink-3">{edgeLabel(edge, relationLabels)}</span>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
-  );
-}
-
-function NodeDetail({
-  node,
-  graph,
-  outgoing,
-  incoming,
-  byKey,
-  relationLabels,
-  onSelect,
-  onFocus,
-  onOpenEntity,
-  onOpenChapter,
-}: {
-  node: StoryGraphNode;
-  graph: StoryGraphProjection;
-  outgoing: StoryGraphProjection['edges'];
-  incoming: StoryGraphProjection['edges'];
-  byKey: Map<string, StoryGraphNode>;
-  relationLabels: Record<string, string>;
-  onSelect: (key: string) => void;
-  onFocus: (node: StoryGraphNode) => void;
-  onOpenEntity: (entityId: string) => void;
-  onOpenChapter?: (chapterId: string) => void;
-}) {
-  const degree = new Set([...outgoing, ...incoming].map((edge) => edge.id)).size;
-  return (
-    <div className="flex flex-col">
-      <div className="flex h-6 items-center gap-2 text-meta text-ink-3">
-        <span aria-hidden className="size-2 shrink-0 rounded-full bg-accent" />
-        <span>选中节点</span>
-      </div>
-      <header className="mt-2 flex min-h-7 flex-wrap items-start gap-2">
-        <h2 className="min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-display font-semibold">{node.label}</h2>
-        <span className="shrink-0 rounded-chip bg-accent-tint px-2 py-0.5 text-meta text-accent-ink">{kindLabel(node)}</span>
-      </header>
-      <p className="mt-2 min-h-5 text-ui text-ink-2">{statusLabel(node.status)}</p>
-      <dl className="mt-4 grid grid-cols-[96px_minmax(0,1fr)] gap-x-4">
-        {[
-          ['关联总数', degree],
-          ['它指向', outgoing.length],
-          ['谁指向它', incoming.length],
-        ].map(([label, value]) => (
-          <div key={label} className="col-span-2 grid h-8 grid-cols-[96px_minmax(0,1fr)] items-center gap-4">
-            <dt className="text-meta text-ink-3">{label}</dt>
-            <dd className="font-mono text-meta text-ink">{value}</dd>
-          </div>
-        ))}
-      </dl>
-      <div className="mt-4 border-t border-line-soft pt-4">
-        <LinkList title="它指向" rows={outgoing} direction="out" selectedKey={nodeKey(node)} byKey={byKey} relationLabels={relationLabels} onSelect={onSelect} />
-      </div>
-      <div className="mt-3 border-t border-line-soft pt-3">
-        <LinkList title="谁指向它" rows={incoming} direction="in" selectedKey={nodeKey(node)} byKey={byKey} relationLabels={relationLabels} onSelect={onSelect} />
-      </div>
-      {graph.scope.limited ? (
-        <p className="mt-3 border-t border-line-soft pt-3 text-meta text-orange">
-          这一屏有 {graph.withheld.filter((row) => row.graph_kind !== 'edge').length} 条记录受当前范围限制，只显示形态。
-        </p>
-      ) : null}
-      <div className="mt-4 flex flex-col gap-2 border-t border-line-soft pt-4">
-        <Button className="h-8 w-full rounded-control!" size="sm" variant="accent" onClick={() => onFocus(node)}>以它为焦点看邻域</Button>
-        {node.type === 'entity' ? (
-          <Button className="h-8 w-full rounded-control! bg-field shadow-none hover:bg-hover" size="sm" variant="quiet" onClick={() => onOpenEntity(node.id)}>打开资料</Button>
-        ) : null}
-        {node.type === 'chapter' && onOpenChapter ? (
-          <Button className="h-8 w-full rounded-control! bg-field shadow-none hover:bg-hover" size="sm" variant="quiet" onClick={() => onOpenChapter(node.id)}>打开正文</Button>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-function WithheldDetail({ row, onBackToFull }: { row: StoryGraphWithheld; onBackToFull: () => void }) {
-  const reason = REASON_LABEL[row.reason ?? ''] ?? '这一条在当前范围里不下发名字与简介。';
-  return (
-    <div className="flex flex-col">
-      <div className="flex h-6 items-center gap-2 text-meta text-ink-3">
-        <span aria-hidden className="size-2 shrink-0 rounded-full border border-dashed border-line-strong" />
-        <span>选中节点</span>
-      </div>
-      <header className="mt-2 flex min-h-7 items-center gap-2">
-        <h2 className="truncate text-title font-semibold text-ink">身份未披露</h2>
-        <span className="shrink-0 rounded-chip bg-inset px-2 py-0.5 text-meta text-ink-2">{recordTypeLabel(row.record_type)}</span>
-      </header>
-      <p className="mt-3 text-ui text-ink-2">
-        能看到的只有形态：节点在图上、边在图上，但名字与简介不下发。
-      </p>
-      <section className="mt-4 border-t border-line-soft pt-4">
-        <h3 className="text-ui font-medium text-ink">为什么看不到</h3>
-        <p className="mt-1 text-ui text-ink-2">{reason}</p>
-      </section>
-      <div className="mt-4 border-t border-line-soft pt-4">
-        <Button className="h-8 w-full rounded-control!" size="sm" variant="accent" onClick={onBackToFull}>切回全项目</Button>
-      </div>
-    </div>
   );
 }

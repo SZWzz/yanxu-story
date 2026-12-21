@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .plugin_environment import site_packages_for
 from .plugin_packages import PluginManifest, parse_manifest
 from .plugin_sandbox.runtime import PluginProcess, PluginProcessError
 from .plugin_trust import PluginTrustStore
@@ -48,6 +49,8 @@ HOOK_SPECS: dict[str, HookSpec] = {
 CONTENT_HOOKS = frozenset({"on_note_create", "on_note_save", "on_note_load", "on_search"})
 # Hooks whose return value writes content back: notes:write is required to accept it.
 WRITE_HOOKS = frozenset({"on_note_create", "on_note_save"})
+MAX_CONSECUTIVE_FAILURES = 3
+_HARD_FAILURE_CODES = frozenset({"sandbox_unavailable", "windows_appcontainer_unavailable"})
 
 
 class PluginRouteError(RuntimeError):
@@ -70,18 +73,17 @@ class InstalledPlugin:
     enabled: bool = True
     process: PluginProcess | None = None
     error: str | None = None
+    consecutive_failures: int = 0
+    circuit_open: bool = False
+    integrity_broken: bool = False
 
     @property
     def running(self) -> bool:
         return self.process is not None and self.process.running
 
 
-def _site_packages_for(venv_dir: Path) -> tuple[Path, ...]:
-    candidates = [
-        *venv_dir.glob("lib/python*/site-packages"),
-        *venv_dir.glob("Lib/site-packages"),
-    ]
-    return tuple(path.resolve() for path in candidates if path.is_dir())
+def _site_packages_for(data_dir: Path) -> tuple[Path, ...]:
+    return site_packages_for(data_dir)
 
 
 def _digest(path: Path) -> str:
@@ -178,7 +180,7 @@ class PluginManager:
             manifest=manifest,
             package_dir=package_dir,
             data_dir=self.data_dir / manifest.id,
-            site_packages=_site_packages_for(self.data_dir / manifest.id / "venv"),
+            site_packages=_site_packages_for(self.data_dir / manifest.id),
             fingerprint=str(metadata.get("fingerprint") or ""),
         )
 
@@ -192,6 +194,8 @@ class PluginManager:
             fingerprint="",
             enabled=False,
             error=error,
+            circuit_open=True,
+            integrity_broken=True,
         )
 
     def _warn_legacy_files(self) -> None:
@@ -242,8 +246,12 @@ class PluginManager:
         wanted_config = self.get_settings_for(plugin)
         with self._lock:
             if plugin.process is not None and plugin.process.running:
+                notes_compatible = (
+                    wanted_notes is None
+                    or plugin.process.notes_read_dir == wanted_notes
+                )
                 if (
-                    plugin.process.notes_read_dir == wanted_notes
+                    notes_compatible
                     and plugin.process.project_id == wanted_project
                     and getattr(plugin.process, "config", {}) == wanted_config
                 ):
@@ -275,11 +283,9 @@ class PluginManager:
             try:
                 process.start()
             except PluginProcessError as exc:
-                plugin.error = str(exc)
-                plugin.process = None
+                self._record_runtime_failure(plugin, exc)
                 raise
             plugin.process = process
-            plugin.error = None
             logger.info(
                 "Plugin '%s': started (sandboxed%s)",
                 plugin.manifest.id,
@@ -287,14 +293,31 @@ class PluginManager:
             )
             return process
 
+    def _record_runtime_failure(self, plugin: InstalledPlugin, exc: PluginProcessError) -> None:
+        with self._lock:
+            if plugin.process is not None:
+                try:
+                    plugin.process.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+                plugin.process = None
+            plugin.error = str(exc)
+            plugin.consecutive_failures += 1
+            if exc.code in _HARD_FAILURE_CODES or plugin.consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                plugin.circuit_open = True
+
+    def _clear_runtime_failure(self, plugin: InstalledPlugin) -> None:
+        plugin.error = None
+        plugin.consecutive_failures = 0
+        plugin.circuit_open = False
+
     def start_all(self) -> None:
         for plugin in list(self._plugins.values()):
-            if not plugin.enabled or plugin.error:
+            if not plugin.enabled or plugin.circuit_open:
                 continue
             try:
                 self._ensure_process(plugin)
             except PluginProcessError as exc:
-                plugin.error = str(exc)
                 logger.warning("Plugin %s did not start: %s", plugin.manifest.id, exc)
 
     def stop_all(self) -> None:
@@ -311,12 +334,14 @@ class PluginManager:
 
     def enable_plugin(self, plugin_id: str) -> dict[str, Any]:
         plugin = self._require(plugin_id)
+        if plugin.integrity_broken:
+            return self.describe(plugin)
         plugin.enabled = True
+        self._clear_runtime_failure(plugin)
         self._save_state()
         try:
             self._ensure_process(plugin)
         except PluginProcessError as exc:
-            plugin.error = str(exc)
             logger.warning("Plugin %s enabled but did not start: %s", plugin_id, exc)
         return self.describe(plugin)
 
@@ -354,7 +379,7 @@ class PluginManager:
         project_id = kwargs.pop("project_id", None)
 
         for plugin in sorted(self._plugins.values(), key=lambda row: row.manifest.id):
-            if not plugin.enabled or plugin.error:
+            if not plugin.enabled or plugin.circuit_open:
                 continue
             permissions = set(plugin.manifest.permissions)
             if hook_name in CONTENT_HOOKS and "notes:read" not in permissions:
@@ -367,9 +392,10 @@ class PluginManager:
                 )
                 result = process.hook(hook_name, **kwargs)
             except PluginProcessError as exc:
-                plugin.error = str(exc)
+                self._record_runtime_failure(plugin, exc)
                 logger.warning("Plugin %s failed in %s: %s", plugin.manifest.id, hook_name, exc)
                 continue
+            self._clear_runtime_failure(plugin)
             if not isinstance(result, dict) or not result.get("handled"):
                 continue
             if not subject:
@@ -408,15 +434,17 @@ class PluginManager:
             raise PluginRouteError("plugin_not_found", 404, f"插件 {plugin_id} 不存在")
         if not plugin.enabled:
             raise PluginRouteError("plugin_disabled", 404, f"插件 {plugin_id} 已停用")
-        if plugin.error:
-            raise PluginRouteError("plugin_error", 502, plugin.error)
+        if plugin.circuit_open:
+            raise PluginRouteError("plugin_error", 502, plugin.error or f"插件 {plugin_id} 已熔断")
         try:
             process = self._ensure_process(plugin, notes_dir=notes_dir, project_id=project_id)
-            return process.route(
+            response = process.route(
                 method=method, path=path, query=query, headers=headers, body=body
             )
+            self._clear_runtime_failure(plugin)
+            return response
         except PluginProcessError as exc:
-            plugin.error = str(exc)
+            self._record_runtime_failure(plugin, exc)
             raise PluginRouteError(exc.code, 502, str(exc)) from exc
 
     # ── Settings ──────────────────────────────────────────────────────────
@@ -490,16 +518,17 @@ class PluginManager:
             raise PluginToolError("plugin_not_found", f"插件 {plugin_id} 不存在")
         if not plugin.enabled:
             raise PluginToolError("plugin_disabled", f"插件 {plugin_id} 已停用")
-        if plugin.error:
-            raise PluginToolError("plugin_error", plugin.error)
+        if plugin.circuit_open:
+            raise PluginToolError("plugin_error", plugin.error or f"插件 {plugin_id} 已熔断")
         spec = next((tool for tool in plugin.manifest.tools if tool.name == tool_name), None)
         if spec is None:
             raise PluginToolError("unknown_tool", f"插件 {plugin_id} 没有工具 {tool_name}")
         try:
             process = self._ensure_process(plugin, project_id=project_id, notes_dir=notes_dir)
             result = process.call_tool(tool_name, arguments, timeout=spec.timeout_seconds)
+            self._clear_runtime_failure(plugin)
         except PluginProcessError as exc:
-            plugin.error = str(exc)
+            self._record_runtime_failure(plugin, exc)
             raise PluginToolError(exc.code, str(exc)) from exc
         serialized = json.dumps(result, ensure_ascii=False)
         if len(serialized) > 20_000:
@@ -523,7 +552,7 @@ class PluginManager:
 
         definitions: list[Any] = []
         for plugin in sorted(self._plugins.values(), key=lambda row: row.manifest.id):
-            if not plugin.enabled or plugin.error:
+            if not plugin.enabled or plugin.circuit_open:
                 continue
             if "agent:tools" not in plugin.manifest.permissions:
                 continue

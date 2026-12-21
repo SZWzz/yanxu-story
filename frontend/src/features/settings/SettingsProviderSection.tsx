@@ -1,0 +1,264 @@
+import { useCallback, useEffect, useState } from 'react';
+
+import { Button } from '../../components/ui/Button';
+import { SegmentedControl } from '../../components/ui/SegmentedControl';
+import { ProjectNumberField } from '../../components/forms/ProjectNumberField';
+import { ProjectTextField } from '../../components/forms/ProjectTextField';
+import {
+  fetchEmbeddingSettings,
+  fetchLocalRagModels,
+  fetchRerankerSettings,
+  saveEmbeddingSettings,
+  saveRerankerSettings,
+  startLocalRagModelDownload,
+  startLocalRagModelService,
+  stopLocalRagModelService,
+  type EmbeddingSettings,
+  type LocalRagModelKind,
+  type LocalRagModelsStatus,
+  type RerankerSettings,
+} from '../../services/retrieval';
+import { LocalRagModelManagerCard } from './SettingsRetrievalSection';
+import { GroupFrame, Row, settleSave, useSettingsResource } from './settingsShared';
+
+export function ProviderGroup({
+  projectId,
+  kind,
+  active = true,
+  onDirtyChange,
+  discardToken,
+}: {
+  projectId: string;
+  kind: 'embedding' | 'reranker';
+  active?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
+  discardToken?: number;
+}) {
+  const loader = kind === 'embedding' ? fetchEmbeddingSettings : fetchRerankerSettings;
+  const { state, setState, notice, setNotice, saving, setSaving } = useSettingsResource<EmbeddingSettings | RerankerSettings>(
+    projectId,
+    loader,
+  );
+  const [apiKey, setApiKey] = useState('');
+  const [localModels, setLocalModels] = useState<LocalRagModelsStatus | null>(null);
+  const [localModelNotice, setLocalModelNotice] = useState<string | null>(null);
+  const [startingDownload, setStartingDownload] = useState(false);
+  const [startingModel, setStartingModel] = useState(false);
+  const [stoppingModel, setStoppingModel] = useState(false);
+  const shouldPollLocalModels = active && state.kind === 'ready';
+  const refreshLocalModels = useCallback(async () => {
+    const result = await fetchLocalRagModels();
+    if (result.kind === 'ok') {
+      setLocalModels(result.status);
+      setLocalModelNotice(null);
+    } else {
+      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `读取下载状态失败：${result.detail}`);
+    }
+  }, []);
+  useEffect(() => {
+    if (!shouldPollLocalModels) return;
+    void refreshLocalModels();
+    const timer = window.setInterval(() => void refreshLocalModels(), 1200);
+    return () => window.clearInterval(timer);
+  }, [refreshLocalModels, shouldPollLocalModels]);
+  const downloadModel = async (modelKind: LocalRagModelKind) => {
+    setStartingDownload(true);
+    const result = await startLocalRagModelDownload(modelKind);
+    if (result.kind === 'ok') {
+      setLocalModels(result.status);
+      setLocalModelNotice(null);
+    } else {
+      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法开始下载：${result.detail}`);
+    }
+    setStartingDownload(false);
+  };
+  const startModel = async (modelKind: LocalRagModelKind) => {
+    setStartingModel(true);
+    const result = await startLocalRagModelService(modelKind);
+    if (result.kind === 'ok') {
+      setLocalModels(result.status);
+      setLocalModelNotice(null);
+    } else {
+      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法启动本机模型：${result.detail}`);
+    }
+    setStartingModel(false);
+  };
+  const stopModel = async (modelKind: LocalRagModelKind) => {
+    setStoppingModel(true);
+    const result = await stopLocalRagModelService(modelKind);
+    if (result.kind === 'ok') {
+      setLocalModels(result.status);
+      setLocalModelNotice(null);
+    } else {
+      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法停止本机模型：${result.detail}`);
+    }
+    setStoppingModel(false);
+  };
+  // 输入框里打了字但还没保存出去，就是「有未保存的改动」——它决定切项目时会不会被拦。
+  const typedKey = apiKey.trim() !== '';
+  useEffect(() => {
+    onDirtyChange?.(typedKey);
+  }, [typedKey, onDirtyChange]);
+  useEffect(() => {
+    if (discardToken === undefined) return;
+    setApiKey('');
+  }, [discardToken]);
+  if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">读取中…</p>;
+  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">读不到：{state.message}</p>;
+  const value = state.value;
+  const isBuiltin = value.runtime === 'builtin';
+  const isLocalAdvanced = value.provider === 'local-qwen3' || value.runtime === 'local-service';
+  const save = (patch: Parameters<typeof saveEmbeddingSettings>[1]) => {
+    setSaving(true);
+    const writer = kind === 'embedding' ? saveEmbeddingSettings : saveRerankerSettings;
+    void writer(projectId, patch).then((outcome) => {
+      setSaving(false);
+      settleSave(outcome, setState, setNotice, '已保存。');
+      if (outcome.kind === 'ok') setApiKey('');
+    });
+  };
+  return (
+    <GroupFrame
+      title={kind === 'embedding' ? '向量' : '重排'}
+      notice={notice}
+    >
+      <Row label="模型来源">
+        <SegmentedControl
+          ariaLabel={kind === 'embedding' ? '向量来源' : '重排来源'}
+          options={['builtin-local', 'local-qwen3', 'remote'] as const}
+          value={value.provider === 'builtin-local' ? 'builtin-local' : isLocalAdvanced ? 'local-qwen3' : 'remote'}
+          labels={{ 'builtin-local': '默认', 'local-qwen3': '高级', remote: 'API' }}
+          onChange={(nextProvider) => save({ provider: nextProvider === 'remote' ? 'openai-compatible' : nextProvider })}
+        />
+      </Row>
+      <p className="text-meta text-ink-3">
+        选择后自动保存并生效。
+      </p>
+      {isBuiltin ? (
+        <>
+          <dl className="space-y-1 text-ui">
+            <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">模型</dt><dd>{value.model}</dd></div>
+            <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">服务地址</dt><dd>（空）</dd></div>
+            {kind === 'embedding' && 'dimensions' in value ? (
+              <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">维度</dt><dd>{value.dimensions ?? '—'}</dd></div>
+            ) : null}
+          </dl>
+          <p className="text-meta text-ink-3">
+            默认模型在本机运行，不需要密钥。
+          </p>
+        </>
+      ) : isLocalAdvanced ? (
+        <>
+          <ProjectTextField
+            ariaLabel={`${kind === 'embedding' ? '向量' : '重排'}模型`}
+            label="模型"
+            defaultValue={`${value.model} · GGUF Q4_K_M (INT4)`}
+            readOnly
+          />
+          <ProjectNumberField
+            ariaLabel={`${kind} timeout`}
+            label="超时（秒）"
+            minValue={1}
+            maxValue={120}
+            defaultValue={value.timeoutSeconds}
+            description="1–120 秒；首次加载可能更久。"
+            onBlur={(event) => {
+              const next = Number(event.target.value);
+              if (next !== value.timeoutSeconds) save({ timeoutSeconds: next });
+            }}
+          />
+          <p className="text-meta text-ink-3">
+            {kind === 'embedding'
+              ? '本机生成，不需要密钥；若重排选择 API，候选片段仍会发送给重排 API。'
+              : '本机完成，不需要密钥；若向量选择 API，文稿分段仍会发送给向量 API。'}
+          </p>
+        </>
+      ) : (
+        <>
+          <ProjectTextField
+            ariaLabel={`${kind === 'embedding' ? '向量' : '重排'}服务地址`}
+            label="服务地址（Base URL）"
+            defaultValue={value.baseUrl}
+            onBlur={(event) => {
+              if (event.target.value !== value.baseUrl) save({ baseUrl: event.target.value });
+            }}
+          />
+          <ProjectTextField
+            ariaLabel={`${kind === 'embedding' ? '向量' : '重排'}模型`}
+            label="模型"
+            defaultValue={value.model}
+            onBlur={(event) => {
+              if (event.target.value !== value.model) save({ model: event.target.value });
+            }}
+          />
+          <ProjectTextField
+            ariaLabel={`${kind === 'embedding' ? '向量' : '重排'} API 密钥`}
+            label={`API 密钥（${value.hasApiKey ? '已配置' : '未配置'}；写入后不再回显）`}
+            type="password"
+            autoComplete="off"
+            value={apiKey}
+            onChange={setApiKey}
+            onBlur={() => {
+              if (apiKey) save({ apiKey });
+            }}
+          />
+          <ProjectNumberField
+            ariaLabel={`${kind} timeout`}
+            label="超时（秒）"
+            minValue={1}
+            maxValue={120}
+            defaultValue={value.timeoutSeconds}
+            description="1–120 秒。"
+            onBlur={(event) => {
+              const next = Number(event.target.value);
+              if (next !== value.timeoutSeconds) save({ timeoutSeconds: next });
+            }}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-ui text-ink-3" title={`密钥存储：${value.secretStorage}`}>
+              密钥仅在本次服务运行期间保留，重启后需重新填写。
+            </span>
+            {value.hasApiKey ? (
+              <Button size="sm" variant="secondary" disabled={saving} onClick={() => save({ clearApiKey: true })}>
+                清除密钥
+              </Button>
+            ) : null}
+          </div>
+          <p className="text-meta text-ink-3">
+            {kind === 'embedding'
+              ? '文稿分段与查询会发送给远程服务；需要此项自己的密钥。'
+              : '候选标题与片段会发送给远程服务；需要此项自己的密钥。'}
+          </p>
+        </>
+      )}
+      {isLocalAdvanced ? (
+        <LocalRagModelManagerCard
+          kind={kind}
+          status={localModels}
+          startingDownload={startingDownload}
+          startingModel={startingModel}
+          stoppingModel={stoppingModel}
+          notice={localModelNotice}
+          onDownload={(modelKind) => void downloadModel(modelKind)}
+          onStart={(modelKind) => void startModel(modelKind)}
+          onStop={(modelKind) => void stopModel(modelKind)}
+        />
+      ) : localModels?.models[kind].running ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-card bg-inset p-3">
+          <p role="status" className="text-meta text-ink-3">
+            {kind === 'embedding' ? 'Qwen3 向量模型' : 'Qwen3 重排模型'}仍在后台运行，当前来源不会使用它。
+          </p>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={stoppingModel || startingModel}
+            onClick={() => void stopModel(kind)}
+          >
+            {stoppingModel ? '正在停止…' : '停止本地模型'}
+          </Button>
+        </div>
+      ) : null}
+      {saving ? <p role="status" className="text-ui text-ink-3">正在保存…</p> : null}
+    </GroupFrame>
+  );
+}

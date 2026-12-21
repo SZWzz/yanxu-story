@@ -64,7 +64,7 @@ function FieldCard({ label, children }: { label: string; children: ReactNode }) 
   return (
     <section className="rounded-control border border-line bg-surface px-3 py-2.5">
       <h3 className="text-ui font-semibold text-ink-2">{label}</h3>
-      <div className="mt-1.5 text-ui">{children}</div>
+      <div className="mt-2 text-ui">{children}</div>
     </section>
   );
 }
@@ -91,11 +91,11 @@ function TextChange({ before, after }: { before: unknown; after: unknown }) {
     <div className="grid gap-2">
       <div>
         <p className="text-meta text-ink-3">当前</p>
-        <p className="mt-0.5 whitespace-pre-wrap break-words text-ink-2">{left || '—'}</p>
+        <p className="mt-1 whitespace-pre-wrap break-words text-ink-2">{left || '—'}</p>
       </div>
       <div>
         <p className="text-meta text-ink-3">提案</p>
-        <p className="mt-0.5 whitespace-pre-wrap break-words text-ink">{right || '—'}</p>
+        <p className="mt-1 whitespace-pre-wrap break-words text-ink">{right || '—'}</p>
       </div>
     </div>
   );
@@ -144,7 +144,7 @@ function TextItemList({
     if (previous === undefined) {
       rows.push(
         <li key={`add-${key}`} className="flex items-start gap-2">
-          <span className="mt-0.5 shrink-0 rounded-chip bg-green/15 px-1.5 text-meta text-green">新增</span>
+          <span className="mt-1 shrink-0 rounded-chip bg-green/15 px-1.5 text-meta text-green">新增</span>
           <span className="min-w-0 break-words text-ink">{itemText(item, textField) || key}</span>
         </li>,
       );
@@ -156,7 +156,7 @@ function TextItemList({
     }
     rows.push(
       <li key={`change-${key}`} className="flex items-start gap-2">
-        <span className="mt-0.5 shrink-0 rounded-chip bg-orange/15 px-1.5 text-meta text-orange">改写</span>
+        <span className="mt-1 shrink-0 rounded-chip bg-orange/15 px-1.5 text-meta text-orange">改写</span>
         <div className="min-w-0 flex-1">
           <TextChange before={itemText(previous, textField)} after={itemText(item, textField)} />
         </div>
@@ -167,7 +167,7 @@ function TextItemList({
     if (rightMap.has(key)) continue;
     rows.push(
       <li key={`remove-${key}`} className="flex items-start gap-2">
-        <span className="mt-0.5 shrink-0 rounded-chip bg-red/10 px-1.5 text-meta text-red">移除</span>
+        <span className="mt-1 shrink-0 rounded-chip bg-red/10 px-1.5 text-meta text-red">移除</span>
         <span className="min-w-0 break-words text-ink-2 line-through">
           {itemText(item, textField) || key}
         </span>
@@ -179,8 +179,8 @@ function TextItemList({
     return <p className="text-meta text-ink-3">条目顺序有调整。</p>;
   }
   return (
-    <div className="grid gap-1.5">
-      <ul className="grid gap-1.5">{rows}</ul>
+    <div className="grid gap-2">
+      <ul className="grid gap-2">{rows}</ul>
       {unchanged > 0 ? (
         <p className="text-meta text-ink-3">其余 {unchanged} 条未变。</p>
       ) : null}
@@ -207,7 +207,7 @@ function ThreadPlanList({
     if (previous === undefined) {
       rows.push(
         <li key={`add-${threadId}`} className="flex items-start gap-2">
-          <span className="mt-0.5 shrink-0 rounded-chip bg-green/15 px-1.5 text-meta text-green">新增</span>
+          <span className="mt-1 shrink-0 rounded-chip bg-green/15 px-1.5 text-meta text-green">新增</span>
           <div className="min-w-0">
             <p className="text-meta text-ink-3">{threadLabel(threadId)}</p>
             <p className="break-words text-ink">{item.note || '—'}</p>
@@ -222,7 +222,7 @@ function ThreadPlanList({
     }
     rows.push(
       <li key={`change-${threadId}`} className="flex items-start gap-2">
-        <span className="mt-0.5 shrink-0 rounded-chip bg-orange/15 px-1.5 text-meta text-orange">改写</span>
+        <span className="mt-1 shrink-0 rounded-chip bg-orange/15 px-1.5 text-meta text-orange">改写</span>
         <div className="min-w-0 flex-1">
           <p className="text-meta text-ink-3">{threadLabel(threadId)}</p>
           <TextChange before={previous.note} after={item.note} />
@@ -234,7 +234,7 @@ function ThreadPlanList({
     if (rightMap.has(threadId)) continue;
     rows.push(
       <li key={`remove-${threadId}`} className="flex items-start gap-2">
-        <span className="mt-0.5 shrink-0 rounded-chip bg-red/10 px-1.5 text-meta text-red">移除</span>
+        <span className="mt-1 shrink-0 rounded-chip bg-red/10 px-1.5 text-meta text-red">移除</span>
         <div className="min-w-0">
           <p className="text-meta text-ink-3">{threadLabel(threadId)}</p>
           <p className="break-words text-ink-2 line-through">{item.note || '—'}</p>
@@ -244,8 +244,8 @@ function ThreadPlanList({
   }
   if (rows.length === 0) return <p className="text-meta text-ink-3">故事线安排没有变化。</p>;
   return (
-    <div className="grid gap-1.5">
-      <ul className="grid gap-1.5">{rows}</ul>
+    <div className="grid gap-2">
+      <ul className="grid gap-2">{rows}</ul>
       {unchanged > 0 ? <p className="text-meta text-ink-3">其余 {unchanged} 条未变。</p> : null}
     </div>
   );
@@ -270,7 +270,7 @@ function ChapterNoteList({
     if (previous === undefined) {
       rows.push(
         <li key={`add-${chapterId}`} className="flex items-start gap-2">
-          <span className="mt-0.5 shrink-0 rounded-chip bg-green/15 px-1.5 text-meta text-green">新增</span>
+          <span className="mt-1 shrink-0 rounded-chip bg-green/15 px-1.5 text-meta text-green">新增</span>
           <div className="min-w-0">
             <p className="text-meta text-ink-3">{chapterLabel(chapterId, labels)}</p>
             <p className="break-words text-ink">{textOf(item.note) || '—'}</p>
@@ -282,7 +282,7 @@ function ChapterNoteList({
     if (textOf(previous.note) === textOf(item.note)) continue;
     rows.push(
       <li key={`change-${chapterId}`} className="flex items-start gap-2">
-        <span className="mt-0.5 shrink-0 rounded-chip bg-orange/15 px-1.5 text-meta text-orange">改写</span>
+        <span className="mt-1 shrink-0 rounded-chip bg-orange/15 px-1.5 text-meta text-orange">改写</span>
         <div className="min-w-0 flex-1">
           <p className="text-meta text-ink-3">{chapterLabel(chapterId, labels)}</p>
           <TextChange before={previous.note} after={item.note} />
@@ -294,7 +294,7 @@ function ChapterNoteList({
     if (rightMap.has(chapterId)) continue;
     rows.push(
       <li key={`remove-${chapterId}`} className="flex items-start gap-2">
-        <span className="mt-0.5 shrink-0 rounded-chip bg-red/10 px-1.5 text-meta text-red">移除</span>
+        <span className="mt-1 shrink-0 rounded-chip bg-red/10 px-1.5 text-meta text-red">移除</span>
         <div className="min-w-0">
           <p className="text-meta text-ink-3">{chapterLabel(chapterId, labels)}</p>
           <p className="break-words text-ink-2 line-through">{textOf(item.note) || '—'}</p>
@@ -303,7 +303,7 @@ function ChapterNoteList({
     );
   }
   if (rows.length === 0) return <p className="text-meta text-ink-3">章节备注没有变化。</p>;
-  return <ul className="grid gap-1.5">{rows}</ul>;
+  return <ul className="grid gap-2">{rows}</ul>;
 }
 
 function ReferenceList({ before, after }: { before: unknown; after: unknown }) {
@@ -318,16 +318,16 @@ function ReferenceList({ before, after }: { before: unknown; after: unknown }) {
     return <p className="text-meta text-ink-3">资料引用顺序有调整。</p>;
   }
   return (
-    <ul className="grid gap-1.5">
+    <ul className="grid gap-2">
       {added.map((item) => (
         <li key={`add-${keyOf(item)}`} className="flex items-start gap-2">
-          <span className="mt-0.5 shrink-0 rounded-chip bg-green/15 px-1.5 text-meta text-green">新增</span>
+          <span className="mt-1 shrink-0 rounded-chip bg-green/15 px-1.5 text-meta text-green">新增</span>
           <span className="break-words text-ink">{referenceLabel(item)}</span>
         </li>
       ))}
       {removed.map((item) => (
         <li key={`remove-${keyOf(item)}`} className="flex items-start gap-2">
-          <span className="mt-0.5 shrink-0 rounded-chip bg-red/10 px-1.5 text-meta text-red">移除</span>
+          <span className="mt-1 shrink-0 rounded-chip bg-red/10 px-1.5 text-meta text-red">移除</span>
           <span className="break-words text-ink-2 line-through">{referenceLabel(item)}</span>
         </li>
       ))}
@@ -352,16 +352,16 @@ function IdListChange({
     return <p className="text-meta text-ink-3">出场人物顺序有调整。</p>;
   }
   return (
-    <ul className="grid gap-1.5">
+    <ul className="grid gap-2">
       {added.map((id) => (
         <li key={`add-${id}`} className="flex items-start gap-2">
-          <span className="mt-0.5 shrink-0 rounded-chip bg-green/15 px-1.5 text-meta text-green">新增</span>
+          <span className="mt-1 shrink-0 rounded-chip bg-green/15 px-1.5 text-meta text-green">新增</span>
           <span className="break-words text-ink">{entityLabel(id, labels)}</span>
         </li>
       ))}
       {removed.map((id) => (
         <li key={`remove-${id}`} className="flex items-start gap-2">
-          <span className="mt-0.5 shrink-0 rounded-chip bg-red/10 px-1.5 text-meta text-red">移除</span>
+          <span className="mt-1 shrink-0 rounded-chip bg-red/10 px-1.5 text-meta text-red">移除</span>
           <span className="break-words text-ink-2 line-through">{entityLabel(id, labels)}</span>
         </li>
       ))}

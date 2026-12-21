@@ -63,7 +63,7 @@ Agent 是砚叙故事台里的创作助手：它可以查资料、列计划、�
 
 - 上下文预览显示本轮会带哪些资料、历史与检索结果；提交前可以检查。
 - 检索支持词法 / 混合检索、内置本地向量与重排、可选 Qwen3 本地高级模型、可选 `sqlite-vec` 与远程 API；详见 [检索与本地模型](retrieval.md)。
-- 技能使用 Agent Skills 目录格式；内置写作技能 `humanized-chinese-prose`，项目级同名技能可覆盖。
+- 技能使用 Agent Skills 目录格式；内置技能按阶段分工，想法未成形先找 `story-brainstorm` 聊清，再交 `story-plan`（蓝图、卷章纲）、`story-write`（章节与完整短篇）、`story-review`、`story-analyze` 或 `story-research`。第三方技能可从设置页上传 ZIP、从 SkillHub 查找，或在对话里让 AI 通过 `skill_store_search` / `skill_store_inspect` 查找并下载到私有暂存区；安装前由 AI（或设置页的 **AI 建议适配**）给出分类、路由提示与 `allowed_tools`/`requires_tools` 适配声明，确认后才安装。默认正文技能 `humanized-chinese-prose`，项目级同名技能可覆盖；写作任务默认就带着它和中文 AI 味参考，不用作者专门要求“去 AI 味”，明确去 AI 味也用同一份参考。
 - **设置 → Agent 技能** 可管理项目级技能：列表为全宽两列卡片，点击卡片进入详情（`SKILL.md`、技能信息、路由提示）；项目技能卡片可卸载，卸载前在卡片内确认，移入 `.storyide/trash/skills/` 回收站；内置技能只读。**安装技能** 上传 ZIP（内含根目录或单层目录的 `SKILL.md`），先预览分类与 use/avoid 提示，确认后才复制到 `.storyide/skills/<name>/`；也支持新建、编辑。写入前显示 diff；同名技能已存在时安装会被拒绝。
 - MCP 外部工具通过设置 → 模型与连接 / 外部工具配置；MCP 工具走同一工具网关与操作账本。
 - 插件可以向 Agent 注册只读工具；插件权限与安装见 [插件与技能](plugins.md)。

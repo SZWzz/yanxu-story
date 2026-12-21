@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { Button } from '../../components/ui/Button';
+import { newOperationId } from '../../lib/operationId';
 import { useEditorDrafts, editorDraftDirty, editorDraftKey, blueprintEditorIdentity, loadEditorDraft, persistEditorDraft, removeEditorDraft } from './editorDrafts';
 import {
   adoptBlueprintDraft,
@@ -28,10 +29,6 @@ import { bookFieldCount, BlueprintContentView } from './BlueprintContentView';
 
 function scopeKeyOf(current: BlueprintCurrent): string {
   return current.scope.kind === 'book' ? 'book' : `chapter:${current.scope.chapter_id}`;
-}
-
-function newOperationId(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `op_${Date.now()}_${Math.random().toString(16).slice(2)}`;
 }
 
 export function BlueprintEditor({

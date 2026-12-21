@@ -262,9 +262,11 @@ _ROUTING_RULES: tuple[_RoutingRule, ...] = (
     _RoutingRule("author.clarification.v1", "author_clarification",
                  ("目标章节不明确", "需要先问作者")),
     _RoutingRule("skills.use.v1", "skill_use",
-                 ("找一个技能", "找一个 figma", "查找技能", "读取技能", "skill.md", "技能说明")),
+                 ("找一个技能", "找一个 figma", "查找技能", "读取技能", "skill.md", "技能说明",
+                  "skillhub", "skill hub", "技能商店", "技能市场", "拆小说的技能", "拆小说技能", "写小说的技能")),
     _RoutingRule("skills.maintenance.v1", "skill_maintenance",
-                 ("创建一个新的技能", "创建一个新的项目技能", "创建技能文件", "更新项目技能", "更新项目的 figma-codegen", "维护这个技能", "安装技能", "安装这个 skill", "安装这个skill", "skill 压缩包", "skill zip", "上传 skill", "修改技能说明", "更新技能说明")),
+                 ("创建一个新的技能", "创建一个新的项目技能", "创建技能文件", "更新项目技能", "更新项目的 figma-codegen", "维护这个技能", "安装技能", "安装这个 skill", "安装这个skill", "skill 压缩包", "skill zip", "上传 skill", "修改技能说明", "更新技能说明",
+                  "装个技能", "装一个技能", "装个 skill", "帮我装技能", "帮我装一个技能", "帮我安装技能", "帮我装个技能", "帮我找个技能", "帮我找一个技能", "帮我下载技能", "帮我下载一个技能")),
     _RoutingRule("skills.maintenance.verbs.v1", "skill_maintenance", (), patterns=(
         # 创建：帮我写个技能 / 新建一个技能 / 创建一个 skill / 撰写一个技能
         r"(?:新建|创建|新增|撰写|写)\s*(?:一个|个|一份|份)?\s*(?:新的?|项目)?\s*(?:skill|技能)",
@@ -272,7 +274,13 @@ _ROUTING_RULES: tuple[_RoutingRule, ...] = (
         r"(?:安装|上传|导入|装入)\s*(?:一个|个|一份|份|这个|那个)?\s*(?:新的?|项目)?\s*(?:skill|技能)",
         # 更新/修改：修改技能说明 / 更新技能 / 修改这个技能（不误伤游戏里的技能树）
         r"(?:更新|修改|编辑|修订|完善|调整|改写)\s*(?:一下)?\s*(?:这个|那个|当前|项目)?\s*(?:skill|技能)(?!树|点|栏|面板|系统|等级|值)(?:\s*(?:说明|文件|内容|提示))?",
-        # 具名技能的更新：更新 story-long-write 技能 / 修改 story-review 技能
+        # 装/找一个 SkillHub 商店里的技能：帮我安装这个技能 / 用 skillhub 找一个 xxx 技能。
+        # A plain search/browse ("在 SkillHub 上搜索…") stays read-only; it does not
+        # carry an install verb, so it falls into the read-only skill_use route.
+        r"(?:装|安装)[^，。；;\n]{0,24}(?:技能|skill)",
+        r"(?:帮我|请|你)(?:找|搜索|搜|查找|下载)[^，。；;\n]{0,20}(?:技能|skill)(?!.*说明)",
+        r"(?:skillhub|skill hub|技能商店|技能市场)[^，。；;\n]{0,24}(?:安装|装|下载)(?:一个|个|一下)?[^，。；;\n]{0,12}(?:技能|skill)",
+        # 具名技能的更新：更新 story-write 技能 / 修改 story-review 技能
         r"(?:更新|修改|编辑|修订|调整|改一下|改写)\s*(?:一下)?\s*[a-z0-9][a-z0-9_.\-/]{0,63}\s*(?:这个|那个)?\s*技能",
         # 把字句：把 story-review 这个技能改一下 / 把技能 story-review 更新了
         r"把\s*(?:技能\s*)?[a-z0-9][a-z0-9_.\-/]{0,63}\s*(?:这个|那个)?\s*技能\s*(?:更新|修改|改一下|改改|改|编辑|修订|调整)",
@@ -535,6 +543,8 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
                    forbidden_substitutes=("workspace.command", "workspace.write")),
     ToolCapability("skills.read", "技能阅读", "按需发现和读取项目级技能说明。",
                    ("list_skills", "view_skill", "inspect_attached_skill_archive"), context_priority=68),
+    ToolCapability("skills.store", "技能商店", "搜索并下载 SkillHub 的候选技能包到私有暂存区供检查安装；下载的脚本不会自动运行，安装另有审批。",
+                   ("skill_store_search", "skill_store_inspect"), context_priority=69),
     ToolCapability("skills.write", "技能维护", "维护项目级技能文件，脚本保存后不会自动执行。",
                    ("manage_skill", "install_attached_skill_archive"), phases=("apply",), context_priority=72,
                    effect_tags=("project_skill_write",), requires=("skills.read",),
@@ -818,6 +828,7 @@ ROUTING_PROFILES: tuple[WorkflowProfile, ...] = (
         "skill_use", "发现和使用技能", "按需发现技能并只读取当前流程所需的说明。",
         ("找一个 Figma 转代码技能", "读取技能的使用说明"),
         ("创建新的技能文件", "读取普通项目文件"), "read", ("skills.read",),
+        optional_capabilities=("skills.store",),
         memory_subjects=("skill_catalog",), source_pipeline=("skill_discovery", "bounded_skill_read"),
         context_priority=68,
     ),
@@ -825,7 +836,7 @@ ROUTING_PROFILES: tuple[WorkflowProfile, ...] = (
         "skill_maintenance", "维护项目技能", "创建或维护项目技能文件，保存的脚本不会自动运行。",
         ("更新项目的 figma-codegen 技能", "创建一个新的项目技能"),
         ("找一个现有技能", "运行技能里的脚本"), "apply", ("skills.write",),
-        optional_capabilities=("skills.read", "workspace.git"), memory_subjects=("skill_catalog",),
+        optional_capabilities=("skills.read", "skills.store", "workspace.git"), memory_subjects=("skill_catalog",),
         source_pipeline=("skill_read", "skill_preview", "author_apply"), context_priority=72,
         effect_tags=("project_skill_write", "explicit_author_apply"),
     ),
@@ -1955,6 +1966,14 @@ def route_agent_tools(
         include("agent.delegation", phase)
     if context_reader_slot == "preview":
         include("story.context.preview", "read")
+    # Optional capabilities are normally available only as substitutes. The
+    # skill store group is an explicit reading/材料 path of skill maintenance:
+    # browsing and staging a candidate package must be declared together with
+    # the install tools, while installing still needs the approval gateway.
+    for profile_id in profile_ids:
+        profile = profile_by_id[profile_id]
+        if "skills.store" in profile.optional_capabilities:
+            include("skills.store", profile.phase)
     direct_capabilities = required | optional
     blocked_capabilities = _blocked_capability_substitutes(closure, direct_capabilities)
     closure.difference_update(blocked_capabilities)

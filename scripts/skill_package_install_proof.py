@@ -30,18 +30,14 @@ SKILL_NAMES = {
     "humanized-chinese-prose",
     "webnovel-corpus",
     "story",
-    "story-setup",
+    "story-brainstorm",
+    "story-plan",
+    "story-write",
     "story-import",
     "story-cover",
-    "story-deslop",
     "story-review",
-    "story-web-research",
-    "story-long-write",
-    "story-long-analyze",
-    "story-long-scan",
-    "story-short-write",
-    "story-short-analyze",
-    "story-short-scan",
+    "story-research",
+    "story-analyze",
 }
 
 
@@ -206,8 +202,8 @@ def main(argv: list[str] | None = None) -> int:
         }
         checks = {
             "installed_application_imports_from_temporary_target": str(target) in installed_report["skill_module"],
-            "all_15_builtin_skill_directories_listed": set(installed_report["catalog_names"]) == SKILL_NAMES,
-            "all_15_builtin_skill_bodies_load": set(installed_report["loaded_names"]) == SKILL_NAMES,
+            "all_builtin_skill_directories_listed": set(installed_report["catalog_names"]) == SKILL_NAMES,
+            "all_builtin_skill_bodies_load": set(installed_report["loaded_names"]) == SKILL_NAMES,
             "humanized_reference_loads_from_wheel": (
                 installed_report["reference_kind"] == "resource"
                 and installed_report["reference_has_diagnostic_heading"]

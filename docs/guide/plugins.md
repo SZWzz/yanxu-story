@@ -28,7 +28,7 @@
 - **设置 → Agent 技能**：安装 ZIP 技能包、查看项目 / 内置技能、阅读 SKILL.md，并通过预览 → 确认创建、修改或卸载项目级技能；点击卡片进入详情。
 - 插件页面：部分插件会在设置侧栏或工作区注册页面。
 - 技能目录：项目级 `.storyide/skills/`、`.agents/skills/`、`.claude/skills/`、`skills/`。
-- 内置写作技能：`humanized-chinese-prose`。
+- 内置技能（按阶段）：`story`、`story-brainstorm`、`story-plan`、`story-write`、`story-review`、`story-analyze`、`story-research`、`story-import`、`story-cover`、`webnovel-corpus`；默认正文技能：`humanized-chinese-prose`。
 
 ## 插件安装
 
@@ -72,7 +72,7 @@
 
 - 技能使用 Agent Skills 目录格式：一个目录包含 `SKILL.md`，带 YAML frontmatter 与 Markdown 指令。
 - 项目级目录按顺序扫描：`.storyide/skills/`、`.agents/skills/`、`.claude/skills/`、`skills/`；同名先找到的覆盖后面的。
-- 内置写作技能 `humanized-chinese-prose`；项目级同名技能可以覆盖。
+- 内置技能按阶段分工；`story-brainstorm` 只负责把想法聊清，不写真稿也不保存蓝图。默认正文技能 `humanized-chinese-prose`，项目级同名技能可以覆盖。
 - 技能可以按需加载；技能文本不能授予权限，也不能绕过当前授权模式。
 - 技能读取始终限制在服务端解析的项目工作区。
 
@@ -82,7 +82,8 @@
 2. 需要新插件时，点击 **安装插件**，选择 `.yxplugin`。
 3. 核对发布者、公钥指纹与申请权限；只信任你了解的发布者。
 4. 安装后按需启用 / 停用；需要配置时打开插件设置。
-5. 需要安装项目级技能时，在 **设置 → Agent 技能** 点击 **安装技能**，选择 `.zip`（根目录或单层目录内含 `SKILL.md`），核对安装预览中的分类与 use/avoid 提示后 **确认安装**。
+5. 需要安装项目级技能时，在 **设置 → Agent 技能** 点击 **安装技能**，选择 `.zip`（根目录或单层目录内含 `SKILL.md`），核对安装预览中的分类、use/avoid 提示与工具声明后 **确认安装**；无内置工具名可用时点 **AI 建议适配** 让模型填写建议（仍是元数据、需确认后预览才安装）。
+6. 需要从 SkillHub 安装时，在同一面板的 **从 SkillHub 查找技能** 输入关键词 → 搜索 → 对候选点 **下载并预览**（宿主下载校验进暂存区，不直接安装）→ 确认安装。对话里也可以说“用 SkillHub 找一个拆小说的技能装上”：模型用 `skill_store_search` / `skill_store_inspect` 查、下载并检查，再用 `install_attached_skill_archive` 带适配后的分类/工具声明/依赖声明走同一预览确认。**不**运行商店的 curl/安装脚本，不装 CLI。
 6. 需要手写项目级技能时，点击 **新建技能** 或在项目目录创建 `.storyide/skills/<name>/SKILL.md`。
 7. 需要查看或卸载项目技能时，点击卡片进入详情；在卡片或详情页点击 **卸载**，在卡片内确认后移入回收站。
 8. 需要覆盖内置写作技能时，创建同名项目级技能。

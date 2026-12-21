@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { createPortal } from 'react-dom';
 import { Filter } from 'iconoir-react';
 import { PromptBar } from '../../components/ui/PromptBar';
+import { ComposerCompressionDialog } from './ComposerCompressionDialog';
 import { ComposerFooter } from './ComposerFooter';
 import { Button } from '../../components/ui/Button';
 import { AuthorizationModeControl } from './AuthorizationModeControl';
@@ -308,10 +309,12 @@ export function Composer({
   );
   // Recomputed whenever the open set changes, so the quoted range cannot drift away
   // from the document the author is looking at.
-  const selection = useMemo(
+  const liveSelection = useMemo(
     () => (activeDocumentId ? selectionContext(activeDocumentId) : null),
     [activeDocumentId, documents],
   );
+  const [lockedSelection, setLockedSelection] = useState<ReturnType<typeof selectionContext>>(null);
+  const selection = lockedSelection ?? liveSelection;
 
   const workflow = useAgentStore((state) => state.workflow);
   const setWorkflow = useAgentStore((state) => state.setWorkflow);
@@ -445,6 +448,7 @@ export function Composer({
   const skillCatalogAbort = useRef<AbortController | null>(null);
   const skillCatalogTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const composerScope = useRef({ projectId, sessionId });
+  const [slashQuery, setSlashQuery] = useState('');
   const [fixedSourceIds, setFixedSourceIds] = useState<string[]>([]);
   const [excludedSourceIds, setExcludedSourceIds] = useState<string[]>([]);
   const [storyPositionId, setStoryPositionId] = useState('');
@@ -457,17 +461,24 @@ export function Composer({
   const preserveReferenceRequestForSession = useRef<{ projectId: string; sessionId: string } | null>(null);
   const latestReferenceRefresh = useRef<(() => Promise<void>) | null>(null);
   useEffect(() => {
-    const changed = composerScope.current.projectId !== projectId || composerScope.current.sessionId !== sessionId;
+    const previousProjectId = composerScope.current.projectId;
+    const previousSessionId = composerScope.current.sessionId;
+    const changed = previousProjectId !== projectId || previousSessionId !== sessionId;
     const preservedReferenceScope = preserveReferenceRequestForSession.current;
     const preserveReferenceRequest =
       preservedReferenceScope !== null &&
       preservedReferenceScope.projectId === projectId &&
       preservedReferenceScope.sessionId === sessionId &&
-      composerScope.current.projectId === projectId &&
-      composerScope.current.sessionId === null;
+      previousProjectId === projectId &&
+      previousSessionId === null;
     if (preserveReferenceRequest) preserveReferenceRequestForSession.current = null;
     composerScope.current = { projectId, sessionId };
     if (!changed) return;
+    if (previousSessionId !== null && (previousProjectId !== projectId || previousSessionId !== sessionId)) {
+      setWorkflow('');
+      setWorkflowNotice(null);
+    }
+    setLockedSelection(null);
     setSafePrefill(null);
     if (contextSuggestionTimer.current) clearTimeout(contextSuggestionTimer.current);
     contextSuggestionAbort.current?.abort();
@@ -1079,7 +1090,8 @@ export function Composer({
     setWorkflow('');
     setWorkflowNotice('已退回「普通回答」：局部重写需要先选中一段文字。');
   }, [unavailableWorkflows, workflow, setWorkflow]);
-  const workflowHint = WORKFLOWS.find((item) => item.id === workflow)?.hint ?? '';
+  const activeWorkflow = WORKFLOWS.find((item) => item.id === workflow) ?? null;
+  const workflowHint = activeWorkflow?.hint ?? '';
 
   const currentTargetChapterId = browsedChapterId ?? boundChapterId;
   const currentTargetChapter = targetChapters.find((chapter) => chapter.chapter_id === currentTargetChapterId);
@@ -1098,6 +1110,7 @@ export function Composer({
 
   const onAutocompleteQueryChange = useCallback((trigger: '/' | '@' | null, query: string) => {
     setPaletteTrigger(trigger);
+    setSlashQuery(trigger === '/' ? query : '');
     if (trigger === '/') void loadTargetChapters();
     if (skillCatalogTimer.current) {
       clearTimeout(skillCatalogTimer.current);
@@ -1325,7 +1338,13 @@ export function Composer({
         group: '目标',
       });
     });
-    targetDocuments.forEach((entry) => {
+    const matchedDocuments = slashQuery.trim()
+      ? targetDocuments.filter((entry) =>
+          entry.kind === 'document' &&
+          `${entry.name} ${entry.path}`.toLocaleLowerCase().includes(slashQuery.trim().toLocaleLowerCase()),
+        )
+      : targetDocuments;
+    matchedDocuments.slice(0, 12).forEach((entry) => {
       if (entry.kind !== 'document' || !entry.documentId) return;
       rows.push({
         id: `target:document:${entry.documentId}`,
@@ -1335,6 +1354,14 @@ export function Composer({
         group: '目标',
       });
     });
+    if (!slashQuery.trim() && targetDocuments.length > 12) {
+      rows.push({
+        id: 'target:document:more',
+        label: `还有 ${targetDocuments.length - 12} 份文档；输入文档名过滤`,
+        group: '目标',
+        disabled: true,
+      });
+    }
     rows.push({
       id: 'target:chapter-details',
       label: '本章任务详情',
@@ -1411,6 +1438,7 @@ export function Composer({
     povSuggestionsStatus,
     targetChapters,
     targetDocuments,
+    slashQuery,
   ]);
   const mentionItems = useMemo<ComposerAutocompleteItem[]>(() => [
     ...contextSuggestions.map((suggestion) => ({
@@ -1760,6 +1788,7 @@ export function Composer({
           setSelectedSkills([]);
           setSelectedReasoningEffort(null);
           setSkillArchiveAttachment(null);
+          setLockedSelection(null);
         }
         return;
       }
@@ -1819,6 +1848,7 @@ export function Composer({
           setSelectedSkills([]);
           setSelectedReasoningEffort(null);
           setSkillArchiveAttachment(null);
+          setLockedSelection(null);
         }
         return;
       }
@@ -1877,6 +1907,7 @@ export function Composer({
         setSelectedSkills([]);
         setSelectedReasoningEffort(null);
         setSkillArchiveAttachment(null);
+        setLockedSelection(null);
       }
       if (outcome === 'context-stale') {
         setReferenceOpen(true);
@@ -1912,19 +1943,44 @@ export function Composer({
   }
 
   async function stopRunningTurn() {
-    if (!sessionId || !runningTurnId || cancelingTurnId) return;
+    if (!sessionId || !runningTurnId || cancelingTurnId) return false;
     const turnId = runningTurnId;
     setCancelingTurnId(turnId);
     try {
       const outcome = await requestCancel(projectId, sessionId, turnId);
       if (outcome !== 'ok') {
         setCancelingTurnId((current) => current === turnId ? null : current);
+        return false;
       }
+      return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : '未知错误';
       useAgentStore.setState({ detail: `中止请求失败：${message}` });
       setCancelingTurnId((current) => current === turnId ? null : current);
+      return false;
     }
+  }
+
+  async function stopAndSendCurrentDraft() {
+    if (!sessionId || !runningTurnId || !draft.trim() || stopping || submitting || retryPending) return;
+    const stopped = await stopRunningTurn();
+    if (stopped) {
+      await send();
+    }
+  }
+
+  function handleSelectedFiles(files: File[]) {
+    if (!files.length) return;
+    const archives = files.filter((file) => file.name.toLowerCase().endsWith('.zip'));
+    if (archives.length) {
+      if (files.length !== 1 || archives.length !== 1) {
+        setImportError('Skill 压缩包请一次添加一个；Markdown 文档可以多选导入。');
+        return;
+      }
+      void attachSkillArchive(archives[0]);
+      return;
+    }
+    void importDocuments(files);
   }
 
   async function stopPreparingSubmission() {
@@ -2038,6 +2094,20 @@ export function Composer({
             <span className="mr-1 text-meta text-ink-3">针对这段：</span>
             <button
               type="button"
+              aria-pressed={lockedSelection !== null}
+              disabled={submitting || retryPending}
+              onClick={() => setLockedSelection((current) => current ? null : liveSelection)}
+              className={cn(
+                'min-h-8 rounded-full border px-3 text-ui font-medium transition-colors disabled:opacity-50',
+                lockedSelection !== null
+                  ? 'border-accent bg-accent-tint text-accent-ink'
+                  : 'border-line bg-surface text-ink-2 hover:bg-hover',
+              )}
+            >
+              {lockedSelection !== null ? '取消锁定' : '锁定选段'}
+            </button>
+            <button
+              type="button"
               aria-pressed={workflow === 'rewrite_selection'}
               disabled={submitting || retryPending}
               onClick={() => {
@@ -2089,12 +2159,12 @@ export function Composer({
               width: `${referencePanelPosition.width}px`,
               maxHeight: `${referencePanelPosition.maxHeight}px`,
             }}
-            className="composer-reference-panel z-50 flex min-w-0 flex-col overflow-hidden rounded-card border border-line bg-surface text-ui text-ink shadow-card outline-none"
+            className="composer-reference-panel z-50 flex min-w-0 flex-col overflow-hidden rounded-window bg-surface text-ui text-ink shadow-overlay outline-none"
           >
-            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-3 py-2.5">
+            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-line-soft px-3.5 py-3">
               <div className="min-w-0">
                 <h2 className="text-ui font-medium text-ink">参考资料</h2>
-                <p className="mt-1 text-ui leading-5 text-ink-2">这条消息会用到的资料</p>
+                <p className="mt-1 text-meta text-ink-3">这条消息会用到的资料</p>
               </div>
               <button
                 type="button"
@@ -2105,7 +2175,7 @@ export function Composer({
                 ×
               </button>
             </header>
-            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3.5">
               <p className="text-ui leading-5 text-ink-2">
                 这些资料会和消息一起发给 Agent，帮助它了解故事背景。
               </p>
@@ -2142,13 +2212,13 @@ export function Composer({
                 type="button"
                 disabled={retryPending || sessionId === null || currentReference?.status === 'preparing'}
                 onClick={() => void refreshReference()}
-                className="self-start rounded-full border border-line px-3 py-1.5 text-ui text-ink transition-colors hover:bg-hover disabled:opacity-50"
+                className="self-start rounded-full border border-line-soft bg-inset/60 px-3 py-1.5 text-ui text-ink transition-colors hover:border-line hover:bg-hover disabled:opacity-50"
               >
                 {currentReference?.status === 'preparing' ? '正在更新…' : '更新资料'}
               </button>
               {currentReference?.status === 'ready' && currentReference.preview ? (
                 <>
-                  <section data-testid="reference-budget" className="rounded-control bg-inset px-2.5 py-2 text-ui text-ink-2">
+                  <section data-testid="reference-budget" className="rounded-control border border-line-soft bg-inset/70 px-3 py-2 text-ui text-ink-2">
                     本次会参考 {currentReference.preview.budget.selected_count} 项资料。
                     {currentReference.preview.coverage_gaps.length > 0 ? (
                       <ul aria-label="覆盖缺口" className="mt-1 list-disc space-y-1 pl-5 text-meta text-ink-2">
@@ -2160,11 +2230,11 @@ export function Composer({
                       </ul>
                     ) : null}
                   </section>
-                  <details className="rounded-control border border-line">
+                  <details className="rounded-control border border-line-soft">
                     <summary className="cursor-pointer px-2.5 py-2 text-ui text-ink-2 marker:text-ink-3">
                       查看资料清单（{currentReference.preview.budget.selected_count} 项）
                     </summary>
-                    <section aria-label="会参考的资料" data-testid="reference-included" className="border-t border-line p-2">
+                    <section aria-label="会参考的资料" data-testid="reference-included" className="border-t border-line-soft p-2">
                       <ul className="space-y-1">
                         {currentReference.preview.manifest.filter((row) => row.selected).map((row) => {
                           const pinned = fixedSourceIds.includes(row.source_id);
@@ -2208,11 +2278,11 @@ export function Composer({
                     </section>
                   </details>
                   {currentReference.preview.manifest.some((row) => !row.selected) ? (
-                    <details className="rounded-control border border-line">
+                    <details className="rounded-control border border-line-soft">
                       <summary className="cursor-pointer px-2.5 py-2 text-ui text-ink-2 marker:text-ink-3">
                         暂不参考（{currentReference.preview.manifest.filter((row) => !row.selected).length} 项）
                       </summary>
-                      <section aria-label="暂不参考的资料" data-testid="reference-excluded" className="border-t border-line p-2">
+                      <section aria-label="暂不参考的资料" data-testid="reference-excluded" className="border-t border-line-soft p-2">
                         <ul className="space-y-1">
                           {currentReference.preview.manifest.filter((row) => !row.selected).map((row) => {
                             const label = contextSourceLabel(row);
@@ -2244,13 +2314,28 @@ export function Composer({
         ) : null}
 
       {/* 工作流、目标与 Agent 设置由 slash 菜单按需选择；常驻行保留文档导入、参考范围、授权、模型、字数和发送。 */}
-      <div className="flex flex-wrap items-center gap-2">
-        {workflow !== '' ? (
-          <span data-testid="workflow-hint" className="text-meta text-ink-3">
-            {workflowHint}
-          </span>
-        ) : null}
-      </div>
+      {workflow !== '' && activeWorkflow ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex max-w-full items-center gap-2 rounded-control border border-line-soft bg-inset/70 py-1 pr-1.5 pl-2.5 text-meta">
+            <span className="shrink-0 font-medium text-accent-ink">{activeWorkflow.label}</span>
+            <span data-testid="workflow-hint" className="min-w-0 truncate text-ink-3" title={workflowHint}>
+              {workflowHint}
+            </span>
+            <button
+              type="button"
+              aria-label="退出当前写作模式"
+              title="切换回普通回答"
+              onClick={() => {
+                setWorkflow('');
+                setWorkflowNotice('');
+              }}
+              className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {safePrefill ? <section aria-label="保留已有创作要求" className="flex flex-wrap items-center gap-2 py-2 text-ui text-ink-2">
         <p>输入框已有内容。如何放入新的创作请求？</p>
@@ -2276,39 +2361,54 @@ export function Composer({
           const input = event.currentTarget;
           const files = [...(input.files ?? [])];
           input.value = '';
-          const archives = files.filter((file) => file.name.toLowerCase().endsWith('.zip'));
-          if (archives.length) {
-            if (files.length !== 1 || archives.length !== 1) {
-              setImportError('Skill 压缩包请一次添加一个；Markdown 文档可以多选导入。');
-              return;
-            }
-            void attachSkillArchive(archives[0]);
-          } else {
-            void importDocuments(files);
-          }
+          handleSelectedFiles(files);
         }}
       />
       {importingDocuments ? (
-        <p role="status" className="text-ui text-ink-3">正在导入文档…</p>
+        <p role="status" className="flex items-center gap-2 rounded-control border border-line-soft bg-inset/70 px-3 py-2 text-ui text-ink-2">
+          <span aria-hidden className="size-2 shrink-0 rounded-full bg-accent animate-pulse" />
+          正在导入文档到资料库…
+        </p>
       ) : null}
       {uploadingSkillArchive ? (
-        <p role="status" className="text-ui text-ink-3">正在上传 Skill 压缩包…</p>
+        <p role="status" className="flex items-center gap-2 rounded-control border border-line-soft bg-inset/70 px-3 py-2 text-ui text-ink-2">
+          <span aria-hidden className="size-2 shrink-0 rounded-full bg-accent animate-pulse" />
+          正在上传并解析 Skill 压缩包…
+        </p>
       ) : null}
       {importError ? (
-        <p role="alert" className="text-ui text-red">{importError}</p>
+        <p role="alert" className="rounded-control border border-red/30 bg-red-tint/60 px-3 py-2 text-ui text-red">{importError}</p>
       ) : null}
       {importResults.length ? (
-        <ul aria-label="文档导入结果" className="max-h-24 overflow-auto rounded-chip border border-line px-2 py-1 text-ui">
-          {importResults.map((item, index) => (
-            <li key={`${index}:${item.path}`} className="flex justify-between gap-2">
-              <span className="truncate">{item.path}</span>
-              <span className={item.status === 'imported' ? 'text-ink-2' : 'text-red'}>
-                {item.status === 'unknown' ? '结果未确认' : IMPORT_STATUS_LABELS[item.status]}
-                {item.error_code ? `（${item.error_code}）` : ''}
-              </span>
-            </li>
-          ))}
-        </ul>
+        <div className="rounded-card border border-line bg-surface p-2.5 text-ui shadow-hairline">
+          <div className="mb-1 flex items-center justify-between gap-2 px-1">
+            <span className="text-meta font-medium text-ink-2">导入反馈（{importResults.length} 项）</span>
+            <button
+              type="button"
+              aria-label="关闭导入结果"
+              onClick={() => setImportResults([])}
+              className="inline-flex size-6 items-center justify-center rounded-full text-ink-3 hover:bg-hover hover:text-ink pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+            >
+              ×
+            </button>
+          </div>
+          <ul aria-label="文档导入结果" className="max-h-28 space-y-1 overflow-auto">
+            {importResults.map((item, index) => (
+              <li key={`${index}:${item.path}`} className="flex items-center justify-between gap-2 rounded-control px-1.5 py-1 hover:bg-hover">
+                <span className="min-w-0 truncate text-ink" title={item.path}>{item.path}</span>
+                <span className={cn(
+                  'shrink-0 rounded-chip px-2 py-0.5 text-meta font-medium',
+                  item.status === 'imported' ? 'bg-green-tint text-green'
+                    : item.status === 'skipped' ? 'bg-inset text-ink-3'
+                      : item.status === 'conflict' ? 'bg-orange-tint text-orange' : 'bg-red-tint text-red',
+                )}>
+                  {item.status === 'unknown' ? '结果未确认' : IMPORT_STATUS_LABELS[item.status]}
+                  {item.error_code ? `（${item.error_code}）` : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
       ) : null}
 
       {workflow === '' && knowledgeMode === 'author' ? <CreationGuidance
@@ -2350,11 +2450,16 @@ export function Composer({
               aria-controls="composer-reference-panel"
               title="管理自动参考范围"
               data-testid="reference-panel-toggle"
-              className={COMPOSER_TOOL_CONTROL}
+              className={cn(COMPOSER_TOOL_CONTROL, referenceOpen && 'border-line-strong bg-hover text-ink')}
             >
               <Filter aria-hidden className={COMPOSER_TOOL_ICON} />
               {/* 漏斗单独出现读不出"参考范围"（2026-12-14）。 */}
               <span>参考</span>
+              {currentReference?.status === 'ready' && currentReference.preview?.budget.selected_count ? (
+                <span className="text-meta text-ink-3 tabular-nums">
+                  · {currentReference.preview.budget.selected_count}
+                </span>
+              ) : null}
             </button>
             <KnowledgeScopePicker
               projectId={projectId}
@@ -2378,6 +2483,7 @@ export function Composer({
         mentionAutocompleteItems={mentionItems}
         slashAutocompleteItems={slashItems}
         onAttach={() => documentImportInput.current?.click()}
+        onDropFiles={handleSelectedFiles}
         attachDisabled={importingDocuments || uploadingSkillArchive || submitting || retryPending || creatingUnboundSession || optimisticMessage?.status === 'running'}
         canSubmitWithoutText={skillArchiveAttachment !== null}
         onAutocompleteQueryChange={onAutocompleteQueryChange}
@@ -2390,6 +2496,7 @@ export function Composer({
         }}
         onSubmit={send}
         onStop={runningTurnId ? stopRunningTurn : submissionPreparing ? stopPreparingSubmission : undefined}
+        onStopAndSend={runningTurnId ? stopAndSendCurrentDraft : undefined}
         stopLabel="中止"
         stopping={stopping}
         contexts={[
@@ -2414,7 +2521,10 @@ export function Composer({
             return;
           }
           if (selection?.documentId === id) {
-            useDocumentsStore.getState().setSelection(activeDocumentId ?? '', null);
+            if (lockedSelection) setLockedSelection(null);
+            if (liveSelection?.documentId === id) {
+              useDocumentsStore.getState().setSelection(activeDocumentId ?? '', null);
+            }
             return;
           }
           setSelectedReferences((current) => current.filter((item) => item.sourceId !== id));
@@ -2445,139 +2555,20 @@ export function Composer({
         footer={<ComposerFooter projectId={projectId} sessionId={sessionId} projection={contextProjection} />} autocompleteLoading={paletteTrigger === '@' && contextSuggestionsStatus === 'loading'}
         autocompleteError={paletteTrigger === '@' ? contextSuggestionsError : undefined}
       />
-      {compressionDialogOpen ? (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-canvas/80 p-4">
-          <div
-            ref={compressionDialogRef}
-            tabIndex={-1}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="context-compression-title"
-            className="flex max-h-[88vh] w-[min(42rem,100%)] flex-col overflow-hidden rounded-window border border-line bg-surface shadow-overlay outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            data-testid="context-compression-dialog"
-          >
-            <header className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
-              <div className="min-w-0">
-                <h2 id="context-compression-title" className="text-title font-semibold text-ink">
-                  压缩上下文预览
-                </h2>
-                <p className="mt-1 text-ui text-ink-3">
-                  摘要须由你确认后才会成为后续回合的上下文检查点。
-                </p>
-              </div>
-              <Button
-                size="xs"
-                variant="quiet"
-                aria-label="关闭压缩预览"
-                onClick={() => setCompressionDialogOpen(false)}
-              >
-                关闭
-              </Button>
-            </header>
-
-            <div className="min-h-0 space-y-3 overflow-y-auto px-4 py-3">
-              <p role="status" aria-live="polite" className="text-ui text-ink-2">
-                {compressionBusy === 'generate' ? '正在生成摘要预览…'
-                  : compressionBusy === 'check' ? '正在读取压缩操作状态…'
-                    : compressionBusy === 'confirm' ? '正在确认上下文检查点…'
-                      : compressionBusy === 'cancel' ? '正在取消压缩操作…'
-                        : compressionUnknown || compressionOperation?.status === 'outcome_unknown'
-                          ? '结果未确认；现有上下文检查点没有改变。'
-                          : compressionOperation?.status === 'running' ? '摘要正在生成…'
-                            : compressionOperation?.status === 'preview_ready' ? '摘要已生成，等待你确认。'
-                              : compressionOperation?.status === 'confirmed'
-                                ? `后续回合将使用第 ${compressionOperation.expected_checkpoint_version + 1} 版压缩上下文。`
-                                : compressionOperation?.status === 'canceled' ? '本次预览已取消；现有检查点没有改变。'
-                                  : compressionOperation?.status === 'failed' ? '摘要生成失败；现有检查点没有改变。'
-                                    : '准备生成摘要预览…'}
-              </p>
-
-              {compressionOperation && ['preview_ready', 'confirmed'].includes(compressionOperation.status) ? (
-                <section aria-label="摘要内容" className="rounded-control border border-line bg-inset p-3">
-                  <h3 className="text-ui font-medium text-ink-2">摘要草案</h3>
-                  <div className="mt-2 max-h-[48vh] overflow-auto whitespace-pre-wrap break-words text-ui leading-relaxed text-ink">
-                    {compressionOperation.summary}
-                  </div>
-                </section>
-              ) : null}
-
-              {compressionOperation?.status === 'preview_ready' ? (
-                <div className="space-y-1 text-ui text-ink-2">
-                  <p>这份摘要覆盖 {compressionOperation.covered_message_count} 条历史消息；基于检查点版本 {compressionOperation.expected_checkpoint_version}。</p>
-                  <p>确认后，后续模型请求会用摘要替代这段已覆盖上下文，并接上新的对话。</p>
-                  <p>完整对话历史仍保留，可继续在时间线中查看。</p>
-                </div>
-              ) : compressionOperation?.status === 'confirmed' ? (
-                <p className="text-ui text-ink-2">完整对话历史仍保留；这次只更新后续模型读取的检查点。</p>
-              ) : compressionOperation?.status === 'outcome_unknown' ? (
-                <p className="text-ui text-ink-2">
-                  原操作仍保留为未知结果。重试会新建一次摘要请求，可能再次调用模型；旧记录与现有检查点都会保留。
-                </p>
-              ) : null}
-
-              {compressionOperation?.status === 'failed' && compressionOperation.error_message ? (
-                <p role="alert" className="text-ui text-red">{compressionOperation.error_message}</p>
-              ) : null}
-              {compressionError ? <p role="alert" className="text-ui text-red">{compressionError}</p> : null}
-
-              <div className="flex flex-wrap justify-end gap-2 border-t border-line pt-3">
-                {(compressionUnknown || compressionOperation?.status === 'outcome_unknown' ||
-                  compressionOperation?.status === 'running' ||
-                  (!compressionOperation && compressionOperationId)) ? (
-                  <Button size="sm" variant="quiet" disabled={compressionBusy !== null} onClick={() => void checkContextCompression()}>
-                    {compressionBusy === 'check' ? '检查中…' : '检查压缩状态'}
-                  </Button>
-                ) : null}
-                {compressionOperation?.status === 'preview_ready' ? (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="quiet"
-                      disabled={compressionBusy === 'cancel' || compressionBusy === 'confirm'}
-                      onClick={() => void cancelContextCompression()}
-                    >
-                      放弃这份预览
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="accent"
-                      disabled={compressionBusy !== null}
-                      onClick={() => void confirmContextCompression()}
-                    >
-                      确认压缩后续上下文
-                    </Button>
-                  </>
-                ) : null}
-                {compressionOperation?.status === 'outcome_unknown' ? (
-                  <Button
-                    size="sm"
-                    variant="accent"
-                    disabled={compressionBusy !== null}
-                    onClick={() => void beginContextCompression(compressionOperation.operation_id)}
-                  >
-                    使用原始来源重试
-                  </Button>
-                ) : null}
-                {(compressionOperation?.status === 'running' || compressionUnknown) && compressionOperationId ? (
-                  <Button
-                    size="sm"
-                    variant="quiet"
-                    disabled={compressionBusy !== null}
-                    onClick={() => void cancelContextCompression()}
-                  >
-                    取消压缩
-                  </Button>
-                ) : null}
-                {(compressionOperation?.status === 'failed' || compressionOperation?.status === 'canceled') ? (
-                  <Button size="sm" variant="quiet" disabled={compressionBusy !== null} onClick={() => void beginContextCompression()}>
-                    重新生成预览
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      <ComposerCompressionDialog
+        open={compressionDialogOpen}
+        dialogRef={compressionDialogRef}
+        onClose={() => setCompressionDialogOpen(false)}
+        compressionBusy={compressionBusy}
+        compressionUnknown={compressionUnknown}
+        compressionOperation={compressionOperation}
+        compressionOperationId={compressionOperationId}
+        compressionError={compressionError}
+        onCheck={checkContextCompression}
+        onCancel={cancelContextCompression}
+        onConfirm={confirmContextCompression}
+        onBegin={beginContextCompression}
+      />
     </div>
   );
 }

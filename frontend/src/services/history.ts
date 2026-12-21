@@ -12,6 +12,8 @@
  * refusal keeps the server's own reason.
  */
 
+import { sendJson as send } from './httpClient';
+
 export type Failure = { kind: 'failed'; detail: string };
 export type Unauthorized = { kind: 'unauthorized' };
 export type Refused = { kind: 'refused'; message: string; code: string };
@@ -101,26 +103,6 @@ export const DIFF_COLLECTIONS = [
   'setting_candidates',
   'delivery_artifacts',
 ] as const;
-
-async function send(method: string, url: string, body?: unknown): Promise<
-  { response: Response; payload: unknown } | Failure | Unauthorized
-> {
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method,
-      credentials: 'same-origin',
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch (error) {
-    if ((error as Error)?.name === 'AbortError') throw error;
-    return { kind: 'failed', detail: 'network' };
-  }
-  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
-  const payload: unknown = await response.json().catch(() => null);
-  return { response, payload };
-}
 
 const withProject = (projectId: string, extra = '') =>
   `${BASE}?project_id=${encodeURIComponent(projectId)}${extra}`;

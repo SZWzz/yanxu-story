@@ -569,15 +569,23 @@ def test_builtin_prose_skill_is_discoverable_for_every_project(tmp_path):
     reference = runtime.view_skill("humanized-chinese-prose", "references/anti-ai-patterns-zh.md")
 
     assert builtin["source"] == "builtin"
-    assert builtin["version"] == "2.0"
+    assert builtin["version"] == "3.1"
     assert builtin["allowed_tools"] == ["get_current_context", "read_chapter", "write_chapter"]
-    assert "narrative prose" in builtin["description"]
+    assert "正文" in builtin["description"]
     assert "preserve" in body["content"].lower()
     assert "write_chapter" in body["content"]
     assert "去 AI 味" in body["content"]
     assert "anti-ai-patterns-zh.md" in body["content"]
     assert "不是……而是……" in reference["content"]
     assert "不要机械禁用词" in reference["content"]
+    # 默认写作就带着加强参考，不再等作者专门说一句“去 AI 味”。
+    assert "默认" in body["content"]
+    assert "read it before drafting" in reference["content"]
+    assert "平时写中文小说正文" in reference["content"]
+    assert "信息按清单匀速发放" in reference["content"]
+    assert "人物太齐整" in reference["content"]
+    assert "口语是盐" in body["content"]
+    assert "故意制造错别字" in reference["content"]
 
 
 def test_harness_routes_prose_tasks_to_the_builtin_writing_skill(tmp_path):
@@ -589,13 +597,17 @@ def test_harness_routes_prose_tasks_to_the_builtin_writing_skill(tmp_path):
     assert "正文生成或改写" in instructions
     assert "explicitly asks for 去 AI 味" in instructions
     assert "anti-ai-patterns-zh.md" in instructions
+    assert "story-brainstorm" in instructions
+    # 日常起草是默认使用，不是等作者抱怨后才临时加载。
+    assert "before drafting" in instructions
+    assert "not a cleanup applied only when the author complains" in instructions
 
 
 @pytest.mark.parametrize(
     ("workflow", "required_skills"),
     [
-        ("continue_chapter", ("story-long-write", "humanized-chinese-prose")),
-        ("rewrite_selection", ("story-long-write", "humanized-chinese-prose")),
+        ("continue_chapter", ("story-write", "humanized-chinese-prose")),
+        ("rewrite_selection", ("story-write", "humanized-chinese-prose")),
         ("continuity_check", ("story-review",)),
     ],
 )

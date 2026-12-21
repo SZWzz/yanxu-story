@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "ba2e56449cfbdf4bde176b76afc8d0d4d69defa21caa4ff4a0a9b7659ef538d5",
+  "category": "story-review",
+  "category_description": "连贯性、事实一致性、逻辑、校对与文稿质量审阅",
+  "when_to_use": [
+    "要审指定章节、片段或规划，找人物因果连续性视角问题时。",
+    "说查矛盾、提修改建议，默认只读不改稿时。"
+  ],
+  "avoid_when": [
+    "明确要修稿或写正文时用 story-write。",
+    "写作时顺带关注文风，用 humanized-chinese-prose。",
+    "方向未成形要一起聊时用 story-brainstorm。"
+  ]
+}

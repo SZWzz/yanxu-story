@@ -7,6 +7,7 @@ import { useDocumentsStore } from '../../../state/documents';
 import { useLayoutStore } from '../../../state/layout';
 import { ApprovalChangePreview } from '../ApprovalChangePreview';
 import { APPROVAL_ACTION_LABELS, ArgLine, isLongString, relativeFromNow } from './argLine';
+import { toolDisplayLabel } from './toolLabels';
 
 /**
  * 审批卡（2026-11-23 审计 P3-1）。
@@ -17,7 +18,7 @@ import { APPROVAL_ACTION_LABELS, ArgLine, isLongString, relativeFromNow } from '
 
 function approvalTitle(toolName: string, path: string | null): string {
   const action = APPROVAL_ACTION_LABELS[toolName]
-    ?? '执行这项操作';
+    ?? (toolName ? toolDisplayLabel(toolName) : '执行这项操作');
   const target = path?.split(/[\\/]/).filter(Boolean).at(-1);
   return `允许 Agent ${action}${target ? `「${target}」` : ''}吗？`;
 }
@@ -75,6 +76,39 @@ export function approvalPreviewText(value: unknown): string | null {
     return [`${APPROVAL_PREVIEW_FIELD_LABELS[field] ?? field}：${approvalPreviewValue(before[field])} → ${approvalPreviewValue(after[field])}`];
   });
   if (changes.length > 0) lines.push('变更内容：', ...changes);
+
+  const classification = preview.classification && typeof preview.classification === 'object' && !Array.isArray(preview.classification)
+    ? preview.classification as Record<string, unknown>
+    : null;
+  if (classification) {
+    if (typeof classification.category === 'string' && classification.category.trim()) {
+      lines.push(`分类：${classification.category.trim()}`);
+    }
+    const when = Array.isArray(classification.when_to_use)
+      ? classification.when_to_use.filter((cue): cue is string => typeof cue === 'string' && cue.trim().length > 0)
+      : [];
+    const avoid = Array.isArray(classification.avoid_when)
+      ? classification.avoid_when.filter((cue): cue is string => typeof cue === 'string' && cue.trim().length > 0)
+      : [];
+    if (when.length > 0) lines.push(`什么时候使用：${when.join('；')}`);
+    if (avoid.length > 0) lines.push(`什么时候不用：${avoid.join('；')}`);
+  }
+
+  const toolSummary = preview.tool_summary && typeof preview.tool_summary === 'object' && !Array.isArray(preview.tool_summary)
+    ? preview.tool_summary as Record<string, unknown>
+    : null;
+  if (toolSummary) {
+    const asTools = (val: unknown) => Array.isArray(val)
+      ? val.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
+      : [];
+    const allowed = asTools(toolSummary.allowed_tools);
+    const requires = asTools(toolSummary.requires_tools);
+    const highRisk = asTools(toolSummary.high_risk_tools);
+    if (allowed.length > 0) lines.push(`允许工具声明：${allowed.join('、')}`);
+    if (requires.length > 0) lines.push(`依赖工具声明：${requires.join('、')}`);
+    if (highRisk.length > 0) lines.push(`高风险工具声明：${highRisk.join('、')}（仅兼容元数据，不授予权限）`);
+  }
+
   if (typeof preview.diff === 'string' && preview.diff.trim()) lines.push(preview.diff.trim());
 
   const text = lines.join('\n').trim();
@@ -228,7 +262,10 @@ export function ApprovalItem({
                                 setAnswer(option);
                               }
                             }}
-                            className="relative z-10 flex min-h-8 items-center gap-2 rounded-control px-1.5 text-left transition-colors duration-100 disabled:pointer-events-none disabled:opacity-50"
+                            className={cn(
+                              'relative z-10 flex min-h-8 items-center gap-2 rounded-control px-2 py-1 text-left transition-colors duration-100 disabled:pointer-events-none disabled:opacity-50',
+                              selected && 'bg-accent-tint/60',
+                            )}
                           >
                             <span className={cn(
                               'grid size-4 shrink-0 place-items-center transition-colors duration-150',
@@ -245,7 +282,7 @@ export function ApprovalItem({
                                 <span className={cn('size-1.5 rounded-full bg-canvas transition-transform duration-150', selected ? 'scale-100' : 'scale-0')} />
                               )}
                             </span>
-                            <span className={cn('min-w-0 break-words text-[13px] leading-5', selected ? 'text-ink' : 'text-ink-2')}>
+                            <span className={cn('min-w-0 break-words text-[13px] leading-5', selected ? 'font-medium text-ink' : 'text-ink-2')}>
                               {option}
                             </span>
                           </button>
@@ -301,8 +338,8 @@ export function ApprovalItem({
           useLayoutStore.getState().openDock();
         } : undefined} /> : null}
         {!isQuestion ? otherArgs.filter(([key, value]) => (key === 'content' || key === 'command') && typeof value === 'string' && !isLongString(value)).map(([key, value]) => <div key={key} className="text-ui"><p className="mb-1 text-meta text-ink-3">{key === 'content' ? '待写入正文' : '将运行的命令'}</p><p className="whitespace-pre-wrap break-words text-ink-2">{String(value)}</p></div>) : null}
-        {!isQuestion ? <details className="text-ui text-ink-2">
-          <summary className="cursor-pointer rounded-control py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">技术详情</summary>
+        {!isQuestion ? <details className="rounded-control border border-line-soft bg-inset/50 px-2.5 py-1.5 text-ui text-ink-2">
+          <summary className="cursor-pointer rounded-control py-1 text-meta font-medium text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">技术详情</summary>
           <p data-testid="approval-status" className="mt-1 break-all font-mono text-meta">{operationLabel}</p>
         {/* The binding remains inspectable; collapsing presentation never changes approval args. */}
         {!isQuestion && (path || boundVersion) ? (

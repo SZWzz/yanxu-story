@@ -265,4 +265,26 @@ describe('project switching', () => {
 
     expect(useTreeStore.getState().tree).not.toBeNull();
   });
+
+  it('ignores a slow old-project tree response after switching projects', async () => {
+    let resolveAlpha!: (value: ReturnType<typeof ok>) => void;
+    service.fetchDocumentTree.mockImplementation((projectId: string) => {
+      if (projectId === 'alpha') {
+        return new Promise((resolve) => {
+          resolveAlpha = resolve;
+        });
+      }
+      return Promise.resolve(ok(['beta.md']));
+    });
+
+    const alphaLoad = useTreeStore.getState().load('alpha');
+    useTreeStore.getState().forget('alpha');
+    await useTreeStore.getState().load('beta');
+    resolveAlpha(ok(['alpha.md']));
+    await alphaLoad;
+
+    expect(useTreeStore.getState().projectId).toBe('beta');
+    expect(useTreeStore.getState().tree?.root.some((entry) => entry.path === 'beta.md')).toBe(true);
+    expect(useTreeStore.getState().tree?.root.some((entry) => entry.path === 'alpha.md')).toBe(false);
+  });
 });

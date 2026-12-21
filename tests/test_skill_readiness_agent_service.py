@@ -138,6 +138,7 @@ def test_agent_service_injects_selected_builtin_prose_skill_into_installed_harne
     assert "humanized-chinese-prose" in system_prompt
     assert "Change how the text says something, not what happened" in system_prompt
     assert "does not grant tools, permissions, or authority" in system_prompt
+    assert "not a cleanup applied only when the author complains" in system_prompt
 
 
 def test_agent_service_loads_anti_ai_reference_only_on_explicit_prose_request(tmp_path: Path):

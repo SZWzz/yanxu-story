@@ -114,8 +114,12 @@ function reason(result: { kind: string } & Record<string, unknown>): string {
   return typeof result.detail === 'string' ? result.detail : '操作未完成';
 }
 
-export const useTreeStore = create<TreeState>()((set, get) => ({
-  status: 'idle',
+export const useTreeStore = create<TreeState>()((set, get) => {
+  let loadGeneration = 0;
+  let searchGeneration = 0;
+
+  return {
+    status: 'idle',
   detail: '',
   projectId: null,
   tree: null,
@@ -130,8 +134,10 @@ export const useTreeStore = create<TreeState>()((set, get) => ({
   search: { status: 'idle', query: '', hits: [], detail: '' },
 
   load: async (projectId) => {
+    const mine = ++loadGeneration;
     set({ status: 'loading', projectId, detail: '' });
     const result = await fetchDocumentTree(projectId);
+    if (mine !== loadGeneration || get().projectId !== projectId) return;
     if (result.kind === 'unauthorized') {
       set({ status: 'unauthorized' });
       return;
@@ -148,6 +154,7 @@ export const useTreeStore = create<TreeState>()((set, get) => ({
       selectedPath: restoreSelection(tree.root, get().selectedPath),
     });
     const trash = await fetchTrash(projectId);
+    if (mine !== loadGeneration || get().projectId !== projectId) return;
     if (trash.kind === 'ok') set({ trash: trash.entries });
   },
 
@@ -328,6 +335,7 @@ export const useTreeStore = create<TreeState>()((set, get) => ({
   },
 
   runSearch: async (needle) => {
+    const mine = ++searchGeneration;
     const projectId = get().projectId;
     const query = needle.trim();
     if (!projectId || !query) {
@@ -336,6 +344,7 @@ export const useTreeStore = create<TreeState>()((set, get) => ({
     }
     set({ search: { status: 'loading', query, hits: [], detail: '' } });
     const result = await searchNotes(projectId, query);
+    if (mine !== searchGeneration || get().projectId !== projectId) return;
     if (result.kind !== 'ok') {
       set({
         search: {
@@ -371,6 +380,8 @@ export const useTreeStore = create<TreeState>()((set, get) => ({
     // Switching projects must not leave the previous project's tree on screen, even
     // briefly: its paths mean nothing here.
     if (get().projectId !== projectId) return;
+    loadGeneration += 1;
+    searchGeneration += 1;
     set({
       status: 'idle',
       tree: null,
@@ -385,4 +396,5 @@ export const useTreeStore = create<TreeState>()((set, get) => ({
       projectId: null,
     });
   },
-}));
+};
+});

@@ -17,7 +17,7 @@
 | 项目解释器 | `.venv\Scripts\python.exe` → Python 3.12.14（MSC v.1944 64 bit）；裸 `python` 不是项目环境 |
 | Story schema | `backend/schema_versions.py` `STORY_SCHEMA_VERSION = 2`；`AGENT_SCHEMA_VERSION = 10` |
 | 最新 DEVELOPMENT 编号 | `DEV-20261005-024` |
-| 真实服务 | **在运行**：`127.0.0.1:8765` LISTENING，PID 50400（即 DEV-024 启动的实例） |
+| 当轮真实服务 | **在运行**：`127.0.0.1:8765` LISTENING，PID 50400（即 DEV-024 启动的临时验证实例；端口 8765 非默认端口） |
 
 依赖版本（项目 venv 实测）：pytest 9.1.1、fastapi 0.141.1、starlette 1.7.0、httpx 0.28.1、
 uvicorn 0.24.0、pydantic 2.12.5；Node v24.16.0、npm 11.13.0。

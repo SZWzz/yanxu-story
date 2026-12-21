@@ -67,6 +67,22 @@ def test_unknown_host_methods_are_refused(tmp_path):
     assert caught.value.code == "unknown_host_method"
 
 
+@pytest.mark.parametrize("bad_offset", ["abc", True, -1])
+def test_invalid_offset_raises_invalid_arguments(tmp_path, bad_offset):
+    runtime = _runtime(tmp_path)
+    api = PluginStoryApi(runtime)
+    for method in ("story.list_entities", "story.list_relationships"):
+        with pytest.raises(PluginToolError) as caught:
+            api.call(
+                plugin_id="demo",
+                permissions=_permissions("story:read"),
+                project_id="default",
+                name=method,
+                arguments={"offset": bad_offset},
+            )
+        assert caught.value.code == "invalid_arguments"
+
+
 def test_plugins_can_only_propose_story_changes_never_commit(tmp_path):
     runtime = _runtime(tmp_path)
     store = story_store_for_runtime(runtime)

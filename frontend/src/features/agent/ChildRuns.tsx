@@ -152,11 +152,11 @@ function ChildRunItem({
   const unverified = child.unverified ?? [];
 
   return (
-    <li className="text-ui" data-testid="child-run">
+    <li className="rounded-control border border-line-soft bg-field p-2.5 text-ui" data-testid="child-run">
       <p className="flex flex-wrap items-center gap-2">
         <span
           className={cn(
-            'rounded-chip px-1.5 py-0.5',
+            'rounded-chip px-2 py-0.5 text-meta font-medium',
             child.status === 'succeeded' && 'bg-green-tint text-green',
             childRunIsActive(child.status) && 'bg-orange-tint text-orange',
             (child.status === 'failed' || child.status === 'outcome_unknown') && 'bg-red-tint text-red',
@@ -165,7 +165,7 @@ function ChildRunItem({
         >
           {childRunStatusLabel(child.status)}
         </span>
-        <span className="text-ink-3" data-testid="child-run-budget">
+        <span className="rounded-chip bg-inset px-2 py-0.5 font-mono text-meta text-ink-3 tabular-nums" data-testid="child-run-budget">
           {budget
             ? `已用 ${budget.charged} / 获批 ${budget.granted} 次请求${
                 budget.limited_by_cap ? `（申请 ${budget.requested}，按上限批准）` : ''
@@ -174,7 +174,7 @@ function ChildRunItem({
                 child.budget_unit === 'model_requests' ? '次请求' : child.budget_unit
               }`}
         </span>
-        <span className="text-ink-3" data-testid="child-run-completion">
+        <span className="text-meta text-ink-3" data-testid="child-run-completion">
           {childCompletionLabel(child.completion)}
           {stopLabel ? ` · ${stopLabel}` : ''}
         </span>
@@ -191,9 +191,9 @@ function ChildRunItem({
           </Button>
         ) : null}
       </p>
-      <p className="mt-1 whitespace-pre-wrap text-ink">{child.instruction}</p>
+      <p className="mt-2 whitespace-pre-wrap text-ink">{child.instruction}</p>
       {child.result?.findings ? (
-        <p className="mt-1 whitespace-pre-wrap text-ink-3">{child.result.findings}</p>
+        <p className="mt-2 whitespace-pre-wrap border-t border-line-soft pt-2 text-ink-2">{child.result.findings}</p>
       ) : null}
       {truncated ? (
         <p className="mt-1 flex flex-wrap items-center gap-2 text-ink-3">

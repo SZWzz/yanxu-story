@@ -4,11 +4,14 @@ import { Button } from '../../components/ui/Button';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import {
+  adaptInstallSettingsSkill,
   applyInstallSettingsSkill,
   applySettingsSkillManage,
   fetchSettingsSkills,
+  inspectSettingsSkillStore,
   previewInstallSettingsSkill,
   previewSettingsSkillManage,
+  searchSettingsSkillStore,
   uploadSettingsSkillArchive,
   viewSettingsSkill,
   type SkillArchiveUpload,
@@ -17,6 +20,7 @@ import {
   type SkillInstallPreview,
   type SkillManagePayload,
   type SkillManagePreview,
+  type SkillStoreCandidate,
   type SkillView,
 } from '../../services/skills';
 
@@ -33,8 +37,8 @@ type ViewState =
   | { kind: 'failed'; detail: string };
 
 type EditorState =
-  | { mode: 'create'; name: string; content: string; category: string; whenToUse: string; avoidWhen: string }
-  | { mode: 'edit'; name: string; content: string; expectedHash: string; category: string; whenToUse: string; avoidWhen: string };
+  | { mode: 'create'; name: string; content: string; category: string; whenToUse: string; avoidWhen: string; allowedTools: string; requiresTools: string }
+  | { mode: 'edit'; name: string; content: string; expectedHash: string; category: string; whenToUse: string; avoidWhen: string; allowedTools: string; requiresTools: string };
 
 type PreviewState = {
   payload: SkillManagePayload;
@@ -58,6 +62,8 @@ const SKILL_CATEGORY_OPTIONS: { id: string; label: string }[] = [
   { id: 'story-writing', label: '正文写作' },
   { id: 'story-review', label: '审阅与校对' },
   { id: 'research', label: '资料与研究' },
+  { id: 'story-import', label: '旧稿导入' },
+  { id: 'story-cover', label: '封面设计' },
   { id: 'workspace', label: '工作区操作' },
   { id: 'general', label: '通用' },
 ];
@@ -68,6 +74,14 @@ function splitCues(value: string): string[] {
     .map((item) => item.trim())
     .filter(Boolean)
     .slice(0, 6);
+}
+
+function splitToolNames(value: string): string[] {
+  return value
+    .split(/[\n,，、\s]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 64);
 }
 
 function cuesFromMetadata(value: unknown): string {
@@ -83,6 +97,10 @@ function buildManagePayload(editor: EditorState): SkillManagePayload {
     when_to_use: splitCues(editor.whenToUse),
     avoid_when: splitCues(editor.avoidWhen),
   };
+  const allowedTools = splitToolNames(editor.allowedTools);
+  const requiresTools = splitToolNames(editor.requiresTools);
+  if (allowedTools.length) common.allowed_tools = allowedTools;
+  if (requiresTools.length) common.requires_tools = requiresTools;
   return editor.mode === 'edit' ? { ...common, expected_hash: editor.expectedHash } : common;
 }
 
@@ -131,8 +149,15 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
   const [installPreview, setInstallPreview] = useState<InstallPreviewState | null>(null);
   const [installPreviewStale, setInstallPreviewStale] = useState(false);
   const [installCategory, setInstallCategory] = useState('unclassified');
+  const [installCategoryDescription, setInstallCategoryDescription] = useState('');
   const [installWhenToUse, setInstallWhenToUse] = useState('');
   const [installAvoidWhen, setInstallAvoidWhen] = useState('');
+  const [installAllowedTools, setInstallAllowedTools] = useState('');
+  const [installRequiresTools, setInstallRequiresTools] = useState('');
+  const [storeQuery, setStoreQuery] = useState('');
+  const [storeResults, setStoreResults] = useState<SkillStoreCandidate[] | null>(null);
+  const [storeMessage, setStoreMessage] = useState<string | null>(null);
+  const [adaptMessage, setAdaptMessage] = useState<string | null>(null);
   const [uploadingArchive, setUploadingArchive] = useState(false);
   const [uninstallTarget, setUninstallTarget] = useState<UninstallTarget | null>(null);
   const [uninstallError, setUninstallError] = useState<string | null>(null);
@@ -142,10 +167,22 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
   const installInput = useRef<HTMLInputElement>(null);
   const cardRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const detailHeadingRef = useRef<HTMLHeadingElement>(null);
+  const catalogGenRef = useRef(0);
+  const viewGenRef = useRef(0);
+  const activeProjectRef = useRef(projectId);
+
+  useEffect(() => {
+    activeProjectRef.current = projectId;
+    catalogGenRef.current += 1;
+    viewGenRef.current += 1;
+  }, [projectId]);
 
   const loadCatalog = useCallback(async () => {
+    const gen = ++catalogGenRef.current;
+    const requestedProject = projectId;
     setCatalogState({ kind: 'loading' });
-    const result = await fetchSettingsSkills(projectId);
+    const result = await fetchSettingsSkills(requestedProject);
+    if (catalogGenRef.current !== gen || activeProjectRef.current !== requestedProject) return;
     if (result.kind === 'ok') setCatalogState({ kind: 'ready', catalog: result.catalog });
     else if (result.kind === 'unauthorized') setCatalogState({ kind: 'unauthorized' });
     else setCatalogState({ kind: 'failed', detail: result.detail });
@@ -156,6 +193,8 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
   }, [loadCatalog, reload]);
 
   const selectSkill = async (name: string) => {
+    const gen = ++viewGenRef.current;
+    const requestedProject = projectId;
     setSelectedName(name);
     setEditor(null);
     setPreview(null);
@@ -167,7 +206,8 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     setError(null);
     setNotice(null);
     setViewState({ kind: 'loading' });
-    const result = await viewSettingsSkill(projectId, name);
+    const result = await viewSettingsSkill(requestedProject, name);
+    if (viewGenRef.current !== gen || activeProjectRef.current !== requestedProject) return;
     if (result.kind === 'ok') setViewState({ kind: 'ready', skill: result.skill });
     else if (result.kind === 'unauthorized') setViewState({ kind: 'failed', detail: '需要登录。' });
     else setViewState({ kind: 'failed', detail: result.detail });
@@ -204,6 +244,8 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
       category: 'unclassified',
       whenToUse: '',
       avoidWhen: '',
+      allowedTools: '',
+      requiresTools: '',
     });
   };
 
@@ -223,6 +265,8 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
       category: (typeof metadata?.category === 'string' && metadata.category) || 'unclassified',
       whenToUse: cuesFromMetadata(metadata?.when_to_use),
       avoidWhen: cuesFromMetadata(metadata?.avoid_when),
+      allowedTools: cuesFromMetadata(metadata?.allowed_tools),
+      requiresTools: cuesFromMetadata(metadata?.requires_tools),
     });
   };
 
@@ -233,7 +277,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     setError(null);
   };
 
-  const updateEditor = (patch: Partial<Pick<EditorState, 'name' | 'content' | 'category' | 'whenToUse' | 'avoidWhen'>>) => {
+  const updateEditor = (patch: Partial<Pick<EditorState, 'name' | 'content' | 'category' | 'whenToUse' | 'avoidWhen' | 'allowedTools' | 'requiresTools'>>) => {
     if (!editor) return;
     setEditor({ ...editor, ...patch });
     if (preview) setPreviewStale(true);
@@ -284,11 +328,46 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     setNotice(`已保存技能 ${applied.skill_name}。`);
   };
 
+  const clearStoreSearch = () => {
+    setStoreQuery('');
+    setStoreResults(null);
+    setStoreMessage(null);
+  };
+
+  const runStoreSearch = async (queryOverride?: string) => {
+    const keyword = (queryOverride ?? storeQuery).trim();
+    if (busy) return;
+    if (!keyword) {
+      setStoreResults(null);
+      setStoreMessage(null);
+      return;
+    }
+    setBusy(true);
+    setStoreMessage(null);
+    const result = await searchSettingsSkillStore(projectId, keyword);
+    setBusy(false);
+    if (result.kind !== 'ok') {
+      setStoreMessage(result.kind === 'unauthorized' ? '需要登录。' : result.detail);
+      setStoreResults(null);
+      return;
+    }
+    setStoreResults(result.items);
+    setStoreMessage(`共 ${result.total} 个结果（SkillHub 列表只是候选，安装前会下载校验）。`);
+  };
+
   const refresh = async () => {
     setUninstallTarget(null);
     setUninstallError(null);
     setReload((value) => value + 1);
     if (selectedName) await selectSkill(selectedName);
+    if (storeResults !== null || storeMessage !== null) {
+      if (storeQuery.trim()) {
+        await runStoreSearch(storeQuery);
+      } else {
+        setStoreResults(null);
+        setStoreMessage(null);
+      }
+    }
   };
 
   const beginUninstall = async (name: string, from: 'list' | 'detail') => {
@@ -360,9 +439,76 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     archive_id: archive.archive_id,
     sha256: archive.sha256,
     category: installCategory,
+    ...(installCategoryDescription && installCategory !== 'unclassified' ? { category_description: installCategoryDescription } : {}),
     when_to_use: splitCues(installWhenToUse),
     avoid_when: splitCues(installAvoidWhen),
+    allowed_tools: splitToolNames(installAllowedTools),
+    requires_tools: splitToolNames(installRequiresTools),
   });
+
+  const stageStoreCandidate = async (candidate: SkillStoreCandidate) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setAdaptMessage(null);
+    setStoreMessage(null);
+    const result = await inspectSettingsSkillStore(projectId, {
+      namespace: candidate.namespace, slug: candidate.slug, version: candidate.version ?? undefined,
+    });
+    setBusy(false);
+    if (result.kind !== 'ok') {
+      setError(result.kind === 'unauthorized' ? '需要登录。' : result.detail);
+      return;
+    }
+    const staged = result;
+    setEditor(null);
+    setPreview(null);
+    setInstallArchive({
+      project_id: staged.project_id, archive_id: staged.archive_id, filename: staged.filename,
+      sha256: staged.sha256, size_bytes: staged.size_bytes,
+    });
+    setInstallCategory('unclassified');
+    setInstallCategoryDescription('');
+    setInstallWhenToUse('');
+    setInstallAvoidWhen('');
+    setInstallAllowedTools((staged.source_declarations?.allowed_tools ?? []).join(', '));
+    setInstallRequiresTools((staged.source_declarations?.requires_tools ?? []).join(', '));
+    // Raw package declarations are untrusted compatibility metadata (for
+    // example Bash/Read), not host-adapted tools. Do not send them back as an
+    // explicit adaptation; the author adapts them or asks AI for a suggestion.
+    await runInstallPreview({
+      archive_id: staged.archive_id, sha256: staged.sha256, category: 'unclassified',
+      when_to_use: [], avoid_when: [],
+    });
+  };
+
+  const suggestAdaptation = async () => {
+    if (!installArchive || busy) return;
+    setBusy(true);
+    setAdaptMessage(null);
+    const result = await adaptInstallSettingsSkill(projectId, {
+      archive_id: installArchive.archive_id, sha256: installArchive.sha256,
+    });
+    setBusy(false);
+    if (result.kind !== 'ok') {
+      setAdaptMessage(result.kind === 'unauthorized' ? '需要登录后才能生成建议。' : `生成适配建议失败：${result.detail}`);
+      return;
+    }
+    const adaptation = result;
+    if (adaptation.status !== 'suggested' || !adaptation.suggestion) {
+      setAdaptMessage(adaptation.detail ?? '模型没有给出可用建议。');
+      return;
+    }
+    const suggestion = adaptation.suggestion;
+    setInstallCategory(suggestion.category === 'unclassified' ? 'unclassified' : suggestion.category);
+    setInstallCategoryDescription(suggestion.custom_category ?? (SKILL_CATEGORY_OPTIONS.some((option) => option.id === suggestion.category) ? '' : suggestion.category_description));
+    setInstallWhenToUse(suggestion.when_to_use.join(', '));
+    setInstallAvoidWhen(suggestion.avoid_when.join(', '));
+    setInstallAllowedTools(suggestion.allowed_tools.join(', '));
+    setInstallRequiresTools(suggestion.requires_tools.join(', '));
+    setInstallPreviewStale(true);
+    setAdaptMessage('已填入 AI 建议：请检查分类、路由提示与工具声明，更新预览后再安装。工具声明只是元数据，不授予权限。');
+  };
 
   const runInstallPreview = async (payload: SkillInstallPayload) => {
     setBusy(true);
@@ -407,8 +553,12 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     }
     setInstallArchive(result.attachment);
     setInstallCategory('unclassified');
+    setInstallCategoryDescription('');
     setInstallWhenToUse('');
     setInstallAvoidWhen('');
+    setInstallAllowedTools('');
+    setInstallRequiresTools('');
+    setAdaptMessage(null);
     await runInstallPreview({
       archive_id: result.attachment.archive_id,
       sha256: result.attachment.sha256,
@@ -452,6 +602,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     setInstallArchive(null);
     setInstallPreview(null);
     setInstallPreviewStale(false);
+    setAdaptMessage(null);
     setError(null);
   };
 
@@ -482,8 +633,8 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
 
   const catalog = catalogState.kind === 'ready' ? catalogState.catalog : null;
   const staleNames = new Set((catalog?.audit.stale ?? []).map((item) => item.name));
-  const categoryOptions = editor && editor.category && !SKILL_CATEGORY_OPTIONS.some((option) => option.id === editor.category)
-    ? [...SKILL_CATEGORY_OPTIONS, { id: editor.category, label: `自定义：${editor.category}` }]
+  const categoryOptionsFor = (current: string) => current && !SKILL_CATEGORY_OPTIONS.some((option) => option.id === current)
+    ? [...SKILL_CATEGORY_OPTIONS, { id: current, label: `自定义：${current}` }]
     : SKILL_CATEGORY_OPTIONS;
   const previewClassification = preview?.preview.classification;
 
@@ -517,7 +668,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
             label="技能分类"
             ariaLabel="技能分类"
             value={editor.category}
-            options={categoryOptions}
+            options={categoryOptionsFor(editor.category)}
             onChange={(value) => updateEditor({ category: value ?? 'unclassified' })}
             placeholder="选择分类"
           />
@@ -542,7 +693,28 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
             onChange={(event) => updateEditor({ avoidWhen: event.target.value })}
           />
         </div>
+        <div className="space-y-2">
+          <label htmlFor="skill-editor-allowed" className="block text-meta font-medium text-ink-2">允许工具声明（可选，只填宿主真实工具名）</label>
+          <textarea
+            id="skill-editor-allowed"
+            aria-label="允许工具声明"
+            className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            value={editor.allowedTools}
+            onChange={(event) => updateEditor({ allowedTools: event.target.value })}
+          />
+        </div>
+        <div className="space-y-2">
+          <label htmlFor="skill-editor-requires" className="block text-meta font-medium text-ink-2">依赖工具声明（可选，必须是允许工具的子集）</label>
+          <textarea
+            id="skill-editor-requires"
+            aria-label="依赖工具声明"
+            className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            value={editor.requiresTools}
+            onChange={(event) => updateEditor({ requiresTools: event.target.value })}
+          />
+        </div>
       </div>
+      <p className="text-meta text-ink-3">工具声明只是兼容元数据，不授予工具权限；实际可用工具由宿主当轮声明和授权模式决定。依赖工具不可用时，该技能不会出现在可用目录中（skipped: required_tool_unavailable）。</p>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="primary" disabled={busy} onClick={() => void previewSave()}>
           {busy ? '正在生成预览…' : '预览变更'}
@@ -570,6 +742,10 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
             <dd className="text-ink-2">{previewClassification.when_to_use.length ? previewClassification.when_to_use.join('；') : '未设置'}</dd>
             <dt className="text-ink-3">什么时候不用</dt>
             <dd className="text-ink-2">{previewClassification.avoid_when.length ? previewClassification.avoid_when.join('；') : '未设置'}</dd>
+            <dt className="text-ink-3">允许工具声明</dt>
+            <dd className="text-ink-2">{previewClassification.allowed_tools?.length ? previewClassification.allowed_tools.join('、') : '未声明'}</dd>
+            <dt className="text-ink-3">依赖工具声明</dt>
+            <dd className="text-ink-2">{previewClassification.requires_tools?.length ? previewClassification.requires_tools.join('、') : '无硬依赖'}</dd>
           </>
         ) : null}
         <dt className="text-ink-3">目标</dt>
@@ -625,10 +801,19 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
             label="技能分类"
             ariaLabel="技能分类"
             value={installCategory}
-            options={SKILL_CATEGORY_OPTIONS}
+            options={categoryOptionsFor(installCategory)}
             onChange={(value) => { setInstallCategory(value ?? 'unclassified'); setInstallPreviewStale(true); }}
             placeholder="选择分类"
           />
+          {installCategory && !SKILL_CATEGORY_OPTIONS.some((option) => option.id === installCategory) ? (
+            <ProjectTextField
+              label="自定义分类定义"
+              ariaLabel="自定义分类定义"
+              value={installCategoryDescription}
+              onChange={(value) => { setInstallCategoryDescription(value); setInstallPreviewStale(true); }}
+              placeholder="简要说明这个自定义分类的适用范围"
+            />
+          ) : null}
         </div>
         <div className="space-y-2">
           <label htmlFor="skill-install-when" className="block text-meta font-medium text-ink-2">什么时候使用（逗号 / 换行分隔，可选）</label>
@@ -649,6 +834,43 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
             value={installAvoidWhen}
             onChange={(event) => { setInstallAvoidWhen(event.target.value); setInstallPreviewStale(true); }}
           />
+        </div>
+      </div>
+      <div className="space-y-2">
+        <div className="grid gap-3 @3xl:grid-cols-2">
+          <div className="space-y-2">
+            <label htmlFor="skill-install-allowed" className="block text-meta font-medium text-ink-2">允许工具声明（可选，逗号 / 换行分隔）</label>
+            <textarea
+              id="skill-install-allowed"
+              aria-label="允许工具声明"
+              placeholder="例如：read_chapter, write_file"
+              className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              value={installAllowedTools}
+              onChange={(event) => { setInstallAllowedTools(event.target.value); setInstallPreviewStale(true); }}
+            />
+          </div>
+          <div className="space-y-2">
+            <label htmlFor="skill-install-requires" className="block text-meta font-medium text-ink-2">依赖工具声明（可选，必须是允许工具的子集）</label>
+            <textarea
+              id="skill-install-requires"
+              aria-label="依赖工具声明"
+              placeholder="例如：read_chapter"
+              className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              value={installRequiresTools}
+              onChange={(event) => { setInstallRequiresTools(event.target.value); setInstallPreviewStale(true); }}
+            />
+          </div>
+        </div>
+        <p className="text-meta text-ink-3">工具声明只是兼容元数据：不授予权限，也不改变会话的授权模式；实际能用什么由宿主当轮声明与授权决定。</p>
+        {installPreview.preview.source_declarations && (installPreview.preview.source_declarations.allowed_tools?.length || installPreview.preview.source_declarations.requires_tools?.length) ? (
+          <p className="text-meta text-ink-3">原包声明：允许 {installPreview.preview.source_declarations.allowed_tools?.join(', ') || '未声明'}；依赖 {installPreview.preview.source_declarations.requires_tools?.join(', ') || '未声明'}。</p>
+        ) : null}
+        {installPreview.preview.tool_summary?.high_risk_tools?.length ? (
+          <p className="text-meta text-ink-3">声明涉及的高风险工具：{installPreview.preview.tool_summary.high_risk_tools.join(', ')}（需宿主授权，本包不会自动获得）。</p>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void suggestAdaptation()}>AI 建议适配</Button>
+          {adaptMessage ? <p role="status" className="text-meta text-ink-2">{adaptMessage}</p> : null}
         </div>
       </div>
       {installPreview.preview.diff ? (
@@ -695,6 +917,52 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
 
       {notice ? <p role="status" className="rounded-card border border-line bg-surface px-3 py-2 text-ui text-ink-2">{notice}</p> : null}
       {error ? <p role="alert" className="rounded-card border border-red/30 bg-surface px-3 py-2 text-ui text-red">{error}</p> : null}
+
+      <section aria-label="从 SkillHub 查找" className="space-y-2 rounded-card border border-line bg-surface p-4">
+        <h3 className="text-ui font-semibold text-ink">从 SkillHub 查找技能</h3>
+        <p className="text-meta text-ink-3">在 SkillHub 商店搜索候选；选中后由宿主下载到私有暂存区并校验，再走上面的安装预览与确认。列表只是候选，不是已校验的包。</p>
+        <form
+          className="flex flex-wrap gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void runStoreSearch();
+          }}
+        >
+          <input
+            aria-label="搜索 SkillHub"
+            className="min-w-[160px] flex-1 rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            placeholder="例如：拆小说、写大纲"
+            value={storeQuery}
+            onChange={(event) => {
+              const next = event.target.value;
+              setStoreQuery(next);
+              if (!next.trim()) {
+                setStoreResults(null);
+                setStoreMessage(null);
+              }
+            }}
+          />
+          <Button type="submit" size="sm" variant="secondary" disabled={busy || !storeQuery.trim()}>搜索 SkillHub</Button>
+          {storeQuery || storeResults !== null || storeMessage !== null ? (
+            <Button type="button" size="sm" variant="quiet" disabled={busy} onClick={clearStoreSearch}>清空搜索</Button>
+          ) : null}
+        </form>
+        {storeMessage ? <p role="status" className="text-meta text-ink-2">{storeMessage}</p> : null}
+        {storeResults?.length ? (
+          <ul aria-label="SkillHub 候选" className="space-y-2">
+            {storeResults.map((candidate) => (
+              <li key={candidate.coordinate} className="flex flex-wrap items-start justify-between gap-2 rounded-control border border-line bg-field p-2">
+                <div className="min-w-0 flex-1 text-ui text-ink">
+                  <p className="font-medium">{candidate.name || candidate.slug} <span className="font-mono text-meta text-ink-3">{candidate.coordinate}{candidate.version ? ` · v${candidate.version}` : ''}</span></p>
+                  {candidate.description ? <p className="text-meta text-ink-2">{candidate.description}</p> : null}
+                  <p className="text-meta text-ink-3">{candidate.publisher || '发布者未知'}{candidate.publisher_verified ? '（认证）' : ''} · 下载 {candidate.downloads}</p>
+                </div>
+                <Button size="xs" variant="secondary" disabled={busy} onClick={() => void stageStoreCandidate(candidate)}>下载并预览</Button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </section>
 
       {installReview}
       {editorPanel}

@@ -1150,6 +1150,8 @@ class AgentService:
             category_description=payload.get("category_description"),
             when_to_use=payload.get("when_to_use"),
             avoid_when=payload.get("avoid_when"),
+            allowed_tools=payload.get("allowed_tools"),
+            requires_tools=payload.get("requires_tools"),
         )
         return {"project_id": project_id, **result}
 
@@ -1175,6 +1177,8 @@ class AgentService:
             category_description=payload.get("category_description"),
             when_to_use=payload.get("when_to_use"),
             avoid_when=payload.get("avoid_when"),
+            allowed_tools=payload.get("allowed_tools"),
+            requires_tools=payload.get("requires_tools"),
         )
         return {"project_id": project_id, **result}
 
@@ -1194,7 +1198,11 @@ class AgentService:
 
         import hashlib
 
-        from .agent_skills import MAX_SKILL_ARCHIVE_BYTES, skill_archive_upload_path
+        from .agent_skills import (
+            MAX_SKILL_ARCHIVE_BYTES,
+            cleanup_stale_skill_uploads,
+            skill_archive_upload_path,
+        )
 
         name = str(filename or "")
         if (
@@ -1211,6 +1219,7 @@ class AgentService:
         if len(archive_bytes) > MAX_SKILL_ARCHIVE_BYTES:
             raise ValueError("Skill 压缩包不能超过 10 MB")
         runtime = self._settings_skill_runtime(project_id)
+        cleanup_stale_skill_uploads(runtime.workspace_root)
         archive_id = uuid.uuid4().hex
         archive_path = skill_archive_upload_path(
             runtime.workspace_root, "settings", archive_id
@@ -1248,6 +1257,8 @@ class AgentService:
             category_description=str(payload.get("category_description") or ""),
             when_to_use=payload.get("when_to_use") or (),
             avoid_when=payload.get("avoid_when") or (),
+            allowed_tools=payload.get("allowed_tools"),
+            requires_tools=payload.get("requires_tools"),
         )
         return {"project_id": project_id, **result}
 
@@ -1269,8 +1280,105 @@ class AgentService:
             category_description=str(payload.get("category_description") or ""),
             when_to_use=payload.get("when_to_use") or (),
             avoid_when=payload.get("avoid_when") or (),
+            allowed_tools=payload.get("allowed_tools"),
+            requires_tools=payload.get("requires_tools"),
         )
         return {"project_id": project_id, **result}
+
+    def adapt_skill_install_for_settings(
+        self,
+        project_id: str,
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Ask the configured model for routing/tool metadata for an uploaded Skill.
+
+        The suggestion is advisory and is never written here. Invalid output,
+        unavailable providers and timeouts are explicit states with no
+        fabricated suggestion; the caller may still fill metadata manually.
+        """
+
+        from .agent_skill_adaptation import (
+            build_adaptation_prompt,
+            existing_category_definitions,
+            normalize_adaptation,
+            tool_catalog_rows,
+        )
+        from .agent_skills import SkillError
+        from .provider_contracts import InvalidModelOutput, ModelRequest, ProviderTimeout, ProviderUnavailable
+
+        archive_id = str(payload.get("archive_id") or "")
+        expected_hash = str(payload.get("sha256") or "") or None
+        runtime = self._settings_skill_runtime(project_id)
+        try:
+            inspection = runtime.inspect_uploaded_archive(
+                archive_id=archive_id, session_id="settings", expected_hash=expected_hash,
+            )
+        except SkillError as exc:
+            return {"project_id": project_id, "status": "invalid_archive", "detail": str(exc)}
+
+        snapshot = self._provider_snapshot(project_id)
+        provider_name = str(snapshot.get("provider") or "offline").strip().lower()
+        if provider_name in {"offline", "fake", "test"} or not str(snapshot.get("model") or "").strip():
+            return {
+                "project_id": project_id,
+                "status": "provider_unavailable",
+                "detail": "当前没有启用的模型供应商，无法生成适配建议；请手动填写分类与工具声明，或先配置模型。",
+            }
+        tools = tool_catalog_rows()
+        prompt = build_adaptation_prompt(inspection, tools)
+        request = ModelRequest(
+            task="agent_skill_adaptation",
+            prompt=prompt,
+            output_mode="json",
+            model=str(snapshot.get("model") or ""),
+            project_id=project_id,
+            input_fingerprint=input_fingerprint({"task": "agent_skill_adaptation", "prompt": prompt}),
+            max_tokens=1_500,
+        )
+        try:
+            import asyncio
+
+            provider = provider_for(self._store(project_id).story_store, model_override=request.model)
+            # The settings HTTP route is sync, but the provider contract is sync;
+            # tests substitute a recording provider through provider_for.
+            result = provider.generate(request)
+        except ProviderUnavailable:
+            return {"project_id": project_id, "status": "provider_unavailable", "detail": "模型供应商不可用，没有生成建议。"}
+        except ProviderTimeout:
+            return {"project_id": project_id, "status": "provider_timeout", "detail": "模型供应商超时，没有生成建议。"}
+        except InvalidModelOutput:
+            return {"project_id": project_id, "status": "invalid_output", "detail": "模型返回的内容不是合法 JSON，没有生成建议。"}
+        except Exception as exc:  # provider_failed and other explicit failures
+            code = str(getattr(exc, "code", "provider_failed") or "provider_failed")
+            return {"project_id": project_id, "status": "provider_failed", "detail": f"适配建议生成失败（{code}），没有生成建议。"}
+        if str(getattr(result, "status", "")) != "succeeded":
+            return {"project_id": project_id, "status": "invalid_output", "detail": "模型没有返回成功的适配结果。"}
+        data = result.output
+        if not isinstance(data, Mapping):
+            try:
+                data = json.loads(str(result.text))
+            except (TypeError, json.JSONDecodeError):
+                return {"project_id": project_id, "status": "invalid_output", "detail": "模型返回的内容不是合法 JSON 对象，没有生成建议。"}
+        known = {row["name"] for row in tools}
+        categories = existing_category_definitions(runtime.list_skills()["skills"])
+        normalized = normalize_adaptation(data, known_tools=known, project_categories=categories)
+        if not normalized["ok"]:
+            response = {"project_id": project_id, "status": normalized["code"], "detail": normalized["detail"]}
+            if "unknown_tools" in normalized:
+                response["unknown_tools"] = normalized["unknown_tools"]
+            return response
+        suggestion = normalized["suggestion"]
+        if suggestion["category"] not in categories and suggestion["category"] != "unclassified":
+            suggestion["custom_category"] = suggestion["category_description"]
+        return {
+            "project_id": project_id,
+            "status": "suggested",
+            "suggestion": suggestion,
+            "reason": str(data.get("reason") or "")[:400],
+            "note": "AI 建议只作参考，尚未保存；工具声明是兼容元数据，不授予权限。确认后通过预览/安装流程应用。",
+            "archive_id": archive_id,
+            "archive_hash": expected_hash,
+        }
 
     @staticmethod
     def _compression_history_fingerprint(history: Sequence[Mapping[str, Any]]) -> str:
@@ -5795,16 +5903,20 @@ class AgentService:
             self._schedule_queued_attempts(str(project_id))
 
     async def shutdown(self, *, grace_seconds: float = 5.0) -> None:
-        await self._close_budget_ledgers()
         """Stop scheduling new turns and await this service's in-process tasks.
 
         Tasks that finish during the grace window keep their own durable outcome.
         Remaining tasks are canceled and awaited; a running lease is left for the
         existing startup recovery path to classify as ``outcome_unknown``.
+        Budget ledgers are closed last so tasks finishing within the grace
+        window can still settle their reservations.
         """
 
-        await self._task_host.shutdown(grace_seconds=grace_seconds)
-        await self._await_child_drivers(grace_seconds=grace_seconds)
+        try:
+            await self._task_host.shutdown(grace_seconds=grace_seconds)
+            await self._await_child_drivers(grace_seconds=grace_seconds)
+        finally:
+            await self._close_budget_ledgers()
 
     async def _wait_for_turn_order(
         self,

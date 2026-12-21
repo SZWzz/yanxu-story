@@ -20,8 +20,10 @@ interface EntityDeletionProps {
 export function EntityDeletionAction(props: EntityDeletionProps) {
   const [confirmationOpen, setConfirmationOpen] = useState(false);
   const menuItemRef = useRef<HTMLButtonElement | null>(null);
+  const wasConfirmationOpen = useRef(false);
   useEffect(() => {
-    if (!confirmationOpen) menuItemRef.current?.focus();
+    if (wasConfirmationOpen.current && !confirmationOpen) menuItemRef.current?.focus();
+    wasConfirmationOpen.current = confirmationOpen;
   }, [confirmationOpen]);
 
   return <>
@@ -114,7 +116,7 @@ export function EntityDeletionDialog({ projectId, entity, onEntityReloaded, onDe
         isDismissable={false}
         isKeyboardDismissDisabled={busy}
         onOpenChange={(next) => { if (!next) cancel(); }}
-        className="fixed inset-0 z-[70] bg-black/35 p-4"
+        className="fixed inset-0 z-[70] bg-scrim p-4"
       >
         <AlertDialog.Container size="sm" className="w-full max-w-md">
           <AlertDialog.Dialog

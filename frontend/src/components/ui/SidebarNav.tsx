@@ -196,8 +196,9 @@ export function SidebarNav({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchTriggerRef = useRef<HTMLButtonElement>(null);
   const searchWasOpen = useRef(false);
+  const workspaceNavVisible = !settingsOpen && !documentsOnlyPane && !versionOpen;
   const homeActive =
-    selectedTaskId === null && workspaceSection === 'task' && !documentsOnlyPane && !settingsOpen;
+    selectedTaskId === null && workspaceSection === 'task' && workspaceNavVisible;
 
   useEffect(() => {
     if (searchOpen && !collapsed) {
@@ -267,16 +268,16 @@ export function SidebarNav({
         <GlideMenu className="flex flex-col items-center gap-2">
           <nav aria-label="项目内容" className="flex flex-col items-center gap-2">
             <CollapsedAction icon={<Page className="size-[18px]" aria-hidden />} label="文稿" active={documentsOpen} onClick={onOpenDocuments} />
-            <CollapsedAction icon={<BookStack className="size-[18px]" aria-hidden />} label="故事资料" active={!settingsOpen && !documentsOnlyPane && workspaceSection === 'story'} onClick={() => onWorkspaceSelect('story')} />
-            <CollapsedAction icon={<GraphUp className="size-[18px]" aria-hidden />} label="图谱" active={!settingsOpen && !documentsOnlyPane && workspaceSection === 'graph'} onClick={() => onWorkspaceSelect('graph')} />
-            <CollapsedAction icon={<Compass className="size-[18px]" aria-hidden />} label="蓝图" active={!settingsOpen && !documentsOnlyPane && workspaceSection === 'blueprint'} onClick={() => onWorkspaceSelect('blueprint')} />
-            <CollapsedAction icon={<Delivery className="size-[18px]" aria-hidden />} label="交付" active={!settingsOpen && !documentsOnlyPane && workspaceSection === 'delivery'} onClick={() => onWorkspaceSelect('delivery')} />
+            <CollapsedAction icon={<BookStack className="size-[18px]" aria-hidden />} label="故事资料" active={workspaceNavVisible && workspaceSection === 'story'} onClick={() => onWorkspaceSelect('story')} />
+            <CollapsedAction icon={<GraphUp className="size-[18px]" aria-hidden />} label="图谱" active={workspaceNavVisible && workspaceSection === 'graph'} onClick={() => onWorkspaceSelect('graph')} />
+            <CollapsedAction icon={<Compass className="size-[18px]" aria-hidden />} label="蓝图" active={workspaceNavVisible && workspaceSection === 'blueprint'} onClick={() => onWorkspaceSelect('blueprint')} />
+            <CollapsedAction icon={<Delivery className="size-[18px]" aria-hidden />} label="交付" active={workspaceNavVisible && workspaceSection === 'delivery'} onClick={() => onWorkspaceSelect('delivery')} />
             {pluginPages.slice(0, 3).map((page) => (
               <CollapsedAction
                 key={page.section}
                 icon={<Page className="size-[18px]" aria-hidden />}
                 label={page.title}
-                active={!settingsOpen && !documentsOnlyPane && workspaceSection === page.section}
+                active={workspaceNavVisible && workspaceSection === page.section}
                 onClick={() => onWorkspaceSelect(page.section)}
               />
             ))}
@@ -596,25 +597,25 @@ export function SidebarNav({
           <NavItem
             icon={<BookStack className="size-[18px] shrink-0" aria-hidden />}
             label="故事资料"
-            active={!settingsOpen && !documentsOnlyPane && workspaceSection === 'story'}
+            active={workspaceNavVisible && workspaceSection === 'story'}
             onClick={() => onWorkspaceSelect('story')}
           />
           <NavItem
             icon={<GraphUp className="size-[18px] shrink-0" aria-hidden />}
             label="图谱"
-            active={!settingsOpen && !documentsOnlyPane && workspaceSection === 'graph'}
+            active={workspaceNavVisible && workspaceSection === 'graph'}
             onClick={() => onWorkspaceSelect('graph')}
           />
           <NavItem
             icon={<Compass className="size-[18px] shrink-0" aria-hidden />}
             label="蓝图"
-            active={!settingsOpen && !documentsOnlyPane && workspaceSection === 'blueprint'}
+            active={workspaceNavVisible && workspaceSection === 'blueprint'}
             onClick={() => onWorkspaceSelect('blueprint')}
           />
           <NavItem
             icon={<Delivery className="size-[18px] shrink-0" aria-hidden />}
             label="交付"
-            active={!settingsOpen && !documentsOnlyPane && workspaceSection === 'delivery'}
+            active={workspaceNavVisible && workspaceSection === 'delivery'}
             onClick={() => onWorkspaceSelect('delivery')}
           />
           {pluginPages.map((page) => (
@@ -622,7 +623,7 @@ export function SidebarNav({
               key={page.section}
               icon={<Page className="size-[18px] shrink-0" aria-hidden />}
               label={page.title}
-              active={!settingsOpen && !documentsOnlyPane && workspaceSection === page.section}
+              active={workspaceNavVisible && workspaceSection === page.section}
               onClick={() => onWorkspaceSelect(page.section)}
             />
           ))}

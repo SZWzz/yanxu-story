@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "29aa8578478675839533fe00338549deb0b0c4560649f414fd1a4e2f77feaa90",
+  "category": "story-review",
+  "category_description": "连贯性、事实一致性、逻辑、校对与文稿质量审阅",
+  "when_to_use": [
+    "要拆指定的长篇或短篇参考文本，分析结构因果人物技法时。"
+  ],
+  "avoid_when": [
+    "拆自己旧稿并要重建入库用 story-import。",
+    "审自己正在写的章节用 story-review。"
+  ]
+}

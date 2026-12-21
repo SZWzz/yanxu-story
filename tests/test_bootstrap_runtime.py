@@ -367,6 +367,41 @@ async def test_agent_service_shutdown_awaits_and_clears_owned_background_tasks()
     assert service._tasks == {}
 
 
+@pytest.mark.asyncio
+async def test_agent_service_shutdown_closes_budget_ledgers_after_tasks_drain():
+    from backend.agent_service import AgentService
+
+    class FakeControl:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    service = AgentService(lambda _project_id: None, lambda _project_id: "")
+    control = FakeControl()
+    service._budget_ledgers["alpha"] = (control, object())
+    started = asyncio.Event()
+    closed_during_task = None
+
+    async def settling_work():
+        nonlocal closed_during_task
+        started.set()
+        await asyncio.sleep(0.01)
+        closed_during_task = control.closed
+
+    task = asyncio.create_task(settling_work())
+    service._tasks["settling-turn"] = task
+    await started.wait()
+
+    await service.shutdown(grace_seconds=0.2)
+
+    assert task.done()
+    assert closed_during_task is False
+    assert control.closed is True
+    assert service._budget_ledgers == {}
+
+
 def test_demo_rate_limits_are_owned_by_each_app_runtime(tmp_path):
     from fastapi.testclient import TestClient
 

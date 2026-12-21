@@ -9,10 +9,13 @@ app's environment stays separate.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import venv
-from pathlib import Path
+import zipfile
+from email.parser import Parser
+from pathlib import Path, PurePosixPath
 
 INSTALL_TIMEOUT_SECONDS = 180
 
@@ -27,8 +30,74 @@ def _venv_python(venv_dir: Path) -> Path:
     return venv_dir / "bin" / "python"
 
 
+def site_packages_for(data_dir: Path) -> tuple[Path, ...]:
+    """Return all installed dependency directories for a plugin."""
+    venv_dir = data_dir / "venv"
+    candidates = [
+        *venv_dir.glob("lib/python*/site-packages"),
+        *venv_dir.glob("Lib/site-packages"),
+        data_dir / "site-packages",
+    ]
+    return tuple(path.resolve() for path in candidates if path.is_dir())
+
+
+def _install_frozen_wheels(wheels: list[Path], target_dir: Path) -> tuple[Path, ...]:
+    """Install pure-Python wheels offline without invoking a separate Python/pip binary."""
+    staging = target_dir.with_name(f"{target_dir.name}.tmp")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    try:
+        for wheel in wheels:
+            try:
+                with zipfile.ZipFile(wheel, "r") as archive:
+                    infos = archive.infolist()
+                    wheel_metas = [
+                        info for info in infos if PurePosixPath(info.filename).name == "WHEEL"
+                        and PurePosixPath(info.filename).parts[0].endswith(".dist-info")
+                    ]
+                    if not wheel_metas:
+                        raise PluginEnvironmentError(f"插件依赖轮子缺少 WHEEL 元数据：{wheel.name}")
+                    parsed = Parser().parsestr(archive.read(wheel_metas[0]).decode("utf-8"))
+                    purelib = str(parsed.get("Root-Is-Purelib") or "").strip().lower() == "true"
+                    tags = [str(tag).strip() for tag in parsed.get_all("Tag") or ()]
+                    if not purelib or not any(tag.endswith("-none-any") for tag in tags):
+                        raise PluginEnvironmentError(
+                            f"冻结桌面版暂不支持非纯 Python 插件依赖：{wheel.name}"
+                        )
+                    for info in infos:
+                        rel = PurePosixPath(info.filename)
+                        if rel.is_absolute() or ".." in rel.parts or info.is_dir():
+                            if rel.is_absolute() or ".." in rel.parts:
+                                raise PluginEnvironmentError(f"插件依赖轮子路径非法：{info.filename}")
+                            continue
+                        destination = (staging / Path(*rel.parts)).resolve()
+                        if staging.resolve() not in destination.parents:
+                            raise PluginEnvironmentError(f"插件依赖轮子路径越界：{info.filename}")
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        with archive.open(info, "r") as src, destination.open("wb") as dst:
+                            shutil.copyfileobj(src, dst)
+            except PluginEnvironmentError:
+                raise
+            except (OSError, zipfile.BadZipFile, UnicodeError) as exc:
+                raise PluginEnvironmentError(f"插件依赖轮子无法读取：{wheel.name} ({exc})") from exc
+        shutil.rmtree(target_dir, ignore_errors=True)
+        staging.replace(target_dir)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return (target_dir.resolve(),)
+
+
 def ensure_plugin_environment(package_dir: Path, data_dir: Path) -> tuple[Path, ...]:
     """Create the plugin venv if needed and install bundled wheels offline."""
+    wheels_dir = package_dir / "wheels"
+    wheels = sorted(wheels_dir.glob("*.whl")) if wheels_dir.is_dir() else []
+
+    if getattr(sys, "frozen", False):
+        if not wheels:
+            return ()
+        return _install_frozen_wheels(wheels, data_dir / "site-packages")
+
     venv_dir = data_dir / "venv"
     if not _venv_python(venv_dir).is_file():
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -38,8 +107,6 @@ def ensure_plugin_environment(package_dir: Path, data_dir: Path) -> tuple[Path, 
         except Exception as exc:  # noqa: BLE001 - reported as an install failure
             raise PluginEnvironmentError(f"无法为插件创建 venv：{exc}") from exc
 
-    wheels_dir = package_dir / "wheels"
-    wheels = sorted(wheels_dir.glob("*.whl")) if wheels_dir.is_dir() else []
     if wheels:
         command = [
             str(_venv_python(venv_dir)),
@@ -69,11 +136,7 @@ def ensure_plugin_environment(package_dir: Path, data_dir: Path) -> tuple[Path, 
                 "插件依赖安装失败（离线 wheels 不完整？）：" + " / ".join(tail)
             )
 
-    candidates = [
-        *venv_dir.glob("lib/python*/site-packages"),
-        *venv_dir.glob("Lib/site-packages"),
-    ]
-    return tuple(path for path in candidates if path.is_dir())
+    return site_packages_for(data_dir)
 
 
 def remove_plugin_environment(data_dir: Path) -> None:

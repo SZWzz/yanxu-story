@@ -64,9 +64,9 @@ export function ReplaceDialog({
   };
 
   return (
-    <Modal.Backdrop isOpen onOpenChange={(open) => { if (!open) onClose(); }} isDismissable className="fixed inset-0 z-[70] bg-ink/35 p-4">
+    <Modal.Backdrop isOpen onOpenChange={(open) => { if (!open) onClose(); }} isDismissable className="fixed inset-0 z-[70] bg-scrim p-4">
       <Modal.Container scroll="inside" size="md" className="max-h-[85vh] w-[92vw] max-w-xl">
-        <Modal.Dialog aria-label="跨全书替换" data-testid="replace-dialog" className="flex flex-col gap-3 p-4">
+        <Modal.Dialog aria-label="跨全书替换" data-testid="replace-dialog" className="flex flex-col gap-3 rounded-window bg-surface p-4 shadow-overlay">
           <h2 className="text-title font-semibold">跨全书替换</h2>
           <p className="text-ui text-ink-2">先预览命中，再决定是否写入。写入走既有保存路径，可在回收区撤销。</p>
 

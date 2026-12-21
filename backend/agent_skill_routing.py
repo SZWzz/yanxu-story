@@ -11,6 +11,8 @@ SKILL_CATEGORY_DEFINITIONS = {
     "story-writing": "中文正文起草、改写、叙事表达与场景写作",
     "story-review": "连贯性、事实一致性、逻辑、校对与文稿质量审阅",
     "research": "外部资料检索、事实核查与来源整理",
+    "story-import": "旧稿重建、资料导入与来源核对",
+    "story-cover": "封面美术方向、排版与绘图提示词",
     "workspace": "项目文件、代码、文档与本地工作区操作",
     "general": "跨领域通用任务，无法明确归入其他分类",
 }

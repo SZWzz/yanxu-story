@@ -27,7 +27,13 @@ def open_readonly(database: str | Path, *, timeout: float = 5) -> sqlite3.Connec
     return sqlite3.connect(readonly_sqlite_uri(database), uri=True, timeout=timeout)
 
 
-def open_writable(database: str | Path, *, timeout: float = 5) -> sqlite3.Connection:
+def open_writable(
+    database: str | Path,
+    *,
+    timeout: float = 5,
+    isolation_level: str | None = "",
+    check_same_thread: bool = True,
+) -> sqlite3.Connection:
     """Open a writable connection for a host-owned table in an existing project database.
 
     开连接这件事留在这里（持久层），调用方只拿连接：`backend/agent_runtime/` 的宿主适配
@@ -35,6 +41,11 @@ def open_writable(database: str | Path, *, timeout: float = 5) -> sqlite3.Connec
     连接等待时间由调用方按自己的写窗口决定（派发阶段事实/清单发布都是短写）。
     """
 
-    connection = sqlite3.connect(Path(database), timeout=timeout)
+    connection = sqlite3.connect(
+        Path(database),
+        timeout=timeout,
+        isolation_level=isolation_level,
+        check_same_thread=check_same_thread,
+    )
     connection.execute(f"PRAGMA busy_timeout = {int(timeout * 1000)}")
     return connection

@@ -192,7 +192,7 @@ export function MaterialCopyDialog({
       isDismissable={!busy}
       isKeyboardDismissDisabled={busy}
       onOpenChange={(next) => { if (!next) onClose(); }}
-      className="fixed inset-0 z-50 bg-ink/30 p-4"
+      className="fixed inset-0 z-50 bg-scrim p-4"
     >
       <Modal.Container size="sm" scroll="inside" className="w-full max-w-md">
         <Modal.Dialog aria-label="复制资料" className="flex max-h-[min(88vh,680px)] w-full flex-col rounded-window bg-surface shadow-card">

@@ -10,6 +10,31 @@ import {
   type AgentGoalSnapshot,
 } from '../../services/goals';
 
+const GOAL_STATUS_LABELS: Record<string, string> = {
+  active: '进行中',
+  paused: '已暂停',
+  blocked: '已受阻',
+  completed: '已完成',
+  cancelled: '已取消',
+};
+
+const ROUND_STATUS_LABELS: Record<string, string> = {
+  running: '进行中',
+  waiting: '等待确认',
+  completed: '已完成',
+  succeeded: '已完成',
+  failed: '失败',
+  canceled: '已取消',
+  cancelled: '已取消',
+};
+
+const EVIDENCE_KIND_LABELS: Record<string, string> = {
+  goal_update: '目标进展',
+  round: '轮次记录',
+  review: '审阅核对',
+  tool: '工具验证',
+};
+
 interface GoalPanelProps {
   projectId: string;
   sessionId: string;
@@ -93,7 +118,7 @@ export function GoalPanel({ projectId, sessionId, onClose }: GoalPanelProps) {
 
   const goal = snapshot?.goal ?? null;
   return (
-    <section aria-label="会话目标" className="mx-auto w-full max-w-[var(--reading-max)] shrink-0 rounded-card border border-line bg-surface p-3">
+    <section aria-label="会话目标" className="mx-auto w-full max-w-[var(--reading-max)] shrink-0 rounded-card border border-line bg-surface p-3 shadow-hairline">
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-ui font-semibold text-ink">目标模式</h2>
         <Button size="xs" variant="quiet" onClick={onClose}>收起</Button>
@@ -132,11 +157,35 @@ export function GoalPanel({ projectId, sessionId, onClose }: GoalPanelProps) {
       ) : null}
       {goal ? (
         <div className="mt-2 space-y-2">
-          <p className="text-ui text-ink">{goal.objective}</p>
-          <p className="text-meta text-ink-3">
-            {goal.status} · 第 {goal.rounds_started}/{goal.max_rounds} 轮
-            {goal.blocked_reason ? ` · ${goal.blocked_reason}` : ''}
-          </p>
+          <p className="text-ui font-medium text-ink">{goal.objective}</p>
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2">
+              <span
+                aria-hidden="true"
+                className={`size-2 shrink-0 rounded-full ${
+                  goal.status === 'active'
+                    ? 'bg-accent'
+                    : goal.status === 'blocked'
+                      ? 'bg-orange'
+                      : goal.status === 'completed'
+                        ? 'bg-green'
+                        : 'bg-ink-3'
+                }`}
+              />
+              <p className="text-meta text-ink-3 tabular-nums">
+                {GOAL_STATUS_LABELS[goal.status] ?? goal.status} · 第 {goal.rounds_started}/{goal.max_rounds} 轮
+                {goal.blocked_reason ? ` · ${goal.blocked_reason}` : ''}
+              </p>
+            </div>
+            {goal.max_rounds > 0 ? (
+              <div className="h-1 w-full overflow-hidden rounded-full bg-inset" aria-hidden="true">
+                <div
+                  className="h-full rounded-full bg-accent transition-[width] duration-300"
+                  style={{ width: `${Math.min(100, Math.round((goal.rounds_started / goal.max_rounds) * 100))}%` }}
+                />
+              </div>
+            ) : null}
+          </div>
           {goal.summary ? <p className="text-meta text-ink-2">{goal.summary}</p> : null}
           <div className="flex flex-wrap gap-2">
             {goal.status === 'active' ? (
@@ -158,14 +207,14 @@ export function GoalPanel({ projectId, sessionId, onClose }: GoalPanelProps) {
           {snapshot?.evidence?.length ? (
             <ul aria-label="目标证据" className="space-y-1 border-t border-line pt-2 text-meta text-ink-2">
               {snapshot.evidence.map((row) => (
-                <li key={row.id}>{row.kind} · {row.summary}</li>
+                <li key={row.id}>{EVIDENCE_KIND_LABELS[row.kind] ?? row.kind} · {row.summary}</li>
               ))}
             </ul>
           ) : null}
           {snapshot?.rounds.length ? (
             <ol aria-label="目标轮次" className="space-y-1 border-t border-line pt-2 text-meta text-ink-3">
               {snapshot.rounds.map((round) => (
-                <li key={`${round.run_id}-${round.round}`}>第 {round.round} 轮 · {round.status}</li>
+                <li key={`${round.run_id}-${round.round}`}>第 {round.round} 轮 · {ROUND_STATUS_LABELS[round.status] ?? round.status}</li>
               ))}
             </ol>
           ) : null}

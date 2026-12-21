@@ -455,7 +455,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     const view = viewRef.current;
     if (!view || !selectionRequest) return;
     const { start, end, token } = selectionRequest;
-    if (start < 0 || end <= start || end > view.state.doc.length) {
+    if (start < 0 || end < start || end > view.state.doc.length) {
       handlers.current.onSelectionRequestHandled?.(token);
       return;
     }

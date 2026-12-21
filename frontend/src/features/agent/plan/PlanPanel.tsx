@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../../components/ui/Button';
+import { handleFocusTrapKey } from '../../../lib/focusTrap';
 import { useAgentStore } from '../../../state/agent';
 import { planControlFailure, planRefreshCursor } from './planRefresh';
 import { usePlanDraftRequest } from './planDraftRequest';
@@ -138,6 +139,13 @@ function PlanDraftDialog({
     });
   };
 
+  const dialogRef = useRef<HTMLElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    titleInputRef.current?.focus();
+  }, []);
+
   const ready =
     title.trim().length > 0 &&
     goal.trim().length > 0 &&
@@ -145,9 +153,22 @@ function PlanDraftDialog({
 
   return (
     <section
+      ref={dialogRef}
       role="dialog"
+      aria-modal="true"
       aria-label={mode === 'create' ? '拟定执行计划' : '编辑执行计划'}
       data-testid="plan-draft-dialog"
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !busy) {
+          event.stopPropagation();
+          onCancel();
+          return;
+        }
+        if (handleFocusTrapKey(event, dialogRef.current)) {
+          event.preventDefault();
+        }
+      }}
       className="rounded-card border border-line bg-surface p-3 text-ui text-ink shadow-card"
     >
       <h3 className="text-ui font-semibold">
@@ -159,6 +180,7 @@ function PlanDraftDialog({
       <label className="mt-3 block text-meta text-ink-2">
         标题
         <input
+          ref={titleInputRef}
           aria-label="计划标题"
           value={title}
           onChange={(event) => setTitle(event.target.value)}

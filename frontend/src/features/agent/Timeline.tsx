@@ -14,10 +14,21 @@ import {
   answerSources,
   executionCalls,
   memoryScopeNotice,
-  thinkingText,
+  runningActivityLabel,
+  toolDisplayLabel,
 } from './timeline/eventProjection';
+import {
+  AgentActivity,
+  completedRunDurationMs,
+  completedTaskDurationMs,
+  ExecutionLog,
+  processedDurationLabel,
+  taskStartAt,
+  turnTokenUsageLabel,
+} from './timeline/ExecutionActivity';
 import { ToolCallChips } from './timeline/ToolCalls';
 import { ApprovalItem } from './timeline/ApprovalCard';
+import { APPROVAL_ACTION_LABELS } from './timeline/argLine';
 import { UnknownRecovery } from './timeline/UnknownRecovery';
 import { AnswerBody, AnswerFooter } from './timeline/AnswerCard';
 import { Button } from '../../components/ui/Button';
@@ -91,6 +102,7 @@ export function Timeline({
   const [approvalHost, setApprovalHost] = useState<HTMLDivElement | null>(null);
   const timelineRef = useRef<HTMLOListElement | null>(null);
   const shouldAutoFollow = useRef(true);
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
   const previousSessionId = useRef(sessionId);
   const diagnosticsOpen = controlledDiagnosticsOpen ?? localDiagnosticsOpen;
   const diagnosticsId = `agent-diagnostics-${useId().replace(/:/g, '')}`;
@@ -106,6 +118,7 @@ export function Timeline({
     if (previousSessionId.current !== sessionId) {
       previousSessionId.current = sessionId;
       shouldAutoFollow.current = true;
+      setAwayFromBottom(false);
     }
     if (!shouldAutoFollow.current) return;
     timeline.scrollTop = timeline.scrollHeight;
@@ -154,7 +167,7 @@ export function Timeline({
       return (
         <ol
           ref={timelineRef}
-          className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1"
+          className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1 pb-2"
           aria-label="任务记录"
         >
           <PendingMessageRow message={pendingMessage} />
@@ -229,47 +242,73 @@ export function Timeline({
         </p>
       ) : null}
 
-      <ol
-        ref={timelineRef}
-        onScroll={(event) => {
-          const timeline = event.currentTarget;
-          shouldAutoFollow.current =
-            timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight <= 72;
-        }}
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1"
-        aria-label="任务记录"
-      >
-        {turns.length === 0 && !pendingMessage ? (
-          <li className="text-ui text-ink-3">
-            这个任务还没有开始。在下面写下你想要的。
-          </li>
-        ) : (
-          <>
-            {turns.map((turn, index) => (
-              <TurnRow
-                key={turn.turnId}
-                projectId={projectId}
-                sessionId={sessionId}
-                turn={turn}
-                submittedAt={submittedAtByTurn[turn.turnId] ?? null}
-                isLatestTurn={index === turns.length - 1 && !pendingMessage}
-                approvalHost={turn.turnId === activeWaitingTurnId ? approvalHost : null}
-                events={eventsByTurn.get(turn.turnId) ?? NO_EVENTS}
-                onOpenSettings={onOpenSettings}
-              />
-            ))}
-            {pendingMessage ? <PendingMessageRow key={pendingMessage.id} message={pendingMessage} /> : null}
-          </>
-        )}
-        {session?.chapter_id ? (
-          <ChapterReviewReport
-            key={`${sessionId}:${session.chapter_id}`}
-            projectId={projectId}
-            chapterId={session.chapter_id}
-            refreshKey={reviewRefreshKey}
-          />
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <ol
+          ref={timelineRef}
+          onScroll={(event) => {
+            const timeline = event.currentTarget;
+            const atBottom = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight <= 72;
+            shouldAutoFollow.current = atBottom;
+            setAwayFromBottom(!atBottom);
+          }}
+          className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1 pb-2"
+          aria-label="任务记录"
+        >
+          {turns.length === 0 && !pendingMessage ? (
+            <li className="my-auto flex flex-col items-center justify-center gap-2 py-8 text-center">
+              <p className="text-ui text-ink-2">这个任务还没有开始。在下面写下你想要的。</p>
+              <p className="text-meta text-ink-3">输入 @ 可引用角色、设定与章节，输入 / 可切换创作任务模式</p>
+            </li>
+          ) : (
+            <>
+              {turns.map((turn, index) => (
+                <TurnRow
+                  key={turn.turnId}
+                  projectId={projectId}
+                  sessionId={sessionId}
+                  turn={turn}
+                  submittedAt={submittedAtByTurn[turn.turnId] ?? null}
+                  isLatestTurn={index === turns.length - 1 && !pendingMessage}
+                  approvalHost={turn.turnId === activeWaitingTurnId ? approvalHost : null}
+                  events={eventsByTurn.get(turn.turnId) ?? NO_EVENTS}
+                  onOpenSettings={onOpenSettings}
+                />
+              ))}
+              {pendingMessage ? <PendingMessageRow key={pendingMessage.id} message={pendingMessage} /> : null}
+            </>
+          )}
+          {session?.chapter_id ? (
+            <ChapterReviewReport
+              key={`${sessionId}:${session.chapter_id}`}
+              projectId={projectId}
+              chapterId={session.chapter_id}
+              refreshKey={reviewRefreshKey}
+            />
+          ) : null}
+        </ol>
+        {awayFromBottom ? (
+          <div className="pointer-events-none absolute right-2 bottom-2 z-10 flex justify-end">
+            <Button
+              size="xs"
+              variant="secondary"
+              className="pointer-events-auto gap-1 rounded-full bg-surface/95 px-3 shadow-raised backdrop-blur-sm"
+              aria-label="回到底部"
+              onClick={() => {
+                const timeline = timelineRef.current;
+                if (!timeline) return;
+                shouldAutoFollow.current = true;
+                setAwayFromBottom(false);
+                timeline.scrollTop = timeline.scrollHeight;
+              }}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+              <span>{status === 'running' ? '正在生成 · 回到底部' : '回到底部'}</span>
+            </Button>
+          </div>
         ) : null}
-      </ol>
+      </div>
       <div
         ref={setApprovalHost}
         className="relative z-20 flex min-h-0 shrink-0 justify-center overflow-visible"
@@ -400,13 +439,13 @@ const TurnRow = memo(function TurnRow({
   return (
     <li className="flex flex-col gap-2" data-turn={turn.turnId} data-outcome={turn.outcome}>
       {turn.prompt ? (
-        <p className="max-w-[var(--answer-max)] self-end rounded-card bg-accent-tint px-4 py-3 text-body">
+        <p className="max-w-[var(--answer-max)] self-end rounded-card bg-accent-tint px-4 py-3 text-body whitespace-pre-wrap break-words text-ink">
           {turn.prompt}
         </p>
       ) : null}
 
       {running ? (
-        <AgentActivity startedAt={startedAt} />
+        <AgentActivity startedAt={startedAt} label={runningActivityLabel(events)} />
       ) : null}
 
       {thoughtCount === 0 ? <ExecutionLog events={events} running={running} outcome={turn.outcome} /> : null}
@@ -485,8 +524,17 @@ const TurnRow = memo(function TurnRow({
       ) : null}
 
       {turn.outcome !== 'running' && turn.outcome !== 'succeeded' ? (
-        <div className={cn('flex min-w-0 flex-wrap items-start gap-2 text-ui', toneOf(turn.outcome))}>
-          <span>{outcomeLabel(turn.outcome)}</span>
+        <div
+          className={cn(
+            'flex max-w-[var(--answer-max)] min-w-0 flex-wrap items-start gap-2 rounded-card border px-3 py-2 text-ui',
+            turn.outcome === 'failed' || turn.outcome === 'expired'
+              ? 'border-red/30 bg-red-tint/60 text-red'
+              : turn.outcome === 'unknown' || turn.outcome === 'waiting'
+                ? 'border-orange/30 bg-orange-tint/60 text-orange'
+                : 'border-line bg-inset text-ink-2',
+          )}
+        >
+          <span className="font-medium">{outcomeLabel(turn.outcome)}</span>
           {turn.errorMessage ? <span className="min-w-0 flex-1 basis-40 whitespace-pre-wrap break-words">{turn.errorMessage.includes('provider=') || turn.errorMessage.includes('诊断：') ? '模型服务暂不可用，请检查模型连接后重试。' : turn.errorMessage}</span> : null}
           {turn.attemptCount > 1 ? <span>第 {turn.attemptCount} 次尝试</span> : null}
 
@@ -590,7 +638,7 @@ function AppliedOperationReview({
                 : JSON.stringify(operation.result ?? null, null, 2);
               return (
                 <li key={operation.operation_id} className="flex flex-col gap-1 border-t border-ink/10 pt-1">
-                  <span className="font-mono">{operation.tool_name} · 已落地</span>
+                  <span className="font-medium text-ink">{toolDisplayLabel(operation.tool_name)} · 已落地</span>
                   {operation.preview?.target ? <span className="break-all">目标：{operation.preview.target}</span> : null}
                   {operation.preview?.summary ? <span className="text-ink-2">{operation.preview.summary}</span> : null}
                   {result ? <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-meta">{result.slice(0, 8_000)}{result.length > 8_000 ? '…（已截断）' : ''}</pre> : null}
@@ -604,216 +652,6 @@ function AppliedOperationReview({
   );
 }
 
-const ACTIVITY_ORBIT_ORDER = [0, 1, 2, 5, 8, 7, 6, 3];
-const ACTIVITY_ORBIT_DELAYS = Array.from({ length: 9 }, (_, index) => {
-  const step = ACTIVITY_ORBIT_ORDER.indexOf(index);
-  return step < 0 ? null : step * 110;
-});
-
-function AgentActivityLoader() {
-  return (
-    <span aria-hidden data-testid="agent-thinking-loader" className="grid shrink-0 grid-cols-[repeat(3,4px)] gap-[1.5px]">
-      {ACTIVITY_ORBIT_DELAYS.map((delay, index) => (
-        <span
-          key={index}
-          className="size-1 rounded-none bg-ink"
-          style={{
-            opacity: delay === null ? 0.07 : 0.15,
-            animation: delay === null ? 'none' : `agent-pixel-on 950ms ease-in-out ${delay}ms infinite`,
-          }}
-        />
-      ))}
-    </span>
-  );
-}
-
-function latestRunStart(events: AgentEventPayload[]): number | null {
-  let latest: { sequence: number; timestamp: number } | null = null;
-  for (const event of events) {
-    if (event.type !== 'run_started' && event.type !== 'run_retry') continue;
-    const timestamp = Date.parse(event.created_at ?? '');
-    if (!Number.isFinite(timestamp)) continue;
-    if (!latest || event.sequence > latest.sequence) latest = { sequence: event.sequence, timestamp };
-  }
-  return latest?.timestamp ?? null;
-}
-
-function taskStartAt(events: AgentEventPayload[], submittedAt: number | null): number | null {
-  // For locally submitted turns, the visible duration is end-to-end wall time:
-  // context preparation and retries remain part of the answer's elapsed time.
-  return submittedAt ?? latestRunStart(events);
-}
-
-function completedTaskDurationMs(events: AgentEventPayload[], submittedAt: number): number | null {
-  const terminal = [...events]
-    .filter((event) => TERMINAL_RUN_EVENTS.has(event.type))
-    .sort((left, right) => left.sequence - right.sequence)
-    .at(-1);
-  const completedAt = Date.parse(terminal?.created_at ?? '');
-  const startedAt = taskStartAt(events, submittedAt);
-  if (startedAt === null || !Number.isFinite(completedAt) || completedAt < startedAt) return null;
-  return completedAt - startedAt;
-}
-
-const TERMINAL_RUN_EVENTS = new Set([
-  'run_finished', 'run_succeeded', 'run_failed', 'run_canceled', 'run_expired', 'run_unknown',
-]);
-const RUN_DURATION_BOUNDARY_EVENTS = new Set([...TERMINAL_RUN_EVENTS, 'run_waiting']);
-
-function completedRunDurationMs(events: AgentEventPayload[]): number | null {
-  const ordered = [...events].sort((left, right) => left.sequence - right.sequence);
-  let activeStart: {
-    timestamp: number;
-    runId?: string;
-    attemptId?: string;
-    fromRetry: boolean;
-  } | null = null;
-  let totalDurationMs = 0;
-  let measuredSegments = 0;
-  let durationUnknown = false;
-
-  for (const event of ordered) {
-    if (event.type === 'run_retry') {
-      // A deliberate retry/regeneration is a new timing scope. Approval resumes
-      // do not emit run_retry, so their earlier execution segments stay included.
-      totalDurationMs = 0;
-      measuredSegments = 0;
-      durationUnknown = false;
-      const timestamp = Date.parse(event.created_at ?? '');
-      activeStart = Number.isFinite(timestamp)
-        ? { timestamp, runId: event.run_id, attemptId: event.attempt_id, fromRetry: true }
-        : null;
-      continue;
-    }
-
-    if (event.type === 'run_started') {
-      const timestamp = Date.parse(event.created_at ?? '');
-      if (!Number.isFinite(timestamp)) {
-        activeStart = null;
-        continue;
-      }
-      // run_retry is queued before run_started; use the actual start time when
-      // available, without treating that queue-to-start gap as model work.
-      if (activeStart && !activeStart.fromRetry) durationUnknown = true;
-      activeStart = {
-        timestamp,
-        runId: event.run_id,
-        attemptId: event.attempt_id,
-        fromRetry: false,
-      };
-      continue;
-    }
-
-    if (!RUN_DURATION_BOUNDARY_EVENTS.has(event.type)) continue;
-
-    const rawUsage = event.payload?.usage;
-    const rawDuration = rawUsage && typeof rawUsage === 'object' && !Array.isArray(rawUsage)
-      ? (rawUsage as Record<string, unknown>).duration_ms
-      : undefined;
-    const reportedDuration = typeof rawDuration === 'number'
-      && Number.isFinite(rawDuration)
-      && rawDuration >= 0
-      ? rawDuration
-      : null;
-
-    let segmentDuration = reportedDuration;
-    if (activeStart) {
-      const sameAttempt = !activeStart.attemptId || !event.attempt_id || activeStart.attemptId === event.attempt_id;
-      const sameRun = !activeStart.runId || !event.run_id || activeStart.runId === event.run_id;
-      if (!sameAttempt || !sameRun) {
-        durationUnknown = true;
-        segmentDuration = null;
-      } else if (segmentDuration === null) {
-        const completedAt = Date.parse(event.created_at ?? '');
-        const elapsed = completedAt - activeStart.timestamp;
-        if (Number.isFinite(completedAt) && elapsed >= 0) segmentDuration = elapsed;
-      }
-    }
-
-    if (segmentDuration === null) durationUnknown = true;
-    else {
-      totalDurationMs += segmentDuration;
-      measuredSegments += 1;
-    }
-    activeStart = null;
-  }
-
-  return measuredSegments > 0 && !durationUnknown && activeStart === null ? totalDurationMs : null;
-}
-
-function processedDurationLabel(durationMs: number): string {
-  const milliseconds = Math.max(0, Math.round(durationMs));
-  if (milliseconds < 1_000) return `已处理时间 ${milliseconds} 毫秒`;
-
-  const tenthsOfSeconds = Math.round(milliseconds / 100);
-  if (tenthsOfSeconds < 600) return `已处理时间 ${(tenthsOfSeconds / 10).toFixed(1)} 秒`;
-
-  const totalSeconds = Math.round(milliseconds / 1_000);
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  if (minutes < 60) return seconds === 0
-    ? `已处理时间 ${minutes} 分钟`
-    : `已处理时间 ${minutes} 分 ${seconds} 秒`;
-
-  const hours = Math.floor(minutes / 60);
-  const remainingMinutes = minutes % 60;
-  return remainingMinutes === 0
-    ? `已处理时间 ${hours} 小时`
-    : `已处理时间 ${hours} 小时 ${remainingMinutes} 分`;
-}
-
-function turnTokenUsageLabel(turn: TurnView): string | null {
-  if (turn.attempts.length === 0) return null;
-  const inputTokens = turn.usage?.input_tokens;
-  const outputTokens = turn.usage?.output_tokens;
-  if (
-    typeof inputTokens !== 'number' || !Number.isFinite(inputTokens) ||
-    typeof outputTokens !== 'number' || !Number.isFinite(outputTokens)
-  ) return '用量：未知';
-  return `用量：${new Intl.NumberFormat('zh-CN').format(inputTokens + outputTokens)} token`;
-}
-
-function elapsedLabel(startedAt: number, now: number): string {
-  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
-  if (seconds < 60) return `已运行 ${seconds} 秒`;
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = seconds % 60;
-  return remainingSeconds === 0
-    ? `已运行 ${minutes} 分钟`
-    : `已运行 ${minutes} 分 ${remainingSeconds} 秒`;
-}
-
-function AgentElapsedTime({ startedAt }: { startedAt: number }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  return (
-    <span role="timer" aria-label="运行时长" className="shrink-0 font-mono text-meta text-ink-3 tabular-nums">
-      {elapsedLabel(startedAt, now)}
-    </span>
-  );
-}
-
-function AgentActivity({ startedAt, label = '正在运行' }: { startedAt: number | null; label?: string }) {
-  return (
-    <section
-      data-testid="agent-activity"
-      className="flex w-full max-w-[var(--answer-max)] flex-col gap-2 px-1"
-    >
-      <div className="flex w-full flex-wrap items-center gap-2">
-        <AgentActivityLoader />
-        <p role="status" aria-live="polite" className="flex min-w-0 items-center gap-1 text-ui font-medium text-ink-2">
-          <span data-testid="agent-activity-label" className="agent-activity-shimmer">{label}</span>
-        </p>
-        {startedAt !== null ? <AgentElapsedTime startedAt={startedAt} /> : null}
-      </div>
-    </section>
-  );
-}
-
 function PendingMessageRow({
   message,
 }: {
@@ -822,198 +660,11 @@ function PendingMessageRow({
   return (
     <li className="flex flex-col gap-2" data-testid="pending-message" data-submission-status={message.status}>
       {message.prompt ? (
-        <p className="max-w-[var(--answer-max)] self-end rounded-card bg-accent-tint px-4 py-3 text-body">
+        <p className="max-w-[var(--answer-max)] self-end rounded-card bg-accent-tint px-4 py-3 text-body whitespace-pre-wrap break-words text-ink">
           {message.prompt}
         </p>
       ) : null}
     </li>
-  );
-}
-
-const THOUGHT_AUTO_OPEN_DELAY_MS = 800;
-const THOUGHT_PARAGRAPH_STAGGER_LIMIT = 3;
-
-function thinkingDuration(durationMs: number | null): string {
-  // 以前完成态叫「思考完成」，每个回合留一行已经结束的状态；作者读到的是
-  // 一串没有信息量的"完成"。现在它是一个可展开的过程标题 + 耗时（2026-12-13 评审 P3）。
-  if (durationMs === null) return '思考中…';
-  const seconds = Math.max(0, Math.round(durationMs / 1_000));
-  return `思考过程 · ${seconds} 秒`;
-}
-
-function thinkingLabel(
-  running: boolean,
-  outcome: TurnView['outcome'],
-  events: AgentEventPayload[],
-  answerStarted = false,
-): string {
-  if (outcome === 'waiting') return '等待输入';
-  if (outcome === 'failed') return '遇到错误后已停止';
-  if (outcome === 'canceled') return '已取消';
-  if (outcome === 'expired') return '已过期';
-  if (outcome === 'unknown') return '状态未知';
-  if (answerStarted) return running ? thinkingDuration(null) : thinkingDuration(completedRunDurationMs(events));
-  return running || outcome !== 'succeeded' ? '思考' : thinkingDuration(completedRunDurationMs(events));
-}
-
-function ExecutionLog({
-  events,
-  durationEvents = events,
-  running = false,
-  outcome = 'none',
-}: {
-  events: AgentEventPayload[];
-  durationEvents?: AgentEventPayload[];
-  running?: boolean;
-  outcome?: TurnView['outcome'];
-}) {
-  const calls = executionCalls(events);
-  const reasoning = thinkingText(events);
-  const hasThinkingActivity = events.some((event) => event.type === 'assistant_thinking_delta');
-  const latestRunStartSequence = events.reduce<number | null>(
-    (latest, event) => event.type === 'run_started' ? Math.max(latest ?? event.sequence, event.sequence) : latest,
-    null,
-  );
-  const answerStarted = events.some((event) => {
-    if (latestRunStartSequence !== null && event.sequence <= latestRunStartSequence) return false;
-    if (event.type === 'assistant_message_delta') {
-      return typeof event.payload?.text_delta === 'string' && event.payload.text_delta.length > 0;
-    }
-    return event.type === 'assistant_message_completed'
-      && typeof event.payload?.text === 'string'
-      && event.payload.text.length > 0;
-  });
-  const thoughtRunning = running && !answerStarted;
-  const label = thinkingLabel(running, outcome, durationEvents, answerStarted);
-  const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
-  const [autoExpanded, setAutoExpanded] = useState(false);
-  const open = manualExpanded ?? (autoExpanded && thoughtRunning);
-  const traceRef = useRef<HTMLDivElement | null>(null);
-  const [lineHeight, setLineHeight] = useState(0);
-  const panelId = `agent-thinking-${useId().replace(/:/g, '')}`;
-
-  useEffect(() => {
-    if (thoughtRunning) {
-      if (autoExpanded) return;
-      const timer = window.setTimeout(() => setAutoExpanded(true), THOUGHT_AUTO_OPEN_DELAY_MS);
-      return () => window.clearTimeout(timer);
-    }
-    if (!autoExpanded) return;
-    setAutoExpanded(false);
-  }, [autoExpanded, thoughtRunning]);
-
-  useLayoutEffect(() => {
-    if (traceRef.current) setLineHeight(traceRef.current.offsetHeight);
-  }, [events.length, events.at(-1)?.sequence, open, reasoning, running]);
-
-  if (calls.length === 0 && !reasoning && !hasThinkingActivity && !running) return null;
-  const expandable = Boolean(reasoning) || (running && calls.length === 0);
-  return (
-    <div
-      data-testid="execution-log"
-      className="w-full max-w-[23.75rem] px-1 text-meta text-ink-2"
-    >
-      {expandable ? (
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-controls={panelId}
-          onClick={() => setManualExpanded((current) => !(current ?? open))}
-          className="-mx-2 flex w-fit items-center gap-2 rounded-control px-1.5 py-1 text-left transition-colors duration-100 hover:bg-hover-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-        >
-          <ThinkingMark running={thoughtRunning} />
-          <ThinkingLabel label={label} running={thoughtRunning} />
-          <DisclosureChevron open={open} />
-        </button>
-      ) : (
-        <div className="-mx-2 flex w-fit items-center gap-2 px-1.5 py-1">
-          <ThinkingMark running={false} />
-          <ThinkingLabel label={label} running={false} />
-        </div>
-      )}
-      {expandable ? (
-        <div
-          id={panelId}
-          aria-hidden={!open}
-          inert={!open}
-          className="grid transition-[grid-template-rows,opacity] duration-400 motion-reduce:transition-none"
-          style={{
-            gridTemplateRows: open ? '1fr' : '0fr',
-            opacity: open ? 1 : 0,
-            transitionTimingFunction: 'cubic-bezier(0.23, 1, 0.32, 1)',
-          }}
-        >
-          <div className="min-h-0 overflow-hidden">
-            <div className="relative mt-1 ml-[5px] pl-4">
-              {reasoning || thoughtRunning ? (
-                <span
-                  aria-hidden="true"
-                  className="absolute left-[3px] w-px bg-line"
-                  style={{
-                    top: -8,
-                    height: lineHeight ? Math.max(0, lineHeight - 2) : 0,
-                    transition: 'height 500ms cubic-bezier(0.23, 1, 0.32, 1)',
-                  }}
-                />
-              ) : null}
-              <div ref={traceRef} className="flex flex-col gap-1 py-1">
-                {reasoning ? (
-                  <div className="flex flex-col gap-1" aria-label="模型思考过程">
-                    {reasoning.split(/\n{2,}/).filter(Boolean).map((paragraph, index) => (
-                      <p key={`reasoning:${index}`} className="rounded-control px-1.5 py-0.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-ink-2" style={{ animation: `fade-up 320ms cubic-bezier(0.23, 1, 0.32, 1) ${Math.min(index, THOUGHT_PARAGRAPH_STAGGER_LIMIT - 1) * 120}ms both` }}>
-                        {paragraph}
-                      </p>
-                    ))}
-                  </div>
-                ) : null}
-                {!reasoning && thoughtRunning ? (
-                  <p aria-hidden="true" className="agent-activity-shimmer py-1 text-[12.5px]">思考</p>
-                ) : null}
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function ThinkingMark({ running }: { running: boolean }) {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill={running ? 'var(--ink-2)' : 'var(--ink-3)'} aria-hidden="true" className="shrink-0" style={{ transition: 'fill 200ms ease-out' }}>
-      <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z" />
-    </svg>
-  );
-}
-
-function ThinkingLabel({ label, running }: { label: string; running: boolean }) {
-  return (
-    <span
-      role={running ? 'status' : undefined}
-      className={running ? 'agent-activity-shimmer whitespace-nowrap text-[13px] font-medium' : 'whitespace-nowrap text-[13px] font-medium text-ink-2'}
-      style={running ? undefined : { animation: 'fade-in 350ms ease-out both' }}
-    >
-      {label}
-    </span>
-  );
-}
-
-function DisclosureChevron({ open }: { open: boolean }) {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="var(--ink-3)"
-      strokeWidth="2.2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={cn('shrink-0 transition-transform duration-300 motion-reduce:transition-none', open && 'rotate-180')}
-    >
-      <path d="M6 9l6 6 6-6" />
-    </svg>
   );
 }
 
@@ -1084,9 +735,40 @@ function InteractionDetail({
       key={activeKey}
       role="region"
       aria-label={heading}
-      className={cn('approval-card-enter flex min-h-0 w-full flex-col overflow-hidden rounded-card bg-surface text-ui text-ink shadow-card', activeKind === 'question' || toolName === 'ask_user_question' || toolName === 'ask_story_direction' ? 'max-h-[min(42vh,28rem)] max-w-80' : 'max-h-[min(60vh,40rem)] max-w-xl')}
+      className={cn(
+        'approval-card-enter flex min-h-0 w-full max-w-xl flex-col overflow-hidden rounded-card bg-surface text-ui text-ink shadow-card',
+        activeKind === 'question' || toolName === 'ask_user_question' || toolName === 'ask_story_direction'
+          ? 'max-h-[min(42vh,28rem)]'
+          : 'max-h-[min(60vh,40rem)]',
+      )}
       data-testid="interaction-detail"
     >
+      {pendingItems.length > 1 ? (
+        <div
+          data-testid="approval-queue-overview"
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-inset px-3 py-1.5 text-meta text-ink-2"
+        >
+          <span className="font-medium text-ink">待处理队列（{pendingItems.length} 项）</span>
+          <span className="min-w-0 truncate">
+            {pendingItems
+              .slice(1, 4)
+              .map((row) => {
+                const name = String(row.tool_name ?? '');
+                const label = APPROVAL_ACTION_LABELS[name] ?? name;
+                const rowArgs = row.args && typeof row.args === 'object' ? (row.args as Record<string, unknown>) : {};
+                const previewObj = row.preview && typeof row.preview === 'object' ? (row.preview as Record<string, unknown>) : {};
+                const target = typeof rowArgs.path === 'string'
+                  ? rowArgs.path
+                  : typeof previewObj.target === 'string'
+                    ? previewObj.target
+                    : '';
+                return target ? `${label}（${target}）` : label;
+              })
+              .join(' · ')}
+            {pendingItems.length > 4 ? ` 等 ${pendingItems.length - 1} 项` : ''}
+          </span>
+        </div>
+      ) : null}
       <ApprovalItem
         key={activeKey}
         item={activeItem}
@@ -1124,23 +806,15 @@ function outcomeLabel(outcome: TurnView['outcome']): string {
   }
 }
 
-function toneOf(outcome: TurnView['outcome']): string {
-  if (outcome === 'failed' || outcome === 'expired') return 'text-red';
-  if (outcome === 'unknown' || outcome === 'waiting') return 'text-orange';
-  if (outcome === 'canceled') return 'text-ink-2';
-  return 'text-ink-3';
-}
-
-export function streamLabel(status: string, sessionState: string): string {
+export function streamLabel(status: string, _sessionState = ''): string {
   if (status === 'unauthorized') return '需要登录';
   if (status === 'failed') return '事件流读取失败';
   if (status === 'retry') return '事件流中断，正在续传';
   if (status === 'connecting') return '连接中';
   if (status === 'closed') return '';
-  // 常规态的「已连接」只作屏幕阅读器与自动化测试的就绪信号，页眉里视觉隐藏；`browser-tests/` 里
-  // 7 支 spec、16 处断言拿它当"可以开始操作"的等待条件（`agent-workspace`、`retry`、
-  // `approval`、`artifacts`、`cancel`、`agent-tasks`、`approval-expiry`）。异常态（失败 / 重试 / 需要登录）照旧显示。
-  return sessionState === 'running' ? '正在接收事件' : status === 'live' ? '已连接' : '';
+  // 常规态的「已连接」只作屏幕阅读器与自动化测试的就绪信号，页眉里视觉隐藏（含运行态，不再显示“正在接收事件”）；
+  // `browser-tests/` 多支 spec 拿它当"可以开始操作"的等待条件。异常态（失败 / 重试 / 需要登录）照旧显示。
+  return status === 'live' ? '已连接' : '';
 }
 
 function statusTone(status: string): string {

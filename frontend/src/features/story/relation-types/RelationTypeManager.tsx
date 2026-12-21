@@ -208,7 +208,7 @@ export function RelationTypeManager({
           onOpenChange={(next) => { if (!saving) setOpen(next); }}
           isDismissable={!saving}
           isKeyboardDismissDisabled={saving}
-          className="fixed inset-0 z-[70] bg-black/35 p-4"
+          className="fixed inset-0 z-[70] bg-scrim p-4"
         >
           <Modal.Container
             scroll="inside"

@@ -78,7 +78,7 @@ function StatusAction({ projectId, chapterId, status, onChanged }: Props) {
   const completing = pending ? pending.status === 'completed' : status !== 'completed';
   return <>
     <Button size="xs" variant="secondary" onClick={() => void prepare()}>{status === 'completed' ? '恢复写作' : '确认本章完成'}</Button>
-    <AlertDialog.Backdrop isOpen={open} onOpenChange={(next) => { if (!busy) setOpen(next); }} isDismissable={!busy} isKeyboardDismissDisabled={busy} className="fixed inset-0 z-50 bg-ink/30 p-4">
+    <AlertDialog.Backdrop isOpen={open} onOpenChange={(next) => { if (!busy) setOpen(next); }} isDismissable={!busy} isKeyboardDismissDisabled={busy} className="fixed inset-0 z-50 bg-scrim p-4">
       <AlertDialog.Container size="sm" className="w-full max-w-lg">
         <AlertDialog.Dialog aria-label={completing ? '确认章节完成' : '恢复章节写作'} className="max-h-[85vh] w-full overflow-auto rounded-card border border-line bg-surface p-4 text-ink shadow-overlay">
           <AlertDialog.Header><AlertDialog.Heading className="text-title font-semibold">{completing ? '确认本章已经写完？' : '将本章恢复为写作中？'}</AlertDialog.Heading></AlertDialog.Header>

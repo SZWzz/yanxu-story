@@ -465,4 +465,16 @@ describe('中文写作的输入与排版', () => {
     expect(view.dom.className).toContain('cm-gap-large');
     expect(view.dom.className).toContain('cm-focus-paragraph');
   });
+
+  it('大纲跳转传入 start === end 的单点光标请求时也会移动光标', () => {
+    const handled = vi.fn();
+    const { view } = mountEditor({
+      value: '# 第一章\n正文\n## 小节',
+      selectionRequest: { start: 8, end: 8, token: 1 },
+      onSelectionRequestHandled: handled,
+    });
+    expect(view.state.selection.main.head).toBe(8);
+    expect(view.state.selection.main.anchor).toBe(8);
+    expect(handled).toHaveBeenCalledWith(1);
+  });
 });

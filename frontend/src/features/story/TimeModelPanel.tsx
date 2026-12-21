@@ -57,7 +57,7 @@ export function TimeModelPanel({ projectId }: { projectId: string }) {
     return () => { active = false; };
   }, [projectId]);
 
-  const positions = model.kind === 'ready' ? model.value.positions : [];
+  const positions = useMemo(() => (model.kind === 'ready' ? model.value.positions : []), [model]);
   const positionsById = useMemo(() => new Map(positions.map((position) => [position.id, position])), [positions]);
   const edges = model.kind === 'ready' ? model.value.position_edges : [];
 

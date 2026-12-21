@@ -19,6 +19,7 @@ type SuggestionStatus = 'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized'
 
 export default function KnowledgeScopePopover({
   characters,
+  compactLabel,
   fullLabel,
   hasMore,
   mode,
@@ -31,6 +32,7 @@ export default function KnowledgeScopePopover({
   status,
 }: {
   characters: AgentContextSuggestion[];
+  compactLabel?: string;
   fullLabel: string;
   hasMore: boolean;
   mode: KnowledgeMode;
@@ -73,22 +75,22 @@ export default function KnowledgeScopePopover({
             data-testid="knowledge-scope-popover-trigger"
             aria-label={`本次知识范围：${fullLabel}`}
             aria-haspopup="dialog"
-            className={`${COMPOSER_TOOL_CONTROL} min-w-0 max-w-36`}
+            className={`${COMPOSER_TOOL_CONTROL} min-w-0 max-w-36 border-line-strong bg-hover text-ink`}
           >
             <Book aria-hidden className={COMPOSER_TOOL_ICON} />
-            <span className="truncate">{fullLabel}</span>
+            <span className="truncate">{compactLabel ?? fullLabel}</span>
           </HeroButton>
         </Popover.Trigger>
         <Popover.Content
           placement="top start"
           offset={8}
           shouldFlip
-          className="w-[min(360px,calc(100vw-16px))] max-h-[calc(100dvh-16px)] overflow-hidden rounded-card border border-line bg-surface p-0 text-ink shadow-card"
+          className="w-[min(360px,calc(100vw-16px))] max-h-[calc(100dvh-16px)] overflow-hidden rounded-window bg-surface p-0 text-ink shadow-overlay"
         >
           <Popover.Dialog
             aria-label="选择本次知识范围"
             data-testid="knowledge-scope-dialog"
-            className="max-h-[calc(100dvh-16px)] overflow-y-auto p-2 outline-none"
+            className="max-h-[calc(100dvh-16px)] overflow-y-auto p-3 outline-none"
           >
             <div
               onKeyDownCapture={(event) => {
@@ -98,25 +100,27 @@ export default function KnowledgeScopePopover({
                 onClose();
               }}
             >
-              <header className="flex min-h-8 items-center justify-between gap-3 px-2">
+              <header className="flex min-h-8 items-start justify-between gap-3 border-b border-line-soft px-1 pb-2">
                 <div className="min-w-0">
                   <Popover.Heading className="text-ui font-medium text-ink">本次知识范围</Popover.Heading>
-                  <p className="mt-1 break-words text-ui leading-5 text-ink-2">当前视角：{fullLabel}</p>
+                  <p className="mt-1 inline-block max-w-full break-words rounded-chip bg-inset px-2 py-0.5 text-meta text-ink-2">
+                    当前视角：{fullLabel}
+                  </p>
                 </div>
                 <HeroButton
                   type="button"
                   size="sm"
                   variant="ghost"
                   aria-label="关闭知识范围菜单"
-                  className="size-7 shrink-0 p-0 text-ink-3 hover:bg-hover hover:text-ink"
+                  className="size-7 shrink-0 rounded-full p-0 text-ink-3 hover:bg-hover hover:text-ink"
                   onPress={onClose}
                 >
                   ×
                 </HeroButton>
               </header>
 
-              <section aria-label="人物视角筛选" className="mt-2">
-                <h3 className="mb-2 px-2 text-ui leading-5 font-medium text-ink-2">人物视角</h3>
+              <section aria-label="人物视角筛选" className="mt-3">
+                <h3 className="mb-2 px-1 text-meta font-medium text-ink-3">人物视角</h3>
                 <SearchField
                   aria-label="搜索人物视角"
                   value={query}

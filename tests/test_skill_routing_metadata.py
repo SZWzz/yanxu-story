@@ -94,7 +94,7 @@ def _settings_service(tmp_path: Path):
 # ── A. 内置 sidecar 指纹不再过期 ─────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("name", ["humanized-chinese-prose", "story-long-write", "story-deslop", "story-short-write"])
+@pytest.mark.parametrize("name", ["humanized-chinese-prose", "story-plan", "story-write", "story-brainstorm", "story-review", "story-research", "story-analyze"])
 def test_builtin_skill_sidecars_are_bound_to_current_skill_bytes_and_load_routed(name: str) -> None:
     from backend.agent_skill_routing import normalize_skill_routing
 

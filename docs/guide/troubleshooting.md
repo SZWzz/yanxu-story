@@ -138,7 +138,7 @@
 
 **先检查**：
 
-- 配置端口（`config.yaml` 的 `server.port`，默认 8000）是否被其他进程占用；Docker Compose 的宿主机映射（默认 8765）是否与访问地址一致。
+- 配置端口（`config.yaml` 的 `server.port`，默认 8000）是否被其他进程占用；Docker Compose 把宿主机 `${STORYIDE_PORT:-8765}` 映射到容器内 `8000`，请确认访问的是 Compose 发布端口（不是直接启动的 `config.yaml` 端口）。
 - 是否已有同一 vault 的服务实例；同一 vault 有实例锁。
 - 配置是否被环境变量覆盖。
 

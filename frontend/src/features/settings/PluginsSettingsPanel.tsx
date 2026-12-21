@@ -88,12 +88,21 @@ export function PluginsSettingsPanel() {
     const controller = new AbortController();
     let live = true;
     setMarketState({ kind: 'loading' });
-    void fetchMarketplace(controller.signal).then((result) => {
-      if (!live) return;
-      if (result.kind === 'ok') setMarketState({ kind: 'ready', plugins: result.catalog.plugins, cached: result.catalog.cached });
-      else if (result.kind === 'unauthorized') setState({ kind: 'unauthorized' });
-      else setMarketState({ kind: 'failed', detail: result.detail });
-    });
+    void fetchMarketplace(controller.signal)
+      .then((result) => {
+        if (!live) return;
+        if (result.kind === 'ok') {
+          setMarketState({ kind: 'ready', plugins: result.catalog.plugins, cached: result.catalog.cached });
+        } else if (result.kind === 'unauthorized') {
+          setMarketState({ kind: 'failed', detail: '需要登录后才能浏览插件市场。' });
+        } else {
+          setMarketState({ kind: 'failed', detail: result.detail });
+        }
+      })
+      .catch(() => {
+        if (!live) return;
+        setMarketState({ kind: 'failed', detail: '插件市场读取失败。' });
+      });
     return () => {
       live = false;
       controller.abort();

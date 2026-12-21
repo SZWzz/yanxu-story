@@ -2,12 +2,16 @@
 @import '@heroui/styles/base/base.css' layer(base);
 @import '@heroui/styles/base/scrollbar.css' layer(base);
 @import '@heroui/styles/themes/default' layer(theme);
+@import 'tw-animate-css';
 /* UI-06：按钮样式随公共入口确定加载。
    之前只有资料编辑的懒加载 CSS 引了它，于是“先访问资料再进文稿”才有内边距，
    冷启动直达文稿时保存/预览按钮会变成 32×24 的裸文字。 */
 @import '@heroui/styles/utilities';
 @import '@heroui/styles/variants';
 @import '@heroui/styles/components/button.css' layer(components);
+@import '@heroui/styles/components/modal.css' layer(components);
+@import '@heroui/styles/components/toggle-button.css' layer(components);
+@import '@heroui/styles/components/toggle-button-group.css' layer(components);
 
 /* Ported from beautiful-ui `app/globals.css` @ ff0f74d62d8be9d89bcb735b3632e31a6ccf88dc.
  * Adaptation points are marked ADAPTATION. Dark mode stays class-based so the

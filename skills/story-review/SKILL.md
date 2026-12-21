@@ -1,10 +1,22 @@
 ---
 name: story-review
-description: 在 StoryIDE 中审查指定章节、片段或规划的人物动机、因果、设定连续性、视角信息与阅读效果，给出有原文证据的改进建议；默认只读，不自动改稿或更新故事资料。
+description: 要审指定章节、片段或规划的人物、因果、连续性、视角与阅读效果时使用；默认只读，不自动改稿或改资料。
 license: MIT
+allowed-tools:
+  - get_current_context
+  - list_skills
+  - view_skill
+  - list_story_chapters
+  - read_chapter
+  - read_blueprint
+  - search_story
+  - search_story_context
+  - read_file
+  - read_document
+  - write_file
 metadata:
   author: StoryIDE
-  version: "1.0"
+  version: "1.1"
   adapted_from: oh-story-claudecode 0.8.5
   source: https://github.com/zenstory-ai/oh-story-claudecode
 ---
@@ -30,7 +42,7 @@ metadata:
 
 用单 Agent 按不同维度检查即可；不用部署 reviewer，不因没有多 Agent 能力报告故障，也不假称独立审稿人已交叉验证。只有作者明确要求且宿主支持时才使用额外执行者，写入权限不随执行人数变化。
 
-事实与审美分开：时间冲突、已知信息越界需要证据；长短句、破折号、慢热、叙述评论和有意重复不能单独作为错误。当前作者要求、本书文风和已确认偏好优先于题材默认。表达检查可按需读 `humanized-chinese-prose`；普通审稿不自动开启加强去味，不以检测分数判断作者身份或文学质量。
+事实与审美分开：时间冲突、已知信息越界需要证据；长短句、破折号、慢热、叙述评论和有意重复不能单独作为错误。当前作者要求、本书文风和已确认偏好优先于题材默认。表达检查可按需读 `humanized-chinese-prose` 及其 `references/anti-ai-patterns-zh.md`；作者点名的“去 AI 味”检查也用它，不另有一套 deslop 规则。起草时的日常参考不等于每份审稿报告都要自动转成改稿，也不以检测分数判断作者身份或文学质量。
 
 ## 默认只读
 

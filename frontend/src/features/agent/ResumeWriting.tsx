@@ -55,7 +55,7 @@ export function ResumeWriting({ projectId, onOpenDocument, onOpenBlueprint, onSe
   return (
     <div className="grid min-w-0 gap-3 sm:grid-cols-2">
       {path ? (
-        <section aria-label="接着写" className="flex min-w-0 items-center rounded-card border border-line bg-surface">
+        <section aria-label="接着写" className="flex min-w-0 items-center rounded-card border border-line bg-surface transition-[transform,border-color,background-color] duration-150 hover:border-line-strong hover:bg-inset motion-safe:hover:-translate-y-0.5 motion-reduce:transition-none">
           <Button
             variant="quiet"
             className="h-auto min-h-16 min-w-0 flex-1 justify-start gap-3 px-3 py-2 text-left"
@@ -74,7 +74,7 @@ export function ResumeWriting({ projectId, onOpenDocument, onOpenBlueprint, onSe
         </section>
       ) : unreadNotice}
       {task && onSelectTask ? (
-        <section aria-label="返回任务" className="min-w-0 rounded-card border border-line bg-surface">
+        <section aria-label="返回任务" className="min-w-0 rounded-card border border-line bg-surface transition-[transform,border-color,background-color] duration-150 hover:border-line-strong hover:bg-inset motion-safe:hover:-translate-y-0.5 motion-reduce:transition-none">
           <Button
             variant="quiet"
             className="h-auto min-h-16 w-full min-w-0 justify-start gap-3 px-3 py-2 text-left"

@@ -17,13 +17,15 @@ import {
   draftRecoveryDecision,
   normalizeRecoveryRecord,
 } from '../../domain/recovery';
+import { documentWriteBlockers } from '../../domain/documentWriteBlockers';
 import { invalidateChapterRead } from '../../state/chapterReadVersions';
 import {
   candidateDraftDirty,
   candidateIdentityKey,
   useCandidateReviewDrafts,
 } from '../../state/candidateReviewDrafts';
-import { useDocumentsStore } from '../../state/documents';
+
+export { documentWriteBlockers };
 
 type LoadedReview = {
   candidate: DraftCandidateView;
@@ -82,30 +84,6 @@ function initialPendingContent(candidate: DraftCandidateView, diff: ParagraphRev
 
 function previewHashForContent(candidate: DraftCandidateView, content: string): string | null {
   return content === candidate.content ? candidate.content_hash ?? null : null;
-}
-
-/**
- * 写正文前必须穿过的正文所有权检查（B01）。候选采用不能覆盖作者尚未保存或尚未
- * 结算的本地正文；目标文稿没打开时这里返回 null，调用方仍会重新读取服务端版本。
- */
-export function documentWriteBlockers(path: string | null | undefined): string | null {
-  if (!path) return null;
-  const state = useDocumentsStore.getState();
-  const document = state.openDocuments.find((item) => item.path === path);
-  if (!document) return null;
-  if (document.dirty) return '章节正文有未保存的修改；先保存或放弃本地正文，再写入候选修订。';
-  const phase = state.saveStates[document.documentId]?.phase;
-  if (phase === 'saving' || phase === 'retrying') {
-    return '章节正文正在保存；等保存结束后再写入候选修订。';
-  }
-  if (phase === 'unknown') {
-    return '章节正文的保存结果尚未确认；先核对正文版本，再写入候选修订。';
-  }
-  if (phase === 'blocked') return '章节正文在等待冲突处理；先处理正文，再写入候选修订。';
-  if (state.syncHolds[document.documentId]) {
-    return '章节正文的规则同步尚未结算；先恢复同步，再写入候选修订。';
-  }
-  return null;
 }
 
 export function DraftCandidateReview({
@@ -542,7 +520,7 @@ export function DraftCandidateReview({
               {pageCount > 1 ? (
                 <div className="mt-2 flex items-center gap-2">
                   <Button size="sm" variant="quiet" disabled={page === 0} onClick={() => setPage((value) => value - 1)}>上页</Button>
-                  <span className="text-ui text-ink-3">第 {page + 1} / {pageCount} 页 · 共 {changeCount} 处</span>
+                  <span className="font-mono numeric text-ui text-ink-3">第 {page + 1} / {pageCount} 页 · 共 {changeCount} 处</span>
                   <Button size="sm" variant="quiet" disabled={page + 1 >= pageCount} onClick={() => setPage((value) => value + 1)}>下页</Button>
                 </div>
               ) : null}

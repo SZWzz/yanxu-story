@@ -119,6 +119,64 @@ def _fingerprint(value: Any) -> str:
     return hashlib.sha256(_json(value).encode("utf-8")).hexdigest()
 
 
+PROSE_SKILL_NAME = "humanized-chinese-prose"
+PROSE_SKILL_REFERENCES = ("references/anti-ai-patterns-zh.md",)
+DRAFT_PROSE_GUIDANCE_INSTRUCTION = (
+    "Use the built-in Chinese prose skill and the reference below together while writing this "
+    "chapter, from the first sentence rather than as a later cleanup. They are reference guidance "
+    "only: the author_instruction, confirmed story facts, POV limits, output protocol, and active "
+    "authorization mode still decide what you may write. Do not claim to have applied guidance "
+    "that is absent."
+)
+
+
+def _draft_prose_guidance() -> dict[str, Any] | None:
+    """Read the bundled prose skill for non-Agent draft runs.
+
+    Narrative worker prompts do not pass through the Agent harness, and a direct
+    worker call has no ``view_skill`` tool. Load only the application's built-in
+    Skill here: a project Skill is not within this prompt's author-selected
+    scope and must never be pulled in implicitly.
+    """
+
+    from .agent_skills import SkillError, SkillRuntime
+    from .resource_paths import resource_root
+
+    skills_root = resource_root() / "skills"
+    try:
+        runtime = SkillRuntime(skills_root, skill_roots=[], builtin_roots=[skills_root])
+        main = runtime.view_skill(PROSE_SKILL_NAME)
+        references: list[dict[str, str]] = []
+        for path in PROSE_SKILL_REFERENCES:
+            try:
+                viewed = runtime.view_skill(PROSE_SKILL_NAME, path)
+            except (SkillError, OSError, ValueError):
+                continue
+            content = str(viewed.get("content") or "")
+            if content:
+                references.append(
+                    {
+                        "path": path,
+                        "fingerprint": str(viewed.get("fingerprint") or ""),
+                        "content": content,
+                    }
+                )
+    except (SkillError, OSError, ValueError):
+        return None
+    content = str(main.get("content") or "")
+    if not content:
+        return None
+    return {
+        "instruction": DRAFT_PROSE_GUIDANCE_INSTRUCTION,
+        "skill": {
+            "name": PROSE_SKILL_NAME,
+            "fingerprint": str(main.get("fingerprint") or ""),
+            "content": content,
+        },
+        "references": references,
+    }
+
+
 def _review_report_fingerprint(run: Mapping[str, Any], output: Mapping[str, Any]) -> str:
     raw_goal_report = output.get("goal_report")
     goal_report = (
@@ -901,6 +959,10 @@ class NarrativeStore:
         if source_snapshot is not None:
             # 冻结的全文只进私有 run/job JSON（worker 输入），不进面向作者的汇总 DTO。
             input_data["workflow_source"] = source_snapshot
+        if kind == "draft":
+            prose_guidance = _draft_prose_guidance()
+            if prose_guidance is not None:
+                input_data["prose_guidance"] = prose_guidance
         input_fp = _fingerprint(input_data)
         context_fp = str(manifest.get("fingerprint") or _fingerprint(manifest))
         stable_idempotency = explicit_key or f"narrative:{kind}:{input_fp}"
@@ -965,6 +1027,8 @@ class NarrativeStore:
             "context_manifest": provider_manifest,
             "context_input": manifest.get("model_input", ""),
         }
+        if "prose_guidance" in input_data:
+            prompt_payload["prose_guidance"] = input_data["prose_guidance"]
         if chapter_goal_snapshot is not None:
             prompt_payload["chapter_goal_review"] = chapter_goal_snapshot
         if review_source_snapshot is not None:
@@ -1534,6 +1598,9 @@ class NarrativeStore:
                         "selected_items", "author_instruction",
                     )
                 }
+                prose_guidance = _draft_prose_guidance()
+                if prose_guidance is not None:
+                    input_data["prose_guidance"] = prose_guidance
                 provider_manifest = {
                     key: manifest[key]
                     for key in (
@@ -1545,23 +1612,22 @@ class NarrativeStore:
                 from .agent_tool_scope_filters import withheld_for_model
 
                 provider_manifest, _scope_audit = withheld_for_model(provider_manifest)
-                prompt = json.dumps(
-                    {
-                        "task": "draft",
-                        "chapter": {
-                            "id": str(chapter["id"]),
-                            "title": input_data["chapter_title"],
-                            "revision_id": input_data["chapter_revision_id"],
-                        },
-                        "author_instruction": author_instruction,
-                        "chapter_review_revision": prompt_snapshot,
-                        "output_protocol": input_data["output_protocol"],
-                        "context_manifest": provider_manifest,
-                        "context_input": manifest.get("model_input", ""),
+                revision_prompt = {
+                    "task": "draft",
+                    "chapter": {
+                        "id": str(chapter["id"]),
+                        "title": input_data["chapter_title"],
+                        "revision_id": input_data["chapter_revision_id"],
                     },
-                    ensure_ascii=False,
-                    sort_keys=True,
-                )
+                    "author_instruction": author_instruction,
+                    "chapter_review_revision": prompt_snapshot,
+                    "output_protocol": input_data["output_protocol"],
+                    "context_manifest": provider_manifest,
+                    "context_input": manifest.get("model_input", ""),
+                }
+                if prose_guidance is not None:
+                    revision_prompt["prose_guidance"] = prose_guidance
+                prompt = json.dumps(revision_prompt, ensure_ascii=False, sort_keys=True)
                 input_bytes = len(_json(input_data).encode("utf-8"))
                 prompt_bytes = len(prompt.encode("utf-8"))
                 if input_bytes > CHAPTER_GOAL_REPORT_BYTES or prompt_bytes > CHAPTER_GOAL_REPORT_BYTES:

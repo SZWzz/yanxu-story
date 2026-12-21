@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MoreHoriz, NavArrowRight } from 'iconoir-react';
 
+import { useDismissibleMenu } from '../../lib/useDismissibleMenu';
+
 import { EntityScopeSections } from './EntityScopeSections';
 import { EvidenceList, RelationshipCard, cognitionTargetKey, failureText, parseCognitionTarget, storyWriteFailureText } from './entity-detail/RelationshipSections';
 import { EntityAssetSlot } from './EntityAssetSlot';
@@ -293,6 +295,10 @@ export function EntityDetailPanel({
   );
   /** 卡片头那两个动作之外的都收进「⋯」（Figma 204）。 */
   const [moreOpen, setMoreOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useDismissibleMenu(moreOpen, () => setMoreOpen(false), moreMenuRef, moreTriggerRef);
 
   const beginEditLocal = () => {
     setDraft({ name: entity.name, summary: entity.summary });
@@ -1112,8 +1118,9 @@ export function EntityDetailPanel({
               ) : null}
           {editing ? null : (
             <>
-              <div className="relative">
+              <div ref={moreMenuRef} className="relative">
                 <Button
+                  ref={moreTriggerRef}
                   size="sm"
                   variant="quiet"
                   aria-label="更多"

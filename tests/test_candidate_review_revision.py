@@ -163,6 +163,12 @@ def test_the_revision_uses_the_reviewed_candidate_as_its_source(tmp_path):
     assert CANDIDATE_TEXT in json.dumps(prompt, ensure_ascii=False)
     assert SAVED_BODY not in json.dumps(prompt, ensure_ascii=False)
     assert [item["key"] for item in prompt["chapter_review_revision"]["selected_items"]] == ["goal:goal-1"]
+    # 这条改稿同样不是 Agent 对话，模型拿不到 Agent Skill；改稿提示自己带上。
+    assert prompt["prose_guidance"]["skill"]["name"] == "humanized-chinese-prose"
+    assert "references/anti-ai-patterns-zh.md" in {
+        item["path"] for item in prompt["prose_guidance"]["references"]
+    }
+    assert "信息按清单匀速发放" in prompt["prose_guidance"]["references"][0]["content"]
 
     with store._connect() as connection:
         job_row = connection.execute(

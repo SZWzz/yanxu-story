@@ -125,6 +125,14 @@ function isAppUrl(url) {
   }
 }
 
+function isExternalHttpUrl(url) {
+  try {
+    return APP_SCHEME.test(new URL(url).protocol) && !isAppUrl(url);
+  } catch {
+    return false;
+  }
+}
+
 function isAllowedNavigation(url) {
   if (String(url).startsWith('file://')) return String(url).startsWith(pathToFileUrl(BOOT_PAGE));
   return isAppUrl(url);
@@ -138,7 +146,7 @@ function wireWindow(window) {
   window.webContents.setWindowOpenHandler(({ url }) => {
     // The workspace opens documentation links in the author's browser; the app
     // itself never opens a second Electron window onto remote content.
-    if (APP_SCHEME.test(url) && !isAppUrl(url)) shell.openExternal(url);
+    if (isExternalHttpUrl(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   window.webContents.on('will-navigate', (event, url) => {
@@ -211,7 +219,29 @@ function persistWorkspace(root) {
   }
 }
 
-async function startEngine() {
+let engineQueue = Promise.resolve();
+
+function serializeEngine(task) {
+  const run = engineQueue.then(task, task);
+  engineQueue = run.catch(() => {});
+  return run;
+}
+
+async function stopEngineUnlocked(timeoutMs = 6000) {
+  if (!supervisor) return;
+  const active = supervisor;
+  supervisor = null;
+  update({ phase: 'stopping', serverOrigin: null, port: null });
+  try {
+    await active.stop({ timeoutMs });
+  } catch (error) {
+    log('sidecar.stop-failed', { code: error && error.code });
+  }
+}
+
+async function startEngineUnlocked() {
+  if (quitting) return false;
+  if (supervisor) await stopEngineUnlocked();
   update({ phase: 'starting', error: null, serverOrigin: null, port: null });
   const inspected = inspectWorkspace(status.workspaceRoot);
   if (inspected.kind !== 'ok') {
@@ -224,20 +254,22 @@ async function startEngine() {
     notice: '',
   });
 
-  supervisor = new SidecarSupervisor({
+  const activeSupervisor = new SidecarSupervisor({
     logger: log,
     onExit: ({ code, signal }) => {
+      if (supervisor !== activeSupervisor || quitting) return;
       fail(
         'sidecar-exited',
         '本地引擎已退出，工作区不再可用。',
         `code=${code === null ? 'null' : code} signal=${signal === null ? 'null' : signal}`,
       );
-      showBootPage();
+      if (mainWindow && !mainWindow.isDestroyed()) showBootPage();
     },
   });
+  supervisor = activeSupervisor;
 
   try {
-    const started = await supervisor.start({
+    const started = await activeSupervisor.start({
       command: layout.sidecar.command,
       args: layout.sidecar.args,
       cwd: layout.resourceRoot,
@@ -250,27 +282,41 @@ async function startEngine() {
       healthTimeoutMs: 90000,
       portAttempts: 3,
     });
+    if (quitting || supervisor !== activeSupervisor) {
+      await activeSupervisor.stop({ timeoutMs: 2000 }).catch(() => {});
+      if (supervisor === activeSupervisor) supervisor = null;
+      return false;
+    }
     update({
       phase: 'ready',
       serverOrigin: started.origin,
       port: started.port,
       error: null,
     });
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      throw new Error('desktop window closed before loading workspace');
+    }
     const entry = new URL(`${started.origin}/`);
     if (status.theme) entry.searchParams.set('desktopTheme', status.theme);
     await mainWindow.loadURL(entry.href);
     if (IS_SMOKE) await finishSmoke(started);
     return true;
   } catch (error) {
-    supervisor = null;
+    if (supervisor === activeSupervisor) supervisor = null;
+    await activeSupervisor.stop({ timeoutMs: 2000 }).catch(() => {});
+    if (quitting) return false;
     fail(
       (error && error.code) || 'sidecar-failed',
       (error && error.message) || '本地引擎启动失败。',
       (error && error.detail) || '',
     );
-    await showBootPage();
+    if (mainWindow && !mainWindow.isDestroyed()) await showBootPage();
     return false;
   }
+}
+
+async function startEngine() {
+  return serializeEngine(() => startEngineUnlocked());
 }
 
 async function finishSmoke(started) {
@@ -304,14 +350,7 @@ async function finishSmoke(started) {
 }
 
 async function stopEngine(timeoutMs = 6000) {
-  if (!supervisor) return;
-  update({ phase: 'stopping', serverOrigin: null, port: null });
-  try {
-    await supervisor.stop({ timeoutMs });
-  } catch (error) {
-    log('sidecar.stop-failed', { code: error && error.code });
-  }
-  supervisor = null;
+  return serializeEngine(() => stopEngineUnlocked(timeoutMs));
 }
 
 /**
@@ -494,7 +533,15 @@ if (!gotLock) {
   });
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (quitting || BrowserWindow.getAllWindows().length > 0) return;
+    const window = createWindow();
+    if (status.phase === 'ready' && status.serverOrigin) {
+      const entry = new URL(`${status.serverOrigin}/`);
+      if (status.theme) entry.searchParams.set('desktopTheme', status.theme);
+      window.loadURL(entry.href).catch(() => showBootPage());
+    } else {
+      showBootPage().catch(() => {});
+    }
   });
 
   app.on('window-all-closed', () => {

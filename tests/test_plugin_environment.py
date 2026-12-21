@@ -63,3 +63,32 @@ def test_a_broken_wheel_fails_install_instead_of_running_a_half_environment(tmp_
 
     with pytest.raises(PluginEnvironmentError):
         ensure_plugin_environment(package, tmp_path / "data")
+
+
+def test_frozen_environment_skips_venv_without_wheels_and_extracts_pure_wheels(monkeypatch, tmp_path):
+    import sys
+    import venv
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(
+        venv.EnvBuilder,
+        "create",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("venv must not run in frozen mode")),
+    )
+
+    plain_package = tmp_path / "plain_pkg"
+    (plain_package / "plugin").mkdir(parents=True)
+    assert ensure_plugin_environment(plain_package, tmp_path / "plain_data") == ()
+
+    wheel_package = tmp_path / "wheel_pkg"
+    (wheel_package / "plugin").mkdir(parents=True)
+    _build_wheel(wheel_package / "wheels")
+    sites = ensure_plugin_environment(wheel_package, tmp_path / "wheel_data")
+    assert len(sites) == 1
+    assert (sites[0] / "demo_dep" / "__init__.py").is_file()
+
+    bad_package = tmp_path / "bad_pkg"
+    (bad_package / "plugin").mkdir(parents=True)
+    _build_wheel(bad_package / "wheels", corrupt=True)
+    with pytest.raises(PluginEnvironmentError):
+        ensure_plugin_environment(bad_package, tmp_path / "bad_data")

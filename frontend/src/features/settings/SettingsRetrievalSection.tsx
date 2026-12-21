@@ -1,0 +1,429 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ProgressBar } from '@heroui/react';
+
+import { Button } from '../../components/ui/Button';
+import { ProjectNumberField } from '../../components/forms/ProjectNumberField';
+import { ProjectSelect } from '../../components/forms/ProjectSelect';
+import { ProjectSwitch } from '../../components/forms/ProjectSwitch';
+import { ProjectTextField } from '../../components/forms/ProjectTextField';
+import {
+  cancelIndexJob,
+  fetchIndexJob,
+  fetchIndexStatus,
+  fetchRetrievalSettings,
+  requestIndexRefresh,
+  runIndexJob,
+  runRetrievalTrial,
+  saveRetrievalSettings,
+  type IndexJob,
+  type IndexPhase,
+  type IndexStatus,
+  type LocalRagModelKind,
+  type LocalRagModelsStatus,
+  type RetrievalSettings,
+  type RetrievalTrial,
+} from '../../services/retrieval';
+import { SettingsDetails } from './SettingsDetails';
+import { GroupFrame, settleSave, useSettingsResource } from './settingsShared';
+
+const INDEX_PHASE_TEXT: Record<IndexPhase, string> = {
+  missing: '还没建索引',
+  ready: '已就绪',
+  dirty: '待刷新',
+  refreshing: '刷新中',
+  unavailable: '无法核实',
+};
+
+const INDEX_JOB_TEXT: Record<IndexJob['status'], string> = {
+  queued: '已入队',
+  running: '正在刷新',
+  succeeded: '已完成',
+  failed: '失败',
+  canceled: '已取消',
+  outcome_unknown: '结果未知',
+};
+
+function IndexPanel({ projectId }: { projectId: string }) {
+  const [status, setStatus] = useState<IndexStatus | null>(null);
+  const [job, setJob] = useState<IndexJob | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const activeProject = useRef(projectId);
+
+  const load = useCallback(async () => {
+    const requested = projectId;
+    const result = await fetchIndexStatus(requested);
+    if (activeProject.current !== requested) return;
+    if (result.kind !== 'ok') {
+      setStatus(null);
+      setProblem(result.kind === 'unauthorized' ? '需要登录。' : result.detail);
+      return;
+    }
+    setStatus(result.status);
+    setProblem(null);
+  }, [projectId]);
+
+  useEffect(() => {
+    activeProject.current = projectId;
+    setStatus(null);
+    setJob(null);
+    setProblem(null);
+    void load();
+  }, [projectId, load]);
+
+  const runJob = async (jobId: string) => {
+    const requested = projectId;
+    setBusy(true);
+    const ran = await runIndexJob(requested, jobId);
+    if (activeProject.current !== requested) return;
+    if (ran.kind === 'ok') setJob(ran.job);
+    await load();
+    if (activeProject.current !== requested) return;
+    setBusy(false);
+    if (ran.kind !== 'ok') {
+      setProblem(ran.kind === 'unauthorized' ? '需要登录。' : ('message' in ran ? ran.message : ran.detail));
+    }
+  };
+
+  const refresh = async (mode: 'changed' | 'full') => {
+    const requested = projectId;
+    setBusy(true);
+    setProblem(null);
+    const requestId = `${requested}:${mode}:${Date.now()}`;
+    const queued = await requestIndexRefresh(requested, requestId, mode);
+    if (activeProject.current !== requested) return;
+    if (queued.kind !== 'ok') {
+      setBusy(false);
+      await load();
+      if (activeProject.current !== requested) return;
+      setProblem(queued.kind === 'unauthorized' ? '需要登录。' : ('message' in queued ? queued.message : queued.detail));
+      return;
+    }
+    setJob(queued.job);
+    await runJob(queued.job.jobId);
+  };
+
+  const checkJob = async (jobId: string) => {
+    const requested = projectId;
+    const found = await fetchIndexJob(requested, jobId);
+    if (activeProject.current !== requested) return;
+    if (found.kind === 'ok') {
+      setJob(found.job);
+      setProblem(null);
+      return;
+    }
+    setProblem(found.kind === 'unauthorized' ? '需要登录。' : ('message' in found ? found.message : found.detail));
+  };
+
+  const cancelJob = async (jobId: string) => {
+    const requested = projectId;
+    const canceled = await cancelIndexJob(requested, jobId);
+    if (activeProject.current !== requested) return;
+    if (canceled.kind === 'ok') {
+      setJob(canceled.job);
+      setProblem(null);
+    } else {
+      setProblem(canceled.kind === 'unauthorized' ? '需要登录。' : ('message' in canceled ? canceled.message : canceled.detail));
+    }
+    await load();
+  };
+
+  const activeJobId = job?.jobId ?? status?.refreshJobId ?? null;
+  const jobActive = job !== null && (job.status === 'queued' || job.status === 'running');
+  return (
+    <fieldset className="rounded-control border border-line p-3" data-testid="retrieval-index">
+      <legend className="px-1 text-ui text-ink-2">索引</legend>
+      {status === null ? (
+        <p role="status" className="text-ui text-ink-3">读取索引状态中…</p>
+      ) : (
+        <dl className="space-y-1 text-ui" data-testid="retrieval-index-status">
+          <div className="flex gap-2">
+            <dt className="w-24 shrink-0 text-ink-3">加速</dt>
+            <dd>{status.backend === 'sqlite-vec'
+              ? '已启用本地加速'
+              : `基础模式${status.backendReason ? `（${status.backendReason}）` : ''}`}</dd>
+          </div>
+          <div className="flex gap-2"><dt className="w-24 shrink-0 text-ink-3">状态</dt><dd>{INDEX_PHASE_TEXT[status.phase]}</dd></div>
+          <div className="flex gap-2">
+            <dt className="w-24 shrink-0 text-ink-3">覆盖</dt>
+            <dd>{status.readyDocuments} 篇就绪 · {status.dirtyDocuments} 篇待刷新 · {status.chunkCount} 段 · {Math.round(status.coverage * 100)}%</dd>
+          </div>
+        </dl>
+      )}
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <Button size="sm" disabled={busy} onClick={() => void refresh('changed')}>{busy ? '正在刷新…' : '刷新索引'}</Button>
+        <Button size="sm" disabled={busy} onClick={() => void refresh('full')}>完整重建</Button>
+        {jobActive && job ? <Button size="sm" disabled={busy} onClick={() => void cancelJob(job.jobId)}>取消刷新</Button> : null}
+        {activeJobId ? <Button size="sm" disabled={busy} onClick={() => void checkJob(activeJobId)}>核对</Button> : null}
+      </div>
+      <p className="mt-2 text-meta text-ink-3">失败不会自动重试。</p>
+      {job ? <p className="mt-1 text-ui text-ink-2">刷新任务：{INDEX_JOB_TEXT[job.status]}{job.errorCode ? `（${job.errorCode}）` : ''}</p> : null}
+      {problem ? <p role="alert" className="mt-1 text-ui text-red">{problem}</p> : null}
+    </fieldset>
+  );
+}
+
+export function RetrievalGroup({ projectId }: { projectId: string }) {
+  const { state, setState, notice, setNotice, saving, setSaving } = useSettingsResource<RetrievalSettings>(
+    projectId,
+    fetchRetrievalSettings,
+  );
+  const [trialQuery, setTrialQuery] = useState('她后来又回了一次城北驿站');
+  const [trial, setTrial] = useState<RetrievalTrial | null>(null);
+  const [trialBusy, setTrialBusy] = useState(false);
+  const [trialError, setTrialError] = useState<string | null>(null);
+
+  const runTrial = async () => {
+    setTrialBusy(true);
+    setTrialError(null);
+    const result = await runRetrievalTrial(projectId, trialQuery.trim());
+    setTrialBusy(false);
+    if (result.kind === 'ok') {
+      setTrial(result.trial);
+      return;
+    }
+    setTrial(null);
+    setTrialError(result.kind === 'unauthorized' ? '需要登录。' : result.detail);
+  };
+  if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">读取检索策略中…</p>;
+  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">检索策略读不到：{state.message}</p>;
+  const value = state.value;
+  const patch = (next: Parameters<typeof saveRetrievalSettings>[1]) => {
+    setSaving(true);
+    void saveRetrievalSettings(projectId, next).then((outcome) => {
+      setSaving(false);
+      settleSave(outcome, setState, setNotice, '已保存；下一回合就按新的走。');
+    });
+  };
+  return (
+    <GroupFrame
+      title="检索策略"
+      notice={notice}
+    >
+      <ProjectSwitch
+        checked={value.enabled}
+        onChange={(checked) => patch({ enabled: checked })}
+        label="启用检索"
+      />
+      <ProjectSelect
+        label="检索方式"
+        description="混合 = 词面 + 向量 + 图三路合成。"
+        value={value.retrievalMode}
+        options={[{ id: 'lexical', label: '词面' }, { id: 'hybrid', label: '混合' }]}
+        onChange={(retrievalMode) => {
+          if (retrievalMode !== null) patch({ retrievalMode });
+        }}
+      />
+      <ProjectNumberField
+        label="单次返回条数"
+        minValue={1}
+        maxValue={100}
+        value={value.maxResults}
+        description="1–100，默认 20。"
+        onChange={(next) => patch({ maxResults: next ?? 0 })}
+      />
+      <ProjectSwitch
+          checked={value.includeStoryData}
+          onChange={(checked) => patch({ includeStoryData: checked })}
+          label="把故事资料一起检索"
+        />
+      <SettingsDetails title="检索调优与诊断">
+      <fieldset className="rounded-control border border-line p-3">
+        <legend className="px-1 text-ui text-ink-2">三路权重</legend>
+        <div className="grid gap-2 sm:grid-cols-3">
+          {(['lexical', 'dense', 'graph'] as const).map((key) => (
+            <ProjectNumberField
+              key={key}
+              ariaLabel={`权重 ${key}`}
+              label={key === 'lexical' ? '词面 lexical' : key === 'dense' ? '向量 dense' : '图 graph'}
+              step={0.05}
+              minValue={0}
+              value={value.weights[key]}
+              onChange={(next) => {
+                const weights = { ...value.weights, [key]: next ?? 0 };
+                patch({
+                  lexicalWeight: weights.lexical,
+                  denseWeight: weights.dense,
+                  graphWeight: weights.graph,
+                });
+              }}
+            />
+          ))}
+        </div>
+        <p className="mt-2 text-meta text-ink-3">
+          相对权重，不必和为 1；不能全为 0。
+        </p>
+      </fieldset>
+      <p className="text-meta text-ink-3">
+        索引范围 {value.indexScope || '未报'} · 中文分词{value.cjkSupport ? '已启用' : '未启用'}
+      </p>
+
+      <fieldset className="rounded-control border border-line p-3" data-testid="retrieval-trial">
+        <legend className="px-1 text-ui text-ink-2">检索试跑</legend>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <ProjectTextField
+            className="min-w-0 flex-1"
+            label="试跑用的一句话"
+            value={trialQuery}
+            onChange={setTrialQuery}
+            placeholder="她后来又回了一次城北驿站"
+          />
+          <Button
+            size="sm"
+            disabled={trialBusy || trialQuery.trim() === ''}
+            onClick={() => void runTrial()}
+          >
+            {trialBusy ? '正在试跑…' : '试跑'}
+          </Button>
+        </div>
+        {trial ? (
+          <dl className="mt-2 space-y-1 text-ui" data-testid="retrieval-trial-result">
+            <div className="flex gap-2"><dt className="w-24 shrink-0 text-ink-3">方式</dt><dd>{trial.retrievalMode}</dd></div>
+            <div className="flex gap-2"><dt className="w-24 shrink-0 text-ink-3">索引</dt><dd>{trial.index.chunkCount} 段</dd></div>
+            <div className="flex gap-2"><dt className="w-24 shrink-0 text-ink-3">重排</dt><dd>{trial.reranker.status === 'applied' ? '已应用' : trial.reranker.status}</dd></div>
+            <div className="flex gap-2">
+              <dt className="w-24 shrink-0 text-ink-3">手稿</dt>
+              <dd>{trial.manuscripts.count} 条{trial.manuscripts.sample ? ` · 「${trial.manuscripts.sample.slice(0, 24)}」` : ''}</dd>
+            </div>
+            <div className="flex gap-2">
+              <dt className="w-24 shrink-0 text-ink-3">故事资料</dt>
+              <dd>{trial.storyRecords.count} 条{trial.storyRecords.samples.length ? ` · ${trial.storyRecords.samples.join(' · ')}` : ''}</dd>
+            </div>
+            <div className="flex gap-2">
+              <dt className="w-24 shrink-0 text-ink-3">图</dt>
+              <dd>{trial.graphRecords.count} 条{trial.graphRecords.samples.length ? ` · ${trial.graphRecords.samples.join(' · ')}` : ''}</dd>
+            </div>
+          </dl>
+        ) : null}
+      </fieldset>
+      </SettingsDetails>
+      {trialBusy ? <p role="status" className="text-meta text-ink-2">正在试跑检索…</p> : null}
+      {trialError ? <p role="alert" className="text-ui text-red">试跑读不到：{trialError}</p> : null}
+      <IndexPanel projectId={projectId} />
+      {saving ? <p role="status" className="text-ui text-ink-3">正在保存…</p> : null}
+    </GroupFrame>
+  );
+}
+
+export function LocalRagModelManagerCard({
+  kind,
+  status,
+  startingDownload,
+  startingModel,
+  stoppingModel,
+  notice,
+  onDownload,
+  onStart,
+  onStop,
+}: {
+  kind: LocalRagModelKind;
+  status: LocalRagModelsStatus | null;
+  startingDownload: boolean;
+  startingModel: boolean;
+  stoppingModel: boolean;
+  notice: string | null;
+  onDownload: (kind: LocalRagModelKind) => void;
+  onStart: (kind: LocalRagModelKind) => void;
+  onStop: (kind: LocalRagModelKind) => void;
+}) {
+  const model = status?.models[kind];
+  const downloading = model?.status === 'downloading';
+  return (
+    <section
+      aria-label={kind === 'embedding' ? '本地向量模型控制' : '本地重排模型控制'}
+      className="rounded-card bg-inset p-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-ui font-medium">{kind === 'embedding' ? 'Qwen3 向量模型' : 'Qwen3 重排模型'}</p>
+          <p className="mt-1 text-meta text-ink-3">仅“高级”来源使用；不会自动下载。</p>
+        </div>
+        <div className="flex shrink-0 gap-2">
+          {model?.running ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={stoppingModel || startingModel}
+              onClick={() => onStop(kind)}
+            >
+              {stoppingModel ? '正在停止…' : '停止模型'}
+            </Button>
+          ) : model?.downloaded ? (
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={startingModel || startingDownload || !status?.engine.available}
+              onClick={() => onStart(kind)}
+            >
+              {startingModel ? '正在启动…' : model.runtimeError ? '重试启动' : '启动模型'}
+            </Button>
+          ) : model ? (
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={startingDownload || downloading}
+              onClick={() => onDownload(kind)}
+            >
+              {startingDownload || downloading
+                ? '正在下载…'
+                : model.status === 'partial' || model.status === 'failed' || model.status === 'invalid'
+                  ? '继续 / 重试下载'
+                  : '下载模型'}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+      {!model ? (
+        <p role="status" className="mt-2 text-meta text-ink-3">正在读取模型状态…</p>
+      ) : (
+        <div className="mt-2 space-y-1">
+          {downloading ? (
+            <>
+              <ProgressBar
+                aria-label="模型下载进度"
+                className="w-full"
+                minValue={0}
+                maxValue={1}
+                value={model.progress}
+                size="sm"
+                color="accent"
+              >
+                <ProgressBar.Track className="h-1.5 rounded-full bg-line">
+                  <ProgressBar.Fill className="rounded-full bg-accent motion-reduce:transition-none" />
+                </ProgressBar.Track>
+              </ProgressBar>
+              <p role="status" className="text-meta text-ink-3">
+                下载中：{(model.downloadedBytes / (1024 * 1024)).toFixed(0)} / {(model.sizeBytes / (1024 * 1024)).toFixed(0)} MiB
+              </p>
+            </>
+          ) : model.downloaded ? (
+            <p role="status" className="text-meta text-ink-3">
+              {model.running
+                ? '已下载并校验；推理服务运行中。'
+                : '已下载；首次使用时自动启动。'}
+            </p>
+          ) : model.status === 'partial' ? (
+            <p role="status" className="text-meta text-ink-3">
+              上次下载中断，可继续：{(model.downloadedBytes / (1024 * 1024)).toFixed(0)} / {(model.sizeBytes / (1024 * 1024)).toFixed(0)} MiB
+            </p>
+          ) : model.status === 'not_downloaded' ? (
+            <p role="status" className="text-meta text-ink-3">
+              尚未下载（约 {(model.sizeBytes / (1024 * 1024)).toFixed(0)} MiB）。
+            </p>
+          ) : model.status === 'invalid' ? (
+            <p role="alert" className="text-meta text-red">文件与清单不符；重新下载会替换它。</p>
+          ) : model.error ? (
+            <p role="alert" className="text-meta text-red">{model.error}</p>
+          ) : null}
+          {model.runtimeError ? (
+            <p role="alert" className="text-meta text-red">推理服务启动失败：{model.runtimeError}</p>
+          ) : null}
+        </div>
+      )}
+      {status && !status.engine.available ? (
+        <p className="mt-2 text-meta text-ink-3">{status.engine.message}</p>
+      ) : null}
+      {notice ? <p role="alert" className="mt-2 text-meta text-red">{notice}</p> : null}
+    </section>
+  );
+}

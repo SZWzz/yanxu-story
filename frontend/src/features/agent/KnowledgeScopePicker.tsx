@@ -111,6 +111,7 @@ export function KnowledgeScopePicker({
         <Suspense fallback={<span role="status" className="sr-only">正在打开知识范围菜单…</span>}>
           <LazyKnowledgeScopePopover
             characters={characters}
+            compactLabel={compactLabel}
             fullLabel={fullLabel}
             hasMore={hasMore}
             mode={mode}

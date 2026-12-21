@@ -72,7 +72,9 @@ def test_host_policy_is_added_to_actual_harness_instructions_but_not_a_new_workf
                                context_snapshot={"scope": "author", "_creation_guidance": value})
     text = instructions_for(context)
     assert "新作品起步" in text
-    assert "story-setup" in text
+    assert "story-brainstorm" in text
+    assert "story-plan" in text and "story-write" in text
+    assert "都不是，我自己说" in text
     assert "蓝图" in text and "资料" in text
     assert "不能代替作者采用" in text
     assert "不自动建章" in text

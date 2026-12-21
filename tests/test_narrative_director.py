@@ -996,6 +996,117 @@ def test_narrative_worker_rejects_empty_draft_text(tmp_path, monkeypatch):
     assert durable["error"]["code"] == "invalid_model_output"
 
 
+def test_narrative_draft_prompt_carries_builtin_prose_guidance(tmp_path):
+    from backend.story_jobs import DurableJobService
+
+    repo = Path(__file__).resolve().parents[1]
+    store, _adapter, chapter = make_chapter(tmp_path)
+    context = build_context(
+        tmp_path,
+        store,
+        scene="chapter_generation",
+        chapter_id=chapter["id"],
+        scope="author",
+        max_chars=8_000,
+    )
+    run = NarrativeStore(store, notes_root=tmp_path).create_run(
+        chapter_id=chapter["id"], kind="draft", context_manifest=context
+    )
+    job = DurableJobService(store).get(run["job_id"])
+    prompt = json.loads(job["input"]["prompt"])
+    guidance = prompt["prose_guidance"]
+
+    assert guidance["instruction"]
+    assert guidance["skill"]["name"] == "humanized-chinese-prose"
+    assert guidance["skill"]["content"] == (
+        repo / "skills" / "humanized-chinese-prose" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    assert [item["path"] for item in guidance["references"]] == [
+        "references/anti-ai-patterns-zh.md"
+    ]
+    assert "信息按清单匀速发放" in guidance["references"][0]["content"]
+    assert prompt["author_instruction"] == ""
+    assert run["input"]["prose_guidance"] == guidance
+
+
+def test_narrative_non_draft_runs_do_not_carry_prose_guidance(tmp_path):
+    from backend.story_jobs import DurableJobService
+
+    store, _adapter, chapter = make_chapter(tmp_path)
+    context = build_context(
+        tmp_path,
+        store,
+        scene="chapter_generation",
+        chapter_id=chapter["id"],
+        scope="author",
+        max_chars=8_000,
+    )
+    for kind in ("direction", "outline"):
+        run = NarrativeStore(store, notes_root=tmp_path).create_run(
+            chapter_id=chapter["id"], kind=kind, context_manifest=context
+        )
+        job = DurableJobService(store).get(run["job_id"])
+        prompt = json.loads(job["input"]["prompt"])
+
+        assert "prose_guidance" not in prompt
+        assert "prose_guidance" not in run["input"]
+
+
+def test_narrative_draft_worker_sends_prose_guidance_to_provider(tmp_path, monkeypatch):
+    from backend import story_job_worker
+    from backend.ai import update_model_settings
+    from backend.story_jobs import DurableJobService
+    from backend.story_job_worker import StoryJobWorker
+
+    store, _adapter, chapter = make_chapter(tmp_path)
+    update_model_settings(store, provider="fake", model="story-draft-test")
+    context = build_context(
+        tmp_path,
+        store,
+        scene="chapter_generation",
+        chapter_id=chapter["id"],
+        scope="author",
+        max_chars=8_000,
+    )
+    run = NarrativeStore(store, notes_root=tmp_path).create_run(
+        chapter_id=chapter["id"], kind="draft", context_manifest=context
+    )
+    requests = []
+
+    class RecordingProvider:
+        def generate(self, request):
+            requests.append(request)
+            from backend.provider_contracts import ModelResult
+
+            return ModelResult(
+                status="succeeded",
+                text="雾散了。\n",
+                output="雾散了。\n",
+                provider="fake",
+                model="story-draft-test",
+                project_id=store.project_id,
+                input_fingerprint=request.input_fingerprint,
+            )
+
+    monkeypatch.setattr(
+        story_job_worker, "provider_for", lambda _store, **_kwargs: RecordingProvider()
+    )
+    job = StoryJobWorker(store, notes_root=tmp_path).run_once(run["job_id"])
+    durable = DurableJobService(store).get(run["job_id"])
+    prompt = json.loads(requests[0].prompt)
+
+    assert job["status"] == "succeeded"
+    assert durable["status"] == "succeeded"
+    assert requests[0].output_mode == "text"
+    assert prompt["prose_guidance"]["skill"]["content"] == (
+        Path(__file__).resolve().parents[1]
+        / "skills"
+        / "humanized-chinese-prose"
+        / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    assert "口语是盐" in prompt["prose_guidance"]["skill"]["content"]
+
+
 def test_required_empty_chapter_context_blocks_a_narrative_run(tmp_path):
     store, _adapter, chapter = make_chapter(tmp_path)
     (tmp_path / chapter["note_path"]).write_text("", encoding="utf-8")

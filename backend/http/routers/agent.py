@@ -1615,6 +1615,87 @@ async def apply_settings_agent_skill_install(
         raise _agent_http_error(exc) from exc
 
 
+@api_router.post("/agent/skills/install/adapt", tags=["Agent"])
+async def adapt_settings_agent_skill_install(
+    data: dict,
+    project_id: str | None = None,
+):
+    """Ask the configured model for routing/tool metadata of an uploaded Skill.
+
+    Returns an advisory suggestion only; writing requires the normal install
+    preview and apply routes.
+    """
+
+    try:
+        return get_story_agent_service().adapt_skill_install_for_settings(
+            _agent_project_id(project_id),
+            data,
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/skills/store/search", tags=["Agent"])
+async def settings_skill_store_search(data: dict, project_id: str | None = None):
+    """Search the configured SkillHub store from Settings; nothing is staged."""
+
+    from ...agent_skill_store import SkillStoreError, search_skillhub
+
+    try:
+        _agent_project_id(project_id)
+        keyword = str(data.get("keyword") or "")
+        limit = int(data.get("limit") or 10)
+        page = int(data.get("page") or 1)
+        return {"project_id": _agent_project_id(project_id), **search_skillhub(keyword, limit=limit, page=page)}
+    except SkillStoreError as exc:
+        raise HTTPException(status_code=400, detail={"code": exc.code, "message": exc.message}) from exc
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/skills/store/inspect", tags=["Agent"])
+async def settings_skill_store_inspect(data: dict, project_id: str | None = None):
+    """Download one SkillHub package into the Settings private upload area.
+
+    The result has the same shape as the upload route so the existing preview,
+    apply and AI adaptation flows can use its archive_id/sha256. Nothing is
+    installed by this route.
+    """
+
+    from ...agent_skill_store import SkillStoreError, stage_skillhub_package
+
+    try:
+        resolved = _agent_project_id(project_id)
+        service = get_story_agent_service()
+        runtime = service._settings_skill_runtime(resolved)
+        staged = stage_skillhub_package(
+            runtime.workspace_root,
+            session_id="settings",
+            namespace=str(data.get("namespace") or ""),
+            slug=str(data.get("slug") or ""),
+            version=(str(data.get("version")).strip() or None) if data.get("version") is not None else None,
+        )
+        try:
+            inspection = runtime.inspect_uploaded_archive(
+                archive_id=staged["archive_id"], session_id="settings", expected_hash=staged["sha256"],
+            )
+        except Exception:
+            from ...agent_skills import SkillError, skill_archive_upload_path
+
+            try:
+                skill_archive_upload_path(
+                    runtime.workspace_root, "settings", staged["archive_id"]
+                ).unlink(missing_ok=True)
+            except (OSError, SkillError):
+                pass
+            raise
+        return {"project_id": resolved, **staged, **inspection, "status": "staged_not_installed"}
+    except SkillStoreError as exc:
+        raise HTTPException(status_code=400, detail={"code": exc.code, "message": exc.message}) from exc
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
 @api_router.post("/agent/sessions/{session_id}/skill-archives", tags=["Agent"])
 async def upload_agent_skill_archive(
     session_id: str,
@@ -1644,6 +1725,9 @@ async def upload_agent_skill_archive(
             raise HTTPException(status_code=413, detail="Skill 压缩包不能超过 10 MB")
 
         workspace_root = context_for_runtime(current_runtime(), resolved_project_id).notes_root
+        from ...agent_skills import cleanup_stale_skill_uploads
+
+        cleanup_stale_skill_uploads(workspace_root)
         archive_id = uuid.uuid4().hex
         archive_path = skill_archive_upload_path(workspace_root, session_id, archive_id)
         archive_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

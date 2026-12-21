@@ -133,9 +133,19 @@ class AgentTaskHost:
         self.accepting = False
         self.pending.clear()
         self.running_attempts.clear()
-        for task in self.plan_tasks.values():
-            if task is not asyncio.current_task() and not task.done():
-                task.cancel()
+        owned_plans = {
+            key: task
+            for key, task in self.plan_tasks.items()
+            if task is not asyncio.current_task()
+        }
+        pending_plans = [task for task in owned_plans.values() if not task.done()]
+        for task in pending_plans:
+            task.cancel()
+        if pending_plans:
+            await asyncio.gather(*pending_plans, return_exceptions=True)
+        for key, task in owned_plans.items():
+            if self.plan_tasks.get(key) is task:
+                self.plan_tasks.pop(key, None)
         owned = {
             turn_id: task
             for turn_id, task in self.tasks.items()

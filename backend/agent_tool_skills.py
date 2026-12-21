@@ -12,6 +12,8 @@ from .agent_tool_schemas import (
     InstallAttachedSkillArchiveArgs,
     ListSkillsArgs,
     ManageSkillArgs,
+    SkillStoreInspectArgs,
+    SkillStoreSearchArgs,
     ViewSkillArgs,
 )
 from .agent_tool_workspace import workspace_root
@@ -108,6 +110,8 @@ def preview_manage_skill(ctx: AgentToolContext, args: ManageSkillArgs) -> Mappin
         category_description=args.category_description,
         when_to_use=args.when_to_use,
         avoid_when=args.avoid_when,
+        allowed_tools=args.allowed_tools,
+        requires_tools=args.requires_tools,
     )
 
 
@@ -124,11 +128,23 @@ def manage_skill(ctx: AgentToolContext, args: ManageSkillArgs) -> dict[str, Any]
         category_description=args.category_description,
         when_to_use=args.when_to_use,
         avoid_when=args.avoid_when,
+        allowed_tools=args.allowed_tools,
+        requires_tools=args.requires_tools,
     )
     return {"project_id": ctx.project_id, **result}
 
 
-def _attached_skill_archive(ctx: AgentToolContext) -> tuple[str, str]:
+def _attached_skill_archive(ctx: AgentToolContext, args: Any = None) -> tuple[str, str]:
+    explicit_id = str(getattr(args, "archive_id", None) or "").strip().lower()
+    explicit_hash = str(getattr(args, "sha256", None) or "").strip().lower()
+    if explicit_id or explicit_hash:
+        if not explicit_id or not explicit_hash:
+            raise SkillError("archive_id 与 sha256 必须成对使用")
+        if len(explicit_id) != 32 or any(character not in "0123456789abcdef" for character in explicit_id):
+            raise SkillError("Skill 压缩包附件信息无效")
+        if len(explicit_hash) != 64 or any(character not in "0123456789abcdef" for character in explicit_hash):
+            raise SkillError("Skill 压缩包附件信息无效")
+        return explicit_id, explicit_hash
     attachments = ctx.context_snapshot.get("skill_archive_attachments")
     if not isinstance(attachments, (list, tuple)) or len(attachments) != 1:
         raise SkillError("当前消息没有附加一个可安装的 Skill 压缩包")
@@ -153,14 +169,14 @@ def inspect_attached_skill_archive(ctx: AgentToolContext, _args: Any) -> dict[st
         session_id=ctx.session_id,
         expected_hash=archive_hash,
     )
-    return {"project_id": ctx.project_id, **result}
+    return {"project_id": ctx.project_id, "host_tools": _deployed_host_tool_names(ctx), **result}
 
 
 def preview_install_attached_skill_archive(
     ctx: AgentToolContext,
     args: InstallAttachedSkillArchiveArgs,
 ) -> Mapping[str, Any]:
-    archive_id, archive_hash = _attached_skill_archive(ctx)
+    archive_id, archive_hash = _attached_skill_archive(ctx, args)
     return skill_runtime(ctx).preview_install_uploaded_archive(
         archive_id=archive_id,
         session_id=ctx.session_id,
@@ -169,11 +185,13 @@ def preview_install_attached_skill_archive(
         category_description=args.category_description or "",
         when_to_use=args.when_to_use,
         avoid_when=args.avoid_when,
+        allowed_tools=args.allowed_tools,
+        requires_tools=args.requires_tools,
     )
 
 
 def install_attached_skill_archive(ctx: AgentToolContext, args: InstallAttachedSkillArchiveArgs) -> dict[str, Any]:
-    archive_id, archive_hash = _attached_skill_archive(ctx)
+    archive_id, archive_hash = _attached_skill_archive(ctx, args)
     result = skill_runtime(ctx).install_uploaded_archive(
         archive_id=archive_id,
         session_id=ctx.session_id,
@@ -182,5 +200,89 @@ def install_attached_skill_archive(ctx: AgentToolContext, args: InstallAttachedS
         category_description=args.category_description or "",
         when_to_use=args.when_to_use,
         avoid_when=args.avoid_when,
+        allowed_tools=args.allowed_tools,
+        requires_tools=args.requires_tools,
     )
     return {"project_id": ctx.project_id, **result}
+
+
+def _deployed_host_tool_names(ctx: AgentToolContext) -> list[str]:
+    """Names only: the real deployment catalogue for Skill tool-declaration adaptation."""
+
+    deployable = ctx.deployable_tool_names
+    if deployable is None:
+        try:
+            from .agent_tools import build_story_tool_registry
+
+            deployable = {item.name for item in build_story_tool_registry().definitions()}
+        except Exception:
+            deployable = frozenset()
+    return sorted(str(name) for name in deployable)
+
+
+def skill_store_search(ctx: AgentToolContext, args: SkillStoreSearchArgs) -> dict[str, Any]:
+    """Search SkillHub for candidate Skills. Bounded, read-only, no credentials."""
+
+    from .agent_skill_store import SkillStoreError, search_skillhub
+
+    if ctx.is_cancelled is not None and ctx.is_cancelled():
+        from .agent_tool_outcomes import ToolCancelled
+
+        raise ToolCancelled("The Agent run was cancelled before SkillHub search started.")
+    try:
+        return {"project_id": ctx.project_id, **search_skillhub(args.keyword, limit=args.limit, page=args.page)}
+    except SkillStoreError as exc:
+        from .agent_tool_outcomes import ToolRejected
+
+        raise ToolRejected(f"{exc.code}: {exc.message}") from None
+
+
+def skill_store_inspect(ctx: AgentToolContext, args: SkillStoreInspectArgs) -> dict[str, Any]:
+    """Download one SkillHub package into private uploads and return its bounded SKILL.md."""
+
+    from .agent_skill_store import SkillStoreError, stage_skillhub_package
+
+    if ctx.is_cancelled is not None and ctx.is_cancelled():
+        from .agent_tool_outcomes import ToolCancelled
+
+        raise ToolCancelled("The Agent run was cancelled before SkillHub download started.")
+    runtime = skill_runtime(ctx)
+    try:
+        staged = stage_skillhub_package(
+            runtime.workspace_root,
+            session_id=ctx.session_id,
+            namespace=args.namespace,
+            slug=args.slug,
+            version=args.version,
+        )
+    except SkillStoreError as exc:
+        from .agent_tool_outcomes import ToolRejected
+
+        raise ToolRejected(f"{exc.code}: {exc.message}") from None
+    try:
+        inspection = runtime.inspect_uploaded_archive(
+            archive_id=staged["archive_id"], session_id=ctx.session_id, expected_hash=staged["sha256"],
+        )
+    except SkillError as exc:
+        from .agent_skills import skill_archive_upload_path
+        from .agent_tool_outcomes import ToolRejected
+
+        try:
+            skill_archive_upload_path(runtime.workspace_root, ctx.session_id, staged["archive_id"]).unlink(
+                missing_ok=True
+            )
+        except (OSError, SkillError):
+            pass
+        raise ToolRejected(f"skillhub_package_invalid: {exc}") from None
+    return {
+        "project_id": ctx.project_id,
+        "status": "staged_not_installed",
+        "note": "只下载到私有暂存区并检查，尚未安装。安装需另用 install_attached_skill_archive 并带上这个 archive_id/sha256，经预览与授权。",
+        "archive_id": staged["archive_id"],
+        "sha256": staged["sha256"],
+        "filename": staged["filename"],
+        "size_bytes": staged["size_bytes"],
+        "source": staged["source"],
+        "host_tools": _deployed_host_tool_names(ctx),
+        **inspection,
+    }

@@ -1,4 +1,6 @@
 import type { AgentEventPayload } from '../../../domain/agentStream';
+import { resolveToolLabel, STORY_TOOL_LABELS, toolDisplayLabel, type ToolChipIconKind } from './toolLabels';
+export { toolDisplayLabel, type ToolChipIconKind };
 
 /**
  * 回合事件 → 可渲染结构的纯函数（2026-11-23 审计 P3-1）。
@@ -139,7 +141,10 @@ export function isCodingCall(call: ExecutionCall): boolean {
 }
 
 export function searchQuery(call: ExecutionCall): string {
-  return displayValue(call.args.query ?? call.args.q ?? call.args.search_query, 500);
+  return displayValue(
+    call.args.query ?? call.args.q ?? call.args.search_query ?? call.args.keyword ?? call.args.pattern ?? call.args.topic,
+    500,
+  );
 }
 
 export function safeHttpHref(value: unknown): string | undefined {
@@ -205,49 +210,87 @@ export function codingSummary(call: ExecutionCall): { primary: string; secondary
   return { primary: call.toolName, secondary: path, mono: Boolean(path) };
 }
 
-export type ToolChipIconKind = 'search' | 'write' | 'run' | 'read' | 'tool';
+export function runningActivityLabel(events: AgentEventPayload[]): string {
+  const ordered = [...events].sort((left, right) => left.sequence - right.sequence);
+  let latestRunStartSequence: number | null = null;
+  for (const event of ordered) {
+    if (event.type === 'run_started' || event.type === 'run_retry') {
+      latestRunStartSequence = event.sequence;
+    }
+  }
+  const activeEvents = latestRunStartSequence === null
+    ? ordered
+    : ordered.filter((event) => event.sequence >= latestRunStartSequence!);
+  const calls = executionCalls(activeEvents);
+  const activeCall = [...calls].reverse().find((call) => call.status === '执行中' || call.status === '等待确认');
+  if (activeCall) {
+    if (activeCall.status === '等待确认') return '正在运行 · 等待你确认';
+    return `正在运行 · ${resolveToolLabel(activeCall.toolName).running}`;
+  }
+  const hasAnswer = activeEvents.some(
+    (event) =>
+      event.type === 'assistant_message_delta'
+      && typeof event.payload?.text_delta === 'string'
+      && event.payload.text_delta.length > 0,
+  );
+  if (hasAnswer) return '正在运行 · 正在生成回答';
+  const hasThinking = activeEvents.some((event) => event.type === 'assistant_thinking_delta');
+  if (hasThinking) return '正在运行 · 正在思考';
+  return '正在运行';
+}
 
 export function toolChipSummary(call: ExecutionCall): { icon: ToolChipIconKind; label: string; detail: string; mono: boolean } {
+  const known = STORY_TOOL_LABELS[call.toolName];
+  const resolved = resolveToolLabel(call.toolName);
   if (isSearchCall(call)) {
     const query = searchQuery(call);
-    return { icon: 'search', label: '搜索', detail: query || call.toolName, mono: !query };
+    return {
+      icon: 'search',
+      label: resolved.label,
+      detail: query || resolved.detail,
+      mono: false,
+    };
   }
   if (call.toolName === 'delegate_readonly_analysis') {
-    return { icon: 'tool', label: '委派', detail: '只读分析 Agent', mono: false };
+    return { icon: 'tool', label: '委派', detail: '只读分析子 Agent', mono: false };
   }
   if (isCodingCall(call)) {
     const summary = codingSummary(call);
     const labels: Record<string, string> = {
-      Read: '读取', Edit: '编辑', Run: '运行', Diff: '差异', Git: 'Git 状态',
+      Read: '读取', Edit: '编辑', Run: '运行', Diff: '差异', Git: '查看',
     };
     const icons: Record<string, ToolChipIconKind> = {
       Read: 'read', Edit: 'write', Run: 'run', Diff: 'read', Git: 'read',
     };
     return {
       icon: icons[summary.primary] ?? 'tool',
-      label: labels[summary.primary] ?? summary.primary,
-      detail: summary.secondary || call.toolName,
-      mono: summary.mono || !summary.secondary,
+      label: labels[summary.primary] ?? resolved.label,
+      detail: summary.secondary || resolved.detail,
+      mono: Boolean(summary.secondary),
     };
   }
-  const actionLabels: Array<[RegExp, string]> = [
-    [/^(ask|answer)_/, '询问'],
-    [/^request_/, '请求'],
-    [/^(list|get|read)_/, '查看'],
-    [/^(search|find|query)_/, '检索'],
-    [/^stage_/, '暂存'],
-    [/^(apply|write|create|update|save)_/, '写入'],
-    [/^(delete|remove)_/, '移除'],
-    [/^(run|execute)_/, '执行'],
-    [/^(inspect|review)_/, '检查'],
-  ];
-  const action = actionLabels.find(([pattern]) => pattern.test(call.toolName.toLowerCase()))?.[1] ?? '调用';
-  const detail = displayValue(
-    call.args.path ?? call.args.file_path ?? call.args.target ?? call.args.query ?? call.args.q
-      ?? call.args.question ?? call.args.title ?? call.args.name,
+  const argDetail = displayValue(
+    call.args.path
+      ?? call.args.file_path
+      ?? call.args.target
+      ?? call.args.title
+      ?? call.args.name
+      ?? call.args.slug
+      ?? call.args.chapter_id
+      ?? call.args.entity_id
+      ?? call.args.query
+      ?? call.args.keyword,
     240,
-  ) || call.toolName;
-  return { icon: 'tool', label: action, detail, mono: detail === call.toolName };
+  );
+  if (known || call.toolName) {
+    return {
+      icon: resolved.icon ?? 'tool',
+      label: resolved.label,
+      detail: argDetail ? `${resolved.detail} · ${argDetail}` : resolved.detail,
+      mono: false,
+    };
+  }
+  return { icon: 'tool', label: '调用', detail: '调用工具', mono: false };
 }
 
 export interface MemoryScopeNotice {

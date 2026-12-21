@@ -401,6 +401,8 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     return 'submission-terminal';
   }
 
+  let listGeneration = 0;
+
   return {
     projectId: null,
     generation: 0,
@@ -426,7 +428,8 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     composerRequest: null,
     workflow: '' as AgentWorkflow,
 
-    reset: () =>
+    reset: () => {
+      listGeneration += 1;
       set((state) => ({
         projectId: null,
         generation: state.generation + 1,
@@ -451,7 +454,8 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         authorWorkflowSource: null,
         composerRequest: null,
         workflow: '' as AgentWorkflow,
-      })),
+      }));
+    },
 
     forgetProject: (projectId) => {
       if (get().projectId !== projectId) return;
@@ -460,6 +464,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
 
     loadSessions: async (projectId, options = {}) => {
       const generation = get().generation;
+      const listMine = ++listGeneration;
       const archive = options.archive ?? get().archive;
       set((state) => ({
         projectId,
@@ -474,7 +479,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         archive,
         search: get().search,
       });
-      if (get().generation !== generation || !current(projectId)) return;
+      if (listMine !== listGeneration || get().generation !== generation || !current(projectId)) return;
       if (result.kind === 'unauthorized') {
         set({ status: 'unauthorized', detail: '' });
         return;
@@ -497,9 +502,10 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       const { projectId, nextCursor, archive, search } = get();
       if (!projectId || !nextCursor || get().loadingMore) return;
       const generation = get().generation;
+      const listMine = listGeneration;
       set({ loadingMore: true });
       const result = await fetchSessionPage(projectId, { limit: PAGE_SIZE, archive, search, cursor: nextCursor });
-      if (get().generation !== generation) {
+      if (listMine !== listGeneration || get().generation !== generation || !current(projectId)) {
         set({ loadingMore: false });
         return;
       }
@@ -892,10 +898,12 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     },
 
     setMode: async (projectId, sessionId, mode) => {
+      const generation = get().generation;
       const before = get().sessions.find((row) => row.id === sessionId)?.authorization_mode ?? 'auto';
       const optimistic = get().sessions.map((row) => (row.id === sessionId ? { ...row, authorization_mode: mode } : row));
       set({ sessions: optimistic });
       const result = await setAuthorizationMode(projectId, sessionId, mode);
+      if (get().generation !== generation || (get().projectId !== null && !current(projectId))) return;
       if (result.kind !== 'ok') {
         set({
           sessions: get().sessions.map((row) =>
@@ -970,9 +978,11 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     },
 
     renameSession: async (projectId, sessionId, title) => {
+      const generation = get().generation;
       const row = get().sessions.find((item) => item.id === sessionId);
       if (!row) return 'failed';
       const result = await patchSession(projectId, sessionId, { title, expectedUpdatedAt: row.updated_at });
+      if (get().generation !== generation || (get().projectId !== null && !current(projectId))) return 'failed';
       if (result.kind === 'ok') {
         upsertSession(result.session);
         return 'ok';
@@ -982,9 +992,11 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     },
 
     setArchived: async (projectId, sessionId, archived) => {
+      const generation = get().generation;
       const row = get().sessions.find((item) => item.id === sessionId);
       if (!row) return 'failed';
       const result = await patchSession(projectId, sessionId, { archived, expectedUpdatedAt: row.updated_at });
+      if (get().generation !== generation || (get().projectId !== null && !current(projectId))) return 'failed';
       if (result.kind === 'running') return 'running';
       if (result.kind === 'conflict') return 'conflict';
       if (result.kind !== 'ok') return 'failed';
@@ -993,11 +1005,13 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     },
 
     deleteSession: async (projectId, sessionId) => {
+      const generation = get().generation;
       const row = get().sessions.find((item) => item.id === sessionId);
       if (!row) return 'not-found';
       if (!row.archived) return 'not-archived';
 
       const result = await deleteAgentSession(projectId, sessionId, row.updated_at);
+      if (get().generation !== generation || (get().projectId !== null && !current(projectId))) return 'failed';
       if (result.kind === 'running') return 'running';
       if (result.kind === 'not-archived') return 'not-archived';
       if (result.kind === 'conflict') return 'conflict';

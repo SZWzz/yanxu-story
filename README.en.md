@@ -198,7 +198,7 @@ Open <http://127.0.0.1:8000/> (matching `server.port` in `config.yaml`). The def
 docker compose up --build
 ```
 
-Compose maps the service to `127.0.0.1:${STORYIDE_PORT:-8765}` and mounts the vault at `/data`. Before exposing it beyond loopback, configure authentication, CORS and a reverse proxy explicitly; the default bind is loopback.
+Docker Compose publishes host port `${STORYIDE_PORT:-8765}` to container port `8000`. That publish port differs from the `config.yaml` default `8000` used by `python -m backend.cli` / direct `uvicorn`: the compose URL is `127.0.0.1:${STORYIDE_PORT:-8765}`, with the vault mounted at `/data`. Before exposing it beyond loopback, configure authentication, CORS and a reverse proxy explicitly; the default bind is loopback.
 
 ### Local generation model (OpenAI-compatible)
 

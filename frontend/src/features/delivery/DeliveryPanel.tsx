@@ -217,7 +217,7 @@ export function DeliveryPanel({
           {verdictText}
         </span>
         {wordCount ? (
-          <span data-testid="delivery-word-count" className="text-meta text-ink-3">
+          <span data-testid="delivery-word-count" className="font-mono numeric text-meta text-ink-3">
             全书 {wordCount.total.words.toLocaleString('zh-CN')} 字
             {wordCount.target?.words
               ? ` / 目标 ${wordCount.target.words.toLocaleString('zh-CN')} 字（${Math.round((wordCount.total.words / wordCount.target.words) * 100)}%）`
@@ -253,7 +253,7 @@ export function DeliveryPanel({
           className="flex shrink-0 flex-wrap items-center gap-3 rounded-card bg-inset px-4 py-2.5 text-meta text-ink-2"
         >
           <span className="min-w-0 flex-1">
-            还有 {Math.max(0, Math.floor(pendingProposalWarning.count ?? 1))} 条故事提案待审阅；不影响本次章节交付。
+            还有 <span className="font-mono numeric">{Math.max(0, Math.floor(pendingProposalWarning.count ?? 1))}</span> 条故事提案待审阅；不影响本次章节交付。
           </span>
           {onOpenTask ? (
             <Button
@@ -273,7 +273,7 @@ export function DeliveryPanel({
           <div className="mb-2 flex flex-wrap items-center gap-3">
             <div className="min-w-0 flex-1">
               <h2 className="font-medium text-ink">处理以下问题后即可生成交付文件</h2>
-              <p className="mt-1 text-meta text-ink-2">共 {preflightIssueCount(preview.issues)} 项待处理</p>
+              <p className="mt-1 text-meta text-ink-2">共 <span className="font-mono numeric">{preflightIssueCount(preview.issues)}</span> 项待处理</p>
             </div>
             <Button
               size="xs"

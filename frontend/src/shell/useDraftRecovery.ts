@@ -18,25 +18,43 @@ export function useDraftRecovery(projectId: string, documents: DocumentDraft[]) 
   // Only ids this session actually wrote, so becoming clean does not open a
   // delete transaction per document per keystroke.
   const written = useRef(new Set<string>());
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const scheduled = useRef(new Map<string, string>());
 
   useEffect(() => {
-    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    const clearDocTimer = (key: string) => {
+      const existing = timers.current.get(key);
+      if (existing) clearTimeout(existing);
+      timers.current.delete(key);
+      scheduled.current.delete(key);
+    };
 
+    const currentKeys = new Set<string>();
     for (const document of documents) {
       const { documentId, dirty, draft, baseFingerprint, path } = document;
-      const existing = timers.get(documentId);
-      if (existing) clearTimeout(existing);
+      const docKey = `${projectId}/${documentId}`;
+      currentKeys.add(docKey);
 
       if (!dirty) {
-        if (written.current.delete(`${projectId}/${documentId}`)) {
+        clearDocTimer(docKey);
+        if (written.current.delete(docKey)) {
           void recoveryStore.remove(projectId, documentId);
         }
         continue;
       }
-      written.current.add(`${projectId}/${documentId}`);
-      timers.set(
-        documentId,
+
+      if (scheduled.current.get(docKey) === draft && timers.current.has(docKey)) {
+        // 光标移动或同项目其他文稿更新不得重置已就绪的恢复定时器。
+        continue;
+      }
+
+      clearDocTimer(docKey);
+      written.current.add(docKey);
+      scheduled.current.set(docKey, draft);
+      timers.current.set(
+        docKey,
         setTimeout(() => {
+          timers.current.delete(docKey);
           void recoveryStore.save({
             kind: 'document',
             projectId,
@@ -50,10 +68,20 @@ export function useDraftRecovery(projectId: string, documents: DocumentDraft[]) 
       );
     }
 
-    return () => {
-      for (const timer of timers.values()) clearTimeout(timer);
-    };
+    for (const key of [...timers.current.keys()]) {
+      if (!currentKeys.has(key)) clearDocTimer(key);
+    }
   }, [projectId, documents]);
+
+  useEffect(() => {
+    const activeTimers = timers.current;
+    const activeScheduled = scheduled.current;
+    return () => {
+      for (const timer of activeTimers.values()) clearTimeout(timer);
+      activeTimers.clear();
+      activeScheduled.clear();
+    };
+  }, []);
 }
 
 /** Runs the retention sweep once per app start. */

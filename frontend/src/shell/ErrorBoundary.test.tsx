@@ -52,4 +52,27 @@ describe('ErrorBoundary', () => {
     expect(screen.getByText('正文')).toBeTruthy();
     expect(screen.queryByRole('region', { name: '文稿加载失败' })).toBeNull();
   });
+
+  it('点击返回按钮会重置错误状态，恢复正常的子节点可重新渲染', () => {
+    let shouldThrow = true;
+    function Recoverable() {
+      if (shouldThrow) throw new Error('临时错误');
+      return <p>已恢复</p>;
+    }
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const onReturn = vi.fn(() => { shouldThrow = false; });
+      render(
+        <ErrorBoundary area="设置" onReturn={onReturn}>
+          <Recoverable />
+        </ErrorBoundary>,
+      );
+      expect(screen.getByRole('region', { name: '设置加载失败' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '返回工作区' }));
+      expect(onReturn).toHaveBeenCalledOnce();
+      expect(screen.getByText('已恢复')).toBeTruthy();
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

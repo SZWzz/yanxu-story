@@ -125,8 +125,8 @@ MUTATIONS = [
     (
         "M1 packages 清单退回原样",
         PYPROJECT,
-        "packages = [\"backend\", \"backend.agent_core\", \"backend.agent_runtime\", \"backend.bootstrap\", \"backend.http\", \"backend.http.routers\", \"mcp_server\", \"plugins\"]",
-        "packages = [\"backend\", \"backend.agent_core\", \"backend.agent_runtime\", \"mcp_server\", \"plugins\"]",
+        "packages = [\"backend\", \"backend.agent_core\", \"backend.agent_runtime\", \"backend.auth\", \"backend.bootstrap\", \"backend.http\", \"backend.http.routers\", \"backend.plugin_sandbox\", \"backend.remote\", \"mcp_server\", \"plugins\", \"skills\"]",
+        "packages = [\"backend\", \"backend.agent_core\", \"backend.agent_runtime\", \"mcp_server\", \"plugins\", \"skills\"]",
         "tests/test_agent_core_boundaries.py::test_pyproject_declares_every_backend_package",
     ),
     (
@@ -914,8 +914,8 @@ MUTATIONS = [
     (
         "G11 参数校验被跳过（模型收到一句没见过的空提示）",
         RUNTIME_TOOLS,
-        "            raise ToolArgsInvalid(f\"Invalid arguments for {definition.name}: {exc}\") from exc",
-        "            return dict(args or {})",
+        "        validate_tool_arguments(definition, args)\n",
+        "        pass\n",
         "tests/agent_runtime/test_extensions_and_flows.py::test_arguments_that_do_not_validate_come_back_with_the_legacy_retry_text",
     ),
     (
@@ -1475,7 +1475,7 @@ MUTATIONS = [
     (
         "R8 绑定不再优先于 envelope：已绑 core 的会话会被一份旧迁移状态推翻",
         RUNTIME_SELECTION,
-        "    if bound == AGENT_CORE_ENGIN<WINDOWS_PATH>        return EngineDecision(engine=bound, action=\"run\", reason=\"bound\")",
+        "    if bound == AGENT_CORE_ENGINE:\n        return EngineDecision(engine=bound, action=\"run\", reason=\"bound\")",
         "    if False:\n        return EngineDecision(engine=bound, action=\"run\", reason=\"bound\")",
         "tests/agent_runtime/test_engine_selection.py::test_a_bound_core_session_keeps_running_even_when_its_envelope_disagrees",
     ),
@@ -1670,7 +1670,7 @@ MUTATIONS = [
     (
         "U5 配置不全也把请求发出去",
         MODEL_SETTINGS,
-        "    if not base_url or not model or not api_key:\n        raise ProviderUnavailable(\"Agent 模型服务未配置完整\")",
+        "    if not base_url or not model or (not api_key and provider != \"local-openai\"):\n        raise ProviderUnavailable(\"Agent 模型服务未配置完整\")",
         "    if False:\n        raise ProviderUnavailable(\"Agent 模型服务未配置完整\")",
         "tests/test_agent_stub_provider.py::test_an_incomplete_provider_configuration_is_refused_without_inventing_an_answer",
     ),
@@ -1831,9 +1831,9 @@ MUTATIONS = [
     (
         "Z13 会话亲和头不再分品牌：所有 provider 都被塞 x-opencode-session",
         PROVIDER_OPENAI,
-        "    if normalize_provider_name(provider) != \"opencode-go\":\n        return {}",
+        "    if provider_name != \"opencode-go\":\n        return {}",
         "    if False:\n        return {}",
-        "tests/test_agent_contracts.py::test_command_code_uses_its_own_endpoint_and_namespaced_model",
+        "tests/agent_runtime/test_provider_openai_compat.py::test_a_brand_without_a_session_contract_gets_no_session_header",
     ),
     (
         "Z14 effort 为空时不再显式关思考：opencode-go 悄悄回到默认（开）",
@@ -1922,8 +1922,8 @@ MUTATIONS = [
     (
         "MX9 让 §1.8 的 chord 行与 §1.10 的镜像行给出不同判定（同一符号两个答案）",
         PORT_MATRIX,
-        '| 导出符号 | 值/类型 | 定义 file:line | 0.6.0 判定 | 判定依据 |\n| --- | --- | --- | --- | --- |\n| `JsonValue` | type | `@earendil-works/chord:10` | **不适用** | P02 裁定（2026-09-22，契约范围 §2.1）：chord 这 11 个符号整体判**不适用**，且此判定不是复述 P01 的临时标记 —— `scripts/p01_core_closure.py` 实测 core 四个文件对 chord 的 import 为 0，取消与迟到回调 fencing 走**显式参数**：`packages/agent-harness/src/yanxu_harness/core/cancellation.py#CancellationToken`（`run_id` 是迟到回调唯一能认出的身份），并禁用 `contextvars` 隐式传播（`tests/agent_core/test_cancellation.py` 钉住「令牌必须来自参数而非环境」）。上游这一族是 `harness/runtime/*` 的 Context 载体，Python 侧按裁定**不制造等价 Context 对象**。 `JsonValue` 同判：工具入参的形状校验由宿主注入的协议承担（`backend/agent_runtime/tools.py#validate` → `definition.args_model.model_validate`，计划 §78），不 import chord 的类型。 |\n',
-        '| 导出符号 | 值/类型 | 定义 file:line | 0.6.0 判定 | 判定依据 |\n| --- | --- | --- | --- | --- |\n| `JsonValue` | type | `@earendil-works/chord:10` | **延后** | P02 裁定（2026-09-22，契约范围 §2.1）：chord 这 11 个符号整体判**延后**，且此判定不是复述 P01 的临时标记 —— `scripts/p01_core_closure.py` 实测 core 四个文件对 chord 的 import 为 0，取消与迟到回调 fencing 走**显式参数**：`packages/agent-harness/src/yanxu_harness/core/cancellation.py#CancellationToken`（`run_id` 是迟到回调唯一能认出的身份），并禁用 `contextvars` 隐式传播（`tests/agent_core/test_cancellation.py` 钉住「令牌必须来自参数而非环境」）。上游这一族是 `harness/runtime/*` 的 Context 载体，Python 侧按裁定**不制造等价 Context 对象**。 `JsonValue` 同判：工具入参的形状校验由宿主注入的协议承担（`backend/agent_runtime/tools.py#validate` → `definition.args_model.model_validate`，计划 §78），不 import chord 的类型。 |\n',
+        '| 导出符号 | 值/类型 | 定义 file:line | 0.6.0 判定 | 判定依据 |\n| --- | --- | --- | --- | --- |\n| `JsonValue` | type | `@earendil-works/chord:10` | **不适用** | P02 裁定（2026-09-22，契约范围 §2.1）：chord 这 11 个符号整体判**不适用**，且此判定不是复述 P01 的临时标记 —— `scripts/p01_core_closure.py` 实测 core 四个文件对 chord 的 import 为 0，取消与迟到回调 fencing 走**显式参数**：`backend.agent_core.cancellation#CancellationToken`（`run_id` 是迟到回调唯一能认出的身份），并禁用 `contextvars` 隐式传播（`tests/agent_core/test_cancellation.py` 钉住「令牌必须来自参数而非环境」）。上游这一族是 `harness/runtime/*` 的 Context 载体，Python 侧按裁定**不制造等价 Context 对象**。 `JsonValue` 同判：工具入参的形状校验由宿主注入的协议承担（`backend/agent_runtime/tools.py#validate` → `definition.args_model.model_validate`，计划 §78），不 import chord 的类型。 |\n',
+        '| 导出符号 | 值/类型 | 定义 file:line | 0.6.0 判定 | 判定依据 |\n| --- | --- | --- | --- | --- |\n| `JsonValue` | type | `@earendil-works/chord:10` | **延后** | P02 裁定（2026-09-22，契约范围 §2.1）：chord 这 11 个符号整体判**延后**，且此判定不是复述 P01 的临时标记 —— `scripts/p01_core_closure.py` 实测 core 四个文件对 chord 的 import 为 0，取消与迟到回调 fencing 走**显式参数**：`backend.agent_core.cancellation#CancellationToken`（`run_id` 是迟到回调唯一能认出的身份），并禁用 `contextvars` 隐式传播（`tests/agent_core/test_cancellation.py` 钉住「令牌必须来自参数而非环境」）。上游这一族是 `harness/runtime/*` 的 Context 载体，Python 侧按裁定**不制造等价 Context 对象**。 `JsonValue` 同判：工具入参的形状校验由宿主注入的协议承担（`backend/agent_runtime/tools.py#validate` → `definition.args_model.model_validate`，计划 §78），不 import chord 的类型。 |\n',
         "tests/test_agent_core_boundaries.py::test_port_matrix_gives_every_row_a_final_disposition",
     ),
     (
@@ -2906,8 +2906,8 @@ MUTATIONS = [
     (
         'MX141 child_wait 的「成功」分支被抹掉：孩子在跑完之后仍被读成「还没有可用结果」，父任务会卡在等待',
         REPO / "backend/agent_runtime/resume_messages.py",
-        '    if status == "succeeded":\n        result = decision.get("result")',
-        '    if False:\n        result = decision.get("result")',
+        '    if status == "succeeded":\n        payload: dict[str, Any] = {',
+        '    if False:\n        payload: dict[str, Any] = {',
         'tests/agent_runtime/test_resume_batch_contract.py::test_a_child_wait_resumes_only_with_the_childs_result',
     ),
     (
@@ -2927,9 +2927,10 @@ MUTATIONS = [
     (
         'MX144 孤儿孩子不再归队：崩溃留下的 running 行永远没人领，父任务永远等不到结果',
         REPO / "backend/agent_store.py",
-        '                if cursor.rowcount:\n                    requeued.append(self._child_run_row(row))',
-        '                if False:\n                    requeued.append(self._child_run_row(row))',
-        'tests/agent_runtime/test_child_run_driver.py::test_an_orphaned_running_child_is_requeued_after_the_grace_period',
+        "                    OR (run.status = 'running' AND attempt.status = 'running'\n"
+        "                        AND attempt.lease_expires_at <> '' AND attempt.lease_expires_at <= ?)",
+        "                    OR (0 = 1 AND ? = '')",
+        'tests/agent_runtime/test_child_run_driver.py::test_an_orphaned_running_child_is_reclaimed_with_a_new_attempt',
     ),
     (
         "MX201 运行时门对版本不符不再拦截（装错 wheel 照跑）",

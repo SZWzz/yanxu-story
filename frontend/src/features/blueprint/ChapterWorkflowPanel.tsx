@@ -65,11 +65,21 @@ export function ChapterWorkflowPanel({
   const [convertMessage, setConvertMessage] = useState<string | null>(null);
   const [convertError, setConvertError] = useState<string | null>(null);
   const retryInFlight = useRef(false);
+  const loadGenRef = useRef(0);
+  const scopeKeyRef = useRef(`${projectId}:${chapterId}`);
+
+  useEffect(() => {
+    scopeKeyRef.current = `${projectId}:${chapterId}`;
+    loadGenRef.current += 1;
+  }, [projectId, chapterId]);
 
   const load = async (nextCursor: string | null) => {
+    const mine = ++loadGenRef.current;
+    const scope = `${projectId}:${chapterId}`;
     if (!nextCursor) setStatus('loading');
     setMessage(null);
     const result = await fetchChapterWorkflow(projectId, chapterId, { limit: 20, cursor: nextCursor });
+    if (loadGenRef.current !== mine || scopeKeyRef.current !== scope) return;
     if (result.kind === 'ok') {
       const combined = nextCursor ? [...(items ?? []), ...result.page.items] : result.page.items;
       setItems(combined);
@@ -81,6 +91,7 @@ export function ChapterWorkflowPanel({
     if (result.kind === 'stale') {
       // 游标在服务端失效：显式重读第一页，不拼接两页。
       await load(null);
+      if (scopeKeyRef.current !== scope) return;
       setMessage('成果列表已变化，已重新读取。');
       return;
     }

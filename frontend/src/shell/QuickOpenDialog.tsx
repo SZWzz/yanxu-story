@@ -83,7 +83,7 @@ export function QuickOpenDialog({ projectId, projectName, onClose, onChoose }: {
     document.getElementById(`${id}-result-${active}`)?.scrollIntoView?.({ block: 'nearest' });
   }, [active, state, id]);
 
-  return <Modal.Backdrop isOpen isDismissable onOpenChange={open => { if (!open) onClose(); }} className="fixed inset-0 z-50 bg-ink/35 p-4">
+  return <Modal.Backdrop isOpen isDismissable onOpenChange={open => { if (!open) onClose(); }} className="fixed inset-0 z-50 bg-scrim p-4">
     <Modal.Container placement="top" scroll="inside" size="lg" className="max-h-[85dvh] w-full max-w-xl">
       <Modal.Dialog aria-label="搜索与跳转" className="flex max-h-[85dvh] w-full flex-col overflow-hidden rounded-window bg-surface text-ink shadow-overlay">
         <Modal.Header className="shrink-0 border-b border-line px-4 py-3">

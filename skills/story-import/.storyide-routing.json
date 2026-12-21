@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "f65a42ce30aaba74a64de4162e888e38e382d816aadbf8cc4cae6d4a008069a4",
+  "category": "story-import",
+  "category_description": "旧稿重建、资料导入与来源核对",
+  "when_to_use": [
+    "要从自己的旧稿重建人物关系时间线伏笔，并授权合入项目时。",
+    "只分析旧稿给报告也先按只读处理。"
+  ],
+  "avoid_when": [
+    "拆参考作品只要技法用 story-analyze。",
+    "只是要本地语料分章清洗统计用 webnovel-corpus。",
+    "要写新章节用 story-write。"
+  ]
+}

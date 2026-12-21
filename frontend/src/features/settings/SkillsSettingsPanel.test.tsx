@@ -2,11 +2,14 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  adaptInstallSettingsSkill,
   applyInstallSettingsSkill,
   applySettingsSkillManage,
   fetchSettingsSkills,
+  inspectSettingsSkillStore,
   previewInstallSettingsSkill,
   previewSettingsSkillManage,
+  searchSettingsSkillStore,
   uploadSettingsSkillArchive,
   viewSettingsSkill,
 } from '../../services/skills';
@@ -20,6 +23,9 @@ vi.mock('../../services/skills', () => ({
   uploadSettingsSkillArchive: vi.fn(),
   previewInstallSettingsSkill: vi.fn(),
   applyInstallSettingsSkill: vi.fn(),
+  searchSettingsSkillStore: vi.fn(),
+  inspectSettingsSkillStore: vi.fn(),
+  adaptInstallSettingsSkill: vi.fn(),
 }));
 
 const FINGERPRINT = 'a'.repeat(64);
@@ -456,6 +462,7 @@ describe('SkillsSettingsPanel manage classification', () => {
       category: 'story-writing',
       when_to_use: ['核对事实', '检查正文', '校对错字'],
       avoid_when: ['改写正文', '代写全文'],
+      allowed_tools: ['read_chapter'],
     };
     expect(previewSettingsSkillManage).toHaveBeenCalledWith('alpha', payload);
 
@@ -621,5 +628,159 @@ describe('SkillsSettingsPanel install', () => {
     fireEvent.click(screen.getByRole('button', { name: '更新预览' }));
     await waitFor(() => expect(previewInstallSettingsSkill).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByRole('button', { name: '确认安装' }).hasAttribute('disabled')).toBe(false));
+  });
+});
+
+
+describe('SkillsSettingsPanel SkillHub and adaptation', () => {
+  const CANDIDATE = {
+    coordinate: '@jaden/novel-generator-tools',
+    namespace: 'jaden',
+    slug: 'novel-generator-tools',
+    name: '小说写作助手',
+    version: '1.0.1',
+    description: '小说写作助手，适合番茄作家',
+    category: 'content-creation',
+    publisher: '某公司',
+    publisher_verified: true,
+    verified: false,
+    downloads: 7299,
+    stars: 2,
+    source_url: 'https://skillhub.cn/skills/jaden/novel-generator-tools',
+  };
+
+  it('searches SkillHub, stages a chosen candidate and opens the ordinary preview', async () => {
+    vi.mocked(searchSettingsSkillStore).mockResolvedValue({
+      kind: 'ok', project_id: 'alpha', status: 'ok', trust: 'untrusted_external_listing',
+      note: 'candidates only', query: '小说', total: 1, items: [CANDIDATE],
+    });
+    vi.mocked(inspectSettingsSkillStore).mockResolvedValue({
+      kind: 'ok', project_id: 'alpha', archive_id: 'a'.repeat(32), filename: 'novel-generator-tools-1.0.1.zip',
+      sha256: 'b'.repeat(64), size_bytes: 2075, status: 'staged_not_installed',
+      source: { store: 'skillhub', namespace: 'jaden', slug: 'novel-generator-tools', version: '1.0.1', canonical: '@jaden/novel-generator-tools', source_url: CANDIDATE.source_url },
+      skill_name: 'novel-generator-tools', description: 'd', files: [{ path: 'SKILL.md', size_bytes: 42 }],
+      skill_markdown: '# demo', untrusted_content: true, source_declarations: { allowed_tools: ['read_chapter'], requires_tools: [] },
+    });
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    await screen.findByRole('button', { name: '查看技能 story-review' });
+
+    fireEvent.change(screen.getByLabelText('搜索 SkillHub'), { target: { value: '小说' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索 SkillHub' }));
+    const list = await screen.findByRole('list', { name: 'SkillHub 候选' });
+    expect(within(list).getByText('小说写作助手', { exact: false, selector: 'p.font-medium' })).toBeTruthy();
+    expect(searchSettingsSkillStore).toHaveBeenCalledWith('alpha', '小说');
+
+    fireEvent.click(screen.getByRole('button', { name: '下载并预览' }));
+    await waitFor(() => expect(inspectSettingsSkillStore).toHaveBeenCalledWith('alpha', { namespace: 'jaden', slug: 'novel-generator-tools', version: '1.0.1' }));
+    await waitFor(() => expect(previewInstallSettingsSkill).toHaveBeenCalledWith('alpha', expect.objectContaining({
+      archive_id: 'a'.repeat(32), sha256: 'b'.repeat(64),
+    })));
+    // Raw package declarations are shown for review, but are not sent as an
+    // adapted declaration the author never confirmed.
+    const previewCall = vi.mocked(previewInstallSettingsSkill).mock.calls[0][1];
+    expect(previewCall.allowed_tools).toBeUndefined();
+    expect(previewCall.requires_tools).toBeUndefined();
+    expect(await screen.findByText('安装技能：demo-skill')).toBeTruthy();
+    expect((screen.getByLabelText('允许工具声明') as HTMLTextAreaElement).value).toBe('read_chapter');
+    expect((screen.getByLabelText('依赖工具声明') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('asks AI for adaptation metadata, fills the form and requires a fresh preview before install', async () => {
+    vi.mocked(adaptInstallSettingsSkill).mockResolvedValue({
+      kind: 'ok', project_id: 'alpha', status: 'suggested',
+      suggestion: { category: 'story-review', category_description: '连贯性', when_to_use: ['核对时间线'], avoid_when: ['续写正文'], allowed_tools: ['read_chapter', 'write_file'], requires_tools: ['read_chapter'] },
+      reason: 'metadata only', note: '尚未保存', archive_id: 'e'.repeat(32), archive_hash: 'f'.repeat(64),
+    });
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    await screen.findByRole('button', { name: '查看技能 story-review' });
+    const file = new File([new Uint8Array(42)], 'demo-skill.zip', { type: 'application/zip' });
+    fireEvent.change(screen.getByLabelText('选择技能压缩包'), { target: { files: [file] } });
+    await screen.findByText('安装技能：demo-skill');
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI 建议适配' }));
+    await waitFor(() => expect(adaptInstallSettingsSkill).toHaveBeenCalledWith('alpha', { archive_id: 'e'.repeat(32), sha256: 'f'.repeat(64) }));
+    expect(await screen.findByText(/已填入 AI 建议/)).toBeTruthy();
+    expect((screen.getByLabelText('允许工具声明') as HTMLTextAreaElement).value).toBe('read_chapter, write_file');
+    expect((screen.getByLabelText('依赖工具声明') as HTMLTextAreaElement).value).toBe('read_chapter');
+    expect((screen.getByLabelText('什么时候使用') as HTMLTextAreaElement).value).toBe('核对时间线');
+    expect(screen.getByRole('button', { name: '确认安装' }).hasAttribute('disabled')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: '更新预览' }));
+    await waitFor(() => expect(previewInstallSettingsSkill).toHaveBeenLastCalledWith('alpha', expect.objectContaining({
+      category: 'story-review', allowed_tools: ['read_chapter', 'write_file'], requires_tools: ['read_chapter'], when_to_use: ['核对时间线'],
+    })));
+  });
+
+  it('shows an explicit message when AI adaptation is unavailable and does not fill fields', async () => {
+    vi.mocked(adaptInstallSettingsSkill).mockResolvedValue({ kind: 'ok', project_id: 'alpha', status: 'provider_unavailable', detail: '当前没有启用的模型供应商' });
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    await screen.findByRole('button', { name: '查看技能 story-review' });
+    const file = new File([new Uint8Array(42)], 'demo-skill.zip', { type: 'application/zip' });
+    fireEvent.change(screen.getByLabelText('选择技能压缩包'), { target: { files: [file] } });
+    await screen.findByText('安装技能：demo-skill');
+    fireEvent.click(screen.getByRole('button', { name: 'AI 建议适配' }));
+    expect(await screen.findByText('当前没有启用的模型供应商')).toBeTruthy();
+    expect((screen.getByLabelText('允许工具声明') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('clears SkillHub search candidates when the search input is deleted or cleared and refreshes search on refresh', async () => {
+    vi.mocked(searchSettingsSkillStore).mockResolvedValue({
+      kind: 'ok', project_id: 'alpha', status: 'ok', trust: 'untrusted_external_listing',
+      note: 'candidates only', query: '小说', total: 1, items: [CANDIDATE],
+    });
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    await screen.findByRole('button', { name: '查看技能 story-review' });
+
+    const searchInput = screen.getByLabelText('搜索 SkillHub');
+    fireEvent.change(searchInput, { target: { value: '小说' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索 SkillHub' }));
+    expect(await screen.findByRole('list', { name: 'SkillHub 候选' })).toBeTruthy();
+    expect(screen.getByText(/共 1 个结果/)).toBeTruthy();
+
+    // Clicking top-level 刷新 while an active SkillHub query/results exist refreshes the search too.
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => expect(searchSettingsSkillStore).toHaveBeenCalledTimes(2));
+
+    // Deleting the search text clears stale results and status message.
+    fireEvent.change(searchInput, { target: { value: '' } });
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'SkillHub 候选' })).toBeNull());
+    expect(screen.queryByText(/共 1 个结果/)).toBeNull();
+
+    // Search again and clear with the 清空 button.
+    fireEvent.change(searchInput, { target: { value: '小说' } });
+    fireEvent.submit(searchInput.closest('form')!);
+    expect(await screen.findByRole('list', { name: 'SkillHub 候选' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '清空搜索' }));
+    expect((searchInput as HTMLInputElement).value).toBe('');
+    expect(screen.queryByRole('list', { name: 'SkillHub 候选' })).toBeNull();
+  });
+
+  it('allows editing a custom category definition before re-previewing', async () => {
+    vi.mocked(adaptInstallSettingsSkill).mockResolvedValue({
+      kind: 'ok', project_id: 'alpha', status: 'suggested',
+      suggestion: {
+        category: 'timeline-review', category_description: '按时间线核对事件',
+        when_to_use: ['核对时间线'], avoid_when: [], allowed_tools: ['read_chapter'], requires_tools: [],
+        custom_category: '按时间线核对事件',
+      },
+      archive_id: 'e'.repeat(32), archive_hash: 'f'.repeat(64),
+    });
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    await screen.findByRole('button', { name: '查看技能 story-review' });
+
+    const file = new File([new Uint8Array(42)], 'demo-skill.zip', { type: 'application/zip' });
+    fireEvent.change(screen.getByLabelText('选择技能压缩包'), { target: { files: [file] } });
+    await screen.findByText('安装技能：demo-skill');
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI 建议适配' }));
+    const customInput = await screen.findByLabelText('自定义分类定义');
+    fireEvent.change(customInput, { target: { value: '按章节核对时间线与因果' } });
+    expect(screen.getByRole('button', { name: '确认安装' }).hasAttribute('disabled')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: '更新预览' }));
+    await waitFor(() => expect(previewInstallSettingsSkill).toHaveBeenLastCalledWith('alpha', expect.objectContaining({
+      category: 'timeline-review',
+      category_description: '按章节核对时间线与因果',
+    })));
   });
 });

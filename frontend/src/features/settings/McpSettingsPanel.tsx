@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
@@ -136,13 +136,22 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
   const [bindingEnabled, setBindingEnabled] = useState(true);
   const [secretText, setSecretText] = useState('');
 
+  const projectEpochRef = useRef(0);
+  useEffect(() => {
+    return () => {
+      projectEpochRef.current += 1;
+    };
+  }, [projectId]);
+
   const loadStatuses = useCallback(async (items: McpServerSummary[]) => {
+    const epoch = projectEpochRef.current;
     const entries = await Promise.all(
       items.map(async (item) => {
         const result = await fetchMcpStatus(item.server_id);
         return [item.server_id, result.kind === 'ok' ? result.value : null] as const;
       }),
     );
+    if (projectEpochRef.current !== epoch) return;
     setStatuses((current) => {
       const next = { ...current };
       for (const [serverId, status] of entries) {
@@ -153,7 +162,9 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
   }, []);
 
   const loadServers = useCallback(async () => {
+    const epoch = projectEpochRef.current;
     const result = await fetchMcpServers();
+    if (projectEpochRef.current !== epoch) return;
     if (result.kind !== 'ok') {
       setLoading(false);
       setNotice({ kind: 'alert', text: noticeText(result) });
@@ -166,7 +177,9 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
   }, [loadStatuses]);
 
   const loadBindings = useCallback(async () => {
+    const epoch = projectEpochRef.current;
     const result = await fetchProjectMcpBindings(projectId);
+    if (projectEpochRef.current !== epoch) return;
     if (result.kind !== 'ok') {
       setNotice({ kind: 'alert', text: noticeText(result) });
       return;
@@ -181,6 +194,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
     void (async () => {
       if (!live) return;
       await loadServers();
+      if (!live) return;
       await loadBindings();
     })();
     return () => {

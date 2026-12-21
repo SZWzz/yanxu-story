@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "938a1f658cde6f8afc9b8962b7b2008bb2b219199cffbec0031b764b2062455a",
+  "category": "research",
+  "category_description": "外部资料检索、事实核查与来源整理",
+  "when_to_use": [
+    "要调研长篇或短篇市场、题材定位或同类作品时。",
+    "要核实创作资料，要求带来源的真实公开网页时。"
+  ],
+  "avoid_when": [
+    "只想拿按年度观察预置的创作方向时用 story-brainstorm。",
+    "要规划或写故事用 story-plan、story-write。"
+  ]
+}

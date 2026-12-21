@@ -388,3 +388,76 @@ def test_describe_exposes_contributed_slots(tmp_path):
 
     assert [slot["slot"] for slot in row["slots"]] == ["composer.dock", "settings.section"]
     assert row["slots"][0]["layout"] == {"kind": "readout", "route": "/dock"}
+
+
+def test_transient_plugin_failure_recovers_until_circuit_breaker_trips(tmp_path):
+    from backend.plugin_sandbox.runtime import PluginProcessError
+    from backend.plugins import MAX_CONSECUTIVE_FAILURES
+
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "flaky_plugin", permissions=["log"])
+    attempts = 0
+    fail_mode = {"fail": True}
+
+    class FlakyProcess(FakeProcess):
+        def route(self, **params):
+            nonlocal attempts
+            attempts += 1
+            if fail_mode["fail"]:
+                self.running = False
+                raise PluginProcessError("timeout", "plugin timed out")
+            return super().route(**params)
+
+    manager = PluginManager(str(plugins), process_factory=FlakyProcess)
+
+    with pytest.raises(PluginRouteError) as first_err:
+        manager.route("flaky_plugin", method="GET", path="/ping", query="", headers={}, body=b"")
+    assert first_err.value.code == "timeout"
+    assert manager.describe(manager.get("flaky_plugin"))["status"] == "error"
+
+    # A transient failure recovers automatically on the next request.
+    fail_mode["fail"] = False
+    recovered = manager.route("flaky_plugin", method="GET", path="/ping", query="", headers={}, body=b"")
+    assert recovered["status"] == 200
+    assert manager.describe(manager.get("flaky_plugin"))["status"] == "running"
+    assert manager.get("flaky_plugin").error is None
+
+    # Consecutive failures past the threshold trip the circuit breaker.
+    fail_mode["fail"] = True
+    attempts_before_breaker = attempts
+    for _ in range(MAX_CONSECUTIVE_FAILURES):
+        with pytest.raises(PluginRouteError):
+            manager.route("flaky_plugin", method="GET", path="/ping", query="", headers={}, body=b"")
+    assert attempts == attempts_before_breaker + MAX_CONSECUTIVE_FAILURES
+
+    # Once tripped, further calls fail immediately without spawning again.
+    fail_mode["fail"] = False
+    with pytest.raises(PluginRouteError) as tripped:
+        manager.route("flaky_plugin", method="GET", path="/ping", query="", headers={}, body=b"")
+    assert tripped.value.code == "plugin_error"
+    assert attempts == attempts_before_breaker + MAX_CONSECUTIVE_FAILURES
+
+    # Explicitly re-enabling resets the circuit breaker.
+    manager.enable_plugin("flaky_plugin")
+    assert manager.route("flaky_plugin", method="GET", path="/ping", query="", headers={}, body=b"")["status"] == 200
+
+
+def test_same_project_hook_reuses_process_with_mounted_notes_dir(tmp_path):
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "demo_plugin", permissions=["notes:read", "notes:write"])
+    manager = manager_for(plugins, )
+    notes = tmp_path / "project-notes"
+    notes.mkdir()
+
+    manager.route(
+        "demo_plugin", method="GET", path="/page", query="", headers={}, body=b"",
+        notes_dir=notes, project_id="default",
+    )
+    first_process = manager.get("demo_plugin").process
+    assert first_process is not None
+
+    manager.dispatch("on_note_save", note_path="a.md", content="hello", project_id="default")
+    assert manager.get("demo_plugin").process is first_process
+
+    manager.dispatch("on_note_save", note_path="a.md", content="hello", project_id="other")
+    assert manager.get("demo_plugin").process is not first_process

@@ -25,7 +25,8 @@ describe('GoalPanel', () => {
     render(<GoalPanel projectId="p" sessionId="s" onClose={() => undefined} />);
 
     expect(await screen.findByText('完成第一卷')).toBeTruthy();
-    expect(screen.getByText(/第 1\/5 轮/)).toBeTruthy();
+    expect(screen.getByText(/进行中 · 第 1\/5 轮/)).toBeTruthy();
+    expect(screen.getByText(/第 1 轮 · 已完成/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '暂停' }));
     await waitFor(() => expect(update).toHaveBeenCalledWith('p', 's', 'pause', {
       expected_version: 2,

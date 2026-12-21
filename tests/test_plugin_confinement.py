@@ -55,3 +55,58 @@ def test_windows_refuses_until_appcontainer_is_implemented(monkeypatch, tmp_path
         confinement.build_launch(permissions=(), **_paths(tmp_path))
 
     assert caught.value.code == "windows_appcontainer_unavailable"
+
+
+def test_frozen_sidecar_uses_plugin_worker_flag_instead_of_python_flags(monkeypatch, tmp_path):
+    if sys.platform != "darwin":
+        pytest.skip("macOS only")
+    meipass = tmp_path / "_internal"
+    meipass.mkdir()
+    monkeypatch.setattr(confinement.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(confinement.sys, "_MEIPASS", str(meipass), raising=False)
+
+    command = confinement.build_launch(permissions=("log",), **_paths(tmp_path))
+
+    assert "--" in command
+    argv = command[command.index("--") + 1 :]
+    assert argv[1] == "--plugin-worker"
+    assert "-s" not in argv
+    assert "-u" not in argv
+    assert str(meipass.resolve()) in command[2]
+
+
+def test_linux_bwrap_skips_missing_worker_parent_when_frozen(monkeypatch, tmp_path):
+    monkeypatch.setattr(confinement.sys, "platform", "linux")
+    monkeypatch.setattr(confinement.shutil, "which", lambda name: "/usr/bin/bwrap" if name == "bwrap" else None)
+    monkeypatch.setattr(confinement, "READ_ONLY_ROOTS", ("/usr",))
+    monkeypatch.setattr(confinement.sys, "frozen", True, raising=False)
+    args = _paths(tmp_path)
+    missing_worker = tmp_path / "missing_dir" / "worker.py"
+    args["worker_path"] = missing_worker
+
+    command = confinement.build_launch(permissions=(), **args)
+
+    assert str(missing_worker.parent) not in command
+    argv = command[command.index("--") + 1 :]
+    assert argv[1] == "--plugin-worker"
+
+
+def test_desktop_sidecar_main_dispatches_plugin_worker(monkeypatch, tmp_path):
+    import desktop.sidecar.main as sidecar_main
+    import backend.plugin_sandbox.worker as plugin_worker
+
+    captured = {}
+
+    def fake_worker_main(argv=None):
+        captured["argv"] = list(argv or ())
+        return 0
+
+    monkeypatch.setattr(plugin_worker, "main", fake_worker_main)
+    monkeypatch.setattr(
+        sidecar_main.sys,
+        "argv",
+        ["yanxu-sidecar", "--plugin-worker", "--package", str(tmp_path), "--storage", str(tmp_path)],
+    )
+
+    assert sidecar_main.main() == 0
+    assert captured["argv"] == ["--package", str(tmp_path), "--storage", str(tmp_path)]

@@ -19,6 +19,7 @@ import { DraftCandidateReview } from './DraftCandidateReview';
 import { useDocumentsStore, type EvidenceSelection } from '../../state/documents';
 import { emptyReviewDraft, reviewDraftKey, useReviewDrafts } from '../../state/reviewDrafts';
 import { cn } from '../../lib/utils';
+import { readStorageString, removeStorageItem, writeStorageString } from '../../lib/storage';
 
 type LoadState =
   | { key: string; state: 'loading' }
@@ -153,29 +154,16 @@ function linkedReviewStorageKey(projectId: string, chapterId: string): string {
 }
 
 function readLinkedReviewRunId(projectId: string, chapterId: string, fallback: string): string {
-  try {
-    const stored = globalThis.localStorage?.getItem(linkedReviewStorageKey(projectId, chapterId));
-    return stored || fallback;
-  } catch {
-    return fallback;
-  }
+  return readStorageString(linkedReviewStorageKey(projectId, chapterId)) || fallback;
 }
 
 function rememberLinkedReviewRunId(projectId: string, chapterId: string, reportRunId: string): void {
-  try {
-    globalThis.localStorage?.setItem(linkedReviewStorageKey(projectId, chapterId), reportRunId);
-  } catch {
-    // The server remains the source of truth when browser storage is unavailable.
-  }
+  writeStorageString(linkedReviewStorageKey(projectId, chapterId), reportRunId);
 }
 
 function forgetLinkedReviewRunId(projectId: string, chapterId: string, reportRunId: string): void {
-  try {
-    const key = linkedReviewStorageKey(projectId, chapterId);
-    if (globalThis.localStorage?.getItem(key) === reportRunId) globalThis.localStorage.removeItem(key);
-  } catch {
-    // The server remains the source of truth when browser storage is unavailable.
-  }
+  const key = linkedReviewStorageKey(projectId, chapterId);
+  if (readStorageString(key) === reportRunId) removeStorageItem(key);
 }
 
 function requestHash(value: string): string {

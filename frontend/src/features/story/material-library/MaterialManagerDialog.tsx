@@ -24,7 +24,7 @@ export function MaterialManagerDialog({
       isOpen
       onOpenChange={(open) => { if (!open) onClose(); }}
       isDismissable
-      className="fixed inset-0 z-[70] bg-ink/35 p-4"
+      className="fixed inset-0 z-[70] bg-scrim p-4"
     >
       <Modal.Container
         scroll="inside"

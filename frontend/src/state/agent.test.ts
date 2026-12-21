@@ -665,4 +665,22 @@ describe('archive and rename', () => {
     expect(state.streams).toEqual({});
     expect(state.activeSessionId).toBeNull();
   });
+
+  it('keeps the newer search response when an older loadSessions resolves last', async () => {
+    let resolveFirst!: (value: ReturnType<typeof page>) => void;
+    vi.mocked(fetchSessionPage).mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveFirst = resolve;
+      }),
+    );
+    vi.mocked(fetchSessionPage).mockResolvedValueOnce(page([session('new-result')]));
+
+    const first = useAgentStore.getState().setSearch('alpha', 'old');
+    const second = useAgentStore.getState().setSearch('alpha', 'new');
+    await second;
+    resolveFirst(page([session('old-result')]));
+    await first;
+
+    expect(useAgentStore.getState().sessions.map((row) => row.id)).toEqual(['new-result']);
+  });
 });

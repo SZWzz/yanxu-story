@@ -1,4 +1,9 @@
+@reference '../../design/globals.css';
 @import '@xyflow/react/dist/style.css';
+@import '@heroui/styles/utilities';
+@import '@heroui/styles/variants';
+@import '@heroui/styles/components/label.css' layer(components);
+@import '@heroui/styles/components/search-field.css' layer(components);
 
 /*
  * 这三个变量挂在工作面上，不只是画布上：图例在画布外面，挂在画布里它就读不到

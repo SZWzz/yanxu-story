@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "239505d903a7115851c0d5d90effece2aa0bc81956cb5dfcf0253710ef69f923",
+  "category": "story-writing",
+  "category_description": "中文正文起草、改写、叙事表达与场景写作",
+  "when_to_use": [
+    "要小说封面美术方向、标题排版或绘图提示词时。"
+  ],
+  "avoid_when": [
+    "没有真实图像工具时只交付方案与提示词，不称已出图。",
+    "要改正文或设定不归这里。"
+  ]
+}

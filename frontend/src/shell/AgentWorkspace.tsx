@@ -273,7 +273,7 @@ export function AgentWorkspace({
    */
   const [starterPending, setStarterPending] = useState<{ sessionId: string; preset: AgentWorkflowPreset } | null>(null);
 
-  const deferStoryNavigation = (
+  const deferStoryNavigation = useCallback((
     expectedSection: WorkspaceSection,
     prepare: (store: DeferredStoryNavigationStore) => void,
   ) => {
@@ -296,8 +296,7 @@ export function AgentWorkspace({
         if (isCurrent()) onWorkspaceSelect('story');
       },
     );
-
-  };
+  }, [onWorkspaceSelect, projectId, sessionId]);
   const runWorkflowStarter = useCallback(async (preset: AgentWorkflowPreset) => {
     if (onRequireProject?.() === false) return;
     // 「资料全量盘点」走的不是提示词：它有按批次续跑的专门面板（故事资料 → 工作流）。
@@ -425,12 +424,13 @@ export function AgentWorkspace({
         }
       }
     }
+    const composerElement = composerMotionRef.current;
     previousSessionId.current = sessionId;
     return () => {
       composerMotionAnimation.current?.cancel();
       composerMotionAnimation.current = null;
-      if (previousSessionId.current === null && composerMotionRef.current) {
-        const rect = composerMotionRef.current.getBoundingClientRect();
+      if (previousSessionId.current === null && composerElement) {
+        const rect = composerElement.getBoundingClientRect();
         previousComposerPosition.current = { left: rect.left, top: rect.top };
       }
     };
@@ -713,9 +713,12 @@ export function AgentWorkspace({
                   className="yanxu-home-logo mx-auto -mt-2 mb-9 hidden h-auto w-[clamp(184px,22vw,240px)] dark:block"
                 />
                 <div className="yanxu-home-copy">
-                  <h1 className="text-display font-semibold tracking-tight">
+                  <h1 className="text-display font-semibold tracking-tight text-balance">
                     {authorName ? `${authorName}，` : ''}今天，想把故事推进到哪一步？
                   </h1>
+                  <p className="mt-2 text-ui text-ink-2">
+                    选择一项快捷起步，或直接在下方输入你的想法
+                  </p>
                 </div>
               </header>
             ) : (

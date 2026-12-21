@@ -73,3 +73,33 @@ def test_task_host_shutdown_cancels_and_clears_owned_runs():
         assert host.tokens == {}
 
     asyncio.run(exercise())
+
+
+def test_task_host_shutdown_cancels_awaits_and_clears_plan_tasks():
+    from backend.agent_task_host import AgentTaskHost
+
+    async def exercise():
+        host = AgentTaskHost()
+        started = asyncio.Event()
+        cleaned_up = False
+
+        async def run_plan(_project_id, _plan_id):
+            nonlocal cleaned_up
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(0)
+                cleaned_up = True
+
+        assert host.schedule_plan("alpha", "plan-1", run_plan=run_plan) is True
+        plan_task = host.plan_tasks["alpha:plan-1"]
+        await asyncio.wait_for(started.wait(), timeout=0.1)
+
+        await host.shutdown(grace_seconds=0)
+
+        assert plan_task.done()
+        assert cleaned_up is True
+        assert host.plan_tasks == {}
+
+    asyncio.run(exercise())

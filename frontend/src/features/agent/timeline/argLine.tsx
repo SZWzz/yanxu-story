@@ -22,13 +22,25 @@ export function relativeFromNow(iso: string, now = Date.now()): string {
 export const ARG_FOLD = 120;
 export const isLongString = (value: unknown): value is string => typeof value === 'string' && value.length > ARG_FOLD;
 
+const ARG_FIELD_LABELS: Record<string, string> = {
+  content: '正文内容',
+  instruction: '指令说明',
+  summary: '内容摘要',
+  reason: '修改原因',
+  description: '详细说明',
+  prompt: '提示词',
+  objective: '目标内容',
+  diff: '变更差异',
+};
+
 export function ArgLine({ label, value }: { label: string; value: string }) {
   const [open, setOpen] = useState(false);
   const bodyId = `approval-arg-body-${useId().replace(/:/g, '')}`;
+  const displayLabel = ARG_FIELD_LABELS[label] ?? label;
   return (
     <span className="flex flex-col gap-1">
       <span className="text-ink-2">
-        {label}（{value.length} 字）
+        {displayLabel}（{value.length} 字）
       </span>
       <button
         type="button"
@@ -55,6 +67,7 @@ export const APPROVAL_ACTION_LABELS: Record<string, string> = {
   create_story_narrative_run: '启动故事创作任务',
   create_story_setting_run: '启动设定生成任务',
   forget_agent_memory: '删除 Agent 记忆',
+  install_attached_skill_archive: '安装 Agent 技能',
   manage_skill: '修改 Agent 技能',
   run_bash: '运行命令',
   stage_blueprint_proposal: '暂存蓝图修改',

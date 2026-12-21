@@ -31,7 +31,7 @@ Agent 消息受理和上下文预览中的同步上下文构建已移入工作�
 
 改动范围与原因：模型弹窗初始宽度收窄为约 320px，只呈现模型目录；鼠标悬停或键盘聚焦某个模型时扩展为双栏并显示该模型设置，鼠标离开弹窗后收回。删除顶部标题、说明与关闭按钮，保留外部点击、Escape、取消和应用入口。模型思考控制改为独立开关；支持强度控制的模型以按钮组列出可用档位，关闭思考时禁用强度档位；GLM-4.7-Flash 的 `none/enabled` 能力只显示思考开关，并说明服务商不支持强度控制。模型变更和推理设置仍由作者点击“应用模型”后统一保存。
 
-验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` exit 0；`npm --prefix frontend run build` exit 0，Vite 保留既有大于 500 KB 的主 bundle 提示（本次 JS 2,037.52 kB）；`git diff --check` exit 0。最终重启 Uvicorn 为 PID 39255，`curl -fsS http://127.0.0.1:8765/health/live` 返回 `{"alive":true}`，`GET /` 引用新资源 `index-BwYNPu82.js` / `index-BjYrYLWi.css`，构建产物包含新的模型预览、思考设置与 GLM 能力说明文案。没有运行测试套件。浏览器视觉复核未完成，之前桌面浏览器拒绝重新加载本地页，本轮未尝试绕过该策略。
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` exit 0；`npm --prefix frontend run build` exit 0，Vite 保留既有大于 500 KB 的主 bundle 提示（本次 JS 2,037.52 kB）；`git diff --check` exit 0。最终重启临时验证 Uvicorn 为 PID 39255，`curl -fsS http://127.0.0.1:8765/health/live` 返回 `{"alive":true}`，`GET /` 引用新资源 `index-BwYNPu82.js` / `index-BjYrYLWi.css`，构建产物包含新的模型预览、思考设置与 GLM 能力说明文案。没有运行测试套件。该轮临时验证服务使用 8765，不是默认启动端口。浏览器视觉复核未完成，之前桌面浏览器拒绝重新加载本地页，本轮未尝试绕过该策略。
 
 未做 / 风险 / 阻塞：未在浏览器实测悬停后的卡片几何与窄视口布局；键盘聚焦路径由语义控件实现，但未运行浏览器辅助技术审查。项目仍使用之前记录的模型目录持久缓存。
 
@@ -63,7 +63,7 @@ Agent 消息受理和上下文预览中的同步上下文构建已移入工作�
 
 改动范围与原因：`BlueprintProposalReview` 改成分组提案卡，突出 freshness 与来源，压缩冗长时间戳；新增「采用提案」主操作，直接调用 `adoptBlueprintDraft`，提交提案 revision、当前蓝图 hash、当前 adopted revision 与 operation ID，沿用服务端事务 CAS。保留「以此提案编辑」与「拒绝提案」。冲突和未知结果分别提示；未知结果会锁住该提案的再次采用，需作者先手动刷新核对。`BlueprintHistory` 改为默认折叠，首次展开时再读记录，历史行使用紧凑版本 ID 与格式化时间。
 
-验证 / 结果：新增直接采用成功、CAS 冲突、unknown 防重复提交，以及历史折叠/延迟读取用例；旧实现下新采用按钮不存在且历史在折叠时仍发读取请求，先红。`npm --prefix frontend test -- --run src/features/blueprint/BlueprintProposalReview.test.tsx src/features/blueprint/BlueprintHistory.test.tsx src/features/blueprint/BlueprintWorkspace.test.tsx` → **26 passed**。`npm --prefix frontend run typecheck` → exit 0。`npm --prefix frontend run build` → exit 0，Vite 保留大于 500 KB 的 bundle 提示。构建后在本地 8765 页面验证可访问性树含「采用提案」，历史默认折叠；没有点击实际采用按钮，避免改写当前项目蓝图。
+验证 / 结果：新增直接采用成功、CAS 冲突、unknown 防重复提交，以及历史折叠/延迟读取用例；旧实现下新采用按钮不存在且历史在折叠时仍发读取请求，先红。`npm --prefix frontend test -- --run src/features/blueprint/BlueprintProposalReview.test.tsx src/features/blueprint/BlueprintHistory.test.tsx src/features/blueprint/BlueprintWorkspace.test.tsx` → **26 passed**。`npm --prefix frontend run typecheck` → exit 0。`npm --prefix frontend run build` → exit 0，Vite 保留大于 500 KB 的 bundle 提示。构建后在本地临时验证页面（当时使用 8765，非默认端口）验证可访问性树含「采用提案」，历史默认折叠；没有点击实际采用按钮，避免改写当前项目蓝图。
 
 未做 / 风险 / 阻塞：未对真实项目执行 adoption API；新前端写路径由 service mock 验证，服务端 CAS 属既有实现。没有模型请求。
 
@@ -175,7 +175,7 @@ Agent 工具路由（2026-10-08）：完成[最终方案 v1](superpowers/plans/2
 
 Agent 可靠性与作者工作流计划 AW00–AW11（2026-10-08）：用户选择隔离 worktree 后完成全部计划阶段；AW11 修复叙事/设定子任务快照被父 Agent 自动更新的 working memory 立刻判 stale。定向后端集 **125 passed / 1 warning**；全量 Python **3380 passed / 12 failed / 19 skipped**（vaultguard clean），Vitest **1502 passed / 7 failed**，前端 typecheck/build 与 Docker 配置通过。全量浏览器 **164 passed / 6 failed**；修复后目标跨会话浏览器走过 V1/O1 真实 stub 输入、候选审阅和修稿断言，最后停在旧测试第 1276 行分组标题定位器。完整逐名分类见 [AW11 验收](implementation/agent-author-workflow-acceptance.md)。552 个 backend/frontend/src 源摘要在全量 Python 门前后相同；真实 Provider 与真实 vault 未运行，未暂存/提交/推送。详见 DEV-20261008-001。
 
-图谱画布交互（2026-10-08）：React Flow 已接入现有图谱工作面，支持拖动节点并按项目保存位置、拖动画布平移、滚轮和控件缩放、适配/重置布局，以及按关系类型手动连线写入现有故事关系接口。受限视角不开放关系编辑，未披露身份仍不显示。图谱组件 **10 passed**、真实浏览器图谱 **2 passed**、typecheck/build 通过；全 Vitest **1507 passed / 5 failed**，失败逐项记在 DEV-20261008-002。提交 `ac0d672` 已快进推送 GitHub `main`；新前端已构建，服务从隔离 worktree 在 `127.0.0.1:8765` 运行并复用现有 vault。
+图谱画布交互（2026-10-08）：React Flow 已接入现有图谱工作面，支持拖动节点并按项目保存位置、拖动画布平移、滚轮和控件缩放、适配/重置布局，以及按关系类型手动连线写入现有故事关系接口。受限视角不开放关系编辑，未披露身份仍不显示。图谱组件 **10 passed**、真实浏览器图谱 **2 passed**、typecheck/build 通过；全 Vitest **1507 passed / 5 failed**，失败逐项记在 DEV-20261008-002。提交 `ac0d672` 已快进推送 GitHub `main`；新前端已构建，当时从隔离 worktree 启动了临时验证服务（使用 8765，非默认端口）并复用现有 vault。
 
 Agent 运行活动区（2026-10-08）：借鉴 beautiful-ui 的 ThinkingState / ToolChips 呈现方式，在真实运行回合中显示当前 Agent 状态与最近三个工具步骤，保留取消入口；工具参数和调用 ID 不显示，历史记录仍可展开。Timeline **38 passed**、typecheck/build 通过。全量浏览器门观察到 `agent-workspace` 的 context preview 返回 409（测试期望 202），运行约 3 分 40 秒后仍无可见进展而中断，未形成全量结论；详见 DEV-20261008-003。
 
@@ -237,7 +237,7 @@ Agent 交互模式适配（2026-10-08）：按安全与作者决策优先级，�
 
 改动范围与原因：`OpenAICompatibleProvider.generate` 现在与模型目录请求共用真实的 `HTTP-Referer`、`X-Title` 和 `StoryIDE/0.3.2` User-Agent；仍保留 Bearer Key 与 provider 自定义头。设置页连接失败时同时显示服务端的 `message` 与分类 `code`，网络不可达状态也显示可用的具体原因，避免只见通用 `provider_failed`。
 
-验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` exit 0；`npm --prefix frontend run build` exit 0（保留既有主 bundle 超过 500 kB 提示，产物 JS 2,004.62 kB）；`.venv/bin/python -m py_compile backend/provider_openai.py` 与 `git diff --check` exit 0。Uvicorn 从 PID 59441 重启到 PID 61254，`curl -fsS http://127.0.0.1:8765/health/live` 返回 `{"alive":true}`；浏览器刷新后提供新构建。没有重放真实 Provider 请求；作者重新点击“测试连接”即可查看上游返回的准确原因。
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` exit 0；`npm --prefix frontend run build` exit 0（保留既有主 bundle 超过 500 kB 提示，产物 JS 2,004.62 kB）；`.venv/bin/python -m py_compile backend/provider_openai.py` 与 `git diff --check` exit 0。当时临时 Uvicorn 从 PID 59441 重启到 PID 61254（验证端口 8765，非默认端口），`curl -fsS http://127.0.0.1:8765/health/live` 返回 `{"alive":true}`；浏览器刷新后提供新构建。没有重放真实 Provider 请求；作者重新点击“测试连接”即可查看上游返回的准确原因。
 
 未做 / 风险 / 阻塞：旧连接测试的实际上游 HTTP 状态无法从现有日志恢复。若身份头一致后仍被 Cloudflare 拦截，需要 CommandCode 服务端放行或由服务商支持处理，客户端无法绕过站点策略。未运行测试套件或真实 Provider canary。
 
@@ -255,7 +255,7 @@ Agent 交互模式适配（2026-10-08）：按安全与作者决策优先级，�
 
 改动范围与原因：`test_provider` 将诊断请求的输出限制到最多 64 tokens（小于该值的显式限制仍保留）。Provider HTTP 错误使用有界解析器读取 JSON `error.code/type` 与 `error.message`，压平文本并移除当前 API Key；只在固定用途的连接测试中向设置页提供 message，并从该 message 中移除探测 prompt。普通故事生成仍只回报 HTTP 状态与安全的错误类型，不把可能回显故事正文的服务商错误文本发给前端。
 
-验证命令 / 环境 / 结果 / 证据：`.venv/bin/python -m py_compile backend/provider_openai.py backend/model_settings.py` 与 `git diff --check` exit 0；`.venv/bin/python scripts/docs_anchor_check.py docs/DEVELOPMENT.md` exit 0（491 锚点：460 OK、9 无从判断、22 上游未 vendored）；Uvicorn 从 PID 61254 重启到 PID 63825，`curl -fsS http://127.0.0.1:8765/health/live` 返回 `{"alive":true}`。未重放真实 Provider 请求；刷新后重新点“测试连接”可验证小额度请求是否通过，并在仍失败时看到服务端错误消息。
+验证命令 / 环境 / 结果 / 证据：`.venv/bin/python -m py_compile backend/provider_openai.py backend/model_settings.py` 与 `git diff --check` exit 0；`.venv/bin/python scripts/docs_anchor_check.py docs/DEVELOPMENT.md` exit 0（491 锚点：460 OK、9 无从判断、22 上游未 vendored）；当时临时 Uvicorn 从 PID 61254 重启到 PID 63825（验证端口 8765，非默认端口），`curl -fsS http://127.0.0.1:8765/health/live` 返回 `{"alive":true}`。未重放真实 Provider 请求；刷新后重新点“测试连接”可验证小额度请求是否通过，并在仍失败时看到服务端错误消息。
 
 未做 / 风险 / 阻塞：无法恢复旧 400 的上游正文，因此超大 `max_tokens` 是代码证据支持的高概率原因，而不是服务商确认的原因。未运行测试套件或真实 Provider canary。
 
@@ -275,7 +275,7 @@ Agent 交互模式适配（2026-10-08）：按安全与作者决策优先级，�
 
 验证边界：CommandCode 官方文档列出 `GET /provider/v1/models`，但其清单请求示例不带 Authorization 头。因此 StoryIDE 会附带 API Key；若服务商清单端点要求鉴权，错误会明确显示。若该端点公开访问，成功只能证明服务和模型目录可用，不能证明该 API Key 具有推理调用权限；完成此级别验证需要服务商提供专门的鉴权端点或授权真实推理测试。[CommandCode Provider API](https://commandcode.ai/docs/provider)
 
-验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 均 exit 0（沿用主 bundle >500 kB 提示，JS 2,004.92 kB）；`.venv/bin/python -m py_compile backend/model_settings.py backend/provider_openai.py backend/http/routers/story_settings.py`、`git diff --check` 均 exit 0；`.venv/bin/python scripts/docs_anchor_check.py docs/DEVELOPMENT.md` exit 0（491 锚点：460 OK、9 无从判断、22 上游未 vendored）。Uvicorn 从 PID 66629 重启到 PID 67583，`curl -fsS http://127.0.0.1:8765/health/live` 返回 `{"alive":true}`。没有运行测试套件或真实 Provider 请求。
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` 均 exit 0（沿用主 bundle >500 kB 提示，JS 2,004.92 kB）；`.venv/bin/python -m py_compile backend/model_settings.py backend/provider_openai.py backend/http/routers/story_settings.py`、`git diff --check` 均 exit 0；`.venv/bin/python scripts/docs_anchor_check.py docs/DEVELOPMENT.md` exit 0（491 锚点：460 OK、9 无从判断、22 上游未 vendored）。当时临时 Uvicorn 从 PID 66629 重启到 PID 67583（验证端口 8765，非默认端口），`curl -fsS http://127.0.0.1:8765/health/live` 返回 `{"alive":true}`。没有运行测试套件或真实 Provider 请求。
 
 未做 / 风险 / 阻塞：没有文档化的 tokenless API Key 权限验证接口；本功能不再声称验证真实推理授权，也不以生成请求校验 Key。测试套件与真实 Provider canary 不运行。
 
@@ -375,7 +375,6 @@ P2 导航与复核——沿用 `ComposerAutocomplete` 的分组搜索和键盘�
 
 提交或未提交状态：`ac0d672 feat(graph): add interactive React Flow canvas` 已推送至 GitHub `main`；本交付档案随后作为跟进提交同步。源 checkout 的本地 `main` 因存在大量未提交改动而保留在原位；服务直接从已推送的隔离 worktree 启动。
 
-下一步：服务已在 `127.0.0.1:8765` 运行，可在浏览器切到图谱工作面检视；若需要全绿，再单独处理 DEVELOPMENT 当前所列的前端守卫与故事资料测试失败。
 
 ### DEV-20261008-001 — Agent 可靠性与作者工作流计划 AW11 验收交接
 
@@ -894,7 +893,7 @@ settings-memory / reading-column / editor）→ **57 passed（1.5m）**。
 
 验证命令 / 环境 / 结果 / 证据：RED：`$env:PYTHONPATH='tests'; .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_author_material_rag_scope.py` → 2 failed，作者资料文档被命中（第二条同时返回普通笔记与作者资料）；补丁后同命令 → **2 passed**，vaultguard clean。`.venv/Scripts/python.exe scripts/p11_author_material_scope_probe.py --require-protected` → exit 0，`verdict=protected`、`retrieval_hits=[]`、作者侧仍可读、`author_material_documents=1`。定向回归 `tests/test_story_material_scope.py tests/test_story_material_source_scope.py tests/test_agent_context_scope.py tests/test_agent_history_scope.py` → **47 passed**，vaultguard clean。全量 `PYTHONPATH=tests; .venv/Scripts/python.exe -m pytest -q -p vaultguard` → exit 1，**24 failed / 3257 passed / 12 skipped**（601.44s），vaultguard clean；冻结基线的 23 个失败名逐名仍在，另有 `tests/test_p10_provider_canary.py::test_a_temporary_key_file_is_used_and_never_reaches_the_report` 因 Windows 临时凭据夹具无法证明私有 DACL 而失败，断言发生在 mocked provider 调用之前；这不是 AM19 失败，也没有运行真实 Provider/canary 脚本。`.venv/Scripts/python.exe scripts/docs_anchor_check.py` 对本次 6 份修改文档 → exit 0（502 锚点：OK 473、无从判断 7、上游不可核对 22；后两档不计作 OK）。`git diff --check` → exit 0，无空白错误；Git 输出仅有工作区 LF→CRLF 转换提示。
 
-未做 / 风险 / 阻塞：前端单测、typecheck、build、浏览器、Docker 本轮未重跑（本次只改后端检索与文档）；继续沿用交接中的最近记录：前端 1444 passed / 1 个基线 `token-guard` 失败、浏览器 159 passed / 0 failed、typecheck/build/docker 为 exit 0。未读写 live vault、未运行真实 canary、未跑 mutation battery、未接触 `127.0.0.1:8765` 服务。全量 Python 仍有 1 个本轮环境失败超出冻结基线，不能记作“失败名零新增”。
+未做 / 风险 / 阻塞：前端单测、typecheck、build、浏览器、Docker 本轮未重跑（本次只改后端检索与文档）；继续沿用交接中的最近记录：前端 1444 passed / 1 个基线 `token-guard` 失败、浏览器 159 passed / 0 failed、typecheck/build/docker 为 exit 0。未读写 live vault、未运行真实 canary、未跑 mutation battery、未接触当时的临时 8765 服务（非默认端口）。全量 Python 仍有 1 个本轮环境失败超出冻结基线，不能记作“失败名零新增”。
 
 退出条件逐项结论：AM19 检索层保护完成；全项目 Python 门未通过，但 AM19 定向门与相关 scope 回归通过。工作区 **207 项（76 modified + 131 untracked），全部未暂存/未提交/未推送**；未运行 reset/clean/checkout 或批量暂存。
 
@@ -910,7 +909,7 @@ settings-memory / reading-column / editor）→ **57 passed（1.5m）**。
 
 验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit 0；`npm --prefix frontend run build` → exit 0，Vite保留大于 500 kB chunk 提示；`git diff --check` → exit 0，只有工作区已有 LF→CRLF 提示。浏览器打开隔离项目 `default` 后，确认顶部“筛选”弹层含条目类型、状态、资料类型；其后“管理”下拉含“类型管理”“模板管理”。页面无资料条目，故未验证有数据时的筛选结果；未运行前端测试或浏览器门。
 
-未做 / 风险 / 阻塞：现有 8765 服务使用隔离临时 vault，浏览器保存的项目 ID `1` 在该 vault 不存在，原项目资料列表未能验证；当前页面只确认入口布局和菜单内容。
+未做 / 风险 / 阻塞：当时临时 8765 验证服务（非默认端口）使用隔离临时 vault，浏览器保存的项目 ID `1` 在该 vault 不存在，原项目资料列表未能验证；当前页面只确认入口布局和菜单内容。
 
 退出条件逐项结论：类型筛选位于顶部筛选弹层；管理入口紧随筛选并提供两种既有管理面板；列表重复控件已移除。类型检查、生产构建通过，浏览器已确认入口与菜单结构；有资料时的筛选效果待原项目上下文确认。
 
@@ -1246,7 +1245,7 @@ Agent 输入区改造当前状态（2026-10-05）：作者启动 [Agent 对话�
 
 全量 `PYTHONPATH=tests <REPO>\\.venv\\Scripts\\python.exe -m pytest -q -p vaultguard` 在本轮复审修正前完成：**25 failed / 2833 passed / 13 skipped**（505 秒）；vaultguard 明确 `clean`，未有测试触碰 worktree 的 `data/.storyide`。修正后的相关 Python 用例已聚焦复验，但没有重跑完整 Python 守卫。全量失败类别为 Windows 环境缺少 `printf` / `cat` / `sleep`（4 项）、symlink 用例无 `SeCreateSymbolicLink` 权限（10 项）、Windows `icacls` 无法为 P10 单元测试收紧临时 key 文件 ACL（1 项；真实 Provider canary 未执行）、以及既有故事面快照/约束差异（故事资料槽位 4→5、story-record 路由数 72→97、Docker clean-checkout 文件清单、三项 story knowledge、两项 story backup inventory、一项 story rule sync projection）。两项 story backup inventory 指向既有 `project_relation_types`、`story_*_profiles` 等表未登记；Agent 压缩表已经登记，Agent 的 checkpoint 备份/删除守卫通过。
 
-未做 / 风险 / 阻塞：未运行 author-gated 真实 Provider canary，未触碰 live vault；浏览器门使用临时 vault。没有修复无关的设计 token、故事资料/路由快照、旧规则同步、Docker 清单或 Windows symlink/ACL 环境失败。服务 `127.0.0.1:8765` 属于原主工作区，本轮未重启或覆盖。所有实现保留在 `<WINDOWS_PATH>` 的 `codex/agent-composer` worktree，未暂存、提交或推送；主工作区 SQLite/sqlite-vec WIP 未触碰。
+未做 / 风险 / 阻塞：未运行 author-gated 真实 Provider canary，未触碰 live vault；浏览器门使用临时 vault。没有修复无关的设计 token、故事资料/路由快照、旧规则同步、Docker 清单或 Windows symlink/ACL 环境失败。原主工作区当时的临时 8765 服务（非默认端口）本轮未重启或覆盖。所有实现保留在 `<WINDOWS_PATH>` 的 `codex/agent-composer` worktree，未暂存、提交或推送；主工作区 SQLite/sqlite-vec WIP 未触碰。
 
 退出条件逐项结论：普通回答、折叠执行记录、仅在实际有草稿时展示的待审阅产物，Codex 风格 `/`、`@`、独立目标模式、蓝图引用、`+` 文档导入、思考强度、项目技能与作者确认压缩均已实施。Feature-focused 前后端回归、启动门和完整浏览器门通过；全量单测和全量 Python 守卫存在上述残余项目级失败，不能表述为全仓全绿。
 
@@ -1559,15 +1558,15 @@ exit 1，122 tests：100 passed / 22 failed，用时 8.2 分钟。失败名与�
 
 2026-10-04 故事资料旧兼容条目入口（DEV-20261004-036）：旧 event/thread/fact entity 只读详情现在能打开各自专用管理面，再返回并读取原条目；未按名称关联、修改或删除旧 entity，也未创建 event/thread/fact 专用记录。专项前端回归、typecheck、production build 通过。项目级浏览器门的 19 项失败继续开放，由独立事项处理。详见[实施计划](superpowers/plans/2026-10-04-story-material-legacy-entry-plan.md)。
 
-2026-10-03 世界规则简介与结构化设定（DEV-20261003-019）：实施已完成。`world_rule.summary` 作为“简介”保留；独立 profile 支持适用范围、生效条件、规则效果、限制与例外；所属世界仍由归属模块维护；详情隐藏不适用的通用关联区块。后端聚焦回归 79 passed、1 项因 Windows TestClient 挂起排除；前端相关用例 13 passed、类型检查和正式 bundle 构建通过。前端全量仍有 9 failed、889 passed、10 个未处理错误，未宣称全量通过。8765 Uvicorn 重启被 WinError 10013 阻断，profile API/live 保存未核验；未写 live vault，不暂存、不提交。详细边界见 DEV-019。
+2026-10-03 世界规则简介与结构化设定（DEV-20261003-019）：实施已完成。`world_rule.summary` 作为“简介”保留；独立 profile 支持适用范围、生效条件、规则效果、限制与例外；所属世界仍由归属模块维护；详情隐藏不适用的通用关联区块。后端聚焦回归 79 passed、1 项因 Windows TestClient 挂起排除；前端相关用例 13 passed、类型检查和正式 bundle 构建通过。前端全量仍有 9 failed、889 passed、10 个未处理错误，未宣称全量通过。当时 8765 验证端口的 Uvicorn 重启被 WinError 10013 阻断，profile API/live 保存未核验；未写 live vault，不暂存、不提交。详细边界见 DEV-019。
 
-2026-10-03 作者故事资料模型与时点依据体验（DEV-20261003-010–014）：已完成项目自定义关系类型目录、世界规则专用归属、结构化人物档案和只读时点/依据投影；复核后又把关系校验与世界归属 Markdown 同步移至专责模块。Store facade 与详情页只委托/组合接线。最终领域回归 171 项、前端聚焦 61 项、typecheck、production build 和临时 vault 浏览器用例均通过。完整 `tests/test_story_api.py` 因 Windows asyncio `socketpair()` 环境挂起未运行；新增 API 由直接路由用例覆盖。live 项目没有写入样例资料；本轮按既有授权重启 8765，OpenAPI 返回 200 且确认 profile/timeline 路由已加载；关系目录和世界绑定未额外做 live 手工复核。最终 `docs_anchor_check.py` exit 0（715 OK、404 无从判断、1729 上游不可核对），`git diff --check` exit 0（只有 LF/CRLF 提示）。无提交或推送。
+2026-10-03 作者故事资料模型与时点依据体验（DEV-20261003-010–014）：已完成项目自定义关系类型目录、世界规则专用归属、结构化人物档案和只读时点/依据投影；复核后又把关系校验与世界归属 Markdown 同步移至专责模块。Store facade 与详情页只委托/组合接线。最终领域回归 171 项、前端聚焦 61 项、typecheck、production build 和临时 vault 浏览器用例均通过。完整 `tests/test_story_api.py` 因 Windows asyncio `socketpair()` 环境挂起未运行；新增 API 由直接路由用例覆盖。live 项目没有写入样例资料；本轮按既有授权重启当时 8765 验证实例（非默认端口），OpenAPI 返回 200 且确认 profile/timeline 路由已加载；关系目录和世界绑定未额外做 live 手工复核。最终 `docs_anchor_check.py` exit 0（715 OK、404 无从判断、1729 上游不可核对），`git diff --check` exit 0（只有 LF/CRLF 提示）。无提交或推送。
 
-2026-10-03 故事资料返回入口与搜索收纳（DEV-20261003-008）：详情与新建状态的“返回”移到“故事资料”标题前；搜索栏默认折叠为图标，点击展开并支持回车搜索、Esc 收起。Figma 当前前端对齐帧 `76:294` 同步更新；8765 live 页面已刷新并核对示例人物详情与搜索展开/收起。typecheck/build 通过；自动化测试未运行。
+2026-10-03 故事资料返回入口与搜索收纳（DEV-20261003-008）：详情与新建状态的“返回”移到“故事资料”标题前；搜索栏默认折叠为图标，点击展开并支持回车搜索、Esc 收起。Figma 当前前端对齐帧 `76:294` 同步更新；当时 8765 验证页面已刷新并核对示例人物详情与搜索展开/收起。typecheck/build 通过；自动化测试未运行。
 
-2026-10-03 故事资料关联摘要与入口对齐（DEV-20261003-007）：复核 Figma 204 后，箭头行标签为 Noto Sans SC Regular 13px/400，数量与补充值为 Regular 11px/400，并非粗体；前端改为主文字色标签、三级文字色的 11px 值。故事线两个操作复用项目现有“登记披露”样式并右对齐。聚焦样式测试 4 项、StoryPanel 新增用例 1 项、typecheck/build 通过（1809 modules）；StoryPanel 全文件仍有 7 项旧英文枚举断言失败及 8 个未处理读取 mock 错误。8765 已刷新到当前构建并在“示例作品 → 故事资料 → 示例人物”核对右对齐。
+2026-10-03 故事资料关联摘要与入口对齐（DEV-20261003-007）：复核 Figma 204 后，箭头行标签为 Noto Sans SC Regular 13px/400，数量与补充值为 Regular 11px/400，并非粗体；前端改为主文字色标签、三级文字色的 11px 值。故事线两个操作复用项目现有“登记披露”样式并右对齐。聚焦样式测试 4 项、StoryPanel 新增用例 1 项、typecheck/build 通过（1809 modules）；StoryPanel 全文件仍有 7 项旧英文枚举断言失败及 8 个未处理读取 mock 错误。当时 8765 验证页面已刷新到该轮构建并在“示例作品 → 故事资料 → 示例人物”核对右对齐。
 
-2026-10-03 Figma 字体补正（DEV-20261003-006）：按当前 Figma 页的 `Noto Sans SC` UI 字体和 `UI/Title-17`（17px、700、150% 行高）调整全局字体优先级、故事资料标题字重与 Figma 标题行高；等宽字体优先 `JetBrains Mono`。本机 Noto Sans SC 已安装，浏览器报告可用并确认全局栈以它开头；字体未打包，缺少相应系统字体的机器仍走回退。聚焦 Vitest 3 项通过，前端 typecheck/build 通过（1808 modules）。npm 镜像不可解析（`ENOTFOUND registry.npmmirror.com`），未下载字体包。8765 服务原先停机，按既有启动请求重新启动；当前默认项目故事资料为空，未在 live 页面验证示例人物标题。
+2026-10-03 Figma 字体补正（DEV-20261003-006）：按当前 Figma 页的 `Noto Sans SC` UI 字体和 `UI/Title-17`（17px、700、150% 行高）调整全局字体优先级、故事资料标题字重与 Figma 标题行高；等宽字体优先 `JetBrains Mono`。本机 Noto Sans SC 已安装，浏览器报告可用并确认全局栈以它开头；字体未打包，缺少相应系统字体的机器仍走回退。聚焦 Vitest 3 项通过，前端 typecheck/build 通过（1808 modules）。npm 镜像不可解析（`ENOTFOUND registry.npmmirror.com`），未下载字体包。当时 8765 临时验证服务原先停机，按既有启动请求重新启动；当前默认项目故事资料为空，未在 live 页面验证示例人物标题。
 
 2026-10-03 故事资料登记入口悬停边框（DEV-20261003-005）：按用户反馈将关系、披露、人物认知和事实登记入口的边框改为仅悬停显示，默认透明；保留蓝字、悬停底色和标题行右对齐。前端构建通过，live 页面默认计算样式确认无可见边框，悬停样式类已加载。未运行自动化测试。
 
@@ -1581,15 +1580,15 @@ exit 1，122 tests：100 passed / 22 failed，用时 8.2 分钟。失败名与�
 
 2026-10-02 后端巨石职责盘点（DEV-20261002-012）：只读盘点 `story_state.py`、`agent_store.py`、`agent_service.py`、`story_knowledge.py`、`ai.py`、`utils.py` 等 12 个候选模块的职责块、importer 面与拆分成本，登记“事务/schema owner 不可拆、DDL 已分三处共 58 张表、hub 必须保留同名 facade”三条硬约束与建议顺序；未改运行时代码、未跑测试、未读真实 vault。详见 [后端巨石职责盘点](implementation/backend-monolith-inventory.md) 与下方 DEV-20261002-012。
 
-2026-10-02 CommandCode 模型目录端点补正（DEV-20261002-010）：模型目录失败时后端回退到单一内置 DeepSeek；当保存的 Base URL 含 `/chat/completions` 时，目录请求会错误拼成 `/chat/completions/models`。现已剥离 Chat Completions 后缀再请求 `/models`，`tests/test_ai_providers.py` 27 项通过。当前 8765 服务的 Provider DTO 仍只返回 `id`/`label`，而当前源码还会返回安全的 `base_url`/`model`，说明运行实例未加载当前工作树；重启后才能确认 UI 使用修复后的实现。详见下方 DEV-20261002-010。
+2026-10-02 CommandCode 模型目录端点补正（DEV-20261002-010）：模型目录失败时后端回退到单一内置 DeepSeek；当保存的 Base URL 含 `/chat/completions` 时，目录请求会错误拼成 `/chat/completions/models`。现已剥离 Chat Completions 后缀再请求 `/models`，`tests/test_ai_providers.py` 27 项通过。当时 8765 临时验证服务（非默认端口）的 Provider DTO 仍只返回 `id`/`label`，而当前源码还会返回安全的 `base_url`/`model`，说明运行实例未加载当前工作树；重启后才能确认 UI 使用修复后的实现。详见下方 DEV-20261002-010。
 
-2026-10-02 故事资料类型徽标补正（DEV-20261002-009）：按用户指出补改示例人物详情标题旁的“人物”徽标，Figma 节点 `17:5628`/`17:5629` 使用 `#E9F3FF` 底、`#0070DD` 字，6px 圆角、22px 高。前端 build/typecheck 通过，刷新后的 8765 页面已人工确认蓝底蓝字；未运行自动化测试。详见下方 DEV-20261002-009。
+2026-10-02 故事资料类型徽标补正（DEV-20261002-009）：按用户指出补改示例人物详情标题旁的“人物”徽标，Figma 节点 `17:5628`/`17:5629` 使用 `#E9F3FF` 底、`#0070DD` 字，6px 圆角、22px 高。前端 build/typecheck 通过，刷新后的当时 8765 验证页面已人工确认蓝底蓝字；未运行自动化测试。详见下方 DEV-20261002-009。
 
-2026-10-02 Figma 视觉一致性修正（DEV-20261002-007）：已实现本轮能从 Figma 帧与变量确认的背景/边框、对话 metrics、状态行、响应式轨道、图谱/故事/交付和超宽设置排布。人工预览覆盖 1440×900、1032×768、768×1024、390×844、3000×800；用户提出运行页未显示改动后，执行前端 typecheck/build 均通过，新 hash 资源由 8765 返回 200，无需重启后端。未运行自动化测试。深色状态 tint 精确值与 207 文稿标题线仍缺少可复核源稿；492px/500px 冲突继续保留。详见下方 DEV-20261002-007。
+2026-10-02 Figma 视觉一致性修正（DEV-20261002-007）：已实现本轮能从 Figma 帧与变量确认的背景/边框、对话 metrics、状态行、响应式轨道、图谱/故事/交付和超宽设置排布。人工预览覆盖 1440×900、1032×768、768×1024、390×844、3000×800；用户提出运行页未显示改动后，执行前端 typecheck/build 均通过，新 hash 资源由当时 8765 验证服务（非默认端口）返回 200，无需重启后端。未运行自动化测试。深色状态 tint 精确值与 207 文稿标题线仍缺少可复核源稿；492px/500px 冲突继续保留。详见下方 DEV-20261002-007。
 
-2026-10-02 故事资料色彩对齐（DEV-20261002-008）：按用户复核修正人物选中项背景/勾选色和“已确认”徽标；Figma Light 对应 `#E9F3FF`、`#0285FF`、`#E8F5ED`、`#00702D`，徽标 6px 圆角/22px 高；Dark tint 使用精确值 `#27374A`、`#263931`。前端 typecheck/build 通过，8765 新 hash 资源 HTTP 200；刷新后的 1093×1109 故事资料页已人工确认颜色，未运行自动化测试。此记录更正 DEV-007 将深色 tint 列为无 Figma 值的暂记；文稿 207 标题线仍未核实，492px/500px 冲突仍保留。详见下方 DEV-20261002-008。
+2026-10-02 故事资料色彩对齐（DEV-20261002-008）：按用户复核修正人物选中项背景/勾选色和“已确认”徽标；Figma Light 对应 `#E9F3FF`、`#0285FF`、`#E8F5ED`、`#00702D`，徽标 6px 圆角/22px 高；Dark tint 使用精确值 `#27374A`、`#263931`。前端 typecheck/build 通过，当时 8765 验证服务的新 hash 资源 HTTP 200；刷新后的 1093×1109 故事资料页已人工确认颜色，未运行自动化测试。此记录更正 DEV-007 将深色 tint 列为无 Figma 值的暂记；文稿 207 标题线仍未核实，492px/500px 冲突仍保留。详见下方 DEV-20261002-008。
 
-2026-10-02 Figma 实施补齐（DEV-20261002-001）：Provider 选项由独立只读接口提供，设置面改用服务端 Provider 下拉并按选择刷新 Model；项目根布局增加 8px 侧栏间距。前端 32 项与后端路由 3 项聚焦验证通过；390px 与 1440px 浏览器实测 gap 为 8px。服务现运行于 `http://127.0.0.1:8765/`。
+2026-10-02 Figma 实施补齐（DEV-20261002-001）：Provider 选项由独立只读接口提供，设置面改用服务端 Provider 下拉并按选择刷新 Model；项目根布局增加 8px 侧栏间距。前端 32 项与后端路由 3 项聚焦验证通过；390px 与 1440px 浏览器实测 gap 为 8px。当时临时验证服务运行于 `http://127.0.0.1:8765/`（非默认启动端口）。
 
 2026-10-02 模型设置联动修复（DEV-20261002-004）：Provider 下拉返回非敏感 profile 的 Base URL/模型，选择后同步填入并用草稿测试连接；CommandCode 模型目录只列出支持 OpenAI Chat Completions 的型号。聚焦前后端 **48 passed**、typecheck/build 通过，生产浏览器设置用例通过。整套 Browser 为 115 passed / 2 failed；两条失败（1000 文稿打开 P95 365ms、已记录间歇的 novel-workflow 跨项目步骤）与本次设置改动无关，长链隔离复跑仍复现。详见下方 DEV-20261002-004。
 
@@ -7502,7 +7501,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 
 退出条件逐项结论：独立 Provider 清单接口和前端下拉已连通；切换 Provider 时模型目录跟随所选项；8px 侧栏间距在两个目标视口实测。两项实现完成，未宣称全项目 Figma 验收完成。
 
-提交或未提交状态：改动在共享工作树，未暂存、未提交、未推送。StoryIDE 服务已重启并运行于 `127.0.0.1:8765`。
+提交或未提交状态：改动在共享工作树，未暂存、未提交、未推送。当时的临时验证服务已重启并运行于 `127.0.0.1:8765`（非默认启动端口）。
 
 下一步：如果继续 Figma 对齐，先处理状态表仍列出的关系标签、深色图标绑定与预览标题分隔线差距。
 
@@ -7611,7 +7610,7 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 
 实现与人工复核：本轮没有新增或运行自动化测试。在临时源码预览中检查 1440×900、1032×768、768×1024、390×844、3000×800：768px task-only 折叠轨道位于右侧；390px 和打开文稿的分栏轨道留在左侧；普通“已连接”状态不可见，技术诊断仍能从“更多”打开；对话计算样式为 12px/8px/14px 且标题 17px；3000px 设置为三列，无横向溢出。
 
-验证命令 / 环境 / 结果 / 证据：在 `frontend/` 执行 `npm run build`：TypeScript typecheck 通过，Vite 构建成功（1807 modules）；产物 JS 1,400.76 KB，保留既有的 500 KB chunk 提示；postbuild 写入 147 个源码文件摘要。构建后 `http://127.0.0.1:8765/` 返回新资源 `/static/assets/index-nm1oUAuI.js` 与 `/static/assets/index-DjAKM8fV.css`，两个资源均 HTTP 200；后端路由逐请求读取 `frontend/dist/index.html`，没有重启后端。自动化测试未运行。逐帧记录见 [视觉差异盘点](implementation/figma-visual-audit-2026-10-02.md) 及 [实施计划](superpowers/plans/2026-10-02-figma-visual-parity.md)。临时源码预览服务器已停止，临时预览配置已清理。
+验证命令 / 环境 / 结果 / 证据：在 `frontend/` 执行 `npm run build`：TypeScript typecheck 通过，Vite 构建成功（1807 modules）；产物 JS 1,400.76 KB，保留既有的 500 KB chunk 提示；postbuild 写入 147 个源码文件摘要。当时临时验证服务 `http://127.0.0.1:8765/`（非默认端口）返回新资源 `/static/assets/index-nm1oUAuI.js` 与 `/static/assets/index-DjAKM8fV.css`，两个资源均 HTTP 200；后端路由逐请求读取 `frontend/dist/index.html`，没有重启后端。自动化测试未运行。逐帧记录见 [视觉差异盘点](implementation/figma-visual-audit-2026-10-02.md) 及 [实施计划](superpowers/plans/2026-10-02-figma-visual-parity.md)。临时源码预览服务器已停止，临时预览配置已清理。
 
 未做 / 风险 / 阻塞：Figma 证据没有给出可复核的深色状态 tint 精确值，CSS 的 alpha tint 保持现状；本地无 frame 207 源图，未添加 h1/h2 横线。详细帧 102/217 的 492px 与汇总帧 218 的 500px 冲突保留，未硬编码宽度。深色模式未作浏览器人工预览，不能据 token 写入声称深色视觉验收通过。
 
@@ -7619,7 +7618,6 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 
 提交或未提交状态：共享工作树仍有本轮前就存在的大量未提交/未跟踪用户改动；本轮没有暂存、提交、推送或删除既有文件。只清理了本轮新增的临时 Vite 配置与预览标签。
 
-下一步：刷新 8765 当前浏览器页面以加载新 hash 资源；若作者补充 frame 207 源图或 Figma 深色 tint 的具体值，再按证据修订。自动化测试与浏览器门仍未运行。
 
 ### DEV-20261002-008 — 故事资料人物与已确认颜色对齐
 
@@ -7629,13 +7627,13 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 
 改动范围与原因：`StoryPanel` 选中人物项改用 `accent/tint`，勾选图标改用 `accent/default`；`EntityDetailPanel` 只对 `active`（已确认）使用 success 色，其他状态仍用中性色；徽标对齐 Figma 的 22px 高与 6px chip 圆角。`globals.css` 深色 accent/success tint 从半透明色改为 Figma 实值。浅色语义 token 已精确对应设计，无需改写。
 
-实现与人工复核：执行前端构建后在当前 `http://127.0.0.1:8765/` 刷新页面，切到“示例作品”项目，打开故事资料并选择“示例人物”；1093×1109 页面截图确认选中行为浅蓝底、蓝色勾，“已确认”为浅绿底绿色文字。自动化测试未运行。
+实现与人工复核：执行前端构建后在当时的 `http://127.0.0.1:8765/`（非默认端口）验证页面刷新，切到“示例作品”项目，打开故事资料并选择“示例人物”；1093×1109 页面截图确认选中行为浅蓝底、蓝色勾，“已确认”为浅绿底绿色文字。自动化测试未运行。
 
-验证命令 / 环境 / 结果 / 证据：在 `frontend/` 执行 `npm run build`，TypeScript typecheck 通过、Vite 成功构建 1807 modules；产物 JS 1,400.86 KB，仍有既有的 500 KB chunk 提示；postbuild 记录 147 个源码摘要。8765 的 `/` 返回 200，新 JS `/static/assets/index-CHMJoaFV.js` 与 CSS `/static/assets/index-auxZ9ett.css` 均返回 200。`git diff --check` 通过，只有现存 CRLF 转换提示。无须重启后端。
+验证命令 / 环境 / 结果 / 证据：在 `frontend/` 执行 `npm run build`，TypeScript typecheck 通过、Vite 成功构建 1807 modules；产物 JS 1,400.86 KB，仍有既有的 500 KB chunk 提示；postbuild 记录 147 个源码摘要。当时 8765 验证服务的 `/` 返回 200，新 JS `/static/assets/index-CHMJoaFV.js` 与 CSS `/static/assets/index-auxZ9ett.css` 均返回 200。`git diff --check` 通过，只有现存 CRLF 转换提示。无须重启后端。
 
 未做 / 风险 / 阻塞：未运行自动化测试；本次只确认故事资料页对应状态，不声明全部界面像素级验收通过。DEV-007 记录的深色 tint 未核实事项由本记录更正；207 文稿标题线仍待源图，492px/500px Figma 宽度冲突仍保留。
 
-退出条件逐项结论：所指的人物选中项与已确认徽标已按对应 Figma token 修正并在真实 8765 页面核对；工作区保持未提交状态。
+退出条件逐项结论：所指的人物选中项与已确认徽标已按对应 Figma token 修正并在当时的 8765 验证页面核对；工作区保持未提交状态。
 
 提交或未提交状态：保留共享工作树既有修改；本阶段未暂存、提交、推送或删除文件。
 
@@ -7651,11 +7649,11 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 
 实现与人工复核：重新构建后在当前 `http://127.0.0.1:8765/` 加载“示例作品”故事资料并选择“示例人物”。1093×1109 页面截图显示标题旁“人物”为蓝底蓝字；左侧选中条目保持蓝底，“已确认”保持绿底绿字。
 
-验证命令 / 环境 / 结果 / 证据：在 `frontend/` 执行 `npm run build`，TypeScript typecheck 通过、Vite 构建成功（1807 modules），postbuild 写入 147 个源码摘要。`frontend/dist/index.html` 引用 JS `/static/assets/index-Fk3g1iBR.js`，8765 提供该资源 HTTP 200；JS 中 `entity-kind-badge` 包含新 token 类。构建保留既有超过 500 KB chunk 提示。自动化测试未运行；`git diff --check` 退出码 0；无需重启后端。
+验证命令 / 环境 / 结果 / 证据：在 `frontend/` 执行 `npm run build`，TypeScript typecheck 通过、Vite 构建成功（1807 modules），postbuild 写入 147 个源码摘要。`frontend/dist/index.html` 引用 JS `/static/assets/index-Fk3g1iBR.js`，当时的 8765 验证服务提供该资源 HTTP 200；JS 中 `entity-kind-badge` 包含新 token 类。构建保留既有超过 500 KB chunk 提示。自动化测试未运行；`git diff --check` 退出码 0；无需重启后端。
 
 未做 / 风险 / 阻塞：只核对本次指出的类型徽标，不声明全站像素级验收通过；共享工作树已有其他未提交改动。
 
-退出条件逐项结论：故事资料标题旁类型徽标已按 Figma 节点改色并在实际 8765 页面确认。
+退出条件逐项结论：故事资料标题旁类型徽标已按 Figma 节点改色并在当时的 8765 验证页面确认。
 
 提交或未提交状态：未暂存、提交、推送或删除文件；保留共享工作树所有既有改动。
 
@@ -7687,7 +7685,7 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 
 改动范围与原因：新增 `frontend/src/features/story/storyLabels.ts`，关系类型优先取服务端中文别名；旧记录 `located_in_active` 仅在显示时回退为基础类型“位于”，API/数据库值不变。关系创建菜单、关系卡片、关系列表、局部图谱关系筛选共用此标签；关系状态、置信度、内建资料类型与状态、事实和故事线状态改为中文显示，`world_rule` 显示为“世界规则”。服务与 store 保留 `aliases` 字段，写入仍提交稳定 ID。
 
-验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run build` 通过（`tsc --noEmit`、Vite 1808 modules；构建仍有既有 JS chunk >500 kB 警告）。刷新 `http://127.0.0.1:8765/` 并选择“示例作品 → 故事资料 → 示例人物”：浏览器可访问性树显示左栏“世界规则”、关系卡“示例世界 · 位于 · 有效”；关系下拉 18 个类型均为中文，DOM option 的 value 仍是 `romantic`、`located_in` 等稳定 ID。未运行自动化测试。
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run build` 通过（`tsc --noEmit`、Vite 1808 modules；构建仍有既有 JS chunk >500 kB 警告）。刷新当时的 `http://127.0.0.1:8765/`（非默认端口）并选择“示例作品 → 故事资料 → 示例人物”：浏览器可访问性树显示左栏“世界规则”、关系卡“示例世界 · 位于 · 有效”；关系下拉 18 个类型均为中文，DOM option 的 value 仍是 `romantic`、`located_in` 等稳定 ID。未运行自动化测试。
 
 未做 / 风险 / 阻塞：作者自定义类型继续显示其服务端名称；未知关系 ID 回退为“其他关系”，不把内部 ID 暴露给界面。未改后端/API 或数据库，也未重启后端。
 
@@ -7705,7 +7703,7 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 
 改动范围与原因：只读分析，未改任何运行时代码。新增 [后端巨石职责盘点](implementation/backend-monolith-inventory.md)，按 AST 结构、静态 import 图、方法级外部调用面与近似关键词分类，盘点 12 个候选模块：`story_state.py`（7887 行 / 199 方法 / 24 表 / 44 importer / 116 处文档锚点）、`agent_store.py`（7208 行 / 148 方法 / 20 表 / 11 importer）、`agent_service.py`（3869 行，`_run_turn` 单方法 870 行）、`story_knowledge.py`（4027 行，89 个顶层函数，另有 602 行的 `sync_story_rule_documents` 内嵌 5 个闭包）、`ai.py`、`utils.py` 等。登记三条硬约束（事务与 schema owner 不可拆；DDL 已分 `story_state._initialize` / `story_schema` / `agent_store._initialize_task_schema` 三处共 58 张表；`story_state` 44 个 importer 必须保留同名 facade），并给出 `utils.py` → `story_knowledge.py` → `ai.py` → `agent_store.py` → `agent_service.py` → `story_state.py` 的建议顺序与每步 RED 守卫。工具脚本留在未提交的 `.scratch/`（`monolith_inventory.py`、`monolith_methods.py`、`classify_contexts.py`、`importers.py`），未纳入任何门。
 
-验证命令 / 环境 / 结果 / 证据：项目 venv 在 Windows 上为 `.venv/Scripts/python.exe`（AGENTS.md 记的 `.venv/bin/python` 在本机不存在）。`.venv/Scripts/python.exe scripts/docs_anchor_check.py docs/implementation/backend-monolith-inventory.md` → **锚点总数 0**（首版有 2 格裸路径加行号引用，已改为“第 N 行”表述）；`git diff --check -- docs/implementation/backend-monolith-inventory.md` 退出码 0。取证哈希在文档 §0 锁定（`story_state.py` `a3d1892c9e46…`、`agent_store.py` `a5e88533f960…`、`agent_service.py` `f05f304f7ccb…`、`story_knowledge.py` `267bc5f3cb6d…`、`ai.py` `25431c3e0526…`、`utils.py` `beee33e01fd7…`）。本轮**未运行任何测试**：只读盘点无行为改动，且树内有并发写入者与运行中的 8765 服务。
+验证命令 / 环境 / 结果 / 证据：项目 venv 在 Windows 上为 `.venv/Scripts/python.exe`（AGENTS.md 记的 `.venv/bin/python` 在本机不存在）。`.venv/Scripts/python.exe scripts/docs_anchor_check.py docs/implementation/backend-monolith-inventory.md` → **锚点总数 0**（首版有 2 格裸路径加行号引用，已改为“第 N 行”表述）；`git diff --check -- docs/implementation/backend-monolith-inventory.md` 退出码 0。取证哈希在文档 §0 锁定（`story_state.py` `a3d1892c9e46…`、`agent_store.py` `a5e88533f960…`、`agent_service.py` `f05f304f7ccb…`、`story_knowledge.py` `267bc5f3cb6d…`、`ai.py` `25431c3e0526…`、`utils.py` `beee33e01fd7…`）。本轮**未运行任何测试**：只读盘点无行为改动，且树内有并发写入者与当时运行中的 8765 验证服务（非默认端口）。
 
 未做 / 风险 / 阻塞：未改运行时代码、未跑测试、未读取或写入真实 `data/.storyide/`、未使用真实 Provider。盘点期间检测到并发写入者改动 `backend/ai.py`、`tests/test_ai_providers.py`、`docs/DEVELOPMENT.md`、前端若干文件，以及运行服务写入真实 vault；文档所有数字以 §0 的 sha256 版本为准，重跑前需重新取哈希。**更正**：上一轮口头估算称“382 条变异锚点会整批失效”，实测变异电池 382 条 entry 中只有 37 条引用 backend 路径字面量，本盘点对象命中 `story_state` 4、`agent_store` 4、`story_rag` 1，`agent_service`/`story_knowledge`/`ai`/`utils` 为 0；主要成本是文档锚点与 importer/facade，以盘点文档 §4 为准。
 
@@ -8090,7 +8088,7 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 - `npm --prefix frontend run build` → exit 0，Vite 转换 1808 个模块；产物 JS 为 1427.86 kB，保留已有的单 chunk 超过 500 kB 提示。
 - 项目虚拟环境命令 `.venv/Scripts/python.exe -m py_compile backend/story_state.py backend/http/routers/story_records.py` 曾失败：`uv trampoline failed to spawn Python child process / permission denied (os error 5)`。改用工作区捆绑 Python 对 `backend/story_state.py`、`backend/story_cognition_repository.py`、`backend/http/routers/story_records.py` 执行内存 `compile()` → 3 个源文件全部通过。
 - `git diff --check` → exit 0；Git 输出 LF/CRLF 转换提示，没有空白错误。
-- 本机 `http://127.0.0.1:8765/` 服务正在运行。浏览器中打开现有项目的示例人物详情，核对关系类型、状态、置信度、可见性选项为中文，且事实、披露、人物认知表单与故事线导航均可见；所有打开的表单均取消，没有写入项目资料。页面控制台错误列表为空。
+- 当时本机 `http://127.0.0.1:8765/` 临时验证服务正在运行（非默认端口）。浏览器中打开现有项目的示例人物详情，核对关系类型、状态、置信度、可见性选项为中文，且事实、披露、人物认知表单与故事线导航均可见；所有打开的表单均取消，没有写入项目资料。页面控制台错误列表为空。
 - 未运行自动化测试，符合本次执行计划约束。当前样例项目没有故事线或章节记录，因此只能核对章节按钮能打开故事线面，不能在现有数据上验证某条故事线的章节修改。
 
 未做 / 风险 / 阻塞：无实现阻塞；故事线的线程级编辑路径没有可用样例记录供浏览器交互核对。共享工作树仍含模块拆分及其他在制更改，本次未触碰无关更改。
@@ -8102,17 +8100,16 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 日期 / 实施者：2026-10-03 / Codex
 依据 / 决策 ID：用户指出“登记披露、登记一条关系等按钮”需要对齐，并使用“新建资料”的颜色。
 改动范围与原因：关系、披露、人物认知、事实四个新增入口改为 `primary` 变体；关系入口移至区块标题行，与其他新增入口共用右侧对齐；表单内保存/取消和既有编辑动作保持原样。
-验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run build` → exit 0，内含 TypeScript typecheck，Vite 转换 1808 个模块；单 JS chunk >500 kB 提示仍存在。`http://127.0.0.1:8765/` → HTTP 200，返回新资源 `index-BXZ1Qrji.css` / `index-Dft3wYyT.js`。未运行自动化测试；当前浏览器标签无法由控制接口绑定，未做页面截图复核。
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run build` → exit 0，内含 TypeScript typecheck，Vite 转换 1808 个模块；单 JS chunk >500 kB 提示仍存在。当时 `http://127.0.0.1:8765/`（非默认端口）→ HTTP 200，返回新资源 `index-BXZ1Qrji.css` / `index-Dft3wYyT.js`。未运行自动化测试；当前浏览器标签无法由控制接口绑定，未做页面截图复核。
 未做 / 风险 / 阻塞：需要刷新当前浏览器页面才能加载新构建；无代码实现阻塞。
 退出条件逐项结论：四个登记入口使用同一主按钮颜色，并在对应标题行右侧对齐；构建通过。运行页面的视觉复核待刷新浏览器后完成。
 提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
-下一步：刷新 `http://127.0.0.1:8765/` 核对当前故事资料详情。
 
 ### DEV-20261003-003 — 故事资料登记入口改为蓝色文字操作
 日期 / 实施者：2026-10-03 / Codex
 依据 / 决策 ID：用户复核 DEV-20261003-002 后指出实心按钮样式观感不佳，要求取消按钮框并将文字改为蓝色。
 改动范围与原因：关系、披露、人物认知、事实新增入口改用 quiet 按钮变体；去除 hover 底色，以 `accent-ink` token 显示蓝字；保留此前对齐的区块标题行布局，并保留键盘焦点环。编辑、保存、取消操作不变。
-验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run build` → exit 0，内含 TypeScript typecheck，Vite 转换 1808 个模块；JS chunk >500 kB 提示仍存在。`http://127.0.0.1:8765/` 返回 HTTP 200，新资源为 `index-hmP3B_rC.css` / `index-Hx4xml0q.js`。在 820px 宽的 StoryIDE 浏览器中刷新并打开“示例作品 → 故事资料 → 示例人物”；DOM computed style 显示四个登记按钮均为透明背景、0px 边框、`accent-ink` 文字，右边缘均为 799px；截图复核确认无按钮底框且字为蓝色。未运行自动化测试。
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run build` → exit 0，内含 TypeScript typecheck，Vite 转换 1808 个模块；JS chunk >500 kB 提示仍存在。当时 `http://127.0.0.1:8765/`（非默认端口）返回 HTTP 200，新资源为 `index-hmP3B_rC.css` / `index-Hx4xml0q.js`。在 820px 宽的 StoryIDE 浏览器中刷新并打开“示例作品 → 故事资料 → 示例人物”；DOM computed style 显示四个登记按钮均为透明背景、0px 边框、`accent-ink` 文字，右边缘均为 799px；截图复核确认无按钮底框且字为蓝色。未运行自动化测试。
 未做 / 风险 / 阻塞：单个 JS chunk 仍超过 500 kB 建议线，为既有构建提示；无本次实现阻塞。
 退出条件逐项结论：四个登记入口均无可见按钮底框、使用蓝色文字，且与各自区块标题同行、右边缘对齐；前端构建与 live 页面视觉复核通过。未宣称自动化测试通过。
 提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
@@ -8142,7 +8139,7 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 日期 / 实施者：2026-10-03 / Codex
 依据 / 决策 ID：用户问箭头后的文字是否应加粗并要求对照 Figma；随后要求“在故事线中管理章节关联”和“打开故事线”按当前项目“登记披露”的样式并对齐。
 改动范围与原因：Figma 204 详情根节点 `17:5625` 的四行标签节点 `17:5654`、`17:5661`、`17:5668`、`17:5675` 使用 Noto Sans SC Regular 13px/400、`text/primary`；数量与补充值节点 `17:5655–5656`、`17:5662–5663`、`17:5669–5670`、`17:5676–5677` 使用 Regular 11px/400、`text/tertiary`。所以这些文字不应加粗；前端将标签改回主文字色、值调整到 11px/三级文字色。新增共用 `STORY_SECTION_ACTION_CLASS`，原登记操作继续用同一常量；两个故事线入口（以及同一行的具体故事线编辑入口）复用“登记披露”的 quiet 蓝字、透明常态边框、hover 边框/底色与焦点环样式。值占据弹性空间，按钮靠右对齐。
-验证命令 / 环境 / 结果 / 证据：先运行 `npm --prefix frontend test -- src/features/story/StoryPanel.test.tsx -t "matches the story data action style and right-aligns storyline links"`，新增用例因按钮样式不一致按预期失败；修正后同命令 **1 passed / 62 skipped**。`npm --prefix frontend test -- src/design/typography.test.ts` → **4 passed**。`npm --prefix frontend run build` → exit 0，内含 TypeScript typecheck，Vite 转换 1809 个模块；既有 JS chunk >500 kB 提示保留。8765 页面刷新后在 749×1057 页面截图核对，三个入口右边缘对齐；辅助入口呈蓝字、常态无边框。全量 `npm --prefix frontend test -- src/features/story/StoryPanel.test.tsx --reporter=dot` → exit 1（56 passed、7 failed、8 errors）；失败断言仍要求英文内部值 `friend`、`ended`、`allied`、`active`、`disputed`、`resolved`，另有未配置返回值的 `fetchEntity` mock 抛错，与本次字号和按钮类无关。
+验证命令 / 环境 / 结果 / 证据：先运行 `npm --prefix frontend test -- src/features/story/StoryPanel.test.tsx -t "matches the story data action style and right-aligns storyline links"`，新增用例因按钮样式不一致按预期失败；修正后同命令 **1 passed / 62 skipped**。`npm --prefix frontend test -- src/design/typography.test.ts` → **4 passed**。`npm --prefix frontend run build` → exit 0，内含 TypeScript typecheck，Vite 转换 1809 个模块；既有 JS chunk >500 kB 提示保留。当时 8765 验证页面刷新后在 749×1057 页面截图核对，三个入口右边缘对齐；辅助入口呈蓝字、常态无边框。全量 `npm --prefix frontend test -- src/features/story/StoryPanel.test.tsx --reporter=dot` → exit 1（56 passed、7 failed、8 errors）；失败断言仍要求英文内部值 `friend`、`ended`、`allied`、`active`、`disputed`、`resolved`，另有未配置返回值的 `fetchEntity` mock 抛错，与本次字号和按钮类无关。
 未做 / 风险 / 阻塞：未修复 StoryPanel 现有英文枚举断言与读取 mock 错误；本次不扩大到其测试夹具或枚举展示。bundle 大小提示仍存在。
 退出条件逐项结论：Figma 字重已核实为常规；标签/数值层级与源稿一致；指定故事线入口与当前登记操作共用样式并在实时页面右对齐；新增定向测试与构建通过。StoryPanel 全文件未通过，不宣称其回归通过。
 提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
@@ -8152,7 +8149,7 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 日期 / 实施者：2026-10-03 / Codex
 依据 / 决策 ID：用户要求将“返回人物与地点”改名“返回”并移至“故事资料”标题前，同时把搜索框折叠为图标；沿用此前建立的“故事资料 · 当前前端对齐”Figma 帧。
 改动范围与原因：StoryPanel 在查看/新建资料时于主标题前显示统一返回入口；移除详情卡头和新建卡头的重复长标签。工具栏搜索默认显示搜索图标，点击后展开输入框，回车执行搜索、Esc 收起并把焦点还给图标。同步更新 Figma 帧 `76:294`：返回按钮、资料头部内容重排，工具栏过滤/刷新/搜索图标靠拢新建操作；搜索图标描边绑定现有 `text/secondary` 变量。
-验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit 0；`npm --prefix frontend run build` → exit 0（Vite 转换 1809 个模块，仍显示既有单 chunk >500 kB 提示）。8765 页面刷新到“示例作品 → 故事资料 → 示例人物”后，截图确认返回在标题前、搜索默认为图标；点击搜索图标后 AX 显示搜索字段，点击关闭后字段收起。Figma `76:294` 预览与前端头部布局一致。自动化测试未运行。
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit 0；`npm --prefix frontend run build` → exit 0（Vite 转换 1809 个模块，仍显示既有单 chunk >500 kB 提示）。当时 8765 验证页面刷新到“示例作品 → 故事资料 → 示例人物”后，截图确认返回在标题前、搜索默认为图标；点击搜索图标后 AX 显示搜索字段，点击关闭后字段收起。Figma `76:294` 预览与前端头部布局一致。自动化测试未运行。
 未做 / 风险 / 阻塞：未执行自动化测试；现有构建 chunk 大小提示保留，与本次布局改动无关；无本次实现阻塞。
 退出条件逐项结论：返回文案及位置、搜索图标折叠与展开交互、Figma 对齐帧均已核实；TypeScript 检查和生产构建通过。不宣称自动化测试通过。
 提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
@@ -8162,7 +8159,7 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 日期 / 实施者：2026-10-03 / Codex
 依据 / 决策 ID：作者批准 Figma 提案帧 `78:400` 后要求实施，并追问宽屏适配；按已确认设计一并覆盖窄屏、常规工作区和 2xl 宽屏。
 改动范围与原因：四类关联统计按窄屏单列、常规宽度两列、2xl 四列排列；移除重复的“关联明细（可编辑）”总标题并把分隔线移到首个可编辑分组；新增“知情与披露”分组，将可见性与披露卡片并列显示，保留加载/错误状态、名单管理、登记与编辑表单；长篇隐私及故事轴说明改用键盘可操作的原生展开区，所有说明仍可完整读取。未改接口、状态归属或资料数据。
-验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit 0。`npm --prefix frontend run build` → exit 0，Vite 转换 1809 个模块；既有单 JS chunk 大于 500 kB 提示仍在（1429.52 kB，gzip 440.96 kB）。浏览器 `http://127.0.0.1:8765/` 在 749px 视口恢复后无页面横向溢出，统计区和规则卡片均为两列；1600px 宽屏实测统计区为四列（每列约 283px）、规则卡片为两列（每卡约 567px），文档宽度仍为 1600px；560px 窄屏两组内容均堆叠为单列，所有卡片节点无横向溢出。AX 树确认所有资料操作与状态仍在；展开说明后原规则文案可读，Space/Enter 可折叠或展开。`git diff --check` → 无空白错误。未新增或运行自动化测试。
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit 0。`npm --prefix frontend run build` → exit 0，Vite 转换 1809 个模块；既有单 JS chunk 大于 500 kB 提示仍在（1429.52 kB，gzip 440.96 kB）。当时的临时验证服务 `http://127.0.0.1:8765/`（非默认端口）在 749px 视口恢复后无页面横向溢出，统计区和规则卡片均为两列；1600px 宽屏实测统计区为四列（每列约 283px）、规则卡片为两列（每卡约 567px），文档宽度仍为 1600px；560px 窄屏两组内容均堆叠为单列，所有卡片节点无横向溢出。AX 树确认所有资料操作与状态仍在；展开说明后原规则文案可读，Space/Enter 可折叠或展开。`git diff --check` → 无空白错误。未新增或运行自动化测试。
 未做 / 风险 / 阻塞：生产构建保留既有的大 JS chunk 体积提示；本次实现无阻塞。
 退出条件逐项结论：信息分组、两列常规布局、2xl 四列统计、窄屏堆叠、完整解释文本和原有可编辑操作均已实现；类型检查、构建及浏览器响应式复核通过。未宣称自动化测试通过。
 提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
@@ -8192,7 +8189,7 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 日期 / 实施者：2026-10-03 / Codex
 依据 / 决策 ID：TODO-016 阶段 C；作者希望人物稳定设定可分项维护，同时事实、时点、认知和披露仍由各自模块负责。
 改动范围与原因：新增六个可空人物字段的纯规则、独立 profile repository/schema、Markdown mapper、单独同步协调器、专用 GET/PATCH transport 与 `character-profile/` 编辑器；档案与 entity revision CAS 在同一事务，旧 summary 不自动拆分或覆盖。Entity detail 只挂载编辑器并接入保存回调。
-验证命令 / 环境 / 结果 / 证据：`.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --basetemp .scratch\pytest-author-story-materials-final tests\test_story_character_profile.py tests\test_story_character_profile_api.py tests\test_story_character_profile_markdown.py` → 7 passed。8765 重启后 OpenAPI 已加载 GET/PATCH profile route，选定 live 项目中的示例人物详情可读取空档案，字段表单在当前工作区呈两列且无横向溢出；没有保存示例或更改作者资料。前端聚焦结果见 DEV-013。
+验证命令 / 环境 / 结果 / 证据：`.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --basetemp .scratch\pytest-author-story-materials-final tests\test_story_character_profile.py tests\test_story_character_profile_api.py tests\test_story_character_profile_markdown.py` → 7 passed。当时 8765 临时验证实例重启后 OpenAPI 已加载 GET/PATCH profile route，选定 live 项目中的示例人物详情可读取空档案，字段表单在当前工作区呈两列且无横向溢出；没有保存示例或更改作者资料。前端聚焦结果见 DEV-013。
 未做 / 风险 / 阻塞：完整 `tests/test_story_api.py` 未运行，原因见 DEV-010；已有简介中的“性格/喜好/目标”不自动迁移，需作者自行确认后填写。
 退出条件逐项结论：空字段清理、长度/类型规则、非人物拒绝、项目隔离、CAS、Markdown 往返和旧 summary 保留聚焦用例通过；档案与事实/关系/认知/披露职责分离。
 提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
@@ -8203,7 +8200,7 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 依据 / 决策 ID：TODO-016 阶段 D；作者要求故事资料能按作者指定时点核对关系状态、相关事件和原文依据；缺失顺序与证据必须保持未知。
 改动范围与原因：增加纯只读 `story_timeline_projection.py`、专用 timeline GET route、typed service 和 `entity-timeline/` 前端模块。投影组合既有位置、关系阶段、事件、事实及证据；设定数量上限和截断标记，区分计划/已发生、未标时点和无证据；不新增事实存储，也不推断正文顺序。详情页仅传实体/项目 ID 并挂载组件。
 验证命令 / 环境 / 结果 / 证据：最终后端命令 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --basetemp .scratch\pytest-author-story-materials-final tests\test_story_timeline_projection.py tests\test_story_timeline_api.py tests\test_story_character_profile.py tests\test_story_character_profile_markdown.py tests\test_story_character_profile_api.py tests\test_story_relation_type_catalog.py tests\test_story_relation_type_api.py tests\test_story_relation_type_markdown.py tests\test_story_world_rule_ownership.py tests\test_story_world_rule_markdown.py tests\test_story_world_rule_api.py tests\test_story_rule_sync_projection.py tests\test_story_state.py` → 43 passed。`npm --prefix frontend test -- src/features/story/character-profile/CharacterProfileEditor.test.tsx src/features/story/relation-types/RelationTypeManager.test.tsx src/features/story/relation-types/relationTypeAvailability.test.ts src/features/story/world-rule/WorldRuleBindingSection.test.tsx src/features/story/entity-timeline/evidencePresentation.test.ts src/features/story/entity-timeline/EntityTimelineSection.test.tsx src/services/story.test.ts` → 61 passed；`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` → exit 0。获准本机网络运行的 `$env:STORYIDE_PYTHON = '<REPO>\.venv\Scripts\python.exe'; npm --prefix frontend run test:browser -- browser-tests/entity-timeline.spec.ts` → 1 passed；使用临时 vault，覆盖键盘时点选择、未知顺序、API 与 560/1600px 无横向溢出。build 保留既有 >500 kB JS chunk 提示。
-未做 / 风险 / 阻塞：完整 `tests/test_story_api.py` 未运行，Windows TestClient asyncio socketpair 挂起，新增 handler 由直接路由测试覆盖；关系目录和世界归属未额外做 live 手工复核。8765 OpenAPI timeline route 已加载；browser gate 使用临时 vault。未运行真实 Provider canary。
+未做 / 风险 / 阻塞：完整 `tests/test_story_api.py` 未运行，Windows TestClient asyncio socketpair 挂起，新增 handler 由直接路由测试覆盖；关系目录和世界归属未额外做 live 手工复核。当时 8765 临时验证实例的 OpenAPI timeline route 已加载；browser gate 使用临时 vault。未运行真实 Provider canary。
 退出条件逐项结论：关系类型、世界归属、人物档案、时点/证据四阶段的聚焦后端回归 43 项、前端回归 61 项、typecheck/build 和隔离浏览器用例通过。计划和开发档案均记录边界；完整 API suite 的环境限制单独保留，不宣称通过。
 提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
 下一步：无计划内实现步骤；如需完整 Story API TestClient 复验，待 Windows asyncio 环境阻塞消失后补跑。
@@ -8212,7 +8209,7 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 日期 / 实施者：2026-10-03 / Codex
 依据 / 决策 ID：作者要求模块职责保持清楚；只读代码审查指出 Store facade 仍含关系业务校验、通用 Markdown writer 承担世界归属同步，并发现关系类型接口对非 iterable 字段会产生未捕获 `TypeError`。
 改动范围与原因：新增 `story_relationship_validation.py`，将 relationship 状态、方向、时点和端点校验从 `StoryStateStore` 方法移出，facade 保留同签名委托；新增 `story_world_rule_sync.py`，接管 Markdown 世界归属解析/更新和 linked-document CAS 写入，HTTP route 委托该模块，并从通用 `process_entity` 只调用专责归属同步操作。`story_record_markdown.py` 不再定义世界归属更新用例。关系类型纯规则拒绝字符串、映射及非 iterable 的别名/端点集合并返回 `StoryStateError`，API 返回 400。
-验证命令 / 环境 / 结果 / 证据：先运行聚焦红测 5 项 → 5 failed，两个专责模块不存在，三个标量字段分别重现 `TypeError`。修正一处测试调用参数后，focused route/module 测试 → 9 passed。最终后端命令（包含关系/世界归属/profile/timeline、StoryState 和 `test_story_knowledge_split_contract.py`）→ **171 passed**；前端聚焦 **61 passed**；`npm --prefix frontend run build`（含 typecheck）→ exit 0，1816 modules；获准本机网络的临时 vault Playwright timeline 用例 → 1 passed，覆盖键盘选择和 560/1600px 布局。build 保留单 chunk >500 kB 提示。8765 已按既有授权重启；`/openapi.json` 返回 200，确认 profile 与 timeline 路由已加载。`.venv\Scripts\python.exe scripts\docs_anchor_check.py` → exit 0，2848 anchors：715 OK、404 无从判断、1729 上游不可核对；`git diff --check` → exit 0，仅有 Git LF/CRLF 提示。
+验证命令 / 环境 / 结果 / 证据：先运行聚焦红测 5 项 → 5 failed，两个专责模块不存在，三个标量字段分别重现 `TypeError`。修正一处测试调用参数后，focused route/module 测试 → 9 passed。最终后端命令（包含关系/世界归属/profile/timeline、StoryState 和 `test_story_knowledge_split_contract.py`）→ **171 passed**；前端聚焦 **61 passed**；`npm --prefix frontend run build`（含 typecheck）→ exit 0，1816 modules；获准本机网络的临时 vault Playwright timeline 用例 → 1 passed，覆盖键盘选择和 560/1600px 布局。build 保留单 chunk >500 kB 提示。当时 8765 临时验证实例已按既有授权重启；`/openapi.json` 返回 200，确认 profile 与 timeline 路由已加载。`.venv\Scripts\python.exe scripts\docs_anchor_check.py` → exit 0，2848 anchors：715 OK、404 无从判断、1729 上游不可核对；`git diff --check` → exit 0，仅有 Git LF/CRLF 提示。
 未做 / 风险 / 阻塞：完整 `tests/test_story_api.py` 仍因 Windows asyncio TestClient socketpair 挂起未运行；新增 API 用直接路由测试覆盖。关系目录和世界规则绑定未额外做 live 手工复核。未运行真实 Provider canary。
 退出条件逐项结论：Facade 对关系校验只做委托；世界归属写入与 Markdown 同步位于专责模块；目录字段坏形状映射为客户端校验错误；覆盖红绿测试与合并领域回归通过；服务重启后确认新增 API 路由已加载；文档锚点和补丁差异门通过。完整 Story API suite 与关系目录/世界绑定 live 手工复核仍按上述边界标记为未验证。
 提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
@@ -8223,7 +8220,7 @@ RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生
 依据 / 决策 ID：用户指出资料更多菜单缺少删除，并确认“全部都删”；按模块职责清晰的既有要求将引用清理由独立 repository 承担。
 改动范围与原因：统一详情“更多”菜单为所有 entity 类型提供确认删除；专用 `entity-deletion/` feature 负责交互、revision/CAS 请求、拒绝/未知结果处理和核对恢复，详情面板只挂载，StoryPanel 在成功后刷新筛选列表并恢复焦点。新增 `story_entity_reference_repository.py` 按 `project_id` 清理目标实体、其关系/事实的 cognition、disclosure、visibility grant、asset 挂载引用；删除人物时清除把它作为披露受众的引用。既有 Markdown 删除协调器继续负责资料块，实体 repository 负责单事务的旁表清理；世界规则归属保留独立模型。删除资料及附属关系/事实和故事线成员，但保留章节正文和媒体文件；仍绑定规则的世界在任何依赖删除或 Markdown 写入前拒绝删除。
 验证命令 / 环境 / 结果 / 证据：后端聚焦删除、回滚、归属、实体仓储和 CAS 回归 → **21 passed**。`npm --prefix frontend test -- story.test.ts EntityDeletionAction.test.tsx` → **97 passed**；`npm --prefix frontend test -- StoryPanel.test.tsx -t 'returns to the refreshed project entity list after confirming deletion'` → **1 passed**。`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` → exit 0；build 保留既有大 JS chunk 体积提示。`git diff --check` → 无空白错误，仅有工作树 LF/CRLF 提示。
-未做 / 风险 / 阻塞：全量 `StoryPanel.test.tsx` → 7 failed、8 unhandled errors；单独复现的首个旧断言要求内部枚举 `friend`，而现实现显示本地化“朋友”，与删除接线无关。较大的 `tests/test_story_surfaces.py` 集合运行 90 秒后仍停留在 11 个进度点、无 pytest 汇总或诊断，已中断；本轮精确聚焦后端集合通过。未在持久化的 `127.0.0.1:8765` 作者数据上执行删除，使用组件和面板回归覆盖交互及刷新。
+未做 / 风险 / 阻塞：全量 `StoryPanel.test.tsx` → 7 failed、8 unhandled errors；单独复现的首个旧断言要求内部枚举 `friend`，而现实现显示本地化“朋友”，与删除接线无关。较大的 `tests/test_story_surfaces.py` 集合运行 90 秒后仍停留在 11 个进度点、无 pytest 汇总或诊断，已中断；本轮精确聚焦后端集合通过。未在持久化的当时 `127.0.0.1:8765`（非默认端口）作者数据上执行删除，使用组件和面板回归覆盖交互及刷新。
 退出条件逐项结论：全部 entity 类型共用菜单可发起删除；删除副作用按项目隔离且受 revision CAS 保护；旁表引用、披露受众、关系/事实和故事线依赖被清理；媒体与章节正文保留；world 规则绑定保护、确认/取消、未知结果核对和删除后焦点恢复均由聚焦实现/回归覆盖。完整 StoryPanel 与宽后端 suite 不通过/未完成的部分如上单独记录，不宣称全量通过。
 提交或未提交状态：共享工作树未暂存、提交或推送；保留其他既有改动。
 下一步：无计划内实现步骤；如需清理 StoryPanel 旧枚举断言或复跑宽后端 suite，应作为独立测试债务处理。
@@ -8307,7 +8304,7 @@ $env:PYTHONPATH = 'tests'
 依据 / 决策 ID：作者要求把原“规则范围、限制与例外”改为“简介”，并补充规则设定；按已确认设计说明与实施计划执行，保持世界归属和结构化设定分属独立模块。
 改动范围与原因：`world_rule.summary` 仍是简介，不拆分旧文本。新增项目隔离、revision CAS 的四字段 profile（适用范围、生效条件、规则效果、限制与例外），独立 rules/repository/schema/sync/API、Markdown 字段映射和 React 编辑器。规则 Markdown 子项按缩进导入，不含字段的旧规则保持不变；超长字段在实体 mutation 前拒绝，避免留下半创建条目。GUI 更新会清除整个 Markdown 规则块内的旧 owner/profile 字段，保留作者未知子项。世界规则详情挂载专用编辑器与既有所属世界设置，并隐藏通用关联、章节/故事线、事实、时点、知情/披露、人物认知和人物关联区块。审查修复了超长导入导致半创建、revision 更新覆盖脏草稿、分隔的旧 Markdown 字段残留，并加入版本冲突后的显式重基线操作。未改 `frontend/dist`。
 验证命令 / 环境 / 结果 / 证据：先写测试并观察 RED：profile repository/API/Markdown 的缺失行为失败；额外边界用例分别暴露超长 Markdown 导入半创建、实体 revision 改变覆盖前端草稿、未知嵌套子项后的旧设定字段残留、版本冲突后无恢复路径。修正后 `.venv\Scripts\python.exe -m pytest -q tests/test_story_world_rule_profile.py tests/test_story_world_rule_profile_api.py tests/test_story_world_rule_profile_markdown.py tests/test_story_world_rule_ownership.py tests/test_story_world_rule_markdown.py tests/test_story_world_rule_api.py tests/test_story_character_profile.py tests/test_story_character_profile_api.py tests/test_story_character_profile_markdown.py tests/test_story_relation_type_catalog.py tests/test_story_relation_type_api.py tests/test_story_relation_type_markdown.py tests/test_story_rule_identity_sync.py tests/test_story_entry_identity.py tests/test_story_knowledge_cas.py -k "not test_an_http_delete_requires_a_token_that_actually_moves" --basetemp=.scratch/world-rule-profile-final-backend-clean` → **79 passed、1 deselected**。不带排除项的同套件运行停在 `tests/test_story_knowledge_cas.py::test_an_http_delete_requires_a_token_that_actually_moves` 超过 60 秒；该 HTTP/TestClient 测试按仓库 Windows asyncio socketpair 挂起限制排除，不算通过。前端聚焦命令（WorldRuleProfileEditor、WorldRuleBindingSection、story service、StoryPanel 的 world_rule 项）→ **13 passed、112 skipped**；`npm --prefix frontend run typecheck` → exit 0；临时 `vite build --outDir ..\.scratch\world-rule-profile-dist-final-3` 及正式 `npm --prefix frontend run build` 均成功，1820 modules、现有 >500 kB chunk 提示；正式构建更新忽略目录 `frontend/dist` 并记录 168 个源文件摘要。WorldRuleProfileEditor 专项测试 4 passed；profile service 409 detail code 回归 1 passed，验证冲突后读取最新 profile 并提供显式“使用最新版本并保留草稿”重基线操作。`npm --prefix frontend test -- --reporter=dot` → **9 failed、889 passed、10 个未处理错误**：失败位于 `App.test.tsx` provider status、`token-guard.test.ts` 的既有颜色类引用和 `StoryPanel.test.tsx` 关系/事实/故事线旧断言与 mock；新增 world-rule profile 专项断言均通过。只读代码复审 Critical/Important/Minor 均无发现。`git diff --check` → exit 0（仅 Git LF/CRLF 警告）。
-未做 / 风险 / 阻塞：测试均使用隔离临时 vault，未写入作者真实项目。已按此前重启授权尝试用 `.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765 --reload` 启动；沙箱和提升执行均因 `WinError 10013` 拒绝绑定 socket，进程退出。浏览器可打开刷新后的 `/` 工作区，但没有进入 world_rule 并验证表单或 API；直接浏览 `/openapi.json` 被浏览器拦截（`net::ERR_BLOCKED_BY_CLIENT`），不能据此确认服务是否加载新 route。前端全量测试失败和一个 Windows HTTP/TestClient 挂起仍未解决。当前 main 有两个本地 ahead commits；共享工作树另含手写规则身份同步的未提交工作和 `.pi/`、`.scratch/`，均保留，本轮没有暂存或提交。
+未做 / 风险 / 阻塞：测试均使用隔离临时 vault，未写入作者真实项目。已按此前重启授权尝试在临时验证端口 8765（非默认端口）启动 `.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765 --reload`；沙箱和提升执行均因 `WinError 10013` 拒绝绑定 socket，进程退出。浏览器可打开刷新后的 `/` 工作区，但没有进入 world_rule 并验证表单或 API；直接浏览 `/openapi.json` 被浏览器拦截（`net::ERR_BLOCKED_BY_CLIENT`），不能据此确认服务是否加载新 route。前端全量测试失败和一个 Windows HTTP/TestClient 挂起仍未解决。当前 main 有两个本地 ahead commits；共享工作树另含手写规则身份同步的未提交工作和 `.pi/`、`.scratch/`，均保留，本轮没有暂存或提交。
 退出条件逐项结论：简介标签、profile 字段校验/项目隔离/CAS、API、Markdown 往返与清理、world_rule 专属页面组成已实施；前端专项验证、类型检查和生产构建通过。整套前端回归和一个 Windows HTTP/TestClient 回归未通过或未能完成，因此只记实现与定向验收完成，不宣称整个仓库回归验收通过。
 提交或未提交状态：所有本轮改动均未暂存、提交或推送；与共享工作树既有改动共同留在 `main`。
 下一步：独立处理上述全量前端失败和 Windows HTTP/TestClient 挂起；其余世界规则 profile 实施步骤完成。
@@ -8681,7 +8678,7 @@ $env:PYTHONPATH = 'tests'
 
 改动范围与原因：缺 POV 时，历史过滤原先连作者/Agent 的纯文本对话也一并清空，导致“按刚才的设定来”失去指代；现在保留可读对话文本，删除工具调用/工具结果，并将历史工具范围裁剪继续记入 `history_scope`。待处理卡片以前对所有 kind 显示“拒绝/批准”，但 `ask_user_question` 实际要求 `answer`，服务端会拒绝这类批准请求；现在问题显示文本回答/选项控件，真正审批逐项传送 interaction_id、tool_call_id 和版本，操作失败在原卡片旁显示。用户消息/Agent 文本只作为会话对话延续，不放宽故事资料工具的 POV 限制。
 
-验证命令 / 环境 / 结果 / 证据：Windows 项目 venv Python 3.12；历史范围先有 RED（新用例遇到空历史），实现后 `tests/test_agent_history_scope.py` **9 passed**。`npm --prefix frontend test -- --run src/features/agent/Timeline.test.tsx` **34 passed**；`npm --prefix frontend test -- --run src/services/agent.test.ts` **56 passed**；`tests/agent_runtime/test_interaction_wire_contract.py` **9 passed**；`tests/test_agent_rebuild.py -k question` **2 passed /34 deselected**；`tests/test_agent_durability.py::test_multiple_deferred_questions_resolve_by_tool_call_id` **1 passed**；`npm --prefix frontend run build` 成功（含 typecheck；Vite 提醒 JS chunk >500kB）。服务进程按 `backend.main:app` 精确核对后重启，确认新进程在 8765 监听。浏览器工具访问 `http://127.0.0.1:8765/` 被已保存的权限设置阻止，本轮未在浏览器中操作真实项目或按钮，也未用其他渠道绕过。
+验证命令 / 环境 / 结果 / 证据：Windows 项目 venv Python 3.12；历史范围先有 RED（新用例遇到空历史），实现后 `tests/test_agent_history_scope.py` **9 passed**。`npm --prefix frontend test -- --run src/features/agent/Timeline.test.tsx` **34 passed**；`npm --prefix frontend test -- --run src/services/agent.test.ts` **56 passed**；`tests/agent_runtime/test_interaction_wire_contract.py` **9 passed**；`tests/test_agent_rebuild.py -k question` **2 passed /34 deselected**；`tests/test_agent_durability.py::test_multiple_deferred_questions_resolve_by_tool_call_id` **1 passed**；`npm --prefix frontend run build` 成功（含 typecheck；Vite 提醒 JS chunk >500kB）。服务进程按 `backend.main:app` 精确核对后重启，确认新进程在当时的临时验证端口 8765 监听。浏览器工具访问当时的 `http://127.0.0.1:8765/` 被已保存的权限设置阻止，本轮未在浏览器中操作真实项目或按钮，也未用其他渠道绕过。
 
 未做 / 风险 / 阻塞：未运行整套后端/前端、浏览器门或真实 Provider；真实会话数据未修改。错误消息可见性由组件测试验证，尚无手工浏览器确认。按当前要求未提交/未推送；保留 SQLite + sqlite-vec 等同期未提交 WIP。
 
@@ -8725,25 +8722,24 @@ $env:PYTHONPATH = 'tests'
 
 提交或未提交状态：未暂存、未提交、未推送；保留同期检索、资料体验及其他 Agent WIP。
 
-下一步：用本机允许的服务管理方式重启当前 8765 实例后刷新页面；之后分别验证显式 POV 与章节继承、普通 `@` 引用、回答/审批成功反馈及 Provider 错误诊断。
 
 ### DEV-20261005-024 — Agent 改动启动并复验
 
 日期 / 实施者：2026-10-05 / Codex。
 
-依据 / 决策 ID：承接 DEV-023。重核时原 PID 2488 已不存在、8765 无监听且 HTTP 连接被拒绝；不确定其退出原因，因此不把退出归因于先前被策略拒绝的停止命令。
+依据 / 决策 ID：承接 DEV-023。重核时原 PID 2488 已不存在、当时 8765 验证端口无监听且 HTTP 连接被拒绝；不确定其退出原因，因此不把退出归因于先前被策略拒绝的停止命令。
 
-改动范围与原因：使用项目虚拟环境命令 `.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765`，在 Codex 管理的前台终端 session 3290 启动唯一实例；启动日志显示 `Application startup complete`，Uvicorn 监听 127.0.0.1:8765。服务端进程 PID 50400。重新启动使 Provider 诊断改动载入；前端 dist 在同一阶段重新构建。
+改动范围与原因：使用项目虚拟环境命令 `.venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765`，在 Codex 管理的前台终端 session 3290 启动唯一实例；启动日志显示 `Application startup complete`，Uvicorn 监听临时验证端口 127.0.0.1:8765（非默认端口）。服务端进程 PID 50400。重新启动使 Provider 诊断改动载入；前端 dist 在同一阶段重新构建。
 
-验证命令 / 环境 / 结果 / 证据：当前树重新运行 Provider adapter **60 passed**；Timeline、Composer、Agent service 三套 Vitest **133 passed**；history scope + interaction wire contract **18 passed**；question + deferred question durability **3 passed / 74 deselected**；`tests/test_http_agent_router.py -k 'context_suggestion or blueprint'` **3 passed / 5 deselected**，覆盖 `blueprint:book` 与 `blueprint:chapter:<id>` 两类 `@` 候选。`npm --prefix frontend run build` 成功并完成 typecheck，Vite 仅报告主 bundle 超过 500 kB。当前端口 `Invoke-WebRequest http://127.0.0.1:8765/` → **HTTP 200**，listener PID **50400**；`git diff --check` exit 0，附有未来 checkout 可能 LF→CRLF 的 Git 提示。
+验证命令 / 环境 / 结果 / 证据：当前树重新运行 Provider adapter **60 passed**；Timeline、Composer、Agent service 三套 Vitest **133 passed**；history scope + interaction wire contract **18 passed**；question + deferred question durability **3 passed / 74 deselected**；`tests/test_http_agent_router.py -k 'context_suggestion or blueprint'` **3 passed / 5 deselected**，覆盖 `blueprint:book` 与 `blueprint:chapter:<id>` 两类 `@` 候选。`npm --prefix frontend run build` 成功并完成 typecheck，Vite 仅报告主 bundle 超过 500 kB。当轮临时验证端口 `Invoke-WebRequest http://127.0.0.1:8765/` → **HTTP 200**，listener PID **50400**；`git diff --check` exit 0，附有未来 checkout 可能 LF→CRLF 的 Git 提示。
 
 未做 / 风险 / 阻塞：未运行全项目或 browser gate、未手工操作浏览器、未运行真实 Provider canary。启动后服务器日志记录到浏览器请求 `/api/config`、`/api/story/projects`、`/api/agent/sessions` 等返回 200；这证明页面已连接本实例并读取数据，不证明人工点击交互已验收。
 
-退出条件逐项结论：当前工作树中的 POV/确认反馈改动已聚焦回归验证；`@` 菜单后端候选覆盖本书蓝图与章节蓝图，Composer 测试验证角色引用与显式 POV 的区别及 POV 到预览/技能/发送的传递；最新前端已构建，含 Provider 修复的后端也已在 8765 运行并经 HTTP 200 验证。真实 Provider 与浏览器手工点验仍未覆盖。
+退出条件逐项结论：当前工作树中的 POV/确认反馈改动已聚焦回归验证；`@` 菜单后端候选覆盖本书蓝图与章节蓝图，Composer 测试验证角色引用与显式 POV 的区别及 POV 到预览/技能/发送的传递；最新前端已构建，含 Provider 修复的后端也已在当时的 8765 临时验证实例运行并经 HTTP 200 验证。真实 Provider 与浏览器手工点验仍未覆盖。
 
 提交或未提交状态：未暂存、未提交、未推送；保留主工作区原有 sqlite-vec、资料体验与 Agent WIP。
 
-下一步：刷新 `http://127.0.0.1:8765/`，检查 `/视角`、`@` 普通引用与 POV 动作、提问回答反馈和逐项审批反馈；若用真实 Provider 验证错误文案，仅在作者明确发起真实请求时执行。
+当时的后续验收（历史记录，临时验证端口 8765，非默认端口）：在 `http://127.0.0.1:8765/` 检查 `/视角`、`@` 普通引用与 POV 动作、提问回答反馈和逐项审批反馈；若用真实 Provider 验证错误文案，仅在作者明确发起真实请求时执行。
 
 ### DEV-20261005-025 — 资料体验专项 AM00：冻结开工基线与安全测试环境
 
@@ -8753,7 +8749,7 @@ $env:PYTHONPATH = 'tests'
 
 改动范围与原因：只新增安全基线设施，不改任何运行时代码。新增 `tests/material_fixtures.py`（`material_store` / `open_material_store` / `material_notes` / `material_api_client` fixture / `create_material_project`：临时 vault + `create_project`；`TestClient` 完整替换 `main.config["storage"]` 与 `main._project_contexts`）与夹具自证 `tests/test_material_fixtures.py`；新增[开工基线](implementation/author-materials-baseline.md)，按文件记录命令/exit/失败名/环境阻塞与归因分区。计划 AM00 的 Files 未列后者，因 AM00 明令“检查夹具在 `tmp_path` 建数据 / 对 `TestClient` 套件跑 vaultguard”，需可复跑的夹具自证；也未新增产品行为，因此不伪造 RED。
 
-验证命令 / 环境 / 结果 / 证据：Windows 项目 venv Python 3.12.14（`.venv\Scripts\python.exe`）；Node v24.16.0 / npm 11.13.0。夹具自证 `PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_material_fixtures.py` → exit0 **5 passed**，vaultguard clean。故事核心 `.venv/Scripts/python.exe -m pytest -q tests/test_story_state.py tests/test_story_api.py` exit0 **76 passed**；bootstrap exit0 **24 passed**；全量 `PYTHONPATH=tests … -m pytest -q -p vaultguard` exit1 **23 failed / 3032 passed / 12 skipped**（517s），**vaultguard clean**（未触碰真实 `data/.storyide`）。前端：`npm --prefix frontend run typecheck` exit0；`npm --prefix frontend test` exit1 **1231 passed / 2 failed**；`npm --prefix frontend run build` exit0；`STORYIDE_PYTHON=<项目解释器> npm --prefix frontend run test:browser` exit1 **137 passed / 2 failed**（7.2m）。`docker compose config --quiet` exit0；`git diff --check` exit0。真实服务只读核对：`127.0.0.1:8765` LISTENING PID 50400（即 DEV-024 实例），未启动第二个服务、未停止该进程。基线把 23 个 Python 失败分四类环境/既有、一类同期 WIP：E1 Windows 符号链接权限（10，`WinError 1314`）、E2 Windows 缺 `printf`/`cat`/`sleep`（4）、E3 已提交规则文档投影缺口（4，建 `world` 实体后 `世界.md` 不存在）、E4 已提交清单/前置断言漂移（4，含 `test_story_navigation` 两张备份登记门）、E5 同期 sqlite-vec WIP（1）；在 HEAD 的 detached worktree 逐名重跑，**22/23 同样失败**，仅 `test_release_paths::test_dockerfile_only_copies_files_a_clean_checkout_has` 在 HEAD 通过（未跟踪 `backend/story_rag_index_contracts.py` 未进 Dockerfile `COPY`）。前端既有失败：`token-guard`（`text-amber` / `divide-y`）、`Composer` POV slash-palette；浏览器 `blueprint-workflow`（标题 strict mode 命中 2 个）与 `perf-budget`（treeitem 未出现）。
+验证命令 / 环境 / 结果 / 证据：Windows 项目 venv Python 3.12.14（`.venv\Scripts\python.exe`）；Node v24.16.0 / npm 11.13.0。夹具自证 `PYTHONPATH=tests .venv/Scripts/python.exe -m pytest -q -p vaultguard tests/test_material_fixtures.py` → exit0 **5 passed**，vaultguard clean。故事核心 `.venv/Scripts/python.exe -m pytest -q tests/test_story_state.py tests/test_story_api.py` exit0 **76 passed**；bootstrap exit0 **24 passed**；全量 `PYTHONPATH=tests … -m pytest -q -p vaultguard` exit1 **23 failed / 3032 passed / 12 skipped**（517s），**vaultguard clean**（未触碰真实 `data/.storyide`）。前端：`npm --prefix frontend run typecheck` exit0；`npm --prefix frontend test` exit1 **1231 passed / 2 failed**；`npm --prefix frontend run build` exit0；`STORYIDE_PYTHON=<项目解释器> npm --prefix frontend run test:browser` exit1 **137 passed / 2 failed**（7.2m）。`docker compose config --quiet` exit0；`git diff --check` exit0。当时临时服务只读核对：`127.0.0.1:8765` LISTENING PID 50400（即 DEV-024 临时验证实例），未启动第二个服务、未停止该进程。基线把 23 个 Python 失败分四类环境/既有、一类同期 WIP：E1 Windows 符号链接权限（10，`WinError 1314`）、E2 Windows 缺 `printf`/`cat`/`sleep`（4）、E3 已提交规则文档投影缺口（4，建 `world` 实体后 `世界.md` 不存在）、E4 已提交清单/前置断言漂移（4，含 `test_story_navigation` 两张备份登记门）、E5 同期 sqlite-vec WIP（1）；在 HEAD 的 detached worktree 逐名重跑，**22/23 同样失败**，仅 `test_release_paths::test_dockerfile_only_copies_files_a_clean_checkout_has` 在 HEAD 通过（未跟踪 `backend/story_rag_index_contracts.py` 未进 Dockerfile `COPY`）。前端既有失败：`token-guard`（`text-amber` / `divide-y`）、`Composer` POV slash-palette；浏览器 `blueprint-workflow`（标题 strict mode 命中 2 个）与 `perf-budget`（treeitem 未出现）。
 
 未做 / 风险 / 阻塞：未读/写真实 vault、未调用真实 Provider、未运行 mutation battery 或跨树契约探针、未暂存/提交/推送。浏览器门必须显式设置 `STORYIDE_PYTHON`（`browser-tests/pythonCommand.ts` 默认 `.venv/bin/python`，Windows 检出无此文件），未设置时 webServer 以“系统找不到指定的路径”exit1；不设 `PYTHONIOENCODING` 时 pytest 日志按宿主 cp936 落盘，测量层编码需显式固定。E1/E2 为本机环境阻塞，E3/E4 为 HEAD 既有缺口，E5 属同期 WIP 不由本专项修；`test_project_deletion_gates`、`test_backup_restore_gates`、`EntityTimelineSection.tsx` 与两个 `test_story_navigation` 门都落在本专项受影响面内，后续必须按基线失败名比较，不能把既有红当新证据、也不能用它掩盖新失败。
 
@@ -8877,7 +8873,7 @@ $env:PYTHONPATH = 'tests'
 
 验证命令 / 环境 / 结果 / 证据：Windows 项目 venv/Node v24.16.0。前端：`npm --prefix frontend test -- --run src/features/story/material-library` → exit0 **36 passed**；`… StoryPanel.test.tsx` → exit0 **86 passed**（连跑 4 次全绿）；`… src/services/storyMaterials.test.ts` → exit0 **9 passed**；`npm --prefix frontend run typecheck` → exit0。全前端 `npm --prefix frontend test -- --maxWorkers=2` → exit1 **1319 passed / 2 failed**，两条都是基线 E-F1/E-F2，**无新增失败**。`npm --prefix frontend run build` exit0；`STORYIDE_PYTHON=<项目解释器> npm --prefix frontend run test:browser -- material-library.spec.ts story-face.spec.ts` → exit0 **20 passed**（含“设为重点→卡片出现→服务端 highlight_order=0→取消→卡片消失→服务端 null”）。后端：`PYTHONPATH=tests … -p vaultguard tests/test_story_material_library.py tests/test_story_material_library_api.py` → exit0 **17 passed**，vaultguard clean。
 
-环境阻塞（如实记录）：全前端套件第一次与第二次运行都以 V8 原生 OOM 崩掉（`Fatal error: Out of memory: HashMap::Initialize` / `Channel closed`，120 个文件里 119 个未跑起来），当时机器上有 **54 个僵死的 node worker（占 5.2 GB）** 与 11 个残留 chrome 进程；改用 `--maxWorkers=2` 后干净跑完（1319 passed）。没有杀掉任何 node/chrome 进程（无法区分哪一个属于本会话），也没有碰作者在 8765 上的服务（PID 50400 仍在）。
+环境阻塞（如实记录）：全前端套件第一次与第二次运行都以 V8 原生 OOM 崩掉（`Fatal error: Out of memory: HashMap::Initialize` / `Channel closed`，120 个文件里 119 个未跑起来），当时机器上有 **54 个僵死的 node worker（占 5.2 GB）** 与 11 个残留 chrome 进程；改用 `--maxWorkers=2` 后干净跑完（1319 passed）。没有杀掉任何 node/chrome 进程（无法区分哪一个属于本会话），也没有碰当时作者在 8765 上的临时验证服务（PID 50400 仍在，非默认端口）。
 
 未做 / 风险 / 阻塞：分组折叠/滚动按项目记忆（AM07）；行数据源整体切到 `/materials`（AM07/AM08）；`display_fields` 的批量取值（AM11/AM16）；未跑全量 Python 套件（AM23）；未跑全量浏览器门（AM08）。两处既有 flake 顺手加固（`right-aligns storyline links`、故事线证据跳转）——把同步 `getByText/getByRole` 改成 awaited，**没有降低断言**，StoryPanel 文件 4/4 稳定。
 
@@ -9477,7 +9473,7 @@ RED→GREEN（两处都是**行为性**失败，不是导入错误）：后端�
 
 改动范围与原因：`frontend/src/lib/utils.ts` 为 `tailwind-merge` 注册 `text-display/title/body/manuscript/ui/meta` 六个语义字号令牌。此前合并器把 `text-ui` 与 `text-canvas` 当作同一类 `text-*` 冲突并删掉前景色，导致深色创建按钮的文案与底色相同。新增 `frontend/src/components/ui/Button.test.tsx`，锁定主按钮同时保留 `text-ui` 字号与 `text-canvas` 前景色。按钮深色填充符合规范，未改其颜色。
 
-验证命令 / 环境 / 结果 / 证据：新回归用例先以 **1 failed** 复现前景色类被删；修复后同一用例通过。`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend run build` → exit0（保留既有 500 kB chunk warning）；浏览器重载 `http://127.0.0.1:8765/` 后确认“＋ 新建资料”文字清晰可见。合跑 `Button.test.tsx` 与 `StoryPanel.test.tsx` 得 **86 passed / 1 failed**；唯一失败是 StoryPanel 测试仍查找“按资料类型筛选”，当前页面标签为“条目类别”，与本改动无关，未在本轮修改。
+验证命令 / 环境 / 结果 / 证据：新回归用例先以 **1 failed** 复现前景色类被删；修复后同一用例通过。`npm --prefix frontend run typecheck` → exit0；`npm --prefix frontend run build` → exit0（保留既有 500 kB chunk warning）；浏览器重载当时的 `http://127.0.0.1:8765/`（非默认端口）后确认“＋ 新建资料”文字清晰可见。合跑 `Button.test.tsx` 与 `StoryPanel.test.tsx` 得 **86 passed / 1 failed**；唯一失败是 StoryPanel 测试仍查找“按资料类型筛选”，当前页面标签为“条目类别”，与本改动无关，未在本轮修改。
 
 未做 / 风险 / 阻塞：未运行前端全量测试；上述筛选标签用例仍待单独核对。工作区原有改动均保留。
 
@@ -9635,7 +9631,7 @@ RED→GREEN（两处都是**行为性**失败，不是导入错误）：后端�
 - 日期 / 实施者：2026-10-09，Codex。
 - 依据 / 决策 ID：本轮作者要求模型弹窗采用“请求批准”式样式，并指出模型目录每次打开都会等待，应持久缓存。
 - 改动范围与原因：模型选择从居中遮罩改为锚定在 Composer 模型按钮上的浮层，采用授权模式弹层的紧凑卡片、边框、阴影与外部点击关闭交互；提供商模型目录按项目与 provider 写入浏览器 localStorage，缓存 6 小时，打开时直接显示有效缓存，过期缓存先显示并在后台更新；失败时保留已有清单，作者可手动刷新。缓存只写模型标识与思考选项，不写 API Key、Base URL 或服务端错误正文；请求仍只让服务端读取已保存连接。
-- 验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` exit0；`npm --prefix frontend run build` exit0（保留既有大于 500 kB 的 chunk 警告）；`git diff --check` 与 `git diff --cached --check` exit0；重启 `.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8765`（PID 37489），`curl -fsS http://127.0.0.1:8765/health/live` 返回 `{"alive":true}`，首页引用 `assets/index-DRQw0CSD.js` / `assets/index-CW7r6wRJ.css`。未运行测试套件。浏览器视觉复核未完成：桌面浏览器策略拒绝重新加载本地页。
+- 验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` exit0；`npm --prefix frontend run build` exit0（保留既有大于 500 kB 的 chunk 警告）；`git diff --check` 与 `git diff --cached --check` exit0；重启当时临时验证端口的 `.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8765`（PID 37489，使用 8765 而非默认 8000），`curl -fsS http://127.0.0.1:8765/health/live` 返回 `{"alive":true}`，首页引用 `assets/index-DRQw0CSD.js` / `assets/index-CW7r6wRJ.css`。未运行测试套件。浏览器视觉复核未完成：桌面浏览器策略拒绝重新加载本地页。
 - 未做 / 风险 / 阻塞：模型目录缓存以 project ID 与 provider 为范围；provider 相同但服务商端点或 API Key 改动时，旧清单可能继续使用至 6 小时过期，作者可点“刷新”立即重新查询。浏览器禁用 localStorage 时退回在线读取。视觉浏览器复核受上述本地页重载限制。
 - 退出条件逐项结论：模型目录可跨组件卸载与应用重启复用；旧目录不会阻塞弹层显示；过期目录保留作后台更新失败时的回退；对话模型仍可选择并设置思考选项；build 与本地服务健康检查通过。未以此记录宣称测试套件或浏览器门通过。
 - 提交或未提交状态：实现提交 `fc12ef5` 已推送 `origin/main`；本进度记录待提交。

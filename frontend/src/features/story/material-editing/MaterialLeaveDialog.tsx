@@ -50,7 +50,7 @@ export function MaterialLeaveDialog({
       onOpenChange={(isOpen) => {
         if (!isOpen) choose('cancel');
       }}
-      className="fixed inset-0 z-50 bg-ink/30 p-4"
+      className="fixed inset-0 z-50 bg-scrim p-4"
     >
       <AlertDialog.Container placement="center" className="w-full max-w-sm">
         <div ref={dialogFrame} style={{ display: 'contents' }}>

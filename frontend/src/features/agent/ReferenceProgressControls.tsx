@@ -1,4 +1,5 @@
 import { Label, ListBox, Select } from '@heroui/react';
+import { NavArrowDown } from 'iconoir-react';
 import { useEffect, useState } from 'react';
 
 import type { StoryPositionRow } from '../../services/story';
@@ -46,14 +47,16 @@ function PositionSelect({
       <Select.Trigger
         aria-label={label}
         data-testid={`reference-progress-${label === '故事进度' ? 'story' : 'reader'}`}
-        className="flex min-h-9 w-full min-w-0 items-center justify-between gap-2 rounded-control border border-line bg-inset px-2.5 text-left text-ui text-ink transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+        className="flex min-h-9 w-full min-w-0 items-center justify-between gap-2 rounded-control border border-line-soft bg-field px-2.5 text-left text-ui text-ink transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
       >
         <Select.Value className="min-w-0 flex-1 truncate" />
-        <Select.Indicator aria-hidden className="shrink-0 text-ink-3">⌄</Select.Indicator>
+        <Select.Indicator aria-hidden className="shrink-0 text-ink-3">
+          <NavArrowDown className="size-3.5" aria-hidden />
+        </Select.Indicator>
       </Select.Trigger>
       <Select.Popover
         placement="top start"
-        className="composer-progress-options max-h-[min(240px,calc(100dvh-24px))] w-[var(--trigger-width)] max-w-[calc(100vw-24px)] overflow-hidden rounded-card border border-line bg-surface p-1 text-ink shadow-card"
+        className="composer-progress-options max-h-[min(240px,calc(100dvh-24px))] w-[var(--trigger-width)] max-w-[calc(100vw-24px)] overflow-hidden rounded-card bg-surface p-1 text-ink shadow-raised"
       >
         <ListBox
           aria-label={`${label}选项`}

@@ -90,9 +90,11 @@ export function PluginPageHost({ section, projectId }: Props) {
           { credentials: 'same-origin', headers: { accept: 'application/json' } },
         );
       } catch {
+        if (!live) return;
         setState({ kind: 'failed', detail: '本地服务没有响应。' });
         return;
       }
+      if (!live) return;
       if (!response.ok) {
         setState({ kind: 'failed', detail: `页面数据读取失败（http_${response.status}）。` });
         return;

@@ -8,6 +8,8 @@
  *   `simulated`, so a reply the caller supplied itself can never render as "connected".
  */
 
+import { isTransportFailure as isTransport, responseErrorDetail, sendJson as send } from './httpClient';
+
 export type Failure = { kind: 'failed'; detail: string };
 export type Unauthorized = { kind: 'unauthorized' };
 export type Refused = { kind: 'refused'; message: string; code: string };
@@ -53,39 +55,11 @@ export interface ProviderTestOptions {
 
 const SETTINGS_PATH = '/api/story/model-settings';
 
-async function send(method: string, url: string, body?: unknown): Promise<
-  { response: Response; payload: unknown } | Failure | Unauthorized
-> {
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method,
-      credentials: 'same-origin',
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch (error) {
-    if ((error as Error)?.name === 'AbortError') throw error;
-    return { kind: 'failed', detail: 'network' };
-  }
-  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
-  const payload: unknown = await response.json().catch(() => null);
-  return { response, payload };
-}
-
-function isTransport(value: unknown): value is Failure | Unauthorized {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    ((value as Failure).kind === 'failed' || (value as Unauthorized).kind === 'unauthorized')
-  );
-}
-
 function reason(payload: unknown): string {
   const detail = (payload as { detail?: unknown } | null)?.detail;
   if (typeof detail === 'string') return detail;
-  const typed = (detail ?? payload ?? {}) as { message?: unknown };
-  return typeof typed.message === 'string' ? typed.message : 'http error';
+  if (detail && typeof detail === 'object') return responseErrorDetail(detail);
+  return responseErrorDetail(payload);
 }
 
 const EFFORT_FALLBACK = { value: 'none', label: 'none' };
@@ -133,6 +107,7 @@ const withProject = (projectId: string, path: string) => `${path}?project_id=${e
 export async function fetchModelSettings(projectId: string): Promise<SettingsResult> {
   const result = await send('GET', withProject(projectId, SETTINGS_PATH));
   if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: reason(result.payload) };
   const settings = settingsOf(result.payload);
   if (!settings) return { kind: 'failed', detail: 'model-settings 响应形状不认识' };
   return { kind: 'ok', settings };

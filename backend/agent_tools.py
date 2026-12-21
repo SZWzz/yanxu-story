@@ -288,6 +288,8 @@ from .story_material_candidates import bounded_changes as bounded_material_chang
 from .story_write_coordinator import preview_record_change
 from .agent_tool_skills import (
     inspect_attached_skill_archive as _inspect_attached_skill_archive,
+    skill_store_inspect as _skill_store_inspect,
+    skill_store_search as _skill_store_search,
     install_attached_skill_archive as _install_attached_skill_archive,
     list_skills as _list_skills,
     manage_skill as _manage_skill,
@@ -3170,6 +3172,8 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_list_pending_proposals', _list_pending_proposals),
         ('_list_skills', _list_skills),
         ('_inspect_attached_skill_archive', _inspect_attached_skill_archive),
+        ('_skill_store_search', _skill_store_search),
+        ('_skill_store_inspect', _skill_store_inspect),
         ('_list_story_audits', _list_story_audits),
         ('_list_story_card_sets', _list_story_card_sets),
         ('_list_story_chapters', _list_story_chapters),

@@ -71,6 +71,7 @@ vi.mock('../../services/agent', async () => {
     })),
     sendMessage: vi.fn(async () => ({ kind: 'failed', detail: 'stubbed' })),
     cancelTurn: vi.fn(async () => ({ kind: 'ok', turn: { id: 't1' } })),
+    uploadAgentSkillArchive: vi.fn(async () => ({ kind: 'failed', detail: 'stubbed' })),
     setAuthorizationMode: vi.fn(async (_p: string, _s: string, mode: string) => ({
       kind: 'ok',
       session: { authorization_mode: mode },
@@ -1547,4 +1548,63 @@ it('切到人物视角时收起作者起步提示，不继续读取作者全局�
     await act(async () => {});
     expect(read).toHaveBeenCalledTimes(calls);
   } finally { read.mockRestore(); }
+});
+
+describe('Composer 交互增强（会话隔离、选段锁定与拖拽上传）', () => {
+  it('在已有会话之间切换时重置 workflow，不串台到下一条任务', async () => {
+    useAgentStore.setState({
+      sessions: [
+        { id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: null, title: '任务一', context: {}, authorization_mode: 'auto', created_at: '', updated_at: '', archived: false },
+        { id: 's2', project_id: 'alpha', agent_id: 'story', chapter_id: null, title: '任务二', context: {}, authorization_mode: 'auto', created_at: '', updated_at: '', archived: false },
+      ],
+    });
+    const { rerender } = render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    act(() => {
+      useAgentStore.getState().setWorkflow('continue_chapter');
+    });
+    expect(useAgentStore.getState().workflow).toBe('continue_chapter');
+
+    rerender(<Composer projectId="alpha" sessionId="s2" onOpenSettings={vi.fn()} />);
+    await waitFor(() => expect(useAgentStore.getState().workflow).toBe(''));
+  });
+
+  it('锁定选段后即使编辑器取消选区，仍保留选段与局部重写工作流', async () => {
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    act(() => {
+      useDocumentsStore.getState().setSelection('d1', { start: 0, end: 5 });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '局部重写' }));
+    expect(useAgentStore.getState().workflow).toBe('rewrite_selection');
+
+    fireEvent.click(screen.getByRole('button', { name: '锁定选段' }));
+    expect(screen.getByRole('button', { name: '取消锁定' })).toBeTruthy();
+
+    act(() => {
+      useDocumentsStore.getState().setSelection('d1', null);
+    });
+
+    expect(screen.getByTestId('composer-selection-context').textContent).toContain('夜色压下来');
+    expect(useAgentStore.getState().workflow).toBe('rewrite_selection');
+
+    fireEvent.click(screen.getByRole('button', { name: '取消锁定' }));
+    await waitFor(() => expect(screen.queryByTestId('composer-selection-context')).toBeNull());
+    await waitFor(() => expect(useAgentStore.getState().workflow).toBe(''));
+  });
+
+  it('支持直接拖拽 Skill ZIP 到输入区附加', async () => {
+    const { uploadAgentSkillArchive } = await import('../../services/agent');
+    vi.mocked(uploadAgentSkillArchive).mockResolvedValue({
+      kind: 'ok',
+      attachment: { archiveId: 'a'.repeat(32), filename: 'demo-skill.zip', sha256: 'b'.repeat(64), sizeBytes: 10 },
+    });
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    const zip = new File([new Uint8Array(10)], 'demo-skill.zip', { type: 'application/zip' });
+    fireEvent.drop(screen.getByTestId('composer'), { dataTransfer: { files: [zip], types: ['Files'] } });
+
+    await waitFor(() => expect(uploadAgentSkillArchive).toHaveBeenCalledWith('alpha', 's1', zip));
+    expect(await screen.findByText('Skill ZIP · demo-skill.zip')).toBeTruthy();
+  });
 });

@@ -63,7 +63,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         </p>
         <button
           type="button"
-          onClick={onReturn}
+          onClick={() => {
+            this.setState({ error: null });
+            onReturn();
+          }}
           className="rounded-control bg-field px-3 py-2 text-ui font-medium text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           {returnLabel ?? '返回工作区'}

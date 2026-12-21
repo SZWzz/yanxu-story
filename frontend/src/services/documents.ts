@@ -504,11 +504,9 @@ export async function searchNotes(
  * A fresh id per attempt. Reusing one turns a retry into a journal replay, which
  * is exactly what must not happen after a write whose outcome is unknown.
  */
-export function newOperationId(): string {
-  const random = globalThis.crypto;
-  if (random && typeof random.randomUUID === 'function') return random.randomUUID();
-  return `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-}
+import { newOperationId } from '../lib/operationId';
+
+export { newOperationId };
 
 export type SaveResult =
   | {

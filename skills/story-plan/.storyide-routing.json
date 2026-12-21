@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "ce7de7ba903ee1d7d59bf4a4ff041174e8dd1470395559a104ecbffb91950c39",
+  "category": "story-planning",
+  "category_description": "章节蓝图、剧情结构、目标与推进计划",
+  "when_to_use": [
+    "要把聊清的方向落成蓝图、卷纲章纲或短篇结构时。",
+    "要补细纲、改卷纲或整理短篇梗概时。"
+  ],
+  "avoid_when": [
+    "只是聊想法、方向未成形时用 story-brainstorm。",
+    "要写正文章节或完整短篇时用 story-write。",
+    "要审稿去 AI 味或调研资料时不在本入口。"
+  ]
+}

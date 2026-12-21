@@ -1,5 +1,34 @@
 @reference '../../design/globals.css';
+@import 'tw-animate-css';
 @import '@heroui/styles/utilities';
 @import '@heroui/styles/variants';
+@import '@heroui/styles/components/popover.css' layer(components);
+@import '@heroui/styles/components/search-field.css' layer(components);
+@import '@heroui/styles/components/list-box.css' layer(components);
+@import '@heroui/styles/components/list-box-item.css' layer(components);
+@import '@heroui/styles/components/switch.css' layer(components);
 @import '@heroui/styles/components/radio-group.css' layer(components);
 @import '@heroui/styles/components/radio.css' layer(components);
+
+.model-picker-search [data-slot='search-field-group'] {
+  @apply h-9 rounded-control border border-line-soft bg-field px-2.5 shadow-none;
+}
+
+.model-picker-listbox [data-slot='list-box-item'] {
+  @apply rounded-control pe-3;
+
+  &:hover,
+  &[data-hovered='true'],
+  &[data-focused='true'] {
+    @apply bg-hover;
+  }
+
+  &[aria-selected='true'],
+  &[data-selected='true'] {
+    @apply bg-accent-tint/70 text-ink;
+  }
+
+  & .list-box-item__indicator {
+    @apply static translate-y-0;
+  }
+}

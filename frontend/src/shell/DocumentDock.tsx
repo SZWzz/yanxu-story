@@ -335,24 +335,27 @@ export function DocumentDock({
     return () => { cancelled = true; };
   }, [projectId]);
 
-  /** 当前文档的标题列表；随草稿变化重算，不额外读接口。 */
+  const activeDraft = active?.draft;
+  const activeSelectionStart = active?.selection?.start ?? 0;
+
+  /** 当前文档的标题列表；随草稿变化重算，不因光标或滚动重新解析。 */
   const outlineEntries = useMemo(
-    () => (active ? parseHeadingsFromText(active.draft) : []),
-    [active],
+    () => (activeDraft !== undefined ? parseHeadingsFromText(activeDraft) : []),
+    [activeDraft],
   );
   const activeOutlineIndex = useMemo(
-    () => (active ? activeHeadingIndex(outlineEntries, active.selection?.start ?? 0) : -1),
-    [active, outlineEntries],
+    () => (activeDraft !== undefined ? activeHeadingIndex(outlineEntries, activeSelectionStart) : -1),
+    [activeDraft, activeSelectionStart, outlineEntries],
   );
 
   const jumpToHeading = useCallback((offset: number) => {
-    if (!active) return;
+    if (!activeDocumentId) return;
     useDocumentsStore.getState().requestEditorSelection(
-      active.documentId,
+      activeDocumentId,
       { start: offset, end: offset },
       Date.now(),
     );
-  }, [active]);
+  }, [activeDocumentId]);
 
   useEffect(() => {
     const chapterId = chapterForActive?.id;
@@ -561,15 +564,15 @@ export function DocumentDock({
    * 上一章的字算进来，删字也不会从今天扣（口径写在 `domain/writingStats`）。
    */
   useEffect(() => {
-    if (!active) return;
+    if (!activeDocumentId) return;
     setWritingProgress((current) => {
-      const recorded = recordWords(readWritingStats(), active.documentId, stats.words);
+      const recorded = recordWords(readWritingStats(), activeDocumentId, stats.words);
       writeWritingStats(recorded.stats);
       return recorded.progress.today === current.today && recorded.progress.streak === current.streak
         ? current
         : recorded.progress;
     });
-  }, [active?.documentId, stats.words]);
+  }, [activeDocumentId, stats.words]);
 
   return (
     <section

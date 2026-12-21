@@ -39,6 +39,17 @@ def _limit(arguments: dict[str, Any]) -> int:
     return max(1, min(value, MAX_ITEMS))
 
 
+def _offset(arguments: dict[str, Any]) -> int:
+    value = arguments.get("offset", 0)
+    if value is None:
+        return 0
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise PluginToolError("invalid_arguments", "offset 必须是整数")
+    if value < 0:
+        raise PluginToolError("invalid_arguments", "offset 不能为负数")
+    return value
+
+
 def _text(arguments: dict[str, Any], name: str, *, required: bool = True) -> str | None:
     value = arguments.get(name)
     if value is None and not required:
@@ -107,7 +118,7 @@ class PluginStoryApi:
                 query=_text(arguments, "query", required=False),
                 status=_text(arguments, "status", required=False),
                 limit=_limit(arguments),
-                offset=max(0, int(arguments.get("offset", 0) or 0)),
+                offset=_offset(arguments),
             )
         if name == "story.get_entity":
             entity = store.get_entity(_text(arguments, "entity_id"))
@@ -127,7 +138,7 @@ class PluginStoryApi:
                 entity_id=_text(arguments, "entity_id", required=False),
                 relation_type=_text(arguments, "relation_type", required=False),
                 limit=_limit(arguments),
-                offset=max(0, int(arguments.get("offset", 0) or 0)),
+                offset=_offset(arguments),
             )
         raise PluginToolError("unknown_host_method", f"未知的宿主方法：{name}")
 

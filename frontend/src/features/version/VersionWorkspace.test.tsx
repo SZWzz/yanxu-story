@@ -2,9 +2,20 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchCommitDiff, fetchCommitPage } from '../../services/history';
-import { fetchBlueprintChapters, fetchBlueprintCurrent, fetchBlueprintDraft } from '../blueprint/services';
+import {
+  fetchBlueprintChapters,
+  fetchBlueprintCurrent,
+  fetchBlueprintDraft,
+  fetchBlueprintHistory,
+  fetchBlueprintRevision,
+  restoreBlueprintRevision,
+} from '../blueprint/services';
 import { useBlueprintStore } from '../blueprint/state';
 import { fetchPendingProposals } from '../../services/version';
+import { fetchChapters } from '../../services/story';
+import { fetchChapterRevision, fetchChapterRevisions } from '../../services/version';
+import { saveDocument } from '../../services/documents';
+import { useDocumentsStore } from '../../state/documents';
 import { VersionWorkspace } from './VersionWorkspace';
 
 vi.mock('../../services/history', () => ({
@@ -613,5 +624,96 @@ describe('canon diff deep changes', () => {
     expect(block.textContent).toContain('白疱线再靠近一格');
     expect(block.textContent).toContain('采用版本');
     expect(block.textContent).not.toContain('{"goals"');
+  });
+
+  it('refuses prose restore when the open document has unsaved dirty edits', async () => {
+    vi.mocked(fetchChapters).mockResolvedValue({
+      kind: 'ok',
+      chapters: [
+        {
+          id: 'ch1',
+          chapter_number: 1,
+          title: '第一章',
+          note_path: 'chapters/ch1.md',
+          current_revision_id: 'rev_2',
+        } as never,
+      ],
+    });
+    vi.mocked(fetchChapterRevisions).mockResolvedValue({
+      kind: 'ok',
+      revisions: [{ id: 'rev_1', revision_number: 1, created_at: '2026-12-11T09:00:00+00:00', note: '旧版' } as never],
+    });
+    vi.mocked(fetchChapterRevision).mockResolvedValue({
+      kind: 'ok',
+      revision: { id: 'rev_1', revision_number: 1, created_at: '2026-12-11T09:00:00+00:00', content: '旧版正文' } as never,
+    });
+    useDocumentsStore.setState({
+      openDocuments: [{ documentId: 'doc_1', path: 'chapters/ch1.md', dirty: true } as never],
+      saveStates: {},
+      syncHolds: {},
+    });
+
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    fireEvent.click(screen.getByTestId('version-tab-prose'));
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: '恢复这段正文' }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(screen.getByRole('button', { name: '恢复这段正文' }));
+
+    await waitFor(() => expect(screen.getByText(/未保存的修改/)).toBeTruthy());
+    expect(saveDocument).not.toHaveBeenCalled();
+    useDocumentsStore.setState({ openDocuments: [] });
+  });
+
+  it('reloads blueprint history after restoring a revision and surfaces conflict details', async () => {
+    vi.mocked(fetchBlueprintChapters).mockResolvedValue({
+      kind: 'ok',
+      value: { items: [], next_cursor: null, has_more: false },
+    });
+    vi.mocked(fetchBlueprintHistory).mockResolvedValue({
+      kind: 'ok',
+      value: {
+        project_id: 'alpha',
+        scope_key: 'book',
+        items: [{ id: 'bp_rev_1', adopted_at: '2026-12-11T09:00:00+00:00', reason: '旧版' } as never],
+        next_cursor: null,
+        has_more: false,
+      },
+    });
+    vi.mocked(fetchBlueprintRevision).mockResolvedValue({
+      kind: 'ok',
+      value: { id: 'bp_rev_1', scope_key: 'book', adopted_at: '2026-12-11T09:00:00+00:00', content: { premise: '设定' } } as never,
+    });
+    vi.mocked(fetchBlueprintCurrent).mockResolvedValue({
+      kind: 'ok',
+      value: { content_hash: 'h_now', adopted_revision_id: 'bp_rev_2' } as never,
+    });
+    vi.mocked(restoreBlueprintRevision)
+      .mockResolvedValueOnce({ kind: 'conflict', code: 'stale', message: '服务端已有新版本，请刷新' } as never)
+      .mockResolvedValueOnce({ kind: 'ok', value: {} } as never);
+
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    fireEvent.click(screen.getByTestId('version-tab-blueprint'));
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: '恢复这一版' }) as HTMLButtonElement).disabled).toBe(false),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '恢复这一版' }));
+    await waitFor(() => expect(screen.getByText('服务端已有新版本，请刷新')).toBeTruthy());
+
+    const callsBeforeSuccess = vi.mocked(fetchBlueprintHistory).mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: '恢复这一版' }));
+    await waitFor(() => expect(screen.getByText('已按这一版新增一个采用版本。')).toBeTruthy());
+    expect(vi.mocked(fetchBlueprintHistory).mock.calls.length).toBeGreaterThan(callsBeforeSuccess);
+  });
+
+  it('supports ArrowRight keyboard navigation across tabs', async () => {
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    const canonTab = screen.getByTestId('version-tab-canon');
+    canonTab.focus();
+    fireEvent.keyDown(canonTab, { key: 'ArrowRight' });
+
+    await waitFor(() => expect(screen.getByTestId('version-prose')).toBeTruthy());
+    expect(screen.getByTestId('version-tab-prose').getAttribute('aria-selected')).toBe('true');
   });
 });

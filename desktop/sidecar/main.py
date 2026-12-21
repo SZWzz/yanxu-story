@@ -28,6 +28,11 @@ def _resource_root() -> Path:
 
 
 def main() -> int:
+    if len(sys.argv) >= 2 and sys.argv[1] == "--plugin-worker":
+        from backend.plugin_sandbox.worker import main as plugin_worker_main
+
+        return int(plugin_worker_main(sys.argv[2:]))
+
     host = str(os.environ.get("STORYIDE_HOST", "127.0.0.1")).strip() or "127.0.0.1"
     if host not in {"127.0.0.1", "localhost", "::1"}:
         sys.stderr.write(f"refusing non-loopback host: {host}\n")

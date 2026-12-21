@@ -9,6 +9,7 @@ import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { cn } from '../../lib/utils';
+import { useDismissibleMenu } from '../../lib/useDismissibleMenu';
 
 import { useDocumentsStore } from '../../state/documents';
 import type { EvidenceSelection } from '../../state/documents';
@@ -177,7 +178,11 @@ export function StoryPanel({
   const [threadChapterOptions, setThreadChapterOptions] = useState<OptionsState<StoryChapterRow>>({ kind: 'idle' });
   const [busy, setBusy] = useState(false);
   const [faceMenuOpen, setFaceMenuOpen] = useState(false);
+  const faceMenuRef = useRef<HTMLDivElement | null>(null);
+  const faceMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
+  const filterMenuRef = useRef<HTMLDivElement | null>(null);
+  const filterTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [materialManagementOpen, setMaterialManagementOpen] = useState(false);
   const materialManagementRef = useRef<HTMLDivElement | null>(null);
   const materialManagementTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -238,25 +243,14 @@ export function StoryPanel({
   const previousSelectedEntityId = useRef<string | null>(null);
   const entityDeleteFocusPending = useRef(false);
 
-  useEffect(() => {
-    if (!materialManagementOpen) return;
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      if (event.target instanceof Node && !materialManagementRef.current?.contains(event.target)) {
-        setMaterialManagementOpen(false);
-      }
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      setMaterialManagementOpen(false);
-      materialManagementTriggerRef.current?.focus();
-    };
-    document.addEventListener('pointerdown', closeOnOutsidePointer);
-    document.addEventListener('keydown', closeOnEscape);
-    return () => {
-      document.removeEventListener('pointerdown', closeOnOutsidePointer);
-      document.removeEventListener('keydown', closeOnEscape);
-    };
-  }, [materialManagementOpen]);
+  useDismissibleMenu(faceMenuOpen, () => setFaceMenuOpen(false), faceMenuRef, faceMenuTriggerRef);
+  useDismissibleMenu(filterOpen, () => setFilterOpen(false), filterMenuRef, filterTriggerRef);
+  useDismissibleMenu(
+    materialManagementOpen,
+    () => setMaterialManagementOpen(false),
+    materialManagementRef,
+    materialManagementTriggerRef,
+  );
 
   const restoreThreadEventFocus = useCallback(() => {
     const eventId = projectEventsReturnEventId.current;
@@ -1055,9 +1049,10 @@ export function StoryPanel({
               返回资料库
             </Button>
           ) : null}
-          <div className="relative flex items-center gap-1">
+          <div ref={faceMenuRef} className="relative flex items-center gap-1">
             <h2 className="text-display font-semibold">{face === 'entities' ? '故事资料' : currentFace?.label}</h2>
             <button
+              ref={faceMenuTriggerRef}
               type="button"
               aria-label="切换资料面"
               aria-expanded={faceMenuOpen}
@@ -1107,8 +1102,9 @@ export function StoryPanel({
           <div className="ml-auto flex flex-wrap items-center gap-2">
             {face === 'entities' ? (
               <>
-            <div className="relative">
+            <div ref={filterMenuRef} className="relative">
               <button
+                ref={filterTriggerRef}
                 type="button"
                 aria-label="筛选"
                 aria-expanded={filterOpen}
@@ -1552,7 +1548,7 @@ export function StoryPanel({
               登记关系需要两条已读取的设定：先切到「设定」读到至少两条，再回来。
             </p>
           ) : (
-            <div className="flex items-end gap-2 border-t border-line pt-2 text-ui">
+            <div className="flex flex-wrap items-end gap-2 border-t border-line pt-2 text-ui">
               <ProjectSelect
                 label="关系起点"
                 ariaLabel="关系起点"
@@ -1958,7 +1954,7 @@ export function StoryPanel({
             }}
             onLoadMore={loadListNextPage}
           /> : null}
-          <div hidden={projectEventsOpen} className="flex items-end gap-2 border-t border-line pt-2 text-ui">
+          <div hidden={projectEventsOpen} className="flex flex-wrap items-end gap-2 border-t border-line pt-2 text-ui">
             <ProjectTextField
               label="伏笔标题"
               ariaLabel="伏笔标题"

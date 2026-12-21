@@ -173,7 +173,7 @@ export function BlueprintChapterDeleteDialog({ projectId, chapter, onClose, onDe
       isDismissable={false}
       isKeyboardDismissDisabled={phase === 'working'}
       onOpenChange={(next) => { if (!next && phase !== 'working') cancelDeletion(); }}
-      className="fixed inset-0 z-50 bg-ink/30 p-4"
+      className="fixed inset-0 z-50 bg-scrim p-4"
     >
       <AlertDialog.Container size="sm" className="w-full max-w-sm">
         <AlertDialog.Dialog

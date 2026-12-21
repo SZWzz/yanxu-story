@@ -10,6 +10,7 @@ import {
   searchQuery,
   searchSources,
   toolChipSummary,
+  toolDisplayLabel,
   type ExecutionCall,
   type ToolChipIconKind,
 } from './eventProjection';
@@ -66,7 +67,7 @@ export function ToolCallChips({ calls, childRuns }: {
   }
 
   return (
-    <section data-testid="tool-call-chips" className="w-full max-w-80 pb-1 px-1 text-ink-2" aria-label="工具调用">
+    <section data-testid="tool-call-chips" className="w-full max-w-[var(--answer-max)] pb-1 px-1 text-ink-2" aria-label="工具调用">
       <button
         type="button"
         aria-expanded={open}
@@ -110,6 +111,7 @@ export function ToolCallChips({ calls, childRuns }: {
                     type="button"
                     aria-expanded={rowOpen}
                     aria-controls={detailId}
+                    aria-label={summary.detail.includes(call.toolName) ? undefined : `${summary.label} ${summary.detail} ${call.toolName}`}
                     onClick={() => toggleRow(call.key)}
                     className="group/row -mx-[3px] flex h-7 w-[calc(100%+6px)] min-w-0 items-center gap-2 rounded-control px-[3px] text-left transition-colors duration-100 hover:bg-hover-2"
                   >
@@ -146,6 +148,19 @@ export function ToolCallChips({ calls, childRuns }: {
                     >
                       {summary.detail}
                     </span>
+                    {call.status ? (
+                      <span
+                        className={cn(
+                          'shrink-0 text-meta',
+                          call.status === '失败' ? 'text-red'
+                            : call.status === '等待确认' || call.status === '状态未知' ? 'text-orange'
+                              : call.status === '执行中' ? 'text-accent-ink'
+                                : 'text-ink-3',
+                        )}
+                      >
+                        {call.status}
+                      </span>
+                    ) : null}
                   </button>
 
                   <div
@@ -197,7 +212,7 @@ export function ToolCallDetails({ call }: { call: ExecutionCall }) {
 
   return (
     <>
-      <ol className="flex flex-col gap-1" aria-label={`${call.toolName} 状态记录`}>
+      <ol className="flex flex-col gap-1" aria-label={`${toolDisplayLabel(call.toolName)} 状态记录`}>
         {call.steps.map((step) => {
           const timeLabel = stepTimeLabel(step.createdAt);
           return (
@@ -321,7 +336,7 @@ export function SearchTrace({ calls }: { calls: ExecutionCall[] }) {
             {!query && sources.length === 0 ? (
               <div className="flex min-h-7 items-center gap-2 rounded-control px-1.5 py-0.5 text-[12.5px] text-ink-2">
                 <ExecutionStepIcon status={call.status} />
-                <span>{call.toolName}</span>
+                <span>{toolDisplayLabel(call.toolName)}</span>
                 <span className="ml-auto text-[11.5px] text-ink-3">{call.status}</span>
               </div>
             ) : null}

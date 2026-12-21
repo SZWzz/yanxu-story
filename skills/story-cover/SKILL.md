@@ -2,6 +2,16 @@
 name: story-cover
 description: 为小说制作封面美术方向、构图、标题排版与可交给绘图工具的提示词；当前 StoryIDE 无出图工具，不声称生成图片。
 license: MIT
+allowed-tools:
+  - get_current_context
+  - get_story_project
+  - search_story
+  - search_story_context
+  - read_blueprint
+  - read_chapter
+  - read_file
+  - read_document
+  - write_file
 metadata:
   author: StoryIDE
   version: "1.0"

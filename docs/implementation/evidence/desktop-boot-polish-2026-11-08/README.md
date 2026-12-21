@@ -10,7 +10,7 @@
 - `yanxu-boot-polish-build-final.log`：typecheck/build通过；`yanxu-boot-polish-browser-final2.log`：11 passed。
 - `yanxu-boot-polish-bootstrap.log`：34 passed且vaultguard clean。
 - `src-digest.json`：417项与实际源码一致；`runtime-sha256.json`：358个Web产物；`changed-runtime-source-sha256.json`：本轮桌面/主题/目录联动运行时文件。
-- `yanxu-boot-polish-web.json`：8765只读确认当前Web入口；额外确认 `/static/desktop-appearance.js` 字节相同。
+- `yanxu-boot-polish-web.json`：当时 8765 临时验证端口（非默认端口）只读确认当轮 Web 入口；额外确认 `/static/desktop-appearance.js` 字节相同。
 - `preliminary/`：RED与中间超时/定位/布局采样记录，不替代最终通过。
 
 代表截图：

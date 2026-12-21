@@ -6,7 +6,10 @@ import { AuthorizationModeControl } from './AuthorizationModeControl';
 describe('AuthorizationModeControl', () => {
   it('exposes ask, auto, and full as one selection group with the existing explanations', async () => {
     render(<AuthorizationModeControl value="auto" disabled={false} onChange={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: '授权模式：帮我批准' }));
+    const trigger = screen.getByRole('button', { name: '授权模式：帮我批准' });
+    expect(trigger.textContent).toContain('授权');
+    expect(trigger.textContent).toContain('帮我批准');
+    fireEvent.click(trigger);
 
     const group = await screen.findByRole('radiogroup', { name: '授权模式' });
     const radios = within(group).getAllByRole('radio');

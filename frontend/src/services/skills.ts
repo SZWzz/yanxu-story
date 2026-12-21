@@ -70,6 +70,8 @@ export interface SkillClassification {
   category_description: string;
   when_to_use: string[];
   avoid_when: string[];
+  allowed_tools?: string[];
+  requires_tools?: string[];
 }
 
 export interface SkillManagePayload {
@@ -82,6 +84,8 @@ export interface SkillManagePayload {
   category_description?: string;
   when_to_use?: string[];
   avoid_when?: string[];
+  allowed_tools?: string[];
+  requires_tools?: string[];
 }
 
 export interface SkillManagePreview {
@@ -125,6 +129,8 @@ export interface SkillInstallPreview {
   archive_hash: string;
   file_count: number;
   files: { path: string; size_bytes: number; sha256: string }[];
+  source_declarations?: { allowed_tools?: string[]; requires_tools?: string[] };
+  tool_summary?: { allowed_tools?: string[]; requires_tools?: string[]; high_risk_tools?: string[]; note?: string };
   risk: string;
   before_hash: string | null;
   after_hash: string | null;
@@ -143,6 +149,8 @@ export interface SkillInstallPayload {
   category_description?: string;
   when_to_use?: string[];
   avoid_when?: string[];
+  allowed_tools?: string[];
+  requires_tools?: string[];
 }
 
 export type SkillResult<T> =
@@ -342,6 +350,104 @@ export async function previewInstallSettingsSkill(
     return { kind: 'failed', detail: 'Skill 安装预览响应结构无效' };
   }
   return { kind: 'ok', preview };
+}
+
+export interface SkillAdaptationSuggestion {
+  category: string;
+  category_description: string;
+  when_to_use: string[];
+  avoid_when: string[];
+  allowed_tools: string[];
+  requires_tools: string[];
+  custom_category?: string;
+}
+
+export interface SkillAdaptationResult {
+  project_id: string;
+  status: string;
+  detail?: string;
+  suggestion?: SkillAdaptationSuggestion;
+  reason?: string;
+  note?: string;
+  unknown_tools?: string[];
+  archive_id?: string;
+  archive_hash?: string | null;
+}
+
+export async function adaptInstallSettingsSkill(
+  projectId: string,
+  payload: { archive_id: string; sha256?: string },
+): Promise<SkillResult<SkillAdaptationResult>> {
+  const response = await request<SkillAdaptationResult>(
+    'POST',
+    `/api/agent/skills/install/adapt?${query(projectId)}`,
+    payload,
+  );
+  if (response.kind !== 'ok') return response;
+  return { kind: 'ok', ...response.value };
+}
+
+export interface SkillStoreCandidate {
+  coordinate: string;
+  namespace: string;
+  slug: string;
+  name: string;
+  version: string | null;
+  description: string;
+  category: string | null;
+  publisher: string | null;
+  publisher_verified: boolean;
+  verified: boolean;
+  downloads: number;
+  stars: number;
+  source_url: string;
+}
+
+export interface SkillStoreSearchResult {
+  project_id: string;
+  status: string;
+  trust: string;
+  note: string;
+  query: string;
+  total: number;
+  items: SkillStoreCandidate[];
+}
+
+export async function searchSettingsSkillStore(
+  projectId: string,
+  keyword: string,
+): Promise<SkillResult<SkillStoreSearchResult>> {
+  const response = await request<SkillStoreSearchResult>(
+    'POST',
+    `/api/agent/skills/store/search?${query(projectId)}`,
+    { keyword, limit: 10 },
+  );
+  if (response.kind !== 'ok') return response;
+  return { kind: 'ok', ...response.value };
+}
+
+export interface SkillStoreInspectResult extends SkillArchiveUpload {
+  status: string;
+  source: { store: string; namespace: string; slug: string; version: string; canonical: string; source_url: string };
+  skill_name: string;
+  description: string;
+  files: { path: string; size_bytes: number }[];
+  skill_markdown: string;
+  source_declarations?: { allowed_tools?: string[]; requires_tools?: string[] };
+  untrusted_content: boolean;
+}
+
+export async function inspectSettingsSkillStore(
+  projectId: string,
+  payload: { namespace: string; slug: string; version?: string | null },
+): Promise<SkillResult<SkillStoreInspectResult>> {
+  const response = await request<SkillStoreInspectResult>(
+    'POST',
+    `/api/agent/skills/store/inspect?${query(projectId)}`,
+    payload,
+  );
+  if (response.kind !== 'ok') return response;
+  return { kind: 'ok', ...response.value };
 }
 
 export async function applyInstallSettingsSkill(

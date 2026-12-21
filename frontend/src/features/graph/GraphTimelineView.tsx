@@ -41,7 +41,7 @@ export function GraphTimelineView({ projectId }: { projectId: string }) {
 
   return (
     <div data-testid="graph-timeline" className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto rounded-card bg-surface p-4 shadow-card">
-      <p className="text-meta text-ink-3">
+      <p className="font-mono numeric text-meta text-ink-3">
         {timeline.total_positions} 个时点 · {timeline.total_events} 个事件 · 按故事发生顺序
       </p>
       <ol aria-label="故事时间线" className="flex min-w-0 gap-3 overflow-x-auto pb-2">
@@ -82,7 +82,7 @@ export function GraphTimelineView({ projectId }: { projectId: string }) {
       </ol>
       {timeline.unplaced_events.length > 0 ? (
         <section aria-label="还没归位的事件" className="border-t border-line-soft pt-2">
-          <p className="text-meta text-ink-3">还没归位的事件（{timeline.unplaced_events.length}）</p>
+          <p className="text-meta text-ink-3">还没归位的事件（<span className="font-mono numeric">{timeline.unplaced_events.length}</span>）</p>
           <ul className="mt-1 flex flex-wrap gap-1">
             {timeline.unplaced_events.map((event) => (
               <li key={event.id} className="rounded-chip bg-inset px-2 py-1 text-ui text-ink-2">{event.title}</li>

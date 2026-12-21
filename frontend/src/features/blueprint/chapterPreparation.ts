@@ -49,6 +49,4 @@ export function chapterNotePath(title: string, existingPaths: readonly string[])
   return candidate;
 }
 
-export function newOperationId(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `op_${Date.now()}_${Math.random().toString(16).slice(2)}`;
-}
+export { newOperationId } from '../../lib/operationId';

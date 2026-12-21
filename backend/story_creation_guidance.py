@@ -326,8 +326,10 @@ def creation_guidance_instructions(snapshot: Mapping[str, Any]) -> str:
         + json.dumps(dict(guide), ensure_ascii=False, separators=(",", ":"))
         + "\n默认顺序：聊清想法 → 全书蓝图草案 → 作者审阅采用 → 最小故事资料 → 首章蓝图 → 正文草稿。"
         "作者当前明确要求优先；只问会影响方向的关键问题，通常一个、最多两个，已有答案直接复用。"
-        "先用 view_skill 加载 story-setup；需要规划长篇时加载 story-long-write 及 references/planning.md，"
-        "短篇按实际需要选择技能，不强制全书细纲。日常闲聊不要运行起步流程。"
+        "先用 view_skill 加载 story-brainstorm，按情形读取 references/question-map.md 或 references/existing-story.md；"
+        "作者要选项时读它的 references/option-bank.md，给 2–4 个带代价的具体方向并以“都不是，我自己说”收尾。"
+        "想法聊清后由 story-plan 做蓝图提案（长篇读 references/planning.md，短篇结构读 references/craft.md），"
+        "要写正文时用 story-write；不强制全书细纲，日常闲聊不要运行起步流程。"
         "先给短蓝图骨架：前提、核心冲突、人物目标、粗结构与文风；姓名、结局和引用可待定。"
         "讨论草案不等于已保存；只有作者请求保存提案时才 read_blueprint 后 stage_blueprint_proposal。"
         "不能代替作者采用蓝图，auto/full也不例外；给出蓝图面审阅入口，不把“方向可以/继续”冒认采用。"

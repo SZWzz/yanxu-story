@@ -198,7 +198,7 @@ npm --prefix frontend run build
 docker compose up --build
 ```
 
-Compose 默认把服务映射到 `127.0.0.1:${STORYIDE_PORT:-8765}`，vault 挂载到 `/data`。对外暴露前请显式配置认证、CORS 与反向代理；默认绑定回环地址。
+Docker Compose 把宿主机 `${STORYIDE_PORT:-8765}` 映射到容器内 `8000`；这是 Compose 的发布端口，不同于 `python -m backend.cli`/`uvicorn` 直接启动时 `config.yaml` 的默认 `8000`。默认访问地址与容器映射如下：`127.0.0.1:${STORYIDE_PORT:-8765}`，vault 挂载到 `/data`。对外暴露前请显式配置认证、CORS 与反向代理；默认绑定回环地址。
 
 ### 本地生成模型（OpenAI 兼容）
 

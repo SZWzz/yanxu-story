@@ -1,0 +1,508 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Label } from 'iconoir-react';
+
+import { Button } from '../../components/ui/Button';
+import { localDateTime } from '../../lib/time';
+import { fetchChapters, fetchEntities } from '../../services/story';
+import {
+  createCommitTag,
+  deleteCommitTag,
+  fetchCommitDiff,
+  fetchCommitPage,
+  restoreCommit,
+  type CommitCollection,
+  type CommitDiff,
+  type CommitRow,
+} from '../../services/history';
+import { humanCommitMessage } from './commitLabels';
+import {
+  describeChange,
+  describeItem,
+  shortId,
+  type ChangeLine,
+  type DiffLabelContext,
+} from './diffLabels';
+import {
+  COLLECTION_LABELS,
+  SPLIT_LAYOUT,
+  SPLIT_LIST,
+  changedFields,
+  dayOf,
+  timeOf,
+} from './versionShared';
+
+export function CanonTab({ projectId }: { projectId: string }) {
+  const [commits, setCommits] = useState<CommitRow[]>([]);
+  const [tags, setTags] = useState<{ name: string; commit_id: string }[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [detail, setDetail] = useState('');
+  const [selected, setSelected] = useState<string | null>(null);
+  const [diff, setDiff] = useState<CommitDiff | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [compareTarget, setCompareTarget] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [tagging, setTagging] = useState('');
+  const [tagOpen, setTagOpen] = useState(false);
+  /** 快照行里全是 `ent_*` / `chapter_*`：用名字说话，别让作者对着 id 猜。 */
+  const [labels, setLabels] = useState<DiffLabelContext>({
+    entityNames: new Map(),
+    chapterTitles: new Map(),
+  });
+  const generation = useRef(0);
+  const diffGeneration = useRef(0);
+
+  const load = useCallback(async () => {
+    const mine = ++generation.current;
+    setLoading(true);
+    setDetail('');
+    const result = await fetchCommitPage(projectId, { limit: 50 });
+    if (mine !== generation.current) return;
+    setLoading(false);
+    if (result.kind !== 'ok') {
+      setDetail(result.kind === 'failed' ? result.detail : '读取失败');
+      return;
+    }
+    setCommits(result.page.commits);
+    setTags(result.page.tags);
+    setCursor(result.page.nextCursor);
+    setHasMore(result.page.hasMore);
+    if (result.page.commits.length > 0) {
+      setSelected(result.page.commits[0].id);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    void load();
+    return () => {
+      generation.current += 1;
+    };
+  }, [load]);
+
+  useEffect(() => {
+    let live = true;
+    void Promise.all([
+      fetchChapters(projectId),
+      fetchEntities(projectId, { limit: 200 }),
+    ]).then(([chaptersResult, entitiesResult]) => {
+      if (!live) return;
+      setLabels({
+        chapterTitles:
+          chaptersResult.kind === 'ok'
+            ? new Map(chaptersResult.chapters.map((row) => [row.id, row.title]))
+            : new Map(),
+        entityNames:
+          entitiesResult.kind === 'ok'
+            ? new Map(entitiesResult.entities.map((row) => [row.id, row.name]))
+            : new Map(),
+      });
+    });
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
+
+  const loadMore = useCallback(async () => {
+    if (!cursor) return;
+    const mine = generation.current;
+    const result = await fetchCommitPage(projectId, { limit: 50, cursor });
+    if (mine !== generation.current || result.kind !== 'ok') return;
+    setCommits((current) => [...current, ...result.page.commits]);
+    setTags(result.page.tags);
+    setCursor(result.page.nextCursor);
+    setHasMore(result.page.hasMore);
+  }, [cursor, projectId]);
+
+  const openDiff = useCallback(
+    async (commitId: string, target: string | null) => {
+      const mine = ++diffGeneration.current;
+      setDiffLoading(true);
+      setDiff(null);
+      const result = await fetchCommitDiff(projectId, commitId, target ?? undefined);
+      if (mine !== diffGeneration.current) return;
+      setDiffLoading(false);
+      if (result.kind !== 'ok') {
+        setDetail(result.kind === 'failed' ? result.detail : '差异读取失败');
+        return;
+      }
+      setDetail('');
+      setDiff(result.diff);
+    },
+    [projectId],
+  );
+
+  useEffect(() => {
+    if (!selected) return;
+    void openDiff(selected, compareTarget);
+    return () => {
+      diffGeneration.current += 1;
+    };
+  }, [selected, compareTarget, openDiff]);
+
+  const restore = useCallback(
+    async (commitId: string) => {
+      setRestoring(commitId);
+      const result = await restoreCommit(projectId, commitId);
+      setRestoring(null);
+      if (result.kind !== 'ok') {
+        setNotice(result.kind === 'failed' ? result.detail : '恢复没有完成');
+        return;
+      }
+      setNotice(`已回退正典，并留下一条「${humanCommitMessage(result.commit.message)}」`);
+      await load();
+    },
+    [projectId, load],
+  );
+
+  const addTag = useCallback(
+    async (commitId: string, name: string) => {
+      const clean = name.trim();
+      if (!clean) return;
+      const result = await createCommitTag(projectId, commitId, clean);
+      if (result.kind !== 'ok') {
+        setNotice(result.kind === 'failed' ? result.detail : '标记没有保存');
+        return;
+      }
+      setTagging('');
+      setTagOpen(false);
+      await load();
+    },
+    [projectId, load],
+  );
+
+  const removeTag = useCallback(
+    async (name: string) => {
+      const result = await deleteCommitTag(projectId, name);
+      if (result.kind !== 'ok') {
+        setNotice(result.kind === 'failed' ? result.detail : '标记没有删除');
+        return;
+      }
+      await load();
+    },
+    [projectId, load],
+  );
+
+  const tagsByCommit = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const tag of tags) {
+      map.set(tag.commit_id, [...(map.get(tag.commit_id) ?? []), tag.name]);
+    }
+    return map;
+  }, [tags]);
+
+  const selectedCommit = commits.find((row) => row.id === selected) ?? null;
+  const changed = diff?.collections.filter((item) => item.added + item.removed + item.changed > 0) ?? [];
+
+  return (
+    <div className={SPLIT_LAYOUT} data-testid="version-canon">
+      <div className={SPLIT_LIST}>
+        <div className="shrink-0 border-b border-line-soft px-3 py-2">
+          <input
+            type="search"
+            aria-label="搜索提交消息"
+            placeholder="搜索提交消息…"
+            className="h-7 w-full rounded-control border border-line bg-field px-2 text-ui text-ink placeholder:text-ink-3"
+            onChange={(event) => {
+              const needle = event.target.value.trim().toLowerCase();
+              if (!needle) return;
+              const hit = commits.find(
+                (row) =>
+                  row.message.toLowerCase().includes(needle)
+                  || humanCommitMessage(row.message).toLowerCase().includes(needle),
+              );
+              if (hit) setSelected(hit.id);
+            }}
+          />
+        </div>
+        <div role="listbox" aria-label="正典检查点" className="min-h-0 flex-1 overflow-auto py-1" data-testid="version-timeline">
+          {loading ? <p className="px-3 py-2 text-ui text-ink-3">读取中…</p> : null}
+          {detail ? <p className="px-3 py-2 text-ui text-orange">{detail}</p> : null}
+          {commits.map((row, index) => {
+            const previous = commits[index - 1];
+            const showDay = !previous || dayOf(previous.created_at) !== dayOf(row.created_at);
+            const isHead = index === 0;
+            const active = row.id === selected;
+            // 机器后缀只留给排查；作者读的是动作句（2026-12-13 评审 P1）。
+            const label = humanCommitMessage(row.message);
+            return (
+              <div key={row.id} role="none">
+                {showDay ? (
+                  <div className="grid grid-cols-[28px_1fr] gap-2 px-2.5 pb-0.5 pt-2.5 text-meta text-ink-3">
+                    <span className="relative">
+                      <span className="absolute left-1/2 top-0 h-full w-px -translate-x-1/2 bg-line" />
+                    </span>
+                    <span>{dayOf(row.created_at)}</span>
+                  </div>
+                ) : null}
+                <button
+                  type="button"
+                  role="option"
+                  data-testid="version-commit-row"
+                  aria-selected={active}
+                  title={label}
+                  onClick={() => setSelected(row.id)}
+                  className={
+                    active
+                      ? 'grid w-full grid-cols-[28px_1fr] gap-2 bg-accent-tint px-2.5 py-1.5 text-left'
+                      : 'grid w-full grid-cols-[28px_1fr] gap-2 px-2.5 py-1.5 text-left hover:bg-hover'
+                  }
+                >
+                  <span className="relative grid place-items-center">
+                    <span className="absolute left-1/2 top-[-6px] h-[calc(100%+12px)] w-px -translate-x-1/2 bg-line" />
+                    <span
+                      className={
+                        active
+                          ? 'relative z-10 h-2.5 w-2.5 rounded-full bg-accent ring-2 ring-accent'
+                          : isHead
+                            ? 'relative z-10 h-2.5 w-2.5 rounded-full bg-surface ring-2 ring-green'
+                            : 'relative z-10 h-2.5 w-2.5 rounded-full bg-surface ring-2 ring-ink-3'
+                      }
+                    />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="flex items-center gap-1 text-ui text-ink">
+                      <span className="truncate">{label}</span>
+                      {isHead ? (
+                        <span className="shrink-0 rounded-chip bg-accent-tint px-1 text-meta text-accent-ink">
+                          HEAD
+                        </span>
+                      ) : null}
+                      {(tagsByCommit.get(row.id) ?? []).map((name) => (
+                        <span
+                          key={name}
+                          className="shrink-0 rounded-chip bg-inset px-1 text-meta text-ink-2 shadow-[0_0_0_1px_var(--line)]"
+                        >
+                          {name}
+                        </span>
+                      ))}
+                    </span>
+                    <span className="flex items-center gap-1 text-meta text-ink-3">
+                      {timeOf(row.created_at)} · {row.author}
+                    </span>
+                  </span>
+                </button>
+              </div>
+            );
+          })}
+          {hasMore ? (
+            <div className="flex justify-center py-2">
+              <Button size="xs" variant="secondary" onClick={() => void loadMore()}>
+                加载更早
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="min-h-0 min-w-0 overflow-auto px-5 py-4" data-testid="version-diff">
+        {notice ? (
+          <p role="status" className="mb-3 text-ui text-ink-2">
+            {notice}
+          </p>
+        ) : null}
+        {selectedCommit ? (
+          <>
+            <div className="flex items-start gap-3 border-b border-line-soft pb-3">
+              <div className="min-w-0">
+                <h2
+                  className="break-words text-body font-semibold text-ink [overflow-wrap:anywhere]"
+                  title={selectedCommit.message}
+                >
+                  {humanCommitMessage(selectedCommit.message)}
+                </h2>
+                <p className="text-meta text-ink-3">
+                  {localDateTime(selectedCommit.created_at)} · {selectedCommit.author}
+                </p>
+              </div>
+              <span className="flex-1" />
+              <div className="relative">
+                <Button size="xs" variant="secondary" onClick={() => setTagOpen((open) => !open)}>
+                  <Label width={12} height={12} aria-hidden="true" />
+                  标记这一版
+                </Button>
+                {tagOpen ? (
+                  <div className="absolute right-0 top-8 z-10 flex w-56 gap-1 rounded-card bg-surface p-2 shadow-card">
+                    <input
+                      aria-label="标记名称"
+                      value={tagging}
+                      onChange={(event) => setTagging(event.target.value)}
+                      placeholder="完稿 / 投稿版"
+                      className="h-7 min-w-0 flex-1 rounded-control border border-line bg-field px-2 text-ui"
+                    />
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      onClick={() => void addTag(selectedCommit.id, tagging)}
+                    >
+                      保存
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 py-3 text-ui text-ink-2">
+              对比
+              <select
+                aria-label="对比对象"
+                className="h-7 rounded-control border border-line bg-field px-2 text-ui"
+                value={compareTarget ?? ''}
+                onChange={(event) => setCompareTarget(event.target.value || null)}
+              >
+                <option value="">当前状态</option>
+                {commits
+                  .filter((row) => row.id !== selectedCommit.id)
+                  .slice(0, 50)
+                  .map((row) => (
+                    <option key={row.id} value={row.id}>
+                      {humanCommitMessage(row.message).slice(0, 24)}
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            {diffLoading ? <p className="text-ui text-ink-3">服务端正在算差异…</p> : null}
+            {!diffLoading && diff && changed.length === 0 && !diff.projectChanged ? (
+              <p className="text-ui text-ink-3">这一版与对比对象没有差异。</p>
+            ) : null}
+            {!diffLoading && diff
+              ? changed.map((collection) => (
+                  <CollectionBlock
+                    key={collection.name}
+                    collection={collection}
+                    labels={labels}
+                  />
+                ))
+              : null}
+            {diff?.projectChanged ? (
+              <p className="border-b border-line-soft py-2 text-ui text-ink-2">项目本身也有变化</p>
+            ) : null}
+
+            <div className="flex flex-wrap items-center gap-3 pt-4">
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={restoring !== null}
+                onClick={() => void restore(selectedCommit.id)}
+              >
+                {restoring ? '正在回退…' : '确认回退正典'}
+              </Button>
+              <span className="text-meta text-ink-3">
+                只回退结构化状态；正文、修订链与提案都不动。
+              </span>
+            </div>
+
+            {(tagsByCommit.get(selectedCommit.id) ?? []).length > 0 ? (
+              <div className="mt-3 flex flex-wrap items-center gap-1">
+                {(tagsByCommit.get(selectedCommit.id) ?? []).map((name) => (
+                  <button
+                    key={name}
+                    type="button"
+                    onClick={() => void removeTag(name)}
+                    className="rounded-chip bg-inset px-1.5 py-0.5 text-meta text-ink-2 shadow-[0_0_0_1px_var(--line)] hover:bg-hover"
+                    title="删除这个标记"
+                  >
+                    {name} ×
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <p className="text-ui text-ink-3">还没有提交。</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CollectionBlock({
+  collection,
+  labels,
+}: {
+  collection: CommitCollection;
+  labels: DiffLabelContext;
+}) {
+  /** 蓝图行没有 name/title：用范围说话，版本号折成短号。 */
+  const describe = (item: Record<string, unknown>): string => {
+    if (collection.name === 'blueprint_heads') {
+      const scopeKey = String(item.scope_key ?? '');
+      const chapterId = String(item.chapter_id ?? '');
+      const title = labels.chapterTitles.get(chapterId);
+      const scope = scopeKey === 'book' ? '全书蓝图' : title ? `章节蓝图 · ${title}` : '章节蓝图';
+      const revision = item.current_revision_id ? ` · 采用 ${shortId(item.current_revision_id)}` : '';
+      return `${scope}${revision}`;
+    }
+    return describeItem(collection.name, item, labels);
+  };
+  const items = collection.items ?? { added: [], removed: [], changed: [] };
+  const total = collection.added + collection.removed + collection.changed;
+  return (
+    <details className="border-b border-line-soft" data-testid={`version-collection-${collection.name}`}>
+      <summary className="flex cursor-pointer items-center gap-2 py-2 text-ui text-ink hover:bg-hover">
+        <span className="text-ink-2">▸</span>
+        <span className="font-medium">{COLLECTION_LABELS[collection.name] ?? collection.name}</span>
+        <span className="flex-1" />
+        <span className="text-meta text-ink-3">
+          {collection.added} 新增 · {collection.removed} 删除 · {collection.changed} 修改
+        </span>
+      </summary>
+      <div className="flex flex-col gap-1 pb-2.5 pl-5">
+        {items.added.map((item) => (
+          <div key={`add-${item.id}`} className="rounded-control bg-inset px-2 py-1.5 text-ui">
+            <p className="flex items-center gap-1">
+              <span className="rounded-chip bg-green/15 px-1 text-meta text-green">新增</span>
+              <span className="truncate">{describe(item)}</span>
+            </p>
+          </div>
+        ))}
+        {items.removed.map((item) => (
+          <div key={`del-${item.id}`} className="rounded-control bg-inset px-2 py-1.5 text-ui">
+            <p className="flex items-center gap-1">
+              <span className="rounded-chip bg-red/15 px-1 text-meta text-red">删除</span>
+              <span className="truncate">{describe(item)}</span>
+            </p>
+          </div>
+        ))}
+        {items.changed.map((item) => {
+          const before = item.before ?? {};
+          const after = item.after ?? {};
+          const lines = changedFields(before, after)
+            .flatMap((field) => describeChange(collection.name, field, before[field], after[field], labels))
+            .slice(0, 8);
+          return (
+            <div key={`mod-${item.id}`} className="rounded-control bg-inset px-2 py-1.5 text-ui">
+              <p className="flex items-center gap-1">
+                <span className="rounded-chip bg-orange/15 px-1 text-meta text-orange">修改</span>
+                <span className="truncate">{describe(after)}</span>
+              </p>
+              <div className="mt-1 flex flex-col gap-1 text-meta text-ink-2">
+                {lines.map((line, index) => (
+                  <ChangeRow key={`${line.label}-${index}`} line={line} />
+                ))}
+              </div>
+            </div>
+          );
+        })}
+        {total > items.added.length + items.removed.length + items.changed.length ? (
+          <p className="text-meta text-ink-3">还有更多条目未展开。</p>
+        ) : null}
+      </div>
+    </details>
+  );
+}
+
+function ChangeRow({ line }: { line: ChangeLine }) {
+  return (
+    <p className="grid grid-cols-[96px_1fr] gap-2">
+      <span className="truncate text-ink-3" title={line.label}>{line.label}</span>
+      <span className="min-w-0 break-words">
+        <span className="text-red line-through">{line.before}</span>
+        {' → '}
+        <span className="text-green">{line.after}</span>
+      </span>
+    </p>
+  );
+}

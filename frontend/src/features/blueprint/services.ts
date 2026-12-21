@@ -21,43 +21,9 @@ import type {
   BlueprintWriteResult,
 } from './types';
 
+import { isTransportFailure, sendJson as send, type HttpTransportResult as Transport } from '../../services/httpClient';
+
 const BASE = '/api/story/blueprints';
-
-type Transport =
-  | { response: Response; payload: unknown }
-  | { kind: 'unauthorized' }
-  | { kind: 'failed'; detail: string };
-
-async function send(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<Transport> {
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method,
-      credentials: 'same-origin',
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal,
-    });
-  } catch (error) {
-    // 取消不是失败：调用方自己知道迟到响应不该落地。
-    if ((error as Error)?.name === 'AbortError') throw error;
-    return { kind: 'failed', detail: 'network' };
-  }
-  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
-  const payload: unknown = await response.json().catch(() => null);
-  return { response, payload };
-}
-
-function isTransportFailure(
-  value: Transport,
-): value is { kind: 'unauthorized' } | { kind: 'failed'; detail: string } {
-  return (
-    typeof value === 'object'
-    && value !== null
-    && ((value as { kind?: string }).kind === 'unauthorized'
-      || (value as { kind?: string }).kind === 'failed')
-  );
-}
 
 function detailOf(payload: unknown): string {
   const detail = (payload as { detail?: unknown } | null)?.detail;

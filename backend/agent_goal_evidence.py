@@ -9,6 +9,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .sqlite_support import open_writable
+
 _EVIDENCE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS goal_evidence (
   id TEXT PRIMARY KEY,
@@ -38,7 +40,9 @@ class GoalEvidenceStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._connection = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None)
+        self._connection = open_writable(
+            self.path, isolation_level=None, check_same_thread=False
+        )
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA journal_mode=WAL")
         self._connection.execute("PRAGMA synchronous=FULL")

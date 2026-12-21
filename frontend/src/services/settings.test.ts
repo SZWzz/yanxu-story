@@ -156,4 +156,10 @@ describe('provider settings client', () => {
     expect(calls[0].body).not.toHaveProperty('fake_response');
     expect(JSON.stringify(calls[0].body)).not.toContain('fake');
   });
+
+  it('reports HTTP error responses from fetchModelSettings rather than shape-mismatching them', async () => {
+    respond(500, { detail: 'settings store offline' });
+    const result = await fetchModelSettings('alpha');
+    expect(result).toEqual({ kind: 'failed', detail: 'settings store offline' });
+  });
 });

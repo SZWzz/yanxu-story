@@ -1417,7 +1417,7 @@ describe('回复的安全排版与技术诊断收起（F04 第 3 片）', () => 
     // 拿它当事件流就绪的同步点。这条用例现在把**两件事**都钉住：
     // 常规态有词，异常态说的是具体哪一种失败，而且都不共用同一个词。
     expect(streamLabel('live', 'idle')).toBe('已连接');
-    expect(streamLabel('live', 'running')).toBe('正在接收事件');
+    expect(streamLabel('live', 'running')).toBe('已连接');
     expect(streamLabel('failed', 'idle')).toBe('事件流读取失败');
     expect(streamLabel('retry', 'idle')).toBe('事件流中断，正在续传');
     expect(streamLabel('connecting', 'idle')).toBe('连接中');
@@ -1917,5 +1917,66 @@ describe('本轮被挡的记忆', () => {
     render(<Timeline projectId="alpha" sessionId="s1" />);
 
     expect(screen.queryByTestId('memory-scope-notice')).toBeNull();
+  });
+});
+
+describe('Agent 交互体验增强（Timeline 与待审队列）', () => {
+  it('向上翻阅时显示回到底部按钮，点击后恢复跟随滚动', () => {
+    seed([
+      { sequence: 1, type: 'run_started', turn_id: 't1', payload: { prompt: '继续写' } },
+      { sequence: 2, type: 'assistant_message_delta', turn_id: 't1', payload: { text_delta: '正在写正文。' } },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    const list = screen.getByRole('list', { name: '任务记录' }) as HTMLOListElement;
+    Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 1000 });
+    Object.defineProperty(list, 'clientHeight', { configurable: true, value: 400 });
+    Object.defineProperty(list, 'scrollTop', { configurable: true, writable: true, value: 100 });
+    fireEvent.scroll(list);
+
+    const jump = screen.getByRole('button', { name: /回到底部/ });
+    fireEvent.click(jump);
+    expect(list.scrollTop).toBe(1000);
+    expect(screen.queryByRole('button', { name: /回到底部/ })).toBeNull();
+  });
+
+  it('提问卡片放宽至 max-w-xl，且多条审批队列显示预览条', () => {
+    seedQuestion();
+    const { unmount } = render(<Timeline projectId="alpha" sessionId="s1" />);
+    expect(screen.getByTestId('interaction-detail').className).toContain('max-w-xl');
+    unmount();
+
+    seed([]);
+    const projection = reduceTimeline({
+      turns: [{
+        id: 't-multi', status: 'waiting_user', prompt: '批量更新',
+        pending_interaction: {
+          kind: 'approval',
+          items: [
+            { kind: 'approval', interaction_id: 'i1', tool_name: 'write_file', tool_call_id: 'c1', args: { path: 'a.md' }, preview: { summary: '写入 a.md', target: 'a.md' } },
+            { kind: 'approval', interaction_id: 'i2', tool_name: 'write_chapter', tool_call_id: 'c2', args: { path: 'ch1.md' }, preview: { summary: '写入第一章', target: 'ch1.md' } },
+          ],
+        },
+      }],
+    });
+    useAgentStore.setState({ streams: { s1: { sessionId: 's1', status: 'live', detail: null, projection } } });
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    expect(screen.getByTestId('approval-queue-overview').textContent).toContain('2 项');
+    expect(screen.getByTestId('approval-queue-overview').textContent).toContain('ch1.md');
+  });
+
+  it('带工具调用的已完成回答提供「填入输入框重问」方便微调重发', () => {
+    seed([
+      { sequence: 1, type: 'run_started', turn_id: 't1', payload: { prompt: '把第一章改得更紧凑' } },
+      { sequence: 2, type: 'tool_requested', turn_id: 't1', payload: { tool_name: 'read_chapter', tool_call_id: 'c1' } },
+      { sequence: 3, type: 'tool_finished', turn_id: 't1', status: 'succeeded', payload: { tool_name: 'read_chapter', tool_call_id: 'c1', outcome: 'success' } },
+      { sequence: 4, type: 'assistant_message_completed', turn_id: 't1', payload: { text: '已经读过第一章，建议如下。' } },
+      { sequence: 5, type: 'run_finished', turn_id: 't1', status: 'succeeded' },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    const reuse = screen.getByRole('button', { name: '将本轮要求填入输入框重问' });
+    fireEvent.click(reuse);
+    expect(useAgentStore.getState().composerRequest?.text).toBe('把第一章改得更紧凑');
   });
 });

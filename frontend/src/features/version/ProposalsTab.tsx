@@ -1,0 +1,293 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Book, GitCommit } from 'iconoir-react';
+
+import { Button } from '../../components/ui/Button';
+import { newOperationId } from '../../lib/operationId';
+import { localDateTime } from '../../lib/time';
+import { fetchChapters, fetchEntities } from '../../services/story';
+import {
+  fetchPendingCanonProposals,
+  fetchPendingProposals,
+  type CanonProposal,
+  type PendingProposal,
+} from '../../services/version';
+import {
+  adoptBlueprintDraft,
+  fetchBlueprintCurrent,
+  fetchBlueprintDraft,
+  rejectBlueprintProposal,
+} from '../blueprint/services';
+import { useBlueprintStore } from '../blueprint/state';
+import type { BlueprintContent, BlueprintCurrent } from '../blueprint/types';
+import { BlueprintProposalDiff } from './BlueprintProposalDiff';
+import { SPLIT_LAYOUT, SPLIT_LIST, blueprintWriteErrorText } from './versionShared';
+
+export function ProposalsTab({
+  projectId,
+  onOpenBlueprint,
+}: {
+  projectId: string;
+  onOpenBlueprint?: (scopeKey: string) => void;
+}) {
+  const [proposals, setProposals] = useState<PendingProposal[]>([]);
+  const [canon, setCanon] = useState<CanonProposal[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [detail, setDetail] = useState<{
+    draft: BlueprintContent;
+    current: BlueprintCurrent;
+  } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [labels, setLabels] = useState<{
+    entityNames: Map<string, string>;
+    chapterTitles: Map<string, string>;
+  }>({ entityNames: new Map(), chapterTitles: new Map() });
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    const [blueprints, canonResult] = await Promise.all([
+      fetchPendingProposals(projectId),
+      fetchPendingCanonProposals(projectId),
+    ]);
+    setLoading(false);
+    if (blueprints.kind !== 'ok') {
+      setError(blueprints.kind === 'failed' ? blueprints.detail : '提案读取失败');
+      return;
+    }
+    setError('');
+    setProposals(blueprints.proposals);
+    setCanon(canonResult.kind === 'ok' ? canonResult.proposals : []);
+    setSelected((current) =>
+      current && blueprints.proposals.some((row) => row.id === current)
+        ? current
+        : (blueprints.proposals[0]?.id ?? null),
+    );
+  }, [projectId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    let live = true;
+    void Promise.all([
+      fetchChapters(projectId),
+      fetchEntities(projectId, { limit: 200 }),
+    ]).then(([chaptersResult, entitiesResult]) => {
+      if (!live) return;
+      setLabels({
+        chapterTitles:
+          chaptersResult.kind === 'ok'
+            ? new Map(chaptersResult.chapters.map((row) => [row.id, row.title]))
+            : new Map(),
+        entityNames:
+          entitiesResult.kind === 'ok'
+            ? new Map(entitiesResult.entities.map((row) => [row.id, row.name]))
+            : new Map(),
+      });
+    });
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
+
+  const selectedProposal = proposals.find((row) => row.id === selected) ?? null;
+  const selectedId = selectedProposal?.id ?? null;
+  const selectedScopeKey = selectedProposal?.scope_key ?? null;
+
+  useEffect(() => {
+    if (!selectedId || !selectedScopeKey) {
+      setDetail(null);
+      return;
+    }
+    let live = true;
+    void Promise.all([
+      fetchBlueprintDraft(projectId, selectedId),
+      fetchBlueprintCurrent(projectId, selectedScopeKey),
+    ]).then(([draft, current]) => {
+      if (!live) return;
+      if (draft.kind !== 'ok' || current.kind !== 'ok') {
+        setError('这一条提案读不出来');
+        setDetail(null);
+        return;
+      }
+      setDetail({ draft: draft.value.content, current: current.value });
+    });
+    return () => {
+      live = false;
+    };
+  }, [projectId, selectedId, selectedScopeKey]);
+
+  const adopt = useCallback(async () => {
+    if (!selectedProposal) return;
+    setBusy(true);
+    setNotice(null);
+    const current = await fetchBlueprintCurrent(projectId, selectedProposal.scope_key);
+    if (current.kind !== 'ok') {
+      setBusy(false);
+      setNotice('读不到当前蓝图');
+      return;
+    }
+    const result = await adoptBlueprintDraft(projectId, {
+      draft_id: selectedProposal.id,
+      expected_draft_revision: selectedProposal.revision,
+      expected_current_hash: current.value.content_hash,
+      expected_adopted_revision_id: current.value.adopted_revision_id,
+      operation_id: newOperationId(),
+    });
+    setBusy(false);
+    if (result.kind !== 'ok') {
+      setNotice(blueprintWriteErrorText(result, '采用没有完成'));
+      return;
+    }
+    setNotice('已采用这一版蓝图。');
+    await load();
+  }, [projectId, selectedProposal, load]);
+
+  const reject = useCallback(async () => {
+    if (!selectedProposal) return;
+    setBusy(true);
+    setNotice(null);
+    const result = await rejectBlueprintProposal(projectId, selectedProposal.id, {
+      expected_draft_revision: selectedProposal.revision,
+      operation_id: newOperationId(),
+    });
+    setBusy(false);
+    if (result.kind !== 'ok') {
+      setNotice(blueprintWriteErrorText(result, '驳回没有完成'));
+      return;
+    }
+    setNotice('已驳回这一条提案。');
+    await load();
+  }, [projectId, selectedProposal, load]);
+
+  const copyToEdit = useCallback(() => {
+    if (!selectedProposal || !detail) return;
+    // 种子交给蓝图工作区去种：它读完 current 之后才种，否则会被编辑器挂载时的基线覆盖。
+    useBlueprintStore
+      .getState()
+      .requestCopyToEdit(projectId, selectedProposal.scope_key, detail.draft);
+    onOpenBlueprint?.(selectedProposal.scope_key);
+  }, [selectedProposal, detail, projectId, onOpenBlueprint]);
+
+  const total = proposals.length + canon.length;
+
+  return (
+    <div className={SPLIT_LAYOUT} data-testid="version-proposals">
+      <div className={SPLIT_LIST}>
+        <div className="shrink-0 border-b border-line-soft px-3 py-2 font-mono numeric text-meta text-ink-3">
+          {loading ? '读取中…' : `${total} 条待确认 · ${proposals.length} 条蓝图 · ${canon.length} 条正典`}
+        </div>
+        <div role="listbox" aria-label="待审提案" className="min-h-0 flex-1 overflow-auto py-1">
+          {error ? <p className="px-3 py-2 text-ui text-orange">{error}</p> : null}
+          {proposals.map((row) => (
+            <button
+              key={row.id}
+              type="button"
+              role="option"
+              data-testid="version-proposal-row"
+              aria-selected={row.id === selected}
+              onClick={() => setSelected(row.id)}
+              className={
+                row.id === selected
+                  ? 'flex w-full flex-col gap-1 bg-accent-tint px-3 py-2 text-left'
+                  : 'flex w-full flex-col gap-1 px-3 py-2 text-left hover:bg-hover'
+              }
+            >
+              <span className="flex items-center gap-1">
+                <Book width={12} height={12} aria-hidden="true" className="shrink-0 text-ink-3" />
+                <span className="truncate text-ui text-ink">{row.scope_label}</span>
+                <span className="flex-1" />
+                <span
+                  className={
+                    row.freshness.state === 'fresh'
+                      ? 'rounded-chip bg-green/15 px-1 text-meta text-green'
+                      : 'rounded-chip bg-orange/15 px-1 text-meta text-orange'
+                  }
+                >
+                  {row.freshness.state === 'fresh' ? '有效' : '已过期'}
+                </span>
+              </span>
+              <span className="text-meta text-ink-3">
+                {row.origin === 'ai' ? 'Agent 提案' : '手工副本'} · {localDateTime(row.updated_at)}
+              </span>
+            </button>
+          ))}
+          {canon.map((row) => (
+            <div
+              key={row.id}
+              data-testid="version-canon-proposal-row"
+              className="flex flex-col gap-1 px-3 py-2"
+            >
+              <span className="flex items-center gap-1">
+                <GitCommit width={12} height={12} aria-hidden="true" className="shrink-0 text-ink-3" />
+                <span className="truncate text-ui text-ink">{row.kind}</span>
+              </span>
+              <span className="text-meta text-ink-3">
+                正典提案 · {localDateTime(row.created_at)} · 在对话里确认
+              </span>
+            </div>
+          ))}
+          {!loading && total === 0 ? (
+            <p className="px-3 py-2 text-ui text-ink-3">没有待确认的提案。</p>
+          ) : null}
+        </div>
+      </div>
+      <div className="min-h-0 min-w-0 overflow-auto px-5 py-4">
+        {notice ? (
+          <p role="status" className="mb-3 text-ui text-ink-2">
+            {notice}
+          </p>
+        ) : null}
+        {selectedProposal ? (
+          <>
+            <h2 className="text-body font-semibold text-ink">{selectedProposal.scope_label}</h2>
+            <p className="text-meta text-ink-3">
+              {selectedProposal.origin === 'ai' ? 'Agent 提案' : '手工副本'} ·{' '}
+              {localDateTime(selectedProposal.updated_at)} ·{' '}
+              {selectedProposal.freshness.state === 'fresh' ? '基于当前蓝图' : '基于旧版蓝图'}
+            </p>
+            {detail ? (
+              <div className="mt-3" data-testid="version-proposal-diff">
+                <BlueprintProposalDiff
+                  before={detail.current.content}
+                  after={detail.draft}
+                  labels={labels}
+                />
+              </div>
+            ) : (
+              <p className="mt-3 text-ui text-ink-3">正在读取差异…</p>
+            )}
+            <div className="flex flex-wrap items-center gap-3 pt-4">
+              <Button size="sm" variant="primary" disabled={busy} onClick={() => void adopt()}>
+                {busy ? '正在处理…' : '采用这一版'}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy || !detail || !onOpenBlueprint}
+                onClick={copyToEdit}
+              >
+                以此提案编辑
+              </Button>
+              <Button size="sm" variant="quiet" disabled={busy} onClick={() => void reject()}>
+                驳回
+              </Button>
+              <span className="text-meta text-ink-3">
+                采用会新增一个蓝图版本；当前这一版不会丢。
+              </span>
+            </div>
+          </>
+        ) : (
+          <p className="text-ui text-ink-3">
+            {canon.length > 0
+              ? '正典提案在对话里确认；这里只列出它们，避免它们悄悄挂着。'
+              : '没有待确认的提案。'}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -3,6 +3,7 @@ import { Button as HeroButton, Description, Popover, Radio, RadioGroup } from '@
 import { OpenSelectHandGesture, ShieldCheck, WarningCircle } from 'iconoir-react';
 
 import type { AuthorizationMode } from '../../services/agent';
+import { COMPOSER_TOOL_CONTROL, COMPOSER_TOOL_ICON } from './composerToolStyles';
 import './authorization-mode.css';
 
 const OPTIONS: ReadonlyArray<{
@@ -61,20 +62,22 @@ export default function AuthorizationModePopover({
             aria-label={`授权模式：${selected.label}`}
             aria-haspopup="dialog"
             isDisabled={disabled}
-            className="grid size-8 shrink-0 place-items-center rounded-full p-0 text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className={`${COMPOSER_TOOL_CONTROL} border-line-strong bg-hover text-ink`}
           >
-            <TriggerIcon aria-hidden className={`size-[17px] ${iconTone(selected.id)}`} />
+            <TriggerIcon aria-hidden className={`${COMPOSER_TOOL_ICON} ${iconTone(selected.id)}`} />
+            <span>授权</span>
+            <span className="hidden text-meta text-ink-3 sm:inline">· {selected.label}</span>
           </HeroButton>
         </Popover.Trigger>
         <Popover.Content
-          placement="top end"
+          placement="top start"
           offset={8}
           shouldFlip
-          className="w-[min(360px,calc(100vw-16px))] max-h-[calc(100dvh-16px)] overflow-hidden rounded-card border border-line bg-surface p-0 text-ink shadow-card"
+          className="w-[min(360px,calc(100vw-16px))] max-h-[calc(100dvh-16px)] overflow-hidden rounded-window bg-surface p-0 text-ink shadow-overlay"
         >
           <Popover.Dialog
             aria-label="授权模式"
-            className="max-h-[calc(100dvh-16px)] overflow-y-auto p-2 outline-none"
+            className="max-h-[calc(100dvh-16px)] overflow-y-auto p-3 outline-none"
           >
             <div
               onKeyDownCapture={(event) => {
@@ -84,8 +87,8 @@ export default function AuthorizationModePopover({
                 onClose();
               }}
             >
-              <header className="flex min-h-8 items-center justify-between gap-3 px-2">
-                <Popover.Heading className="min-w-0 text-ui font-medium">
+              <header className="flex min-h-8 items-center justify-between gap-3 border-b border-line-soft px-1 pb-2">
+                <Popover.Heading className="min-w-0 text-ui font-medium text-ink">
                   授权模式
                 </Popover.Heading>
                 <HeroButton
@@ -94,14 +97,14 @@ export default function AuthorizationModePopover({
                   variant="ghost"
                   aria-expanded={helpOpen}
                   aria-controls={helpOpen ? helpId : undefined}
-                  className="h-7 min-w-0 shrink-0 px-1 text-meta text-ink-3 hover:text-ink"
+                  className="h-7 min-w-0 shrink-0 rounded-full px-2 text-meta text-ink-3 hover:bg-hover hover:text-ink"
                   onPress={() => setHelpOpen((current) => !current)}
                 >
                   了解更多
                 </HeroButton>
               </header>
               {helpOpen ? (
-                <p id={helpId} role="note" className="px-2 pt-1 pb-2 text-meta text-ink-2">
+                <p id={helpId} role="note" className="mt-2 rounded-control border border-line-soft bg-inset/60 px-2.5 py-2 text-meta text-ink-2">
                   授权仅作用于当前任务；完全访问仍受服务端安全规则限制。
                 </p>
               ) : null}
@@ -115,6 +118,7 @@ export default function AuthorizationModePopover({
                   className="gap-1"
                 >
                   {OPTIONS.map((option) => {
+                    const OptionIcon = MODE_ICONS[option.id];
                     return (
                       <div key={option.id} onClick={(event) => {
                         if (disabled) return;
@@ -126,6 +130,7 @@ export default function AuthorizationModePopover({
                           <Radio.Control>
                             <Radio.Indicator />
                           </Radio.Control>
+                          <OptionIcon aria-hidden className={`size-4 shrink-0 ${iconTone(option.id)}`} />
                           <span className={`min-w-0 text-ui leading-5 font-medium ${option.id === 'full' ? 'text-orange' : 'text-ink'}`}>
                             {option.label}
                           </span>

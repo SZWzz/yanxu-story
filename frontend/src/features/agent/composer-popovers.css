@@ -18,9 +18,12 @@
 .composer-scope-option {
   @apply m-0 grid w-full grid-cols-[16px_minmax(0,1fr)] items-start gap-x-3 gap-y-1 rounded-control p-3 text-left;
 
-  &:not([data-disabled]):hover,
+  &:not([data-disabled]):hover {
+    @apply bg-hover;
+  }
+
   &[data-selected] {
-    @apply bg-inset;
+    @apply bg-accent-tint/70 text-ink;
   }
 
   & > [data-slot='radio-content'] {
@@ -33,7 +36,7 @@
 }
 
 .composer-scope-search [data-slot='search-field-group'] {
-  @apply h-10 border-line bg-field px-3 shadow-none;
+  @apply h-9 rounded-control border-line-soft bg-field px-2.5 shadow-none;
 }
 .composer-scope-search input {
   @apply text-ui leading-5 text-ink;
@@ -42,10 +45,10 @@
   @apply flex w-full min-w-0 flex-col gap-1;
 }
 .composer-progress-select > [data-slot='label'] {
-  @apply m-0 text-ui leading-5 font-medium text-ink;
+  @apply m-0 text-meta leading-5 font-medium text-ink-2;
 }
 .composer-progress-select [data-slot='select-trigger'] {
-  @apply min-h-10 w-full min-w-0 rounded-control border-line bg-inset px-3 py-2 text-ui leading-5 text-ink shadow-none;
+  @apply min-h-9 w-full min-w-0 rounded-control border-line-soft bg-field px-2.5 py-1.5 text-ui leading-5 text-ink shadow-none;
 }
 .composer-progress-select [data-slot='select-value'] {
   @apply text-ui leading-5;

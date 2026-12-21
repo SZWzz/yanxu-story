@@ -198,6 +198,22 @@ describe('SidebarNav', () => {
     expect(screen.getByRole('button', { name: '设置' }).getAttribute('aria-pressed')).toBe('true');
   });
 
+  it.each([false, true])('does not mark home or workspace as active when version view is open (collapsed=%s)', (collapsed) => {
+    renderShell({
+      collapsed,
+      selectedTaskId: null,
+      workspaceSection: 'story',
+      versionOpen: true,
+      onOpenVersion: vi.fn(),
+    });
+    const home = screen.getByRole('button', { name: '首页' });
+    if (collapsed) expect(home.getAttribute('aria-pressed')).toBe('false');
+    else expect(home.getAttribute('aria-current')).toBeNull();
+    const nav = screen.getByRole('navigation', { name: '项目内容' });
+    expect(within(nav).getByRole('button', { name: '故事资料' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('button', { name: '版本管理' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
   it('offers exactly one sidebar toggle in either state', () => {
     const { unmount } = render(
       <SidebarNav

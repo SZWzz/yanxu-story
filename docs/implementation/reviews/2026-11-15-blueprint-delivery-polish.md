@@ -18,6 +18,6 @@
 - 生产浏览器首次 14 通过／5 失败，五项都是 reading-column 的重复名称定位；限定侧栏后五个相关 spec 全部复验，**19 项通过**（54.2s）。命令：`npm --prefix frontend run test:browser -- blueprint-delivery-polish.spec.ts blueprint-layout.spec.ts blueprint-workflow.spec.ts reading-column.spec.ts delivery-face.spec.ts`。
 - 新浏览器用例涵盖浅深色 × 1440／749／390、真实四行高度、展开／收起／全文、章节改名后的独立历史、原文件下载、缺失快照回退及页面无横溢。仅使用临时 vault 和合成章节；工作流协议桩不作为模型质量证据。
 - 已实际检查概览和交付列表／详情的桌面、窄窗、浅深色截图。独立只读复核未发现新增 P1／P2 或明确新增缺陷，原两项 P3 已收敛。
-- Web 8765 `/health` 为 200；HTML 引用的 6 个 JS/CSS 入口资源（含 desktop-appearance）与最终 dist 的 SHA256 相同。无需重启后端，刷新即可看到。
+- 当时 Web 临时验证端口 8765（非默认端口）的 `/health` 为 200；HTML 引用的 6 个 JS/CSS 入口资源（含 desktop-appearance）与最终 dist 的 SHA256 相同。无需重启后端，刷新即可看到。
 
 [日志及合成截图](../evidence/blueprint-delivery-2026-11-15)。本轮没有调用真实 Provider、测试写入作者作品、重打安装包或操作 Git index。实体移动设备和安装包仍未单独验收。

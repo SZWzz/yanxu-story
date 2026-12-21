@@ -41,6 +41,7 @@ const LIST_WIDTH = 336;
 const OPTIONS_WIDTH = 264;
 const MIN_OPTIONS_WIDTH = 256;
 const PANEL_MAX_HEIGHT = 560;
+const DESKTOP_MIN_RESERVE_HEIGHT = 360;
 const DETAIL_RESERVE_HEIGHT = 320;
 
 type PickerPosition = {
@@ -318,12 +319,14 @@ export function ModelPickerDialog({
       const sideRoom = Math.max(roomLeft, roomRight);
       const canFitBesideList = sideRoom >= MIN_OPTIONS_WIDTH;
       const detailInline = Boolean(detailModel) && !canFitBesideList;
-      // Keep the popover's box stable while the detail pane opens. Growing it
-      // from the hovered row's height made the list jump under the pointer,
-      // which fired pointerleave/enter in a loop and made the pane flicker.
+      // Keep the popover's box stable while the detail pane opens without forcing
+      // an oversized empty void below short lists on desktop.
+      const measuredListHeight = Math.min(maxHeight, Math.max(listRect.height, listPanel.offsetHeight));
       const popoverHeight = Math.min(
         viewportHeight - EDGE * 2,
-        maxHeight + GAP + DETAIL_RESERVE_HEIGHT,
+        canFitBesideList
+          ? Math.max(measuredListHeight, Math.min(maxHeight, DESKTOP_MIN_RESERVE_HEIGHT))
+          : measuredListHeight + GAP + DETAIL_RESERVE_HEIGHT,
       );
       const detailWidth = canFitBesideList
         ? Math.min(OPTIONS_WIDTH, sideRoom)
@@ -421,7 +424,7 @@ export function ModelPickerDialog({
       <div
         ref={listPanelRef}
         style={{ maxHeight: `${position.maxHeight}px` }}
-        className="pointer-events-auto flex min-h-0 min-w-0 w-full flex-col overflow-hidden rounded-card border border-line bg-surface shadow-card"
+        className="pointer-events-auto flex min-h-0 min-w-0 w-full flex-col overflow-hidden rounded-window bg-surface shadow-overlay"
         onPointerLeave={(event) => {
           const next = event.relatedTarget;
           if (next instanceof Node && optionsRef.current?.contains(next)) return;
@@ -432,9 +435,15 @@ export function ModelPickerDialog({
           scheduleHideOptions();
         }}
       >
-        <div className="border-b border-line p-3 pb-2">
-          <SearchField aria-label="搜索模型" value={searchTerm} onChange={setSearchTerm} variant="secondary">
-            <SearchField.Group className="flex h-9 w-full items-center gap-2 rounded-control border border-line bg-inset px-2.5 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
+        <div className="border-b border-line-soft p-3 pb-2">
+          <SearchField
+            aria-label="搜索模型"
+            value={searchTerm}
+            onChange={setSearchTerm}
+            variant="secondary"
+            className="model-picker-search"
+          >
+            <SearchField.Group className="flex h-9 w-full items-center gap-2 rounded-control border border-line-soft bg-field px-2.5 transition-colors focus-within:border-accent focus-within:bg-surface focus-within:ring-2 focus-within:ring-accent/20">
               <SearchField.SearchIcon className="size-4 shrink-0 text-ink-3" />
               <SearchField.Input
                 ref={searchRef}
@@ -447,8 +456,13 @@ export function ModelPickerDialog({
           </SearchField>
         </div>
 
-        <div className="flex min-h-9 items-center gap-2 px-3 pt-1">
-          <h3 className="text-ui font-medium text-ink-2">模型</h3>
+        <div className="flex min-h-8 items-center gap-2 px-3 pt-2">
+          <h3 className="text-meta font-medium tracking-wide text-ink-3">模型</h3>
+          {catalogState.kind === 'ready' && filteredModels.length > 0 ? (
+            <span aria-hidden="true" className="rounded-chip bg-inset px-1.5 py-0.5 text-meta text-ink-3 tabular-nums">
+              {filteredModels.length}
+            </span>
+          ) : null}
           <span className="ml-auto min-w-0 truncate text-meta text-ink-3" role="status">{listStatus}</span>
         </div>
 
@@ -487,8 +501,8 @@ export function ModelPickerDialog({
             const [model] = Array.from(keys);
             if (typeof model === 'string') selectModel(model);
           }}
-          style={{ maxHeight: `${Math.max(96, position.maxHeight - (position.detailInline ? 360 : 200))}px` }}
-          className="min-h-0 flex-1 overflow-y-auto p-2"
+          style={{ maxHeight: `${Math.max(96, position.maxHeight - (!position.detailInline ? 200 : 360))}px` }}
+          className={`model-picker-listbox min-h-0 flex-1 overflow-y-auto ${filteredModels.length > 0 ? 'p-2' : 'p-0'}`}
         >
           {filteredModels.map((model) => {
             const isCurrent = model === selectedModel;
@@ -521,9 +535,9 @@ export function ModelPickerDialog({
                     (target ?? optionsRef.current)?.focus();
                   });
                 }}
-                className={`flex min-h-10 w-full items-center justify-between gap-3 rounded-control px-2.5 text-left text-ui text-ink-2 transition-colors data-[focused=true]:bg-hover data-[disabled=true]:opacity-50 ${isCurrent ? 'bg-inset text-ink data-[selected=true]:bg-inset' : ''}`}
+                className={`group/model flex min-h-10 w-full items-center justify-between gap-3 rounded-control px-3 py-1.5 text-left text-ui text-ink-2 transition-colors data-[focused=true]:bg-hover data-[disabled=true]:opacity-50 ${isCurrent ? 'bg-accent-tint/70 font-medium text-ink data-[selected=true]:bg-accent-tint/70' : ''}`}
               >
-                <span className="min-w-0 break-all">{model}</span>
+                <span className="min-w-0 flex-1 break-all">{model}</span>
                 {isCurrent ? <ListBox.ItemIndicator className="shrink-0 text-accent" /> : null}
               </ListBox.Item>
             );
@@ -541,7 +555,7 @@ export function ModelPickerDialog({
           </p>
         ) : null}
 
-        <footer className="flex items-center justify-between gap-2 border-t border-line px-2 py-2">
+        <footer className="flex items-center justify-between gap-2 border-t border-line-soft bg-inset/40 px-3 py-2">
           <Button
             size="sm"
             variant="tertiary"
@@ -560,7 +574,7 @@ export function ModelPickerDialog({
           ref={optionsRef}
           tabIndex={-1}
           aria-label={`${detailModel} 的思考设置`}
-          className="pointer-events-auto absolute z-10 min-h-0 overflow-y-auto rounded-card border border-line bg-surface p-3 shadow-card"
+          className="pointer-events-auto absolute z-10 min-h-0 overflow-y-auto rounded-window bg-surface p-3.5 shadow-overlay"
           style={{
             left: position.detailLeft,
             top: position.detailTop,
@@ -577,13 +591,13 @@ export function ModelPickerDialog({
           }}
           onBlur={scheduleHideOptions}
         >
-          <h3 className="text-ui font-medium text-ink">选项</h3>
-          <p className="mt-1 break-all text-meta text-ink-3">{detailModel}</p>
+          <h3 className="text-ui font-semibold text-ink">模型能力与思考选项</h3>
+          <p className="mt-1 break-all font-mono text-meta text-ink-3">{detailModel}</p>
 
-          <div className="mt-3 flex items-center justify-between gap-3">
+          <div className="mt-3 flex items-center justify-between gap-3 rounded-control border border-line-soft bg-inset/50 p-2.5">
             <div>
-              <p className="text-ui font-medium text-ink-2">思考</p>
-              <p className="mt-1 text-meta text-ink-3">{supportsThinking ? thinkingEnabled ? '开启' : '关闭' : '不支持'}</p>
+              <p className="text-ui font-medium text-ink">思考模式</p>
+              <p className="mt-1 text-meta text-ink-3">{supportsThinking ? thinkingEnabled ? '已开启' : '已关闭' : '不支持'}</p>
             </div>
             {supportsThinking ? (
               <Switch
@@ -594,8 +608,8 @@ export function ModelPickerDialog({
                 className="shrink-0"
               >
                 <Switch.Content>
-                  <Switch.Control className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${thinkingEnabled ? 'bg-accent' : 'bg-line-strong'}`}>
-                    <Switch.Thumb className={`size-5 rounded-full bg-white shadow-sm transition-transform ${thinkingEnabled ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
+                  <Switch.Control className="shrink-0">
+                    <Switch.Thumb />
                   </Switch.Control>
                 </Switch.Content>
               </Switch>
@@ -604,8 +618,8 @@ export function ModelPickerDialog({
             )}
           </div>
 
-          <div className="mt-3 border-t border-line pt-3">
-            <h4 className="text-ui font-medium text-ink-2">推理强度</h4>
+          <div className="mt-3 border-t border-line-soft pt-3">
+            <h4 className="text-meta font-medium text-ink-2">推理强度</h4>
             {strengthOptions.length > 0 ? (
               <RadioGroup
                 aria-label="推理强度"
@@ -616,7 +630,7 @@ export function ModelPickerDialog({
               >
                 {strengthOptions.map((option) => (
                   <Radio key={option.value} value={option.value} className="min-w-0">
-                    <Radio.Content className="flex min-h-8 w-full items-center gap-2 rounded-control px-2.5 text-ui text-ink-2 transition-colors data-[selected=true]:bg-inset data-[selected=true]:text-ink data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-45">
+                    <Radio.Content className="flex min-h-8 w-full items-center gap-2 rounded-control px-2.5 text-ui text-ink-2 transition-colors hover:bg-hover data-[selected=true]:bg-accent-tint/70 data-[selected=true]:font-medium data-[selected=true]:text-ink data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-45">
                       <Radio.Control>
                         <Radio.Indicator />
                       </Radio.Control>

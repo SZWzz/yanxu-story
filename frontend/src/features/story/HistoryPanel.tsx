@@ -222,7 +222,7 @@ export function HistoryPanel({
           isDismissable={false}
           isKeyboardDismissDisabled
           onOpenChange={(next) => { if (!next) setPending(null); }}
-          className="fixed inset-0 z-50 bg-ink/30 p-4"
+          className="fixed inset-0 z-50 bg-scrim p-4"
         >
           <AlertDialog.Container size="sm" className="w-full max-w-lg">
             <AlertDialog.Dialog

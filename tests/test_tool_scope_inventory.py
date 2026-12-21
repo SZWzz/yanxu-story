@@ -328,6 +328,8 @@ ARGS = {
     # 探针参数按各自 `args_model` 的真实字段给；值里凡是夹具 id 表的键名就换成真 id。
     "read_document": ("path", "章节/0002.md"),
     "web_search": ("query", "灯座"),
+    "skill_store_search": {"keyword": "灯座"},
+    "skill_store_inspect": {"namespace": "public", "slug": "lantern-reveal-pacing"},
     # `web_fetch` 只接受可公开访问的网站（`example.invalid` 会被 `ToolRejected`）。
     "web_fetch": ("url", "https://example.com/"),
     "calculate": ("expression", "1 + 1"),
@@ -469,6 +471,8 @@ INCONCLUSIVE: dict[str, str] = {
     # 2026-11-27：这两条要**真网络**，离线夹具里按设计 `ToolRejected` ——
     # 那是环境阻塞，不是「这一格端的不是故事材料」。
     "web_search": "离线夹具没有搜索服务（`web_search_no_parseable_results`），量不到",
+    "skill_store_search": "离线夹具没有 SkillHub 网络；商店工具按设计 ToolRejected/不可用，量不到项目故事材料",
+    "skill_store_inspect": "离线夹具没有 SkillHub 网络；商店工具按设计 ToolRejected/不可用，量不到项目故事材料",
     "web_fetch": "离线夹具没有网络（`web_fetch_url_blocked`），量不到",
     # 2026-11-27：`get_story_time_model` 两档都回**位置表**（`pos_…` 是库内字符串），
     # 但扫不出**被挡**材料 —— 它既不属于「与库无关」，也不属于「有闸门但能问出」。

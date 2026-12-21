@@ -27,6 +27,9 @@ class SandboxUnavailable(RuntimeError):
 
 def _app_read_roots() -> list[Path]:
     roots = {Path(sys.prefix), Path(sys.base_prefix), Path(sys.executable).parent}
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.add(Path(str(meipass)))
     return [root.resolve() for root in roots if root.exists()]
 
 
@@ -46,7 +49,7 @@ def _darwin_profile(*, package_dir: Path, storage_dir: Path, worker_path: Path, 
     read_paths = [
         package_dir,
         storage_dir,
-        worker_path.parent,
+        *([worker_path.parent] if worker_path.parent.exists() else []),
         *site_packages,
         *([notes_read_dir] if notes_read_dir else []),
         *(_app_read_roots()),
@@ -110,7 +113,8 @@ def _bwrap(python: str, args: list[str], *, package_dir: Path, storage_dir: Path
         command += ["--ro-bind", str(root), str(root)]
     if notes_read_dir is not None:
         command += ["--ro-bind", str(notes_read_dir), str(notes_read_dir)]
-    command += ["--ro-bind", str(worker_path.parent), str(worker_path.parent)]
+    if worker_path.parent.exists():
+        command += ["--ro-bind", str(worker_path.parent), str(worker_path.parent)]
     command += [
         "--ro-bind", str(package_dir), str(package_dir),
         "--bind", str(storage_dir), str(storage_dir),
@@ -129,15 +133,20 @@ def build_launch(
     permissions: tuple[str, ...] | set[str],
     site_packages: tuple[Path, ...] = (),
     notes_read_dir: Path | None = None,
+    frozen: bool | None = None,
 ) -> list[str]:
     """Return the argv that runs the worker under OS confinement, or raise."""
     package_dir = package_dir.resolve()
     storage_dir = storage_dir.resolve()
     granted = set(permissions)
+    is_frozen = bool(getattr(sys, "frozen", False) if frozen is None else frozen)
+    worker_entry = (
+        ["--plugin-worker"]
+        if is_frozen
+        else ["-s", "-u", str(worker_path.resolve())]
+    )
     args = [
-        "-s",
-        "-u",
-        str(worker_path.resolve()),
+        *worker_entry,
         "--package", str(package_dir),
         "--storage", str(storage_dir),
         *[arg for site in site_packages for arg in ("--site", str(site))],

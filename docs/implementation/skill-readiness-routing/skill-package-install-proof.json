@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "recorded_at": "2026-10-18T15:24:51.833918+00:00",
+  "recorded_at": "2026-12-21T10:02:06.586803+00:00",
   "proof": "temporary source copy -> app wheel -> --target install -> import/list/load outside checkout",
   "claims": [
     {
@@ -8,11 +8,11 @@
       "ok": true
     },
     {
-      "claim": "all_15_builtin_skill_directories_listed",
+      "claim": "all_builtin_skill_directories_listed",
       "ok": true
     },
     {
-      "claim": "all_15_builtin_skill_bodies_load",
+      "claim": "all_builtin_skill_bodies_load",
       "ok": true
     },
     {
@@ -24,54 +24,46 @@
       "ok": true
     }
   ],
-  "source_skill_file_count": 86,
-  "source_skill_digest": "8d44f77f0fbbea0126415fca4b9a611816fe2c6a294a9dc0cea77863d7f7545f",
-  "wheel_filename": "storyide-0.6.0-py3-none-any.whl",
-  "wheel_sha256": "1745294571e678bc0c51b9256653691d52e5ca3ef20851c629d0a4a159b8e045",
+  "source_skill_file_count": 77,
+  "source_skill_digest": "19b572a1556193ad19c038c00d7f234ea7c14627fedfe8a259205dd4f6bb46f1",
+  "wheel_filename": "yanxu_story-0.6.3a2-py3-none-any.whl",
+  "wheel_sha256": "2b96c8767bb8d0f0037fe843d63a6f17a33ca4069ab2f6e94a54456b2f91e37c",
   "installed_probe": {
     "skill_module": "<TMPDIR>",
     "skills_package": "<TMPDIR>",
     "catalog_names": [
       "humanized-chinese-prose",
       "story",
+      "story-analyze",
+      "story-brainstorm",
       "story-cover",
-      "story-deslop",
       "story-import",
-      "story-long-analyze",
-      "story-long-scan",
-      "story-long-write",
+      "story-plan",
+      "story-research",
       "story-review",
-      "story-setup",
-      "story-short-analyze",
-      "story-short-scan",
-      "story-short-write",
-      "story-web-research",
+      "story-write",
       "webnovel-corpus"
     ],
     "skipped": [],
     "loaded_names": [
       "humanized-chinese-prose",
       "story",
+      "story-analyze",
+      "story-brainstorm",
       "story-cover",
-      "story-deslop",
       "story-import",
-      "story-long-analyze",
-      "story-long-scan",
-      "story-long-write",
+      "story-plan",
+      "story-research",
       "story-review",
-      "story-setup",
-      "story-short-analyze",
-      "story-short-scan",
-      "story-short-write",
-      "story-web-research",
+      "story-write",
       "webnovel-corpus"
     ],
     "reference_kind": "resource",
     "reference_has_diagnostic_heading": true,
     "workspace": "<TMPDIR>"
   },
-  "installed_skill_file_count": 86,
-  "installed_skill_digest": "8d44f77f0fbbea0126415fca4b9a611816fe2c6a294a9dc0cea77863d7f7545f",
+  "installed_skill_file_count": 77,
+  "installed_skill_digest": "19b572a1556193ad19c038c00d7f234ea7c14627fedfe8a259205dd4f6bb46f1",
   "resource_comparison": {
     "missing": [],
     "extra": [],

@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "67f68ae2693e477edb2c57a9b27eae14a8deabd3c1d3e49bd3c9ccc34a204ce1",
+  "category": "story-planning",
+  "category_description": "章节蓝图、剧情结构、目标与推进计划",
+  "when_to_use": [
+    "只有未成形的想法、新书没聊清方向时。",
+    "要开新卷新篇、加支线人物，或想聊新方向时。",
+    "卡文或想换方向、拿构思问意见时。"
+  ],
+  "avoid_when": [
+    "已有明确写作、改稿、审稿或调研任务时。",
+    "作者说先试写或别问了就跑写作。",
+    "方向已定、要蓝图卷纲章纲时用 story-plan。"
+  ]
+}

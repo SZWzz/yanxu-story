@@ -97,6 +97,30 @@ def reject_direct_chapter_write(ctx: AgentToolContext, path: Path) -> None:
             )
 
 
+def reject_managed_skill_write(ctx: AgentToolContext, path: Path) -> None:
+    """Keep project Skill trees on the previewed, approved Skill paths.
+
+    ``manage_skill`` (and the Settings editor) own Skill files and their
+    fingerprint-bound routing/adaptation sidecar. A generic workspace write
+    would skip classification, declarations and the Skill operation journal,
+    and could let downloaded text inject itself into a discoverable Skill.
+    """
+
+    target = path.resolve()
+    try:
+        workspace = workspace_root(ctx)
+    except StoryStateError:
+        # No workspace means no canonical Skill root can be reached here.
+        return
+    for root in project_skill_roots(workspace):
+        canonical = root.resolve(strict=False)
+        if target == canonical or canonical in target.parents:
+            raise StoryStateError(
+                "project Skill files must be created or changed through manage_skill "
+                "(Skills → preview → confirm), not direct workspace file tools"
+            )
+
+
 def project_skill_material_hidden(ctx: AgentToolContext) -> bool:
     active = tool_scope(ctx, allow_missing_pov=True)
     return bool(active.get("missing_viewer") or active["filtered"])
@@ -357,6 +381,7 @@ def preview_write_file(
     if path == workspace_root(ctx):
         raise StoryStateError("a file path is required")
     reject_direct_chapter_write(ctx, path)
+    reject_managed_skill_write(ctx, path)
     if path.exists() and path.is_dir():
         raise StoryStateError("cannot write a directory")
     current = read_utf8_file(path) if path.exists() else ""
@@ -388,6 +413,7 @@ async def write_file(
     if path == workspace_root(ctx):
         raise StoryStateError("a file path is required")
     reject_direct_chapter_write(ctx, path)
+    reject_managed_skill_write(ctx, path)
     if path.exists() and path.is_dir():
         raise StoryStateError("cannot write a directory")
     parent, _ = workspace_path(ctx, str(path.parent))
@@ -473,6 +499,7 @@ def preview_apply_patch(
 ) -> Mapping[str, Any]:
     path, display = workspace_path(ctx, args.path, must_exist=True, directory=False)
     reject_direct_chapter_write(ctx, path)
+    reject_managed_skill_write(ctx, path)
     current = read_utf8_file(path)
     before_hash = sha256_text(current)
     if args.expected_hash is not None and args.expected_hash != before_hash:
@@ -505,6 +532,7 @@ async def apply_patch(
 ) -> dict[str, Any]:
     path, display = workspace_path(ctx, args.path, must_exist=True, directory=False)
     reject_direct_chapter_write(ctx, path)
+    reject_managed_skill_write(ctx, path)
     if args.expected_hash is None:
         raise StoryStateError("an expected file hash is required for approved patches")
     from .document_service import DocumentService

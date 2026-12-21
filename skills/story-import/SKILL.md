@@ -2,6 +2,26 @@
 name: story-import
 description: 从作者已有小说正文重建可核对的人物、关系、时间线、世界规则和伏笔资料，并按授权合入 StoryIDE；保留原稿与来源证据。
 license: MIT
+allowed-tools:
+  - get_current_context
+  - list_story_chapters
+  - read_chapter
+  - read_blueprint
+  - search_story
+  - search_story_context
+  - get_story_entity
+  - get_story_fact
+  - get_story_relationship
+  - get_story_thread
+  - read_file
+  - read_document
+  - write_file
+  - manage_chapter
+  - write_chapter
+  - write_entity_change
+  - write_relationship_change
+  - write_fact_change
+  - write_thread_change
 metadata:
   author: StoryIDE
   version: "1.0"

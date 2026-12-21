@@ -82,4 +82,13 @@ describe('draft recovery mirror', () => {
     const record = await recoveryStore.load('alpha', 'd1');
     expect(record?.draft).toBe('半句又半句');
   });
+
+  it('does not reset the debounce timer when selection or scroll changes without text edits', async () => {
+    const { rerender } = render(<Harness documents={[draft({ draft: '已改动文本', dirty: true, scrollTop: 0 })]} />);
+    vi.advanceTimersByTime(450);
+    rerender(<Harness documents={[draft({ draft: '已改动文本', dirty: true, scrollTop: 120, selection: { start: 2, end: 2 } })]} />);
+    vi.advanceTimersByTime(200);
+    const record = await recoveryStore.load('alpha', 'd1');
+    expect(record?.draft).toBe('已改动文本');
+  });
 });

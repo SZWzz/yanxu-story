@@ -86,7 +86,7 @@ export function GoalBar({ projectId, sessionId, onOpenDetails }: GoalBarProps) {
   if (editing) {
     return (
       <div className="mx-auto w-full max-w-[var(--reading-max)] shrink-0 px-2" data-goal-bar>
-        <div className="mx-auto flex max-w-[var(--reading-max)] items-end gap-2 rounded-card border border-line bg-surface px-3 py-2 shadow-overlay">
+        <div className="mx-auto flex max-w-[var(--reading-max)] items-end gap-2 rounded-card bg-surface px-3 py-2 shadow-card">
           <textarea
             aria-label="目标内容"
             value={draft}
@@ -122,10 +122,19 @@ export function GoalBar({ projectId, sessionId, onOpenDetails }: GoalBarProps) {
   return (
     <div className="mx-auto w-full max-w-[var(--reading-max)] shrink-0 px-2" data-goal-bar>
       <div
-        className="mx-auto flex h-9 max-w-[var(--reading-max)] items-center gap-2.5 rounded-card border border-line bg-surface px-3 shadow-overlay"
+        className="mx-auto flex h-9 max-w-[var(--reading-max)] items-center gap-2 rounded-card bg-surface px-3 shadow-card"
         title={goal.status === 'blocked' ? goal.blocked_reason : undefined}
       >
-        <span className="inline-flex flex-none text-ink-3" aria-hidden>
+        <span
+          className={`inline-flex flex-none ${
+            goal.status === 'active'
+              ? 'text-accent-ink'
+              : goal.status === 'blocked'
+                ? 'text-orange'
+                : 'text-ink-3'
+          }`}
+          aria-hidden
+        >
           <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5">
             <circle cx="10" cy="10" r="7" />
             <circle cx="10" cy="10" r="2.5" />
@@ -133,6 +142,11 @@ export function GoalBar({ projectId, sessionId, onOpenDetails }: GoalBarProps) {
         </span>
         <span className="flex-none text-ui font-medium leading-6 text-ink">{PHASE_LABEL[goal.status]}</span>
         <span className="min-w-0 flex-1 truncate text-ui leading-5 text-ink-2">{goal.objective}</span>
+        {goal.max_rounds > 0 ? (
+          <span className="shrink-0 rounded-chip bg-inset px-2 py-0.5 font-mono text-meta text-ink-3 tabular-nums">
+            {goal.rounds_started}/{goal.max_rounds}
+          </span>
+        ) : null}
         {error ? <span role="alert" className="min-w-0 flex-1 truncate text-meta text-red">{error}</span> : null}
         <div className="flex flex-none items-center gap-1">
           <button
@@ -141,7 +155,7 @@ export function GoalBar({ projectId, sessionId, onOpenDetails }: GoalBarProps) {
             className="inline-flex size-7 items-center justify-center rounded-full text-ink-3 hover:bg-hover hover:text-ink"
             onClick={onOpenDetails}
           >
-            <span className="text-[10px] leading-none" aria-hidden>···</span>
+            <span className="text-meta leading-none" aria-hidden>···</span>
           </button>
           <button
             type="button"

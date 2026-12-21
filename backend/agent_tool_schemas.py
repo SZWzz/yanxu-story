@@ -139,6 +139,18 @@ class ListSkillsArgs(StrictToolArgs):
         return normalize_category_id(value, allow_unclassified=True) if value is not None else None
 
 
+class SkillStoreSearchArgs(StrictToolArgs):
+    keyword: str = Field(min_length=1, max_length=80, description="SkillHub 搜索关键词（会用作者的语言搜索，只发送完成任务所需的词）。")
+    limit: int = Field(default=10, ge=1, le=20, description="返回候选数，1–20。")
+    page: int = Field(default=1, ge=1, le=50, description="结果页码。")
+
+
+class SkillStoreInspectArgs(StrictToolArgs):
+    namespace: str = Field(min_length=1, max_length=64, description="SkillHub 发布者 handle；来自 skill_store_search 的 namespace。")
+    slug: str = Field(min_length=1, max_length=64, description="SkillHub 包 slug。")
+    version: str | None = Field(default=None, max_length=64, description="可选版本号；省略时取商店最新版本。")
+
+
 class InstallAttachedSkillArchiveArgs(StrictToolArgs):
     category: str = Field(
         min_length=1,
@@ -160,6 +172,26 @@ class InstallAttachedSkillArchiveArgs(StrictToolArgs):
         max_length=6,
         description="最多 6 条不应加载此 Skill 的相邻任务。",
     )
+    allowed_tools: list[str] | None = Field(
+        default=None,
+        max_length=64,
+        description="可选适配：该 Skill 声明会使用的宿主工具名（须真实存在于宿主工具目录；只是声明，不授予权限）。",
+    )
+    requires_tools: list[str] | None = Field(
+        default=None,
+        max_length=64,
+        description="可选适配：硬依赖的宿主工具名；必须是 allowed_tools 的子集，省略表示没有硬依赖。",
+    )
+    archive_id: str | None = Field(
+        default=None,
+        max_length=32,
+        description="可选：skill_store_inspect 返回的私有暂存 archive_id；省略时使用当前消息附带的 Skill ZIP。",
+    )
+    sha256: str | None = Field(
+        default=None,
+        max_length=64,
+        description="可选：与 archive_id 配套的 SHA-256，批准阶段按它校验暂存包未被调换。",
+    )
 
     @field_validator("when_to_use", "avoid_when")
     @classmethod
@@ -167,6 +199,16 @@ class InstallAttachedSkillArchiveArgs(StrictToolArgs):
         normalized = [" ".join(item.split()) for item in value]
         if any(not item or len(item) > 240 for item in normalized):
             raise ValueError("Skill routing cues must be 1 to 240 characters")
+        return list(dict.fromkeys(normalized))
+
+    @field_validator("allowed_tools", "requires_tools")
+    @classmethod
+    def validate_skill_tool_decls(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        normalized = [" ".join(item.split()) for item in value]
+        if any(not item or len(item) > 128 for item in normalized):
+            raise ValueError("Skill tool declarations must be non-empty names of at most 128 characters")
         return list(dict.fromkeys(normalized))
 
     @field_validator("category")
@@ -217,6 +259,16 @@ class ManageSkillArgs(StrictToolArgs):
         max_length=MAX_SKILL_ROUTING_CUES,
         description="Up to 6 tasks to avoid",
     )
+    allowed_tools: list[str] | None = Field(
+        default=None,
+        max_length=64,
+        description="Optional adaptation: host tool names this Skill declares it uses; metadata only, never a permission grant.",
+    )
+    requires_tools: list[str] | None = Field(
+        default=None,
+        max_length=64,
+        description="Optional adaptation: host tool names without which the Skill cannot run; must be a subset of allowed_tools.",
+    )
 
     @field_validator("category", "category_description")
     @classmethod
@@ -240,6 +292,16 @@ class ManageSkillArgs(StrictToolArgs):
         normalized = [" ".join(item.split()) for item in value]
         if any(not item or len(item) > MAX_SKILL_ROUTING_CUE_CHARS for item in normalized):
             raise ValueError("Skill routing cues must be 1 to 240 characters")
+        return list(dict.fromkeys(normalized))
+
+    @field_validator("allowed_tools", "requires_tools")
+    @classmethod
+    def validate_manage_tool_decls(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        normalized = [" ".join(item.split()) for item in value]
+        if any(not item or len(item) > 128 for item in normalized):
+            raise ValueError("Skill tool declarations must be non-empty names of at most 128 characters")
         return list(dict.fromkeys(normalized))
 
     @model_validator(mode="after")

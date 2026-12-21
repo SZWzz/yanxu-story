@@ -205,7 +205,7 @@ export function ConversationActions({
               aria-labelledby={titleId}
               aria-describedby={descriptionId}
               aria-modal="true"
-              className="fixed inset-0 z-50 m-auto w-[calc(100%_-_32px)] max-w-sm rounded-card border border-line bg-surface p-4 text-ink shadow-overlay backdrop:bg-ink/30"
+              className="fixed inset-0 z-50 m-auto w-[calc(100%_-_32px)] max-w-sm rounded-card border border-line bg-surface p-4 text-ink shadow-overlay backdrop:bg-scrim"
               onCancel={(event) => {
                 event.preventDefault();
                 if (!deleting) setDeleteOpen(false);

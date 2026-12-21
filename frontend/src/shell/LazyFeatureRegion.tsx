@@ -1,67 +1,21 @@
-import { Component, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
+import { ErrorBoundary } from './ErrorBoundary';
 
-interface LazyFeatureErrorBoundaryProps {
+interface LazyFeatureRegionProps {
   area: string;
   children: ReactNode;
   onReturn: () => void;
-}
-
-interface LazyFeatureErrorBoundaryState {
-  error: Error | null;
-}
-
-class LazyFeatureErrorBoundary extends Component<
-  LazyFeatureErrorBoundaryProps,
-  LazyFeatureErrorBoundaryState
-> {
-  state: LazyFeatureErrorBoundaryState = { error: null };
-
-  static getDerivedStateFromError(error: unknown): LazyFeatureErrorBoundaryState {
-    return { error: error instanceof Error ? error : new Error(String(error)) };
-  }
-
-  render() {
-    const { error } = this.state;
-    const { area, children, onReturn } = this.props;
-    if (!error) return children;
-
-    const resourceMayBeStale = /dynamically imported module|importing a module script failed|chunkloaderror|loading chunk/i
-      .test(error.message);
-
-    return (
-      <section
-        role="region"
-        aria-label={`${area}加载失败`}
-        data-testid={`${area}-load-error`}
-        className="flex h-full min-h-0 min-w-0 flex-col items-center justify-center gap-3 rounded-window bg-page p-6 text-center text-ui"
-      >
-        <h2 className="text-ink font-semibold text-ink">{area}暂时无法加载</h2>
-        <p role="alert" className="max-w-[52ch] text-ink-2">
-          {resourceMayBeStale
-            ? `${area}资源可能已更新。需要更新页面；请先返回并处理未保存内容，再手动刷新。`
-            : `${area}加载失败。请先返回并处理未保存内容，确认可以安全刷新后再手动刷新页面。`}
-        </p>
-        <button
-          type="button"
-          onClick={onReturn}
-          className="rounded-control bg-field px-3 py-2 text-ui font-medium text-ink-2 hover:bg-hover"
-        >
-          返回工作区
-        </button>
-      </section>
-    );
-  }
 }
 
 export function LazyFeatureRegion({
   area,
   children,
   onReturn,
-}: LazyFeatureErrorBoundaryProps) {
+}: LazyFeatureRegionProps) {
   return (
-    <LazyFeatureErrorBoundary area={area} onReturn={onReturn}>
+    <ErrorBoundary area={area} onReturn={onReturn}>
       {children}
-    </LazyFeatureErrorBoundary>
+    </ErrorBoundary>
   );
 }
 
@@ -82,7 +36,7 @@ export function LazyFeatureLoading({ area, onReturn }: { area: string; onReturn:
       <button
         type="button"
         onClick={onReturn}
-        className="rounded-control bg-field px-3 py-2 text-ui font-medium text-ink-2 hover:bg-hover"
+        className="rounded-control bg-field px-3 py-2 text-ui font-medium text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         返回工作区
       </button>

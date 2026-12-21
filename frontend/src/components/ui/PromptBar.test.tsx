@@ -332,4 +332,29 @@ describe('PromptBar', () => {
     fireEvent.keyDown(dialog, { key: 'Escape' });
     expect(onCloseModelPicker).toHaveBeenCalledTimes(1);
   });
+
+  it('hints @ and / discovery in placeholder, supports drag-drop files, and offers stop-and-send when running with draft', () => {
+    const onDropFiles = vi.fn();
+    const onStop = vi.fn();
+    const onStopAndSend = vi.fn();
+    const file = new File(['hello'], 'notes.md', { type: 'text/markdown' });
+    renderBar({
+      value: '改成先审校再写',
+      onStop,
+      onStopAndSend,
+      onDropFiles,
+    });
+
+    const box = screen.getByLabelText('创作要求') as HTMLTextAreaElement;
+    expect(box.placeholder).toContain('@');
+    expect(box.placeholder).toContain('/');
+
+    const composer = screen.getByTestId('composer');
+    fireEvent.drop(composer, { dataTransfer: { files: [file], types: ['Files'] } });
+    expect(onDropFiles).toHaveBeenCalledWith([file]);
+
+    fireEvent.click(screen.getByRole('button', { name: '中止并改发' }));
+    expect(onStopAndSend).toHaveBeenCalledTimes(1);
+    expect(onStop).not.toHaveBeenCalled();
+  });
 });

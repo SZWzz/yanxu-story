@@ -110,7 +110,7 @@ export function AccountDialog({ open, onClose, account, onLogout }: AccountDialo
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-4 max-sm:p-0"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 max-sm:p-0"
     >
       <Modal.Container
         placement="center"
