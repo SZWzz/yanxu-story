@@ -11,6 +11,7 @@ import {
   type ChangeLine,
   type DiffLabelContext,
 } from './diffLabels';
+import { BlueprintProposalDiff } from './BlueprintProposalDiff';
 import { fetchChapters, fetchEntities, type StoryChapterRow } from '../../services/story';
 import {
   createCommitTag,
@@ -115,13 +116,6 @@ const COLLECTION_LABELS: Record<string, string> = {
   setting_candidates: '设定候选',
   delivery_artifacts: '交付成果',
 };
-
-function show(value: unknown): string {
-  if (value === null || value === undefined || value === '') return '—';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  return JSON.stringify(value);
-}
 
 function changedFields(before: Record<string, unknown>, after: Record<string, unknown>): string[] {
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
@@ -1107,6 +1101,10 @@ function ProposalsTab({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [labels, setLabels] = useState<{
+    entityNames: Map<string, string>;
+    chapterTitles: Map<string, string>;
+  }>({ entityNames: new Map(), chapterTitles: new Map() });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1132,6 +1130,29 @@ function ProposalsTab({
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    let live = true;
+    void Promise.all([
+      fetchChapters(projectId),
+      fetchEntities(projectId, { limit: 200 }),
+    ]).then(([chaptersResult, entitiesResult]) => {
+      if (!live) return;
+      setLabels({
+        chapterTitles:
+          chaptersResult.kind === 'ok'
+            ? new Map(chaptersResult.chapters.map((row) => [row.id, row.title]))
+            : new Map(),
+        entityNames:
+          entitiesResult.kind === 'ok'
+            ? new Map(entitiesResult.entities.map((row) => [row.id, row.name]))
+            : new Map(),
+      });
+    });
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
 
   const selectedProposal = proposals.find((row) => row.id === selected) ?? null;
 
@@ -1290,7 +1311,11 @@ function ProposalsTab({
             </p>
             {detail ? (
               <div className="mt-3" data-testid="version-proposal-diff">
-                <BlueprintDiff before={detail.current.content} after={detail.draft} />
+                <BlueprintProposalDiff
+                  before={detail.current.content}
+                  after={detail.draft}
+                  labels={labels}
+                />
               </div>
             ) : (
               <p className="mt-3 text-ui text-ink-3">正在读取差异…</p>
@@ -1337,35 +1362,5 @@ function ChangeRow({ line }: { line: ChangeLine }) {
         <span className="text-green">{line.after}</span>
       </span>
     </p>
-  );
-}
-
-function BlueprintDiff({
-  before,
-  after,
-}: {
-  before: BlueprintContent;
-  after: BlueprintContent;
-}) {
-  const left = (before ?? {}) as unknown as Record<string, unknown>;
-  const right = (after ?? {}) as unknown as Record<string, unknown>;
-  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
-  const changed = [...keys].filter(
-    (key) => JSON.stringify(left[key]) !== JSON.stringify(right[key]),
-  );
-  if (changed.length === 0) return <p className="text-ui text-ink-3">这一版与当前蓝图没有差异。</p>;
-  return (
-    <div className="flex flex-col gap-1">
-      {changed.map((key) => (
-        <div key={key} className="rounded-control bg-inset px-2 py-1.5 text-ui">
-          <p className="text-meta text-ink-3">{key}</p>
-          <p className="mt-1 font-mono text-meta">
-            <span className="text-red line-through">{show(left[key])}</span>
-            {' → '}
-            <span className="text-green">{show(right[key])}</span>
-          </p>
-        </div>
-      ))}
-    </div>
   );
 }

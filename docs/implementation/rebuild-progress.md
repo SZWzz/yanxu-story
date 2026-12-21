@@ -1,3 +1,10 @@
+## 2026-12-21 蓝图 Agent 提案可读化
+
+- `VersionWorkspace` 的提案差异不再直接铺字段名和 `JSON.stringify`：新增 `BlueprintProposalDiff`，按中文字段名（本章目的、本章目标、分场提纲、冲突与情绪要求、作者备注、视角人物、故事线安排等）分卡片展示。
+- 长文本改为「当前 / 提案」两块可读段落；目标、提纲、故事线安排、章节备注、资料引用按条目对齐，显示新增 / 改写 / 移除；视角人物与出场人物用实体名，故事线用短号，不再暴露 `ent_*` / `thread_*` 原始 id。
+- 新增 `VersionWorkspace.test.tsx` 回归：章节提案必须显示中文字段、目标/提纲/故事线旧新文本、顾宁与未指定，且不得出现 `"goals"` / `"outline"` / `"thread_plans"` 或原始 id。
+- 验证：`npm --prefix frontend run typecheck` 通过；`VersionWorkspace.test.tsx` 13 passed；完整前端套件 **2233 passed / 2 failed**（未改动的 `GoalBar.tsx` 既有 scale-guard）；`npm --prefix frontend run build` 通过，运行中的 8000 服务 `codeStale: false`。
+
 ## 2026-12-20 开源前审计与低风险清理
 
 - 许可/品牌：`scripts/vendor_assets.py` 的下载 User-Agent 与生成的第三方 notices 仍写旧 `StoryIDE` / `gamosoft/StoryIDE` / “StoryIDE itself is MIT”；改为 `yanxu-story-vendor`、当前仓库地址与 `AGPL-3.0-or-later`。`docs/DEVELOPMENT.md` 标题改为 `Yanxu Story 开发档案`。
@@ -6892,3 +6899,13 @@ Web 8765已启动，health与新只读API可用，5个入口资源SHA256匹配�
 ### 2026-11-15 蓝图概览与交付历史：验收收口
 
 四行概览、字段层级与按需展开已落地；交付范围使用各次生成时的冻结标题，完整名单/原文件名收进详情，历史缺失明确说明。补齐长名单键盘入口与等宽读数，旧浏览器任务选择限定侧栏以消除与首页返回按钮的重复匹配。完整前端1928、五组生产浏览器19、typecheck/build及diff检查通过；独立只读复核未发现新增缺陷，已检查浅深色/三宽度截图。Web8765健康、6个入口资源SHA256匹配，刷新可见。仅临时vault，无真实模型或作者作品测试写入，图谱偏好留后续。[记录与证据](reviews/2026-11-15-blueprint-delivery-polish.md)。
+
+## 2026-12-21 写作默认去除 AI 味（已实现，相关验证通过）
+
+问题出在入口而不是只有措辞。旧文档把加强档写成绩效句型："作者明确要求去 AI 味才加载加强参考"；因此自动草稿只会拿到轻量档，主动提及才进加强档。其余写作入口 (`story-long-write` / `story-short-write` / `story-deslop`) 与路由也沿用这一约定。另有纯后端叙事任务：`story.draft` 及评审后的改稿草稿提示直接把 JSON 交给 `provider.generate`，不经过 Agent harness，也拿不到 `view_skill`，所以无论旧文案怎么写，这些正文根本看不到任何 Skill。
+
+把 `humanized-chinese-prose` 升到 3.0：默认起草/改稿就必须连同 `references/anti-ai-patterns-zh.md` 一起用，不再等作者专门说"去 AI 味"。作者点名时仍用同一份参考，只把检查做得更深，不另开第二档。参考新增两处原先完全没写的病灶（网文里更常见的"信息按清单匀速发放"、"人物太齐整"），并列入"过度补偿的新模板"（句句断行、每段都俏皮、人人反问）。补充了少量口语插入语/限定词/反问在当前角色声音允许时可有可无的使用边界，没有把原文提示中的"随机"或"适度冗余"写成配额，并重申不改事实、判断保留给作者。同步 `story-deslop`、长短篇写作入口、`story` 导航、三个写作 sidecar 的指纹以及 harness 指令；`docs/agent-skills.md` 和用户指南说明默认行为。
+
+叙事草稿/改稿路径在 `story_narrative.py` 新增 `_draft_prose_guidance()`：只从内置应用 Skill 读主技能和指定参考，写入私有 `input_data`、worker prompt 和对应 `output_protocol` 仍原样保留。读取失败时不伪造注入，也不偷偷读项目技能（它们不在无可选 Skill 的 worker 授权路径内）。这份指导只随 `kind == "draft"` 和经审稿确认的改稿任务走；direction / outline / setting / review 不携带。
+
+RED→GREEN：新增 4 项测试覆盖默认参考激活、内置 prose guidance 进入草稿与确认改稿的 provider prompt、草稿 worker 真正发给 provider 的请求携带该内容、普通轮次不携带。聚焦套件 `tests/test_agent_skills.py tests/test_skill_readiness_routing.py tests/test_skill_routing_metadata.py tests/test_skill_readiness_agent_service.py tests/test_narrative_director.py tests/test_candidate_review_revision.py tests/test_agent_workflows.py tests/test_agent_creation_guidance.py tests/test_agent_tool_skills.py tests/test_narrative_run_idempotency.py tests/agent_runtime/test_skill_goal_routing.py tests/test_story_api.py tests/test_agent_tool_scope.py`：422 passed；`tests/test_release_paths.py`：21 passed；`ruff check` 针对改动 Python 文件通过；`git diff --check` 干净。未运行真实 provider、完整 Python 全量或前端测试，未调用任何真实模型验证效果，也未重打安装包。本机有 uvicorn 进程监听 127.0.0.1:8000，未重启、未验证其 health 或更新状态；因此代码改动对已在运行的旧进程尚不会生效，验证只代表源码与临时 vault。

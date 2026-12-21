@@ -147,6 +147,112 @@ describe('blueprint tab', () => {
 });
 
 describe('proposals tab', () => {
+  it('renders a chapter blueprint proposal as readable fields and lists, not raw JSON', async () => {
+    const before = {
+      kind: 'chapter' as const,
+      title: '第十章 借来的路',
+      purpose: '旧目的',
+      goals: [
+        { id: 'g1', text: '旧目标' },
+        { id: 'g2', text: '保留目标' },
+      ],
+      direction: '旧走向',
+      outline: [{ id: 'o1', text: '旧提纲' }],
+      conflict_and_emotion: '旧冲突',
+      author_notes: '旧备注',
+      pov_entity_id: 'ent_31b2f41419984561915436e15298a18d',
+      participant_entity_ids: [],
+      references: [],
+      thread_plans: [{ thread_id: 'thread_a3178ca7bcb24a10901c84fd64ab275e', note: '旧故事线说明' }],
+    };
+    const after = {
+      ...before,
+      purpose: '新目的',
+      goals: [
+        { id: 'g1', text: '新目标' },
+        { id: 'g2', text: '保留目标' },
+      ],
+      direction: '新走向',
+      outline: [{ id: 'o1', text: '新提纲' }],
+      conflict_and_emotion: '新冲突',
+      author_notes: '新备注',
+      pov_entity_id: null,
+      thread_plans: [{ thread_id: 'thread_a3178ca7bcb24a10901c84fd64ab275e', note: '新故事线说明' }],
+    };
+    vi.mocked(fetchPendingProposals).mockResolvedValue({
+      kind: 'ok',
+      proposals: [{
+        id: 'draft_chapter',
+        scope_key: 'chapter:c1',
+        scope_kind: 'chapter',
+        scope_label: '第十章 借来的路',
+        chapter_id: 'c1',
+        revision: 1,
+        origin: 'ai',
+        status: 'proposed',
+        content_hash: 'h2',
+        base_content_hash: 'h0',
+        base_adopted_revision_id: null,
+        source: { kind: 'agent_tool_call', id: 'call_2' },
+        freshness: { state: 'fresh' },
+        created_at: '2026-12-21T09:43:00+00:00',
+        updated_at: '2026-12-21T09:43:00+00:00',
+      }],
+    } as never);
+    vi.mocked(fetchBlueprintCurrent).mockResolvedValue({
+      kind: 'ok',
+      value: {
+        project_id: 'alpha',
+        scope: { kind: 'chapter', chapter_id: 'c1' },
+        content: before,
+        adopted_revision_id: null,
+        content_hash: 'h0',
+        alignment: 'empty',
+        chapter_revision_id: null,
+        chapter_updated_at: null,
+        target_ref: {
+          chapter_id: 'c1',
+          current_content_hash: 'h0',
+          adopted_revision_id: null,
+          book_revision_id: null,
+          book_hash: '',
+        },
+        draft_source: null,
+        diagnostics: [],
+      },
+    } as never);
+    vi.mocked(fetchBlueprintDraft).mockResolvedValue({
+      kind: 'ok',
+      value: { content: after },
+    } as never);
+
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    fireEvent.click(screen.getByTestId('version-tab-proposals'));
+    await waitFor(() => expect(screen.getByTestId('version-proposal-diff')).toBeTruthy());
+    const block = screen.getByTestId('version-proposal-diff');
+
+    expect(block.textContent).toContain('本章目的');
+    expect(block.textContent).toContain('本章目标');
+    expect(block.textContent).toContain('分场提纲');
+    expect(block.textContent).toContain('冲突与情绪要求');
+    expect(block.textContent).toContain('作者备注');
+    expect(block.textContent).toContain('视角人物');
+    expect(block.textContent).toContain('故事线安排');
+    expect(block.textContent).toContain('顾宁');
+    expect(block.textContent).toContain('未指定');
+    expect(block.textContent).toContain('旧目标');
+    expect(block.textContent).toContain('新目标');
+    expect(block.textContent).toContain('旧提纲');
+    expect(block.textContent).toContain('新提纲');
+    expect(block.textContent).toContain('旧故事线说明');
+    expect(block.textContent).toContain('新故事线说明');
+    expect(block.textContent).not.toContain('"goals"');
+    expect(block.textContent).not.toContain('"outline"');
+    expect(block.textContent).not.toContain('"thread_plans"');
+    expect(block.textContent).not.toContain('ent_31b2f41419984561915436e15298a18d');
+    expect(block.textContent).not.toContain('thread_a3178ca7bcb24a10901c84fd64ab275e');
+  });
+
   it('lists pending proposals across scopes', async () => {
     vi.mocked(fetchPendingProposals).mockResolvedValue({
       kind: 'ok',
