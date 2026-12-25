@@ -39,6 +39,7 @@ story:
 """.lstrip(),
         encoding="utf-8",
     )
+    (tmp_path / "VERSION").write_text("0.6.0-test\n", encoding="utf-8")
     return cfg
 
 

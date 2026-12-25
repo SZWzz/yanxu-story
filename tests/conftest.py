@@ -172,7 +172,7 @@ def vendored_export_assets(monkeypatch, tmp_path):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("/* vendored for the test */\n", encoding="utf-8")
     monkeypatch.setattr(main_module, "static_path", tmp_path)
-    monkeypatch.setattr(main_module.app.state, "static_root", tmp_path)
+    monkeypatch.setitem(main_module.app.state._state, "static_root", tmp_path)
     return tmp_path
 
 @pytest.fixture
@@ -189,5 +189,5 @@ def unvendored_export_assets(monkeypatch, tmp_path):
     empty = tmp_path / "static-without-vendor"
     empty.mkdir()
     monkeypatch.setattr(main_module, "static_path", empty)
-    monkeypatch.setattr(main_module.app.state, "static_root", empty)
+    monkeypatch.setitem(main_module.app.state._state, "static_root", empty)
     return empty

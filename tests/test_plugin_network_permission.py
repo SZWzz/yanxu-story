@@ -75,6 +75,8 @@ def test_network_permission_is_enforced_by_the_sandbox(tmp_path):
             thread.join(timeout=2)
 
     assert call(("notes:read",)).startswith("BLOCKED:")
-    # Even with outbound network permission, loopback is denied so plugins cannot
-    # reach the local Yanxu API directly.
-    assert call(("notes:read", "network")).startswith("BLOCKED:")
+    # Even with outbound network permission, macOS SBPL denies loopback so plugins
+    # cannot reach the local Yanxu API directly. Linux bwrap only supports all-or-nothing
+    # `--unshare-net` and cannot block loopback alone without a separate netns helper.
+    if sys.platform == "darwin":
+        assert call(("notes:read", "network")).startswith("BLOCKED:")

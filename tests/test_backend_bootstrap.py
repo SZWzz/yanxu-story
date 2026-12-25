@@ -102,7 +102,7 @@ def static_root(main_module, tmp_path, monkeypatch):
     monkeypatch.setattr(main_module, "static_path", root)
     # System health routes resolve the built UI through the owning app state;
     # keep the module-level serving path and app-local readiness path aligned.
-    monkeypatch.setattr(main_module.app.state, "static_root", root)
+    monkeypatch.setitem(main_module.app.state._state, "static_root", root)
     return root
 
 
@@ -272,7 +272,7 @@ def test_lifespan_releases_started_agent_service_when_later_startup_step_fails(t
 
     monkeypatch.setitem(module.config["storage"], "notes_dir", str(tmp_path / "vault"))
     monkeypatch.setitem(module.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
-    monkeypatch.setattr(module.plugin_manager, "dispatch", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(module.get_plugin_manager(), "dispatch", lambda *_args, **_kwargs: None)
     released = []
 
     class StartedAgentService:
@@ -640,7 +640,7 @@ def test_startup_failure_leaves_no_shut_down_agent_service_cached(tmp_path, monk
 
     monkeypatch.setitem(module.config["storage"], "notes_dir", str(tmp_path / "vault"))
     monkeypatch.setitem(module.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
-    monkeypatch.setattr(module.plugin_manager, "dispatch", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(module.get_plugin_manager(), "dispatch", lambda *_args, **_kwargs: None)
 
     class FakeAgentService:
         def __init__(self):
