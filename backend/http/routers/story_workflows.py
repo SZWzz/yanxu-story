@@ -16,6 +16,7 @@ from ...project_context import context_for_runtime, existing_context_for_runtime
 from ...project_backup_service import (
     BackupError,
     create_project_backup,
+    list_project_backups,
     restore_project_backup,
 )
 from ...story_job_worker import StoryJobWorker
@@ -234,6 +235,14 @@ async def create_reviewed_story_commit(
         )
         return check_story_json_write_response(result)
     except (StoryStateError, ReviewError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/backups", tags=["Story Control"])
+async def list_story_backups_route(project_id: str | None = None):
+    try:
+        return list_project_backups(current_runtime(), project_id)
+    except (StoryStateError, BackupError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
 
 

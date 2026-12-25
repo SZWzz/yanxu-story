@@ -344,14 +344,14 @@ export function ExecutionLog({
                 {reasoning ? (
                   <div className="flex flex-col gap-1" aria-label="模型思考过程">
                     {reasoning.split(/\n{2,}/).filter(Boolean).map((paragraph, index) => (
-                      <p key={`reasoning:${index}`} className="rounded-control px-1.5 py-0.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-ink-2" style={{ animation: `fade-up 320ms cubic-bezier(0.23, 1, 0.32, 1) ${Math.min(index, THOUGHT_PARAGRAPH_STAGGER_LIMIT - 1) * 120}ms both` }}>
+                      <p key={`reasoning:${index}`} className="rounded-control px-1.5 py-0.5 text-meta leading-relaxed whitespace-pre-wrap text-ink-2" style={{ animation: `fade-up 320ms cubic-bezier(0.23, 1, 0.32, 1) ${Math.min(index, THOUGHT_PARAGRAPH_STAGGER_LIMIT - 1) * 120}ms both` }}>
                         {paragraph}
                       </p>
                     ))}
                   </div>
                 ) : null}
                 {!reasoning && thoughtRunning ? (
-                  <p aria-hidden="true" className="agent-activity-shimmer py-1 text-[12.5px]">思考</p>
+                  <p aria-hidden="true" className="agent-activity-shimmer py-1 text-meta">思考</p>
                 ) : null}
               </div>
             </div>

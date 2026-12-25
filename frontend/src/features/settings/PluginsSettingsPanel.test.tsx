@@ -156,7 +156,7 @@ describe('plugins settings panel', () => {
     render(<PluginsSettingsPanel />);
 
     const empty = await screen.findByTestId('plugins-empty');
-    expect(empty.textContent).toContain('还没有安装插件。');
+    expect(empty.textContent).toContain('还没有安装插件');
     expect(empty.textContent).toContain('安装插件');
     expect(empty.textContent).toContain('.yxplugin');
   });

@@ -952,6 +952,8 @@ export function ProjectShell({
   // fixed width push the conversation off screen.
   const showDock =
     dockOpen &&
+    !settingsOpen &&
+    !versionOpen &&
     (mode === 'split' ||
       mode === 'maximized' ||
       (mode === 'single-pane' && pane === 'document'));
@@ -1147,10 +1149,15 @@ export function ProjectShell({
   }, [activeTitle, workspaceSection, projectName, config.name]);
   const isChatSurface = workspaceSection === 'task' && !settingsOpen && !versionOpen;
   const showConversationColumn = isChatSurface && !focused && !sidebarCollapsed;
+  const navRailMode = useLayoutStore((state) => state.navRailMode);
   const navRailCompact =
     !focused &&
     (sidebarIsDrawer ||
-      (viewportWidth > 0 && viewportWidth < 1440 && ((isChatSurface && showDock) || viewportWidth < 1280)));
+      navRailMode === 'compact' ||
+      (navRailMode !== 'expanded' &&
+        viewportWidth > 0 &&
+        viewportWidth < 1440 &&
+        ((isChatSurface && showDock) || viewportWidth < 1320)));
   const attentionCount = tasks.filter((task) => Boolean(task.attention)).length;
   const activeNavWidthPx = focused
     ? 0
@@ -1486,11 +1493,15 @@ export function ProjectShell({
     [enterWorkspace, requireProject, selectTask, withMaterialGuard],
   );
 
+  const documentsTabActive = showDock && dockView === 'documents' && !dockStartPage && !settingsOpen && !versionOpen;
+  const documentsFullscreen = showDock && !showTask && !settingsOpen && !versionOpen;
   const statusModeLabel = settingsOpen
     ? '设置'
     : versionOpen
       ? '版本管理'
-      : WORKSPACE_SECTION_LABELS[workspaceSection] ?? '创作';
+      : documentsFullscreen
+        ? '文稿'
+        : WORKSPACE_SECTION_LABELS[workspaceSection] ?? '创作';
 
   return (
     <div
@@ -1526,8 +1537,8 @@ export function ProjectShell({
           workspaceSection={workspaceSection}
           settingsOpen={settingsOpen}
           versionOpen={versionOpen}
-          // 左侧「文稿」只在文稿工作区实际可见时选中：右侧 Dock 显示「开始」或分区页面时不算。
-          documentsOpen={showDock && dockView === 'documents' && !dockStartPage}
+          // 左侧「文稿」只在文稿工作区实际可见时选中：设置/版本管理打开或右侧 Dock 显示「开始」/分区页面时不算。
+          documentsOpen={documentsTabActive}
           documentsOnlyPane={showDock && !showTask}
           hasDirtyNarrativeDraft={hasDirtyNarrativeDraft}
           attentionCount={attentionCount}
@@ -1622,6 +1633,10 @@ export function ProjectShell({
                   projectId={projectId}
                   projectName={config.name}
                   onClose={closeSettings}
+                  onNavigateSection={(section) => {
+                    closeSettings();
+                    activateWorkspace(section);
+                  }}
                   visible={settingsOpen}
                   onDirtyChange={setSettingsDirty}
                   discardToken={settingsDiscardToken}

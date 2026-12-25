@@ -649,6 +649,7 @@ describe('archive and rename', () => {
     expect(createSession).toHaveBeenCalledWith('alpha', {
       title: '写作：第一章',
       chapterId: 'chapter_1',
+      authorizationMode: 'auto',
     });
     expect(id).toBe('chapter-task');
     expect(useAgentStore.getState().activeSessionId).toBe('chapter-task');

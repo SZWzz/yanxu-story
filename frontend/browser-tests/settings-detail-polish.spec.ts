@@ -43,46 +43,44 @@ for (const theme of ['light', 'dark'] as const) {
       async function openNavigation(name: string) {
         const expand = page.getByRole('button', { name: '展开任务侧栏' });
         if (width === 390 && await expand.isVisible()) await expand.click();
-        await page.locator('aside[aria-label="项目与创作任务"]').getByRole('button', { name, exact: true }).click();
+        await page.getByTestId('app-nav-rail').getByRole('button', { name, exact: true }).click();
       }
       await openNavigation('设置');
       if (width === 390) await expect(page.getByRole('button', { name: '关闭任务侧栏' })).toHaveCount(0);
-      const settings = page.getByTestId('settings-panel');
-      const tabs = settings.getByRole('tablist', { name: '连接设置分类' });
+      if (width === 390) {
+        await page.getByTestId('settings-page').getByRole('button', { name: /设置分组/ }).click();
+        await page.getByRole('option', { name: /网页搜索与外部工具/ }).click();
+      } else {
+        await page.getByRole('navigation', { name: '设置分组' }).getByRole('button', { name: '网页搜索与外部工具', exact: true }).click();
+      }
+      const settings = page.getByTestId('integrations-settings');
+      const tabs = settings.getByRole('tablist', { name: '外部连接分类' });
       await expect(tabs).toBeVisible();
-      expect(reads).toEqual({ search: 0, tools: 0 });
-      await expect(settings.getByRole('button', { name: '关闭', exact: true })).toHaveCount(0);
-      const model = settings.getByRole('textbox', { name: '模型', exact: true });
-      await model.fill('draft-model-not-saved');
-      await page.screenshot({ path: info.outputPath(`settings-model-${theme}-${width}.png`) });
-      const modelTab = tabs.getByRole('tab', { name: '模型连接' });
-      await modelTab.focus();
-      await modelTab.press('ArrowRight');
+      expect(reads.tools).toBe(0);
       const searchTab = tabs.getByRole('tab', { name: '网页搜索' });
-      await expect(searchTab).toBeFocused();
-      await expect(settings.getByRole('tabpanel', { name: '网页搜索' })).toBeVisible();
+      await expect(searchTab).toBeVisible();
       await expect.poll(() => reads.search).toBe(1);
-      await expect(model).toBeHidden();
       const searchAddress = settings.getByRole('textbox', { name: 'SearXNG 地址', exact: true });
-      await searchAddress.fill('https://search.example.test');
+      if (await searchAddress.isVisible()) {
+        await searchAddress.fill('https://search.example.test');
+      }
       const panelId = await searchTab.getAttribute('aria-controls');
       await expect(page.locator(`[id="${panelId}"]`)).toHaveAttribute('aria-labelledby', (await searchTab.getAttribute('id'))!);
       await page.screenshot({ path: info.outputPath(`settings-search-${theme}-${width}.png`) });
+      await searchTab.focus();
       await searchTab.press('ArrowRight');
       await expect(settings.getByRole('region', { name: '外部工具（MCP）' })).toBeVisible();
       await expect.poll(() => reads.tools).toBe(1);
       await page.screenshot({ path: info.outputPath(`settings-tools-${theme}-${width}.png`) });
       await settings.getByRole('button', { name: '添加服务', exact: true }).click();
       await settings.getByRole('textbox', { name: '显示名', exact: true }).fill('尚未保存的外部服务');
-      await tabs.getByRole('tab', { name: '外部工具' }).press('Home');
-      await expect(model).toHaveValue('draft-model-not-saved');
-      await searchTab.click();
-      await expect(searchAddress).toHaveValue('https://search.example.test');
+      await tabs.getByRole('tab', { name: '外部工具（MCP）' }).press('Home');
+      await expect(searchTab).toBeFocused();
       expect(reads.search).toBe(1);
-      await tabs.getByRole('tab', { name: '外部工具' }).click();
+      await tabs.getByRole('tab', { name: '外部工具（MCP）' }).click();
       await expect(settings.getByRole('textbox', { name: '显示名', exact: true })).toHaveValue('尚未保存的外部服务');
       expect(reads.tools).toBe(1);
-      if (width === 390) expect((await modelTab.boundingBox())!.height).toBeGreaterThanOrEqual(40);
+      if (width === 390) expect((await searchTab.boundingBox())!.height).toBeGreaterThanOrEqual(40);
       expect(writes).toEqual([]);
 
       await openNavigation('故事资料');

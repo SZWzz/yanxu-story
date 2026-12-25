@@ -18,12 +18,10 @@ beforeEach(() => {
   useLicensingStore.setState({ enforced: false, loaded: true, status: null, error: '' });
 });
 
-it('shows the free tier and explains that the gate is off by default', () => {
-  render(<LicensePanel />);
+it('hides the license section when enforcement is off', () => {
+  const { container } = render(<LicensePanel />);
 
-  expect(screen.getByTestId('license-state').textContent).toBe('免费档');
-  expect(screen.getByTestId('license-enforcement-off')).toBeTruthy();
-  expect(screen.queryByTestId('license-holder')).toBeNull();
+  expect(container.firstChild).toBeNull();
 });
 
 it('shows the holder and the unlocked capabilities when a buyout license is active', () => {

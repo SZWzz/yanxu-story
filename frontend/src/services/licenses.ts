@@ -23,3 +23,13 @@ export async function fetchLicenseNotices(signal?: AbortSignal): Promise<License
   if (!Array.isArray(rows)) throw new Error('malformed licenses payload');
   return rows.filter(isNotice);
 }
+
+export async function fetchLicenseText(name: string, signal?: AbortSignal): Promise<string> {
+  const response = await fetch(`/api/licenses/${encodeURIComponent(name)}`, {
+    credentials: 'same-origin',
+    headers: { accept: 'text/plain' },
+    signal,
+  });
+  if (!response.ok) throw new Error(`http ${response.status}`);
+  return response.text();
+}

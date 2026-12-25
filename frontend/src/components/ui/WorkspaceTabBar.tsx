@@ -55,12 +55,12 @@ export function WorkspaceTabBar({
                   : 'text-ink-2 hover:bg-hover hover:text-ink',
               )}
             >
-              {showingHome ? <h1>主页</h1> : <span>主页</span>}
+              {showingHome ? <span className="font-medium">主页</span> : <span>主页</span>}
             </button>
           ) : (
-            <h1 className="flex h-full shrink-0 items-center border-r border-line-soft bg-page px-3 text-ui font-medium text-ink shadow-[inset_0_-2px_0_var(--accent)]">
+            <span className="flex h-full shrink-0 items-center border-r border-line-soft bg-page px-3 text-ui font-medium text-ink shadow-[inset_0_-2px_0_var(--accent)]">
               主页
-            </h1>
+            </span>
           )
         ) : null}
 
@@ -93,7 +93,7 @@ export function WorkspaceTabBar({
                 className="flex h-full min-w-0 flex-1 items-center pl-3 pr-1 text-left text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
               >
                 {isActive ? (
-                  <h1 className="truncate font-medium">{displayTitle}</h1>
+                  <span className="truncate font-medium">{displayTitle}</span>
                 ) : (
                   <span className="truncate">{displayTitle}</span>
                 )}

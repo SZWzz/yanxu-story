@@ -101,23 +101,14 @@ for (const theme of ['light', 'dark'] as const) {
       await labels.click();
       await expect(labels).toHaveAttribute('aria-pressed', 'true');
       await navigate('设置');
-      const advanced = page.locator('details').filter({ has: page.getByText('高级连接参数', { exact: true }) });
-      await expect(advanced).not.toHaveAttribute('open');
-      await advanced.locator('summary').focus();
-      await page.keyboard.press('Enter');
-      const base = advanced.getByRole('textbox', { name: 'Base URL' });
-      await base.fill('https://draft.example/v1');
-      await advanced.locator('summary').click();
-      await advanced.locator('summary').click();
-      await expect(base).toHaveValue('https://draft.example/v1');
-      await advanced.locator('summary').click();
+      await expect(page.getByTestId('shared-provider-pool')).toBeVisible();
       await page.screenshot({ path: info.outputPath(`settings-${theme}-${width}.png`) });
-      // Inspect another settings group while preserving the unsaved model override.
+      // Inspect the retrieval group and confirm its tuning disclosure starts closed.
       if (await page.getByRole('navigation', { name: '设置分组' }).isVisible()) {
-        await page.getByRole('button', { name: '知识检索', exact: true }).click();
+        await page.getByRole('button', { name: '知识检索与路由', exact: true }).click();
       } else {
         await page.getByRole('button', { name: /设置分组/ }).click();
-        await page.getByRole('option', { name: '知识检索', exact: true }).click();
+        await page.getByRole('option', { name: /知识检索与路由/ }).click();
       }
       const tuning = page.locator('details').filter({ has: page.getByText('检索调优与诊断', { exact: true }) });
       await expect(tuning).not.toHaveAttribute('open');

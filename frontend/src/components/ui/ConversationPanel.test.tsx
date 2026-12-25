@@ -114,4 +114,30 @@ describe('ConversationPanel split new-chat agent picker', () => {
       roleKind: 'critic',
     });
   });
+
+  it('shows conversation count next to 对话 and real agent count next to 智能体', async () => {
+    render(
+      <ConversationPanel
+        projectId="proj_1"
+        projectName="雾港纪事"
+        tasks={[]}
+        taskCount={0}
+        selectedTaskId={null}
+        searchValue=""
+        onSearchChange={vi.fn()}
+        onSelectTask={vi.fn()}
+        onNewTask={vi.fn()}
+        onOpenStage={vi.fn()}
+      />,
+    );
+
+    const heading = screen.getByRole('heading', { name: '对话' });
+    expect(heading.className).toContain('text-title');
+    expect(heading.parentElement?.querySelector('[data-testid="conversation-count"]')?.textContent).toBe('0');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-count').textContent).toBe('2');
+    });
+    expect(screen.getByTestId('conversation-panel').innerHTML).not.toContain('border-b-2 border-accent');
+  });
 });

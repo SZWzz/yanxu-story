@@ -78,10 +78,10 @@ test.describe('窄屏外观设置（UI-07）', () => {
     // 窄容器把分组导航换成了下拉选择（设置页自己的容器查询），两种形态都要能到外观。
     const nav = page.getByRole('navigation', { name: '设置分组' });
     if (await nav.isVisible().catch(() => false)) {
-      await nav.getByRole('button', { name: '外观', exact: true }).click();
+      await nav.getByRole('button', { name: '外观与排版', exact: true }).click();
     } else {
       await page.getByRole('button', { name: /设置分组/ }).click();
-      await page.getByRole('option', { name: '外观', exact: true }).click();
+      await page.getByRole('option', { name: /外观与排版/ }).click();
     }
 
     const themeRow = page.getByTestId('theme-row');

@@ -12,7 +12,7 @@ import { CapabilityGate } from '../components/licensing/CapabilityNotice';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/Button';
 import { WorkspaceTabBar, type WorkspaceTab } from '../components/ui/WorkspaceTabBar';
-import { MoreHoriz, SidebarExpand } from 'iconoir-react';
+import { Group, MoreHoriz, SidebarExpand } from 'iconoir-react';
 import { useAgentStore } from '../state/agent';
 import type { AgentContextSelection } from '../state/agent';
 import { AGENT_WORKFLOW_PRESETS } from '../features/agent/workflowPresets';
@@ -883,7 +883,7 @@ export function AgentWorkspace({
           </LazyFeatureRegion>
         ) : (
           <div className={sessionId === null
-            ? 'grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_auto_auto_auto_auto_minmax(0,1fr)] gap-6 overflow-y-auto px-2 py-4 sm:px-4'
+            ? 'grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_auto_auto_auto_auto_minmax(0,1fr)] gap-4 overflow-y-auto px-2 py-3 sm:gap-5 sm:px-4'
             : 'flex min-h-0 flex-1 flex-col'}>
             {sessionId === null ? (
               <header className="row-start-2 mx-auto w-full min-w-0 max-w-[var(--reading-max)] self-end text-center">
@@ -898,7 +898,7 @@ export function AgentWorkspace({
                   height="558"
                   loading="lazy"
                   decoding="async"
-                  className="yanxu-home-logo mx-auto mb-4 h-auto w-[clamp(96px,10vw,128px)] dark:hidden"
+                  className="yanxu-home-logo mx-auto mb-3 h-auto w-[clamp(84px,11vh,120px)] dark:hidden"
                 />
                 <img
                   src="/static/logo-dark.svg"
@@ -908,10 +908,10 @@ export function AgentWorkspace({
                   height="558"
                   loading="lazy"
                   decoding="async"
-                  className="yanxu-home-logo mx-auto mb-4 hidden h-auto w-[clamp(96px,10vw,128px)] dark:block"
+                  className="yanxu-home-logo mx-auto mb-3 hidden h-auto w-[clamp(84px,11vh,120px)] dark:block"
                 />
                 <div className="yanxu-home-copy">
-                  <h1 className="text-title font-medium tracking-tight text-balance text-ink-2">
+                  <h1 className="text-display font-semibold tracking-tight text-balance text-ink">
                     {authorName ? `${authorName}，` : ''}今天，想把故事推进到哪一步？
                   </h1>
                 </div>
@@ -994,6 +994,7 @@ export function AgentWorkspace({
                     onClick={() => onWorkspaceSelect('stage')}
                     className="inline-flex h-8 items-center gap-2 rounded-full border border-line bg-inset px-3 text-meta font-medium text-ink-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   >
+                    <Group className="size-3.5 shrink-0 text-accent-ink" aria-hidden />
                     <span>发起多角色推演</span>
                   </button>
                 </div>

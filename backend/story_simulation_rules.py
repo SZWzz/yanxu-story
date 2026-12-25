@@ -111,7 +111,7 @@ SIMULATION_PRESETS: tuple[dict[str, Any], ...] = (
     {
         "preset_id": "banquet",
         "title": "群像鸿门宴",
-        "description": "多角色并行暗骰第一反应（FanoutGather），再由导演揭晓局势与暗流转折。",
+        "description": "多角色并行暗骰第一反应，再由导演揭晓局势与暗流转折。",
         "topology_kind": "fanout_gather",
         "max_rounds": 3,
         "recommended_roles": [

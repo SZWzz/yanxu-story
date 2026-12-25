@@ -255,7 +255,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
               <SearchField.Input
                 id="tree-search"
                 aria-describedby="tree-search-hint"
-                placeholder="查找文件"
+                placeholder="查找"
                 className="min-w-0 flex-1 bg-transparent text-ui text-ink outline-none placeholder:text-ink-3 [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
               />
               {filter ? (
@@ -303,7 +303,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
           <HeroButton
             size="sm"
             variant="tertiary"
-            className="h-8! shrink-0 rounded-control! bg-field px-3! text-ui text-ink-2 shadow-none hover:bg-hover"
+            className="h-8! shrink-0 rounded-control! bg-field px-2.5! text-ui text-ink-2 shadow-none hover:bg-hover"
             onPress={() => void load(projectId)}
           >
             刷新

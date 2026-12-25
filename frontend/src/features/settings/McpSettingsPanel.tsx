@@ -374,16 +374,19 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
         </p>
       ) : null}
 
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button onClick={startCreate}>添加服务</Button>
-        <span className="text-meta text-ink-3">不随项目备份携带凭据。</span>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <Button size="sm" variant="accent" onClick={startCreate}>添加服务</Button>
+        <span className="text-meta text-ink-3">凭据仅保存在本机，不会随项目备份导出。</span>
       </div>
 
-      {loading ? <p className="mt-2 text-meta text-ink-3">正在读取…</p> : null}
+      {loading ? <p className="mt-3 text-meta text-ink-3">正在读取…</p> : null}
       {!loading && servers.length === 0 ? (
-        <p className="mt-2 text-meta text-ink-3" data-testid="mcp-empty">
-          还没有配置外部服务。添加后需显式「发现工具」，再绑定到当前项目。
-        </p>
+        <div className="mt-4 rounded-card border border-dashed border-line bg-inset/40 px-5 py-8 text-center" data-testid="mcp-empty">
+          <p className="text-ui font-medium text-ink">还没有配置外部工具服务</p>
+          <p className="mt-1 text-meta text-ink-3">
+            连接 MCP 服务后，可在这里点击「发现工具」读取可用能力，再按项目授权给智能体使用。
+          </p>
+        </div>
       ) : null}
 
       <ul className="mt-3 space-y-2" aria-label="已配置的外部服务">

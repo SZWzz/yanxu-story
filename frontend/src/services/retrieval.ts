@@ -33,7 +33,9 @@ export interface EmbeddingSettings {
   baseUrl: string;
   model: string;
   timeoutSeconds: number;
+  poolProviderId?: string;
   hasApiKey: boolean;
+  credentialSource?: 'pool' | 'override' | 'env' | 'none';
   status: string;
   runtime: string;
   dimensions: number | null;
@@ -46,7 +48,9 @@ export interface RerankerSettings {
   baseUrl: string;
   model: string;
   timeoutSeconds: number;
+  poolProviderId?: string;
   hasApiKey: boolean;
+  credentialSource?: 'pool' | 'override' | 'env' | 'none';
   status: string;
   runtime: string;
   secretStorage: string;
@@ -292,13 +296,19 @@ function retrievalOf(payload: unknown): RetrievalSettings | null {
 function embeddingOf(payload: unknown): EmbeddingSettings | null {
   const body = payload as Record<string, unknown> | null;
   if (!body || typeof body.provider !== 'string') return null;
+  const source = body.credential_source;
+  const credentialSource = source === 'pool' || source === 'override' || source === 'env' || source === 'none'
+    ? source
+    : 'none';
   return {
     scope: stringOr(body.scope, 'global'),
     provider: body.provider,
     baseUrl: stringOr(body.base_url),
     model: stringOr(body.model),
     timeoutSeconds: numberOr(body.timeout_seconds, 30),
+    poolProviderId: stringOr(body.pool_provider_id),
     hasApiKey: body.has_api_key === true,
+    credentialSource,
     status: stringOr(body.status, 'unconfigured'),
     runtime: stringOr(body.runtime, ''),
     dimensions: nullableNumber(body.dimensions),
@@ -309,13 +319,19 @@ function embeddingOf(payload: unknown): EmbeddingSettings | null {
 function rerankerOf(payload: unknown): RerankerSettings | null {
   const body = payload as Record<string, unknown> | null;
   if (!body || typeof body.provider !== 'string') return null;
+  const source = body.credential_source;
+  const credentialSource = source === 'pool' || source === 'override' || source === 'env' || source === 'none'
+    ? source
+    : 'none';
   return {
     scope: stringOr(body.scope, 'global'),
     provider: body.provider,
     baseUrl: stringOr(body.base_url),
     model: stringOr(body.model),
     timeoutSeconds: numberOr(body.timeout_seconds, 30),
+    poolProviderId: stringOr(body.pool_provider_id),
     hasApiKey: body.has_api_key === true,
+    credentialSource,
     status: stringOr(body.status, 'unconfigured'),
     runtime: stringOr(body.runtime, ''),
     secretStorage: stringOr(body.secret_storage, 'process-memory'),
@@ -451,6 +467,7 @@ export type ProviderPatch = {
   apiKey?: string;
   clearApiKey?: boolean;
   timeoutSeconds?: number;
+  poolProviderId?: string;
 };
 
 function providerBody(patch: ProviderPatch): Record<string, unknown> {
@@ -459,6 +476,7 @@ function providerBody(patch: ProviderPatch): Record<string, unknown> {
   if (patch.baseUrl !== undefined) body.base_url = patch.baseUrl;
   if (patch.model !== undefined) body.model = patch.model;
   if (patch.timeoutSeconds !== undefined) body.timeout_seconds = patch.timeoutSeconds;
+  if (patch.poolProviderId !== undefined) body.pool_provider_id = patch.poolProviderId;
   if (patch.apiKey) body.api_key = patch.apiKey;
   if (patch.clearApiKey) body.clear_api_key = true;
   return body;

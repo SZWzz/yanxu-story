@@ -37,6 +37,35 @@ import { useLayoutStore } from '../../state/layout';
 import { useThemeStore } from '../../state/theme';
 import { SettingsPage } from './SettingsPage';
 
+vi.mock('../../services/simulations', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../services/simulations')>();
+  return {
+    ...actual,
+    fetchProvidersPool: vi.fn().mockResolvedValue({
+      kind: 'ok',
+      value: {
+        project_id: 'alpha',
+        default_provider: 'deepseek',
+        default_model: 'deepseek-chat',
+        providers: [{
+          id: 'deepseek',
+          label: 'DeepSeek',
+          base_url: 'https://api.deepseek.com/v1',
+          default_model: 'deepseek-chat',
+          configured: true,
+          has_api_key: false,
+          disabled: false,
+          timeout_seconds: 30,
+          is_global_default: true,
+          is_project_default: true,
+        }],
+      },
+    }),
+    fetchAgent: vi.fn().mockResolvedValue({ kind: 'failed', detail: 'offline' }),
+    fetchCustomAgents: vi.fn().mockResolvedValue({ kind: 'ok', value: { agents: [] } }),
+  };
+});
+
 vi.mock('../../services/retrieval', () => ({
   runRetrievalTrial: vi.fn(),
   fetchRetrievalSettings: vi.fn(),
@@ -139,7 +168,7 @@ it('保留切换设置分组后的项目输入，隐藏表单不在可访问树�
   fireEvent.click(screen.getByRole('button', { name: '项目与工作区' }));
   fireEvent.change(await screen.findByLabelText('项目名字'), { target: { value: '未保存的新书名' } });
   fireEvent.change(screen.getByLabelText('项目简介'), { target: { value: '未保存的简介' } });
-  fireEvent.click(screen.getByRole('button', { name: '外观' }));
+  fireEvent.click(screen.getByRole('button', { name: '外观与排版' }));
   expect(screen.queryByRole('textbox', { name: '项目名字' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '项目与工作区' }));
   expect((await screen.findByLabelText('项目名字') as HTMLInputElement).value).toBe('未保存的新书名');
@@ -150,13 +179,14 @@ it('保留切换设置分组后的项目输入，隐藏表单不在可访问树�
 it('保留切换分组后的模型和路由草稿，不把密钥写入存储', async () => {
   render(<SettingsPage projectId="alpha" projectName="测试" onClose={() => {}} />);
   fireEvent.change(await screen.findByLabelText(/^API 密钥/), { target: { value: 'draft-only-key' } });
-  fireEvent.click(screen.getByRole('button', { name: '默认智能体与技能' }));
+  fireEvent.click(screen.getByRole('button', { name: '知识检索与路由' }));
+  fireEvent.click(screen.getByText('高级检索设置'));
   fireEvent.change(await screen.findByLabelText('语义路由模型'), { target: { value: 'draft-routing-model' } });
-  fireEvent.click(screen.getByRole('button', { name: '外观' }));
-  fireEvent.click(screen.getByRole('button', { name: '默认智能体与技能' }));
+  fireEvent.click(screen.getByRole('button', { name: '外观与排版' }));
+  fireEvent.click(screen.getByRole('button', { name: '知识检索与路由' }));
   expect((await screen.findByLabelText('语义路由模型') as HTMLInputElement).value).toBe('draft-routing-model');
   fireEvent.click(screen.getByRole('button', { name: '模型供应商' }));
-  expect((await screen.findByLabelText(/^API 密钥/) as HTMLInputElement).value).toBe('draft-only-key');
+  expect((await within(screen.getByTestId('settings-panel')).findByLabelText(/^API 密钥/) as HTMLInputElement).value).toBe('draft-only-key');
   expect(JSON.stringify(localStorage)).not.toContain('draft-only-key');
   expect(JSON.stringify(sessionStorage)).not.toContain('draft-only-key');
 });
@@ -248,15 +278,15 @@ function mount() {
 }
 
 async function openGroup(label: string) {
-  const groupLabel = label === '检索' || label === '向量' || label === 'Agentic 检索'
-    ? '知识检索'
-    : label === '语义路由'
-      ? '默认智能体与技能'
+  const groupLabel = label === '检索' || label === '向量' || label === 'Agentic 检索' || label === '语义路由'
+    ? '知识检索与路由'
+    : label === '外观'
+      ? '外观与排版'
       : label === '项目'
         ? '项目与工作区'
         : label;
   fireEvent.click(screen.getByRole('button', { name: groupLabel }));
-  if (label === '向量' || label === 'Agentic 检索') {
+  if (label === '向量' || label === 'Agentic 检索' || label === '语义路由') {
     fireEvent.click(screen.getByText('高级检索设置'));
   }
 }
@@ -459,23 +489,55 @@ describe('settings page', () => {
     expect(screen.getByText('检索调优与诊断').closest('details')?.open).toBe(false);
   });
 
-  it('has seven consolidated groups with Plugins before About and lands on the connection group', async () => {
+  it('has nine consolidated groups ordered by scope with Plugins before About and lands on connection', async () => {
     mount();
     const nav = screen.getByRole('navigation', { name: '设置分组' });
-    for (const label of ['模型供应商', '知识检索', '默认智能体与技能', '项目与工作区', '外观', '插件', '关于']) {
-      expect(within(nav).getByRole('button', { name: label })).toBeTruthy();
-    }
-    expect(within(nav).getAllByRole('button').slice(-3).map((button) => button.getAttribute('aria-label'))).toEqual(['外观', '插件', '关于']);
+    const labels = within(nav).getAllByRole('button').map((button) => button.getAttribute('aria-label'));
+    expect(labels).toEqual([
+      '项目与工作区',
+      '对话与默认智能体',
+      '技能库',
+      '模型供应商',
+      '知识检索与路由',
+      '网页搜索与外部工具',
+      '外观与排版',
+      '插件',
+      '关于',
+    ]);
     await waitFor(() => expect(screen.getByTestId('settings-panel')).toBeTruthy());
   });
 
-  it('opens the consolidated Agent and skills group with both routing and skills panels', async () => {
+  it('exposes Skills library as its own top-level group and routes semantic routing under retrieval', async () => {
     mount();
     const nav = screen.getByRole('navigation', { name: '设置分组' });
-    fireEvent.click(within(nav).getByRole('button', { name: '默认智能体与技能' }));
-    expect(await screen.findByLabelText('语义路由模型')).toBeTruthy();
+    fireEvent.click(within(nav).getByRole('button', { name: '技能库' }));
     expect(await screen.findByTestId('skills-settings-panel')).toBeTruthy();
     expect(await screen.findByText(/还没有可用技能/)).toBeTruthy();
+
+    fireEvent.click(within(nav).getByRole('button', { name: '知识检索与路由' }));
+    expect(await screen.findByTestId('knowledge-scope-note')).toBeTruthy();
+    fireEvent.click(screen.getByText('高级检索设置'));
+    expect(await screen.findByLabelText('语义路由模型')).toBeTruthy();
+  });
+
+  it('opens web search and MCP tools inside their own integrations group', async () => {
+    mount();
+    const nav = screen.getByRole('navigation', { name: '设置分组' });
+    fireEvent.click(within(nav).getByRole('button', { name: '网页搜索与外部工具' }));
+    expect(await screen.findByRole('region', { name: '网页搜索设置' })).toBeTruthy();
+    const tabs = screen.getByRole('tablist', { name: '外部连接分类' });
+    fireEvent.click(within(tabs).getByRole('tab', { name: '外部工具（MCP）' }));
+    expect(await screen.findByRole('region', { name: '外部工具（MCP）' })).toBeTruthy();
+  });
+
+  it('lets the default agent summary card navigate directly to the Agents workspace', async () => {
+    const onNavigateSection = vi.fn();
+    render(<SettingsPage projectId="alpha" projectName="决裂之后的小说" onClose={vi.fn()} onNavigateSection={onNavigateSection} />);
+    const nav = screen.getByRole('navigation', { name: '设置分组' });
+    fireEvent.click(within(nav).getByRole('button', { name: '对话与默认智能体' }));
+    const jump = await screen.findByRole('button', { name: /前往智能体工作区编辑/ });
+    fireEvent.click(jump);
+    expect(onNavigateSection).toHaveBeenCalledWith('agents');
   });
 
   it('opens the consolidated Project and workspace group with both ProjectGroup and WorkspacePanel', async () => {
@@ -974,6 +1036,27 @@ describe('settings page', () => {
     expect(useLayoutStore.getState().dockSide).toBe('left');
     fireEvent.click(screen.getByRole('tab', { name: '写作区在右' }));
     expect(useLayoutStore.getState().dockSide).toBe('right');
+
+    // 主导航栏样式
+    fireEvent.click(screen.getByRole('tab', { name: '紧凑' }));
+    expect(useLayoutStore.getState().navRailMode).toBe('compact');
+    fireEvent.click(screen.getByRole('tab', { name: '自动' }));
+    expect(useLayoutStore.getState().navRailMode).toBe('auto');
+
+    // 7 项阅读与排版偏好 + 实时预览
+    const preview = screen.getByTestId('appearance-typography-preview');
+    fireEvent.change(screen.getByLabelText('字号'), { target: { value: '20' } });
+    expect(preview.style.fontSize).toBe('20px');
+    fireEvent.change(screen.getByLabelText('行距'), { target: { value: '2.2' } });
+    expect(preview.style.lineHeight).toBe('2.2');
+    fireEvent.change(screen.getByLabelText('正文宽度'), { target: { value: '640' } });
+    expect(preview.style.maxWidth).toBe('640px');
+    fireEvent.change(screen.getByLabelText('段间距'), { target: { value: 'large' } });
+    fireEvent.click(screen.getByRole('switch', { name: '首行缩进' }));
+    fireEvent.click(screen.getByRole('switch', { name: '打字机模式' }));
+    fireEvent.click(screen.getByRole('switch', { name: '聚焦段落' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复默认排版' }));
+    expect(preview.style.fontSize).toBe('16px');
 
     useLayoutStore.getState().setSidebarCollapsed(false);
     useThemeStore.getState().setTheme('light');

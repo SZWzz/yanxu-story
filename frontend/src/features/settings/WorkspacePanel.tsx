@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
+import {
+  buildBackupFilename,
+  createProjectBackup,
+  fetchProjectBackups,
+  restoreProjectBackup,
+  type ProjectBackupItem,
+} from '../../services/backups';
 import { fetchAppConfig, fetchHealth, type HealthReport } from '../../services/config';
 import { fetchProjectCatalog, type ProjectCatalog } from '../../services/projects';
 import { desktopBridge, desktopPhaseLabel, type DesktopStatus } from '../../services/desktop';
@@ -49,7 +56,7 @@ function backupAgeLabel(ageSeconds: number | null | undefined): string {
  * 2. 切换由主进程弹系统对话框并重启服务，浏览器页面拿不到也不该拿到任意路径；
  * 3. 切换**只换位置**：旧目录里的项目与 `.storyide` 不移动、不复制、不删除，文案必须说出来。
  */
-export function WorkspacePanel() {
+export function WorkspacePanel({ projectId }: { projectId?: string } = {}) {
   const bridge = desktopBridge();
   const [load, setLoad] = useState<Load>({ kind: 'loading' });
   const [catalog, setCatalog] = useState<CatalogLoad>({ kind: 'loading' });
@@ -57,6 +64,13 @@ export function WorkspacePanel() {
   const [status, setStatus] = useState<DesktopStatus | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
+  const [backups, setBackups] = useState<ProjectBackupItem[]>([]);
+  const [backupsLoading, setBackupsLoading] = useState(false);
+  const [backupsError, setBackupsError] = useState<string | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<ProjectBackupItem | null>(null);
+  const [restoreName, setRestoreName] = useState('');
+  const [restoring, setRestoring] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
 
   const refresh = useCallback((signal?: AbortSignal) => {
@@ -152,6 +166,79 @@ export function WorkspacePanel() {
     if (!bridge) return;
     const result = await bridge.revealWorkspace();
     if (result.kind === 'failed') setNotice('无法打开这个文件夹。');
+  };
+
+  const refreshHealth = useCallback(async () => {
+    const result = await fetchHealth();
+    if (result.kind === 'ok') {
+      setHealth({ kind: 'ready', health: result.health });
+    }
+  }, []);
+
+  const refreshBackups = useCallback(async () => {
+    if (!projectId) {
+      setBackups([]);
+      setBackupsError(null);
+      return;
+    }
+    setBackupsLoading(true);
+    setBackupsError(null);
+    const result = await fetchProjectBackups(projectId);
+    setBackupsLoading(false);
+    if (result.kind === 'ok') {
+      setBackups(result.backups);
+      return;
+    }
+    setBackupsError(result.kind === 'unauthorized' ? '需要登录才能查看备份列表。' : result.detail);
+  }, [projectId]);
+
+  useEffect(() => {
+    void refreshBackups();
+  }, [refreshBackups, reloadToken]);
+
+  const confirmRestore = async () => {
+    if (!projectId || !restoreTarget || restoring) return;
+    const trimmed = restoreName.trim();
+    if (!trimmed) {
+      setNotice('请输入恢复后的新副本名称。');
+      return;
+    }
+    setRestoring(true);
+    setNotice(null);
+    const result = await restoreProjectBackup(projectId, restoreTarget.path, trimmed);
+    setRestoring(false);
+    if (result.kind !== 'ok') {
+      setNotice(result.kind === 'unauthorized' ? '需要登录后才能恢复备份。' : `恢复失败：${result.detail}`);
+      return;
+    }
+    setRestoreTarget(null);
+    setRestoreName('');
+    setNotice(`已恢复为新副本：.storyide/restored-projects/${trimmed}（未覆盖当前文稿）。`);
+  };
+
+  const backupNow = async () => {
+    if (!projectId || backingUp) return;
+    setBackingUp(true);
+    setNotice(null);
+    const filename = buildBackupFilename(projectId);
+    const destination = load.kind === 'ready'
+      ? `${load.root.replace(/[\\/]+$/, '')}/.storyide/backups/${filename}`
+      : null;
+    const result = await createProjectBackup(projectId, destination);
+    setBackingUp(false);
+    if (result.kind === 'unauthorized') {
+      setNotice('需要登录后才能备份项目。');
+      return;
+    }
+    if (result.kind === 'failed') {
+      setNotice(`备份失败：${result.detail}`);
+      return;
+    }
+    const relIdx = result.path.indexOf('.storyide/backups/');
+    const displayPath = relIdx >= 0 ? result.path.slice(relIdx) : result.path;
+    setNotice(`已创建备份：${displayPath}`);
+    void refreshHealth();
+    void refreshBackups();
   };
 
   const totals = catalog.kind === 'ready'
@@ -299,6 +386,17 @@ export function WorkspacePanel() {
           </div>
         ) : null}
         <div className="flex flex-wrap items-center gap-2">
+          {projectId ? (
+            <Button
+              size="sm"
+              variant="accent"
+              onClick={() => void backupNow()}
+              disabled={backingUp}
+              data-testid="workspace-backup-now"
+            >
+              {backingUp ? '正在备份…' : '立即备份当前项目'}
+            </Button>
+          ) : null}
           {bridge ? (
             <>
               <Button size="sm" variant="quiet" onClick={() => void switchWorkspace()} disabled={busy} data-testid="workspace-switch">
@@ -321,6 +419,84 @@ export function WorkspacePanel() {
           更换位置不会移动旧数据；新项目建在当前工作区。
         </p>
       </section>
+
+      {projectId ? (
+        <section aria-label="项目备份与恢复" className="space-y-3 border-t border-line pt-4" data-testid="workspace-backups">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-ui font-semibold text-ink">项目备份与恢复</h3>
+            <Button size="sm" variant="quiet" disabled={backupsLoading} onClick={() => void refreshBackups()}>
+              刷新列表
+            </Button>
+          </div>
+          {backupsLoading ? (
+            <p role="status" className="text-meta text-ink-3">正在读取备份列表…</p>
+          ) : backupsError ? (
+            <p role="alert" className="text-meta text-orange">{backupsError}</p>
+          ) : backups.length === 0 ? (
+            <p className="rounded-control border border-dashed border-line bg-inset/40 px-3 py-2 text-meta text-ink-3">
+              暂无备份文件；点击上方「立即备份当前项目」生成第一份快照。
+            </p>
+          ) : (
+            <ul className="divide-y divide-line-soft rounded-card border border-line bg-page">
+              {backups.map((item) => (
+                <li key={item.filename} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-ui">
+                  <div className="min-w-0 flex-1">
+                    <p className="flex flex-wrap items-center gap-2">
+                      <span className="truncate font-mono text-ui text-ink">{item.filename}</span>
+                      <span className={item.projectMatch ? 'rounded-chip bg-green-tint px-1.5 text-meta text-green' : 'rounded-chip bg-inset px-1.5 text-meta text-ink-3'}>
+                        {item.projectMatch ? '当前项目' : '其他项目'}
+                      </span>
+                    </p>
+                    <p className="text-meta text-ink-3">
+                      {item.sizeBytes > 0 ? `${Math.max(1, Math.round(item.sizeBytes / 1024))} KB` : '未知大小'}
+                      {item.createdAt ? ` · ${new Date(item.createdAt).toLocaleString('zh-CN')}` : ''}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setRestoreTarget(item);
+                      setRestoreName(`${projectId}-restored`);
+                    }}
+                  >
+                    恢复为新副本…
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {restoreTarget ? (
+            <div
+              role="region"
+              aria-label="恢复备份为新副本"
+              className="space-y-3 rounded-card border border-accent-ring bg-accent-tint/30 p-3"
+            >
+              <p className="text-meta text-ink-2">
+                将 <span className="font-mono text-ink">{restoreTarget.filename}</span> 恢复至{' '}
+                <span className="font-mono text-ink">.storyide/restored-projects/{restoreName.trim() || '<副本名>'}</span>
+                ，不会覆盖当前正在写的文稿。
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  aria-label="新副本名称"
+                  value={restoreName}
+                  onChange={(e) => setRestoreName(e.target.value)}
+                  placeholder="例如：alpha-restored"
+                  className="h-8 min-w-[200px] flex-1 rounded-control border border-line-strong bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                />
+                <Button size="sm" variant="accent" disabled={restoring || !restoreName.trim()} onClick={() => void confirmRestore()}>
+                  {restoring ? '正在恢复…' : '确认恢复'}
+                </Button>
+                <Button size="sm" variant="quiet" disabled={restoring} onClick={() => setRestoreTarget(null)}>
+                  取消
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
     </section>
   );
 }

@@ -35,6 +35,7 @@ import {
   type ArchiveFilter,
   type AuthorizationMode,
 } from '../services/agent';
+import { useChatDefaultsStore } from './chatDefaults';
 import type { SelectionContext } from './documents';
 
 /**
@@ -283,8 +284,10 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     context?: Record<string, unknown>,
   ) {
     const generation = get().generation;
+    const authorizationMode = useChatDefaultsStore.getState().defaultAuthorizationMode;
     const result = await createAgentSession(projectId, {
       title,
+      authorizationMode,
       ...(chapterId ? { chapterId } : {}),
       ...(context && Object.keys(context).length ? { context } : {}),
     });

@@ -59,7 +59,7 @@ describe('BlueprintAgentActions', () => {
     fireEvent.click(button);
 
     expect(onPrefill).not.toHaveBeenCalled();
-    expect(screen.getByText(/先在左侧选择或新建一个任务/)).toBeTruthy();
+    expect(screen.getByText(/先选择或新建一个对话/)).toBeTruthy();
   });
 
   it('builds requests and merges them purely', () => {

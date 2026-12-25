@@ -55,7 +55,7 @@ test('作者存过的偏好压过服务端默认', async ({ page, request }) => 
 test('设置里能选到「跟随系统」', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: '设置', exact: true }).click();
-  await page.getByRole('button', { name: '外观', exact: true }).click();
+  await page.getByRole('button', { name: '外观与排版', exact: true }).click();
   const row = page.getByTestId('theme-row');
   // 这一族控件是 `role="tab"` 的 SegmentedControl（不是原生 radio），判据按它的真角色写。
   const system = row.getByRole('tab', { name: '跟随系统' });

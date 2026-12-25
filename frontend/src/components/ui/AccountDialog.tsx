@@ -6,6 +6,8 @@ import { cn } from '../../lib/utils';
 import {
   fetchAccountSettings,
   fetchVaultOwner,
+  resolveSettingsConflict,
+  syncAccountSettings,
   type AccountSettingsSnapshot,
   type AccountSettingsState,
   type VaultOwnerSnapshot,
@@ -17,7 +19,7 @@ import type { AccountView } from './AccountMenu';
  * 账号信息弹窗。
  *
  * 只回答"我是谁、我在哪、账号设置同步到哪一步"。服务商、接口地址、超时这些是这台机器的
- * 连接配置，归「设置 → 连接」管 —— 同一个配置不能有两个入口。
+ * 连接配置，归「设置 → 模型供应商」管 —— 同一个配置不能有两个入口。
  *
  * 视觉沿用产品里其它模态（`ProjectSetupDialog`、`QuickOpenDialog` 的同一套 `Modal` 约定）：
  * 圆角窗口 + `shadow-overlay`、标题栏与页脚用 `border-line` 分隔、正文 15px、说明 11px。
@@ -71,6 +73,31 @@ export function AccountDialog({ open, onClose, account, onLogout }: AccountDialo
   const [snapshot, setSnapshot] = useState<AccountSettingsSnapshot | null>(null);
   const [owner, setOwner] = useState<VaultOwnerSnapshot | null>(null);
   const [notice, setNotice] = useState('');
+  const [syncing, setSyncing] = useState(false);
+
+  const handleSync = async () => {
+    setSyncing(true);
+    const result = await syncAccountSettings();
+    setSyncing(false);
+    if (result.kind === 'ok') {
+      setSnapshot(result.snapshot);
+      setNotice('已重新同步账号设置。');
+      return;
+    }
+    setNotice(result.kind === 'unauthorized' ? '登录已失效，请重新登录。' : '同步暂时不可用，请稍后再试。');
+  };
+
+  const handleResolve = async (choice: 'local' | 'remote') => {
+    setSyncing(true);
+    const result = await resolveSettingsConflict(choice);
+    setSyncing(false);
+    if (result.kind === 'ok') {
+      setSnapshot(result.snapshot);
+      setNotice(choice === 'local' ? '已保留本机设置并同步。' : '已使用云端设置。');
+      return;
+    }
+    setNotice(result.kind === 'unauthorized' ? '登录已失效，请重新登录。' : '处理冲突失败，请稍后再试。');
+  };
 
   const load = useCallback(async () => {
     const [settings, vault] = await Promise.all([fetchAccountSettings(), fetchVaultOwner()]);
@@ -173,7 +200,7 @@ export function AccountDialog({ open, onClose, account, onLogout }: AccountDialo
               </div>
             </dl>
 
-            <div className="mt-4 flex items-center gap-2 rounded-control bg-field px-3 py-2">
+            <div className="mt-4 flex flex-wrap items-center gap-2 rounded-control bg-field px-3 py-2">
               <span
                 aria-hidden
                 className={cn(
@@ -187,6 +214,25 @@ export function AccountDialog({ open, onClose, account, onLogout }: AccountDialo
               </span>
             </div>
 
+            {snapshot?.state === 'pending' ? (
+              <div className="mt-2 flex items-center justify-end gap-2">
+                <Button size="sm" variant="secondary" disabled={syncing} onClick={() => void handleSync()}>
+                  {syncing ? '同步中…' : '重试同步'}
+                </Button>
+              </div>
+            ) : null}
+
+            {snapshot?.state === 'conflict' ? (
+              <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                <Button size="sm" variant="secondary" disabled={syncing} onClick={() => void handleResolve('local')}>
+                  保留本机
+                </Button>
+                <Button size="sm" variant="quiet" disabled={syncing} onClick={() => void handleResolve('remote')}>
+                  使用云端
+                </Button>
+              </div>
+            ) : null}
+
             {notice ? (
               <p role="status" className="mt-3 text-ui text-ink-2">
                 {notice}
@@ -194,7 +240,7 @@ export function AccountDialog({ open, onClose, account, onLogout }: AccountDialo
             ) : null}
 
             <p className="mt-4 text-ui leading-relaxed text-ink-3">
-              服务商、接口地址与上下文这些连接配置在「设置 → 连接」里，由这台机器管理；API 密钥也不会离开本机。
+              服务商、接口地址与上下文这些连接配置在「设置 → 模型供应商」里，由这台机器管理；API 密钥也不会离开本机。
             </p>
           </Modal.Body>
 

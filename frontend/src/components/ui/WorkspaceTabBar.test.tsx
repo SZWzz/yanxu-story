@@ -20,7 +20,8 @@ describe('WorkspaceTabBar', () => {
       />,
     );
 
-    expect(screen.getByRole('heading', { name: '主页' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '主页' })).toBeNull();
+    expect(screen.getByRole('tab', { name: '主页' }).getAttribute('aria-selected')).toBe('true');
     expect(screen.queryByRole('button', { name: /关闭对话/ })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: '新建对话标签' }));
@@ -44,7 +45,8 @@ describe('WorkspaceTabBar', () => {
       />,
     );
 
-    expect(screen.getByRole('heading', { name: '设定核查' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '设定核查' })).toBeNull();
+    expect(screen.getByRole('tab', { name: '设定核查' }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByRole('tab', { name: '设定核查' }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByRole('tab', { name: '第一章重写' }).getAttribute('aria-selected')).toBe('false');
 

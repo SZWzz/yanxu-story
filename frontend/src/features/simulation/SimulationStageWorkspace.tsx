@@ -467,8 +467,8 @@ export function SimulationStageWorkspace({
       className="flex h-full min-h-0 min-w-0 flex-col bg-surface"
     >
       <header className={cn('flex min-h-14 shrink-0 flex-wrap items-center gap-3 border-b border-line-soft bg-surface py-2', docked ? 'px-3' : 'px-5')}>
-        {!docked ? <h1 className="text-title font-semibold tracking-tight text-ink">推演剧场</h1> : null}
-        <span className="rounded-chip bg-accent-tint px-2 py-1 text-meta font-medium text-accent-ink">
+        {!docked ? <h1 className="text-display font-semibold tracking-tight text-ink">推演剧场</h1> : null}
+        <span className="rounded-chip border border-line-soft bg-inset px-2 py-1 text-meta font-medium text-ink-2">
           {activeRoom ? '剧情推演' : '只读沙盒'}
         </span>
         <select
@@ -745,7 +745,7 @@ export function SimulationStageWorkspace({
         {!activeRoom ? (
           <div className="grid flex-1 place-content-center gap-3 text-center text-ink-2">
             <p className="text-title font-medium text-ink">选择一个预设或自定义阵容，开启多 Agent 推演</p>
-            <p className="mx-auto max-w-[48ch] text-ui text-ink-3">
+            <p className="mx-auto max-w-[60ch] text-balance text-ui text-ink-3">
               每个角色只看到自己认知范围内的信息与私有笔记；预设与自定义智能体均持久化在项目库中，可随时新增或删除。
             </p>
             {presets.length === 0 ? (
@@ -764,7 +764,7 @@ export function SimulationStageWorkspace({
                   {presets.map((preset) => (
                     <div
                       key={preset.preset_id}
-                      className="group relative flex flex-col rounded-card border border-line bg-inset p-3 text-left transition-colors hover:border-line-strong hover:bg-hover"
+                      className="group relative flex flex-col rounded-card border border-line bg-surface p-3.5 text-left transition-colors hover:border-line-strong hover:bg-hover"
                     >
                       <button
                         type="button"
@@ -806,7 +806,7 @@ export function SimulationStageWorkspace({
                   ))}
                 </div>
                 <div>
-                  <Button size="xs" variant="quiet" disabled={busy} onClick={() => void handleResetPresets()}>
+                  <Button size="sm" variant="quiet" className="text-ink-3" disabled={busy} onClick={() => void handleResetPresets()}>
                     <Refresh className="size-3" aria-hidden />
                     恢复缺失的默认预设
                   </Button>

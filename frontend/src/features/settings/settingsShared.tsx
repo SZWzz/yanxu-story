@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 
 export type SettingsGroup =
+  | 'project'
+  | 'agent'
+  | 'skills'
   | 'connection'
   | 'knowledge'
-  | 'agent'
-  | 'project'
+  | 'integrations'
   | 'appearance'
   | 'plugins'
   | 'about';

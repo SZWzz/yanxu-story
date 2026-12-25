@@ -1,6 +1,6 @@
 import { reasoningOptionLabel } from '../../lib/reasoningLabels';
 import { SettingsDetails } from './SettingsDetails';
-import { type Ref, useEffect, useId, useRef, useState } from 'react';
+import { type Ref, useEffect, useRef, useState } from 'react';
 import { Description, Input, Label, ListBox, Select, TextField } from '@heroui/react';
 
 import './settings-heroui.css';
@@ -8,21 +8,14 @@ import { PROJECT_FIELD_CLASS, PROJECT_FIELD_LABEL_CLASS } from '../../components
 import { ProjectComboBox } from '../../components/forms/ProjectComboBox';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { Button } from '../../components/ui/Button';
-import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { fetchProviderModels, fetchProviderOptions, type ModelMetadata, type ProviderOption } from '../../services/retrieval';
 import { TEST_LABEL, useSettingsStore, type ModelSettings } from '../../state/settings';
-import { McpSettingsPanel } from './McpSettingsPanel';
-import { ProviderPoolSection } from './ProviderPoolSection';
+import { SharedProviderPool } from '../providers/SharedProviderPool';
 import { notifySimulationsChanged } from '../../services/simulations';
-import { CapabilityGate } from '../../components/licensing/CapabilityNotice';
-import { WebSearchSettingsPanel } from './WebSearchSettingsPanel';
 
 type ReasoningEffortOption = { value: string; label?: string };
 
 type SettingsSelectOption = { id: string; label: string };
-const CONNECTION_SECTIONS = ['model', 'search', 'tools'] as const;
-type ConnectionSection = typeof CONNECTION_SECTIONS[number];
-const CONNECTION_LABELS = { model: '模型连接', search: '网页搜索', tools: '外部工具' };
 
 const settingsInputClass = `${PROJECT_FIELD_CLASS} h-9 w-full min-w-0 px-3`;
 const settingsSelectTriggerClass = `${settingsInputClass} flex items-center justify-between gap-2 text-left`;
@@ -134,6 +127,8 @@ export function SettingsPanel({
   embedded = false,
   setupOnly = false,
   onDirtyChange,
+  discardToken,
+  onOpenAgents,
 }: {
   projectId: string;
   onClose: () => void;
@@ -143,10 +138,9 @@ export function SettingsPanel({
   /** First-use setup reuses the model form without loading unrelated connection tools. */
   setupOnly?: boolean;
   onDirtyChange?: (dirty: boolean) => void;
+  discardToken?: number;
+  onOpenAgents?: () => void;
 }) {
-  const sectionId = useId();
-  const [section, setSection] = useState<ConnectionSection>('model');
-  const [visitedSections, setVisitedSections] = useState<ConnectionSection[]>(['model']);
   const settings = useSettingsStore((state) => state.settings);
   const loading = useSettingsStore((state) => state.loading);
   const saving = useSettingsStore((state) => state.saving);
@@ -395,7 +389,32 @@ export function SettingsPanel({
     || (contextWindowOverride.trim() !== '' && (settings?.contextWindowSource !== 'manual' || Number(contextWindowOverride) !== settings.contextWindow))
     || (contextWindowOverride.trim() === '' && settings?.contextWindowSource === 'manual'),
   ));
-  useEffect(() => { onDirtyChange?.(draftDirty); }, [draftDirty, onDirtyChange]);
+  useEffect(() => {
+    if (!setupOnly) return;
+    onDirtyChange?.(draftDirty);
+  }, [setupOnly, draftDirty, onDirtyChange]);
+  useEffect(() => {
+    if (discardToken === undefined || !settings) return;
+    const usesBinaryThinkingMode = settings.reasoningEffortOptions.some(
+      (option) => option.value === 'enabled',
+    );
+    const reasoningEffort = usesBinaryThinkingMode ? settings.effectiveReasoningEffort : settings.reasoningEffort;
+    setDraft({
+      provider: settings.provider,
+      baseUrl: settings.baseUrl,
+      model: settings.model,
+      apiKey: '',
+      reasoningEffort: settings.provider === 'command-code'
+        ? compatibleReasoningEffort(reasoningEffort, COMMAND_CODE_REASONING_EFFORT_OPTIONS)
+        : reasoningEffort,
+    });
+    setContextWindowOverride(
+      settings.contextWindowSource === 'manual' && settings.contextWindow !== null
+        ? String(settings.contextWindow)
+        : '',
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [discardToken]);
 
   const submit = async () => {
     const patch: Parameters<typeof save>[0] = {};
@@ -439,6 +458,25 @@ export function SettingsPanel({
     }
   };
 
+  if (!setupOnly) {
+    return (
+      <section
+        aria-label="模型与连接设置"
+        ref={ref}
+        className="flex w-full flex-col text-ui"
+        data-testid="settings-panel"
+      >
+        <SharedProviderPool
+          projectId={projectId}
+          allowSetGlobalDefault
+          onDirtyChange={onDirtyChange}
+          discardToken={discardToken}
+          onOpenAgents={onOpenAgents}
+        />
+      </section>
+    );
+  }
+
   return (
     <section
       aria-label="模型与连接设置"
@@ -446,42 +484,7 @@ export function SettingsPanel({
       className="flex w-full flex-col text-ui"
       data-testid="settings-panel"
     >
-      {!setupOnly ? <SegmentedControl
-        ariaLabel="连接设置分类"
-        idPrefix={sectionId}
-        options={CONNECTION_SECTIONS}
-        labels={CONNECTION_LABELS}
-        value={section}
-        onChange={(next) => {
-          setSection(next);
-          setVisitedSections((current) => current.includes(next) ? current : [...current, next]);
-        }}
-        className="mb-5 h-11 max-w-full self-start sm:h-9"
-      /> : null}
-      <div
-        role={setupOnly ? undefined : 'tabpanel'}
-        id={`${sectionId}-panel-model`}
-        aria-labelledby={setupOnly ? undefined : `${sectionId}-tab-model`}
-        hidden={section !== 'model'}
-        inert={section !== 'model'}
-        tabIndex={0}
-      >
-        {!setupOnly ? (
-          <ProviderPoolSection
-            projectId={projectId}
-            activeProviderId={draft.provider}
-            onSelectProvider={(providerId) => {
-              const found = providerCatalog.providers.find((item) => item.id === providerId);
-              setDraft((current) => ({
-                ...current,
-                provider: providerId,
-                baseUrl: found?.baseUrl ?? current.baseUrl,
-                model: found?.model ?? '',
-                apiKey: '',
-              }));
-            }}
-          />
-        ) : null}
+      <div>
         {!setupOnly ? <header className="flex min-h-8 flex-wrap items-center gap-2">
           <h2 className="text-title font-semibold">模型设置</h2>
           <span className="inline-flex h-[22px] items-center rounded-chip bg-field px-2 text-meta text-ink-2">
@@ -688,30 +691,6 @@ export function SettingsPanel({
           ) : null}
         </div>
 
-      </div>
-      <div
-        role="tabpanel"
-        id={`${sectionId}-panel-search`}
-        aria-labelledby={`${sectionId}-tab-search`}
-        hidden={section !== 'search'}
-        inert={section !== 'search'}
-        tabIndex={0}
-      >
-        {visitedSections.includes('search') ? <WebSearchSettingsPanel /> : null}
-      </div>
-      <div
-        role="tabpanel"
-        id={`${sectionId}-panel-tools`}
-        aria-labelledby={`${sectionId}-tab-tools`}
-        hidden={section !== 'tools'}
-        inert={section !== 'tools'}
-        tabIndex={0}
-      >
-        {visitedSections.includes('tools') ? (
-          <CapabilityGate feature="tools.mcp">
-            <McpSettingsPanel key={projectId} projectId={projectId} />
-          </CapabilityGate>
-        ) : null}
       </div>
     </section>
   );

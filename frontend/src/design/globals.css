@@ -150,7 +150,7 @@
 
   --green: oklch(0.705 0.154 153.814);
   --green-foreground: oklch(0.2 0.015 282);
-  --green-tint: #23382E;
+  --green-tint: oklch(0.305 0.04 160);
   --orange: oklch(0.746 0.156 55.642);
   --orange-tint: oklch(0.746 0.156 55.642 / 0.14);
   --red: oklch(0.666 0.18 21.433);

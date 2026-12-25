@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import json
 from pathlib import Path
 from typing import Any
+import zipfile
 
 from .bootstrap.runtime import AppRuntime
 from .project_context import context_for_runtime, existing_context_for_runtime, notes_dir_for_runtime
@@ -27,7 +30,11 @@ def _backups_dir(context: Any) -> Path:
 
 def _resolve_backup_artifact(context: Any, requested: str | Path | None) -> Path:
     backups_dir = _backups_dir(context)
-    candidate = Path(requested) if requested else backups_dir / "storyide.zip"
+    if requested:
+        raw_requested = Path(requested).expanduser()
+        candidate = raw_requested if raw_requested.is_absolute() else backups_dir / raw_requested
+    else:
+        candidate = backups_dir / "storyide.zip"
     if candidate.suffix.lower() != ".zip":
         raise BackupError("backup path must use the .zip extension")
     raw_path = candidate.expanduser()
@@ -44,6 +51,58 @@ def _resolve_backup_artifact(context: Any, requested: str | Path | None) -> Path
         if cursor.is_symlink():
             raise BackupError("backup path must not traverse symlinks")
     return target
+
+
+def _archive_project_id(archive_path: Path) -> str | None:
+    try:
+        with zipfile.ZipFile(archive_path, "r") as archive:
+            if "manifest.json" not in archive.namelist():
+                return None
+            raw = archive.read("manifest.json").decode("utf-8")
+            payload = json.loads(raw)
+            value = payload.get("project_id")
+            return str(value) if isinstance(value, str) and value else None
+    except Exception:  # noqa: BLE001 - unreadable/corrupt archives are flagged cleanly
+        return None
+
+
+def list_project_backups(
+    runtime: AppRuntime,
+    project_id: str | None,
+) -> dict[str, Any]:
+    """Safely scan .storyide/backups/*.zip newest-first, skipping symlinks."""
+
+    context = existing_context_for_runtime(runtime, project_id)
+    backups_dir = _backups_dir(context)
+    if not backups_dir.exists():
+        return {"project_id": context.project_id, "backups": []}
+
+    rows: list[tuple[float, dict[str, Any]]] = []
+    for entry in backups_dir.iterdir():
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        if entry.suffix.lower() != ".zip":
+            continue
+        resolved = entry.resolve()
+        if backups_dir not in resolved.parents:
+            continue
+        stat = entry.stat()
+        manifest_project_id = _archive_project_id(entry)
+        project_match = manifest_project_id == context.project_id if manifest_project_id else False
+        rows.append(
+            (
+                stat.st_mtime,
+                {
+                    "filename": entry.name,
+                    "path": str(resolved),
+                    "size_bytes": int(stat.st_size),
+                    "created_at": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
+                    "project_match": project_match,
+                },
+            )
+        )
+    rows.sort(key=lambda item: item[0], reverse=True)
+    return {"project_id": context.project_id, "backups": [row for _, row in rows]}
 
 
 def create_project_backup(

@@ -99,6 +99,7 @@ export function AppNavRail({
 }: AppNavRailProps) {
   const totalNoticeCount = notificationUnreadCount ?? (attentionCount + pendingProposalsCount);
   const navVisible = !settingsOpen && !versionOpen && !documentsOnlyPane;
+  const documentsActive = documentsOpen && !settingsOpen && !versionOpen;
   const projectInitial = [...projectName.trim()][0] ?? '·';
 
   const primaryItems: Array<{
@@ -164,7 +165,7 @@ export function AppNavRail({
       key: 'documents',
       label: '文稿',
       icon: Page,
-      active: documentsOpen,
+      active: documentsActive,
       count: documentCount,
       onClick: onOpenDocuments,
     },
@@ -193,8 +194,8 @@ export function AppNavRail({
           aria-label="首页"
           title={`${brandName} · 返回首页`}
           className={cn(
-            'flex min-w-0 items-center gap-1 rounded-control p-1 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-            !compact && 'flex-1',
+            'flex min-w-0 items-center gap-2 rounded-control p-1 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+            !compact && 'w-full',
           )}
         >
           <img
@@ -223,6 +224,10 @@ export function AppNavRail({
             </span>
           ) : null}
         </button>
+      </div>
+
+      {/* Primary Workspace Navigation */}
+      <nav aria-label="项目内容" className={cn('flex flex-col gap-1', compact && 'items-center')}>
         {onQuickOpen ? (
           <button
             type="button"
@@ -230,15 +235,15 @@ export function AppNavRail({
             aria-label="搜索与跳转"
             aria-keyshortcuts="Meta+K Control+K"
             title="搜索当前项目（⌘ / Ctrl K）"
-            className="grid size-7 shrink-0 place-items-center rounded-control text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className={cn(
+              'mb-1 flex items-center rounded-control text-ui font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+              compact ? 'size-8 justify-center' : 'h-8 w-full gap-2 bg-inset/70 px-2 text-left',
+            )}
           >
-            <Search className="size-4" aria-hidden />
+            <Search className="size-4 shrink-0" aria-hidden />
+            {!compact ? <span className="min-w-0 flex-1 truncate">搜索</span> : null}
           </button>
         ) : null}
-      </div>
-
-      {/* Primary Workspace Navigation */}
-      <nav aria-label="项目内容" className={cn('flex flex-col gap-1', compact && 'items-center')}>
         {primaryItems.map((item) => {
           const Icon = item.icon;
           return (

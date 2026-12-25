@@ -12,8 +12,12 @@ sidecar 读的是同一份（`backend/http/routers/licenses.py` 的 `/api/licens
 
 | 文件 | 组件 | 说明 |
 | --- | --- | --- |
-| `beautiful-ui-MIT.txt` | beautiful-ui | MIT 全文 |
-| `storyide-frontend-third-party-notices.md` | 前端依赖闭包 | 逐包列出许可与来源 |
+| `yanxu-story-frontend-third-party-notices.md` | 前端依赖与来源 | 精简摘要表（来源、版本与许可边界） |
+| `yanxu-story-backend-third-party-notices.md` | 后端依赖与离线浏览器库 | 精简摘要表（`requirements.txt` / `requirements-mcp.txt` / `vendor/`） |
+| `beautiful-ui-MIT.txt` | beautiful-ui | MIT 许可全文 |
+| `react-bits-MIT-Commons-Clause.txt` | react-bits | MIT + Commons Clause v1.0 许可全文 |
+| `frontend-bundled-licenses.txt` | 前端运行时闭包（自动生成） | 104 个运行时 npm 包完整许可原文 |
+| `backend-runtime-licenses.txt` | 后端直接运行时依赖（自动生成） | 18 个 Python 依赖完整许可原文 |
 
 ## 历史条目（`historical/`，不再随包分发）
 
@@ -25,4 +29,6 @@ sidecar 读的是同一份（`backend/http/routers/licenses.py` 的 `/api/licens
 
 - 新增依赖 → 在顶层加条目；移除依赖 → 移到 `historical/` 并在上表记一句「从哪个版本起不再随包」，
   或直接删除（若该组件从未出现在任何已分发构建里）。
-- 不要把本目录当成「当前依赖闭包」的证据：依赖闭包以 `requirements.txt` / `pyproject.toml` 为准。
+- 不要把本目录当成「当前依赖闭包」的证据：依赖闭包以 `requirements.txt` / `pyproject.toml` 与 `frontend/package-lock.json` 为准。
+- 变更依赖后重新生成完整许可原文并校验：
+  `.venv/bin/python scripts/generate_bundled_licenses.py && .venv/bin/python scripts/generate_bundled_licenses.py --check`

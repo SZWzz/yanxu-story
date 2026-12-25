@@ -159,7 +159,7 @@ describe('ChapterTaskPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '为此章新建任务' }));
 
     await waitFor(() => expect(createSession).toHaveBeenCalledWith('alpha', {
-      title: '写作：无蓝图章节', chapterId: 'ch-1',
+      title: '写作：无蓝图章节', chapterId: 'ch-1', authorizationMode: 'auto',
     }));
     expect(baseProps.onSessionCreated).toHaveBeenCalledWith('new-task');
   });
@@ -221,7 +221,7 @@ describe('ChapterTaskPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '切换到此章任务' }));
 
     await waitFor(() => expect(createSession).toHaveBeenCalledWith('alpha', {
-      title: '写作：第二章', chapterId: 'ch-2',
+      title: '写作：第二章', chapterId: 'ch-2', authorizationMode: 'auto',
     }));
     expect(useAgentStore.getState().drafts['task-ch-1']).toBe('旧章节未发送草稿');
     expect(useAgentStore.getState().sessions.find((row) => row.id === 'task-ch-1')?.chapter_id).toBe('ch-1');

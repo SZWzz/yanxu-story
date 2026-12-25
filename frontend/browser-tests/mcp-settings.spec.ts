@@ -33,8 +33,9 @@ async function freePort(): Promise<number> {
 }
 
 async function openSettings(page: Page) {
-  await page.getByRole('button', { name: '设置', exact: true }).click();
-  await page.getByRole('tab', { name: '外部工具', exact: true }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('navigation', { name: '设置分组' }).getByRole('button', { name: '网页搜索与外部工具', exact: true }).click();
+  await page.getByRole('tab', { name: '外部工具（MCP）', exact: true }).click();
   const section = page.getByRole('region', { name: '外部工具（MCP）' });
   await expect(section).toBeVisible();
   return section;

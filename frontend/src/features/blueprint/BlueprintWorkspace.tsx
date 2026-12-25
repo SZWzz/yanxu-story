@@ -286,8 +286,8 @@ export function BlueprintWorkspace({
             <SearchField.ClearButton aria-label="清空章节搜索" className="shrink-0 rounded-control p-1 text-ink-3 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
           </SearchField.Group>
         </SearchField>
-        <button type="button" aria-label="全书大纲" aria-current={outlineOpen ? 'page' : undefined} className={`flex h-10 shrink-0 items-center gap-2 rounded-control px-2 text-left text-ui transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${outlineOpen ? 'bg-accent-tint font-semibold text-accent-ink' : 'text-ink-2'}`} onClick={() => { setOutlineOpen(true); setDirectoryOpen(false); }}><List aria-hidden className="size-4" /><span>全书大纲</span><span className="ml-auto font-mono text-meta text-ink-3">{chapters.length} 章</span></button>
-        <button type="button" aria-label="全书蓝图" aria-current={!outlineOpen && isBookScope(scopeKey) ? 'page' : undefined} className={`flex h-10 shrink-0 items-center gap-2 rounded-control px-2 text-left text-ui transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${!outlineOpen && isBookScope(scopeKey) ? 'bg-accent-tint font-semibold text-accent-ink' : 'text-ink-2'}`} onClick={() => { setOutlineOpen(false); setDirectoryOpen(false); void loadCurrent(projectId, 'book'); }}><Page aria-hidden className="size-4" /><span>全书蓝图</span><span className="ml-auto font-mono text-meta text-ink-3">6 项</span></button>
+        <button type="button" aria-label="全书大纲" aria-current={outlineOpen ? 'page' : undefined} className={`flex h-10 shrink-0 items-center gap-2 rounded-control px-2 text-left text-ui transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${outlineOpen ? 'bg-accent-tint font-medium text-accent-ink' : 'text-ink-2'}`} onClick={() => { setOutlineOpen(true); setDirectoryOpen(false); }}><List aria-hidden className="size-4" /><span>全书大纲</span><span className="ml-auto font-mono text-meta text-ink-3">{chapters.length} 章</span></button>
+        <button type="button" aria-label="全书蓝图" aria-current={!outlineOpen && isBookScope(scopeKey) ? 'page' : undefined} className={`flex h-10 shrink-0 items-center gap-2 rounded-control px-2 text-left text-ui transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${!outlineOpen && isBookScope(scopeKey) ? 'bg-accent-tint font-medium text-accent-ink' : 'text-ink-2'}`} onClick={() => { setOutlineOpen(false); setDirectoryOpen(false); void loadCurrent(projectId, 'book'); }}><Page aria-hidden className="size-4" /><span>全书蓝图</span><span className="ml-auto font-mono text-meta text-ink-3">6 项</span></button>
         <div className="flex shrink-0 items-center gap-1.5">
           <ProjectTextField
             label="新建章节标题"
@@ -296,7 +296,7 @@ export function BlueprintWorkspace({
             inputRef={titleInput}
             className="min-w-0 flex-1"
             inputRowClassName="w-full"
-            inputClassName="h-9 min-w-0 rounded-control border border-dashed border-line-strong bg-surface px-2.5 text-ui text-ink outline-none placeholder:text-ink-3 focus-visible:ring-2 focus-visible:ring-accent"
+            inputClassName="h-9 min-w-0 rounded-control border border-line-strong bg-field px-2.5 text-ui text-ink outline-none placeholder:text-ink-3 focus-visible:ring-2 focus-visible:ring-accent"
             placeholder="新章节标题"
             value={draftTitle}
             onChange={setDraftTitle}
@@ -311,7 +311,7 @@ export function BlueprintWorkspace({
         {chaptersStatus === 'empty' ? <p className="text-ui text-ink-3">项目中还没有章节；全书蓝图仍可编辑与采用。</p> : null}
         <ul className="flex min-h-0 flex-col gap-0.5 overflow-y-auto border-t border-line-soft pt-2">
           {visibleChapters.map((chapter) => (
-            <li key={chapter.chapter_id} data-blueprint-chapter={chapter.chapter_id} className={`flex h-9 min-w-0 shrink-0 items-center rounded-control pr-1 transition-colors ${!outlineOpen && scopeKey === chapter.scope_key ? 'bg-accent-tint font-semibold text-accent-ink' : 'text-ink-2 hover:bg-hover'}`}>
+            <li key={chapter.chapter_id} data-blueprint-chapter={chapter.chapter_id} className={`flex h-9 min-w-0 shrink-0 items-center rounded-control pr-1 transition-colors ${!outlineOpen && scopeKey === chapter.scope_key ? 'bg-accent-tint font-medium text-accent-ink' : 'text-ink-2 hover:bg-hover'}`}>
               <button type="button" aria-label={chapter.title} aria-current={!outlineOpen && scopeKey === chapter.scope_key ? 'page' : undefined} title={`${chapter.title} · ${ALIGNMENT_WORDS[chapter.alignment]}${chapter.alignment === 'external-change' || chapter.alignment === 'legacy' ? '；打开本章蓝图核对' : ''}`} className="flex h-9 min-w-0 flex-1 items-center gap-2 px-2 text-left text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => { setOutlineOpen(false); setDirectoryOpen(false); void loadCurrent(projectId, chapter.scope_key); }}>
                 <span aria-label={ALIGNMENT_WORDS[chapter.alignment]} className={`size-1.5 shrink-0 rounded-full ${chapter.alignment === 'adopted' ? 'bg-green' : chapter.alignment === 'external-change' ? 'bg-orange' : chapter.alignment === 'legacy' ? 'bg-accent' : 'bg-line-strong'}`} />
                 <span className="min-w-0 flex-1 truncate">{chapter.title}</span>
@@ -409,7 +409,7 @@ export function BlueprintWorkspace({
               </span>
             </div>
             {onOpenStory ? (
-              <Button size="xs" variant="quiet" className="shrink-0 whitespace-nowrap" onClick={() => onOpenStory('stage')}>
+              <Button size="sm" variant="secondary" className="shrink-0 whitespace-nowrap" onClick={() => onOpenStory('stage')}>
                 进入推演剧场
               </Button>
             ) : null}

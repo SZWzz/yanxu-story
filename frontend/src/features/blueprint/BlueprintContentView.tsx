@@ -90,7 +90,7 @@ export function BlueprintContentView({ content }: { content: BlueprintContent })
           <dl className="grid gap-3"><Field label="故事梗概" value={content.synopsis} full={full} /><Field label="整体结构" value={content.structure} full={full} /></dl>
         </BlueprintFieldGroup>
         <BlueprintFieldGroup {...groupProps(2)} name="执行" hint="怎么写">
-          <dl className="grid gap-3 @xl:grid-cols-2">
+          <dl className="grid gap-3">
             <Field label="风格要求" value={content.style_requirements} full={full} />
             <Field label="作者备注" value={content.author_notes} full={full} />
             {content.style_profile ? (

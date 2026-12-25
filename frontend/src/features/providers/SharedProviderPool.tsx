@@ -1,0 +1,473 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Refresh } from 'iconoir-react';
+
+import { Button } from '../../components/ui/Button';
+import { cn } from '../../lib/utils';
+import {
+  SIMULATIONS_CHANGED_EVENT,
+  clearProviderPoolKey,
+  fetchProviderPoolModels,
+  fetchProvidersPool,
+  notifySimulationsChanged,
+  testProviderPoolEntry,
+  updateProviderPoolEntry,
+  type ProviderPoolItem,
+} from '../../services/simulations';
+import { useSettingsStore } from '../../state/settings';
+
+export interface SharedProviderPoolProps {
+  projectId: string;
+  /** Controlled provider list (used by AgentsWorkspace). When omitted, fetches its own list. */
+  providers?: ProviderPoolItem[];
+  onProvidersUpdated?: (items: ProviderPoolItem[]) => void;
+  onNotice?: (text: string) => void;
+  /** Allows Settings › 模型供应商 to promote any configured provider to the global default. */
+  allowSetGlobalDefault?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
+  discardToken?: number;
+  onOpenAgents?: () => void;
+}
+
+/**
+ * Unified Shared Provider Credential Pool view used by BOTH `设置 › 模型供应商`
+ * and `智能体 › 模型供应商凭据池`. Never exposes stored API keys and never shows a
+ * conflicting offline form beneath configured pool rows.
+ */
+export function SharedProviderPool({
+  projectId,
+  providers: controlledProviders,
+  onProvidersUpdated,
+  onNotice,
+  allowSetGlobalDefault = true,
+  onDirtyChange,
+  discardToken,
+  onOpenAgents,
+}: SharedProviderPoolProps) {
+  const [internalProviders, setInternalProviders] = useState<ProviderPoolItem[]>([]);
+  const [loading, setLoading] = useState(!controlledProviders);
+  const providers = controlledProviders ?? internalProviders;
+
+  const [selectedId, setSelectedId] = useState<string>('');
+  const [apiKey, setApiKey] = useState('');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [defaultModel, setDefaultModel] = useState('');
+  const [timeoutSec, setTimeoutSec] = useState('30');
+  const [models, setModels] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
+  const [testVerdict, setTestVerdict] = useState<string | null>(null);
+  const [showUnconfigured, setShowUnconfigured] = useState(false);
+
+  const reportNotice = useCallback((text: string) => {
+    setLocalNotice(text);
+    onNotice?.(text);
+  }, [onNotice]);
+
+  const loadPool = useCallback(async () => {
+    const res = await fetchProvidersPool(projectId);
+    if (res.kind === 'ok') {
+      setInternalProviders(res.value.providers);
+      onProvidersUpdated?.(res.value.providers);
+    }
+    setLoading(false);
+  }, [projectId, onProvidersUpdated]);
+
+  useEffect(() => {
+    if (controlledProviders) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    void loadPool();
+  }, [controlledProviders, loadPool]);
+
+  useEffect(() => {
+    if (controlledProviders) return;
+    const onChanged = () => { void loadPool(); };
+    window.addEventListener(SIMULATIONS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(SIMULATIONS_CHANGED_EVENT, onChanged);
+  }, [controlledProviders, loadPool]);
+
+  const active = providers.find((p) => p.id === selectedId)
+    ?? providers.find((p) => p.is_global_default || p.is_project_default)
+    ?? providers.find((p) => p.configured || p.has_api_key || p.id === 'local-openai')
+    ?? providers[0]
+    ?? null;
+
+  const isGlobalDefault = (item: ProviderPoolItem) => Boolean(item.is_global_default || item.is_project_default);
+  const hasGlobalDefault = providers.some(isGlobalDefault);
+
+  useEffect(() => {
+    if (!active) return;
+    setSelectedId((cur) => cur || active.id);
+    setBaseUrl(active.base_url || '');
+    setDefaultModel(active.default_model || '');
+    setTimeoutSec(String(active.timeout_seconds ?? 30));
+  }, [active?.id, active?.base_url, active?.default_model, active?.timeout_seconds]);
+
+  const dirty = active !== null && (
+    apiKey.trim() !== ''
+    || (baseUrl !== (active.base_url || ''))
+    || (defaultModel !== (active.default_model || ''))
+    || (timeoutSec !== String(active.timeout_seconds ?? 30))
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
+  useEffect(() => {
+    if (discardToken === undefined || !active) return;
+    setApiKey('');
+    setBaseUrl(active.base_url || '');
+    setDefaultModel(active.default_model || '');
+    setTimeoutSec(String(active.timeout_seconds ?? 30));
+    setTestVerdict(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [discardToken]);
+
+  const pickProvider = (item: ProviderPoolItem) => {
+    setSelectedId(item.id);
+    setApiKey('');
+    setBaseUrl(item.base_url || '');
+    setDefaultModel(item.default_model || '');
+    setTimeoutSec(String(item.timeout_seconds ?? 30));
+    setModels([]);
+    setTestVerdict(null);
+    setLocalNotice(null);
+  };
+
+  const applyUpdated = (items: ProviderPoolItem[]) => {
+    if (!controlledProviders) setInternalProviders(items);
+    onProvidersUpdated?.(items);
+    notifySimulationsChanged();
+  };
+
+  const handleSave = async () => {
+    if (!active) return;
+    setBusy(true);
+    setTestVerdict(null);
+    const res = await updateProviderPoolEntry(projectId, active.id, {
+      ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+      ...(baseUrl.trim() ? { base_url: baseUrl.trim() } : {}),
+      ...(defaultModel.trim() ? { default_model: defaultModel.trim() } : {}),
+      timeout_seconds: Math.max(5, Math.min(120, Number(timeoutSec) || 30)),
+    });
+    setBusy(false);
+    if (res.kind !== 'ok') {
+      reportNotice(`保存失败：${res.detail}`);
+      return;
+    }
+    setApiKey('');
+    applyUpdated(res.value.providers);
+    reportNotice(`已更新「${active.label}」供应商配置。`);
+  };
+
+  const handleSetGlobalDefault = async () => {
+    if (!active) return;
+    setBusy(true);
+    const outcome = await useSettingsStore.getState().save({
+      provider: active.id,
+      ...(baseUrl.trim() ? { baseUrl: baseUrl.trim() } : {}),
+      ...(defaultModel.trim() ? { model: defaultModel.trim() } : {}),
+      ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+    });
+    setBusy(false);
+    if (outcome === 'ok') {
+      setApiKey('');
+      notifySimulationsChanged();
+      if (!controlledProviders) void loadPool();
+      reportNotice(`已将「${active.label}」设为全局默认模型供应商。`);
+    } else {
+      const detail = useSettingsStore.getState().notice || useSettingsStore.getState().detail || '未能设为全局默认。';
+      reportNotice(detail);
+    }
+  };
+
+  const handleToggleDisabled = async () => {
+    if (!active) return;
+    setBusy(true);
+    const res = await updateProviderPoolEntry(projectId, active.id, { disabled: !active.disabled });
+    setBusy(false);
+    if (res.kind === 'ok') {
+      applyUpdated(res.value.providers);
+      reportNotice(active.disabled ? `已启用「${active.label}」。` : `已停用「${active.label}」。`);
+    } else {
+      reportNotice(`操作失败：${res.detail}`);
+    }
+  };
+
+  const handleClearKey = async () => {
+    if (!active) return;
+    setBusy(true);
+    const res = await clearProviderPoolKey(projectId, active.id);
+    setBusy(false);
+    if (res.kind === 'ok') {
+      applyUpdated(res.value.providers);
+      reportNotice(`已清除「${active.label}」的 API 密钥。`);
+    } else {
+      reportNotice(`清除失败：${res.detail}`);
+    }
+  };
+
+  const handleLoadModels = async () => {
+    if (!active) return;
+    setBusy(true);
+    const res = await fetchProviderPoolModels(projectId, active.id, {
+      ...(baseUrl.trim() ? { base_url: baseUrl.trim() } : {}),
+      ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+    });
+    setBusy(false);
+    if (res.kind === 'ok') {
+      setModels(res.value.models ?? []);
+      reportNotice(res.value.models?.length ? `已拉取 ${res.value.models.length} 个模型。` : (res.value.message || '未返回模型清单。'));
+    } else {
+      reportNotice(`拉取模型失败：${res.detail}`);
+    }
+  };
+
+  const handleTest = async () => {
+    if (!active) return;
+    setBusy(true);
+    setTestVerdict('正在测试连接…');
+    const res = await testProviderPoolEntry(projectId, active.id, {
+      model: defaultModel.trim() || active.default_model,
+      ...(baseUrl.trim() ? { base_url: baseUrl.trim() } : {}),
+      ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+    });
+    setBusy(false);
+    if (res.kind !== 'ok') {
+      setTestVerdict(`测试失败：${res.detail}`);
+      return;
+    }
+    if (res.value.status === 'succeeded') {
+      setTestVerdict(`连接正常：${res.value.provider}/${res.value.model}`);
+    } else {
+      setTestVerdict(`不可用：${res.value.message || res.value.code || '请检查密钥与地址'}`);
+    }
+  };
+
+  const configured = providers.filter((p) => p.configured || p.has_api_key || p.id === 'local-openai');
+  const unconfigured = providers.filter((p) => !p.configured && !p.has_api_key && p.id !== 'local-openai');
+
+  return (
+    <div className="flex flex-col gap-4" data-testid="shared-provider-pool">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-title font-semibold text-ink">模型供应商</h2>
+          <p className="mt-1 text-meta text-ink-3">
+            API Key 按供应商加密保存在全局凭据池中；各智能体可在{' '}
+            {onOpenAgents ? (
+              <button
+                type="button"
+                onClick={onOpenAgents}
+                className="font-medium text-accent-ink underline underline-offset-2 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                智能体 › AI 模型
+              </button>
+            ) : '「智能体 › AI 模型」'}
+            {' '}独立选择供应商与模型。
+          </p>
+        </div>
+      </div>
+
+      {!loading && !hasGlobalDefault && allowSetGlobalDefault ? (
+        <p
+          role="status"
+          data-testid="no-global-default-banner"
+          className="rounded-control border border-orange/30 bg-orange-tint px-3 py-2 text-meta text-orange"
+        >
+          尚未指定全局默认模型，点击任意已配置供应商并「设为全局默认」。
+        </p>
+      ) : null}
+
+      {localNotice && !onNotice ? (
+        <p role="status" className="rounded-control bg-accent-tint px-3 py-2 text-meta text-accent-ink">
+          {localNotice}
+        </p>
+      ) : null}
+
+      {loading ? (
+        <p role="status" className="text-ui text-ink-3">正在读取供应商池…</p>
+      ) : (
+        <div className="rounded-card border border-line bg-surface p-4">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {configured.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => pickProvider(item)}
+                className={cn(
+                  'flex flex-col gap-1 rounded-control border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                  active?.id === item.id ? 'border-accent-ring bg-accent-tint' : 'border-line bg-page hover:border-line-strong hover:bg-hover',
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-ui font-medium text-ink">{item.label}</span>
+                  <span className="flex shrink-0 items-center gap-1">
+                    {isGlobalDefault(item) ? (
+                      <span className="rounded-chip bg-accent-tint px-1.5 text-meta font-medium text-accent-ink">
+                        全局默认
+                      </span>
+                    ) : null}
+                    <span
+                      className={cn(
+                        'rounded-chip px-1.5 text-meta font-medium',
+                        item.disabled ? 'bg-orange-tint text-orange' : 'bg-green-tint text-green',
+                      )}
+                    >
+                      {item.disabled ? '已停用' : '已配置'}
+                    </span>
+                  </span>
+                </div>
+                <span className="truncate font-mono text-meta text-ink-3">
+                  {item.default_model || item.id}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          {unconfigured.length > 0 ? (
+            <div className="mt-3 border-t border-line-soft pt-3">
+              <Button size="sm" variant="secondary" onClick={() => setShowUnconfigured((v) => !v)}>
+                {showUnconfigured ? '收起未配置供应商' : `配置更多供应商（${unconfigured.length} 家）`}
+              </Button>
+              {showUnconfigured ? (
+                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {unconfigured.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => pickProvider(item)}
+                      className={cn(
+                        'flex flex-col rounded-control border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                        active?.id === item.id ? 'border-accent-ring bg-accent-tint' : 'border-line bg-page hover:border-line-strong hover:bg-hover',
+                      )}
+                    >
+                      <span className="truncate text-meta font-medium text-ink">{item.label}</span>
+                      <span className="truncate font-mono text-meta text-ink-3">{item.default_model || item.id}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      )}
+
+      {active ? (
+        <div className="rounded-card border border-line bg-surface p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-ui font-semibold text-ink">
+                编辑供应商：{active.label}
+                {isGlobalDefault(active) ? (
+                  <span className="ml-2 rounded-chip bg-accent-tint px-1.5 text-meta font-medium text-accent-ink">
+                    全局默认
+                  </span>
+                ) : null}
+              </h3>
+              <p className="font-mono text-meta text-ink-3">{active.id}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {allowSetGlobalDefault && !isGlobalDefault(active) && !active.disabled ? (
+                <Button size="sm" variant="secondary" disabled={busy} onClick={() => void handleSetGlobalDefault()}>
+                  设为全局默认
+                </Button>
+              ) : null}
+              <Button size="xs" variant="quiet" disabled={busy} onClick={() => void handleToggleDisabled()}>
+                {active.disabled ? '启用该供应商' : '停用该供应商'}
+              </Button>
+              {active.has_api_key ? (
+                <Button size="xs" variant="quiet" className="text-red" disabled={busy} onClick={() => void handleClearKey()}>
+                  清除密钥
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 sm:col-span-2">
+              <span className="text-meta font-medium text-ink-2">
+                API 密钥（{active.has_api_key ? '已加密保存，留空不替换' : '未配置'}）
+              </span>
+              <input
+                type="password"
+                aria-label="供应商 API 密钥"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder={active.has_api_key ? '输入新密钥以替换' : '输入 API Key'}
+                className="h-9 rounded-control border border-line-strong bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-meta font-medium text-ink-2">服务地址（Base URL）</span>
+              <input
+                aria-label="供应商 Base URL"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                className="h-9 rounded-control border border-line-strong bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-meta font-medium text-ink-2">默认模型</span>
+              <div className="flex gap-1">
+                <input
+                  aria-label="供应商默认模型"
+                  list={`pool-models-${active.id}`}
+                  value={defaultModel}
+                  onChange={(e) => setDefaultModel(e.target.value)}
+                  className="h-9 min-w-0 flex-1 rounded-control border border-line-strong bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                />
+                <datalist id={`pool-models-${active.id}`}>
+                  {models.map((m) => <option key={m} value={m} />)}
+                </datalist>
+                <Button size="sm" variant="quiet" disabled={busy} onClick={() => void handleLoadModels()} aria-label="拉取模型清单">
+                  <Refresh className="size-4" aria-hidden />
+                </Button>
+              </div>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-meta font-medium text-ink-2">默认超时（秒）</span>
+              <input
+                type="number"
+                min={5}
+                max={120}
+                value={timeoutSec}
+                onChange={(e) => setTimeoutSec(e.target.value)}
+                className="h-9 rounded-control border border-line-strong bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              />
+            </label>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-3">
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="secondary" disabled={busy} onClick={() => void handleTest()}>
+                测试连接
+              </Button>
+              {testVerdict ? (
+                <span
+                  role="status"
+                  data-testid="connection-verdict"
+                  className={cn(
+                    'rounded-chip px-2 py-1 text-meta font-medium',
+                    testVerdict.startsWith('连接正常')
+                      ? 'bg-green-tint text-green'
+                      : testVerdict.startsWith('正在测试')
+                        ? 'bg-inset text-ink-2'
+                        : 'bg-orange-tint text-orange',
+                  )}
+                >
+                  {testVerdict}
+                </span>
+              ) : null}
+            </div>
+            <Button size="sm" variant="accent" disabled={busy} onClick={() => void handleSave()}>
+              {busy ? '保存中…' : '保存供应商配置'}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

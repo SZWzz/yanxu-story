@@ -54,3 +54,45 @@ def test_restore_route_refuses_a_symlinked_restore_parent(monkeypatch, tmp_path)
     assert not (outside / "copy").exists()
     assert restore_parent.is_symlink()
     assert Path(backup.json()["path"]).is_file()
+
+
+def test_list_backups_empty_sorted_skips_symlinks_and_flags_cross_project(monkeypatch, tmp_path):
+    import os
+    import time
+
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+
+    assert client.post("/api/story/projects", json={"project_id": "alpha", "name": "Alpha"}).status_code == 200
+    assert client.post("/api/story/projects", json={"project_id": "beta", "name": "Beta"}).status_code == 200
+
+    empty = client.get("/api/story/backups?project_id=alpha")
+    assert empty.status_code == 200
+    assert empty.json() == {"project_id": "alpha", "backups": []}
+
+    backups_dir = tmp_path / ".storyide" / "backups"
+    first = client.post("/api/story/backups?project_id=alpha", json={"path": str(backups_dir / "alpha-old.zip")})
+    assert first.status_code == 200
+    old_mtime = time.time() - 60
+    os.utime(backups_dir / "alpha-old.zip", (old_mtime, old_mtime))
+
+    other = client.post("/api/story/backups?project_id=beta", json={"path": str(backups_dir / "beta-one.zip")})
+    assert other.status_code == 200
+    mid_mtime = time.time() - 30
+    os.utime(backups_dir / "beta-one.zip", (mid_mtime, mid_mtime))
+
+    latest = client.post("/api/story/backups?project_id=alpha", json={"path": str(backups_dir / "alpha-new.zip")})
+    assert latest.status_code == 200
+
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.zip"
+    outside.write_bytes(b"fake")
+    (backups_dir / "evil.zip").symlink_to(outside)
+
+    listed = client.get("/api/story/backups?project_id=alpha")
+    assert listed.status_code == 200
+    rows = listed.json()["backups"]
+    assert [row["filename"] for row in rows] == ["alpha-new.zip", "beta-one.zip", "alpha-old.zip"]
+    assert rows[0]["project_match"] is True
+    assert rows[1]["project_match"] is False
+    assert rows[2]["project_match"] is True
+    assert all(row["size_bytes"] > 0 and row["created_at"] for row in rows)

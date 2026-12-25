@@ -225,7 +225,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
               ref={checkpointInputRef}
               type="text"
               aria-label="本版说明"
-              placeholder="记一句话：这一版为什么值得留下"
+              placeholder="输入本版说明…"
               value={checkpointMessage}
               onChange={(event) => setCheckpointMessage(event.target.value)}
               onKeyDown={(event) => {
@@ -233,11 +233,12 @@ export function CanonTab({ projectId }: { projectId: string }) {
                 event.preventDefault();
                 void saveCheckpoint();
               }}
-              className="h-7 min-w-0 flex-1 rounded-control border border-line bg-field px-2 text-ui text-ink placeholder:text-ink-3"
+              className="h-8 min-w-0 flex-1 rounded-control border border-line bg-field px-2.5 text-ui text-ink placeholder:text-ink-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             />
             <Button
-              size="xs"
+              size="sm"
               variant="secondary"
+              className="h-8 shrink-0"
               disabled={!checkpointMessage.trim() || creatingCheckpoint}
               onClick={() => void saveCheckpoint()}
             >

@@ -35,6 +35,8 @@ export function LicensePanel() {
   const error = useLicensingStore((state) => state.error);
   const reload = useLicensingStore((state) => state.reload);
 
+  if (!enforced) return null;
+
   const state = status?.state;
   const label = !loaded
     ? '正在读取…'
@@ -50,18 +52,15 @@ export function LicensePanel() {
     <section aria-labelledby="license-title" className="space-y-2 border-t border-line pt-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 id="license-title" className="text-ui font-semibold text-ink">授权</h3>
-        {enforced ? (
-          <Button size="sm" variant="quiet" disabled={!loaded} onClick={() => void reload()}>
-            重新读取
-          </Button>
-        ) : null}
+        <Button size="sm" variant="quiet" disabled={!loaded} onClick={() => void reload()}>
+          重新读取
+        </Button>
       </div>
 
       <div className={`${row} text-ui`}>
         <span className="text-ink-2">状态</span>
         <span className="flex flex-wrap items-baseline gap-x-2">
           <span data-testid="license-state" className="text-ink">{label}</span>
-          {!enforced ? <span data-testid="license-enforcement-off" className="text-ink-3">· 本构建未开启授权闸门</span> : null}
         </span>
       </div>
 
@@ -94,13 +93,11 @@ export function LicensePanel() {
         </p>
       ) : null}
 
-      {enforced ? (
-        <p className="text-meta text-ink-3">
-          授权文件：用户配置目录的 <span className="font-mono">storyide/license.json</span>
-          （macOS 为 <span className="font-mono">~/Library/Application Support/StoryIDE/</span>）；
-          不写进作品目录、备份或导出，换机时拷贝该文件即可。
-        </p>
-      ) : null}
+      <p className="text-meta text-ink-3">
+        授权文件：用户配置目录的 <span className="font-mono">storyide/license.json</span>（沿用历史配置目录名）
+        （macOS 为 <span className="font-mono">~/Library/Application Support/StoryIDE/</span>）；
+        不写进作品目录、备份或导出，换机时拷贝该文件即可。
+      </p>
     </section>
   );
 }

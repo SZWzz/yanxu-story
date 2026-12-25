@@ -16,10 +16,12 @@ export function ProviderPoolSection({
   projectId,
   activeProviderId,
   onSelectProvider,
+  onOpenAgents,
 }: {
   projectId: string;
   activeProviderId?: string | null;
   onSelectProvider: (providerId: string) => void;
+  onOpenAgents?: () => void;
 }) {
   const [providers, setProviders] = useState<ProviderPoolItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -54,7 +56,17 @@ export function ProviderPoolSection({
             共享供应商池（<span className="font-mono">{configured.length}</span> 已配置）
           </h2>
           <p className="text-meta text-ink-3">
-            API Key 按供应商加密保存在全局凭据池中；各智能体可在「智能体 › AI 模型」独立选择供应商与模型。
+            API Key 按供应商加密保存在全局凭据池中；各智能体可在{' '}
+            {onOpenAgents ? (
+              <button
+                type="button"
+                onClick={onOpenAgents}
+                className="font-medium text-accent-ink underline underline-offset-2 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                智能体 › AI 模型
+              </button>
+            ) : '「智能体 › AI 模型」'}
+            {' '}独立选择供应商与模型。
           </p>
         </div>
       </div>
@@ -81,8 +93,11 @@ export function ProviderPoolSection({
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-2">
                         <span className="truncate text-ui font-medium text-ink">{item.label}</span>
+                        <span className="shrink-0 rounded-chip bg-green-tint px-1.5 text-meta font-medium text-green">
+                          已配置
+                        </span>
                         {item.is_project_default ? (
-                          <span className="shrink-0 rounded-chip bg-accent-tint px-1 text-meta font-medium text-accent-ink">
+                          <span className="shrink-0 rounded-chip bg-accent-tint px-1.5 text-meta font-medium text-accent-ink">
                             默认
                           </span>
                         ) : null}
@@ -107,7 +122,7 @@ export function ProviderPoolSection({
               <div className="flex items-center justify-between">
                 <span className="text-meta font-medium text-ink-2">添加或配置更多供应商</span>
                 {unconfigured.length > 6 ? (
-                  <Button size="xs" variant="quiet" onClick={() => setShowAll((v) => !v)}>
+                  <Button size="sm" variant="secondary" onClick={() => setShowAll((v) => !v)}>
                     {showAll ? '收起' : `显示全部（${unconfigured.length}）`}
                   </Button>
                 ) : null}
@@ -119,12 +134,13 @@ export function ProviderPoolSection({
                     type="button"
                     onClick={() => onSelectProvider(item.id)}
                     className={cn(
-                      'flex items-center gap-3 border-b border-line-soft px-1 py-2 text-left transition-colors last:border-b-0 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                      'flex items-center gap-3 border-b border-line-soft px-2 py-2 text-left transition-colors last:border-b-0 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
                       activeProviderId === item.id && 'bg-accent-tint',
                     )}
                   >
                     <span className="min-w-0 flex-1 truncate text-ui font-medium text-ink">{item.label}</span>
                     <span className="min-w-0 flex-1 truncate font-mono text-meta text-ink-3">{item.default_model || item.id}</span>
+                    <span className="shrink-0 text-meta font-medium text-ink-3">配置</span>
                   </button>
                 ))}
               </div>

@@ -273,7 +273,7 @@ export function DeliveryPanel({
       ) : null}
 
       {blocked && preview && issueGroups.size > 0 ? (
-        <section aria-label="预检问题" data-testid="delivery-issues" className="shrink-0 rounded-card border border-line bg-surface px-4 py-3 text-ui">
+        <section aria-label="预检问题" data-testid="delivery-issues" className="w-full max-w-[960px] shrink-0 rounded-card border border-line bg-surface px-4 py-3 text-ui">
           <div className="mb-2 flex flex-wrap items-center gap-3">
             <div className="min-w-0 flex-1">
               <h2 className="font-medium text-ink">处理以下问题后即可生成交付文件</h2>
@@ -356,7 +356,7 @@ export function DeliveryPanel({
         </section>
       ) : null}
 
-      <section aria-label="交付预览" data-testid="delivery-preview" className="min-w-0 shrink-0 rounded-card border border-line bg-surface p-4">
+      <section aria-label="交付预览" data-testid="delivery-preview" className="w-full max-w-[960px] min-w-0 shrink-0 rounded-card border border-line bg-surface p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-ui font-medium text-ink">交付预览</h2>
           <span className="font-mono text-meta text-ink-3">
@@ -378,12 +378,14 @@ export function DeliveryPanel({
           </ol>
         ) : (
           <p className="mt-2 text-ui text-ink-3">
-            {preview ? '还没有可交付的章节。' : '正在读取交付预览…'}
+            {preview
+              ? (blocked ? '完成上方预检并添加章节后，此处展示章节交付顺序。' : '还没有可交付的章节。')
+              : '正在读取交付预览…'}
           </p>
         )}
       </section>
 
-      <section aria-label="已生成的交付文件" className={cn('min-w-0 shrink-0 rounded-card border border-line bg-surface p-4', blocked && preview?.issues.length ? 'mt-2' : '')}>
+      <section aria-label="已生成的交付文件" className={cn('w-full max-w-[960px] min-w-0 shrink-0 rounded-card border border-line bg-surface p-4', blocked && preview?.issues.length ? 'mt-2' : '')}>
         <h2 className="text-ui font-medium text-ink">已生成的交付文件</h2>
         <ul className="mt-2 flex flex-col gap-2">
           {artifacts.length === 0 ? (

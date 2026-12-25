@@ -138,6 +138,21 @@ def test_scan_sees_notes_and_reports_folders(tmp_path):
     assert notes[0]["tags"] == [] or isinstance(notes[0]["tags"], list)
 
 
+def test_scan_excludes_root_system_plugins_dir_but_keeps_nested_plugins_folder(tmp_path):
+    root = _vault(tmp_path)
+    (root / "plugins" / "demo").mkdir(parents=True)
+    (root / "plugins" / "demo" / "README.md").write_text("# Plugin\n", encoding="utf-8")
+    (root / "chapters" / "plugins").mkdir(parents=True)
+    vault_notes.save_note(str(root), "chapters/plugins/note.md", "# Nested\n")
+
+    notes, folders = vault_scan.scan_notes_fast_walk(str(root), use_cache=False)
+    paths = {note["path"] for note in notes}
+    assert "plugins/demo/README.md" not in paths
+    assert "plugins" not in folders
+    assert "chapters/plugins/note.md" in paths
+    assert "chapters/plugins" in folders
+
+
 def test_pagination_clamps_offset(tmp_path):
     page = pagination.paginate(list(range(10)), limit=3, offset=99)
     assert page.items == []
