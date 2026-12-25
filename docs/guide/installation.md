@@ -67,7 +67,7 @@ python scripts/vendor_assets.py && npm --prefix frontend run build
 python -m pip install -r desktop/requirements-sidecar.txt
 python desktop/scripts/build-sidecar.py --clean
 python desktop/scripts/smoke-sidecar.py
-npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS YanxuStorySetup.exe
+npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS Yanxu-Story-<version>-win32-<arch>-Setup.exe
 ```
 
 当前产物是 **unsigned test build**：macOS Gatekeeper 与 Windows SmartScreen 会提示；公开分发前需要补签名/公证。状态、产物哈希与未验证项见 [桌面进度](../implementation/electron-desktop-progress.md)。

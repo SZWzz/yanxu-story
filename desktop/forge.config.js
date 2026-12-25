@@ -24,7 +24,15 @@ const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 
 const { expectedArchFor, readBinaryArch, readBinaryPlatform } = require('./src/binary-arch');
+const {
+  buildNotarizeOptions,
+  buildOsxSignOptions,
+  resolveMacSigningConfig,
+} = require('./src/macos-signing');
 const { relocateResourceSymlinks } = require('./src/relocate-resources');
+
+const MAC_APP_ENTITLEMENTS = path.resolve(__dirname, 'signing', 'entitlements.mac.plist');
+const MAC_SIDECAR_ENTITLEMENTS = path.resolve(__dirname, 'signing', 'entitlements.sidecar.plist');
 
 module.exports = {
   packagerConfig: {
@@ -32,6 +40,19 @@ module.exports = {
     appBundleId: 'com.yanxustory.desktop',
     appCategoryType: 'public.app-category.productivity',
     icon: path.resolve(__dirname, 'assets', 'icon'),
+    win32metadata: {
+      CompanyName: 'Yanxu Story',
+      FileDescription: 'Yanxu Story — Local-first narrative writing workspace',
+      OriginalFilename: 'Yanxu Story.exe',
+      ProductName: 'Yanxu Story',
+      InternalName: 'yanxu-story',
+    },
+    extendInfo: {
+      CFBundleDisplayName: 'Yanxu Story',
+      LSMinimumSystemVersion: '12.0',
+      CFBundleLocalizations: ['zh_CN', 'en'],
+      NSHumanReadableCopyright: 'Copyright © Yanxu Story contributors. Licensed under AGPL-3.0-or-later.',
+    },
     asar: true,
     // `desktop/resources/sidecar` is produced by `desktop/scripts/build-sidecar.py`.
     extraResource: [path.resolve(__dirname, 'resources', 'sidecar')],
@@ -42,9 +63,15 @@ module.exports = {
       /^\/resources($|\/)/,
       /^\/scripts($|\/)/,
       /^\/sidecar($|\/)/,
+      /^\/signing($|\/)/,
+      /^\/assets\/icon\.(icns|ico)$/,
+      /^\/assets\/dmg-background(@2x)?\.png$/,
       /^\/requirements-sidecar\.txt$/,
       /^\/forge\.config\.js$/,
       /^\/package-lock\.json$/,
+      /^\/README\.md$/,
+      /\.DS_Store$/,
+      /Thumbs\.db$/,
       /^\/node_modules($|\/)/,
     ],
   },
@@ -80,10 +107,27 @@ module.exports = {
         }
         for (const bundle of bundles) {
           relocateResourceSymlinks(path.resolve(__dirname, 'resources', 'sidecar'), path.join(bundle, 'Contents', 'Resources', 'sidecar'));
-          execFileSync('codesign', ['--force', '--deep', '--sign', '-', bundle], {
-            stdio: 'inherit',
-          });
-          execFileSync('codesign', ['--verify', '--deep', '--strict', bundle], { stdio: 'inherit' });
+          const signing = resolveMacSigningConfig(process.env);
+          if (signing.mode === 'developer-id') {
+            const { signAsync } = await import('@electron/osx-sign');
+            await signAsync(
+              buildOsxSignOptions(bundle, signing, {
+                appEntitlementsPath: MAC_APP_ENTITLEMENTS,
+                sidecarEntitlementsPath: MAC_SIDECAR_ENTITLEMENTS,
+              }),
+            );
+            execFileSync('codesign', ['--verify', '--strict', bundle], { stdio: 'inherit' });
+            const notarizeOpts = buildNotarizeOptions(bundle, signing);
+            if (notarizeOpts) {
+              const { notarize } = await import('@electron/notarize');
+              await notarize(notarizeOpts);
+            }
+          } else {
+            execFileSync('codesign', ['--force', '--deep', '--sign', '-', bundle], {
+              stdio: 'inherit',
+            });
+            execFileSync('codesign', ['--verify', '--deep', '--strict', bundle], { stdio: 'inherit' });
+          }
         }
       }
     },
@@ -130,7 +174,7 @@ module.exports = {
         // rename. Value is UUIDv5("com.yanxustory.desktop") in electron-builder's
         // NSIS namespace, i.e. the same GUID `appId` would have produced.
         guid: '8D909E92-8965-5E89-841A-EAC9368A349E',
-        artifactName: 'YanxuStorySetup.${ext}',
+        artifactName: 'Yanxu-Story-${version}-win32-${arch}-Setup.${ext}',
         // Assisted installer: the author picks per-user/per-machine and the
         // install directory instead of being installed silently.
         oneClick: false,
@@ -157,6 +201,17 @@ module.exports = {
         name: 'Yanxu Story',
         format: 'ULFO',
         icon: path.resolve(__dirname, 'assets', 'icon.icns'),
+        background: path.resolve(__dirname, 'assets', 'dmg-background.png'),
+        iconSize: 88,
+        contents: (opts) => [
+          { x: 180, y: 185, type: 'file', path: opts.appPath },
+          { x: 460, y: 185, type: 'link', path: '/Applications' },
+        ],
+        additionalDMGOptions: {
+          window: {
+            size: { width: 640, height: 400 },
+          },
+        },
       },
     },
     {

@@ -92,3 +92,29 @@ def test_frozen_environment_skips_venv_without_wheels_and_extracts_pure_wheels(m
     _build_wheel(bad_package / "wheels", corrupt=True)
     with pytest.raises(PluginEnvironmentError):
         ensure_plugin_environment(bad_package, tmp_path / "bad_data")
+
+
+def test_windows_pip_install_passes_create_no_window(monkeypatch, tmp_path):
+    import backend.plugin_environment as plugin_env
+
+    package = tmp_path / "pkg"
+    (package / "plugin").mkdir(parents=True)
+    _build_wheel(package / "wheels")
+    data_dir = tmp_path / "data"
+    fake_python = data_dir / "venv" / "Scripts" / "python.exe"
+    fake_python.parent.mkdir(parents=True)
+    fake_python.write_text("", encoding="utf-8")
+
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(plugin_env.os, "name", "nt")
+    monkeypatch.setattr(plugin_env.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(plugin_env.subprocess, "run", fake_run)
+
+    plugin_env.ensure_plugin_environment(package, data_dir)
+    assert captured["kwargs"].get("creationflags") == 0x08000000

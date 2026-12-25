@@ -161,7 +161,7 @@ def ensure_agent_identity_table(connection: sqlite3.Connection) -> None:
         """CREATE TABLE IF NOT EXISTS agent_profiles (
             id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL UNIQUE,
-            name TEXT NOT NULL DEFAULT 'StoryIDE Agent',
+            name TEXT NOT NULL DEFAULT 'Yanxu Story Agent',
             memory_revision INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL

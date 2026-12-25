@@ -3,6 +3,9 @@
 // The renderer shows the main process's real phases. Elapsed time measures only
 // waiting on this page; it never implies engine progress or a successful start.
 const api = window.yanxuDesktop;
+if (document.documentElement) {
+  document.documentElement.dataset.platform = api?.platform || '';
+}
 const nodes = {
   shell: document.querySelector('[data-role="shell"]'),
   panel: document.querySelector('[data-role="panel"]'),

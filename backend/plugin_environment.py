@@ -192,6 +192,7 @@ def ensure_plugin_environment(package_dir: Path, data_dir: Path) -> tuple[Path, 
                 encoding="utf-8",
                 errors="replace",
                 timeout=INSTALL_TIMEOUT_SECONDS,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise PluginEnvironmentError(f"安装插件依赖失败：{exc}") from exc

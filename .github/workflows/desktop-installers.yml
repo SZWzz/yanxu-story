@@ -6,7 +6,7 @@ name: Desktop installers
 #
 # The sidecar is architecture-specific and PyInstaller cannot cross-compile, so
 # each job builds on a runner of its own architecture:
-#   - macos-14         → arm64 (.dmg + .zip)
+#   - macos-15         → arm64 (.dmg + .zip)
 #   - macos-15-intel   → x64   (.dmg + .zip)
 #   - windows-latest   → x64   (NSIS assisted installer + .zip)
 #
@@ -158,6 +158,10 @@ jobs:
           while IFS= read -r -d '' f; do
             files+=("$f")
           done < <(find desktop/out/make -type f \( -name '*.dmg' -o -name '*.zip' \) -print0)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No installer/archive files found under desktop/out/make" >&2
+            exit 1
+          fi
           files+=("desktop/out/make/artifact-manifest-darwin-${ARCH}.json")
           echo "Uploading ${#files[@]} file(s) to draft release $TAG"
           gh release upload "$TAG" "${files[@]}" --clobber -R "${{ github.repository }}"
@@ -237,8 +241,15 @@ jobs:
         run: |
           set -euo pipefail
           cp desktop/out/make/artifact-manifest.json "desktop/out/make/artifact-manifest-win32-x64.json"
-          shopt -s globstar nullglob
-          files=(desktop/out/make/**/*.exe desktop/out/make/**/*.zip "desktop/out/make/artifact-manifest-win32-x64.json")
+          files=()
+          while IFS= read -r -d '' f; do
+            files+=("$f")
+          done < <(find desktop/out/make -type f \( -name '*.exe' -o -name '*.zip' \) -print0)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No installer/archive files found under desktop/out/make" >&2
+            exit 1
+          fi
+          files+=("desktop/out/make/artifact-manifest-win32-x64.json")
           echo "Uploading ${#files[@]} file(s) to draft release $TAG"
           gh release upload "$TAG" "${files[@]}" --clobber -R "${{ github.repository }}"
 
@@ -299,7 +310,14 @@ jobs:
         run: |
           set -euo pipefail
           cp desktop/out/make/artifact-manifest.json "desktop/out/make/artifact-manifest-linux-x64.json"
-          shopt -s globstar nullglob
-          files=(desktop/out/make/**/*.zip "desktop/out/make/artifact-manifest-linux-x64.json")
+          files=()
+          while IFS= read -r -d '' f; do
+            files+=("$f")
+          done < <(find desktop/out/make -type f -name '*.zip' -print0)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No installer/archive files found under desktop/out/make" >&2
+            exit 1
+          fi
+          files+=("desktop/out/make/artifact-manifest-linux-x64.json")
           echo "Uploading ${#files[@]} file(s) to draft release $TAG"
           gh release upload "$TAG" "${files[@]}" --clobber -R "${{ github.repository }}"

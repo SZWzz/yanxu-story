@@ -134,6 +134,7 @@ class PluginProcess:
             env=env,
             start_new_session=os.name != "nt",
             preexec_fn=_apply_posix_limits if os.name != "nt" else None,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
         threading.Thread(target=self._read_stdout, name=f"plugin-{self.plugin_id}-out", daemon=True).start()
         threading.Thread(target=self._read_stderr, name=f"plugin-{self.plugin_id}-err", daemon=True).start()

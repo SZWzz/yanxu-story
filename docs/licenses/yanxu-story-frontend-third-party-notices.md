@@ -7,7 +7,6 @@ Yanxu Story 本身采用 **AGPL-3.0-or-later** 许可。以下为前端使用的
 | 来源 | 固定版本 | 许可 | 说明 |
 | --- | --- | --- | --- |
 | beautiful-ui | `ff0f74d6` | MIT（Copyright (c) 2026 Shane Levine，全文见 [`beautiful-ui-MIT.txt`](beautiful-ui-MIT.txt)） | 部分界面原语与交互模式参考 |
-| react-bits | `fcf6679d` | **MIT + Commons Clause v1.0**（Copyright (c) 2026 David Haz，全文见 [`react-bits-MIT-Commons-Clause.txt`](react-bits-MIT-Commons-Clause.txt)） | 改写为 `PanelReveal`；仅随本应用分发，不单独作为组件包对外发布 |
 
 ## 主要运行时依赖
 

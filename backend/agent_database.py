@@ -77,7 +77,7 @@ _LOCKS_GUARD = threading.Lock()
 _AGENT_PROFILES_DDL = """CREATE TABLE agent_profiles (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL UNIQUE,
-    name TEXT NOT NULL DEFAULT 'StoryIDE Agent',
+    name TEXT NOT NULL DEFAULT 'Yanxu Story Agent',
     memory_revision INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL

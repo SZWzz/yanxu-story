@@ -16,7 +16,7 @@ allowed-tools:
   - stage_blueprint_proposal
   - ask_user_question
 metadata:
-  author: StoryIDE
+  author: Yanxu Story
   version: "2.0"
   adapted_from: oh-story-claudecode 0.8.5
   source: https://github.com/zenstory-ai/oh-story-claudecode

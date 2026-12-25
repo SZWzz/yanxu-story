@@ -27,13 +27,13 @@ function currentDigest(): Record<string, string> {
 }
 
 export default function guard(): void {
-  const target = join(ROOT, 'dist', '.src-digest.json');
+  const target = join(ROOT, '.src-digest.json');
   let recorded: { files?: Record<string, string> };
   try {
     recorded = JSON.parse(readFileSync(target, 'utf8'));
   } catch {
     throw new Error(
-      'frontend/dist 里没有 .src-digest.json —— 这条门禁量的是打包产物，' +
+      'frontend/.src-digest.json 不存在 —— 这条门禁量的是打包产物，' +
         '先跑 npm --prefix frontend run build（它会写下 src 内容摘要）。',
     );
   }

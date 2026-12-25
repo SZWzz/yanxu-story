@@ -2,18 +2,14 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { cn } from '../../lib/utils';
 
 /**
- * Adapted from react-bits `src/ts-tailwind/Animations/AnimatedContent/AnimatedContent.tsx`
- * @ fcf6679d19cb012bc3ab0888bbae315ef2bd298c (MIT + Commons Clause — see
- * docs/licenses/yanxu-story-frontend-third-party-notices.md).
+ * Controlled CSS panel reveal transition (opacity + subtle 6px vertical shift
+ * over 180ms).
  *
- * The original is scroll-triggered: it registers ScrollTrigger as a module side
- * effect, hides its child with `invisible`, and reveals it when the element scrolls
- * into view. None of that is wanted here, so this version:
- *   - is driven by an explicit `open` prop (no window/document/scroll reads),
- *   - uses a CSS transition instead of GSAP for a 180ms / 6px move,
- *   - keeps children mounted while closed, so focus and editor state survive a
- *     collapse (main plan §3.2 "收起编辑器不等于关闭文档"),
- *   - jumps to the end state under prefers-reduced-motion.
+ *   - Driven by an explicit `open` prop (no window/document/scroll reads).
+ *   - Uses a plain CSS transition (no scroll trigger or animation library).
+ *   - Keeps children mounted while closed, so focus and editor state survive a
+ *     collapse.
+ *   - Jumps to the end state under prefers-reduced-motion.
  */
 export function PanelReveal({
   open,

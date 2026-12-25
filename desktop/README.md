@@ -20,7 +20,7 @@ desktop/
   test/           node:test unit + lifecycle tests (no Electron runtime needed)
   forge.config.js makers + the sidecar architecture guard
   resources/      build output (gitignored): resources/sidecar/ from build-sidecar.py
-  out/            build output (gitignored): forged app, .dmg, .zip, YanxuStorySetup.exe
+  out/            build output (gitignored): forged app, .dmg, .zip, Yanxu-Story-<version>-win32-<arch>-Setup.exe
 ```
 
 ## Develop
@@ -54,20 +54,24 @@ python desktop/scripts/write-artifact-manifest.py --arch arm64 --platform-name d
 PyInstaller cannot cross-compile: an x64 sidecar needs an x64 interpreter (on an
 arm64 Mac that means Rosetta plus an x86_64 CPython, and a `lipo`/`codesign`
 shim because arm64-only CommandLineTools cannot run those tools as x86_64).
-Windows ships an **assisted NSIS installer** (`desktop/out/make/YanxuStorySetup.exe`): the author picks
+Windows ships an **assisted NSIS installer** (`desktop/out/make/Yanxu-Story-<version>-win32-<arch>-Setup.exe`): the author picks
 per-user/per-machine and the install directory, gets Start-menu and desktop shortcuts, and uninstalls from
 Control Panel. It is not a bare portable exe — `out/Yanxu Story-win32-x64/Yanxu Story.exe` is only the
 unpacked intermediate. electron-builder downloads its own `makensis`, so the installer can also be produced
 and structurally checked on macOS/Linux; the install/uninstall interaction still needs a Windows machine
 (`.github/workflows/desktop-installers.yml`).
 
-Every artifact this produces is a **test build**. On macOS the `postPackage` hook
+By default every artifact is a **test build**. On macOS, when `MAC_CODESIGN_IDENTITY` is unset, the `postPackage` hook
 ad-hoc signs the bundle (`codesign --force --deep --sign -`) so its own seal is
 consistent — without that, macOS reports "code has no resources but signature
 indicates they must be present", which reads like a damaged download. There is no
 Developer ID and no notarization (`spctl` still says `rejected`), so a downloaded
-copy needs the usual right-click → Open. Windows builds are unsigned and
-SmartScreen will warn. Do not describe either as a public release.
+copy needs the usual right-click → Open. When `MAC_CODESIGN_IDENTITY` is set,
+`postPackage` signs inside-out with `@electron/osx-sign` (hardened runtime, no `--deep`)
+using `desktop/signing/entitlements.*.plist`, and notarizes with `@electron/notarize` when
+complete notarization credentials (`APPLE_API_KEY`/`APPLE_API_KEY_ID`, Apple ID, or
+`APPLE_KEYCHAIN_PROFILE`) are present. Windows builds are unsigned and
+SmartScreen will warn. Do not describe unsigned artifacts as a public release.
 
 ## Tests that matter
 

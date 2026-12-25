@@ -1090,7 +1090,7 @@
   "provider_minimax": "MiniMax",
   "provider_grok": "Grok / xAI",
   "provider_endpoint_note": "已填入官方兼容接口地址与推荐模型，可按需替换为代理或自定义模型。",
-  "provider_opencode_go_note": "OpenCode Go 会自动附带 StoryIDE User-Agent 与稳定会话标识，用于请求路由与缓存。",
+  "provider_opencode_go_note": "OpenCode Go 会自动附带 Yanxu Story User-Agent 与稳定会话标识，用于请求路由与缓存。",
   "provider_command_code_note": "Command Code 使用官方 OpenAI 兼容 Provider API；可获取实时模型列表和模型上下文信息。",
   "refresh_models": "获取模型列表",
   "models_refreshing": "获取中…",

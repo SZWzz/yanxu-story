@@ -35,20 +35,14 @@ const KNOWN_NOTICE_META: Record<string, { order: number; title: string; badge: s
     badge: 'MIT',
     description: '部分界面原语与交互模式参考',
   },
-  'react-bits-MIT-Commons-Clause.txt': {
-    order: 4,
-    title: 'react-bits 许可声明',
-    badge: 'MIT + CC',
-    description: 'PanelReveal 动效参考（禁止单独再分发组件）',
-  },
   'frontend-bundled-licenses.txt': {
-    order: 5,
+    order: 4,
     title: '前端依赖完整许可原文',
     badge: '原文合集',
     description: '自动汇总的运行时 npm 包许可全文',
   },
   'backend-runtime-licenses.txt': {
-    order: 6,
+    order: 5,
     title: '后端依赖完整许可原文',
     badge: '原文合集',
     description: '自动汇总的 Python 依赖许可全文',

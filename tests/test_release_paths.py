@@ -543,3 +543,54 @@ def test_every_script_that_prints_chinese_pins_its_stdout():
     """
     offenders = _scripts_with_unpinned_stdout()
     assert offenders == [], f"这些仪器会打印非 ASCII 却没钉 stdout：{offenders}"
+
+
+def test_static_mount_never_serves_src_digest(client, monkeypatch, tmp_path):
+    """即使旧构建残留了 frontend/dist/.src-digest.json，/static 也不得把它暴露出去。"""
+
+    (tmp_path / ".src-digest.json").write_text('{"files":{"src/secret.test.tsx":"abc"}}', encoding="utf-8")
+    (tmp_path / "ok.txt").write_text("ok", encoding="utf-8")
+    for route in main.app.routes:
+        if getattr(route, "name", None) == "static":
+            monkeypatch.setattr(route.app, "directory", str(tmp_path))
+            monkeypatch.setattr(route.app, "all_directories", [str(tmp_path)])
+            break
+    else:
+        raise AssertionError("static mount missing")
+
+    assert client.get("/static/.src-digest.json").status_code == 404
+    assert client.get("/static/ok.txt").status_code == 200
+
+
+def test_packaging_hygiene_removes_internal_traces_and_dead_report():
+    """清理本机状态、废旧样本报告、内部开发注释及用户可见的旧代号残留。"""
+
+    assert not (REPO_ROOT / "skills" / "webnovel-corpus" / "references" / "historical-signin-report.json").exists()
+
+    for skill_md in sorted((REPO_ROOT / "skills").glob("*/SKILL.md")):
+        assert "author: StoryIDE" not in skill_md.read_text(encoding="utf-8"), skill_md
+
+    for locale_name in ("zh-CN.json", "en-US.json"):
+        text = (REPO_ROOT / "locales" / locale_name).read_text(encoding="utf-8")
+        assert "StoryIDE User-Agent" not in text, locale_name
+
+    for rel in ("backend/agent_store_schema.py", "backend/agent_database.py", "backend/story_state.py"):
+        assert "StoryIDE Agent" not in (REPO_ROOT / rel).read_text(encoding="utf-8"), rel
+
+    config_text = (REPO_ROOT / "config.yaml").read_text(encoding="utf-8")
+    assert "合入零变化" not in config_text
+    assert "yanxu-server" not in config_text
+    assert "买断授权的**能力闸门**" not in config_text
+
+    dockerignore_lines = {
+        line.strip()
+        for line in (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    }
+    for required in (
+        "plugins/data/",
+        "plugins/packages/",
+        "plugins/plugin_config.json",
+        "plugins/packages-src/",
+        "plugins/contrib/",
+    ):
+        assert required in dockerignore_lines, required

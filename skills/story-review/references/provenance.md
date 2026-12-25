@@ -1,6 +1,6 @@
 # 来源与适配范围
 
-依据用户提供的 oh-story-claudecode 0.8.5 本地版本改编，来源项目：[oh-story-claudecode](https://github.com/zenstory-ai/oh-story-claudecode)。原项目版权为 Copyright (c) 2025-2026 oh-story-claudecode，许可为 MIT；完整许可随本技能根目录 LICENSE 保留。StoryIDE 的适配版本以本入口 metadata.version 为准，不声称与上游同步。
+改编自 [oh-story-claudecode](https://github.com/zenstory-ai/oh-story-claudecode) 0.8.5。原项目版权为 Copyright (c) 2025-2026 oh-story-claudecode，许可为 MIT；完整许可随本技能根目录 LICENSE 保留。本项目的适配版本以本入口 metadata.version 为准，不声称与上游同步。
 
 借鉴长篇写作、读者期待与推进、文风按维度裁决、审稿取证与 findings 方法。重新编写适合 StoryIDE 的任务范围和工具衔接：项目与章节由服务器确定，正文和结构化资料使用现有工具、授权与 Story Commit。
 

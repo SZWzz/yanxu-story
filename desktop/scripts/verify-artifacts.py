@@ -13,12 +13,13 @@ platform/architecture that was just built.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MAKE_ROOT = ROOT / "desktop" / "out" / "make"
-WINDOWS_SETUP_NAME = "YanxuStorySetup.exe"
+WINDOWS_SETUP_PATTERN = re.compile(r"^Yanxu-Story-.+-win32-(?:x64|arm64)-Setup\.exe$")
 # NSIS writes the installer plus a differential blockmap next to it. The blockmap
 # is not a distributable on its own, so it must not be mistaken for the installer.
 WINDOWS_BLOCKMAP_SUFFIX = ".blockmap"
@@ -81,11 +82,16 @@ def main() -> int:
         if not zips:
             problems.append(f"no portable .zip for linux/{args.arch}")
     else:
-        setups = [path for path in _files(WINDOWS_SETUP_NAME)]
+        arch_pattern = re.compile(rf"^Yanxu-Story-.+-win32-{re.escape(args.arch)}-Setup\.exe$")
+        setups = [
+            path
+            for path in _files(".exe")
+            if arch_pattern.match(path.name) and WINDOWS_SETUP_PATTERN.match(path.name)
+        ]
         zips = [path for path in _files(".zip") if "win32" in path.as_posix()]
         found = {"setup": setups, "zip": zips}
         if not setups:
-            problems.append(f"no {WINDOWS_SETUP_NAME} produced by the NSIS maker")
+            problems.append(f"no Yanxu-Story-*-win32-{args.arch}-Setup.exe produced by the NSIS maker")
         if not zips:
             problems.append("no .zip for win32/x64")
         # A wizard installer is not a portable exe: the unpacked app directory is

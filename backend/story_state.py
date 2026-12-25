@@ -1536,7 +1536,7 @@ class StoryStateStore:
                 """
                 INSERT INTO agent_profiles
                     (id, project_id, name, memory_revision, created_at, updated_at)
-                VALUES (?, ?, 'StoryIDE Agent', 0, ?, ?)
+                VALUES (?, ?, 'Yanxu Story Agent', 0, ?, ?)
                 ON CONFLICT(project_id) DO NOTHING
                 """,
                 (cls._new_id("agent"), project_id, now, now),

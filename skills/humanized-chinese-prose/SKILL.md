@@ -7,7 +7,7 @@ allowed-tools:
   - read_chapter
   - write_chapter
 metadata:
-  author: StoryIDE
+  author: Yanxu Story
   version: "3.1"
   compatibility: Requires a StoryIDE project workspace and the current chapter context.
   scope: narrative-prose

@@ -79,3 +79,13 @@ test('appearance persists only its preference, keeps the workspace and survives 
   assert.equal(context.setTheme('light').kind, 'failed');
   assert.equal(context.snapshot().theme, 'dark', 'failed persistence does not pretend to save a new preference');
 });
+
+test('boot page exposes a macOS-only titlebar drag strip without capturing interactive controls', () => {
+  const html = fs.readFileSync(path.resolve(__dirname, '../ui/boot.html'), 'utf8');
+  const css = fs.readFileSync(path.resolve(__dirname, '../ui/boot.css'), 'utf8');
+  const js = fs.readFileSync(path.resolve(__dirname, '../ui/boot.js'), 'utf8');
+  assert.match(html, /class="titlebar-drag"[^>]*aria-hidden="true"/);
+  assert.match(js, /document\.documentElement\.dataset\.platform\s*=/);
+  assert.match(css, /:root\[data-platform="darwin"\]\s+\.titlebar-drag\s*\{[^}]*-webkit-app-region:\s*drag/);
+  assert.match(css, /button[^}]*-webkit-app-region:\s*no-drag/);
+});

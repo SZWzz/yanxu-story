@@ -34,36 +34,39 @@
 
 砚叙故事台面向写长篇的作者：Markdown 文稿是可直接阅读和编辑的源文件，人物、地点、世界规则、关系、事实、故事线与事件则保存在可检查、可恢复的结构化故事状态里。Agent 可以帮你查资料、列计划、起草、审阅和修订，但生成内容先留在对话或候选中，只有作者明确授权后才会写入正文或正典。
 
-**源码运行与 Docker 部署是当前可复现的入口；桌面版目前是未签名内测构建，尚未提供公开下载。** 默认配置本地优先、免登录，不依赖账号服务或插件市场；模型使用你自己的配置，检索与本地模型均可按需启用。
+**源码运行与 Docker Compose 是当前开箱即用的运行入口；桌面端提供跨平台 Electron 壳与 GitHub Actions 构建流程（默认未签名 / ad-hoc 签名内测包，尚未启用正式签名与公证发布）。** 默认配置本地优先、免登录，不依赖账号服务或插件市场；模型使用你自己的配置，检索与本地模型均可按需启用。
 
 [当前状态](#当前状态) · [能做什么](#能做什么) · [作者始终掌控](#作者始终掌控) · [工作方式](#工作方式) · [快速开始](#快速开始) · [功能预览](#功能预览) · [文档导航](#文档导航) · [参与项目](#参与项目)
 
 ## 当前状态
 
-当前仓库版本为 **`0.6.3a2`**（开发中）。桌面安装包是**未签名内测构建**，尚未提供公开下载；源码运行与 Docker 部署是当前可复现的入口。
+当前仓库版本为 **`0.6.3a2`**（开源初始公开版本，仍处于 pre-1.0 迭代期，升级前请备份 vault）。桌面端提供 macOS（`arm64` / `x64`）、Windows（`x64`）与 Linux（`x64` 便携 ZIP）的打包配置与 CI 流程，默认产物为未签名 / ad-hoc 签名内测构建；源码运行与 Docker Compose 是当前最直接的可复现入口。
 
 近期进展：
 
+- **桌面壳体验打磨与跨平台打包规范化**（2026-12-25）：新增 macOS 中文原生应用菜单（含切换工作区、在访达中显示、重启本地引擎；打包态隐藏 DevTools 与 Electron 默认外链），Windows/Linux 隐藏默认菜单条；补充编辑区原生右键菜单与拼写建议；修复 macOS 启动页拖拽区与通知抽屉红绿灯避让；补齐 `win32metadata`、`Info.plist`（`LSMinimumSystemVersion: 12.0`、`CFBundleLocalizations: ['zh_CN', 'en']`）、Windows `AppUserModelId` 与插件子进程 `CREATE_NO_WINDOW` 防黑框；完成 DMG 拖拽安装背景与布局、Windows NSIS 带版本号命名（`Yanxu-Story-<version>-win32-<arch>-Setup.exe`），以及环境变量门控的 macOS Developer ID 由内向外签名与公证脚手架（默认无证书仍走 ad-hoc 签名）。
+- **长篇创作进阶能力**（2026-12-25）：新增故事线伏笔/回收窗口（payoff windows）、实体资源账本（resource ledger）、文风编译器（style compiler）、分析防泄漏校验（leak guard）、章节节拍（beats）与蓝图分支沙箱（branch sandbox）。
+- **界面打磨与开源合规完善**（2026-12-25）：完成设置页现代化改造（波次 1–3）与前端细节打磨；补齐前后端运行时第三方许可清单（`docs/licenses/`），并在桌面 sidecar、`app.asar` 与 Docker 镜像中排除本地 `plugins/`、`direct_url.json`、开发文档与构建摘要。
+- **Agent 运行时升级**：本仓库钉定的 [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) 发行物已更新至 **`0.8.0a1`**（`vendor/harness/` 与 `pyproject.toml`）。
 - **本地优先默认配置**（2026-12-16）：`identity.url`、`marketplace.url` 为空，`authentication.enabled: false`，开箱即用，无需账号服务；插件市场未配置时可手动安装 `.yxplugin`。
 - **本地生成模型预设**（2026-12-16）：新增「本地模型（OpenAI 兼容）」（`local-openai`），默认 `http://127.0.0.1:11434/v1` / `qwen2.5:14b`，无需 API Key；需先启动本机 OpenAI 兼容服务。
 - **许可切换为 AGPL-3.0-or-later**（2026-12-16）：根 `LICENSE`、包元数据、Docker 镜像、桌面 sidecar 与设置 → 关于页同步更新；第三方 notices 继续随包分发。
 - **插件平台**（2026-12-14）：签名 `.yxplugin` 包、独立子进程沙箱、权限清单与设置页安装/升级/卸载；默认插件市场未配置。
-- **桌面内测构建**（2026-11-24 更新）：Electron 壳、工作区选择、Python sidecar 生命周期与安装器；当前产物未签名，不构成公开发行版。
 
 ## 能做什么
 
 | 你想完成的事 | 工作台怎样帮助你 | 了解更多 |
 | --- | --- | --- |
 | 写正文、改章节 | Markdown 编辑、预览、保存、自动保存、章节与修订；章节任务与审阅报告把目标、人物、引用和草稿状态放在同一处 | [使用指南：文稿与章节](docs/guide/manuscripts.md) |
-| 维护故事资料 | 人物、地点、组织、世界规则、物件、术语、关系、事实、故事线、事件、资料档案、时间线、图谱与资料库；资料与正文证据可互相定位 | [使用指南：故事资料](docs/guide/story-materials.md) |
-| 规划全书与章节 | 全书/章节蓝图、版本、AI 提案与作者采用；采用与正文写入分开，提案不会自动变成正典 | [使用指南：蓝图](docs/guide/blueprints.md) |
+| 维护故事资料 | 人物、地点、组织、世界规则、物件、术语、关系、事实、故事线与伏笔回收窗口、实体资源账本、事件、资料档案、时间线、图谱与资料库；资料与正文证据可互相定位 | [使用指南：故事资料](docs/guide/story-materials.md) |
+| 规划全书与章节 | 全书/章节蓝图、章节节拍、文风编译、分支沙箱、分析防泄漏校验、版本、AI 提案与作者采用；采用与正文写入分开，提案不会自动变成正典 | [使用指南：蓝图](docs/guide/blueprints.md) |
 | 交付成稿 | Markdown、HTML、EPUB、DOCX；交付前预检、交付历史与问题定位 | [使用指南：交付](docs/guide/delivery.md) |
 | 和 Agent 一起创作 | 会话、流式事件、取消/重试/恢复、上下文预览、工具调用、计划、子任务、长任务、记忆、目标、技能、MCP 与本地检索 | [使用指南：Agent 与授权](docs/guide/agent.md) |
 | 自研 Agent 运行时 | 独立 MIT 项目 Yanxu Harness：持久执行、工具审批、操作证据恢复、上下文预算、技能、MCP、目标与扩展包；本仓库固定发行物接入 | [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) |
 | 控制 Agent 写入边界 | 请求批准 / 帮我批准 / 完全访问权限；高风险操作单独确认；正典变更生成 Story Commit，生成文本先留在对话或候选中 | [作者始终掌控](#作者始终掌控) |
 | 检索故事资料 | 词法/混合检索、内置本地向量与重排、可选 Qwen3 本地高级模型、可选 `sqlite-vec` 加速、远程 API | [使用指南：检索与本地模型](docs/guide/retrieval.md) |
 | 扩展工作台 | 签名 `.yxplugin` 插件、独立子进程沙箱、权限清单；可扩展 Agent 工具、页面、设置、输入框读数、结构化故事读取 / 提案与 Provider 凭据读取；**设置 → Agent 技能** 可安装 ZIP、查看 / 新建 / 编辑 / 卸载项目级技能；点击卡片进入详情；内置写作技能与项目级技能目录 | [使用指南：插件与技能](docs/guide/plugins.md) |
-| 在桌面端写作 | Electron 壳、工作区选择、Python sidecar 生命周期与安装器；当前为未签名内测构建 | [使用指南：桌面端](docs/guide/desktop.md) |
+| 在桌面端写作 | Electron 壳、工作区选择、Python sidecar 生命周期、macOS 中文应用菜单 / 原生编辑右键菜单、DMG 拖拽布局与 NSIS 带版本号安装包；默认未签名 / ad-hoc 签名 | [使用指南：桌面端](docs/guide/desktop.md) |
 | 备份、升级与恢复 | 项目 ZIP 备份与恢复；`diagnose` / `preflight` / `upgrade` 生成新 vault 与预升级 SQLite 快照，源 vault 保持不变 | [使用指南：备份、升级与恢复](docs/guide/backup-upgrade.md) |
 
 ## 作者始终掌控
@@ -130,9 +133,9 @@ Agent 运行时不是藏在 `backend/` 里的黑盒，而是独立的 MIT 项目
 - **受管上下文**：完整对话与模型请求视图分离，按依赖选择历史、预算与输出引用，支持有界摘要。
 - **技能、计划与任务**：按需加载技能；已批准的计划/DAG；持久任务编排、父子任务、共享预算与步骤上下文。
 - **可选 MCP 与扩展包**：stdio / Streamable HTTP MCP 客户端；显式绑定的工具/技能/MCP 扩展包；只读诊断与离线任务评测。
-- **基础包零第三方运行时依赖**：Python 3.10+，当前 `0.6.0a1` alpha；可选适配器按需安装。
+- **基础包零第三方运行时依赖**：Python 3.10+，本仓库钉定 `0.8.0a1` alpha；可选适配器按需安装。
 
-本仓库通过 `vendor/harness/` 固定发行物接入（`pyproject.toml` 钉 `yanxu-harness==0.6.0a1`），`packages/agent-harness/` 保留源码与 MIT 许可。宿主（砚叙故事台）负责身份、权限、业务数据、审批与 Story Commit 边界；Harness 负责循环、消息、流、队列、取消与恢复。使用说明见 [Agent 与授权](docs/guide/README.md#agent-与授权)；开发边界见 [Agent Core 行为合同](docs/architecture/agent-core-contract.md)。
+本仓库通过 `vendor/harness/` 固定发行物接入（`pyproject.toml` 钉 `yanxu-harness==0.8.0a1`），`packages/agent-harness/` 保留对应参考源码与 MIT 许可。宿主（砚叙故事台）负责身份、权限、业务数据、审批与 Story Commit 边界；Harness 负责循环、消息、流、队列、取消与恢复。使用说明见 [Agent 与授权](docs/guide/README.md#agent-与授权)；开发边界见 [Agent Core 行为合同](docs/architecture/agent-core-contract.md)。
 
 > 想单独使用或嵌入自己的 Python 应用：<https://github.com/SZWzz/yanxu-harness>
 
@@ -220,25 +223,26 @@ Docker Compose 把宿主机 `${STORYIDE_PORT:-8765}` 映射到容器内 `8000`�
 
 没有该 extra，或设置 `STORYIDE_RAG_BACKEND=python` 时，同一批普通表由 Python 回退打分；设置页会显示基础模式与原因，不会声称已启用原生加速。`sqlite-vec` 固定为 `0.1.9`。
 
-### 桌面内测构建
+### 桌面构建与打包
 
 桌面壳运行同一工作区与同一 `backend.main:app`，增加工作区选择、Python sidecar 生命周期与安装器。Electron 依赖在 `desktop/`，不进入 `frontend/package.json`。
 
 - 首次启动会先要求确认一个全局工作区根目录（默认 `~/Documents/Yanxu Story`），确认前不创建目录、不启动后端；取消则停留在启动页，不回退到 `./data`。选择已有 `.storyide` 的文件夹会按原样打开；之后换位置只切换工作区，不搬迁、不复制、不删除旧数据。
+- 跨平台构建矩阵在 [.github/workflows/desktop-installers.yml](.github/workflows/desktop-installers.yml)（`workflow_dispatch` 手动触发，支持 `artifact` 与草稿预发布 `draft_release` 两种上传模式）：macOS `arm64` / `x64`（`.dmg` + `.zip`）、Windows `x64`（NSIS 向导式安装包 + `.zip`）、Linux `x64`（便携 `.zip`）。
 
 ```bash
 npm --prefix desktop install
-npm --prefix desktop test          # shell 单测 + sidecar 生命周期
+npm --prefix desktop test          # shell 单测 + sidecar 生命周期 + 打包契约
 npm --prefix desktop start         # 开发模式（使用 .venv/bin/python）
 
 python scripts/vendor_assets.py && npm --prefix frontend run build
 python -m pip install -r desktop/requirements-sidecar.txt
 python desktop/scripts/build-sidecar.py --clean
 python desktop/scripts/smoke-sidecar.py
-npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS YanxuStorySetup.exe
+npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS Yanxu-Story-<version>-win32-<arch>-Setup.exe
 ```
 
-当前产物是 **unsigned test build**：macOS Gatekeeper 与 Windows SmartScreen 会提示；公开分发前需要补签名/公证。使用说明见 [桌面端](docs/guide/README.md#桌面端)；状态、产物哈希与未验证项见 [桌面进度](docs/implementation/electron-desktop-progress.md)。
+默认产物未带正式签名（macOS 使用 `ad-hoc` 签名保证 bundle 自洽，Gatekeeper 与 Windows SmartScreen 会提示）。macOS 如需正式签名与公证，可注入 `MAC_CODESIGN_IDENTITY` 及完整公证凭据（`APPLE_API_KEY` + `APPLE_API_KEY_ID`、Apple ID 或 `APPLE_KEYCHAIN_PROFILE`），打包脚本会自动切换为 `@electron/osx-sign` 由内向外签名（无 `--deep`）与 `@electron/notarize`。使用说明见 [桌面端](docs/guide/desktop.md)；历史记录与未验证项见 [桌面进度](docs/implementation/electron-desktop-progress.md)。
 
 ## 功能预览
 
@@ -345,8 +349,10 @@ npm --prefix desktop test
 
 ## 已知限制
 
-- 当前是开发中版本（`0.6.3a2`），接口、数据形状与界面仍可能变化；升级前请备份 vault。
-- 桌面安装包是未签名内测构建，尚无公开下载；macOS/Windows 会提示未验证开发者。
+- 当前是 pre-1.0 版本（`0.6.3a2`），接口、数据形状与界面仍可能变化；升级前请备份 vault。
+- 默认构建的桌面安装包未做正式签名与公证（macOS 为 ad-hoc 签名，尚未接入正式证书）；macOS/Windows 会提示未验证开发者。
+- Windows 下插件子进程 AppContainer 沙箱尚未完成，目前 Windows 上插件拒绝运行。
+- Linux 当前仅提供便携 `.zip` 发行格式（尚未提供 `.deb` / AppImage）。
 - Agent 生成质量取决于所配置的模型与服务；未配置模型时仍可编辑、整理资料与交付，但不会产生模型生成内容。
 - 本地运行时按单 Uvicorn worker 设计；队列上限为全局 200、每项目 50、每 Agent 会话 32，执行 payload 上限 512 KiB；满队列返回 `429 capacity_exceeded`，过大 payload 返回 `413 payload_too_large`。
 - 账号服务、插件市场、认证与远程检索均为可选部署项；默认配置不启用它们。

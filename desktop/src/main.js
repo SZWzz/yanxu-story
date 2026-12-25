@@ -14,12 +14,13 @@
  * sandbox are on, and the only bridge is `preload.js`.
  */
 
-const { app, BrowserWindow, dialog, ipcMain, shell, nativeTheme } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, shell, nativeTheme } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 const { needsSwitchConfirmation, planBoot } = require('./boot-plan');
 const { CHANNELS, registerIpcHandlers } = require('./ipc');
+const { buildApplicationMenuTemplate, buildContextMenuTemplate } = require('./menu');
 const { desktopLayout } = require('./paths');
 const { SettingsStore, settingsPath } = require('./settings-store');
 const { SidecarSupervisor, sidecarEnvironment } = require('./sidecar');
@@ -46,6 +47,10 @@ let quitting = false;
 const SMOKE_WORKSPACE = String(process.env.YANXU_DESKTOP_SMOKE_WORKSPACE || '').trim();
 const SMOKE_RESULT = String(process.env.YANXU_DESKTOP_SMOKE_RESULT || '').trim();
 const IS_SMOKE = Boolean(SMOKE_WORKSPACE);
+
+if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
+  app.setAppUserModelId('com.yanxustory.desktop');
+}
 
 if (process.env.YANXU_DESKTOP_USER_DATA) {
   // Keep smoke runs (and tests) away from the author's real userData.
@@ -155,9 +160,43 @@ function wireWindow(window) {
       log('navigation.refused', { url });
     }
   });
+  window.webContents.on('context-menu', (_event, params) => {
+    if (!Menu || typeof Menu.buildFromTemplate !== 'function') return;
+    const template = buildContextMenuTemplate(params, { webContents: window.webContents });
+    if (template.length > 0) Menu.buildFromTemplate(template).popup({ window });
+  });
   window.on('closed', () => {
     if (mainWindow === window) mainWindow = null;
   });
+}
+
+function setupApplicationMenu() {
+  if (process.platform === 'darwin' && typeof app.setAboutPanelOptions === 'function') {
+    app.setAboutPanelOptions({
+      applicationName: 'Yanxu Story',
+      applicationVersion: typeof app.getVersion === 'function' ? app.getVersion() : '',
+      copyright: 'Copyright © Yanxu Story contributors (AGPL-3.0-or-later)',
+    });
+  }
+  if (!Menu || typeof Menu.setApplicationMenu !== 'function') return;
+  const template = buildApplicationMenuTemplate({
+    platform: process.platform,
+    isPackaged: Boolean(app.isPackaged),
+    appName: typeof app.getName === 'function' ? app.getName() : 'Yanxu Story',
+    actions: {
+      switchWorkspace: () => switchWorkspace(),
+      revealWorkspace: () => revealWorkspace(),
+      restartServer: () => restartServer(),
+      openExternal: (url) => {
+        if (isExternalHttpUrl(url)) shell.openExternal(url);
+      },
+    },
+  });
+  if (template === null) {
+    Menu.setApplicationMenu(null);
+  } else {
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  }
 }
 
 function createWindow() {
@@ -169,7 +208,14 @@ function createWindow() {
     show: !IS_SMOKE,
     backgroundColor: windowBackground(),
     title: 'Yanxu Story',
-    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' } : {}),
+    ...(process.platform === 'darwin'
+      ? {
+          titleBarStyle: 'hiddenInset',
+          trafficLightPosition: { x: 14, y: 12 },
+        }
+      : {
+          autoHideMenuBar: true,
+        }),
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -459,6 +505,12 @@ async function retryBoot() {
   return { kind: ok ? 'started' : 'failed', status: snapshot() };
 }
 
+async function revealWorkspace() {
+  if (!status.workspaceRoot) return { kind: 'no-workspace' };
+  const error = await shell.openPath(status.workspaceRoot);
+  return error ? { kind: 'failed', detail: error } : { kind: 'opened' };
+}
+
 function registerHandlers() {
   registerIpcHandlers({
     ipcMain,
@@ -474,11 +526,7 @@ function registerHandlers() {
       switchWorkspace,
       restartServer,
       retryBoot,
-      revealWorkspace: async () => {
-        if (!status.workspaceRoot) return { kind: 'no-workspace' };
-        const error = await shell.openPath(status.workspaceRoot);
-        return error ? { kind: 'failed', detail: error } : { kind: 'opened' };
-      },
+      revealWorkspace,
       quit: () => {
         app.quit();
         return { kind: 'quitting' };
@@ -526,6 +574,7 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
+    setupApplicationMenu();
     createWindow();
     boot().catch((error) => {
       log('boot.failed', { message: error && error.message });

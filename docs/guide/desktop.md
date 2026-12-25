@@ -15,7 +15,7 @@
 - 桌面应用启动页：选择工作区位置、使用这个文件夹、选择其他文件夹、切换工作区。
 - 工作区就绪后进入与浏览器版相同的工作区：首页、文稿、故事资料、图谱、蓝图、交付、设置。
 - **设置 → 工作区**：查看工作区位置、备份年龄、服务状态。
-- 安装包：macOS `.dmg` / `.zip`；Windows NSIS `YanxuStorySetup.exe`；Linux x64 ZIP（按实际构建记录）。
+- 安装包：macOS `.dmg` / `.zip`；Windows NSIS `Yanxu-Story-<version>-win32-<arch>-Setup.exe`；Linux x64 ZIP（按实际构建记录）。
 
 ## 首次启动
 
@@ -58,7 +58,7 @@ python scripts/vendor_assets.py && npm --prefix frontend run build
 python -m pip install -r desktop/requirements-sidecar.txt
 python desktop/scripts/build-sidecar.py --clean
 python desktop/scripts/smoke-sidecar.py
-npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS YanxuStorySetup.exe
+npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS Yanxu-Story-<version>-win32-<arch>-Setup.exe
 ```
 
 状态、产物哈希与未验证项见 [桌面进度](../implementation/electron-desktop-progress.md)；三端打包记录见 [三端打包记录](../implementation/desktop-alpha-2026-11-04.md)。

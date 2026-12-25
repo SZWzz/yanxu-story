@@ -1084,7 +1084,7 @@
     "provider_minimax": "MiniMax",
     "provider_grok": "Grok / xAI",
     "provider_endpoint_note": "Official compatible endpoints and recommended models are prefilled; you can replace them with a proxy or custom model.",
-    "provider_opencode_go_note": "OpenCode Go requests include a StoryIDE User-Agent and stable session identifier for routing and prompt caching.",
+    "provider_opencode_go_note": "OpenCode Go requests include a Yanxu Story User-Agent and stable session identifier for routing and prompt caching.",
     "provider_command_code_note": "Command Code uses its official OpenAI-compatible Provider API; live model and context metadata can be fetched.",
     "refresh_models": "Fetch models",
     "models_refreshing": "Fetching…",

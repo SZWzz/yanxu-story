@@ -46,11 +46,12 @@ references only and must not be restored as parallel runtimes.
   `/api/config` and that `.storyide` lands in the chosen vault). PyInstaller cannot cross-compile, so the interpreter
   you run it with decides the architecture; `desktop/forge.config.js#hooks.packageAfterCopy` refuses a mismatched sidecar.
 - Desktop installers: `npm --prefix frontend run build && npm --prefix desktop run make -- --arch=arm64|x64`.
-  DMG only on macOS; Windows ships an assisted NSIS installer (`desktop/out/make/YanxuStorySetup.exe`, built by
-  `electron-forge-maker-nsis`, which downloads its own `makensis` and therefore also runs on macOS/Linux). The
-  unpacked `desktop/out/Yanxu Story-win32-x64/Yanxu Story.exe` is an intermediate, never the deliverable. The plan's
-  cross-platform matrix lives in `.github/workflows/desktop-installers.yml`. Every artifact is an unsigned test build
-  until signing/nonarization is wired up.
+  DMG only on macOS (custom drag-to-Applications layout); Windows ships an assisted NSIS installer
+  (`desktop/out/make/Yanxu-Story-<version>-win32-<arch>-Setup.exe`, built by `electron-forge-maker-nsis`, which
+  downloads its own `makensis` and therefore also runs on macOS/Linux). The unpacked
+  `desktop/out/Yanxu Story-win32-x64/Yanxu Story.exe` is an intermediate, never the deliverable. The plan's
+  cross-platform matrix lives in `.github/workflows/desktop-installers.yml`. Every artifact is an unsigned / ad-hoc
+  test build unless `MAC_CODESIGN_IDENTITY` (plus notarization credentials) is supplied.
 - Tauri/Rust: not part of this build. `frontend/src-tauri` does not exist, so there is no `cargo fmt --check` gate to run;
   the Tauri ADR is superseded by `docs/architecture/adr-0.6.0-electron-desktop-shell.md`.
 

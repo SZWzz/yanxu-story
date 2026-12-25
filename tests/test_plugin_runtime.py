@@ -287,3 +287,55 @@ def test_plugin_settings_arrive_as_ctx_config_in_the_worker(unsandboxed, tmp_pat
         assert base64.b64decode(response["body"]) == b'{"enabled":true}'
     finally:
         process.stop()
+
+
+def test_windows_worker_launch_passes_create_no_window(monkeypatch, tmp_path):
+    import backend.plugin_sandbox.runtime as runtime
+
+    captured = {}
+
+    class _FakeStream:
+        def readline(self, _limit=-1):
+            return ""
+
+        def __iter__(self):
+            return iter(())
+
+        def write(self, _text):
+            return 0
+
+        def flush(self):
+            return None
+
+        def close(self):
+            return None
+
+    class _FakePopen:
+        def __init__(self, command, **kwargs):
+            captured["command"] = command
+            captured["kwargs"] = kwargs
+            self.stdin = _FakeStream()
+            self.stdout = _FakeStream()
+            self.stderr = _FakeStream()
+            self.pid = 99999
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            return None
+
+    monkeypatch.setattr(runtime.os, "name", "nt")
+    monkeypatch.setattr(runtime.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(runtime, "build_launch", lambda **_kw: ["python", "worker.py"])
+    monkeypatch.setattr(runtime.subprocess, "Popen", _FakePopen)
+
+    process = _process(tmp_path)
+    monkeypatch.setattr(process, "_request", lambda *_a, **_kw: {"ok": True})
+    process.start()
+    assert captured["kwargs"].get("creationflags") == 0x08000000
+    assert captured["kwargs"].get("start_new_session") is False
+    assert captured["kwargs"].get("preexec_fn") is None

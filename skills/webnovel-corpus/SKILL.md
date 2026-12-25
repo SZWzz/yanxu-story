@@ -10,7 +10,7 @@ allowed-tools:
   - write_file
   - run_bash
 metadata:
-  author: StoryIDE
+  author: Yanxu Story
   version: "1.1"
 ---
 

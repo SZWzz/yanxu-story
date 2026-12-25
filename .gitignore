@@ -119,3 +119,6 @@ frontend/vendor/source-han/
 # Installed plugin packages and per-plugin venvs/storage (local runtime state).
 plugins/packages/
 plugins/data/
+
+# Frontend build staleness digest (kept outside frontend/dist so it is never shipped).
+frontend/.src-digest.json

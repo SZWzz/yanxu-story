@@ -65,6 +65,10 @@ export function isDesktopShell(): boolean {
   return desktopBridge() !== null;
 }
 
+export function isMacDesktopShell(): boolean {
+  return desktopBridge()?.platform === 'darwin';
+}
+
 /** Human-readable phase labels; every phase is a state, never a silent spinner. */
 export function desktopPhaseLabel(phase: DesktopPhase): string {
   switch (phase) {

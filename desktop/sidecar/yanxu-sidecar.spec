@@ -23,25 +23,82 @@ if not (FRONTEND_DIST / "index.html").is_file():
     )
 
 # Only read-only application resources. A vault, provider credentials, model
-# weights and the developer's config never belong here.
+# weights, developer state, tests, and host-installed plugins never belong here.
+_SKIP_CACHE_DIRS = frozenset({"__pycache__"})
+_SKIP_NOISE_NAMES = frozenset({".DS_Store", "Thumbs.db"})
+_SKIP_NOISE_SUFFIXES = (".pyc", ".pyo", ".pyd")
+
+
+def _collect_tree(
+    source_root: Path,
+    dest_root: str,
+    *,
+    skip_dirs: frozenset[str] = frozenset(),
+    skip_names: frozenset[str] = frozenset(),
+    skip_suffixes: tuple[str, ...] = (),
+) -> list[tuple[str, str]]:
+    """Collect files from `source_root` into `dest_root` while filtering noise."""
+    excluded_dirs = _SKIP_CACHE_DIRS | skip_dirs
+    excluded_names = _SKIP_NOISE_NAMES | skip_names
+    excluded_suffixes = _SKIP_NOISE_SUFFIXES + skip_suffixes
+    entries: list[tuple[str, str]] = []
+    for root, dirs, files in os.walk(source_root):
+        dirs[:] = sorted(d for d in dirs if d not in excluded_dirs)
+        rel_dir = Path(root).relative_to(source_root)
+        target_dir = dest_root if rel_dir == Path(".") else f"{dest_root}/{rel_dir.as_posix()}"
+        for filename in sorted(files):
+            if filename in excluded_names or filename.endswith(excluded_suffixes):
+                continue
+            entries.append((str(Path(root) / filename), target_dir))
+    return entries
+
+
+def _collect_top_level_licenses(source_root: Path, dest_root: str) -> list[tuple[str, str]]:
+    """Ship only top-level notice files, matching `/api/licenses` and README.md."""
+    excluded = frozenset({"README.md"}) | _SKIP_NOISE_NAMES
+    return [
+        (str(path), dest_root)
+        for path in sorted(source_root.iterdir(), key=lambda item: item.name)
+        if path.is_file() and not path.name.startswith(".") and path.name not in excluded
+    ]
+
+
+def _clean_metadata(dist_name: str) -> list[tuple[str, str]]:
+    """Keep distribution metadata for version checks while dropping build-machine paths."""
+    return [
+        (src, dest)
+        for src, dest in copy_metadata(dist_name)
+        if Path(src).name != "direct_url.json"
+    ]
+
+
 datas = [
-    (str(FRONTEND_DIST), "frontend/dist"),
+    *_collect_tree(
+        FRONTEND_DIST,
+        "frontend/dist",
+        skip_names=frozenset({".src-digest.json"}),
+    ),
     (str(REPO_ROOT / "themes"), "themes"),
     (str(REPO_ROOT / "locales"), "locales"),
-    (str(REPO_ROOT / "plugins"), "plugins"),
-    (str(REPO_ROOT / "skills"), "skills"),
+    *_collect_tree(
+        REPO_ROOT / "skills",
+        "skills",
+        skip_dirs=frozenset({"tests"}),
+        skip_names=frozenset({"historical-signin-report.json"}),
+    ),
     (str(REPO_ROOT / "config.yaml"), "."),
     (str(REPO_ROOT / "VERSION"), "."),
     # 项目许可与第三方组件许可全文必须随安装包分发；`/api/licenses` 从
     # `resource_root()/docs/licenses` 读，冻结包里就是 `_internal/docs/licenses`。
+    # 只收顶层 notices，排除维护者索引 README.md 与 historical/ 历史条目。
     (str(REPO_ROOT / "LICENSE"), "."),
-    (str(REPO_ROOT / "docs" / "licenses"), "docs/licenses"),
+    *_collect_top_level_licenses(REPO_ROOT / "docs" / "licenses", "docs/licenses"),
 ]
 datas += collect_data_files("yanxu_harness")
 # HUP-17：宿主启动时用 importlib.metadata 核对已验收的 harness 版本。冻结包默认不带
 # dist-info，冻结后每次 CoreHarness 构造都会报“没有安装”；把元数据一起打进去，版本门在
-# 打包产物里仍然有效（不是把门关掉）。
-datas += copy_metadata("yanxu-harness")
+# 打包产物里仍然有效（不是把门关掉），但剔除含构建机绝对路径的 direct_url.json。
+datas += _clean_metadata("yanxu-harness")
 
 hiddenimports = (
     collect_submodules("backend")

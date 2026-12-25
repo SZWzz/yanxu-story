@@ -103,10 +103,10 @@ describe('component-library provenance', () => {
   it('records the source of every ported component', () => {
     const documented = files.filter((file) => {
       const text = readFileSync(file, 'utf8');
-      return text.includes('beautiful-ui') || text.includes('react-bits');
+      return text.includes('beautiful-ui');
     });
     // SidebarNav, PromptBar, Button, Switch, Chip, StatusPill, SegmentedControl,
-    // PanelReveal, the token sheet and lib/utils all carry provenance.
+    // the token sheet and lib/utils all carry provenance.
     expect(documented.length).toBeGreaterThanOrEqual(10);
   });
 

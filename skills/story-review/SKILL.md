@@ -15,7 +15,7 @@ allowed-tools:
   - read_document
   - write_file
 metadata:
-  author: StoryIDE
+  author: Yanxu Story
   version: "1.1"
   adapted_from: oh-story-claudecode 0.8.5
   source: https://github.com/zenstory-ai/oh-story-claudecode

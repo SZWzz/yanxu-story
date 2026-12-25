@@ -16,10 +16,15 @@ async function main() {
   const executablePath = path.resolve(process.argv[index + 1]);
   if (process.platform === 'darwin') {
     const contents = path.resolve(path.dirname(executablePath), '..');
-    const iconName = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleIconFile', 'raw', path.join(contents, 'Info.plist')], { encoding: 'utf8' }).trim();
+    const plistPath = path.join(contents, 'Info.plist');
+    const iconName = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleIconFile', 'raw', plistPath], { encoding: 'utf8' }).trim();
     const expected = fs.readFileSync(path.resolve(__dirname, '../assets/icon.icns'));
     const digest = (value) => createHash('sha256').update(value).digest('hex');
     assert.equal(digest(fs.readFileSync(path.join(contents, 'Resources', iconName))), digest(expected), 'Packaged app must contain the project icon, not the Electron default');
+    const minOs = execFileSync('/usr/bin/plutil', ['-extract', 'LSMinimumSystemVersion', 'raw', plistPath], { encoding: 'utf8' }).trim();
+    assert.ok(minOs.length > 0, 'Info.plist must declare LSMinimumSystemVersion');
+    const localizations = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleLocalizations', 'json', '-o', '-', plistPath], { encoding: 'utf8' });
+    assert.ok(JSON.parse(localizations).includes('zh_CN'), 'Info.plist CFBundleLocalizations must include zh_CN');
   }
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yanxu-first-run-'));
   const userData = path.join(root, 'user-data');
@@ -44,6 +49,31 @@ async function main() {
     const first = await page.evaluate(() => window.yanxuDesktop.getStatus());
     assert.equal(first.phase, 'first-run');
     assert.equal(first.isPackaged, true);
+    const menuSummary = await app.evaluate(({ Menu }) => {
+      const appMenu = Menu.getApplicationMenu();
+      if (!appMenu) return null;
+      const collectLabels = (items) => items.flatMap((item) => [
+        item.label || '',
+        ...(item.submenu ? collectLabels(item.submenu.items) : []),
+      ]);
+      return {
+        topLabels: appMenu.items.map((item) => item.label),
+        allLabels: collectLabels(appMenu.items),
+      };
+    });
+    if (process.platform === 'darwin') {
+      assert.ok(menuSummary, 'macOS must keep an application menu for editing shortcuts');
+      for (const label of ['文件', '编辑', '视图', '窗口', '帮助']) {
+        assert.ok(menuSummary.topLabels.includes(label), `macOS menu missing ${label}`);
+      }
+      assert.equal(
+        menuSummary.allLabels.some((label) => /Learn More|Toggle Developer Tools/i.test(label)),
+        false,
+        'packaged menu must not expose Learn More or Toggle Developer Tools',
+      );
+    } else {
+      assert.equal(menuSummary, null, 'Windows/Linux packaged builds must hide the default application menu bar');
+    }
     await page.getByRole('heading', { name: '为作品选一个位置', exact: true }).waitFor();
     assert.equal(fs.existsSync(path.join(userData, 'desktop-settings.json')), false);
     assert.equal(fs.existsSync(path.join(workspace, '.storyide')), false);

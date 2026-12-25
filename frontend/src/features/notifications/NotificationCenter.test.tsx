@@ -1,9 +1,13 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NotificationCenter } from './NotificationCenter';
+import type { DesktopBridge } from '../../services/desktop';
 import type { NotificationItem } from '../../services/notifications';
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  delete window.yanxuDesktop;
+});
 
 function item(overrides: Partial<NotificationItem> = {}): NotificationItem {
   return {
@@ -84,5 +88,38 @@ describe('NotificationCenter', () => {
     renderCenter({ notifications: [], unreadCount: 0, error: 'HTTP 503' });
     expect(screen.getByRole('alert').textContent).toContain('HTTP 503');
     expect(screen.queryByText('还没有通知')).toBeNull();
+  });
+
+  it('starts below the macOS desktop titlebar strip so traffic lights stay uncovered', () => {
+    renderCenter();
+    const browserOverlay = screen.getByRole('dialog', { name: '通知' }).parentElement!;
+    expect(browserOverlay.className).toContain('inset-0');
+    expect(browserOverlay.className).not.toContain('top-9');
+
+    cleanup();
+    window.yanxuDesktop = {
+      isDesktop: true,
+      platform: 'win32',
+      getStatus: async () => ({ phase: 'ready', platform: 'win32' }),
+      onStatus: () => () => {},
+    } as unknown as DesktopBridge;
+    renderCenter();
+    const winOverlay = screen.getByRole('dialog', { name: '通知' }).parentElement!;
+    expect(winOverlay.className).toContain('inset-0');
+    expect(winOverlay.className).not.toContain('top-9');
+
+    cleanup();
+    window.yanxuDesktop = {
+      isDesktop: true,
+      platform: 'darwin',
+      getStatus: async () => ({ phase: 'ready', platform: 'darwin' }),
+      onStatus: () => () => {},
+    } as unknown as DesktopBridge;
+    renderCenter();
+    const macDialog = screen.getByRole('dialog', { name: '通知' });
+    const macOverlay = macDialog.parentElement!;
+    expect(macOverlay.className).toContain('top-9');
+    expect(macOverlay.className).not.toContain('inset-0');
+    expect(macDialog.className).toContain('border-t');
   });
 });

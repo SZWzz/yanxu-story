@@ -16,7 +16,7 @@ allowed-tools:
   - read_document
   - ask_user_question
 metadata:
-  author: StoryIDE
+  author: Yanxu Story
   version: "1.1"
   compatibility: 适用于 StoryIDE 对话；需要项目上下文时用现有读取工具，写入不在此技能范围。
 ---

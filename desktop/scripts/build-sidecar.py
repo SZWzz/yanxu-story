@@ -77,12 +77,23 @@ def _write_build_info(output: Path, *, version: str) -> None:
             "frontend/dist",
             "themes",
             "locales",
-            "plugins",
             "skills",
             "config.yaml",
             "VERSION",
         ],
-        "excludes": ["data/", "vaults", "provider credentials", "model weights"],
+        "excludes": [
+            "data/",
+            "plugins/",
+            "vaults",
+            "provider credentials",
+            "model weights",
+            ".src-digest.json",
+            "direct_url.json",
+            "docs/licenses/README.md",
+            "docs/licenses/historical/",
+            "skills/**/tests/",
+            "__pycache__/",
+        ],
     }
     (output / "build-info.json").write_text(
         json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

@@ -23,3 +23,11 @@ frontend/vendor/
 frontend/node_modules/
 frontend/.agent-build/
 frontend/agent-react.js
+frontend/.src-digest.json
+
+# Keep host plugin state and development sources out of the build context
+plugins/data/
+plugins/packages/
+plugins/plugin_config.json
+plugins/packages-src/
+plugins/contrib/

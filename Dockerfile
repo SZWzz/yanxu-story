@@ -84,7 +84,7 @@ RUN if [ "$INSTALL_MCP_EXTRA" = "true" ]; then \
 RUN find /install -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true && \
     find /install -type f -name "*.pyc" -delete 2>/dev/null || true && \
     find /install -type d -name "tests" -exec rm -rf {} + 2>/dev/null || true && \
-    find /install -type d -name "*.dist-info" -exec rm -rf {}/RECORD {} + 2>/dev/null || true
+    find /install -type d -name "*.dist-info" -exec rm -rf {}/RECORD {}/direct_url.json {} + 2>/dev/null || true
 
 # Stage 5: Final runtime image
 FROM python:3.11-slim
@@ -107,6 +107,7 @@ COPY --from=builder /install /usr/local
 # The backend serves exactly this directory: resolve_static_root() points at
 # frontend/dist, so shipping the sources alongside it would not make them live.
 COPY --from=frontend /build/frontend/dist ./frontend/dist
+RUN rm -f ./frontend/dist/.src-digest.json
 
 # Browser libraries, with their licence texts and notices
 COPY --from=vendor /vendor ./frontend/dist/vendor
@@ -120,14 +121,14 @@ COPY VERSION .
 # the project's AGPL license and all third-party notices.
 COPY LICENSE .
 COPY docs/licenses ./docs/licenses
+RUN rm -rf ./docs/licenses/README.md ./docs/licenses/historical
 COPY run.py .
 COPY pyproject.toml .
-COPY plugins ./plugins
 COPY themes ./themes
 COPY locales ./locales
 
-# Create data directory
-RUN mkdir -p data
+# Create runtime directories (never bake host plugins/ state or dev sources into the image)
+RUN mkdir -p data plugins
 
 # Expose port (default, can be overridden)
 EXPOSE 8000

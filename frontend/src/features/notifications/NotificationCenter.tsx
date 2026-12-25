@@ -2,6 +2,7 @@ import { Bell, Check, Refresh, Trash, Xmark } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
 import { updatedLabel } from '../../lib/time';
 import { cn } from '../../lib/utils';
+import { isMacDesktopShell } from '../../services/desktop';
 import type { NotificationItem, NotificationTone } from '../../services/notifications';
 
 export type NotificationFilter = 'all' | 'unread';
@@ -44,11 +45,13 @@ export function NotificationCenter({
   side?: 'left' | 'right';
 }) {
   const visible = filter === 'unread' ? notifications.filter(item => !item.read) : notifications;
+  const macDesktop = isMacDesktopShell();
   return (
     <div
       role="presentation"
       className={cn(
-        'fixed inset-0 z-50 flex bg-scrim animate-[fade-in_150ms_var(--ease-out-strong)]',
+        'fixed z-50 flex bg-scrim animate-[fade-in_150ms_var(--ease-out-strong)]',
+        macDesktop ? 'inset-x-0 bottom-0 top-9' : 'inset-0',
         side === 'left' ? 'justify-start' : 'justify-end',
       )}
       onClick={(event) => {
@@ -62,6 +65,7 @@ export function NotificationCenter({
         data-side={side}
         className={cn(
           'flex h-full w-full max-w-[440px] flex-col border-line bg-surface text-ink shadow-overlay',
+          macDesktop && 'border-t',
           side === 'left' ? 'border-r' : 'border-l',
         )}
       >

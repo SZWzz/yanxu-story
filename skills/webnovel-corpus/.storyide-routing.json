@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "skill_fingerprint": "8e5513c3e34af59f02768fe98f2d43792abcb00762b7a4d47297c706f1c4e373",
+  "skill_fingerprint": "6cf8d8ea712765586bdb3297e8e37793e71c0cfae448224b9108fe6ddb7885ba",
   "category": "workspace",
   "category_description": "项目文件、代码、文档与本地工作区操作",
   "when_to_use": [

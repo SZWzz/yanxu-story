@@ -34,36 +34,39 @@
 
 Yanxu Story is built for authors working on long-form fiction. Markdown manuscripts stay readable and editable as the source of truth, while characters, places, world rules, relationships, facts, story threads and events live in inspectable, recoverable structured story state. The Agent can research, plan, draft, review and revise with you, but generated text stays in the conversation or in reviewable candidates until you explicitly authorize a write to the manuscript or canon.
 
-**Running from source and Docker Compose are the reproducible entry points today. The desktop app is currently an unsigned internal test build and has no public download.** The default configuration is local-first and sign-in free, with no account service or plugin market required; models use your own configuration, and retrieval and local models are optional.
+**Running from source and Docker Compose are the out-of-the-box entry points today. The desktop app provides a cross-platform Electron shell and GitHub Actions build workflow (unsigned / ad-hoc signed internal builds by default; formal release signing and notarization credentials are not wired yet).** The default configuration is local-first and sign-in free, with no account service or plugin market required; models use your own configuration, and retrieval and local models are optional.
 
 [Status](#status) · [What it can do](#what-it-can-do) · [The author stays in control](#the-author-stays-in-control) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Feature preview](#feature-preview) · [Documentation](#documentation) · [Contributing](#contributing)
 
 ## Status
 
-The current repository version is **`0.6.3a2`** (in development). Desktop installers are **unsigned internal test builds** and are not publicly downloadable yet; running from source and Docker Compose are the reproducible entry points.
+The current repository version is **`0.6.3a2`** (initial public open-source baseline; still pre-1.0, so back up your vault before upgrading). Desktop packaging configs and CI workflows cover macOS (`arm64` / `x64`), Windows (`x64`) and Linux (`x64` portable ZIP) as unsigned / ad-hoc signed internal builds; running from source and Docker Compose are the most direct reproducible entry points.
 
 Recent progress:
 
+- **Desktop shell polish & cross-platform packaging** (2026-12-25): localized macOS application menu (with workspace switching, reveal in Finder, restart local engine; DevTools and default Electron links removed in packaged builds), hidden default menu bar on Windows/Linux, native editor context menu with spell suggestions, macOS boot page drag strip and NotificationCenter traffic-light clearance; `win32metadata`, `Info.plist` (`LSMinimumSystemVersion: 12.0`, `CFBundleLocalizations: ['zh_CN', 'en']`), Windows `AppUserModelId` and `CREATE_NO_WINDOW` for plugin subprocesses; custom drag-to-Applications DMG layout (`640x400` + Retina `@2x`), versioned Windows NSIS installer names (`Yanxu-Story-<version>-win32-<arch>-Setup.exe`), and env-gated macOS Developer ID inside-out signing and notarization scaffolding (defaults to ad-hoc signing when no certificate is supplied).
+- **Long-form writing features** (2026-12-25): story-thread payoff windows, entity resource ledger, style compiler, analysis leak guard, chapter beats and blueprint branch sandbox.
+- **UI polish & open-source compliance** (2026-12-25): settings modernization (waves 1–3) and frontend polish; complete runtime third-party license notices (`docs/licenses/`); and tighter packaging hygiene (excluding local `plugins/`, `direct_url.json`, dev docs and build digests from sidecar, `app.asar` and Docker images).
+- **Agent runtime upgrade**: the pinned [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) distribution in `vendor/harness/` and `pyproject.toml` is now **`0.8.0a1`**.
 - **Local-first defaults** (2026-12-16): `identity.url` and `marketplace.url` are empty and `authentication.enabled: false`, so a fresh checkout opens directly into local writing. When no plugin market is configured, `.yxplugin` packages can be installed manually.
 - **Local generation model preset** (2026-12-16): **Local model (OpenAI-compatible)** (`local-openai`) defaults to `http://127.0.0.1:11434/v1` and `qwen2.5:14b`, with no API key required. Start a local OpenAI-compatible server first.
 - **License switched to AGPL-3.0-or-later** (2026-12-16): the root `LICENSE`, package metadata, Docker image, desktop sidecar and Settings → About page were updated together; third-party notices continue to ship with the package.
 - **Plugin platform** (2026-12-14): signed `.yxplugin` packages, an isolated child-process sandbox, a permission manifest, and install/upgrade/uninstall in Settings. The plugin market is not configured by default.
-- **Desktop internal test builds** (updated 2026-11-24): an Electron shell, workspace picker, Python sidecar lifecycle and installers. Current artifacts are unsigned and are not a public release.
 
 ## What it can do
 
 | What you want to do | How the workspace helps | Learn more |
 | --- | --- | --- |
 | Write and revise chapters | Markdown editing, preview, save, autosave, chapters and revisions; chapter tasks and review reports keep goals, people, references and draft state together | [User guide: Manuscripts and chapters](docs/guide/manuscripts.md) |
-| Maintain story materials | Characters, places, organizations, world rules, objects, terms, relationships, facts, story threads, events, profiles, timelines, graph and material library; materials and manuscript evidence can locate each other | [User guide: Story materials](docs/guide/story-materials.md) |
-| Plan the book and chapters | Book/chapter blueprints, versions, AI proposals and author adoption; adoption is separate from manuscript writes, and proposals never become canon automatically | [User guide: Blueprints](docs/guide/blueprints.md) |
+| Maintain story materials | Characters, places, organizations, world rules, objects, terms, relationships, facts, story threads and payoff windows, entity resource ledger, events, profiles, timelines, graph and material library; materials and manuscript evidence can locate each other | [User guide: Story materials](docs/guide/story-materials.md) |
+| Plan the book and chapters | Book/chapter blueprints, chapter beats, style compiler, branch sandbox, analysis leak guard, versions, AI proposals and author adoption; adoption is separate from manuscript writes, and proposals never become canon automatically | [User guide: Blueprints](docs/guide/blueprints.md) |
 | Deliver a finished manuscript | Markdown, HTML, EPUB and DOCX; preflight checks, delivery history and issue navigation | [User guide: Delivery](docs/guide/delivery.md) |
 | Create with an Agent | Sessions, streaming events, cancel/retry/resume, context preview, tool calls, plans, subtasks, long tasks, memory, goals, skills, MCP and local retrieval | [User guide: Agent and authorization](docs/guide/agent.md) |
 | Our own Agent runtime | Independent MIT project Yanxu Harness: durable execution, tool approvals, recovery backed by operation evidence, context budgets, skills, MCP, goals and extension packs; pinned distribution in this repo | [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) |
 | Control the Agent's write boundary | Request approval / Approve for me / Full access; high-risk operations keep a separate confirmation; canon changes create Story Commits, and generated text stays in the conversation or candidates | [The author stays in control](#the-author-stays-in-control) |
 | Retrieve story material | Lexical/hybrid retrieval, built-in local embedding and reranking, optional Qwen3 local advanced models, optional `sqlite-vec` acceleration, remote APIs | [User guide: Retrieval and local models](docs/guide/retrieval.md) |
 | Extend the workspace | Signed `.yxplugin` plugins, isolated child-process sandbox, permission manifest; extend Agent tools, pages, settings, composer readouts, structured story reads / proposals and provider credential access; **Settings → Agent skills** installs ZIP skill packages and manages project-level skills; click a card for details and uninstall project skills; a built-in writing skill and project-level skill directories | [User guide: Plugins and skills](docs/guide/plugins.md) |
-| Write on the desktop | Electron shell, workspace picker, Python sidecar lifecycle and installers; currently an unsigned internal test build | [User guide: Desktop](docs/guide/desktop.md) |
+| Write on the desktop | Electron shell, workspace picker, Python sidecar lifecycle, localized macOS menu / native editing context menu, drag-to-Applications DMG layout and versioned NSIS installers; unsigned / ad-hoc signed by default | [User guide: Desktop](docs/guide/desktop.md) |
 | Back up, upgrade and restore | Project ZIP backup and restore; `diagnose` / `preflight` / `upgrade` produce a new vault and a pre-upgrade SQLite snapshot while leaving the source vault untouched | [User guide: Backup, upgrade and restore](docs/guide/backup-upgrade.md) |
 
 ## The author stays in control
@@ -130,9 +133,9 @@ The Agent runtime is not a black box hidden in `backend/`; it is the independent
 - **Managed context**: the full transcript and the model request view are separate; history is selected by dependency, with budgets, output references and optional bounded summaries.
 - **Skills, plans and tasks**: on-demand skills; approved plans/DAGs; durable task orchestration, parent/child tasks, shared budgets and step context.
 - **Optional MCP and extension packs**: stdio / Streamable HTTP MCP clients; explicitly bound tool/skill/MCP extension packs; read-only diagnostics and offline task evaluation.
-- **Zero third-party runtime dependencies in the base package**: Python 3.10+, current `0.6.0a1` alpha; optional adapters are installed on demand.
+- **Zero third-party runtime dependencies in the base package**: Python 3.10+, pinned to `0.8.0a1` alpha in this repository; optional adapters are installed on demand.
 
-This repository pins the distribution through `vendor/harness/` (`pyproject.toml` pins `yanxu-harness==0.6.0a1`), and `packages/agent-harness/` keeps the source and MIT license. The host (Yanxu Story) owns identity, permissions, business data, approvals and Story Commit boundaries; the Harness owns the loop, messages, streams, queues, cancellation and recovery. See [Agent and authorization](docs/guide/README.en.md#agent-and-authorization) for usage and the [Agent Core contract](docs/architecture/agent-core-contract.md) for the development boundary.
+This repository pins the distribution through `vendor/harness/` (`pyproject.toml` pins `yanxu-harness==0.8.0a1`), and `packages/agent-harness/` keeps a reference source copy with its MIT license. The host (Yanxu Story) owns identity, permissions, business data, approvals and Story Commit boundaries; the Harness owns the loop, messages, streams, queues, cancellation and recovery. See [Agent and authorization](docs/guide/README.en.md#agent-and-authorization) for usage and the [Agent Core contract](docs/architecture/agent-core-contract.md) for the development boundary.
 
 > To use it standalone or embed it in your own Python application: <https://github.com/SZWzz/yanxu-harness>
 
@@ -220,25 +223,26 @@ Retrieval works with the base install: the index uses ordinary SQLite tables and
 
 Without the extra — or with `STORYIDE_RAG_BACKEND=python` — the same plain tables are scored by the Python fallback, and Settings shows the basic mode with a reason instead of claiming native acceleration. `sqlite-vec` is pinned to `0.1.9`.
 
-### Desktop internal test builds
+### Desktop builds and packaging
 
 The desktop shell runs the same workspace and the same `backend.main:app`, adding a workspace picker, Python sidecar lifecycle and installers. Electron dependencies live in `desktop/` and never enter `frontend/package.json`.
 
 - On first launch it asks for **one global workspace root** (default `~/Documents/Yanxu Story`) before creating any directory or starting the backend. Cancelling leaves the app on the boot page and does not fall back to `./data`. Choosing an existing folder with `.storyide` opens that vault as-is; changing the location later only switches workspaces and never moves, copies or deletes old data.
+- The cross-platform CI matrix lives in [.github/workflows/desktop-installers.yml](.github/workflows/desktop-installers.yml) (manual `workflow_dispatch`, supporting `artifact` and `draft_release` pre-release upload modes): macOS `arm64` / `x64` (`.dmg` + `.zip`), Windows `x64` (assisted NSIS installer + `.zip`), and Linux `x64` (portable `.zip`).
 
 ```bash
 npm --prefix desktop install
-npm --prefix desktop test          # shell unit + sidecar lifecycle tests
+npm --prefix desktop test          # shell unit + sidecar lifecycle + packaging contract tests
 npm --prefix desktop start         # development mode (uses .venv/bin/python)
 
 python scripts/vendor_assets.py && npm --prefix frontend run build
 python -m pip install -r desktop/requirements-sidecar.txt
 python desktop/scripts/build-sidecar.py --clean
 python desktop/scripts/smoke-sidecar.py
-npm --prefix desktop run make      # macOS .dmg/.zip; Windows NSIS YanxuStorySetup.exe
+npm --prefix desktop run make      # macOS .dmg/.zip; Windows NSIS Yanxu-Story-<version>-win32-<arch>-Setup.exe
 ```
 
-Current artifacts are **unsigned test builds**: macOS Gatekeeper and Windows SmartScreen will warn. Public distribution still needs signing/notarization. See [Desktop](docs/guide/README.en.md#desktop) for usage; status, artifact hashes and unverified items are in [desktop progress](docs/implementation/electron-desktop-progress.md).
+Default builds are not formally signed (macOS uses `ad-hoc` signing for bundle integrity; Gatekeeper and Windows SmartScreen will warn). For macOS Developer ID signing and notarization, provide `MAC_CODESIGN_IDENTITY` plus complete notarization credentials (`APPLE_API_KEY` + `APPLE_API_KEY_ID`, Apple ID, or `APPLE_KEYCHAIN_PROFILE`); packaging automatically switches to inside-out `@electron/osx-sign` (no `--deep`) and `@electron/notarize`. See [Desktop](docs/guide/desktop.md) for usage; historical records and unverified items are in [desktop progress](docs/implementation/electron-desktop-progress.md).
 
 ## Feature preview
 
@@ -347,8 +351,10 @@ Third-party components keep their own licenses — see [docs/licenses/](docs/lic
 
 ## Known limitations
 
-- This is a development version (`0.6.3a2`); APIs, data shapes and UI may still change. Back up the vault before upgrading.
-- Desktop installers are unsigned internal test builds with no public download; macOS and Windows will warn about an unidentified developer.
+- This is a pre-1.0 release (`0.6.3a2`); APIs, data shapes and UI may still change. Back up the vault before upgrading.
+- Default desktop builds are not formally signed or notarized (macOS uses ad-hoc signing until Developer ID credentials are supplied); macOS and Windows will warn about an unidentified developer.
+- Windows AppContainer sandboxing for plugin subprocesses is not complete yet, so plugins currently refuse to run on Windows.
+- Linux currently ships as a portable `.zip` only (`.deb` / AppImage are not configured yet).
 - Agent output quality depends on the configured model and service. Without a model you can still edit, organize materials and deliver, but no model-generated content is produced.
 - The local runtime is designed for a single Uvicorn worker; queue limits are 200 globally, 50 per project and 32 per Agent session, and execution payloads are capped at 512 KiB. Full queues return `429 capacity_exceeded`; oversized payloads return `413 payload_too_large`.
 - The account service, plugin market, authentication and remote retrieval are optional deployment choices; the default configuration does not enable them.

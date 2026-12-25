@@ -97,16 +97,16 @@ authentication:
   login_max_attempts: 5
   login_lockout_seconds: 300
 
-  # Trusted gateway (yanxu-server). When true, the engine accepts identity ONLY from the
+  # Trusted reverse-proxy gateway. When true, the engine accepts identity ONLY from the
   # signed X-Storyide-User/Ts/Sig headers of a loopback reverse proxy, and refuses
   # cookie sessions. Requires `proxy_secret` (per-user, shared with the gateway).
   # Override via STORYIDE_TRUSTED_PROXY / STORYIDE_PROXY_SECRET.
   trusted_proxy: false
   proxy_secret: ""
 
-# Account service (yanxu-server "identity" role). When `url` is set, this workspace
-# requires a sign-in at that service before any request reaches project data, even
-# though `authentication.enabled` is false: the account is the identity.
+# Optional external account service. When `url` is set, this workspace requires
+# a sign-in at that service before any request reaches project data, even though
+# `authentication.enabled` is false: the account is the identity.
 #
 # The refresh token is stored encrypted in the user configuration directory (never in
 # this vault, a backup or an export); the access token stays in memory. If the account
@@ -127,12 +127,11 @@ identity:
   # Override via STORYIDE_IDENTITY_DEVICE_NAME.
   device_name: ""
 
-# 买断授权的**能力闸门**开关。默认 false：没有安装 license 时行为与免费档完全相同。
-# 校验是纯本地的 Ed25519（文件在用户配置目录，不在 vault）；与它配合的还有每项能力的
-# 默认关闭开关（例如 storage.agent_plans_enabled）：
-#   · 配置里**没写**那项开关 + 本机有有效 license → 视为开启（买断用户不必手改 config）；
-#   · 配置里**显式写** false → 仍是硬关（作者的明示优先）；
-#   · enforce=false → 闸门整体不生效（默认，这一版就是靠它做到"合入零变化"）。
+# Optional local license enforcement (Ed25519 signature verified offline from
+# the user configuration directory, never inside the vault).
+#   - Disabled by default (`enforce: false`): no license is required.
+#   - When enabled, features without an explicit config flag follow the license,
+#     while an explicit `false` in config always takes precedence.
 licensing:
   enforce: false
 

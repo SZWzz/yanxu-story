@@ -14,7 +14,12 @@ function loadMainHarness(options = {}) {
   const nativeRequire = createRequire(MAIN_PATH);
   const externalOpened = [];
   const windowOpenHandlers = [];
+  const webContentsListeners = new Map();
+  const menuCalls = [];
+  const aboutPanelCalls = [];
+  const appUserModelIds = [];
   const windows = [];
+  const windowOptions = [];
   const appListeners = new Map();
   let nextSenderId = 1;
 
@@ -63,7 +68,10 @@ function loadMainHarness(options = {}) {
         setWindowOpenHandler(fn) {
           windowOpenHandlers.push(fn);
         },
-        on() {},
+        on(event, fn) {
+          if (!webContentsListeners.has(event)) webContentsListeners.set(event, []);
+          webContentsListeners.get(event).push(fn);
+        },
       },
     };
     windows.push(win);
@@ -71,7 +79,8 @@ function loadMainHarness(options = {}) {
   }
 
   class FakeBrowserWindow {
-    constructor() {
+    constructor(opts) {
+      windowOptions.push(opts);
       return makeWindow();
     }
     static getAllWindows() {
@@ -81,7 +90,11 @@ function loadMainHarness(options = {}) {
 
   const electron = {
     app: {
-      isPackaged: false,
+      isPackaged: Boolean(options.isPackaged),
+      getName: () => options.appName || 'Yanxu Story',
+      getVersion: () => '0.6.3-a2',
+      setAppUserModelId: (id) => appUserModelIds.push(id),
+      setAboutPanelOptions: (opts) => aboutPanelCalls.push(opts),
       requestSingleInstanceLock: () => (options.singleInstanceLock !== undefined ? options.singleInstanceLock : false),
       getPath: (name) => (name === 'userData' ? '/tmp/yanxu-test-userdata' : '/tmp/yanxu-test-home'),
       setPath() {},
@@ -93,6 +106,10 @@ function loadMainHarness(options = {}) {
       quit() {},
     },
     BrowserWindow: FakeBrowserWindow,
+    Menu: {
+      buildFromTemplate: (template) => ({ template, popup(opts) { menuCalls.push({ type: 'popup', template, opts }); } }),
+      setApplicationMenu: (menu) => menuCalls.push({ type: 'set', menu }),
+    },
     dialog: {
       showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
       showMessageBox: async () => ({ response: 1 }),
@@ -143,7 +160,7 @@ function loadMainHarness(options = {}) {
       }
       return nativeRequire(name);
     },
-    process: { env: {}, platform: process.platform },
+    process: { env: {}, platform: options.platform || process.platform },
     __dirname: path.dirname(MAIN_PATH),
     console: { log() {}, error() {} },
     URL,
@@ -157,7 +174,12 @@ function loadMainHarness(options = {}) {
     electron,
     externalOpened,
     windowOpenHandlers,
+    webContentsListeners,
+    menuCalls,
+    aboutPanelCalls,
+    appUserModelIds,
     windows,
+    windowOptions,
     sidecarInstances,
     appListeners,
   };
@@ -244,4 +266,54 @@ test('activate reloads the current phase into a recreated window', async () => {
   }
   assert.equal(harness.windows.length, 1);
   assert.equal(harness.windows[0].loadedFiles.length, 1);
+});
+
+test('createWindow pins macOS traffic lights inside the hiddenInset titlebar', () => {
+  const mac = loadMainHarness({ platform: 'darwin' });
+  mac.context.createWindow();
+  assert.equal(mac.windowOptions[0].titleBarStyle, 'hiddenInset');
+  assert.equal(mac.windowOptions[0].trafficLightPosition.x, 14);
+  assert.equal(mac.windowOptions[0].trafficLightPosition.y, 12);
+
+  const win = loadMainHarness({ platform: 'win32' });
+  win.context.createWindow();
+  assert.equal(win.windowOptions[0].titleBarStyle, undefined);
+  assert.equal(win.windowOptions[0].trafficLightPosition, undefined);
+  assert.equal(win.windowOptions[0].autoHideMenuBar, true);
+});
+
+test('setupApplicationMenu installs localized macOS menu and clears menu bar on Windows and Linux', () => {
+  const mac = loadMainHarness({ platform: 'darwin', isPackaged: true });
+  mac.context.setupApplicationMenu();
+  const macSet = mac.menuCalls.find((entry) => entry.type === 'set');
+  assert.ok(macSet && macSet.menu);
+  assert.deepEqual(macSet.menu.template.map((item) => item.label), ['Yanxu Story', '文件', '编辑', '视图', '窗口', '帮助']);
+  assert.equal(mac.aboutPanelCalls.length, 1);
+  assert.equal(mac.aboutPanelCalls[0].applicationName, 'Yanxu Story');
+
+  const win = loadMainHarness({ platform: 'win32', isPackaged: true });
+  win.context.setupApplicationMenu();
+  assert.deepEqual(win.menuCalls.filter((entry) => entry.type === 'set').map((entry) => entry.menu), [null]);
+  assert.deepEqual(win.appUserModelIds, ['com.yanxustory.desktop']);
+
+  const linux = loadMainHarness({ platform: 'linux', isPackaged: true });
+  linux.context.setupApplicationMenu();
+  assert.deepEqual(linux.menuCalls.filter((entry) => entry.type === 'set').map((entry) => entry.menu), [null]);
+  assert.deepEqual(linux.appUserModelIds, []);
+});
+
+test('wireWindow pops up a native context menu only for editable inputs or non-empty selections', () => {
+  const harness = loadMainHarness({ platform: 'darwin' });
+  const win = harness.context.createWindow();
+  const handlers = harness.webContentsListeners.get('context-menu') || [];
+  assert.equal(handlers.length, 1);
+
+  handlers[0]({}, { isEditable: false, selectionText: '  ' });
+  assert.equal(harness.menuCalls.filter((entry) => entry.type === 'popup').length, 0);
+
+  handlers[0]({}, { isEditable: false, selectionText: 'hello' });
+  const popups = harness.menuCalls.filter((entry) => entry.type === 'popup');
+  assert.equal(popups.length, 1);
+  assert.equal(popups[0].opts.window, win);
+  assert.deepEqual(popups[0].template.map((item) => item.role), ['copy']);
 });

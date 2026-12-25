@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchAppConfig, type AppConfig } from './services/config';
+import { isMacDesktopShell } from './services/desktop';
 import { fetchIdentityStatus, type IdentityProbe } from './services/identity';
 import type { AccountStatus, AccountView } from './components/ui/AccountMenu';
 import { fetchProjectCatalog, invalidateProjectCatalog, type ProjectCatalog } from './services/projects';
@@ -412,8 +413,17 @@ export function App() {
     ? catalog?.projects.find((row) => row.id === projectId)?.name ?? '未命名项目'
     : state.config.name;
 
+  const macDesktop = isMacDesktopShell();
+
   return (
     <div className="flex h-dvh flex-col">
+    {macDesktop ? (
+      <div
+        data-testid="mac-titlebar-drag"
+        aria-hidden="true"
+        className="mac-titlebar-drag h-9 w-full shrink-0 bg-canvas"
+      />
+    ) : null}
     {identityNotice ? (
       <div
         role="status"
@@ -504,6 +514,9 @@ function CenterNotice({
 }) {
   return (
     <main className="grid min-h-dvh place-content-center gap-2 bg-canvas p-8 text-ink">
+      {isMacDesktopShell() ? (
+        <div aria-hidden="true" className="mac-titlebar-drag fixed inset-x-0 top-0 h-9" />
+      ) : null}
       <h1 className="text-display font-semibold">{title}</h1>
       <p className="max-w-[46ch] text-ui text-ink-2">{body}</p>
       {detail ? (

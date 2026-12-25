@@ -56,6 +56,11 @@ class VersionedStaticFiles(StaticFiles):
             return
         await super().check_config()
 
+    async def get_response(self, path: str, scope):
+        if Path(path).name == ".src-digest.json":
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        return await super().get_response(path, scope)
+
     def file_response(self, full_path, stat_result, scope, status_code=200):
         response = super().file_response(full_path, stat_result, scope, status_code)
         query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
