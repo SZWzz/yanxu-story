@@ -33,7 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14
+          - runner: macos-15
             arch: arm64
           - runner: macos-15-intel
             arch: x64
@@ -116,7 +116,9 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Install Python dependencies
+        shell: bash
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip setuptools wheel
           python scripts/build_harness_wheel.py --dest build/harness-wheelhouse
           python scripts/build_plugin_sdk_wheel.py --dest build/harness-wheelhouse

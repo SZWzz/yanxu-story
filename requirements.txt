@@ -11,7 +11,8 @@ markdown==3.5.1
 pypdf==6.20.0
 pyyaml==6.0.1
 aiofiles==23.2.1
-cryptography==41.0.7
+# `yanxu-plugin-sdk==0.2.0` 要求 cryptography>=42,<47；46.0.7 与本地开发/测试环境一致。
+cryptography==46.0.7
 bcrypt==4.1.2
 itsdangerous==2.1.2
 slowapi==0.1.9
