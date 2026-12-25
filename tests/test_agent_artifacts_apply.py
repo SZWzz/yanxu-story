@@ -632,7 +632,7 @@ def test_the_client_names_exactly_the_statuses_the_service_can_answer():
     import re
 
     root = Path(__file__).resolve().parents[1]
-    tree = ast.parse((root / "backend" / "agent_service.py").read_text(encoding="utf-8"))
+    tree = ast.parse((root / "backend" / "agent_service_artifacts.py").read_text(encoding="utf-8"))
     emitted: set[str] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.FunctionDef) or node.name not in {"apply_artifact", "_plan_artifact_write"}:

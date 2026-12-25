@@ -19,6 +19,7 @@ def test_review_backup_and_durable_job_routes_live_in_main_independent_router():
         ("/story/audits/{audit_id}/findings", ['POST']),
         ("/story/findings/{finding_id}/waive", ['POST']),
         ("/story/review/commit", ['POST']),
+        ("/story/backups", ['GET']),
         ("/story/backups", ['POST']),
         ("/story/backups/restore", ['POST']),
         ("/story/jobs", ['POST']),

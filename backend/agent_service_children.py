@@ -44,7 +44,6 @@ class AgentChildServiceMixin:
 
         from .agent_child_runner import ReadonlyChildRunner
         from .agent_child_scope import ChildMaterialScope, build_scope_fact, material_reader
-        from .agent_tool_scope import resolve_turn_scope
 
         notes_root = Path(self.notes_root_provider(project_id)).resolve()
         story_store = store.story_store

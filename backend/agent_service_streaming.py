@@ -10,7 +10,7 @@ from . import agent_service as _service_host
 
 class AgentStreamingServiceMixin:
     """Assistant and thinking delta buffering and timed flushing for AgentService."""
-    async def _flush_assistant_delta_buffer(self, *, state: _StreamPhaseState, attempt_id: Any, lease_token: Any, project_id: Any, run_id: Any, session_id: Any, store: Any, turn_id: Any) -> Any:
+    async def _flush_assistant_delta_buffer(self, *, state: _service_host._StreamPhaseState, attempt_id: Any, lease_token: Any, project_id: Any, run_id: Any, session_id: Any, store: Any, turn_id: Any) -> Any:
         """Lifted out of `_run_turn` (step 5, 2026-10-02)."""
         task = state.assistant_delta_flush_task
         current = asyncio.current_task()
@@ -36,7 +36,7 @@ class AgentStreamingServiceMixin:
             store=store,
         )
 
-    async def _timed_assistant_delta_flush(self, *, state: _StreamPhaseState, attempt_id: Any, lease_token: Any, project_id: Any, run_id: Any, session_id: Any, store: Any, turn_id: Any) -> Any:
+    async def _timed_assistant_delta_flush(self, *, state: _service_host._StreamPhaseState, attempt_id: Any, lease_token: Any, project_id: Any, run_id: Any, session_id: Any, store: Any, turn_id: Any) -> Any:
         """Lifted out of `_run_turn` (step 5, 2026-10-02)."""
         current = asyncio.current_task()
         try:
@@ -61,7 +61,7 @@ class AgentStreamingServiceMixin:
             if state.assistant_delta_flush_task is current:
                 state.assistant_delta_flush_task = None
 
-    def _schedule_assistant_delta_flush(self, *, state: _StreamPhaseState, attempt_id: Any, lease_token: Any, project_id: Any, run_id: Any, session_id: Any, store: Any, turn_id: Any) -> Any:
+    def _schedule_assistant_delta_flush(self, *, state: _service_host._StreamPhaseState, attempt_id: Any, lease_token: Any, project_id: Any, run_id: Any, session_id: Any, store: Any, turn_id: Any) -> Any:
         """Lifted out of `_run_turn` (step 5, 2026-10-02)."""
         if not state.assistant_delta_buffer:
             return
@@ -82,7 +82,7 @@ class AgentStreamingServiceMixin:
     async def _flush_thinking_delta_buffer(
         self,
         *,
-        state: _StreamPhaseState,
+        state: _service_host._StreamPhaseState,
         attempt_id: Any,
         lease_token: Any,
         project_id: Any,
@@ -127,7 +127,7 @@ class AgentStreamingServiceMixin:
     async def _timed_thinking_delta_flush(
         self,
         *,
-        state: _StreamPhaseState,
+        state: _service_host._StreamPhaseState,
         attempt_id: Any,
         lease_token: Any,
         project_id: Any,
@@ -160,7 +160,7 @@ class AgentStreamingServiceMixin:
     def _schedule_thinking_delta_flush(
         self,
         *,
-        state: _StreamPhaseState,
+        state: _service_host._StreamPhaseState,
         attempt_id: Any,
         lease_token: Any,
         project_id: Any,

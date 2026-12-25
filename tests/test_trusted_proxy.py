@@ -170,6 +170,7 @@ def test_the_engine_login_form_is_not_a_second_way_in(tmp_path):
         attempt = client.post(
             "/login",
             data={"password": "correct-horse-battery"},
+            headers={"Sec-Fetch-Site": "same-origin"},
             follow_redirects=False,
         )
 

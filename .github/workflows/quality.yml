@@ -48,6 +48,7 @@ jobs:
       # 不构建就是这两扇门在 CI 里一格都没跑（2026-09-24 实测：一个 FileNotFoundError、一个 503≠200）。
       # `dist/` 按口径不入库（Dockerfile 也是现构建再 COPY --from），所以这里补构建，而不是把产物提交进来。
       - run: npm ci --prefix frontend --no-audit --no-fund
+      - run: python scripts/vendor_assets.py
       - run: npm --prefix frontend run build
       - run: python -m pytest -q
       # 这两步量的是**量具**，不是产品：文档锚点尺子（记录里每条 path:line / path#symbol
@@ -112,7 +113,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11"]
+        python-version: ["3.11"]
     steps:
       # 这个 job 也跑全量套件，而套件里的锚点尺子用例读 `基准 <rev>:<path>` —— 浅克隆里
       # 那 6 格会全体误红（2026-09-24 推送后实测；第五十八次那句「只有 python job 需要
@@ -162,6 +163,7 @@ jobs:
       - run: npm --prefix frontend test
       # `build` re-runs the typecheck gate and emits frontend/dist, which is the
       # exact directory the backend serves (resolve_static_root).
+      - run: python scripts/vendor_assets.py
       - run: npm --prefix frontend run build
       # 浏览器门要两样东西，runner 上两样都没有（2026-09-24 第一次跑到这一步才现形 ——
       # 以前 typecheck 先红，这一层根本没人看见）：

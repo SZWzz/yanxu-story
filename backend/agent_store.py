@@ -20,6 +20,7 @@ import uuid
 from contextlib import nullcontext
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .agent_authorization import normalize_authorization_mode

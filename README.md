@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-17556b?style=flat-square" alt="AGPL-3.0-or-later" /></a>
-  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
+  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
   <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
   <a href="https://github.com/SZWzz/yanxu-harness"><img src="https://img.shields.io/badge/Agent%20Harness-yanxu--harness-7C3AED?style=flat-square" alt="Yanxu Harness" /></a>
@@ -176,7 +176,7 @@ Agent 运行时不是藏在 `backend/` 里的黑盒，而是独立的 MIT 项目
 
 | 项目 | 要求 |
 | --- | --- |
-| Python | 3.10+（开发环境使用 3.12） |
+| Python | 3.11+（开发环境使用 3.12） |
 | Node.js | 22+（前端与桌面构建） |
 | 数据库 | 本地 SQLite，无需单独安装 |
 | 模型 | 可选；不配置模型也可以编辑、整理资料和交付，Agent 生成需要可用模型 |

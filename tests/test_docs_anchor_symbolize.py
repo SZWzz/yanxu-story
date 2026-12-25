@@ -56,7 +56,7 @@ def test_a_one_line_difference_is_left_for_a_human(tmp_path):
 
 def test_a_multiply_defined_name_is_not_silently_taken_as_the_first(tmp_path):
     """`artifact_version` 在 `agent_service.py` 有 6 处定义形状 —— 取第一处就是冒充核对。"""
-    would, skips = _plan(tmp_path, "版本戳见 `backend/agent_service.py:399 artifact_version`。\n")
+    would, skips = _plan(tmp_path, "版本戳见 `backend/agent_service_artifacts.py:84 artifact_version`。\n")
     assert not would, would
     assert any("处定义" in s[2] for s in skips), skips
 

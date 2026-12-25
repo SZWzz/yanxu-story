@@ -431,7 +431,7 @@ class SimulationStore:
                             params.extend(sorted(run_ids))
                         if clauses:
                             connection.execute(
-                                f'DELETE FROM "events" WHERE ' + " OR ".join(clauses),
+                                'DELETE FROM "events" WHERE ' + " OR ".join(clauses),
                                 tuple(params),
                             )
                     if "leases" in tables_all:

@@ -87,7 +87,7 @@ STORY_RAG = REPO / "backend/story_rag.py"  # 检索通道：摘要窗口与嵌�
 # MX139 的落点：本地 dense 臂的 token 守卫在这里（query_dense 的 SQL 绑定参数）。
 STORY_RAG_REPO = REPO / "backend/story_rag_index_repository.py"
 STORY_JOBS = REPO / "backend/story_jobs.py"  # durable job 的领取/结算那几处 guarded-UPDATE
-HISTORY_PANEL = REPO / "frontend/src/features/story/HistoryPanel.tsx"  # 历史面那张标签表
+HISTORY_PANEL = REPO / "frontend/src/features/version/versionShared.ts"  # 历史面那张标签表
 PORT_MATRIX = REPO / "docs/implementation/v0.6.0-p01-port-matrix.md"
 EVENT_PROJECTION = REPO / "backend/agent_runtime/event_projection.py"
 RUNTIME_PROVIDER = REPO / "backend/agent_runtime/provider.py"
@@ -1048,8 +1048,8 @@ MUTATIONS = [
         "C8 新表不登记进项目裁剪（备份里混进别的项目的 checkpoint）",
         STORY_BACKUP,
         # 全库快照之后，能“忘了登记一张新表”的只剩“按 project_id 裁剪”这一步（`_scope_agent_snapshot`）。
-        '            if "project_id" in columns:\n                connection.execute(\n                    f"DELETE FROM {quoted} WHERE project_id IS NOT NULL AND project_id <> ?",\n                    (project_id,),\n                )\n            elif has_history_fts and table in fts_shadow_tables:\n',
-        '            if table == "agent_v2_checkpoints":  # C8：新表不进项目裁剪\n                continue\n            if "project_id" in columns:\n                connection.execute(\n                    f"DELETE FROM {quoted} WHERE project_id IS NOT NULL AND project_id <> ?",\n                    (project_id,),\n                )\n            elif has_history_fts and table in fts_shadow_tables:\n',
+        '            if "project_id" in columns:\n                connection.execute(\n                    f"DELETE FROM {quoted} WHERE project_id IS NULL OR project_id <> ?",\n                    (project_id,),\n                )\n                handled.add(table)\n            elif "namespace" in columns:\n',
+        '            if table == "agent_v2_checkpoints":  # C8：新表不进项目裁剪\n                handled.add(table)\n                continue\n            if "project_id" in columns:\n                connection.execute(\n                    f"DELETE FROM {quoted} WHERE project_id IS NULL OR project_id <> ?",\n                    (project_id,),\n                )\n                handled.add(table)\n            elif "namespace" in columns:\n',
         "tests/test_backup_restore_gates.py::test_a_project_backup_carries_no_checkpoint_from_another_project",
     ),
     (
@@ -1628,7 +1628,7 @@ MUTATIONS = [
     (
         "Q7 服务忘了把旧 harness 的指令递给 core（悄悄换上两句话默认）",
         AGENT_SERVICE,
-        "            instructions_for=instructions_for,",
+        "            instructions_for=effective_instructions_for,",
         "            # 变异：服务不把指令实现递给 core，于是换上两句话默认",
         "tests/agent_runtime/test_core_service_flow.py::test_the_core_run_does_not_ship_the_two_sentence_default_instructions",
     ),
@@ -1796,7 +1796,7 @@ MUTATIONS = [
     (
         "Z8 轮数上限不再递给 core：循环没有边界（旧引擎 UsageLimits 那一格消失）",
         AGENT_SERVICE,
-        "            max_turns=DEFAULT_REQUEST_LIMIT,",
+        "            max_turns=effective_max_turns,",
         "            max_turns=None,",
         "tests/agent_runtime/test_core_service_flow.py::test_a_run_that_hits_the_turn_cap_fails_as_usage_limit_exceeded",
     ),
@@ -2926,7 +2926,7 @@ MUTATIONS = [
     ),
     (
         'MX144 孤儿孩子不再归队：崩溃留下的 running 行永远没人领，父任务永远等不到结果',
-        REPO / "backend/agent_store.py",
+        REPO / "backend/agent_store_child_runs.py",
         "                    OR (run.status = 'running' AND attempt.status = 'running'\n"
         "                        AND attempt.lease_expires_at <> '' AND attempt.lease_expires_at <= ?)",
         "                    OR (0 = 1 AND ? = '')",

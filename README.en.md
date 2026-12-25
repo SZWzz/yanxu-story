@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-17556b?style=flat-square" alt="AGPL-3.0-or-later" /></a>
-  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
+  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
   <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
   <a href="https://github.com/SZWzz/yanxu-harness"><img src="https://img.shields.io/badge/Agent%20Harness-yanxu--harness-7C3AED?style=flat-square" alt="Yanxu Harness" /></a>
@@ -176,7 +176,7 @@ Plugins are not just settings tweaks: they open the workspace to external extens
 
 | Item | Requirement |
 | --- | --- |
-| Python | 3.10+ (development uses 3.12) |
+| Python | 3.11+ (development uses 3.12) |
 | Node.js | 22+ (frontend and desktop builds) |
 | Database | Local SQLite; nothing to install separately |
 | Model | Optional; you can edit, organize materials and deliver without a model, but Agent generation needs one |

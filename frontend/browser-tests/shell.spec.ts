@@ -1,4 +1,9 @@
 import { expect, test } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
+
+test.beforeEach(async ({ request }) => {
+  await ensureExistingStoryWorkspace(request);
+});
 
 test('the built bundle boots against the real backend', async ({ page, request }) => {
   // Exercise pagination in this test itself, rather than depending on earlier specs.
@@ -114,6 +119,6 @@ test('every brand URL the entry document names is actually served', async ({ pag
 
   const manifest = await (await request.get('/static/manifest.json')).json();
   expect(manifest.short_name).toBe('Yanxu Story');
-  expect(manifest.theme_color).toBe('#70868B');
+  expect(manifest.theme_color).toBe('#5757C3');
   expect(manifest.icons.map((icon: { src: string }) => icon.src)).toContain('/static/icon-512.png');
 });

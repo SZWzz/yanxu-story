@@ -441,7 +441,6 @@ class AgentPlanServiceMixin:
         from .agent_plan_draft import PlanDraftError, draft_prompt, parse_plan_draft
         from .agent_runtime.dispatch_metering import TypedDispatchMeter
         from .agent_runtime.runner import CoreHarness as _CoreHarness
-        from .agent_tools import AgentToolRegistry
         from yanxu_harness.tasks.budgets import BudgetLimit, BudgetOwnerRef, BudgetPolicySnapshot
         from yanxu_harness.tasks.types import TaskAdmission, TaskStatus
 

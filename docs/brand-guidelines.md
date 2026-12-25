@@ -47,7 +47,7 @@ The 1:1 mark is the inkstone/scroll emblem: an inkstone with a brush and the cha
 - `frontend/public/logo.svg` is the transparent lockup used on the home / login surface; `frontend/public/logo-dark.svg` is the dark-surface variant.
 - `frontend/public/favicon.svg` is the simplified browser mark, and the source for the 16px/32px PNGs.
 - `frontend/brand/icon-master.svg` is the full-detail master behind the 180/192/512 rasters.
-- The mark sits on a **paper tile** with an ink drawing: the tile is `#F8F4E9`, the mark is `#21201C`, and the PWA chrome uses the 墨青 canvas `#E9EDED` with theme colour `#70868B`.
+- The mark sits on a **paper tile** with an ink drawing: the tile is `#F8F4E9`, the mark is `#21201C`, and the PWA chrome uses the canvas `#F0F1F5` with theme colour `#5757C3`.
 - The effective drawing area keeps at least 12.5% clear space inside the viewBox.
 - The icon must remain recognizable at 16px, 28px, 64px, 180px, 192px and 512px exports.
 
@@ -57,7 +57,7 @@ The 1:1 mark is the inkstone/scroll emblem: an inkstone with a brush and the cha
 
 | Name | Hex | Usage |
 | --- | --- | --- |
-| Ink Green (墨青) | #70868B | PWA `theme_color`, primary brand emphasis |
+| Primary Accent | #5757C3 | PWA `theme_color`, primary brand emphasis |
 | Ink Green Deep | #5A6E73 | Hover/emphasis where a darker brand tone is needed |
 | Ink Green Light | #93A6AA | Dark-theme/reversed emphasis |
 
@@ -67,7 +67,7 @@ The 1:1 mark is the inkstone/scroll emblem: an inkstone with a brush and the cha
 | --- | --- | --- |
 | Brand Ink | #21201C | Wordmark, mark drawing and dark text on light surfaces |
 | Icon Paper | #F8F4E9 | Icon tile behind the mark |
-| Canvas | #E9EDED | PWA `background_color` and the workspace canvas |
+| Canvas | #F0F1F5 | PWA `background_color` and the workspace canvas |
 
 > The pre-2026-11 palette (StoryIDE Blue `#2563EB` / `#1D4ED8` / `#60A5FA`, paper `#F8FAFC`)
 > is retired. Blue survives only in third-party UI chrome, never in brand assets or PWA metadata.

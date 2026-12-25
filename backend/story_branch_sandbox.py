@@ -174,7 +174,7 @@ def generate_read_only_branches(
                 ],
             ),
             (
-                f"分支 B：当场摊牌翻脸以求硬破局",
+                "分支 B：当场摊牌翻脸以求硬破局",
                 f"正面摊牌强行逼压对手，{forced_resource}以换取短期主动权。",
                 [
                     f"提前引爆【{lead_thread}】冲突，节奏急剧拉升但后续容错降低",

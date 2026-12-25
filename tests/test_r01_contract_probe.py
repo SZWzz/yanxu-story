@@ -53,10 +53,16 @@ def test_r01_contract_probe_records_a_sanitized_temp_vault_snapshot(tmp_path):
         "/health/ready",
     ]
     assert routes[18]["path"] == "/api/config"
-    assert routes[18]["dependencies"] == ["backend.http.dependencies.require_auth"]
+    assert routes[18]["dependencies"] == [
+        "backend.http.dependencies.require_auth",
+        "backend.licensing_gate.require_license_for_request",
+    ]
     assert any(
         route["path"] == "/api/themes"
-        and route["dependencies"] == ["backend.http.dependencies.require_auth"]
+        and route["dependencies"] == [
+            "backend.http.dependencies.require_auth",
+            "backend.licensing_gate.require_license_for_request",
+        ]
         for route in routes
     )
     assert len(contracts["openapi"]["paths"]) >= 200

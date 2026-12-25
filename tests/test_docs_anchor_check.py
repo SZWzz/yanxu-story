@@ -731,7 +731,7 @@ def test_a_multiply_defined_symbol_must_say_which_occurrence(tmp_path):
     静默取第一处 = 让「符号引用」冒充「已核对」。所以多定义要红，并给出 `#symbol:2` 这条路；
     `:N` 点的是**第 N 处**而不是第 N 行 —— 行号正是这轮要消灭的东西。
     """
-    rel = "backend/agent_service.py"
+    rel = "backend/agent_service_artifacts.py"
     hits = _live_lines(rel, "artifact_version")
     assert len(hits) > 1, hits
     ambiguous = _scan(tmp_path, f"版本戳见 `{rel}#artifact_version`。\n")[0]

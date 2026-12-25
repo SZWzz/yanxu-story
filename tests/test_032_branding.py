@@ -96,7 +96,7 @@ def test_032_brand_assets_and_pwa_metadata_use_yanxu_story_contract():
     guidelines = (ROOT / "docs" / "brand-guidelines.md").read_text(encoding="utf-8")
     assert "Yanxu Story" in guidelines
     assert "页面/正文承载体 + 连续故事线" in guidelines
-    assert "#70868B" in guidelines
+    assert "#5757C3" in guidelines
     assert "APP_NAME" in guidelines
 
     _require_pwa_assets()
@@ -106,8 +106,8 @@ def test_032_brand_assets_and_pwa_metadata_use_yanxu_story_contract():
     assert manifest["short_name"] == "Yanxu Story"
     assert manifest["id"] == "/?source=pwa"
     assert manifest["description"] == "A local-first workspace for long-form writing"
-    assert manifest["theme_color"] == "#70868B"
-    assert manifest["background_color"] == "#E9EDED"
+    assert manifest["theme_color"] == "#5757C3"
+    assert manifest["background_color"] == "#F0F1F5"
 
     icons = {icon["src"]: icon for icon in manifest["icons"]}
     assert icons["/static/favicon.svg"]["type"] == "image/svg+xml"
@@ -134,7 +134,7 @@ def _assert_brand_contract_in_html(relative_path: str) -> None:
     assert '/static/favicon-16.png' in content
     assert '/static/favicon-32.png' in content
     assert '/static/apple-touch-icon.png' in content
-    assert 'theme-color" content="#70868B"' in content
+    assert 'theme-color" content="#5757C3"' in content
     assert 'application-name" content="__APP_NAME__"' in content
 
 

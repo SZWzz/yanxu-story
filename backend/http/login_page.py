@@ -21,37 +21,37 @@ from typing import Final
 #: Semantic palette, copied from `frontend/src/design/globals.css`.
 #: `tests/test_login_page.py` fails if these drift from that file.
 LOGIN_TOKENS_LIGHT: Final[dict[str, str]] = {
-    "--canvas": "oklch(0.943 0.004 205)",
-    "--page": "oklch(0.976 0.003 205)",
+    "--canvas": "oklch(0.958 0.006 282)",
+    "--page": "oklch(0.978 0.004 282)",
     "--surface": "oklch(1 0 0)",
-    "--inset": "oklch(0.964 0.004 205)",
-    "--field": "oklch(0.964 0.004 205)",
-    "--ink": "oklch(0.255 0.012 205)",
-    "--ink-2": "oklch(0.48 0.012 205)",
-    "--ink-3": "oklch(0.49 0.012 205)",
-    "--line": "oklch(0.917 0.006 205)",
-    "--line-soft": "oklch(0.945 0.004 205)",
-    "--accent": "oklch(0.48 0.06 205)",
-    "--accent-ink": "oklch(0.42 0.055 205)",
-    "--accent-tint": "oklch(0.95 0.018 205)",
-    "--red": "oklch(0.508 0.178 23.042)",
+    "--inset": "oklch(0.962 0.006 282)",
+    "--field": "oklch(0.962 0.006 282)",
+    "--ink": "oklch(0.215 0.018 282)",
+    "--ink-2": "oklch(0.42 0.02 282)",
+    "--ink-3": "oklch(0.47 0.022 282)",
+    "--line": "oklch(0.916 0.008 282)",
+    "--line-soft": "oklch(0.946 0.006 282)",
+    "--accent": "oklch(0.515 0.165 279)",
+    "--accent-ink": "oklch(0.425 0.155 279)",
+    "--accent-tint": "oklch(0.935 0.028 282)",
+    "--red": "oklch(0.495 0.175 22)",
     "--red-tint": "oklch(0.956 0.017 17.462)",
 }
 
 LOGIN_TOKENS_DARK: Final[dict[str, str]] = {
-    "--canvas": "oklch(0.185 0.007 205)",
-    "--page": "oklch(0.235 0.008 205)",
-    "--surface": "oklch(0.275 0.008 205)",
-    "--inset": "oklch(0.255 0.008 205)",
-    "--field": "oklch(0.29 0.009 205)",
-    "--ink": "oklch(0.955 0.004 205)",
-    "--ink-2": "oklch(0.75 0.012 205)",
-    "--ink-3": "oklch(0.71 0.012 205)",
-    "--line": "oklch(0.335 0.009 205)",
-    "--line-soft": "oklch(0.3 0.008 205)",
-    "--accent": "oklch(0.74 0.065 205)",
-    "--accent-ink": "oklch(0.82 0.05 205)",
-    "--accent-tint": "oklch(0.31 0.025 205)",
+    "--canvas": "oklch(0.195 0.012 282)",
+    "--page": "oklch(0.222 0.014 282)",
+    "--surface": "oklch(0.262 0.015 282)",
+    "--inset": "oklch(0.238 0.014 282)",
+    "--field": "oklch(0.278 0.016 282)",
+    "--ink": "oklch(0.955 0.008 282)",
+    "--ink-2": "oklch(0.785 0.016 282)",
+    "--ink-3": "oklch(0.725 0.018 282)",
+    "--line": "oklch(0.325 0.016 282)",
+    "--line-soft": "oklch(0.285 0.014 282)",
+    "--accent": "oklch(0.705 0.142 280)",
+    "--accent-ink": "oklch(0.845 0.082 280)",
+    "--accent-tint": "oklch(0.305 0.052 282)",
     "--red": "oklch(0.666 0.18 21.433)",
     "--red-tint": "oklch(0.666 0.18 21.433 / 0.14)",
 }
@@ -203,7 +203,7 @@ def render_login_page(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#70868B">
+<meta name="theme-color" content="#5757C3">
 <meta name="application-name" content="{name}">
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
 <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16.png">

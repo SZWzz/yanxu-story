@@ -83,18 +83,20 @@ def test_host_persists_diagnostics_for_each_exact_request_before_failed_terminal
         delta(tool_calls=[{'index': 0, 'id': 'c1', 'function': {'name': 'read_file', 'arguments': '{"path":"a.md"}'}}]),
         delta(finish_reason='tool_calls'), done_frame(),
     )
-    with WireFixture([first, stream_plan(delta(reasoning='private-thought-sentinel'), close_without_done=True)]) as fixture:
+    eof = stream_plan(delta(reasoning='private-thought-sentinel'), close_without_done=True)
+    # runner.py 对未产生可见文本/工具调用的 EOF 断流默认重试 2 次（DISCONNECT_RETRY_DELAYS_SECONDS = (0.5, 1.5)）。
+    with WireFixture([first, eof, eof, eof]) as fixture:
         service, journal, _ = _service(tmp_path, stream=fn_for(fixture), calls={'core': 0})
         session = service.create_session('alpha')
         turn = _submit_and_wait(service, session['id'], 'diag-eof', '读取 a.md 后回答', {'succeeded', 'failed'})
-        assert len(requests_of()) == 2
+        assert len(requests_of()) == 4
         events = journal.list_events(session['id'], limit=200)
     diagnostics = [e for e in events if e['type'] == 'provider_stream_diagnostics']
-    assert len(diagnostics) == 2
+    assert len(diagnostics) == 4
     dispatch = [e['payload'] for e in events if e['type'] == 'context_dispatched']
     assert [e['payload']['model_request_id'] for e in diagnostics] == [e['model_request_id'] for e in dispatch]
-    assert [e['payload']['close_reason'] for e in diagnostics] == ['terminal', 'eof']
-    assert all(e['payload']['request_ordinal'] == 1 for e in diagnostics)
+    assert [e['payload']['close_reason'] for e in diagnostics] == ['terminal', 'eof', 'eof', 'eof']
+    assert [e['payload']['request_ordinal'] for e in diagnostics] == [1, 1, 2, 3]
     assert diagnostics[-1]['sequence'] < next(e['sequence'] for e in events if e['type'] == 'run_failed')
     assert turn['status'] == 'failed' and turn['error_code'] == 'provider_failed'
     assert 'private-source-sentinel' not in json.dumps(diagnostics)

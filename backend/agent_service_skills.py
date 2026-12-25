@@ -4,9 +4,6 @@ from __future__ import annotations
 
 from .agent_authorization import normalize_authorization_mode
 from .agent_tools import AgentToolContext
-from .ai import ModelRequest
-from .ai import ProviderTimeout
-from .ai import ProviderUnavailable
 from .ai import input_fingerprint
 from collections.abc import Mapping
 from dataclasses import replace
@@ -201,8 +198,6 @@ class AgentSkillServiceMixin:
         private ``skill-uploads`` store and preview/apply install flow as the
         attached-archive path, under a dedicated per-project session key.
         """
-
-        import hashlib
 
         from .agent_skills import (
             MAX_SKILL_ARCHIVE_BYTES,

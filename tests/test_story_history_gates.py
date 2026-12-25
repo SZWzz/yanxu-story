@@ -24,8 +24,10 @@ ROOT = Path(__file__).resolve().parents[1]
 HISTORY_SERVICE = ROOT / "frontend" / "src" / "services" / "history.ts"
 HISTORY_STATE = ROOT / "frontend" / "src" / "state" / "history.ts"
 STORY_STATE_SLICE = ROOT / "frontend" / "src" / "state" / "story.ts"
-STORY_PANEL = ROOT / "frontend" / "src" / "features" / "story" / "StoryPanel.tsx"
-HISTORY_PANEL = ROOT / "frontend" / "src" / "features" / "story" / "HistoryPanel.tsx"
+PROJECT_SHELL = ROOT / "frontend" / "src" / "shell" / "ProjectShell.tsx"
+VERSION_WORKSPACE = ROOT / "frontend" / "src" / "features" / "version" / "VersionWorkspace.tsx"
+CANON_TAB = ROOT / "frontend" / "src" / "features" / "version" / "CanonTab.tsx"
+VERSION_SHARED = ROOT / "frontend" / "src" / "features" / "version" / "versionShared.ts"
 STORY_SERVICE = ROOT / "frontend" / "src" / "services" / "story.ts"
 
 # Keys `diff_commit` returns that are bookkeeping rather than a snapshot collection.
@@ -90,9 +92,11 @@ def _story_commit_routes() -> set[str]:
 
 def _frontend_collection_labels() -> set[str]:
     match = re.search(
-        r"const COLLECTION_LABELS: Record<string, string> = \{(.*?)\n\};", _read(HISTORY_PANEL), re.S
+        r"export const COLLECTION_LABELS: Record<string, string> = \{(.*?)\n\};",
+        _read(VERSION_SHARED),
+        re.S,
     )
-    assert match, "COLLECTION_LABELS 不再是 HistoryPanel.tsx 里的字面量对象：这道门要看的是清单本身"
+    assert match, "COLLECTION_LABELS 不再是 versionShared.ts 里的字面量对象：这道门要看的是清单本身"
     return set(re.findall(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:", match.group(1), re.M))
 
 
@@ -153,22 +157,20 @@ def test_every_story_commit_route_has_a_call_in_the_history_client() -> None:
 
 
 def test_the_history_face_is_reachable_from_the_story_panel() -> None:
-    faces = re.search(r"export type StoryFace = ([^;]+);", _read(STORY_STATE_SLICE))
-    assert faces and "'history'" in faces.group(1), "StoryFace 里没有 history 这一面"
-    listing = _read(STORY_STATE_SLICE)
-    assert "state.face === 'history'" in listing, (
-        "story store 没有把历史面让给它自己的所有者：它会用别面的空列表盖掉真实答复"
+    # 2026-12-11 起历史工作面迁入独立「版本管理」工作区（CanonTab），不再挂在 StoryPanel 下。
+    shell = _read(PROJECT_SHELL)
+    assert "../features/version/VersionWorkspace" in shell, "工作壳没有引入版本管理工作区"
+    assert re.search(r"versionOpen[\s\S]{0,260}<InitialVersionWorkspace", shell), (
+        "工作壳引入了却没有渲染 VersionWorkspace：§10.1 的 Story Commit 那一步又没有入口了"
     )
-    panel = _read(STORY_PANEL)
-    assert "from './HistoryPanel'" in panel, "故事面板没有引入历史面"
-    assert re.search(r"face === 'history'[\s\S]{0,80}<HistoryPanel", panel), (
-        "故事面板引入了却没有渲染 HistoryPanel：§10.1 的 Story Commit 那一步又没有入口了"
+    workspace = _read(VERSION_WORKSPACE)
+    assert "from './CanonTab'" in workspace and "<CanonTab" in workspace, (
+        "版本管理工作区没有渲染正典检查点标签（CanonTab）"
     )
-    # A restore is a canon write: the only path to it runs through the store's confirmation.
-    history_panel = _read(HISTORY_PANEL)
-    assert "回到这一版" in history_panel and "确认回到这一版" in history_panel
-    assert "restoring !== null" in history_panel, "确认按钮没有防重复提交：一次点击只能有一次写"
-    assert "useHistoryStore" in _read(HISTORY_STATE), "历史状态切片不见了"
+    # A restore is a canon write: the only path to it runs through the confirmation button.
+    canon_tab = _read(CANON_TAB)
+    assert "确认回退正典" in canon_tab and "只回退结构化状态" in canon_tab
+    assert "restoring !== null" in canon_tab, "确认按钮没有防重复提交：一次点击只能有一次写"
 
 
 def test_restoring_a_commit_leaves_the_markdown_and_document_identity_alone(tmp_path) -> None:

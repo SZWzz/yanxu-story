@@ -239,7 +239,7 @@ from .bootstrap.runtime import (
     current_runtime,
     set_default_runtime,
 )
-from .bootstrap.middleware import configure_app_middleware
+from .http.middleware import configure_app_middleware
 from .http.dependencies import (
     api_key_header,
     auth_enabled,

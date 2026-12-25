@@ -34,6 +34,8 @@ def _harness_pins() -> dict[str, str]:
 
 def _run_report(tmp_path: Path, *extra: str):
     output = tmp_path / "sa05-report.json"
+    child_home = tmp_path / "home"
+    child_home.mkdir(parents=True, exist_ok=True)
     result = run_python_child(
         [
             "scripts/sa05_child_eval_report.py",
@@ -43,7 +45,8 @@ def _run_report(tmp_path: Path, *extra: str):
         ],
         cwd=REPO_ROOT,
         # 不继承 PYTHONPATH：脚本要自己能找齐仓库与 tests（与 HA06 入口同一规范）。
-        env={key: value for key, value in {"PATH": "/usr/bin:/bin", "HOME": str(Path.home())}.items()},
+        # 也不继承真实 HOME，避免本机全局模型配置（如 context_window）污染隔离评测。
+        env={"PATH": "/usr/bin:/bin", "HOME": str(child_home)},
         timeout=1200,
     )
     return result, output

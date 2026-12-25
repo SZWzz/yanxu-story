@@ -457,7 +457,7 @@ def test_the_prompt_says_the_layers_are_already_in_context(tmp_path, identity_st
 
     instructions = instructions_for(context)
 
-    assert "already in this prompt" in instructions
+    assert "Do not call search_agent_memory to re-fetch" in instructions
     assert "search_agent_memory" in instructions
 
 

@@ -13,12 +13,12 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from ..auth.csrf import CsrfOriginMiddleware
 from ..auth.proxy import TrustedProxyMiddleware
-from .config import resolve_cookie_secure
-from ..http.machine_surfaces import MachineSurfaceMiddleware
-from ..http.rate_limits import create_limiter
-from ..http.request_timing import RequestTimingMiddleware
+from ..bootstrap.config import resolve_cookie_secure
+from .machine_surfaces import MachineSurfaceMiddleware
+from .rate_limits import create_limiter
+from .request_timing import RequestTimingMiddleware
 from ..licensing_gate import LicenseGateMiddleware
-from .runtime import AppRuntime, RuntimeBindingMiddleware
+from ..bootstrap.runtime import AppRuntime, RuntimeBindingMiddleware
 
 
 def configure_app_middleware(

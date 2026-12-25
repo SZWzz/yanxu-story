@@ -92,7 +92,7 @@ def test_connection_test_route_forwards_unsaved_provider_configuration(monkeypat
         "reasoning_effort": "none",
     }
 
-    result = asyncio.run(story_settings.test_story_provider(body, project_id="alpha"))
+    result = story_settings.test_story_provider(body, project_id="alpha")
 
     assert result == {"status": "succeeded", "provider": "command-code"}
     assert captured["store"] is store

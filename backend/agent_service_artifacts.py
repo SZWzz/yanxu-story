@@ -432,7 +432,7 @@ class AgentArtifactServiceMixin:
 
     async def continue_recovery_candidate(
         self, project_id: str, session_id: str, artifact_id: str
-    ) -> Submission:
+    ) -> _service_host.Submission:
         """Create one source-checked follow-up turn from an open recovery candidate."""
 
         store = self._require_session(project_id, session_id)
