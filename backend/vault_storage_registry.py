@@ -153,12 +153,19 @@ def goal_cleanup_specs() -> tuple[tuple[str, tuple[str, ...]], ...]:
     )
 
 
-def apply_connection_pragmas(connection: Any, domain_id: str = "story") -> None:
-    """Apply consistent busy_timeout and foreign_keys pragmas for one storage domain."""
+def apply_connection_pragmas(
+    connection: Any,
+    domain_id: str = "story",
+    *,
+    enable_wal: bool = False,
+) -> None:
+    """Apply consistent busy_timeout, foreign_keys, and optional WAL pragmas for one storage domain."""
     spec = get_storage_domain(domain_id)
     connection.execute(f"PRAGMA busy_timeout = {int(spec.busy_timeout_ms)}")
     if spec.foreign_keys:
         connection.execute("PRAGMA foreign_keys = ON")
+    if enable_wal and spec.wal_default:
+        connection.execute("PRAGMA journal_mode = WAL")
 
 
 def vault_storage_health(state_dir: str | Path) -> dict[str, dict[str, Any]]:

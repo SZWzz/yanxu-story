@@ -28,12 +28,39 @@ def _minimal_pip_env() -> dict[str, str]:
     env.update(
         {
             "PIP_NO_INDEX": "1",
+            "PIP_CONFIG_FILE": os.devnull,
             "PIP_DISABLE_PIP_VERSION_CHECK": "1",
             "PYTHONIOENCODING": "utf-8",
             "PYTHONNOUSERSITE": "1",
         }
     )
     return env
+
+
+def _validate_wheel_archive(wheel: Path, *, max_total_bytes: int, running_total: int = 0) -> int:
+    """Validate wheel archive members before installation (blocks traversal, symlinks, .pth, zip bombs)."""
+    total = running_total
+    try:
+        with zipfile.ZipFile(wheel, "r") as archive:
+            for info in archive.infolist():
+                rel = PurePosixPath(info.filename)
+                if rel.is_absolute() or ".." in rel.parts:
+                    raise PluginEnvironmentError(f"插件依赖轮子路径非法：{info.filename}")
+                if info.is_dir():
+                    continue
+                mode = (info.external_attr >> 16) & 0o170000
+                if mode == 0o120000:
+                    raise PluginEnvironmentError(f"插件依赖轮子不允许符号链接：{info.filename}")
+                if rel.suffix.lower() == ".pth":
+                    raise PluginEnvironmentError(f"插件依赖轮子不允许 .pth 文件：{info.filename}")
+                total += max(0, int(info.file_size))
+                if total > max_total_bytes:
+                    raise PluginEnvironmentError(f"插件依赖轮子解压总体积超过上限：{wheel.name}")
+    except PluginEnvironmentError:
+        raise
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise PluginEnvironmentError(f"插件依赖轮子无法读取：{wheel.name} ({exc})") from exc
+    return total
 
 
 class PluginEnvironmentError(RuntimeError):
@@ -137,6 +164,13 @@ def ensure_plugin_environment(package_dir: Path, data_dir: Path) -> tuple[Path, 
             raise PluginEnvironmentError(f"无法为插件创建 venv：{exc}") from exc
 
     if wheels:
+        running_total = 0
+        for wheel in wheels:
+            running_total = _validate_wheel_archive(
+                wheel,
+                max_total_bytes=MAX_WHEEL_UNCOMPRESSED_BYTES,
+                running_total=running_total,
+            )
         command = [
             str(_venv_python(venv_dir)),
             "-m", "pip", "install",

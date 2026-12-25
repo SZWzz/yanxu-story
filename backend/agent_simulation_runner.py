@@ -413,7 +413,34 @@ class SimulationRunner:
         if snapshot is None:
             raise KeyError("simulation snapshot not found")
 
-        paused = set(getattr(snapshot, "paused_actors", ()) or ())
+        if snapshot.status is not GroupStatus.ACTIVE:
+            mapped = (
+                "completed"
+                if snapshot.status.value in {"completed", "converged", "closed"}
+                else snapshot.status.value
+            )
+            self.store.update_binding(project_id, group_id, status=mapped, last_error="")
+            return {
+                "status": mapped,
+                "group_id": group_id,
+                "group_status": mapped,
+                "actor_ids": [],
+                "public_text": "",
+                "turn_seq": snapshot.turn_seq,
+                "breaker_tripped": False,
+                "resource_warnings": [],
+                "causation_event_id": "",
+                "scope_facts": {},
+                "cognition_gap_count": 0,
+            }
+
+        paused: set[str] = set()
+        for actor in await self.store.control.read_actors(project_id, group_id):
+            if not actor.task_id:
+                continue
+            task = await self.store.control.read_task(actor.task_id)
+            if task is not None and task.status is TaskStatus.PAUSED:
+                paused.add(actor.actor_id)
         topo_state = dict(snapshot.topology_state or {})
         round_index = int(topo_state.get("round_index", snapshot.turn_seq))
 
@@ -450,18 +477,33 @@ class SimulationRunner:
             else:
                 pending_actors = (active,)
         else:
-            last_actor = snapshot.breaker.recent_actors[-1] if snapshot.breaker.recent_actors else ""
-            if not last_actor and director_id not in paused:
-                pending_actors = (director_id,)
-            else:
-                active_participants = [aid for aid in participants if aid not in paused]
-                if not active_participants:
-                    pending_actors = () if director_id in paused else (director_id,)
-                elif last_actor in active_participants:
-                    next_idx = (active_participants.index(last_actor) + 1) % len(active_participants)
-                    pending_actors = (active_participants[next_idx],)
+            # RouterTopology writes the routed target into topology_state["last_actor"]
+            # (and records it in breaker.recent_actors). Consume that target directly.
+            routed_target = str(topo_state.get("last_actor") or "")
+            if snapshot.turn_seq == 0 and not routed_target:
+                if director_id not in paused:
+                    pending_actors = (director_id,)
                 else:
-                    pending_actors = (active_participants[0],)
+                    active_participants = [aid for aid in participants if aid not in paused]
+                    pending_actors = (active_participants[0],) if active_participants else ()
+            elif routed_target and routed_target in cast_by_id and routed_target not in paused:
+                pending_actors = (routed_target,)
+            else:
+                recent = [
+                    aid
+                    for aid in (snapshot.breaker.recent_actors or ())
+                    if aid in cast_by_id and aid not in paused
+                ]
+                if recent and not routed_target:
+                    pending_actors = (recent[-1],)
+                else:
+                    active_participants = [aid for aid in participants if aid not in paused]
+                    if active_participants:
+                        pending_actors = (active_participants[0],)
+                    elif director_id not in paused:
+                        pending_actors = (director_id,)
+                    else:
+                        pending_actors = ()
 
         if not pending_actors:
             self.store.update_binding(project_id, group_id, status="paused", last_error="all_actors_paused")
@@ -608,7 +650,7 @@ class SimulationRunner:
                         "director_rules": binding.get("director_rules", ""),
                         "chapter_id": binding["chapter_id"],
                         "entity_id": member.entity_id,
-                        "round_index": snapshot.turn_seq,
+                        "round_index": round_index,
                         "manifest": manifest,
                         "scope_fact": scope_fact,
                         "cognition_gaps": cognition_gaps if is_coord else None,
@@ -726,10 +768,27 @@ class SimulationRunner:
                 if str(x) in cast_by_id and str(x) not in paused
             )
             if binding["topology_kind"] == "router" and (next_actors or converge):
+                if converge:
+                    routing_decision = RoutingDecision(
+                        next_actors=(),
+                        converge=True,
+                        reason=str(reply.get("reason") or "router_converged"),
+                    )
+                else:
+                    routing_decision = RoutingDecision(
+                        next_actors=next_actors,
+                        converge=False,
+                        reason=str(reply.get("reason") or ""),
+                    )
+            elif (
+                binding["topology_kind"] == "fanout_gather"
+                and str(topo_state.get("phase") or "") == "gather"
+                and converge
+            ):
                 routing_decision = RoutingDecision(
-                    next_actors=next_actors or tuple(a for a in participants if a not in paused) or (pending_actors[0],),
-                    converge=converge,
-                    reason=str(reply.get("reason") or ""),
+                    next_actors=(),
+                    converge=True,
+                    reason=str(reply.get("reason") or "gather_converged"),
                 )
 
             outcomes.append(
@@ -818,9 +877,6 @@ class SimulationRunner:
             raise KeyError("simulation not found")
         _simulation_mode_required(binding)
         key = _runner_key(self.store, project_id, group_id)
-        if key in self._chat_active:
-            raise GroupChatBusy("当前房间有进行中的运行任务，请等待完成或先停止。")
-
         limit = (
             max(1, min(int(max_steps), 48))
             if max_steps is not None
@@ -828,14 +884,15 @@ class SimulationRunner:
         )
         cancel_event = asyncio.Event()
         run_id = f"run_{uuid.uuid4().hex[:10]}"
-        if key in self._chat_active or not self.store.claim_run(project_id, group_id):
-            raise GroupChatBusy("当前房间有进行中的运行任务，请等待完成或先停止。")
-        self._chat_active[key] = {
-            "run_id": run_id,
-            "kind": "simulation_run",
-            "cancel_event": cancel_event,
-            "task": asyncio.current_task(),
-        }
+        with _ACTIVE_RUN_LOCK:
+            if key in self._chat_active or not self.store.claim_run(project_id, group_id):
+                raise GroupChatBusy("当前房间有进行中的运行任务，请等待完成或先停止。")
+            self._chat_active[key] = {
+                "run_id": run_id,
+                "kind": "simulation_run",
+                "cancel_event": cancel_event,
+                "task": asyncio.current_task(),
+            }
         steps: list[dict[str, Any]] = []
         final_status = "incomplete"
         final_error = ""
@@ -1645,12 +1702,13 @@ class SimulationRunner:
             pending_ids = list(failed_state["pending_actor_ids"])
             # Remaining rounds including start_round, bounded by GROUP_CHAT_MAX_ROUNDS.
             remaining_rounds = max(1, GROUP_CHAT_MAX_ROUNDS - start_round)
-            self._chat_active[key] = {
-                "run_id": run_id,
-                "kind": "group_chat_retry",
-                "cancel_event": cancel_event,
-                "task": asyncio.current_task(),
-            }
+            with _ACTIVE_RUN_LOCK:
+                self._chat_active[key] = {
+                    "run_id": run_id,
+                    "kind": "group_chat_retry",
+                    "cancel_event": cancel_event,
+                    "task": asyncio.current_task(),
+                }
             return await self._execute_group_chat_loop(
                 project_id=project_id,
                 group_id=group_id,
@@ -1668,7 +1726,8 @@ class SimulationRunner:
             self._release_run(key, project_id, group_id)
 
     def _release_run(self, key: tuple[str, str, str], project_id: str, group_id: str) -> None:
-        self._chat_active.pop(key, None)
+        with _ACTIVE_RUN_LOCK:
+            self._chat_active.pop(key, None)
         self.store.release_run(project_id, group_id)
 
     def _chat_reply_from_state(self, state: Mapping[str, Any], *, group_id: str = "") -> dict[str, Any]:

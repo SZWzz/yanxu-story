@@ -85,11 +85,9 @@ def _darwin_profile(*, package_dir: Path, storage_dir: Path, worker_path: Path, 
     if "network" in permissions:
         lines.append("(allow network-outbound)")
         # Prevent plugins with outbound network permission from reaching the local
-        # Yanxu API or cloud/link-local metadata services.
+        # Yanxu API on localhost. macOS SBPL only accepts "*" or "localhost" in
+        # `(remote ip "...")` — IP literals cause sandbox-exec to exit 65.
         lines.append('(deny network-outbound (remote ip "localhost:*"))')
-        lines.append('(deny network-outbound (remote ip "127.0.0.1:*"))')
-        lines.append('(deny network-outbound (remote ip "::1:*"))')
-        lines.append('(deny network-outbound (remote ip "169.254.*:*"))')
     return "\n".join(lines)
 
 
@@ -163,6 +161,8 @@ def build_launch(
     """Return the argv that runs the worker under OS confinement, or raise."""
     package_dir = package_dir.resolve()
     storage_dir = storage_dir.resolve()
+    if notes_read_dir is not None:
+        notes_read_dir = notes_read_dir.resolve()
     granted = set(permissions)
     is_frozen = bool(getattr(sys, "frozen", False) if frozen is None else frozen)
     worker_entry = (

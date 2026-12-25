@@ -132,6 +132,14 @@ def provider_credentials_path() -> Path:
     account = account_secrets_namespace()
     if not account:
         return base
+    if (
+        "/" in account
+        or "\\" in account
+        or "\x00" in account
+        or account in {".", ".."}
+        or Path(account).name != account
+    ):
+        raise ValueError(f"invalid account secrets namespace: {account!r}")
     return base.parent / "accounts" / account / base.name
 
 

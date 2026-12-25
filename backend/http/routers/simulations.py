@@ -1046,39 +1046,45 @@ def import_agent_config(project_id: str, body: ImportAgentBody) -> dict[str, Any
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail={"code": "invalid_agent_payload", "message": str(exc)}) from exc
 
-    env = _agent_env(store, record["agent_id"], project_id)
-    env.ensure_initialized(record)
-    ext = data.get("extensions")
-    if isinstance(ext, Mapping):
-        env.write_extensions(
-            skills_mode=ext.get("skills_mode"),
-            enabled_skills=ext.get("enabled_skills"),
-            disabled_skills=ext.get("disabled_skills"),
-            plugins_mode=ext.get("plugins_mode"),
-            enabled_plugins=ext.get("enabled_plugins"),
-            disabled_plugins=ext.get("disabled_plugins"),
-        )
-    elif isinstance(data.get("enabled_skills"), list) or isinstance(data.get("enabled_plugins"), list):
-        env.write_extensions(
-            enabled_skills=data.get("enabled_skills") if isinstance(data.get("enabled_skills"), list) else None,
-            enabled_plugins=data.get("enabled_plugins") if isinstance(data.get("enabled_plugins"), list) else None,
-        )
-    mem = data.get("memory")
-    if isinstance(mem, Mapping):
-        if isinstance(mem.get("working_md"), str):
-            env.write_working_memory(mem["working_md"])
-        if isinstance(mem.get("facts"), list):
-            for fact in mem["facts"][:50]:
-                if isinstance(fact, Mapping) and str(fact.get("text") or "").strip():
-                    env.add_fact(str(fact["text"]), kind=str(fact.get("kind") or "constraint"))
-    private_skills = data.get("private_skills")
-    if isinstance(private_skills, list):
-        for sk in private_skills[:20]:
-            if isinstance(sk, Mapping) and sk.get("name"):
-                try:
-                    env.write_private_skill(str(sk["name"]), str(sk.get("content") or ""))
-                except ValueError:
-                    pass
+    try:
+        env = _agent_env(store, record["agent_id"], project_id)
+        env.ensure_initialized(record)
+        ext = data.get("extensions")
+        if isinstance(ext, Mapping):
+            env.write_extensions(
+                skills_mode=ext.get("skills_mode"),
+                enabled_skills=ext.get("enabled_skills"),
+                disabled_skills=ext.get("disabled_skills"),
+                plugins_mode=ext.get("plugins_mode"),
+                enabled_plugins=ext.get("enabled_plugins"),
+                disabled_plugins=ext.get("disabled_plugins"),
+            )
+        elif isinstance(data.get("enabled_skills"), list) or isinstance(data.get("enabled_plugins"), list):
+            env.write_extensions(
+                enabled_skills=data.get("enabled_skills") if isinstance(data.get("enabled_skills"), list) else None,
+                enabled_plugins=data.get("enabled_plugins") if isinstance(data.get("enabled_plugins"), list) else None,
+            )
+        mem = data.get("memory")
+        if isinstance(mem, Mapping):
+            if isinstance(mem.get("working_md"), str):
+                env.write_working_memory(mem["working_md"])
+            if isinstance(mem.get("facts"), list):
+                for fact in mem["facts"][:50]:
+                    if isinstance(fact, Mapping) and str(fact.get("text") or "").strip():
+                        env.add_fact(str(fact["text"]), kind=str(fact.get("kind") or "constraint"))
+        private_skills = data.get("private_skills")
+        if isinstance(private_skills, list):
+            for sk in private_skills[:20]:
+                if isinstance(sk, Mapping) and sk.get("name"):
+                    try:
+                        env.write_private_skill(str(sk["name"]), str(sk.get("content") or ""))
+                    except ValueError:
+                        pass
+    except (SimulationValidationError, ValueError, TypeError) as exc:
+        store.delete_agent(project_id, record["agent_id"])
+        code = exc.code if isinstance(exc, SimulationValidationError) else "invalid_agent_payload"
+        msg = exc.message if isinstance(exc, SimulationValidationError) else str(exc)
+        raise HTTPException(status_code=422, detail={"code": code, "message": msg}) from exc
     return _enrich_agent_record(store, record, project_id)
 
 
@@ -1516,6 +1522,7 @@ async def delete_room(project_id: str, group_id: str) -> dict[str, Any]:
     from ...agent_simulation_runner import (
         _ACTIVE_RUN_LOCK,
         _SHARED_ACTIVE_RUNS,
+        _SHARED_CHAT_RESULTS,
         _SHARED_FAILED_RUNS,
         _SHARED_LIVE_PROGRESS,
         _runner_key,
@@ -1539,6 +1546,8 @@ async def delete_room(project_id: str, group_id: str) -> dict[str, Any]:
     with _ACTIVE_RUN_LOCK:
         _SHARED_LIVE_PROGRESS.pop(key, None)
         _SHARED_FAILED_RUNS.pop(key, None)
+        for cache_key in [k for k in _SHARED_CHAT_RESULTS if k[:3] == key]:
+            _SHARED_CHAT_RESULTS.pop(cache_key, None)
     return {"deleted": True, "group_id": group_id}
 
 

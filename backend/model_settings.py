@@ -349,20 +349,26 @@ def list_provider_models(
         or definition["model"]
     )
     explicit_key = str(api_key or "").strip()
-    # A caller-chosen base_url must never receive a stored credential implicitly.
-    # For a genuine saved profile address, an ephemeral key also takes precedence.
+    # A caller-chosen base_url must never receive a stored credential implicitly,
+    # nor trigger an unauthenticated SSRF probe without an explicit api_key.
+    # For a genuine saved profile address, an ephemeral key still takes precedence.
     if base_url is not None and str(base_url).strip():
         candidate_url = _validate_base_url(str(base_url))
-        resolved_base_url = candidate_url
         effective_saved_url = str(
             saved_base_url
             or ("" if provider_changed else values.get("base_url"))
             or definition["base_url"]
         )
-        if candidate_url != _validate_base_url(effective_saved_url):
+        normalized_saved_url = _validate_base_url(effective_saved_url)
+        if candidate_url == normalized_saved_url:
+            resolved_base_url = candidate_url
+            resolved_api_key = _resolved_api_key(store, next_provider, explicit=explicit_key)
+        elif explicit_key:
+            resolved_base_url = candidate_url
             resolved_api_key = explicit_key
         else:
-            resolved_api_key = _resolved_api_key(store, next_provider, explicit=explicit_key)
+            resolved_base_url = normalized_saved_url
+            resolved_api_key = ""
     else:
         resolved_api_key = _resolved_api_key(store, next_provider, explicit=explicit_key)
     provider_instance = OpenAICompatibleProvider(

@@ -24,10 +24,10 @@ def _cast() -> list[dict]:
     ]
 
 
-async def _room(runner: SimulationRunner, *, mode="simulation", topology="fanout_gather", secret=False):
+async def _room(runner: SimulationRunner, *, mode="simulation", topology="fanout_gather", secret=False, max_rounds=1):
     return await runner.create_room(
         project_id="alpha", title="gate", room_mode=mode, topology_kind=topology,
-        max_rounds=1, cast=_cast(), initial_secrets={"analyst": "PRIVATE_SECRET"} if secret else {},
+        max_rounds=max_rounds, cast=_cast(), initial_secrets={"analyst": "PRIVATE_SECRET"} if secret else {},
     )
 
 
@@ -39,7 +39,7 @@ def test_run_exhaustion_reports_incomplete_not_completed(tmp_path: Path) -> None
         store = SimulationStore(tmp_path / "sim.sqlite3")
         try:
             runner = SimulationRunner(store, actor_invoker=invoke)
-            room = await _room(runner)
+            room = await _room(runner, max_rounds=10)
             room = await runner.update_room(project_id="alpha", group_id=room["group_id"], title="gate")
             gid = room["group_id"]
             result = await runner.run(project_id="alpha", group_id=gid, max_steps=4)

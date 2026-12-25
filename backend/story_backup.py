@@ -544,15 +544,21 @@ def _scope_agent_snapshot(database: Path, project_id: str) -> None:
             elif table == "events":
                 clauses: list[str] = []
                 params: list[str] = []
-                if "group_id" in columns and group_ids:
-                    clauses.append(f"group_id IN ({placeholders(group_ids)})")
-                    params.extend(sorted(group_ids))
-                if "run_id" in columns and run_ids:
-                    clauses.append(f"run_id IN ({placeholders(run_ids)})")
-                    params.extend(sorted(run_ids))
+                if "group_id" in columns:
+                    if group_ids:
+                        clauses.append(f"(group_id IS NULL OR group_id NOT IN ({placeholders(group_ids)}))")
+                        params.extend(sorted(group_ids))
+                    else:
+                        clauses.append("1=1")
+                if "run_id" in columns:
+                    if run_ids:
+                        clauses.append(f"(run_id IS NULL OR run_id NOT IN ({placeholders(run_ids)}))")
+                        params.extend(sorted(run_ids))
+                    else:
+                        clauses.append("1=1")
                 if clauses:
                     connection.execute(
-                        f"DELETE FROM {quoted} WHERE NOT ({' OR '.join(clauses)})",
+                        f"DELETE FROM {quoted} WHERE {' AND '.join(clauses)}",
                         tuple(params),
                     )
                 else:
@@ -581,11 +587,11 @@ def _scope_agent_snapshot(database: Path, project_id: str) -> None:
             elif "reservation_id" in columns:
                 checks: list[str] = []
                 if "budgets" in table_set:
-                    checks.append("reservation_id IN (SELECT reservation_id FROM budgets)")
+                    checks.append("(reservation_id IS NULL OR reservation_id NOT IN (SELECT reservation_id FROM budgets WHERE reservation_id IS NOT NULL))")
                 if "typed_budget_dispatches" in table_set:
-                    checks.append("reservation_id IN (SELECT reservation_id FROM typed_budget_dispatches)")
+                    checks.append("(reservation_id IS NULL OR reservation_id NOT IN (SELECT reservation_id FROM typed_budget_dispatches WHERE reservation_id IS NOT NULL))")
                 if checks:
-                    connection.execute(f"DELETE FROM {quoted} WHERE NOT ({' OR '.join(checks)})")
+                    connection.execute(f"DELETE FROM {quoted} WHERE {' AND '.join(checks)}")
                 else:
                     connection.execute(f"DELETE FROM {quoted}")
             elif "task_id" in columns:
@@ -866,9 +872,31 @@ def _scope_goal_snapshot(source: Path, destination: Path, project_id: str) -> No
             str(row[0])
             for row in writer.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
-        for table in ("goal_rounds", "goal_events", "goal_requests", "goal_records", "goal_evidence"):
-            if table in tables:
-                writer.execute(f"DELETE FROM {table} WHERE namespace IS NULL OR namespace <> ?", (project_id,))
+        known_goal_tables = {
+            "goal_rounds",
+            "goal_events",
+            "goal_requests",
+            "goal_records",
+            "goal_evidence",
+        }
+        keep_goal_meta = {"goal_meta", "goals_meta", "harness_meta"}
+        for table in sorted(tables):
+            if table.startswith("sqlite_") or table in keep_goal_meta:
+                continue
+            quoted = '"' + table.replace('"', '""') + '"'
+            if table in known_goal_tables:
+                writer.execute(f"DELETE FROM {quoted} WHERE namespace IS NULL OR namespace <> ?", (project_id,))
+                continue
+            columns = {
+                str(row[1])
+                for row in writer.execute(f"PRAGMA table_info({quoted})")
+            }
+            if "namespace" in columns:
+                writer.execute(f"DELETE FROM {quoted} WHERE namespace IS NULL OR namespace <> ?", (project_id,))
+            else:
+                count = int(writer.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0])
+                if count:
+                    raise BackupError(f"Goal backup cannot safely scope unowned table: {table}")
         writer.commit()
         writer.execute("VACUUM")
     finally:
@@ -931,7 +959,7 @@ def _scope_simulation_snapshot(database: Path, project_id: str) -> None:
                 connection.execute(f"DELETE FROM {quoted}")
             elif table.startswith(("story_simulation_bindings", "story_custom_agents",
                                  "story_simulation_presets", "story_simulation_meta")):
-                connection.execute(f"DELETE FROM {quoted} WHERE project_id <> ?", (project_id,))
+                connection.execute(f"DELETE FROM {quoted} WHERE project_id IS NULL OR project_id <> ?", (project_id,))
             elif "namespace" in columns:
                 connection.execute(f"DELETE FROM {quoted} WHERE namespace IS NULL OR namespace <> ?", (project_id,))
             elif table == "events":
@@ -945,7 +973,7 @@ def _scope_simulation_snapshot(database: Path, project_id: str) -> None:
             elif table in {"claim_counters", "inbox_counters", "task_claims"}:
                 if task_ids:
                     connection.execute(
-                        f"DELETE FROM {quoted} WHERE task_id NOT IN ({placeholders(task_ids)})",
+                        f"DELETE FROM {quoted} WHERE task_id IS NULL OR task_id NOT IN ({placeholders(task_ids)})",
                         tuple(sorted(task_ids)),
                     )
                 else:
@@ -963,7 +991,7 @@ def _scope_simulation_snapshot(database: Path, project_id: str) -> None:
             elif table == "runs":
                 if run_ids:
                     connection.execute(
-                        f"DELETE FROM {quoted} WHERE run_id NOT IN ({placeholders(run_ids)})",
+                        f"DELETE FROM {quoted} WHERE run_id IS NULL OR run_id NOT IN ({placeholders(run_ids)})",
                         tuple(sorted(run_ids)),
                     )
                 else:
