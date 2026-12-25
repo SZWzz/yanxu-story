@@ -154,8 +154,11 @@ jobs:
         run: |
           set -euo pipefail
           cp desktop/out/make/artifact-manifest.json "desktop/out/make/artifact-manifest-darwin-${ARCH}.json"
-          shopt -s globstar nullglob
-          files=(desktop/out/make/**/*.dmg desktop/out/make/**/*.zip "desktop/out/make/artifact-manifest-darwin-${ARCH}.json")
+          files=()
+          while IFS= read -r -d '' f; do
+            files+=("$f")
+          done < <(find desktop/out/make -type f \( -name '*.dmg' -o -name '*.zip' \) -print0)
+          files+=("desktop/out/make/artifact-manifest-darwin-${ARCH}.json")
           echo "Uploading ${#files[@]} file(s) to draft release $TAG"
           gh release upload "$TAG" "${files[@]}" --clobber -R "${{ github.repository }}"
 
