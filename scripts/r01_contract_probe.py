@@ -57,13 +57,12 @@ def _schema_shape(model: Any) -> dict[str, Any]:
 
 def _route_shape(app: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     def expanded(route: Any):
-        # Recent FastAPI versions defer included-router flattening until match
-        # time. Use its effective route contexts so prefixes and inherited
-        # dependencies are reflected exactly as mounted. Keep the older router
-        # fallback for supported installations that materialize routes eagerly.
-        candidates = getattr(route, "effective_candidates", None)
-        if callable(candidates):
-            for candidate in candidates():
+        # FastAPI >=0.137 defers included-router flattening until match time;
+        # FastAPI 0.168.5 also changed private effective_candidates() items to
+        # _APIRouteCandidate wrappers without .path. Prefer the public helper.
+        effective_contexts = getattr(route, "effective_route_contexts", None)
+        if callable(effective_contexts):
+            for candidate in effective_contexts():
                 yield from expanded(candidate)
             return
         included = getattr(route, "original_router", None)
@@ -74,7 +73,12 @@ def _route_shape(app: Any) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         yield route
 
     registrations: list[dict[str, Any]] = []
-    route_stream = (effective for route in app.routes for effective in expanded(route))
+    try:
+        from fastapi.routing import iter_route_contexts
+    except ImportError:
+        route_stream = (effective for route in app.routes for effective in expanded(route))
+    else:
+        route_stream = iter_route_contexts(app.routes)
     for index, route in enumerate(route_stream):
         methods = sorted(str(method) for method in (getattr(route, "methods", None) or []))
         dependencies = []

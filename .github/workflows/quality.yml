@@ -164,7 +164,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: frontend-dist
-          path: frontend/dist
+          path: |
+            frontend/dist
+            frontend/.src-digest.json
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
 
@@ -193,7 +196,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: frontend-dist
-          path: frontend/dist
+          path: frontend
       # 浏览器门要两样东西，runner 上两样都没有（2026-09-24 第一次跑到这一步才现形 ——
       # 以前 typecheck 先红，这一层根本没人看见）：
       # ① webServer 起的后端要有解释器 —— config 默认 `.venv/bin/python` 是作者机的检出约定，
