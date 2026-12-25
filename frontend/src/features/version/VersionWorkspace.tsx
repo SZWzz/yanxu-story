@@ -49,7 +49,7 @@ export function VersionWorkspace({
   return (
     <div className="@container flex h-full min-h-0 flex-col bg-surface" data-testid="version-workspace">
       <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line-soft bg-surface px-5 py-2">
-        <h1 className="shrink-0 whitespace-nowrap text-title font-semibold text-ink">版本管理</h1>
+        <h1 className="shrink-0 whitespace-nowrap text-display font-semibold tracking-tight text-ink">版本管理</h1>
         <div
           className="flex max-w-full min-w-0 items-center gap-1 overflow-x-auto rounded-control bg-inset p-0.5"
           role="tablist"
@@ -97,8 +97,8 @@ export function VersionWorkspace({
             );
           })}
         </div>
-        <Button size="sm" variant="quiet" className="ml-auto" onClick={onClose}>
-          关闭
+        <Button size="sm" variant="quiet" className="ml-auto h-8 shrink-0 rounded-control! bg-field px-3.5 text-ui text-ink-2 shadow-none hover:bg-hover" onClick={onClose}>
+          返回工作区
         </Button>
       </header>
       <div className="min-h-0 flex-1">

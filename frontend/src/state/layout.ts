@@ -17,6 +17,27 @@ import {
  */
 
 const STORAGE_KEY = 'storyide.layout.v1';
+const NAV_RAIL_MODE_KEY = 'storyide.nav-rail-mode.v1';
+
+export type NavRailMode = 'auto' | 'expanded' | 'compact';
+
+function readNavRailMode(): NavRailMode {
+  try {
+    const raw = localStorage.getItem(NAV_RAIL_MODE_KEY);
+    if (raw === 'expanded' || raw === 'compact' || raw === 'auto') return raw;
+    return 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function persistNavRailMode(mode: NavRailMode) {
+  try {
+    localStorage.setItem(NAV_RAIL_MODE_KEY, mode);
+  } catch {
+    /* storage unavailable */
+  }
+}
 
 export interface ProjectLayout {
   dockOpen: boolean;
@@ -55,6 +76,8 @@ interface LayoutState extends ProjectLayout {
   autoCollapsed: boolean;
   /** Derived, never persisted: an open rail in a narrow window floats over the panes. */
   sidebarIsDrawer: boolean;
+  /** Global preference for the main left navigation rail width. */
+  navRailMode: NavRailMode;
   /** Widths the dock had before maximizing, so 返回任务 restores the layout. */
   byProject: Record<string, ProjectLayout>;
 
@@ -62,6 +85,7 @@ interface LayoutState extends ProjectLayout {
   hydrate: () => void;
   setProject: (projectId: string) => void;
   setViewport: (width: number, height: number) => void;
+  setNavRailMode: (mode: NavRailMode) => void;
   openDock: () => void;
   closeDock: () => void;
   toggleDock: () => void;
@@ -176,6 +200,7 @@ const initial = {
   authoredSidebarCollapsed: false,
   autoCollapsed: false,
   sidebarIsDrawer: false,
+  navRailMode: readNavRailMode(),
   ...defaultProjectLayout(0),
   mode: 'task-only' as WorkspaceMode,
 };
@@ -219,11 +244,12 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
   return {
     ...initial,
 
-    reset: () => set({ ...initial, byProject: {} }),
+    reset: () => set({ ...initial, navRailMode: 'auto', byProject: {} }),
 
     hydrate: () => {
       const byProject = readStored();
-      set({ byProject });
+      const navRailMode = readNavRailMode();
+      set({ byProject, navRailMode });
       const active = get().activeProjectId;
       if (active && byProject[active]) {
         const layout = byProject[active];
@@ -274,6 +300,11 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
         ? fitDockWidth(roomPx, state.dockWidthPx || defaultDockWidth(roomPx))
         : state.dockWidthPx;
       commit({ dockWidthPx }, { viewportWidth: width, viewportHeight: height, autoCollapsed: auto });
+    },
+
+    setNavRailMode: (mode) => {
+      persistNavRailMode(mode);
+      set({ navRailMode: mode });
     },
 
     openDock: () => {

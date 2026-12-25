@@ -186,4 +186,22 @@ describe('WorkspacePanel', () => {
     expect((await screen.findByTestId('workspace-desktop-error')).textContent).toContain('本地引擎已退出');
     expect(screen.getByTestId('workspace-desktop-status').textContent).toContain('未启动');
   });
+
+  it('lets the author create a project backup and surfaces the relative archive path', async () => {
+    const backups = await import('../../services/backups');
+    const spy = vi.spyOn(backups, 'createProjectBackup').mockResolvedValue({
+      kind: 'ok',
+      path: '/Users/author/Documents/Yanxu Story/.storyide/backups/alpha-20261225-153000.zip',
+      projectId: 'alpha',
+    });
+    render(<WorkspacePanel projectId="alpha" />);
+
+    const button = await screen.findByRole('button', { name: '立即备份当前项目' });
+    fireEvent.click(button);
+
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+    expect((await screen.findByTestId('workspace-notice')).textContent).toContain('.storyide/backups/');
+    expect(fetchHealth).toHaveBeenCalledTimes(2);
+    spy.mockRestore();
+  });
 });

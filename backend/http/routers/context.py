@@ -256,6 +256,7 @@ async def update_story_embedding_settings(data: dict, project_id: str | None = N
             api_key=data.get("api_key"),
             clear_api_key=bool(data.get("clear_api_key", False)),
             timeout_seconds=data.get("timeout_seconds"),
+            pool_provider_id=data.get("pool_provider_id"),
         )
     except (StoryStateError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
@@ -447,6 +448,7 @@ async def update_story_reranker_settings(data: dict, project_id: str | None = No
             api_key=data.get("api_key"),
             clear_api_key=bool(data.get("clear_api_key", False)),
             timeout_seconds=data.get("timeout_seconds"),
+            pool_provider_id=data.get("pool_provider_id"),
         )
     except (StoryStateError, ValueError) as exc:
         raise workflow_http_error(exc) from exc

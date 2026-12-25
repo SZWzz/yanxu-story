@@ -34,7 +34,7 @@ test.beforeEach(async ({ request }, testInfo) => {
 
 async function openWorkspace(page: import('@playwright/test').Page) {
   await page.goto('/');
-  await page.getByRole('button', { name: '打开文稿' }).click();
+  await page.getByRole('complementary', { name: '全局导航' }).getByRole('button', { name: '文稿', exact: true }).click();
   await expect(page.getByRole('tree', { name: '项目文件' })).toBeVisible();
 }
 
@@ -344,7 +344,9 @@ test('草稿树在宽窗口并排、窄窗口覆盖，收起目录把宽度还�
   // 2026-11-22 审计 P1-1：判据是**窗口**宽度，不是文稿栏自己多宽。
   // 旧规则下 1440 窗口的文稿栏（676px）被当成"窄"，树变成浮层压住正文首行 269px。
   await page.setViewportSize({ width: 1440, height: 900 });
-  await openWorkspace(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: '打开文稿' }).click();
+  await page.getByTestId('document-start-guide').getByRole('button', { name: '文稿', exact: true }).click();
   const tree = page.getByTestId('dock-tree');
   await expect(tree).toBeVisible();
   await expect(tree).toHaveCSS('position', 'static');

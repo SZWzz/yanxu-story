@@ -13,7 +13,7 @@ const twMerge = extendTailwindMerge({
 
 /**
  * Equivalent to beautiful-ui `lib/utils.ts` @ ff0f74d62d8be9d89bcb735b3632e31a6ccf88dc
- * (MIT — see docs/licenses/storyide-frontend-third-party-notices.md), kept as the single
+ * (MIT — see docs/licenses/yanxu-story-frontend-third-party-notices.md), kept as the single
  * className joiner every ported primitive imports.
  *
  * `clsx` picks the classes that are on, `twMerge` drops the earlier member of a Tailwind

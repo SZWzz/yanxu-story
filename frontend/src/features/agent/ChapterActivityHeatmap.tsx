@@ -45,7 +45,7 @@ function activityLabel(day: StoryChapterActivityDay | undefined, date: string): 
 }
 
 function intensity(count: number): string {
-  if (count === 0) return 'bg-hover/60';
+  if (count === 0) return 'bg-hover/60 dark:bg-line/70';
   if (count === 1) return 'bg-accent opacity-35';
   if (count <= 3) return 'bg-accent opacity-60';
   if (count <= 6) return 'bg-accent opacity-80';
@@ -53,7 +53,7 @@ function intensity(count: number): string {
 }
 
 function cumulativeIntensity(count: number, total: number): string {
-  if (count === 0 || total === 0) return 'bg-hover/60';
+  if (count === 0 || total === 0) return 'bg-hover/60 dark:bg-line/70';
   const ratio = count / total;
   if (ratio < 0.3) return 'bg-accent opacity-35';
   if (ratio < 0.55) return 'bg-accent opacity-60';
@@ -67,6 +67,19 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
   const [activity, setActivity] = useState<StoryChapterActivity | null>(null);
   const [loadState, setLoadState] = useState<LoadState>('loading');
   const requestSequence = useRef(0);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (loadState !== 'ready') return;
+    const alignRight = () => {
+      const node = scrollRef.current;
+      if (!node || node.scrollWidth <= node.clientWidth) return;
+      node.scrollLeft = node.scrollWidth;
+    };
+    alignRight();
+    window.addEventListener('resize', alignRight);
+    return () => window.removeEventListener('resize', alignRight);
+  }, [loadState, view]);
 
   const load = useCallback(async () => {
     const sequence = ++requestSequence.current;
@@ -137,7 +150,7 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
   return (
     <section
       aria-label="章节活动"
-      className="row-start-5 mx-auto w-full min-w-0 max-w-[var(--reading-max)] overflow-hidden rounded-card border border-line bg-surface p-4 sm:p-5"
+      className="row-start-5 mx-auto w-full min-w-0 shrink-0 max-w-[var(--reading-max)] rounded-card border border-line bg-surface p-4 sm:p-5"
     >
       <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
         <div className="min-w-0 max-w-full">
@@ -146,7 +159,7 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
             已写入正文的改动，含手动修改。
           </p>
         </div>
-        <div role="group" aria-label="章节活动统计方式" className="flex shrink-0 items-center gap-1 rounded-control border border-line p-0.5">
+        <div role="group" aria-label="章节活动统计方式" className="flex shrink-0 items-center gap-1 rounded-full bg-line/60 p-0.5">
           {VIEW_OPTIONS.map((option) => (
             <button
               key={option.id}
@@ -154,8 +167,8 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
               aria-pressed={view === option.id}
               onClick={() => setView(option.id)}
               className={cn(
-                'rounded-control px-2 py-1 text-meta transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent motion-reduce:transition-none',
-                view === option.id ? 'bg-hover text-ink' : 'text-ink-3 hover:text-ink',
+                'rounded-full px-2.5 py-1 text-meta transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent motion-reduce:transition-none',
+                view === option.id ? 'bg-surface font-medium text-ink shadow-hairline' : 'text-ink-3 hover:text-ink',
               )}
             >
               {option.label}
@@ -191,7 +204,7 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
           </button>
         </div>
       ) : view === 'total' ? (
-        <div className="mt-4 overflow-x-auto pb-1">
+        <div ref={scrollRef} className="mt-4 overflow-x-auto pb-1">
           <div
             role="img"
             aria-label="过去约一年的累计章节数量热力图。每天一格，颜色表示截至当天累计有正文改动的不同章节数。悬停方格可查看累计章节数。"
@@ -224,9 +237,10 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
           {total.revision_count === 0 ? (
             <p className="mt-2 text-meta text-ink-3">还没有已写入的章节正文改动。</p>
           ) : null}
+          <p className="mt-1 text-meta text-ink-3 sm:hidden">← 左右滑动查看全年活动</p>
         </div>
       ) : view === 'daily' ? (
-        <div className="mt-4 overflow-x-auto pb-1">
+        <div ref={scrollRef} className="mt-4 overflow-x-auto pb-1">
           <div
             role="img"
             aria-label="过去约一年的每日章节正文改动热力图。悬停方格可查看当天的修改次数和涉及章节。"
@@ -259,9 +273,10 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
           {total.revision_count === 0 ? (
             <p className="mt-2 text-meta text-ink-3">还没有已写入的章节正文改动。</p>
           ) : null}
+          <p className="mt-1 text-meta text-ink-3 sm:hidden">← 左右滑动查看全年活动</p>
         </div>
       ) : (
-        <div className="mt-4 overflow-x-auto pb-1">
+        <div ref={scrollRef} className="mt-4 overflow-x-auto pb-1">
           <div
             role="img"
             aria-label="过去约一年的每周章节正文改动热力图。方格按每天的正文修改次数着色；悬停任一方格会高亮该周七格，并显示该周修改总数。"
@@ -301,6 +316,7 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
           {total.revision_count === 0 ? (
             <p className="mt-1 text-meta text-ink-3">还没有已写入的章节正文改动。</p>
           ) : null}
+          <p className="mt-1 text-meta text-ink-3 sm:hidden">← 左右滑动查看全年活动</p>
         </div>
       )}
     </section>

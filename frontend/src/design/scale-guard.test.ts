@@ -36,10 +36,9 @@ const RADIUS_SCALE: Record<string, string> = {
 };
 
 /**
- * 规范 §2.1 明确退休的散值。U02 迁移完成后**已解封**：源码里现在一个字号字面量都没有，
- * 从这条起，任何新写的 `text-[13px]` 都会当场变红，而不是等到下一次设计复盘才被数出来。
+ * 规范 §2.1 已退休散值字号；现在直接拦截所有 `text-[Npx]` / `text-[N.Mpx]` 字面量，
+ * 避免新增小数散值（如 `10.5px` / `11.5px` / `12.5px`）绕过检查。
  */
-const RETIRED_SIZES = ['10px', '13px', '17px', '19px'];
 
 /** 二档共用一个数值不算重复：当前六档字号各自独立。 */
 const SAME_SIZE_ALLOWED = new Set<string>();
@@ -137,13 +136,17 @@ describe('圆角只有四档', () => {
 describe('退休的散值（U02 迁移完成后解封）', () => {
   const files = sourceFiles(SRC);
 
-  it(`源码里不存在 ${RETIRED_SIZES.join(' / ')} 的字号`, () => {
+  it('源码里不存在任何任意像素字号散值（含小数 px）', () => {
     const offenders: string[] = [];
     for (const file of files) {
       const text = readFileSync(file, 'utf8');
-      for (const size of RETIRED_SIZES) {
-        const hits = text.match(new RegExp(`text-\\[${size}\\]`, 'g'));
-        if (hits) offenders.push(`${relative(SRC, file).replace(/\\/g, '/')}: ${size} ×${hits.length}`);
+      const hits = text.match(/\btext-\[\d+(?:\.\d+)?px\]/g);
+      if (hits) {
+        const counts = new Map<string, number>();
+        for (const hit of hits) counts.set(hit, (counts.get(hit) ?? 0) + 1);
+        for (const [hit, count] of counts) {
+          offenders.push(`${relative(SRC, file).replace(/\\/g, '/')}: ${hit} ×${count}`);
+        }
       }
     }
     expect(offenders).toEqual([]);

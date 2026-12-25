@@ -274,8 +274,8 @@ def write_notices(dest, results):
         lines.append(f"| {name} | {version} | {license_id} | `{name}/LICENSE` |")
     lines += [
         "",
-        "DOMPurify is dual-licensed Apache-2.0 OR MPL-2.0 and vis-network is",
-        "dual-licensed Apache-2.0 OR MIT; both are taken here under Apache-2.0.",
+        "DOMPurify is dual-licensed Apache-2.0 OR MPL-2.0; it is taken here",
+        "under Apache-2.0.",
         "",
         "Regenerate this directory with `python scripts/vendor_assets.py`.",
         "",

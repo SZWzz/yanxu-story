@@ -80,4 +80,44 @@ describe('AppNavRail conversation and simulation workspaces', () => {
     fireEvent.click(bell);
     expect(onOpenNotifications).toHaveBeenCalledTimes(1);
   });
+
+  it('does not leave 文稿 highlighted while 设置 or 版本管理 is open', () => {
+    const { rerender } = render(
+      <AppNavRail
+        brandName="Yanxu Story"
+        projectName="长安夜雪"
+        compact={false}
+        workspaceSection="task"
+        settingsOpen={true}
+        versionOpen={false}
+        documentsOpen={true}
+        documentsOnlyPane={false}
+        onWorkspaceSelect={vi.fn()}
+        onOpenDocuments={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onQuickOpen={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('button', { name: '设置' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: '文稿' }).getAttribute('aria-pressed')).toBe('false');
+    // 搜索入口展开态下应显示可读文案，且不挤占品牌行宽度
+    expect(screen.getByRole('button', { name: '搜索与跳转' }).textContent?.trim()).toBe('搜索');
+
+    rerender(
+      <AppNavRail
+        brandName="Yanxu Story"
+        projectName="长安夜雪"
+        compact={false}
+        workspaceSection="task"
+        settingsOpen={false}
+        versionOpen={true}
+        documentsOpen={true}
+        documentsOnlyPane={false}
+        onWorkspaceSelect={vi.fn()}
+        onOpenDocuments={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('button', { name: '文稿' }).getAttribute('aria-pressed')).toBe('false');
+  });
 });

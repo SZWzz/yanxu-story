@@ -75,7 +75,7 @@ export function ToolCallChips({ calls, childRuns, onOpenVersion, onOpenNarrative
         aria-expanded={open}
         aria-controls={groupId}
         onClick={() => setOpen((current) => !current)}
-        className="-mx-2 flex w-fit items-center gap-2 rounded-control px-1.5 py-1 text-[12.5px] transition-colors duration-100 hover:bg-hover-2"
+        className="-mx-2 flex w-fit items-center gap-2 rounded-control px-1.5 py-1 text-meta transition-colors duration-100 hover:bg-hover-2"
       >
         <svg
           width="12"
@@ -140,11 +140,11 @@ export function ToolCallChips({ calls, childRuns, onOpenVersion, onOpenNarrative
                         <path d="M6 9l6 6 6-6" />
                       </svg>
                     </span>
-                    <span className="shrink-0 text-[12.5px] font-medium text-ink">{summary.label}</span>
+                    <span className="shrink-0 text-meta font-medium text-ink">{summary.label}</span>
                     <span
                       title={summary.detail}
                       className={cn(
-                        'inline-flex h-5.5 min-w-0 flex-1 items-center truncate rounded-chip bg-field px-1.5 text-[11.5px] text-ink-2 shadow-hairline transition-colors duration-100 group-hover/row:bg-hover-2',
+                        'inline-flex h-5.5 min-w-0 flex-1 items-center truncate rounded-chip bg-field px-1.5 text-meta text-ink-2 shadow-hairline transition-colors duration-100 group-hover/row:bg-hover-2',
                         summary.mono && 'font-mono',
                       )}
                     >
@@ -195,7 +195,7 @@ export function ToolCallChips({ calls, childRuns, onOpenVersion, onOpenNarrative
             <button
               type="button"
               onClick={() => setShowAll((current) => !current)}
-              className="mt-1 inline-flex h-7 items-center rounded-chip px-1.5 text-[11.5px] text-ink-3 underline decoration-transparent underline-offset-2 transition-colors hover:text-ink-2 hover:decoration-current"
+              className="mt-1 inline-flex h-7 items-center rounded-chip px-1.5 text-meta text-ink-3 underline decoration-transparent underline-offset-2 transition-colors hover:text-ink-2 hover:decoration-current"
             >
               {showAll ? '收起较早调用' : `+${earlierCount} 个较早调用`}
             </button>
@@ -234,12 +234,12 @@ export function ToolCallDetails({ call, onOpenVersion, onOpenNarrativeTarget }: 
           const timeLabel = stepTimeLabel(step.createdAt);
           return (
             <li key={step.sequence} className="flex min-w-0 items-center justify-between gap-3">
-              <span className="min-w-0 text-[11.5px] leading-[1.6] text-ink-2">{step.label}</span>
-              {timeLabel ? <time dateTime={step.createdAt ?? undefined} className="shrink-0 font-mono text-[10.5px] text-ink-3 tabular-nums">{timeLabel}</time> : null}
+              <span className="min-w-0 text-meta leading-[1.6] text-ink-2">{step.label}</span>
+              {timeLabel ? <time dateTime={step.createdAt ?? undefined} className="shrink-0 font-mono text-meta text-ink-3 tabular-nums">{timeLabel}</time> : null}
             </li>
           );
         })}
-        {call.steps.length === 0 ? <li className="text-[11.5px] text-ink-3">暂无状态记录</li> : null}
+        {call.steps.length === 0 ? <li className="text-meta text-ink-3">暂无状态记录</li> : null}
       </ol>
       {(showProposalJump && onOpenVersion) || (directTarget && onOpenNarrativeTarget) ? (
         <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -282,7 +282,7 @@ export function ChildAgentAssociations({ children }: { children: AgentChildRunVi
       data-testid="child-agent-association"
     >
       {children.map((child) => (
-        <li key={child.child_run_id} className="min-w-0 text-[11.5px] leading-[1.6]">
+        <li key={child.child_run_id} className="min-w-0 text-meta leading-[1.6]">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="font-medium text-ink-2">{childAgentProfileLabel(child.profile)}</span>
             <span className="text-ink-3">{childRunStatusLabel(child.status)}</span>
@@ -349,7 +349,7 @@ export function SearchTrace({ calls }: { calls: ExecutionCall[] }) {
                   <circle cx="11" cy="11" r="7" />
                   <path d="M21 21l-4.3-4.3" />
                 </svg>
-                <span className="min-w-0 text-[12.5px] text-ink-2">{query}</span>
+                <span className="min-w-0 text-meta text-ink-2">{query}</span>
               </div>
             ) : null}
             {sources.map((source, index) => {
@@ -361,8 +361,8 @@ export function SearchTrace({ calls }: { calls: ExecutionCall[] }) {
                       <path d="M3.5 12h17M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" />
                     </svg>
                   </span>
-                  <span className="min-w-0 truncate text-[12.5px] text-ink">{source.label}</span>
-                  {source.detail ? <span className="shrink-0 text-[11.5px] text-ink-3">{source.detail}</span> : null}
+                  <span className="min-w-0 truncate text-meta text-ink">{source.label}</span>
+                  {source.detail ? <span className="shrink-0 text-meta text-ink-3">{source.detail}</span> : null}
                 </>
               );
               const className = 'flex min-h-7 w-full items-center gap-2 rounded-control px-1.5 py-0.5 text-left transition-colors duration-150 hover:bg-hover';
@@ -373,10 +373,10 @@ export function SearchTrace({ calls }: { calls: ExecutionCall[] }) {
               );
             })}
             {!query && sources.length === 0 ? (
-              <div className="flex min-h-7 items-center gap-2 rounded-control px-1.5 py-0.5 text-[12.5px] text-ink-2">
+              <div className="flex min-h-7 items-center gap-2 rounded-control px-1.5 py-0.5 text-meta text-ink-2">
                 <ExecutionStepIcon status={call.status} />
                 <span>{toolDisplayLabel(call.toolName)}</span>
-                <span className="ml-auto text-[11.5px] text-ink-3">{call.status}</span>
+                <span className="ml-auto text-meta text-ink-3">{call.status}</span>
               </div>
             ) : null}
           </div>

@@ -76,7 +76,7 @@ beforeEach(() => {
 
 describe('settings panel', () => {
   it('推理选项显示中文，协议值保持原样', async () => {
-    render(<SettingsPanel projectId="alpha" onClose={vi.fn()} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={vi.fn()} />);
     const effort = await screen.findByRole('button', { name: /推理强度/ });
     expect(effort.textContent).toContain('关闭');
     fireEvent.click(effort);
@@ -85,10 +85,8 @@ describe('settings panel', () => {
 
   it('以作者语言说明已配置但未验证的状态，保留诊断标识', async () => {
     vi.mocked(fetchModelSettings).mockResolvedValueOnce({ kind: 'ok', settings: { ...settings, status: 'configured_unverified', hasApiKey: true } });
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
-    expect(await screen.findByText('已配置，尚未验证')).toBeTruthy();
-    expect(screen.queryByText('openai · configured_unverified')).toBeNull();
-    expect(screen.getByText('服务商', { exact: true })).toBeTruthy();
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
+    expect(await screen.findByText('服务商', { exact: true })).toBeTruthy();
     expect(screen.getByText('模型', { exact: true })).toBeTruthy();
     expect(screen.getByLabelText(/API 密钥/)).toBeTruthy();
     expect(screen.getByTestId('model-config-diagnostics').textContent).toContain('openai · configured_unverified');
@@ -107,7 +105,7 @@ describe('settings panel', () => {
     expect(useSettingsStore.getState().settings?.model).toBe('gpt-x');
   });
   it('syncs the model draft when settings change outside the panel', async () => {
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
     const model = await screen.findByRole('textbox', { name: /模型/ });
     expect(model).toHaveProperty('value', 'gpt-x');
 
@@ -117,7 +115,7 @@ describe('settings panel', () => {
     await waitFor(() => expect(model).toHaveProperty('value', 'gpt-y'));
   });
   it('keeps an unsaved model draft when settings change outside the panel', async () => {
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
     const model = await screen.findByRole('textbox', { name: /模型/ });
     fireEvent.change(model, { target: { value: 'draft-model' } });
 
@@ -127,7 +125,7 @@ describe('settings panel', () => {
     await waitFor(() => expect(model).toHaveProperty('value', 'draft-model'));
   });
   it('keeps technical connection overrides folded without discarding their draft', async () => {
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
     await screen.findByRole('textbox', { name: /模型/ });
     const disclosure = screen.getByText('高级连接参数').closest('details')!;
     expect(disclosure.open).toBe(false);
@@ -141,30 +139,37 @@ describe('settings panel', () => {
     expect(saveModelSettings).not.toHaveBeenCalled();
   });
 
-  it('按模型、搜索与外部工具分组，切换后保留未保存的模型输入', async () => {
+  it('focuses on model settings without bundling web search or MCP tabs', async () => {
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
+    await screen.findByRole('textbox', { name: /模型/ });
+    expect(screen.queryByRole('tablist', { name: '连接设置分类' })).toBeNull();
+  });
+
+  it('discards unsaved model drafts when discardToken increments', async () => {
     vi.mocked(fetchProviderModels).mockResolvedValue({ kind: 'failed', detail: 'offline catalog for draft test' });
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    const onDirtyChange = vi.fn();
+    const { rerender } = render(
+      <SettingsPanel setupOnly projectId="alpha" onClose={() => {}} onDirtyChange={onDirtyChange} discardToken={0} />,
+    );
     const model = await screen.findByRole('textbox', { name: /模型/ });
     fireEvent.change(model, { target: { value: '尚未保存的模型' } });
-    const tabs = screen.getByRole('tablist', { name: '连接设置分类' });
-    fireEvent.click(within(tabs).getByRole('tab', { name: '网页搜索' }));
-    expect(screen.queryByRole('textbox', { name: /模型/ })).toBeNull();
-    expect(screen.getByRole('region', { name: '网页搜索设置' })).toBeTruthy();
-    fireEvent.click(within(tabs).getByRole('tab', { name: '外部工具' }));
-    expect(screen.getByRole('region', { name: '外部工具（MCP）' })).toBeTruthy();
-    fireEvent.click(within(tabs).getByRole('tab', { name: '模型连接' }));
-    expect(screen.getByRole('textbox', { name: /模型/ })).toHaveProperty('value', '尚未保存的模型');
-    expect(saveModelSettings).not.toHaveBeenCalled();
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(true));
+
+    rerender(
+      <SettingsPanel setupOnly projectId="alpha" onClose={() => {}} onDirtyChange={onDirtyChange} discardToken={1} />,
+    );
+    await waitFor(() => expect((model as HTMLInputElement).value).toBe('gpt-x'));
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
   });
 
   it('嵌入完整设置页时只保留外层返回入口', async () => {
     render(<SettingsPanel projectId="alpha" onClose={() => {}} embedded />);
-    await screen.findByRole('heading', { name: '模型设置', level: 2 });
+    await screen.findByRole('heading', { name: '模型供应商', level: 2 });
     expect(screen.queryByRole('button', { name: /^关闭$/ })).toBeNull();
   });
 
   it('uses a keyboard-accessible component provider picker', async () => {
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
 
     const provider = await screen.findByRole('button', { name: /服务商/ });
     expect(provider.tagName).toBe('BUTTON');
@@ -189,7 +194,7 @@ describe('settings panel', () => {
       kind: 'ok',
       catalog: { status: 'succeeded', provider: 'local-openai', models: ['qwen2.5:14b'], source: 'builtin', metadataSource: 'unknown' },
     });
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
     await screen.findByRole('button', { name: /服务商/ });
     expect(screen.getByTestId('local-model-note').textContent).toContain('本地模型通常不需要 API 密钥');
     expect(screen.getByLabelText(/API 密钥/)).toBeTruthy();
@@ -204,7 +209,7 @@ describe('settings panel', () => {
         { id: 'fake', label: '模拟测试', baseUrl: '', model: '' },
       ],
     });
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
     await screen.findByRole('button', { name: /服务商/ });
 
     const labels = await optionLabels('服务商');
@@ -244,7 +249,7 @@ describe('settings panel', () => {
         },
       ],
     });
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
     await screen.findByRole('button', { name: /服务商/ });
 
     const labels = await optionLabels('服务商');
@@ -268,7 +273,7 @@ describe('settings panel', () => {
           source: 'builtin', metadataSource: 'unknown',
         },
       });
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
 
     const provider = await screen.findByRole('button', { name: /服务商/ }) as HTMLButtonElement;
     await waitFor(() => expect(provider.disabled).toBe(false));
@@ -285,7 +290,7 @@ describe('settings panel', () => {
   });
 
   it('allows a manual model name when the provider catalog is available', async () => {
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
 
     const model = await screen.findByRole('combobox') as HTMLInputElement;
     fireEvent.change(model, { target: { value: 'vendor/private-model' } });
@@ -309,7 +314,7 @@ describe('settings panel', () => {
         },
       },
     });
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
 
     const provider = await screen.findByRole('button', { name: /服务商/ }) as HTMLButtonElement;
     await waitFor(() => expect(provider.disabled).toBe(false));
@@ -347,7 +352,7 @@ describe('settings panel', () => {
       code: 'catalog_unavailable',
       message: 'CommandCode catalog is unavailable',
     });
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
 
     const provider = await screen.findByRole('button', { name: /服务商/ }) as HTMLButtonElement;
     await waitFor(() => expect(provider.disabled).toBe(false));
@@ -396,7 +401,7 @@ describe('settings panel', () => {
       },
     });
 
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
 
     const thinkingMode = await screen.findByRole('button', { name: /思考模式/ });
     expect(await optionLabels('思考模式')).toEqual(['关闭思考', '开启思考']);
@@ -415,7 +420,7 @@ describe('settings panel', () => {
     vi.mocked(testConnection).mockResolvedValue({
       kind: 'connected', provider: 'deepseek', model: 'deepseek-v4-flash',
     });
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
 
     const provider = await screen.findByRole('button', { name: /服务商/ }) as HTMLButtonElement;
     await waitFor(() => expect(provider.disabled).toBe(false));
@@ -438,7 +443,7 @@ describe('settings panel', () => {
       kind: 'ok',
       settings: { ...settings, hasApiKey: true, secretStorage: 'keyring' },
     });
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
     await waitFor(() => expect(screen.getByTestId('settings-panel')).toBeTruthy());
 
     const field = screen.getByLabelText(/API 密钥/) as HTMLInputElement;
@@ -446,7 +451,6 @@ describe('settings panel', () => {
     expect(field.value).toBe('');
     // 状态只说"配过了"，不说内容。
     expect(field.labels?.[0]?.textContent ?? '').toContain('已配置');
-    expect(screen.getByRole('button', { name: '清除已存的密钥' })).toBeTruthy();
   });
 
   it('saves only what the author changed, and forgets the typed key afterwards', async () => {
@@ -455,12 +459,12 @@ describe('settings panel', () => {
       kind: 'ok',
       catalog: { status: 'succeeded', provider: 'openai', models: [], source: 'builtin', metadataSource: 'unknown' },
     });
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
     await waitFor(() => expect(screen.getByLabelText('模型')).toBeTruthy());
 
     fireEvent.change(screen.getByLabelText('模型'), { target: { value: 'gpt-y' } });
     fireEvent.change(screen.getByLabelText(/API 密钥/), { target: { value: 'sk-private' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存 AI 配置' }));
 
     await waitFor(() => expect(saveModelSettings).toHaveBeenCalled());
     expect(saveModelSettings).toHaveBeenCalledWith('alpha', { model: 'gpt-y', apiKey: 'sk-private' });
@@ -474,7 +478,7 @@ describe('settings panel', () => {
       code: 'provider_unavailable',
       message: 'provider connection failed',
     });
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
     await waitFor(() => expect(screen.getByRole('button', { name: /服务商/ })).toBeTruthy());
 
     fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
@@ -484,7 +488,7 @@ describe('settings panel', () => {
 
   it('names a simulated answer as simulated, and a real one as the provider it is', async () => {
     vi.mocked(testConnection).mockResolvedValueOnce({ kind: 'simulated' });
-    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
     await waitFor(() => expect(screen.getByRole('button', { name: /服务商/ })).toBeTruthy());
 
     fireEvent.click(screen.getByRole('button', { name: '测试连接' }));

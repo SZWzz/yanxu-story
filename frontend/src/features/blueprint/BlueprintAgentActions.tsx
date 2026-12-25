@@ -54,7 +54,7 @@ export function BlueprintAgentActions({
         <h3 className="text-ui font-semibold text-ink">让 AI 拟定提案</h3>
         <span className="text-ui text-ink-3">
           {!sessionId
-            ? '先在左侧选择或新建一个任务'
+            ? '先选择或新建一个对话，再发起 AI 规划'
             : appended
               ? '追加到现有输入，不替换、也不自动发送'
               : '只填入输入区，由你决定是否发送'}

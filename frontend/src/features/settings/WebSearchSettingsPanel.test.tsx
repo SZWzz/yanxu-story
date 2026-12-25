@@ -53,4 +53,45 @@ describe('WebSearchSettingsPanel HeroUI fields', () => {
     expect(document.getElementById(descriptionId ?? '')?.textContent)
       .toContain('已加密保存在本机，不会回显');
   });
+
+  it('shows priority status strip when auto-select is active and highlights the active hit', async () => {
+    vi.mocked(fetchWebSearchSettings).mockResolvedValue({
+      kind: 'ok',
+      settings: {
+        ...settings,
+        provider: 'auto',
+        apiKeys: {
+          tavily: { saved: false, environment: false },
+          exa: { saved: true, environment: false },
+          brave: { saved: false, environment: true },
+        },
+      },
+    });
+    render(<WebSearchSettingsPanel />);
+
+    const strip = await screen.findByTestId('web-search-auto-status');
+    expect(strip.textContent).toContain('Tavily');
+    expect(strip.textContent).toContain('Exa');
+    expect(strip.textContent).toContain('Brave');
+    expect(strip.textContent).toContain('SearXNG');
+    expect(strip.textContent).toContain('DuckDuckGo');
+    expect(strip.textContent).toContain('本机已存');
+    expect(strip.textContent).toContain('环境变量');
+    expect(strip.textContent).toContain('当前实际命中');
+  });
+
+  it('reports dirty state and clears drafts on discardToken increment', async () => {
+    const onDirtyChange = vi.fn();
+    const { rerender } = render(<WebSearchSettingsPanel onDirtyChange={onDirtyChange} discardToken={0} />);
+
+    const field = await screen.findByLabelText('SearXNG 地址') as HTMLInputElement;
+    await waitFor(() => expect(field.disabled).toBe(false));
+    const { fireEvent } = await import('@testing-library/react');
+    fireEvent.change(field, { target: { value: 'https://dirty.example.com' } });
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(true));
+
+    rerender(<WebSearchSettingsPanel onDirtyChange={onDirtyChange} discardToken={1} />);
+    await waitFor(() => expect(field.value).toBe('https://search.example.com'));
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  });
 });

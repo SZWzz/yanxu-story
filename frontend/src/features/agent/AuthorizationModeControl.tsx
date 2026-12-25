@@ -69,7 +69,7 @@ export function AuthorizationModeControl({
         <TriggerIcon aria-hidden className={`${COMPOSER_TOOL_ICON} ${iconTone(selected.id)}`} />
         {/* 盾牌单独出现时，新作者读不出这是"授权模式"而不是"安全/锁"（2026-12-14）。 */}
         <span>授权</span>
-        <span className="hidden text-meta text-ink-3 sm:inline">· {selected.label}</span>
+        <span className="hidden text-meta text-ink-2 sm:inline">· {selected.label}</span>
       </button>
       {open ? (
         <Suspense fallback={<span role="status" className="sr-only">正在打开授权方式…</span>}>

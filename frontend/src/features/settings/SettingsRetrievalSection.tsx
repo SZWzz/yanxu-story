@@ -27,7 +27,7 @@ import { SettingsDetails } from './SettingsDetails';
 import { GroupFrame, settleSave, useSettingsResource } from './settingsShared';
 
 const INDEX_PHASE_TEXT: Record<IndexPhase, string> = {
-  missing: '还没建索引',
+  missing: '尚未建立索引',
   ready: '已就绪',
   dirty: '待刷新',
   refreshing: '刷新中',
@@ -130,36 +130,44 @@ function IndexPanel({ projectId }: { projectId: string }) {
 
   const activeJobId = job?.jobId ?? status?.refreshJobId ?? null;
   const jobActive = job !== null && (job.status === 'queued' || job.status === 'running');
+  const hasAnyIndexed = status !== null && (status.readyDocuments > 0 || status.dirtyDocuments > 0 || status.chunkCount > 0);
+  const backendReasonLabel = status?.backendReason === 'extension-loading-disabled'
+    ? '未启用本地向量扩展'
+    : status?.backendReason;
   return (
-    <fieldset className="rounded-control border border-line p-3" data-testid="retrieval-index">
-      <legend className="px-1 text-ui text-ink-2">索引</legend>
+    <section aria-label="索引" className="rounded-card border border-line bg-inset/40 p-4" data-testid="retrieval-index">
+      <h3 className="mb-3 text-ui font-semibold text-ink">索引状态</h3>
       {status === null ? (
         <p role="status" className="text-ui text-ink-3">读取索引状态中…</p>
       ) : (
-        <dl className="space-y-1 text-ui" data-testid="retrieval-index-status">
-          <div className="flex gap-2">
-            <dt className="w-24 shrink-0 text-ink-3">加速</dt>
+        <dl className="space-y-2 text-ui" data-testid="retrieval-index-status">
+          <div className="flex gap-3">
+            <dt className="w-16 shrink-0 text-ink-3">加速</dt>
             <dd>{status.backend === 'sqlite-vec'
               ? '已启用本地加速'
-              : `基础模式${status.backendReason ? `（${status.backendReason}）` : ''}`}</dd>
+              : `基础模式${backendReasonLabel ? `（${backendReasonLabel}）` : ''}`}</dd>
           </div>
-          <div className="flex gap-2"><dt className="w-24 shrink-0 text-ink-3">状态</dt><dd>{INDEX_PHASE_TEXT[status.phase]}</dd></div>
-          <div className="flex gap-2">
-            <dt className="w-24 shrink-0 text-ink-3">覆盖</dt>
-            <dd>{status.readyDocuments} 篇就绪 · {status.dirtyDocuments} 篇待刷新 · {status.chunkCount} 段 · {Math.round(status.coverage * 100)}%</dd>
+          <div className="flex gap-3"><dt className="w-16 shrink-0 text-ink-3">状态</dt><dd>{INDEX_PHASE_TEXT[status.phase]}</dd></div>
+          <div className="flex gap-3">
+            <dt className="w-16 shrink-0 text-ink-3">覆盖</dt>
+            <dd className="numeric">
+              {hasAnyIndexed
+                ? `${status.readyDocuments} 篇就绪 · ${status.dirtyDocuments} 篇待刷新 · ${status.chunkCount} 段 · ${Math.round(status.coverage * 100)}%`
+                : '尚未建立索引'}
+            </dd>
           </div>
         </dl>
       )}
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={busy} onClick={() => void refresh('changed')}>{busy ? '正在刷新…' : '刷新索引'}</Button>
-        <Button size="sm" disabled={busy} onClick={() => void refresh('full')}>完整重建</Button>
-        {jobActive && job ? <Button size="sm" disabled={busy} onClick={() => void cancelJob(job.jobId)}>取消刷新</Button> : null}
-        {activeJobId ? <Button size="sm" disabled={busy} onClick={() => void checkJob(activeJobId)}>核对</Button> : null}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="secondary" disabled={busy} onClick={() => void refresh('changed')}>{busy ? '正在刷新…' : '刷新索引'}</Button>
+        <Button size="sm" variant="secondary" disabled={busy} onClick={() => void refresh('full')}>完整重建</Button>
+        {jobActive && job ? <Button size="sm" variant="secondary" disabled={busy} onClick={() => void cancelJob(job.jobId)}>取消刷新</Button> : null}
+        {activeJobId ? <Button size="sm" variant="quiet" disabled={busy} onClick={() => void checkJob(activeJobId)}>核对</Button> : null}
       </div>
-      <p className="mt-2 text-meta text-ink-3">失败不会自动重试。</p>
+      <p className="mt-2 text-meta text-ink-3">刷新失败时会保留错误原因，需手动重试。</p>
       {job ? <p className="mt-1 text-ui text-ink-2">刷新任务：{INDEX_JOB_TEXT[job.status]}{job.errorCode ? `（${job.errorCode}）` : ''}</p> : null}
       {problem ? <p role="alert" className="mt-1 text-ui text-red">{problem}</p> : null}
-    </fieldset>
+    </section>
   );
 }
 
@@ -215,6 +223,7 @@ export function RetrievalGroup({ projectId }: { projectId: string }) {
         }}
       />
       <ProjectNumberField
+        className="sm:max-w-[200px]"
         label="单次返回条数"
         minValue={1}
         maxValue={100}

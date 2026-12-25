@@ -31,7 +31,7 @@ export function WorkspaceEmptyState({
         <h2 className="text-title font-semibold text-ink">{title}</h2>
         {description ? <p className="text-ui leading-relaxed text-ink-2">{description}</p> : null}
         {children ? <div className="flex w-full flex-col gap-1">{children}</div> : null}
-        {action ? <Button className="mt-2 min-h-11 sm:min-h-9" size="md" variant="primary" onClick={action.onClick}>{action.label}</Button> : null}
+        {action ? <Button className="mt-2 min-h-11 sm:min-h-8" size="md" variant="accent" onClick={action.onClick}>{action.label}</Button> : null}
       </div>
     </section>
   );

@@ -296,10 +296,12 @@ def scan_notes_fast_walk(notes_dir: str, use_cache: bool = True, include_media: 
     md_to_extract: List[Tuple[int, Path, str]] = []  # (index, full_path, rel_path)
 
     for root, dirnames, filenames in os.walk(notes_path):
-        dirnames[:] = [d for d in dirnames if not d.startswith('.')]
-
         root_path = Path(root)
         rel_folder = root_path.relative_to(notes_path).as_posix()
+        dirnames[:] = [
+            d for d in dirnames
+            if not d.startswith('.') and not (rel_folder == '.' and d == 'plugins')
+        ]
         if rel_folder != "." and not rel_folder.startswith('.'):
             folders_set.add(rel_folder)
 

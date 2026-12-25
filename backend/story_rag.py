@@ -614,6 +614,41 @@ def update_rag_settings(
     return get_rag_settings(store)
 
 
+def _ensure_pool_provider_column(connection: Any, table_name: str) -> None:
+    columns = {
+        str(row[1])
+        for row in connection.execute(f'PRAGMA table_info("{table_name}")').fetchall()
+    }
+    if "pool_provider_id" not in columns:
+        connection.execute(
+            f"ALTER TABLE {table_name} ADD COLUMN pool_provider_id TEXT NOT NULL DEFAULT ''"
+        )
+
+
+def _resolve_rag_secret_and_source(
+    *,
+    override_key: str,
+    env_var: str,
+    pool_provider_id: str,
+    local_only: bool,
+) -> tuple[str, str]:
+    if local_only:
+        return "", "none"
+    if override_key:
+        return override_key, "override"
+    env_key = os.getenv(env_var, "")
+    if env_key:
+        return env_key, "env"
+    pool_id = str(pool_provider_id or "").strip()
+    if pool_id:
+        from .provider_credentials import get_provider_api_key
+
+        pool_key = get_provider_api_key(pool_id)
+        if pool_key:
+            return pool_key, "pool"
+    return "", "none"
+
+
 def _ensure_embedding_settings_table(store: StoryStateStore) -> None:
     """Create the global Embedding settings table."""
 
@@ -626,10 +661,12 @@ def _ensure_embedding_settings_table(store: StoryStateStore) -> None:
                 base_url TEXT NOT NULL DEFAULT '',
                 model TEXT NOT NULL DEFAULT '',
                 timeout_seconds REAL NOT NULL DEFAULT 30,
+                pool_provider_id TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL
             )
             """
         )
+        _ensure_pool_provider_column(connection, "story_embedding_settings")
 
 
 def _embedding_settings_key(store: StoryStateStore) -> str:
@@ -737,7 +774,12 @@ def _validate_local_model_base_url(value: str) -> str:
     return normalized
 
 
-def _public_embedding_settings(values: dict[str, Any], *, has_api_key: bool) -> dict[str, Any]:
+def _public_embedding_settings(
+    values: dict[str, Any],
+    *,
+    has_api_key: bool,
+    credential_source: str = "none",
+) -> dict[str, Any]:
     provider = _normalize_embedding_provider(values.get("provider"))
     is_builtin = provider == "builtin-local"
     is_qwen3 = provider == "local-qwen3"
@@ -746,7 +788,13 @@ def _public_embedding_settings(values: dict[str, Any], *, has_api_key: bool) -> 
         EMBEDDING_QWEN3_MODEL if is_qwen3 else
         str(values.get("model") or "")
     )
+    pool_provider_id = "" if (is_builtin or is_qwen3) else str(values.get("pool_provider_id") or "")
     configured = is_builtin or bool(values.get("base_url") and model)
+    secret_storage = (
+        "credential-pool" if credential_source == "pool"
+        else "environment" if credential_source == "env"
+        else "process-memory"
+    )
     return {
         "scope": "global",
         "provider": provider,
@@ -755,11 +803,13 @@ def _public_embedding_settings(values: dict[str, Any], *, has_api_key: bool) -> 
         ),
         "model": model,
         "timeout_seconds": float(values.get("timeout_seconds") or EMBEDDING_DEFAULT_TIMEOUT),
+        "pool_provider_id": pool_provider_id,
         "has_api_key": bool(has_api_key) if not is_qwen3 else False,
+        "credential_source": "none" if (is_builtin or is_qwen3) else credential_source,
         "status": "ready" if is_builtin else ("configured_unverified" if configured else "unconfigured"),
         "runtime": "builtin" if is_builtin else ("local-service" if is_qwen3 else "remote"),
         "dimensions": EMBEDDING_LOCAL_DIMENSIONS if is_builtin else (EMBEDDING_QWEN3_DIMENSIONS if is_qwen3 else None),
-        "secret_storage": "process-memory",
+        "secret_storage": secret_storage,
     }
 
 
@@ -769,8 +819,14 @@ def get_embedding_settings(store: StoryStateStore) -> dict[str, Any]:
     with _EMBEDDING_SETTINGS_LOCK:
         values = _embedding_values(store)
         key = _embedding_settings_key(store)
-        has_key = bool(_EMBEDDING_SECRET_VALUES.get(key) or os.getenv("STORYIDE_EMBEDDING_API_KEY", ""))
-        return _public_embedding_settings(values, has_api_key=has_key)
+        provider = _normalize_embedding_provider(values.get("provider"))
+        secret, source = _resolve_rag_secret_and_source(
+            override_key=_EMBEDDING_SECRET_VALUES.get(key, ""),
+            env_var="STORYIDE_EMBEDDING_API_KEY",
+            pool_provider_id=str(values.get("pool_provider_id") or ""),
+            local_only=provider in {"builtin-local", "local-qwen3"},
+        )
+        return _public_embedding_settings(values, has_api_key=bool(secret), credential_source=source)
 
 
 def update_embedding_settings(
@@ -782,8 +838,9 @@ def update_embedding_settings(
     api_key: str | None = None,
     clear_api_key: bool = False,
     timeout_seconds: float | None = None,
+    pool_provider_id: str | None = None,
 ) -> dict[str, Any]:
-    """Persist global Embedding connection metadata and keep its key in memory."""
+    """Persist global Embedding connection metadata and keep override key in memory."""
 
     with _EMBEDDING_SETTINGS_LOCK:
         values = _embedding_values(store)
@@ -793,15 +850,22 @@ def update_embedding_settings(
         if next_provider == "builtin-local":
             next_base_url = ""
             next_model = EMBEDDING_LOCAL_MODEL
+            next_pool_provider_id = ""
         elif next_provider == "local-qwen3":
             next_base_url = EMBEDDING_QWEN3_BASE_URL
             next_model = EMBEDDING_QWEN3_MODEL
+            next_pool_provider_id = ""
         else:
             same_provider = values.get("provider") == "openai-compatible"
             next_base_url = _validate_embedding_base_url(
                 str(base_url if base_url is not None else (values.get("base_url", "") if same_provider else ""))
             )
             next_model = str(model if model is not None else (values.get("model", "") if same_provider else "")).strip()
+            next_pool_provider_id = (
+                str(pool_provider_id).strip()
+                if pool_provider_id is not None
+                else (str(values.get("pool_provider_id") or "") if same_provider else "")
+            )
         next_timeout = float(timeout_seconds if timeout_seconds is not None else values.get("timeout_seconds", EMBEDDING_DEFAULT_TIMEOUT))
         if not 1 <= next_timeout <= 120:
             raise ValueError("timeout_seconds must be between 1 and 120")
@@ -816,31 +880,32 @@ def update_embedding_settings(
             connection.execute(
                 """
                 INSERT INTO story_embedding_settings
-                (scope_id, provider, base_url, model, timeout_seconds, updated_at)
-                VALUES (?, ?, ?, ?, ?, datetime('now'))
+                (scope_id, provider, base_url, model, timeout_seconds, pool_provider_id, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
                 ON CONFLICT(scope_id) DO UPDATE SET
                     provider = excluded.provider,
                     base_url = excluded.base_url,
                     model = excluded.model,
                     timeout_seconds = excluded.timeout_seconds,
+                    pool_provider_id = excluded.pool_provider_id,
                     updated_at = excluded.updated_at
                 """,
-                (RAG_GLOBAL_SCOPE_ID, next_provider, next_base_url, next_model, next_timeout),
+                (RAG_GLOBAL_SCOPE_ID, next_provider, next_base_url, next_model, next_timeout, next_pool_provider_id),
             )
         values.update(
             provider=next_provider,
             base_url=next_base_url,
             model=next_model,
             timeout_seconds=next_timeout,
+            pool_provider_id=next_pool_provider_id,
         )
-        return _public_embedding_settings(
-            values,
-            has_api_key=(
-                False
-                if next_provider == "local-qwen3"
-                else bool(_EMBEDDING_SECRET_VALUES.get(key) or os.getenv("STORYIDE_EMBEDDING_API_KEY", ""))
-            ),
+        secret, source = _resolve_rag_secret_and_source(
+            override_key=_EMBEDDING_SECRET_VALUES.get(key, ""),
+            env_var="STORYIDE_EMBEDDING_API_KEY",
+            pool_provider_id=next_pool_provider_id,
+            local_only=next_provider in {"builtin-local", "local-qwen3"},
         )
+        return _public_embedding_settings(values, has_api_key=bool(secret), credential_source=source)
 
 
 def _ensure_reranker_settings_table(store: StoryStateStore) -> None:
@@ -853,10 +918,12 @@ def _ensure_reranker_settings_table(store: StoryStateStore) -> None:
                 base_url TEXT NOT NULL DEFAULT '',
                 model TEXT NOT NULL DEFAULT '',
                 timeout_seconds REAL NOT NULL DEFAULT 30,
+                pool_provider_id TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL
             )
             """
         )
+        _ensure_pool_provider_column(connection, "story_reranker_settings")
 
 
 def _reranker_settings_key(store: StoryStateStore) -> str:
@@ -886,7 +953,12 @@ def _reranker_values(store: StoryStateStore) -> dict[str, Any]:
     }
 
 
-def _public_reranker_settings(values: Mapping[str, Any], *, has_api_key: bool) -> dict[str, Any]:
+def _public_reranker_settings(
+    values: Mapping[str, Any],
+    *,
+    has_api_key: bool,
+    credential_source: str = "none",
+) -> dict[str, Any]:
     provider = str(values.get("provider") or "builtin-local").strip().lower()
     is_builtin = provider == "builtin-local"
     is_qwen3 = provider == "local-qwen3"
@@ -895,7 +967,13 @@ def _public_reranker_settings(values: Mapping[str, Any], *, has_api_key: bool) -
         RERANKER_QWEN3_MODEL if is_qwen3 else
         str(values.get("model") or "")
     )
+    pool_provider_id = "" if (is_builtin or is_qwen3) else str(values.get("pool_provider_id") or "")
     configured = is_builtin or bool(values.get("base_url") and model)
+    secret_storage = (
+        "credential-pool" if credential_source == "pool"
+        else "environment" if credential_source == "env"
+        else "process-memory"
+    )
     return {
         "scope": "global",
         "provider": provider,
@@ -904,10 +982,12 @@ def _public_reranker_settings(values: Mapping[str, Any], *, has_api_key: bool) -
         ),
         "model": model,
         "timeout_seconds": float(values.get("timeout_seconds") or RERANKER_DEFAULT_TIMEOUT),
+        "pool_provider_id": pool_provider_id,
         "has_api_key": bool(has_api_key) if not is_qwen3 else False,
+        "credential_source": "none" if (is_builtin or is_qwen3) else credential_source,
         "status": "ready" if is_builtin else ("configured_unverified" if configured else "unconfigured"),
         "runtime": "builtin" if is_builtin else ("local-service" if is_qwen3 else "remote"),
-        "secret_storage": "process-memory",
+        "secret_storage": secret_storage,
     }
 
 
@@ -915,10 +995,14 @@ def get_reranker_settings(store: StoryStateStore) -> dict[str, Any]:
     with _EMBEDDING_SETTINGS_LOCK:
         values = _reranker_values(store)
         key = _reranker_settings_key(store)
-        return _public_reranker_settings(
-            values,
-            has_api_key=bool(_RERANKER_SECRET_VALUES.get(key) or os.getenv("STORYIDE_RERANKER_API_KEY", "")),
+        provider = str(values.get("provider") or "builtin-local").strip().lower()
+        secret, source = _resolve_rag_secret_and_source(
+            override_key=_RERANKER_SECRET_VALUES.get(key, ""),
+            env_var="STORYIDE_RERANKER_API_KEY",
+            pool_provider_id=str(values.get("pool_provider_id") or ""),
+            local_only=provider in {"builtin-local", "local-qwen3"},
         )
+        return _public_reranker_settings(values, has_api_key=bool(secret), credential_source=source)
 
 
 def update_reranker_settings(
@@ -930,6 +1014,7 @@ def update_reranker_settings(
     api_key: str | None = None,
     clear_api_key: bool = False,
     timeout_seconds: float | None = None,
+    pool_provider_id: str | None = None,
 ) -> dict[str, Any]:
     with _EMBEDDING_SETTINGS_LOCK:
         values = _reranker_values(store)
@@ -939,15 +1024,22 @@ def update_reranker_settings(
         if next_provider == "builtin-local":
             next_base_url = ""
             next_model = RERANKER_LOCAL_MODEL
+            next_pool_provider_id = ""
         elif next_provider == "local-qwen3":
             next_base_url = RERANKER_QWEN3_BASE_URL
             next_model = RERANKER_QWEN3_MODEL
+            next_pool_provider_id = ""
         else:
             same_provider = values.get("provider") == "openai-compatible"
             next_base_url = _validate_embedding_base_url(
                 str(base_url if base_url is not None else (values.get("base_url", "") if same_provider else ""))
             )
             next_model = str(model if model is not None else (values.get("model", "") if same_provider else "")).strip()
+            next_pool_provider_id = (
+                str(pool_provider_id).strip()
+                if pool_provider_id is not None
+                else (str(values.get("pool_provider_id") or "") if same_provider else "")
+            )
         next_timeout = float(timeout_seconds if timeout_seconds is not None else values.get("timeout_seconds", RERANKER_DEFAULT_TIMEOUT))
         if not 1 <= next_timeout <= 120:
             raise ValueError("timeout_seconds must be between 1 and 120")
@@ -962,26 +1054,32 @@ def update_reranker_settings(
             connection.execute(
                 """
                 INSERT INTO story_reranker_settings
-                (scope_id, provider, base_url, model, timeout_seconds, updated_at)
-                VALUES (?, ?, ?, ?, ?, datetime('now'))
+                (scope_id, provider, base_url, model, timeout_seconds, pool_provider_id, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
                 ON CONFLICT(scope_id) DO UPDATE SET
                     provider = excluded.provider,
                     base_url = excluded.base_url,
                     model = excluded.model,
                     timeout_seconds = excluded.timeout_seconds,
+                    pool_provider_id = excluded.pool_provider_id,
                     updated_at = excluded.updated_at
                 """,
-                (RAG_GLOBAL_SCOPE_ID, next_provider, next_base_url, next_model, next_timeout),
+                (RAG_GLOBAL_SCOPE_ID, next_provider, next_base_url, next_model, next_timeout, next_pool_provider_id),
             )
-        values.update(provider=next_provider, base_url=next_base_url, model=next_model, timeout_seconds=next_timeout)
-        return _public_reranker_settings(
-            values,
-            has_api_key=(
-                False
-                if next_provider == "local-qwen3"
-                else bool(_RERANKER_SECRET_VALUES.get(key) or os.getenv("STORYIDE_RERANKER_API_KEY", ""))
-            ),
+        values.update(
+            provider=next_provider,
+            base_url=next_base_url,
+            model=next_model,
+            timeout_seconds=next_timeout,
+            pool_provider_id=next_pool_provider_id,
         )
+        secret, source = _resolve_rag_secret_and_source(
+            override_key=_RERANKER_SECRET_VALUES.get(key, ""),
+            env_var="STORYIDE_RERANKER_API_KEY",
+            pool_provider_id=next_pool_provider_id,
+            local_only=next_provider in {"builtin-local", "local-qwen3"},
+        )
+        return _public_reranker_settings(values, has_api_key=bool(secret), credential_source=source)
 
 
 def cjk_tokens(value: str) -> set[str]:
@@ -1119,7 +1217,12 @@ def _remote_embeddings(store: StoryStateStore, texts: list[str]) -> list[tuple[f
     if local_only:
         base_url = ensure_local_rag_model_service("embedding")
     key = _embedding_settings_key(store)
-    api_key = "" if local_only else (_EMBEDDING_SECRET_VALUES.get(key) or os.getenv("STORYIDE_EMBEDDING_API_KEY", ""))
+    api_key, _ = _resolve_rag_secret_and_source(
+        override_key=_EMBEDDING_SECRET_VALUES.get(key, ""),
+        env_var="STORYIDE_EMBEDDING_API_KEY",
+        pool_provider_id=str(values.get("pool_provider_id") or ""),
+        local_only=local_only,
+    )
     if not local_only and not api_key:
         raise ValueError("embedding provider is configured without an API key")
     payload = json.dumps({"model": values.get("model", ""), "input": texts}, ensure_ascii=False).encode("utf-8")
@@ -1757,7 +1860,12 @@ def _remote_rerank(store: StoryStateStore, query: str, candidates: list[dict[str
     if local_only:
         base_url = ensure_local_rag_model_service("reranker")
     key = _reranker_settings_key(store)
-    api_key = "" if local_only else (_RERANKER_SECRET_VALUES.get(key) or os.getenv("STORYIDE_RERANKER_API_KEY", ""))
+    api_key, _ = _resolve_rag_secret_and_source(
+        override_key=_RERANKER_SECRET_VALUES.get(key, ""),
+        env_var="STORYIDE_RERANKER_API_KEY",
+        pool_provider_id=str(values.get("pool_provider_id") or ""),
+        local_only=local_only,
+    )
     if not local_only and not api_key:
         raise ValueError("reranker provider is configured without an API key")
     document_texts = [f"{item.get('title', '')}\n{item.get('snippet', '')}" for item in candidates]

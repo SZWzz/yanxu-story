@@ -9,7 +9,7 @@ import { useWritingPreferences } from '../state/writingPreferences';
 import { RemoteChange } from '../components/editor/RemoteChange';
 import { DocumentTree } from '../components/tree/DocumentTree';
 import { Button as HeroButton, ToggleButton } from '@heroui/react';
-import { ArrowLeft, BookStack, ChatBubble, Delivery, GraphUp, Group, User, Collapse, Compass, EditPencil, Expand, ExpandLines, Eye, FloppyDisk, LayoutLeft, LayoutRight, List, MoreHoriz, NavArrowDown, NavArrowLeft, NavArrowRight, Page, Search, SidebarCollapse, SidebarExpand, Xmark } from 'iconoir-react';
+import { ArrowLeft, BookStack, ChatBubble, Check, Delivery, GraphUp, Group, User, Collapse, Compass, EditPencil, Expand, ExpandLines, Eye, FloppyDisk, LayoutLeft, LayoutRight, List, MoreHoriz, NavArrowDown, NavArrowLeft, NavArrowRight, Page, Search, SidebarCollapse, SidebarExpand, Xmark } from 'iconoir-react';
 import { WorkspaceEmptyState } from '../components/ui/WorkspaceEmptyState';
 import { mediaUrl } from '../domain/preview';
 import { shouldOverlayDockTree } from '../domain/layout';
@@ -846,11 +846,11 @@ export function DocumentDock({
             onChange={() => { setOutlineOpen((open) => !open); if (chapterMenu.current) chapterMenu.current.open = false; }}
             className="flex! min-h-11! w-full! items-center! justify-start! gap-2! rounded-control! px-2! text-ui! font-normal!"
           >
-            <span aria-hidden className="inline-flex size-4 shrink-0 items-center justify-center rounded-chip border border-line-strong text-accent-ink">{outlineOpen ? '✓' : ''}</span><span>文档大纲</span>
+            <span aria-hidden className="inline-flex size-4 shrink-0 items-center justify-center rounded-chip border border-line-strong text-accent-ink">{outlineOpen ? <Check className="size-3" strokeWidth={2.5} aria-hidden /> : null}</span><span>文档大纲</span>
           </ToggleButton>
           <ReadingPreferences />
           <ToggleButton variant="ghost" size="sm" isSelected={showLineNumbers} onChange={setShowLineNumbers} className="flex! min-h-11! w-full! items-center! justify-start! gap-2! rounded-control! px-2! text-ui! font-normal!">
-            <span aria-hidden className="inline-flex size-4 shrink-0 items-center justify-center rounded-chip border border-line-strong text-accent-ink">{showLineNumbers ? '✓' : ''}</span><span>显示行号</span>
+            <span aria-hidden className="inline-flex size-4 shrink-0 items-center justify-center rounded-chip border border-line-strong text-accent-ink">{showLineNumbers ? <Check className="size-3" strokeWidth={2.5} aria-hidden /> : null}</span><span>显示行号</span>
           </ToggleButton>
           {chapterForActive ? <p className="border-t border-line-soft px-2 pt-2 text-meta text-ink-3">本章操作</p> : null}
           {onOpenBlueprint && chapterForActive ? (
@@ -1105,7 +1105,7 @@ export function DocumentDock({
                   {outlineOpen && outlineEntries.length > 0 ? (
                     <nav
                       aria-label="文档大纲"
-                      className="w-52 shrink-0 overflow-y-auto border-r border-line-soft py-2 pl-2 pr-1"
+                      className="w-60 shrink-0 overflow-y-auto border-r border-line-soft py-2 pl-2 pr-1"
                       data-testid="document-outline"
                     >
                       <ul className="flex flex-col">

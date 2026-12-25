@@ -31,6 +31,10 @@ const LIMITS: Record<string, number> = {
   'features/agent/Composer.tsx': 2584,
   'features/story/EntityDetailPanel.tsx': 2030,
   'features/story/StoryPanel.tsx': 2010,
+  'shell/ProjectShell.tsx': 1870,
+  'shell/DocumentDock.tsx': 1700,
+  'features/settings/SettingsPage.tsx': 400,
+  'features/settings/SkillsSettingsPanel.tsx': 1020,
 };
 
 function lineCount(path: string): number {

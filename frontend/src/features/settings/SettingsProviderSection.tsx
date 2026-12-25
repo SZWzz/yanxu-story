@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { ProjectNumberField } from '../../components/forms/ProjectNumberField';
+import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import {
   fetchEmbeddingSettings,
@@ -18,6 +19,8 @@ import {
   type LocalRagModelsStatus,
   type RerankerSettings,
 } from '../../services/retrieval';
+import { SIMULATIONS_CHANGED_EVENT, fetchProvidersPool, type ProviderPoolItem } from '../../services/simulations';
+import { SettingsDetails } from './SettingsDetails';
 import { LocalRagModelManagerCard } from './SettingsRetrievalSection';
 import { GroupFrame, Row, settleSave, useSettingsResource } from './settingsShared';
 
@@ -40,6 +43,7 @@ export function ProviderGroup({
     loader,
   );
   const [apiKey, setApiKey] = useState('');
+  const [poolProviders, setPoolProviders] = useState<ProviderPoolItem[]>([]);
   const [localModels, setLocalModels] = useState<LocalRagModelsStatus | null>(null);
   const [localModelNotice, setLocalModelNotice] = useState<string | null>(null);
   const [startingDownload, setStartingDownload] = useState(false);
@@ -61,6 +65,21 @@ export function ProviderGroup({
     const timer = window.setInterval(() => void refreshLocalModels(), 1200);
     return () => window.clearInterval(timer);
   }, [refreshLocalModels, shouldPollLocalModels]);
+  useEffect(() => {
+    if (!active) return;
+    let live = true;
+    const loadPool = () => {
+      void fetchProvidersPool(projectId).then((res) => {
+        if (live && res.kind === 'ok') setPoolProviders(res.value.providers);
+      }).catch(() => undefined);
+    };
+    loadPool();
+    window.addEventListener(SIMULATIONS_CHANGED_EVENT, loadPool);
+    return () => {
+      live = false;
+      window.removeEventListener(SIMULATIONS_CHANGED_EVENT, loadPool);
+    };
+  }, [active, projectId]);
   const downloadModel = async (modelKind: LocalRagModelKind) => {
     setStartingDownload(true);
     const result = await startLocalRagModelDownload(modelKind);
@@ -175,12 +194,31 @@ export function ProviderGroup({
         </>
       ) : (
         <>
-          <ProjectTextField
-            ariaLabel={`${kind === 'embedding' ? '向量' : '重排'}服务地址`}
-            label="服务地址（Base URL）"
-            defaultValue={value.baseUrl}
-            onBlur={(event) => {
-              if (event.target.value !== value.baseUrl) save({ baseUrl: event.target.value });
+          <ProjectSelect
+            label="从共享供应商池选用"
+            value={value.poolProviderId ?? ''}
+            options={[
+              { id: '', label: '手动配置（不使用供应商池）' },
+              ...poolProviders
+                .filter((item) => !item.disabled && (item.configured || item.has_api_key || item.id === 'local-openai'))
+                .map((item) => ({ id: item.id, label: `${item.label}（${item.id}）` })),
+            ]}
+            description={
+              value.credentialSource === 'pool'
+                ? '已复用共享供应商池的加密密钥（重启后保留）。'
+                : value.credentialSource === 'env'
+                  ? '当前使用服务器环境变量提供的密钥。'
+                  : value.credentialSource === 'override'
+                    ? '当前使用专用覆盖密钥（进程内保存，重启需重填）。'
+                    : '尚未配置密钥；可直接从供应商池选用或在下方高级覆盖填写。'
+            }
+            onChange={(next) => {
+              if (next === null) return;
+              const chosen = poolProviders.find((item) => item.id === next);
+              save({
+                poolProviderId: next,
+                ...(chosen?.base_url ? { baseUrl: chosen.base_url } : {}),
+              });
             }}
           />
           <ProjectTextField
@@ -191,43 +229,51 @@ export function ProviderGroup({
               if (event.target.value !== value.model) save({ model: event.target.value });
             }}
           />
-          <ProjectTextField
-            ariaLabel={`${kind === 'embedding' ? '向量' : '重排'} API 密钥`}
-            label={`API 密钥（${value.hasApiKey ? '已配置' : '未配置'}；写入后不再回显）`}
-            type="password"
-            autoComplete="off"
-            value={apiKey}
-            onChange={setApiKey}
-            onBlur={() => {
-              if (apiKey) save({ apiKey });
-            }}
-          />
-          <ProjectNumberField
-            ariaLabel={`${kind} timeout`}
-            label="超时（秒）"
-            minValue={1}
-            maxValue={120}
-            defaultValue={value.timeoutSeconds}
-            description="1–120 秒。"
-            onBlur={(event) => {
-              const next = Number(event.target.value);
-              if (next !== value.timeoutSeconds) save({ timeoutSeconds: next });
-            }}
-          />
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-ui text-ink-3" title={`密钥存储：${value.secretStorage}`}>
-              密钥仅在本次服务运行期间保留，重启后需重新填写。
-            </span>
-            {value.hasApiKey ? (
-              <Button size="sm" variant="secondary" disabled={saving} onClick={() => save({ clearApiKey: true })}>
-                清除密钥
-              </Button>
+          <SettingsDetails title="高级连接覆盖">
+            <ProjectTextField
+              ariaLabel={`${kind === 'embedding' ? '向量' : '重排'}服务地址`}
+              label="服务地址（Base URL）"
+              defaultValue={value.baseUrl}
+              onBlur={(event) => {
+                if (event.target.value !== value.baseUrl) save({ baseUrl: event.target.value });
+              }}
+            />
+            <ProjectTextField
+              ariaLabel={`${kind === 'embedding' ? '向量' : '重排'} API 密钥`}
+              label={`专用覆盖 API 密钥（${value.hasApiKey ? '已配置' : '未配置'}；写入后不再回显）`}
+              type="password"
+              autoComplete="off"
+              value={apiKey}
+              onChange={setApiKey}
+              onBlur={() => {
+                if (apiKey) save({ apiKey });
+              }}
+            />
+            <ProjectNumberField
+              ariaLabel={`${kind} timeout`}
+              label="超时（秒）"
+              minValue={1}
+              maxValue={120}
+              defaultValue={value.timeoutSeconds}
+              description="1–120 秒。"
+              onBlur={(event) => {
+                const next = Number(event.target.value);
+                if (next !== value.timeoutSeconds) save({ timeoutSeconds: next });
+              }}
+            />
+            {value.credentialSource === 'override' ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-meta text-ink-3">专用覆盖密钥仅在本次服务运行期间保留，重启后需重新填写。</span>
+                <Button size="sm" variant="secondary" disabled={saving} onClick={() => save({ clearApiKey: true })}>
+                  清除覆盖密钥
+                </Button>
+              </div>
             ) : null}
-          </div>
+          </SettingsDetails>
           <p className="text-meta text-ink-3">
             {kind === 'embedding'
-              ? '文稿分段与查询会发送给远程服务；需要此项自己的密钥。'
-              : '候选标题与片段会发送给远程服务；需要此项自己的密钥。'}
+              ? '文稿分段与查询会发送给远程服务。'
+              : '候选标题与片段会发送给远程服务。'}
           </p>
         </>
       )}

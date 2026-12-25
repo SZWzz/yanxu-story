@@ -28,6 +28,7 @@ describe('ChapterActivityHeatmap', () => {
     render(<ChapterActivityHeatmap projectId="alpha" />);
     const img = await screen.findByRole('img', { name: /每日章节正文改动热力图/ });
     expect(img.querySelector('[class*="bg-hover/60"]')).toBeTruthy();
+    expect(img.querySelector('[class*="dark:bg-line/70"]')).toBeTruthy();
     expect(screen.getByRole('region', { name: '章节活动' }).className).not.toContain('min-h-[230px]');
   });
 });

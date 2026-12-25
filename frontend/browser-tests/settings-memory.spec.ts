@@ -140,7 +140,7 @@ test('主题：深色那一套令牌真的挂得上，并且活过一次刷新',
   // 换成了 `bg-surface`，这条用例当场因为"找不到元素"而超时。
   const canvas = page.locator('[data-theme-frame]').first();
   const light = await canvas.evaluate((node) => getComputedStyle(node).backgroundColor);
-  await page.getByRole('button', { name: '外观', exact: true }).click();
+  await page.getByRole('button', { name: '外观与排版', exact: true }).click();
   await page.getByRole('tab', { name: '深色' }).click();
   await expect(page.evaluate(() => document.documentElement.classList.contains('dark'))).resolves.toBe(true);
   const dark = await canvas.evaluate((node) => getComputedStyle(node).backgroundColor);
@@ -155,7 +155,7 @@ test('主题：深色那一套令牌真的挂得上，并且活过一次刷新',
   await expect(page.locator('[data-theme-frame]').first()).toHaveCSS('background-color', dark);
 
   // 复位：这台浏览器上下文是共享的，别把后面的用例留在深色里。
-  await page.getByRole('button', { name: '外观', exact: true }).click();
+  await page.getByRole('button', { name: '外观与排版', exact: true }).click();
   await page.getByRole('tab', { name: '浅色' }).click();
   await expect(page.evaluate(() => document.documentElement.classList.contains('dark'))).resolves.toBe(false);
 });

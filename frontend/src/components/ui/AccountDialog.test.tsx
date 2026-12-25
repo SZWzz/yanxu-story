@@ -65,17 +65,40 @@ describe('account dialog', () => {
       expect(screen.queryByLabelText(label)).toBeNull();
     }
     expect(screen.queryByRole('button', { name: '保存设置' })).toBeNull();
-    // 只留下指向「设置 → 连接」的一句说明
-    expect(screen.getByText(/「设置 → 连接」/)).toBeTruthy();
+    // 只留下指向「设置 → 模型供应商」的一句说明
+    expect(screen.getByText(/「设置 → 模型供应商」/)).toBeTruthy();
   });
 
-  it('shows an unsynced state without offering to edit it here', async () => {
-    stubFetch({ ...SNAPSHOT, state: 'pending', pending: true });
+  it('offers retry sync when account settings are pending', async () => {
+    const fetchMock = stubFetch({ ...SNAPSHOT, state: 'pending', pending: true });
     render(<AccountDialog open onClose={() => {}} account={ACCOUNT} />);
 
     await waitFor(() => expect(screen.getByText('未同步 · 本机已保存')).toBeTruthy());
-    expect(screen.queryByRole('button', { name: '重试同步' })).toBeNull();
-    expect(screen.queryByText('保留本机')).toBeNull();
+    const retryBtn = screen.getByRole('button', { name: '重试同步' });
+    fireEvent.click(retryBtn);
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/auth/identity/settings/sync',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    );
+  });
+
+  it('offers local and remote conflict resolution actions when conflicted', async () => {
+    const fetchMock = stubFetch({ ...SNAPSHOT, state: 'conflict', pending: true });
+    render(<AccountDialog open onClose={() => {}} account={ACCOUNT} />);
+
+    await waitFor(() => expect(screen.getByText('冲突 · 另一台机器改过')).toBeTruthy());
+    expect(screen.getByRole('button', { name: '保留本机' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '使用云端' }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/auth/identity/settings/resolve',
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ choice: 'remote' }) }),
+      ),
+    );
   });
 
   it('closes on Escape, the close icon and the footer button', async () => {

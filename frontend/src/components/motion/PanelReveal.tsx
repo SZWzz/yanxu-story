@@ -4,7 +4,7 @@ import { cn } from '../../lib/utils';
 /**
  * Adapted from react-bits `src/ts-tailwind/Animations/AnimatedContent/AnimatedContent.tsx`
  * @ fcf6679d19cb012bc3ab0888bbae315ef2bd298c (MIT + Commons Clause — see
- * docs/licenses/storyide-frontend-third-party-notices.md).
+ * docs/licenses/yanxu-story-frontend-third-party-notices.md).
  *
  * The original is scroll-triggered: it registers ScrollTrigger as a module side
  * effect, hides its child with `invisible`, and reveals it when the element scrolls

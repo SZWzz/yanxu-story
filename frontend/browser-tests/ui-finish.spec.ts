@@ -32,13 +32,13 @@ test.describe('全工作面触屏基线', () => {
       await touchSize(blueprint.getByRole('button', { name: '新建章节并打开蓝图', exact: true }), '蓝图主操作');
       await touchSize(blueprint.getByRole('textbox', { name: '新建章节标题', exact: true }), '章节标题输入');
       await page.screenshot({ path: info.outputPath(`touch-blueprint-${theme}.png`) });
-      await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: '设置', exact: true }).tap();
+      await page.getByRole('complementary', { name: '全局导航' }).getByRole('button', { name: '设置', exact: true }).tap();
       const settings = page.getByTestId('settings-page');
       const group = settings.getByRole('button', { name: '设置分组' });
       await touchSize(group, '设置分组');
       await group.tap();
-      await touchSize(page.getByRole('option', { name: '知识检索', exact: true }), '设置分组菜单');
-      await page.getByRole('option', { name: '知识检索', exact: true }).tap();
+      await touchSize(page.getByRole('option', { name: /知识检索与路由/ }), '设置分组菜单');
+      await page.getByRole('option', { name: /知识检索与路由/ }).tap();
       await expect(settings.getByText('检索策略', { exact: true })).toBeVisible();
       await page.screenshot({ path: info.outputPath(`touch-settings-${theme}.png`) });
       await settings.getByRole('button', { name: '高级检索设置', exact: true }).tap();
@@ -47,8 +47,10 @@ test.describe('全工作面触屏基线', () => {
       await touchSize(agentic, '辅助模型地址');
       await page.screenshot({ path: info.outputPath(`touch-advanced-${theme}.png`) });
       const expand = page.getByRole('button', { name: '展开任务侧栏', exact: true });
+      await nav.getByRole('button', { name: '对话', exact: true }).tap();
       if (await expand.isVisible()) await expand.tap();
       const sidebar = page.getByRole('complementary', { name: '项目与创作任务' });
+      await sidebar.getByRole('button', { name: '筛选对话状态', exact: true }).tap();
       const filter = sidebar.getByRole('combobox', { name: '任务归档筛选' });
       await touchSize(filter, '对话归档筛选');
       const filterBox = (await filter.boundingBox())!;
@@ -70,6 +72,9 @@ test('浅深色对话搜索焦点使用墨青色，桌面控件保持紧凑', as
     await page.goto('/');
     await page.evaluate(value => localStorage.setItem('storyide.theme.v1', value), theme);
     await page.reload();
+    await expect(page.getByTestId('app-nav-rail')).toBeVisible();
+    const convNav = page.getByRole('navigation', { name: '项目内容' }).getByRole('button', { name: '对话', exact: true });
+    if ((await convNav.getAttribute('aria-pressed')) !== 'true') await convNav.click();
     const expand = page.getByRole('button', { name: '展开任务侧栏', exact: true });
     if (await expand.isVisible()) await expand.click();
     await page.getByRole('button', { name: '搜索对话', exact: true }).click();
@@ -77,7 +82,11 @@ test('浅深色对话搜索焦点使用墨青色，桌面控件保持紧凑', as
     await page.getByRole('searchbox', { name: '搜索对话', exact: true }).focus();
     const sample = await page.locator('#sidebar-search-control').evaluate(el => {
       const style = getComputedStyle(el);
-      return { focused: el.matches(':focus-within'), color: style.getPropertyValue('--tw-inset-ring-color').trim(), accent: style.getPropertyValue('--accent').trim() };
+      return {
+        focused: el.matches(':focus-within'),
+        color: style.getPropertyValue('--tw-ring-color').trim() || style.getPropertyValue('--tw-inset-ring-color').trim(),
+        accent: style.getPropertyValue('--accent').trim(),
+      };
     });
     expect(sample.focused).toBe(true);
     expect(sample.color).toBe(sample.accent);
@@ -129,9 +138,10 @@ test('刷新恢复目标会话、主动导航取消迟到恢复，目录错误�
     await page.getByRole('navigation', { name: '项目内容' }).getByRole('button', { name: '故事资料', exact: true }).click();
     const response = page.waitForResponse(res => res.url().includes('/api/agent/sessions?') && new URL(res.url()).searchParams.get('project_id') === project);
     block = false; release(); await response;
+    await expect(page.getByRole('button', { name: '故事资料', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('navigation', { name: '项目内容' }).getByRole('button', { name: '对话', exact: true }).click();
     await expect(row).toBeVisible();
     await expect(row).not.toHaveAttribute('aria-current', 'true');
-    await expect(page.getByRole('button', { name: '故事资料', exact: true })).toHaveAttribute('aria-pressed', 'true');
     failOnce = true;
     await page.reload();
     await expect(page.getByRole('button', { name: '重新读取对话', exact: true })).toBeVisible();

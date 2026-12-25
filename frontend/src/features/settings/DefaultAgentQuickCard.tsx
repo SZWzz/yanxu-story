@@ -1,18 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Button } from '../../components/ui/Button';
+import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { cn } from '../../lib/utils';
+import type { AuthorizationMode } from '../../services/agent';
 import {
   SIMULATIONS_CHANGED_EVENT,
   fetchAgent,
-  fetchAgentCapabilities,
-  notifySimulationsChanged,
-  updateCustomAgent,
+  fetchCustomAgents,
   type AgentAvatarColor,
   type AgentResponseStyle,
   type CustomAgent,
-  type SoulTemplate,
 } from '../../services/simulations';
-import { AgentSoulEditor } from '../agents/AgentSoulEditor';
+import {
+  CHAT_DEFAULTS_CHANGED_EVENT,
+  getDefaultNewChatAgent,
+  setDefaultNewChatAgent,
+  useChatDefaultsStore,
+} from '../../state/chatDefaults';
 import { GroupFrame } from './settingsShared';
+
+const AUTH_MODE_NOTES: Record<AuthorizationMode, string> = {
+  auto: '帮我批准：低风险读取与草稿操作自动执行，高风险操作仍询问确认。',
+  ask: '逐项询问：每次工具调用前都由你明确批准。',
+  full: '完全访问：允许新对话直接执行工具（请仅在信任的本地工作区使用）。',
+};
 
 const AVATAR_COLOR_CLASSES: Record<AgentAvatarColor, string> = {
   accent: 'bg-accent text-accent-foreground',
@@ -39,30 +50,32 @@ const STYLE_LABELS: Record<AgentResponseStyle, string> = {
 };
 
 /**
- * Per-project default agent quick editor embedded directly in `设置 › 默认智能体与技能`.
- * Reads/writes the exact same `/simulations/agents/default` endpoint and reuses `AgentSoulEditor`
- * as `智能体` — zero duplicate schemas or divergent forms.
+ * Slim read-only summary card for the current project's default agent.
+ * Full identity, SOUL.md, model, memory and tool editing lives in the `智能体` workspace
+ * so the app never maintains two competing editor forms.
  */
-export function DefaultAgentQuickCard({ projectId }: { projectId: string }) {
+export function DefaultAgentQuickCard({
+  projectId,
+  onOpenAgents,
+}: {
+  projectId: string;
+  onOpenAgents?: () => void;
+}) {
   const [agent, setAgent] = useState<CustomAgent | null>(null);
-  const [nameDraft, setNameDraft] = useState('');
-  const [templates, setTemplates] = useState<SoulTemplate[]>([]);
+  const [customAgents, setCustomAgents] = useState<CustomAgent[]>([]);
+  const [defaultNewAgentId, setDefaultNewAgentId] = useState<string>(() => getDefaultNewChatAgent(projectId) ?? '');
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const defaultAuthMode = useChatDefaultsStore((state) => state.defaultAuthorizationMode);
+  const setDefaultAuthMode = useChatDefaultsStore((state) => state.setDefaultAuthorizationMode);
 
   const load = useCallback(async () => {
-    const [agentRes, capRes] = await Promise.all([
+    const [agentRes, listRes] = await Promise.all([
       fetchAgent(projectId, 'default'),
-      fetchAgentCapabilities(projectId),
+      fetchCustomAgents(projectId),
     ]);
-    if (agentRes.kind === 'ok') {
-      setAgent(agentRes.value);
-      setNameDraft(agentRes.value.name);
-    }
-    if (capRes.kind === 'ok') {
-      setTemplates(capRes.value.soul_templates ?? []);
-    }
+    if (agentRes.kind === 'ok') setAgent(agentRes.value);
+    if (listRes.kind === 'ok') setCustomAgents(listRes.value.agents);
+    setDefaultNewAgentId(getDefaultNewChatAgent(projectId) ?? '');
     setLoading(false);
   }, [projectId]);
 
@@ -73,109 +86,107 @@ export function DefaultAgentQuickCard({ projectId }: { projectId: string }) {
 
   useEffect(() => {
     const onChanged = () => { void load(); };
+    const onDefaults = () => setDefaultNewAgentId(getDefaultNewChatAgent(projectId) ?? '');
     window.addEventListener(SIMULATIONS_CHANGED_EVENT, onChanged);
-    return () => window.removeEventListener(SIMULATIONS_CHANGED_EVENT, onChanged);
-  }, [load]);
-
-  const patch = async (
-    body: Parameters<typeof updateCustomAgent>[2],
-    message = '已保存默认智能体设置。',
-  ) => {
-    setSaving(true);
-    setNotice(null);
-    const res = await updateCustomAgent(projectId, 'default', body);
-    setSaving(false);
-    if (res.kind !== 'ok') {
-      setNotice(`保存失败：${res.detail}`);
-      return;
-    }
-    setAgent(res.value);
-    setNameDraft(res.value.name);
-    notifySimulationsChanged();
-    setNotice(message);
-  };
-
-  if (loading) {
-    return (
-      <GroupFrame title="默认主智能体（按项目独立）" notice={null}>
-        <p className="text-meta text-ink-3">正在读取主智能体配置…</p>
-      </GroupFrame>
-    );
-  }
+    window.addEventListener(CHAT_DEFAULTS_CHANGED_EVENT, onDefaults);
+    return () => {
+      window.removeEventListener(SIMULATIONS_CHANGED_EVENT, onChanged);
+      window.removeEventListener(CHAT_DEFAULTS_CHANGED_EVENT, onDefaults);
+    };
+  }, [load, projectId]);
 
   const color: AgentAvatarColor = agent?.avatar_color ?? 'accent';
   const style: AgentResponseStyle = agent?.response_style ?? 'default';
+  const soulText = (agent?.soul_md ?? agent?.persona_prompt ?? '').trim();
+  const soulLines = soulText ? soulText.split(/\r?\n/).filter((line) => line.trim().length > 0) : [];
+  const soulPreview = soulLines.slice(0, 3).join('\n');
 
   return (
-    <GroupFrame title="默认主智能体（按项目独立）" notice={notice}>
-      <p className="text-meta text-ink-3">
-        此处修改的是当前项目的主智能体身份与 <code className="rounded-chip bg-inset px-1 font-mono text-meta text-ink-2">SOUL.md</code>，与「智能体」工作台完全同步；模型覆盖、记忆、工具与试聊请在「智能体」中管理。
-      </p>
+    <GroupFrame
+      title="默认主智能体（按项目独立）"
+      description="主智能体的完整身份、SOUL.md、模型覆盖、记忆与工具均在「智能体」工作区统一维护。"
+      notice={null}
+      footer={onOpenAgents ? (
+        <Button size="sm" variant="accent" onClick={onOpenAgents}>
+          前往智能体工作区编辑 →
+        </Button>
+      ) : null}
+    >
+      {loading ? (
+        <p className="text-meta text-ink-3">正在读取主智能体配置…</p>
+      ) : (
+        <div className="rounded-card border border-line bg-inset/40 p-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <span
+              aria-hidden
+              className={cn(
+                'grid size-10 shrink-0 place-items-center rounded-full text-ui font-semibold ring-1 ring-inset ring-black/10',
+                AVATAR_COLOR_CLASSES[color],
+              )}
+            >
+              {Array.from((agent?.name || '主').trim())[0] ?? '主'}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-ui font-semibold text-ink">{agent?.name || '主执笔 Agent'}</p>
+              <p className="mt-1 flex flex-wrap items-center gap-2 text-meta text-ink-3">
+                <span>风格：{STYLE_LABELS[style]}</span>
+                <span>·</span>
+                <span>头像色：{AVATAR_COLOR_LABELS[color]}</span>
+                <span>·</span>
+                <span>SOUL.md：{soulLines.length} 行</span>
+              </p>
+            </div>
+          </div>
+          {soulPreview ? (
+            <pre className="mt-3 max-h-24 overflow-hidden whitespace-pre-wrap rounded-control border border-line-soft bg-field px-3 py-2 font-mono text-meta leading-relaxed text-ink-2">
+              {soulPreview}
+              {soulLines.length > 3 ? `\n…（其余 ${soulLines.length - 3} 行请在智能体工作区查看）` : ''}
+            </pre>
+          ) : (
+            <p className="mt-3 text-meta text-ink-3">尚未编写 SOUL.md 指令。</p>
+          )}
+        </div>
+      )}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_180px]">
-        <label className="flex flex-col gap-1">
-          <span className="text-meta font-medium text-ink-2">智能体名称</span>
-          <input
-            aria-label="默认智能体名称"
-            value={nameDraft}
-            onChange={(e) => setNameDraft(e.target.value)}
-            onBlur={() => {
-              const trimmed = nameDraft.trim();
-              if (trimmed && agent && trimmed !== agent.name) {
-                void patch({ name: trimmed }, '已更新默认智能体名称。');
-              }
-            }}
-            placeholder="例如：主执笔 Agent"
-            className="h-9 rounded-control border border-line bg-field px-3 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      <section aria-label="对话默认行为" className="mt-6 space-y-4 border-t border-line pt-5">
+        <div>
+          <h3 className="text-ui font-semibold text-ink">对话默认行为</h3>
+          <p className="text-meta text-ink-3">新建对话时自动套用以下默认智能体与授权模式，与侧栏「新建对话」菜单保持同步。</p>
+        </div>
+        <div className="flex flex-col gap-2">
+          <span className="text-meta font-medium text-ink-2">新建对话默认授权模式</span>
+          <SegmentedControl
+            ariaLabel="新建对话默认授权模式"
+            options={['auto', 'ask', 'full'] as const}
+            value={defaultAuthMode}
+            labels={{ auto: '帮我批准', ask: '逐项询问', full: '完全访问' }}
+            onChange={(mode: AuthorizationMode) => setDefaultAuthMode(mode)}
           />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-meta font-medium text-ink-2">默认对话风格</span>
+          <p className="text-meta text-ink-3">{AUTH_MODE_NOTES[defaultAuthMode]}</p>
+        </div>
+        <label className="flex max-w-[320px] flex-col gap-1">
+          <span className="text-meta font-medium text-ink-2">新建对话默认智能体</span>
           <select
-            aria-label="默认智能体风格"
-            value={style}
-            onChange={(e) => void patch({ response_style: e.target.value as AgentResponseStyle }, '已更新对话风格。')}
-            className="h-9 rounded-control border border-line bg-field px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            aria-label="新建对话默认智能体"
+            value={defaultNewAgentId}
+            onChange={(event) => {
+              const nextId = event.target.value || null;
+              setDefaultNewAgentId(nextId ?? '');
+              setDefaultNewChatAgent(projectId, nextId);
+            }}
+            className="h-9 rounded-control border border-line-strong bg-field px-2.5 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            {(Object.keys(STYLE_LABELS) as AgentResponseStyle[]).map((st) => (
-              <option key={st} value={st}>{STYLE_LABELS[st]}</option>
-            ))}
+            <option value="">{agent?.name || '主执笔 Agent'}（默认主智能体）</option>
+            {customAgents
+              .filter((item) => item.agent_id !== 'default')
+              .map((item) => (
+                <option key={item.agent_id} value={item.agent_id}>
+                  {item.name}
+                </option>
+              ))}
           </select>
         </label>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-meta font-medium text-ink-2">头像颜色</span>
-        {(['accent', 'neutral', 'orange', 'green', 'red'] as AgentAvatarColor[]).map((c) => (
-          <button
-            key={c}
-            type="button"
-            onClick={() => void patch({ avatar_color: c }, '已更新头像颜色。')}
-            className={cn(
-              'flex items-center gap-1 rounded-full border px-2 py-1 text-meta transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-              color === c ? 'border-accent-ring bg-accent-tint text-accent-ink font-medium' : 'border-line bg-page text-ink-2 hover:border-line-strong hover:bg-hover',
-            )}
-          >
-            <span aria-hidden className={cn('size-3 rounded-full ring-1 ring-inset ring-black/10', AVATAR_COLOR_CLASSES[c])} />
-            {AVATAR_COLOR_LABELS[c]}
-          </button>
-        ))}
-      </div>
-
-      <div className="border-t border-line-soft pt-3">
-        <h3 className="mb-2 text-ui font-medium text-ink">指令（SOUL.md）</h3>
-        <AgentSoulEditor
-          key={`${projectId}:${agent?.agent_id ?? 'default'}`}
-          compact
-          initialMarkdown={agent?.soul_md ?? agent?.persona_prompt ?? ''}
-          initialSections={agent?.soul_sections}
-          templates={templates}
-          saving={saving}
-          onSave={({ soul_md, soul_sections }) =>
-            void patch({ persona_prompt: soul_md, soul_md, soul_sections }, '已保存并同步 SOUL.md。')
-          }
-        />
-      </div>
+      </section>
     </GroupFrame>
   );
 }

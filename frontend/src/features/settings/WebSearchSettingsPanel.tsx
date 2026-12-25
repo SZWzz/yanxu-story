@@ -28,7 +28,13 @@ function outcomeMessage(result: { kind: string; detail?: string; message?: strin
   return result.detail || '网页搜索设置暂时无法读取。';
 }
 
-export function WebSearchSettingsPanel() {
+export function WebSearchSettingsPanel({
+  onDirtyChange,
+  discardToken,
+}: {
+  onDirtyChange?: (dirty: boolean) => void;
+  discardToken?: number;
+} = {}) {
   const [settings, setSettings] = useState<WebSearchSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -55,10 +61,41 @@ export function WebSearchSettingsPanel() {
     };
   }, []);
 
+  const dirty = settings !== null && (
+    provider !== settings.provider
+    || searxngBaseUrl !== settings.searxngBaseUrl
+    || apiKey.trim() !== ''
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
+  useEffect(() => {
+    if (discardToken === undefined || !settings) return;
+    setProvider(settings.provider);
+    setSearxngBaseUrl(settings.searxngBaseUrl);
+    setApiKey('');
+    setNotice(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [discardToken]);
+
   const selectedApiProvider = API_KEY_PROVIDERS.includes(provider as WebSearchApiKeyProvider)
     ? provider as WebSearchApiKeyProvider
     : null;
   const selectedKeyStatus = selectedApiProvider ? settings?.apiKeys[selectedApiProvider] : undefined;
+
+  const autoChain = settings ? (() => {
+    const entries = [
+      { id: 'tavily', label: 'Tavily', status: settings.apiKeys.tavily.environment ? '环境变量' : settings.apiKeys.tavily.saved ? '本机已存' : '未配置', ready: settings.apiKeys.tavily.environment || settings.apiKeys.tavily.saved },
+      { id: 'exa', label: 'Exa', status: settings.apiKeys.exa.environment ? '环境变量' : settings.apiKeys.exa.saved ? '本机已存' : '未配置', ready: settings.apiKeys.exa.environment || settings.apiKeys.exa.saved },
+      { id: 'brave', label: 'Brave', status: settings.apiKeys.brave.environment ? '环境变量' : settings.apiKeys.brave.saved ? '本机已存' : '未配置', ready: settings.apiKeys.brave.environment || settings.apiKeys.brave.saved },
+      { id: 'searxng', label: 'SearXNG', status: settings.searxngUrlFromEnvironment ? '环境变量' : settings.searxngBaseUrl.trim() ? '本机已存' : '未配置', ready: settings.searxngUrlFromEnvironment || settings.searxngBaseUrl.trim().length > 0 },
+      { id: 'duckduckgo', label: 'DuckDuckGo 兜底', status: '免密钥可用', ready: true },
+    ];
+    const hitId = entries.find((item) => item.ready)?.id ?? 'duckduckgo';
+    return entries.map((item) => ({ ...item, active: item.id === hitId }));
+  })() : [];
 
   const save = async (clearApiKey = false) => {
     setSaving(true);
@@ -106,7 +143,11 @@ export function WebSearchSettingsPanel() {
           options={PROVIDER_OPTIONS}
           disabled={loading || saving}
           description={settings?.providerFromEnvironment ? (
-            <span className="text-orange">服务端环境变量正在指定搜索服务，会覆盖这里的选择。</span>
+            <span className="text-orange">环境变量正在指定搜索服务，会覆盖这里的选择。</span>
+          ) : provider === 'auto' ? (
+            '按 Tavily、Exa、Brave、SearXNG 顺序自动选用第一个已配置的服务。'
+          ) : provider === 'duckduckgo' ? (
+            '无需填写 API 密钥即可使用。'
           ) : undefined}
           onChange={(next) => {
             if (next === null) return;
@@ -147,14 +188,37 @@ export function WebSearchSettingsPanel() {
             )}
             onChange={setSearxngBaseUrl}
           />
-        ) : (
-          <p className="self-end pb-1 text-meta text-ink-3">
-            {provider === 'auto'
-              ? '按 Tavily、Exa、Brave、SearXNG 顺序取第一个已配置的。'
-              : 'DuckDuckGo 无需 API 密钥。'}
-          </p>
-        )}
+        ) : null}
       </div>
+
+      {provider === 'auto' && autoChain.length > 0 ? (
+        <div
+          data-testid="web-search-auto-status"
+          className="mt-4 rounded-card border border-line bg-inset/40 p-3"
+        >
+          <p className="text-meta font-medium text-ink-2">自动选择优先级与当前状态</p>
+          <ol className="mt-2 flex flex-wrap items-center gap-2">
+            {autoChain.map((item, index) => (
+              <li key={item.id} className="flex items-center gap-2">
+                {index > 0 ? <span aria-hidden className="text-meta text-ink-3">→</span> : null}
+                <span
+                  className={
+                    item.active
+                      ? 'inline-flex items-center gap-1 rounded-chip border border-accent-ring bg-accent-tint px-2 py-1 text-meta font-medium text-accent-ink'
+                      : 'inline-flex items-center gap-1 rounded-chip border border-line bg-field px-2 py-1 text-meta text-ink-2'
+                  }
+                >
+                  <span>{item.label}</span>
+                  <span className={item.active ? 'text-accent-ink' : item.ready ? 'text-green' : 'text-ink-3'}>
+                    {item.status}
+                  </span>
+                  {item.active ? <span className="rounded-chip bg-surface px-1 text-meta text-accent-ink">当前实际命中</span> : null}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ) : null}
 
       <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line-soft pt-4">
         <Button

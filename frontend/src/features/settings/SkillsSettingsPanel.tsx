@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
-import { ProjectTextField } from '../../components/forms/ProjectTextField';
-import { ProjectSelect } from '../../components/forms/ProjectSelect';
+import { SkillEditorPanel, SkillPreviewPanel } from './skills/SkillEditorPanel';
+import { SkillHubSection } from './skills/SkillHubSection';
+import { SkillInstallReviewPanel } from './skills/SkillInstallReviewPanel';
 import {
   adaptInstallSettingsSkill,
   applyInstallSettingsSkill,
@@ -636,256 +637,56 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
   const categoryOptionsFor = (current: string) => current && !SKILL_CATEGORY_OPTIONS.some((option) => option.id === current)
     ? [...SKILL_CATEGORY_OPTIONS, { id: current, label: `自定义：${current}` }]
     : SKILL_CATEGORY_OPTIONS;
-  const previewClassification = preview?.preview.classification;
 
   const editorPanel = editor ? (
-    <section aria-label="编辑技能" className="space-y-3 rounded-card border border-line bg-surface p-4">
-      <h3 className="text-ui font-semibold text-ink">{editor.mode === 'create' ? '新建技能' : `编辑 ${editor.name}`}</h3>
-      <ProjectTextField
-        label="技能名称"
-        ariaLabel="技能名称"
-        value={editor.name}
-        onChange={(value) => updateEditor({ name: value })}
-        description="小写 kebab-case"
-        disabled={editor.mode === 'edit'}
-        placeholder="chapter-review"
-      />
-      <label className="block text-ui font-medium text-ink-2" htmlFor="skill-content">
-        SKILL.md
-      </label>
-      <textarea
-        id="skill-content"
-        aria-label="SKILL.md 内容"
-        className="min-h-[320px] w-full rounded-control border border-line bg-field p-3 font-mono text-meta text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-        value={editor.content}
-        onChange={(event) => updateEditor({ content: event.target.value })}
-        spellCheck={false}
-      />
-      <div className="grid gap-3 @3xl:grid-cols-2">
-        <div className="space-y-2">
-          <ProjectSelect
-            id="skill-editor-category"
-            label="技能分类"
-            ariaLabel="技能分类"
-            value={editor.category}
-            options={categoryOptionsFor(editor.category)}
-            onChange={(value) => updateEditor({ category: value ?? 'unclassified' })}
-            placeholder="选择分类"
-          />
-        </div>
-        <div className="space-y-2">
-          <label htmlFor="skill-editor-when" className="block text-meta font-medium text-ink-2">什么时候使用（可选）</label>
-          <textarea
-            id="skill-editor-when"
-            aria-label="什么时候使用"
-            className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            value={editor.whenToUse}
-            onChange={(event) => updateEditor({ whenToUse: event.target.value })}
-          />
-        </div>
-        <div className="space-y-2">
-          <label htmlFor="skill-editor-avoid" className="block text-meta font-medium text-ink-2">什么时候不用（可选）</label>
-          <textarea
-            id="skill-editor-avoid"
-            aria-label="什么时候不用"
-            className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            value={editor.avoidWhen}
-            onChange={(event) => updateEditor({ avoidWhen: event.target.value })}
-          />
-        </div>
-        <div className="space-y-2">
-          <label htmlFor="skill-editor-allowed" className="block text-meta font-medium text-ink-2">允许工具声明（可选，只填宿主真实工具名）</label>
-          <textarea
-            id="skill-editor-allowed"
-            aria-label="允许工具声明"
-            className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            value={editor.allowedTools}
-            onChange={(event) => updateEditor({ allowedTools: event.target.value })}
-          />
-        </div>
-        <div className="space-y-2">
-          <label htmlFor="skill-editor-requires" className="block text-meta font-medium text-ink-2">依赖工具声明（可选，必须是允许工具的子集）</label>
-          <textarea
-            id="skill-editor-requires"
-            aria-label="依赖工具声明"
-            className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            value={editor.requiresTools}
-            onChange={(event) => updateEditor({ requiresTools: event.target.value })}
-          />
-        </div>
-      </div>
-      <p className="text-meta text-ink-3">工具声明只是兼容元数据，不授予工具权限；实际可用工具由宿主当轮声明和授权模式决定。依赖工具不可用时，该技能不会出现在可用目录中（skipped: required_tool_unavailable）。</p>
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="primary" disabled={busy} onClick={() => void previewSave()}>
-          {busy ? '正在生成预览…' : '预览变更'}
-        </Button>
-        <Button size="sm" variant="quiet" disabled={busy} onClick={cancelEditor}>取消</Button>
-      </div>
-    </section>
+    <SkillEditorPanel
+      editor={editor}
+      categoryOptions={categoryOptionsFor(editor.category)}
+      busy={busy}
+      onChange={updateEditor}
+      onPreview={() => void previewSave()}
+      onCancel={cancelEditor}
+    />
   ) : null;
 
   const previewPanel = preview ? (
-    <section aria-label="技能变更预览" className="space-y-3 rounded-card border border-line bg-surface p-4">
-      <h3 className="text-ui font-semibold text-ink">确认变更</h3>
-      <p className="text-ui text-ink-2">{preview.preview.summary}</p>
-      <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 text-meta">
-        {previewClassification ? (
-          <>
-            <dt className="text-ink-3">分类</dt>
-            <dd className="text-ink-2">
-              <span>{categoryLabel(previewClassification.category)}</span>
-              {previewClassification.category !== 'unclassified' && categoryLabel(previewClassification.category) !== previewClassification.category ? (
-                <span className="ml-1 font-mono text-meta text-ink-3">{previewClassification.category}</span>
-              ) : null}
-            </dd>
-            <dt className="text-ink-3">什么时候使用</dt>
-            <dd className="text-ink-2">{previewClassification.when_to_use.length ? previewClassification.when_to_use.join('；') : '未设置'}</dd>
-            <dt className="text-ink-3">什么时候不用</dt>
-            <dd className="text-ink-2">{previewClassification.avoid_when.length ? previewClassification.avoid_when.join('；') : '未设置'}</dd>
-            <dt className="text-ink-3">允许工具声明</dt>
-            <dd className="text-ink-2">{previewClassification.allowed_tools?.length ? previewClassification.allowed_tools.join('、') : '未声明'}</dd>
-            <dt className="text-ink-3">依赖工具声明</dt>
-            <dd className="text-ink-2">{previewClassification.requires_tools?.length ? previewClassification.requires_tools.join('、') : '无硬依赖'}</dd>
-          </>
-        ) : null}
-        <dt className="text-ink-3">目标</dt>
-        <dd className="break-all font-mono text-ink-2">{preview.preview.target}</dd>
-        <dt className="text-ink-3">风险</dt>
-        <dd className="text-ink-2">{preview.preview.risk}</dd>
-        <dt className="text-ink-3">可恢复</dt>
-        <dd className="text-ink-2">{preview.preview.reversible ? '是' : '否'}</dd>
-      </dl>
-      <pre aria-label="变更预览" className="max-h-[320px] overflow-auto whitespace-pre-wrap rounded-control border border-line bg-field p-3 font-mono text-meta text-ink-2">{preview.preview.diff || '（无文本差异）'}</pre>
-      {previewStale ? <p role="status" className="text-meta text-orange">分类、提示或内容已修改，请更新预览后再保存。</p> : null}
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="primary" disabled={busy || previewStale} onClick={() => void applyPreview()}>
-          {busy ? '正在应用…' : '确认应用'}
-        </Button>
-        <Button size="sm" variant="quiet" disabled={busy} onClick={() => { setPreview(null); setPreviewStale(false); }}>取消</Button>
-      </div>
-    </section>
+    <SkillPreviewPanel
+      preview={preview}
+      stale={previewStale}
+      busy={busy}
+      categoryLabel={categoryLabel}
+      onApply={() => void applyPreview()}
+      onCancel={() => { setPreview(null); setPreviewStale(false); }}
+    />
   ) : null;
 
-  const installReview = installArchive && !installPreview ? (
-    <section aria-label="安装技能" data-testid="skill-install-review" className="space-y-3 rounded-card border border-line bg-surface p-4">
-      <header className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h3 className="text-ui font-semibold text-ink">安装技能压缩包</h3>
-          <p className="mt-1 break-all text-ui text-ink-2">{installArchive.filename} · {installArchive.size_bytes} bytes</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button size="xs" variant="quiet" disabled={busy} onClick={cancelInstall}>取消</Button>
-          <Button size="xs" variant="quiet" disabled={busy} onClick={() => void repreviewInstall()}>重新生成预览</Button>
-        </div>
-      </header>
-      {error ? null : <p role="status" className="text-ui text-ink-3">正在读取压缩包并生成安装预览…</p>}
-    </section>
-  ) : installArchive && installPreview ? (
-    <section aria-label="安装技能" data-testid="skill-install-review" className="space-y-3 rounded-card border border-line bg-surface p-4">
-      <header className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h3 className="text-ui font-semibold text-ink">安装技能：{installPreview.preview.skill_name}</h3>
-          <p className="mt-1 break-all text-ui text-ink-2">{installPreview.preview.description || installArchive.filename}</p>
-          <p className="mt-1 break-all font-mono text-meta text-ink-3">来源：{installArchive.filename} · {installPreview.preview.file_count} 个文件</p>
-        </div>
-        <Button size="xs" variant="quiet" disabled={busy} onClick={cancelInstall}>取消</Button>
-      </header>
-      <p className="text-ui text-ink-2">
-        将安装到 <code className="break-all font-mono text-meta">{installPreview.preview.target}</code>。
-      </p>
-      <div className="grid gap-3 @3xl:grid-cols-2">
-        <div className="space-y-2">
-          <label htmlFor="skill-install-category" className="block text-meta font-medium text-ink-2">技能分类</label>
-          <ProjectSelect
-            id="skill-install-category"
-            label="技能分类"
-            ariaLabel="技能分类"
-            value={installCategory}
-            options={categoryOptionsFor(installCategory)}
-            onChange={(value) => { setInstallCategory(value ?? 'unclassified'); setInstallPreviewStale(true); }}
-            placeholder="选择分类"
-          />
-          {installCategory && !SKILL_CATEGORY_OPTIONS.some((option) => option.id === installCategory) ? (
-            <ProjectTextField
-              label="自定义分类定义"
-              ariaLabel="自定义分类定义"
-              value={installCategoryDescription}
-              onChange={(value) => { setInstallCategoryDescription(value); setInstallPreviewStale(true); }}
-              placeholder="简要说明这个自定义分类的适用范围"
-            />
-          ) : null}
-        </div>
-        <div className="space-y-2">
-          <label htmlFor="skill-install-when" className="block text-meta font-medium text-ink-2">什么时候使用（逗号 / 换行分隔，可选）</label>
-          <textarea
-            id="skill-install-when"
-            aria-label="什么时候使用"
-            className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            value={installWhenToUse}
-            onChange={(event) => { setInstallWhenToUse(event.target.value); setInstallPreviewStale(true); }}
-          />
-        </div>
-        <div className="space-y-2">
-          <label htmlFor="skill-install-avoid" className="block text-meta font-medium text-ink-2">什么时候不用（可选）</label>
-          <textarea
-            id="skill-install-avoid"
-            aria-label="什么时候不用"
-            className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            value={installAvoidWhen}
-            onChange={(event) => { setInstallAvoidWhen(event.target.value); setInstallPreviewStale(true); }}
-          />
-        </div>
-      </div>
-      <div className="space-y-2">
-        <div className="grid gap-3 @3xl:grid-cols-2">
-          <div className="space-y-2">
-            <label htmlFor="skill-install-allowed" className="block text-meta font-medium text-ink-2">允许工具声明（可选，逗号 / 换行分隔）</label>
-            <textarea
-              id="skill-install-allowed"
-              aria-label="允许工具声明"
-              placeholder="例如：read_chapter, write_file"
-              className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              value={installAllowedTools}
-              onChange={(event) => { setInstallAllowedTools(event.target.value); setInstallPreviewStale(true); }}
-            />
-          </div>
-          <div className="space-y-2">
-            <label htmlFor="skill-install-requires" className="block text-meta font-medium text-ink-2">依赖工具声明（可选，必须是允许工具的子集）</label>
-            <textarea
-              id="skill-install-requires"
-              aria-label="依赖工具声明"
-              placeholder="例如：read_chapter"
-              className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              value={installRequiresTools}
-              onChange={(event) => { setInstallRequiresTools(event.target.value); setInstallPreviewStale(true); }}
-            />
-          </div>
-        </div>
-        <p className="text-meta text-ink-3">工具声明只是兼容元数据：不授予权限，也不改变会话的授权模式；实际能用什么由宿主当轮声明与授权决定。</p>
-        {installPreview.preview.source_declarations && (installPreview.preview.source_declarations.allowed_tools?.length || installPreview.preview.source_declarations.requires_tools?.length) ? (
-          <p className="text-meta text-ink-3">原包声明：允许 {installPreview.preview.source_declarations.allowed_tools?.join(', ') || '未声明'}；依赖 {installPreview.preview.source_declarations.requires_tools?.join(', ') || '未声明'}。</p>
-        ) : null}
-        {installPreview.preview.tool_summary?.high_risk_tools?.length ? (
-          <p className="text-meta text-ink-3">声明涉及的高风险工具：{installPreview.preview.tool_summary.high_risk_tools.join(', ')}（需宿主授权，本包不会自动获得）。</p>
-        ) : null}
-        <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void suggestAdaptation()}>AI 建议适配</Button>
-          {adaptMessage ? <p role="status" className="text-meta text-ink-2">{adaptMessage}</p> : null}
-        </div>
-      </div>
-      {installPreview.preview.diff ? (
-        <pre aria-label="安装预览" className="max-h-[320px] overflow-auto whitespace-pre-wrap rounded-control border border-line bg-field p-3 font-mono text-meta text-ink-2">{installPreview.preview.diff}</pre>
-      ) : null}
-      {installPreviewStale ? <p role="status" className="text-meta text-orange">分类或提示已修改，请更新预览后再安装。</p> : null}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="secondary" disabled={busy} onClick={() => void repreviewInstall()}>
-          {busy ? '正在生成预览…' : '更新预览'}
-        </Button>
-        <Button size="sm" variant="primary" disabled={busy || installPreviewStale} onClick={() => void applyInstall()}>
-          {busy ? '正在安装…' : '确认安装'}
-        </Button>
-      </div>
-    </section>
+  const installReview = installArchive ? (
+    <SkillInstallReviewPanel
+      installArchive={installArchive}
+      installPreview={installPreview}
+      category={installCategory}
+      categoryDescription={installCategoryDescription}
+      whenToUse={installWhenToUse}
+      avoidWhen={installAvoidWhen}
+      allowedTools={installAllowedTools}
+      requiresTools={installRequiresTools}
+      stale={installPreviewStale}
+      busy={busy}
+      hasError={Boolean(error)}
+      adaptMessage={adaptMessage}
+      knownCategories={SKILL_CATEGORY_OPTIONS}
+      categoryOptions={categoryOptionsFor(installCategory)}
+      onCategoryChange={(value) => { setInstallCategory(value); setInstallPreviewStale(true); }}
+      onCategoryDescriptionChange={(value) => { setInstallCategoryDescription(value); setInstallPreviewStale(true); }}
+      onWhenToUseChange={(value) => { setInstallWhenToUse(value); setInstallPreviewStale(true); }}
+      onAvoidWhenChange={(value) => { setInstallAvoidWhen(value); setInstallPreviewStale(true); }}
+      onAllowedToolsChange={(value) => { setInstallAllowedTools(value); setInstallPreviewStale(true); }}
+      onRequiresToolsChange={(value) => { setInstallRequiresTools(value); setInstallPreviewStale(true); }}
+      onRepreview={() => void repreviewInstall()}
+      onSuggestAdaptation={() => void suggestAdaptation()}
+      onApply={() => void applyInstall()}
+      onCancel={cancelInstall}
+    />
   ) : null;
 
   const listView = (
@@ -918,51 +719,22 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
       {notice ? <p role="status" className="rounded-card border border-line bg-surface px-3 py-2 text-ui text-ink-2">{notice}</p> : null}
       {error ? <p role="alert" className="rounded-card border border-red/30 bg-surface px-3 py-2 text-ui text-red">{error}</p> : null}
 
-      <section aria-label="从 SkillHub 查找" className="space-y-2 rounded-card border border-line bg-surface p-4">
-        <h3 className="text-ui font-semibold text-ink">从 SkillHub 查找技能</h3>
-        <p className="text-meta text-ink-3">在 SkillHub 商店搜索候选；选中后由宿主下载到私有暂存区并校验，再走上面的安装预览与确认。列表只是候选，不是已校验的包。</p>
-        <form
-          className="flex flex-wrap gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void runStoreSearch();
-          }}
-        >
-          <input
-            aria-label="搜索 SkillHub"
-            className="min-w-[160px] flex-1 rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            placeholder="例如：拆小说、写大纲"
-            value={storeQuery}
-            onChange={(event) => {
-              const next = event.target.value;
-              setStoreQuery(next);
-              if (!next.trim()) {
-                setStoreResults(null);
-                setStoreMessage(null);
-              }
-            }}
-          />
-          <Button type="submit" size="sm" variant="secondary" disabled={busy || !storeQuery.trim()}>搜索 SkillHub</Button>
-          {storeQuery || storeResults !== null || storeMessage !== null ? (
-            <Button type="button" size="sm" variant="quiet" disabled={busy} onClick={clearStoreSearch}>清空搜索</Button>
-          ) : null}
-        </form>
-        {storeMessage ? <p role="status" className="text-meta text-ink-2">{storeMessage}</p> : null}
-        {storeResults?.length ? (
-          <ul aria-label="SkillHub 候选" className="space-y-2">
-            {storeResults.map((candidate) => (
-              <li key={candidate.coordinate} className="flex flex-wrap items-start justify-between gap-2 rounded-control border border-line bg-field p-2">
-                <div className="min-w-0 flex-1 text-ui text-ink">
-                  <p className="font-medium">{candidate.name || candidate.slug} <span className="font-mono text-meta text-ink-3">{candidate.coordinate}{candidate.version ? ` · v${candidate.version}` : ''}</span></p>
-                  {candidate.description ? <p className="text-meta text-ink-2">{candidate.description}</p> : null}
-                  <p className="text-meta text-ink-3">{candidate.publisher || '发布者未知'}{candidate.publisher_verified ? '（认证）' : ''} · 下载 {candidate.downloads}</p>
-                </div>
-                <Button size="xs" variant="secondary" disabled={busy} onClick={() => void stageStoreCandidate(candidate)}>下载并预览</Button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </section>
+      <SkillHubSection
+        query={storeQuery}
+        message={storeMessage}
+        results={storeResults}
+        busy={busy}
+        onQueryChange={(next) => {
+          setStoreQuery(next);
+          if (!next.trim()) {
+            setStoreResults(null);
+            setStoreMessage(null);
+          }
+        }}
+        onSearch={() => void runStoreSearch()}
+        onClear={clearStoreSearch}
+        onStageCandidate={(candidate) => void stageStoreCandidate(candidate)}
+      />
 
       {installReview}
       {editorPanel}

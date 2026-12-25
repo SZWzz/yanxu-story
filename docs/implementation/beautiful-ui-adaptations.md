@@ -55,7 +55,7 @@
 本轮按真实 Agent 数据和既有工作流复现适用的视觉/交互模式，没有把 gallery 组件或演示数据复制进产品代码。
 参考来源固定为 beautiful-ui `ff0f74d62d8be9d89bcb735b3632e31a6ccf88dc`；MIT 全文见
 [`../licenses/beautiful-ui-MIT.txt`](../licenses/beautiful-ui-MIT.txt)，第三方落点见
-[`../licenses/storyide-frontend-third-party-notices.md`](../licenses/storyide-frontend-third-party-notices.md)。
+[`../licenses/yanxu-story-frontend-third-party-notices.md`](../licenses/yanxu-story-frontend-third-party-notices.md)。
 
 | 优先级 | 上游模式 | StoryIDE 落点 | 适配与边界 |
 | --- | --- | --- | --- |

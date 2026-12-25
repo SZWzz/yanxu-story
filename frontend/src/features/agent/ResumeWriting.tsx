@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Compass, Page } from 'iconoir-react';
+import { ChatBubble, Compass, Page } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
 import { fetchChapters, type StoryChapterRow } from '../../services/story';
 import { useAgentStore } from '../../state/agent';
@@ -81,7 +81,7 @@ export function ResumeWriting({ projectId, onOpenDocument, onOpenBlueprint, onSe
             aria-label={`返回任务：${task.title.trim() || '未命名任务'}`}
             onClick={() => onSelectTask(task.id)}
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="size-4 shrink-0 text-ink-2" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M4 5h16v12H9l-5 4V5Z" /></svg>
+            <ChatBubble className="size-4 shrink-0 text-ink-2" aria-hidden />
             <span className="flex min-w-0 flex-1 flex-col gap-1">
               <span className="text-meta font-normal text-ink-2">{taskHint === '最近任务' ? '返回最近任务' : taskHint}</span>
               <span className="truncate text-ui font-medium text-ink" title={task.title}>{task.title.trim() || '未命名任务'}</span>

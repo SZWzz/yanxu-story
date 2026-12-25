@@ -28,6 +28,11 @@ import {
 } from '../../services/simulations';
 import { CustomAgentDialog } from '../../features/simulation/CustomAgentDialog';
 import { groupChatRoomIdFromTab } from '../../domain/groupChat';
+import {
+  CHAT_DEFAULTS_CHANGED_EVENT,
+  getDefaultNewChatAgent,
+  setDefaultNewChatAgent,
+} from '../../state/chatDefaults';
 
 const AGENT_ROLE_LABELS: Record<SimulationRoleKind, string> = {
   director: '导演',
@@ -154,13 +159,7 @@ export function ConversationPanel({
     agent: null,
   });
   const [newMenuOpen, setNewMenuOpen] = useState(false);
-  const [selectedNewAgentId, setSelectedNewAgentId] = useState<string | null>(() => {
-    try {
-      return window.localStorage.getItem(`storyide.defaultNewChatAgent.${projectId}`) || null;
-    } catch {
-      return null;
-    }
-  });
+  const [selectedNewAgentId, setSelectedNewAgentId] = useState<string | null>(() => getDefaultNewChatAgent(projectId));
   const [expandedAgentIds, setExpandedAgentIds] = useState<Record<string, boolean>>({});
 
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -169,11 +168,10 @@ export function ConversationPanel({
   const newMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    try {
-      setSelectedNewAgentId(window.localStorage.getItem(`storyide.defaultNewChatAgent.${projectId}`) || null);
-    } catch {
-      setSelectedNewAgentId(null);
-    }
+    setSelectedNewAgentId(getDefaultNewChatAgent(projectId));
+    const onDefaults = () => setSelectedNewAgentId(getDefaultNewChatAgent(projectId));
+    window.addEventListener(CHAT_DEFAULTS_CHANGED_EVENT, onDefaults);
+    return () => window.removeEventListener(CHAT_DEFAULTS_CHANGED_EVENT, onDefaults);
   }, [projectId]);
 
   useEffect(() => {
@@ -205,13 +203,7 @@ export function ConversationPanel({
   const chooseNewAgentTarget = (agent: CustomAgent | null, createImmediately: boolean) => {
     const nextId = agent?.agent_id ?? null;
     setSelectedNewAgentId(nextId);
-    try {
-      const key = `storyide.defaultNewChatAgent.${projectId}`;
-      if (nextId) window.localStorage.setItem(key, nextId);
-      else window.localStorage.removeItem(key);
-    } catch {
-      // ignore storage errors in restricted contexts
-    }
+    setDefaultNewChatAgent(projectId, nextId);
     setNewMenuOpen(false);
     if (createImmediately) {
       if (agent) {
@@ -289,7 +281,13 @@ export function ConversationPanel({
     >
       {/* Header */}
       <div className="relative flex h-9 shrink-0 items-center gap-1 px-1">
-        <h2 className="mr-auto text-display font-semibold tracking-tight text-ink">对话</h2>
+        <h2 className="text-title font-semibold tracking-tight text-ink">对话</h2>
+        <span
+          data-testid="conversation-count"
+          className="mr-auto inline-flex min-w-5 items-center justify-center rounded-chip bg-hover px-1 font-mono text-meta text-ink-3 numeric"
+        >
+          {conversations}
+        </span>
         {onArchiveChange ? (
           <button
             type="button"
@@ -653,10 +651,10 @@ export function ConversationPanel({
             <span>智能体</span>
           </button>
           <span
-            data-testid="conversation-count"
-            className="ml-auto inline-flex min-w-5 items-center justify-center rounded-full bg-accent-tint px-1 font-mono text-meta font-semibold text-accent-ink"
+            data-testid="agent-count"
+            className="ml-auto inline-flex min-w-5 items-center justify-center rounded-chip bg-hover px-1 font-mono text-meta text-ink-3 numeric"
           >
-            {conversations}
+            {agents.length + 1}
           </span>
           <button
             type="button"
@@ -688,8 +686,7 @@ export function ConversationPanel({
 
           <div
             className={cn(
-              'flex flex-col pb-2',
-              !activeNewAgent ? 'border-b-2 border-accent' : 'border-b border-line-soft',
+              'flex flex-col border-b border-line-soft pb-2',
               writerCardExpanded && (writerTasks.length > 0 || agents.length === 0)
                 ? 'min-h-0 flex-1'
                 : 'shrink-0',

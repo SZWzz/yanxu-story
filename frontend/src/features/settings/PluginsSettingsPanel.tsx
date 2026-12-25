@@ -248,7 +248,7 @@ export function PluginsSettingsPanel() {
               void chooseFile(file);
             }}
           />
-          <Button size="sm" variant="quiet" onClick={() => setMarketOpen((open) => !open)}>
+          <Button size="sm" variant="secondary" onClick={() => setMarketOpen((open) => !open)}>
             {marketOpen ? '收起发现' : '发现插件'}
           </Button>
           <Button size="sm" variant="accent" onClick={() => fileInput.current?.click()}>
@@ -256,11 +256,11 @@ export function PluginsSettingsPanel() {
           </Button>
           <Button
             size="sm"
-            variant="quiet"
+            variant="secondary"
             disabled={state.kind === 'loading'}
             onClick={() => setReload((value) => value + 1)}
           >
-            重新读取
+            刷新列表
           </Button>
         </div>
       </header>
@@ -391,9 +391,11 @@ export function PluginsSettingsPanel() {
           </Button>
         </div>
       ) : state.plugins.length === 0 ? (
-        <div className="space-y-2 text-ui text-ink-2" data-testid="plugins-empty">
-          <p>还没有安装插件。</p>
-          <p>点击「安装插件」选择一个 <code className="font-mono text-meta">.yxplugin</code> 包。</p>
+        <div className="rounded-card border border-dashed border-line bg-inset/40 px-5 py-8 text-center text-ui text-ink-2" data-testid="plugins-empty">
+          <p className="font-medium text-ink">还没有安装插件</p>
+          <p className="mt-1 text-meta text-ink-3">
+            点击右上角「安装插件」导入本地 <code className="rounded-chip bg-surface px-1 font-mono text-meta text-ink-2">.yxplugin</code> 包，或先点击「发现插件」查看官方扩展。
+          </p>
         </div>
       ) : (
         <ul className="divide-y divide-line-soft border-y border-line-soft" aria-label="已安装的插件">
