@@ -50,13 +50,15 @@ jobs:
       - name: Create draft pre-release if missing
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           TAG: ${{ inputs.release_tag || 'internal-0.6.3a2' }}
           VER: ${{ inputs.version || '0.6.3a2' }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
             echo "Draft release $TAG already exists"
           else
             gh release create "$TAG" \
+              -R "$REPO" \
               --draft \
               --prerelease \
               --target "${{ github.sha }}" \
@@ -155,7 +157,7 @@ jobs:
           shopt -s globstar nullglob
           files=(desktop/out/make/**/*.dmg desktop/out/make/**/*.zip "desktop/out/make/artifact-manifest-darwin-${ARCH}.json")
           echo "Uploading ${#files[@]} file(s) to draft release $TAG"
-          gh release upload "$TAG" "${files[@]}" --clobber
+          gh release upload "$TAG" "${files[@]}" --clobber -R "${{ github.repository }}"
 
   windows:
     name: Windows x64
@@ -235,7 +237,7 @@ jobs:
           shopt -s globstar nullglob
           files=(desktop/out/make/**/*.exe desktop/out/make/**/*.zip "desktop/out/make/artifact-manifest-win32-x64.json")
           echo "Uploading ${#files[@]} file(s) to draft release $TAG"
-          gh release upload "$TAG" "${files[@]}" --clobber
+          gh release upload "$TAG" "${files[@]}" --clobber -R "${{ github.repository }}"
 
   linux:
     name: Linux x64 portable
@@ -297,4 +299,4 @@ jobs:
           shopt -s globstar nullglob
           files=(desktop/out/make/**/*.zip "desktop/out/make/artifact-manifest-linux-x64.json")
           echo "Uploading ${#files[@]} file(s) to draft release $TAG"
-          gh release upload "$TAG" "${files[@]}" --clobber
+          gh release upload "$TAG" "${files[@]}" --clobber -R "${{ github.repository }}"
