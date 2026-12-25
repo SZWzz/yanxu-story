@@ -4,7 +4,7 @@
 
 export const SPLIT_LAYOUT =
   'grid h-full min-h-0 grid-cols-1 grid-rows-[240px_minmax(0,1fr)] @3xl:grid-cols-[340px_1fr] @3xl:grid-rows-1';
-export const SPLIT_LIST = 'flex min-h-0 flex-col border-b border-line @3xl:border-b-0 @3xl:border-r';
+export const SPLIT_LIST = 'flex min-h-0 flex-col border-b border-line-soft bg-page @3xl:border-b-0 @3xl:border-r';
 
 export const COLLECTION_LABELS: Record<string, string> = {
   entities: '人物与设定',

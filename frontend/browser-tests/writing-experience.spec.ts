@@ -57,9 +57,7 @@ for (const theme of ['light', 'dark'] as const) {
       await page.getByRole('button', { name: '收起文稿工作区', exact: true }).click();
 
       async function navigate(name: string) {
-        const expand = page.getByRole('button', { name: '展开任务侧栏' });
-        if (width === 390 && await expand.isVisible()) await expand.click();
-        await page.locator('aside[aria-label="项目与创作任务"]').getByRole('button', { name, exact: true }).click();
+        await page.getByTestId('app-nav-rail').getByRole('button', { name, exact: true }).click();
       }
       await navigate('蓝图');
       const readsOnly: string[] = [];
@@ -84,6 +82,7 @@ for (const theme of ['light', 'dark'] as const) {
 
       await navigate('图谱');
       const graph = page.getByRole('region', { name: '图谱工作面' });
+      await graph.getByRole('button', { name: /筛选/ }).click();
       const labels = graph.getByRole('button', { name: '显示全部关系名称' });
       await expect(labels).toHaveAttribute('aria-pressed', 'false');
       if (width === 390) expect((await labels.boundingBox())!.height).toBeGreaterThanOrEqual(44);
@@ -147,7 +146,7 @@ test('home return paths stay inside the selected project, including identical fi
   await selectAndSwitchProject(page, `写作归属-a-${stamp}`);
   await page.getByRole('region', { name: '返回任务' }).getByRole('button', { name: '返回任务：继续构思归航' }).click();
   await expect(page.getByRole('heading', { name: '继续构思归航', exact: true })).toBeVisible();
-  await page.locator('aside[aria-label="项目与创作任务"]').getByRole('button', { name: '首页', exact: true }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '首页', exact: true }).click();
   await page.getByRole('button', { name: '继续写作：项目a的手记' }).click();
   await expect(page.locator('.cm-content')).toContainText('仅属于项目a的正文');
   await page.getByRole('button', { name: '收起文稿工作区', exact: true }).click();

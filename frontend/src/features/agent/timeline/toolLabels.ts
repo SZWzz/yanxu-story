@@ -91,6 +91,7 @@ export const STORY_TOOL_LABELS: Record<string, ToolLabelEntry> = {
   get_story_entity: { label: '读取', detail: '读取设定实体详情', running: '正在读取实体详情', icon: 'read' },
   get_material_schema: { label: '读取', detail: '读取设定表结构定义', running: '正在读取资料结构', icon: 'read' },
   get_material_detail: { label: '读取', detail: '读取故事资料详情', running: '正在读取资料详情', icon: 'read' },
+  get_entity_resources: { label: '读取', detail: '读取角色资源账本', running: '正在读取资源账本', icon: 'read' },
   get_material_extension_properties: { label: '读取', detail: '读取资料扩展属性', running: '正在读取扩展属性', icon: 'read' },
   get_story_time_model: { label: '读取', detail: '读取故事时间线模型', running: '正在读取时间线模型', icon: 'read' },
   get_material_state_at_position: { label: '查看', detail: '查询某时间点资料状态', running: '正在查询时间点状态', icon: 'read' },
@@ -151,6 +152,10 @@ export const STORY_TOOL_LABELS: Record<string, ToolLabelEntry> = {
   get_story_delivery: { label: '读取', detail: '读取交付稿详情', running: '正在读取交付稿', icon: 'read' },
   preview_story_delivery: { label: '预览', detail: '预览交付稿内容', running: '正在预览交付稿', icon: 'read' },
   create_story_delivery: { label: '交付', detail: '生成可导出的交付稿', running: '正在生成交付稿', icon: 'write' },
+  compile_scene_style: { label: '编译', detail: '按场景编译文风规则', running: '正在编译场景文风', icon: 'read' },
+  check_prose_style: { label: '检查', detail: '检测文风与 AI 腔指标', running: '正在检测文风指标', icon: 'read' },
+  analyze_style_sample: { label: '分析', detail: '分析样本文风与节奏', running: '正在分析文风样本', icon: 'read' },
+  stage_style_profile: { label: '提案', detail: '暂存文风配置提案', running: '正在暂存文风提案', icon: 'write' },
 
   // Author interaction
   ask_user_question: { label: '询问', detail: '向作者确认问题', running: '正在整理确认问题', icon: 'tool' },

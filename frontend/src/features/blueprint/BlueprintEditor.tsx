@@ -35,6 +35,7 @@ export function BlueprintEditor({
   projectId,
   current,
   chapters = [],
+  actors = [],
   onOpenStory,
   onRefresh,
   presentation,
@@ -42,6 +43,7 @@ export function BlueprintEditor({
   projectId: string;
   current: BlueprintCurrent;
   chapters?: readonly { id: string; title: string }[];
+  actors?: readonly { id: string; name: string }[];
   onOpenStory?: (section: 'story' | 'graph') => void;
   /** 采用/冲突之后重读 current（采用版本真的变了才刷新界面）。 */
   onRefresh: () => void;
@@ -373,6 +375,7 @@ export function BlueprintEditor({
               projectId={projectId}
               chapterId={current.scope.kind === 'chapter' ? current.scope.chapter_id : undefined}
               content={buffer.content}
+              actors={actors}
               disabled={buffer.inFlight}
               onChange={(next) => edit(identity, next as BlueprintContent)}
             />

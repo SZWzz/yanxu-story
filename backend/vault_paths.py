@@ -21,10 +21,14 @@ def validate_path_security(notes_dir: str, path: Path) -> bool:
         True if path is safe, False otherwise
     """
     try:
-        path.resolve().relative_to(Path(notes_dir).resolve())
-        return True
+        relative = path.resolve().relative_to(Path(notes_dir).resolve())
     except ValueError:
         return False
+    # Default project notes_root == vault_root, where .storyide holds databases,
+    # auth sessions, share tokens, and non-default project notes.
+    if any(part.lower() == ".storyide" for part in relative.parts):
+        return False
+    return True
 
 
 def resolve_vault_folder(notes_dir: str, folder_path: str) -> Optional[Path]:

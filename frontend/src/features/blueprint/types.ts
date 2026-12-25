@@ -27,6 +27,12 @@ export interface BlueprintThreadPlan {
   note: string;
 }
 
+export interface BlueprintStyleContrastPair {
+  ai_pattern: string;
+  preferred: string;
+  note?: string;
+}
+
 export interface BlueprintStyleProfile {
   pov_distance?: 'unspecified' | 'close_third' | 'first_person' | 'omniscient' | string;
   sentence_rhythm?: 'unspecified' | 'action_short' | 'balanced' | 'atmospheric_long' | 'dialogue_driven' | string;
@@ -34,6 +40,8 @@ export interface BlueprintStyleProfile {
   anti_ai_strictness?: 'strict' | 'standard' | 'off' | string;
   dialogue_ratio_hint?: string;
   custom_banned_phrases?: string[];
+  voice_exemplars?: string[];
+  contrast_pairs?: BlueprintStyleContrastPair[];
 }
 
 export interface BlueprintStylePreviewResult {
@@ -44,6 +52,8 @@ export interface BlueprintStylePreviewResult {
   active_banned_phrases: string[];
   forbidden_proper_nouns: string[];
   rule_subset_labels: string[];
+  contrast_pairs?: BlueprintStyleContrastPair[];
+  exemplar_count?: number;
 }
 
 export interface BlueprintReferenceIsolation {

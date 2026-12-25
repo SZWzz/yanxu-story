@@ -62,9 +62,9 @@ describe('PWA 启动底色', () => {
     const manifest = JSON.parse(readFileSync(join(PUBLIC, 'manifest.json'), 'utf8')) as {
       background_color: string;
     };
-    // `--canvas` 在 globals.css 里是 `var(--neutral-canvas)` = oklch(0.943 0.004 205)。
+    // `--canvas` 在 globals.css 里是 `var(--neutral-canvas)` = oklch(0.958 0.006 282)。
     // 这个 hex 由 oklch → sRGB 换算得出，不是手挑的近似色。
-    expect(manifest.background_color.toUpperCase()).toBe('#E9EDED');
+    expect(manifest.background_color.toUpperCase()).toBe('#F0F1F5');
   });
 });
 

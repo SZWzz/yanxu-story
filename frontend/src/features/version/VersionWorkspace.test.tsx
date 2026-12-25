@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { fetchCommitDiff, fetchCommitPage } from '../../services/history';
+import { createCommit, fetchCommitDiff, fetchCommitPage } from '../../services/history';
 import {
   fetchBlueprintChapters,
   fetchBlueprintCurrent,
@@ -21,6 +21,7 @@ import { VersionWorkspace } from './VersionWorkspace';
 vi.mock('../../services/history', () => ({
   fetchCommitPage: vi.fn(),
   fetchCommitDiff: vi.fn(),
+  createCommit: vi.fn(),
   restoreCommit: vi.fn(),
   createCommitTag: vi.fn(),
   deleteCommitTag: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock('../../services/history', () => ({
 
 vi.mock('../../services/story', () => ({
   fetchChapters: vi.fn(async () => ({ kind: 'ok', chapters: [] })),
+  fetchStoryPositions: vi.fn(async () => ({ kind: 'ok', positions: [], hasMore: false })),
   fetchEntities: vi.fn(async () => ({
     kind: 'ok',
     entities: [
@@ -36,6 +38,14 @@ vi.mock('../../services/story', () => ({
     ],
     options: [],
   })),
+}));
+
+vi.mock('../../services/storyMaterialWorkflows', () => ({
+  listStoryMaterialWorkflows: vi.fn(async () => ({ kind: 'ok', value: [] })),
+  fetchStoryMaterialWorkflow: vi.fn(),
+  fetchStoryMaterialWorkflowBatch: vi.fn(),
+  createStoryMaterialWorkflow: vi.fn(),
+  updateStoryMaterialWorkflowBatch: vi.fn(),
 }));
 
 vi.mock('../../services/version', () => ({
@@ -98,6 +108,18 @@ beforeEach(() => {
 });
 
 describe('version workspace', () => {
+  it('shows an actionable empty state when there are no canon commits', async () => {
+    vi.mocked(fetchCommitPage).mockResolvedValueOnce({
+      kind: 'ok',
+      page: { commits: [], nextCursor: null, hasMore: false, tags: [] },
+    } as never);
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    expect(await screen.findByRole('region', { name: '正典检查点空态' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '还没有正典检查点' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '创建第一个检查点' }));
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: '本版说明' }));
+  });
+
   it('shows the three tabs and the commit timeline', async () => {
     render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
 
@@ -715,5 +737,36 @@ describe('canon diff deep changes', () => {
 
     await waitFor(() => expect(screen.getByTestId('version-prose')).toBeTruthy());
     expect(screen.getByTestId('version-tab-prose').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('allows creating a manual canon checkpoint directly in CanonTab', async () => {
+    vi.mocked(createCommit).mockResolvedValue({
+      kind: 'ok',
+      row: {
+        id: 'commit_manual_1',
+        project_id: 'alpha',
+        message: '定稿前手工快照',
+        author: '作者',
+        parent_id: commit.id,
+        created_at: '2026-12-22T09:00:00+00:00',
+      },
+    });
+
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+
+    const input = await screen.findByLabelText('本版说明');
+    fireEvent.change(input, { target: { value: '定稿前手工快照' } });
+    fireEvent.click(screen.getByRole('button', { name: '存为新版本' }));
+
+    await waitFor(() => expect(createCommit).toHaveBeenCalledWith('alpha', '定稿前手工快照'));
+  });
+
+  it('exposes material inventory workflows inside ProposalsTab', async () => {
+    render(<VersionWorkspace projectId="alpha" initialTab="proposals" onClose={() => {}} />);
+
+    const workflowToggle = await screen.findByRole('button', { name: '资料盘点工作流' });
+    fireEvent.click(workflowToggle);
+
+    expect(await screen.findByRole('region', { name: '资料维护工作流' })).toBeTruthy();
   });
 });

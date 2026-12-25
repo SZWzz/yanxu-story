@@ -1,4 +1,6 @@
+import { useState } from 'react';
 import { Button } from '../../components/ui/Button';
+import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import type { StoryGraphNode, StoryGraphProjection, StoryGraphWithheld } from '../../services/story';
 import { edgeLabel } from './graphVisuals';
 import { REASON_LABEL, kindLabel, nodeKey, recordTypeLabel, statusLabel } from './graphCanvasParts';
@@ -14,6 +16,10 @@ export function GraphListView({
   sort,
   onSortChange,
   onSelect,
+  entityOptions = [],
+  relationTypeOptions = [],
+  creatingRelationship = false,
+  onCreateRelationship,
 }: {
   nodes: StoryGraphNode[];
   edges: StoryGraphProjection['edges'];
@@ -22,7 +28,12 @@ export function GraphListView({
   sort: GraphSort;
   onSortChange: (next: GraphSort) => void;
   onSelect: (key: string) => void;
+  entityOptions?: readonly { id: string; label: string }[];
+  relationTypeOptions?: readonly { id: string; label: string }[];
+  creatingRelationship?: boolean;
+  onCreateRelationship?: (args: { source_entity_id: string; target_entity_id: string; relation_type: string }) => Promise<void>;
 }) {
+  const [pair, setPair] = useState({ source: '', type: '', target: '' });
   const labelOf = (type: string, id: string) => {
     const node = nodes.find((row) => row.type === type && row.id === id);
     if (node) return node.label;
@@ -140,6 +151,53 @@ export function GraphListView({
             ))}
           </tbody>
         </table>
+        {onCreateRelationship && entityOptions.length >= 2 && relationTypeOptions.length > 0 ? (
+          <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-line-soft pt-3 text-ui">
+            <ProjectSelect
+              label="起点"
+              ariaLabel="起点"
+              labelClassName="sr-only"
+              className="min-w-36 flex-1"
+              value={pair.source}
+              placeholder="选择起点"
+              options={entityOptions.map((item) => ({ id: item.id, label: item.label }))}
+              onChange={(source) => setPair((current) => ({ ...current, source: source ?? '' }))}
+            />
+            <ProjectSelect
+              label="连线类型"
+              ariaLabel="连线类型"
+              labelClassName="sr-only"
+              className="min-w-32 flex-1"
+              value={pair.type}
+              placeholder="选择类型"
+              options={relationTypeOptions.map((item) => ({ id: item.id, label: item.label }))}
+              onChange={(type) => setPair((current) => ({ ...current, type: type ?? '' }))}
+            />
+            <ProjectSelect
+              label="终点"
+              ariaLabel="终点"
+              labelClassName="sr-only"
+              className="min-w-36 flex-1"
+              value={pair.target}
+              placeholder="选择终点"
+              options={entityOptions.map((item) => ({ id: item.id, label: item.label }))}
+              onChange={(target) => setPair((current) => ({ ...current, target: target ?? '' }))}
+            />
+            <Button
+              size="sm"
+              disabled={!pair.source || !pair.target || !pair.type || pair.source === pair.target || creatingRelationship}
+              onClick={() => {
+                void onCreateRelationship({
+                  source_entity_id: pair.source,
+                  target_entity_id: pair.target,
+                  relation_type: pair.type,
+                }).then(() => setPair({ source: '', type: '', target: '' }));
+              }}
+            >
+              建立连接
+            </Button>
+          </div>
+        ) : null}
       </section>
     </div>
   );

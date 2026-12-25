@@ -19,11 +19,11 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  /* Ink teal neutrals shared by every workspace frame and component library. */
-  --neutral-canvas: oklch(0.943 0.004 205);
-  --neutral-page: oklch(0.976 0.003 205);
-  --neutral-line: oklch(0.917 0.006 205);
-  --neutral-line-strong: oklch(0.865 0.009 205);
+  /* Palette A: cool neutral off-white tinted toward soft lavender-indigo (hue 280–282). */
+  --neutral-canvas: oklch(0.958 0.006 282);
+  --neutral-page: oklch(0.978 0.004 282);
+  --neutral-line: oklch(0.916 0.008 282);
+  --neutral-line-strong: oklch(0.858 0.014 282);
 
   /* Figma frames bind both the legacy palette and Theme v2. Keep these
    * frame surfaces separate so one screen never recolors every workbench. */
@@ -33,37 +33,49 @@
   --figma-v2-border: var(--neutral-line);
   --figma-v2-border-strong: var(--neutral-line-strong);
   --figma-v2-workspace-shadow:
-    0 0 0 1px var(--figma-v2-border), 0 2px 6px oklch(0 0 0 / 0.06);
+    0 0 0 1px var(--figma-v2-border), 0 2px 6px oklch(0 0 0 / 0.04);
 
   --page: var(--neutral-page);
   --canvas: var(--neutral-canvas);
   --surface: oklch(1 0 0);
-  --inset: oklch(0.964 0.004 205);
-  --hover: oklch(0.95 0.006 205);
-  --hover-2: oklch(0.925 0.009 205);
+  --inset: oklch(0.962 0.006 282);
+  --hover: oklch(0.941 0.008 282);
+  --hover-2: oklch(0.916 0.011 282);
 
-  --ink: oklch(0.255 0.012 205);
-  --ink-2: oklch(0.48 0.012 205);
-  --ink-3: oklch(0.49 0.012 205);
+  --ink: oklch(0.215 0.018 282);
+  --ink-2: oklch(0.42 0.02 282);
+  --ink-3: oklch(0.47 0.022 282);
 
   --line: var(--neutral-line);
   --line-strong: var(--neutral-line-strong);
-  --line-soft: oklch(0.945 0.004 205);
-  --field: oklch(0.964 0.004 205);
+  --line-soft: oklch(0.946 0.006 282);
+  --field: oklch(0.962 0.006 282);
 
-  --accent: oklch(0.48 0.06 205);
-  --accent-ink: oklch(0.42 0.055 205);
-  --accent-tint: oklch(0.95 0.018 205);
+  --accent: oklch(0.515 0.165 279);
+  --accent-ink: oklch(0.425 0.155 279);
+  --accent-tint: oklch(0.935 0.028 282);
+  --accent-ring: oklch(0.835 0.068 281);
   --accent-foreground: oklch(1 0 0);
 
   --green: oklch(0.472 0.142 150.883);
   --green-foreground: oklch(1 0 0);
   --green-tint: oklch(0.958 0.017 159.118);
-  --orange: oklch(0.556 0.152 49.902);
+  --orange: oklch(0.515 0.148 50);
   --orange-tint: oklch(0.964 0.021 67.581);
-  --red: oklch(0.508 0.178 23.042);
+  --red: oklch(0.495 0.175 22);
   --red-foreground: oklch(1 0 0);
   --red-tint: oklch(0.956 0.017 17.462);
+
+  --composer-ring-gradient: linear-gradient(
+    90deg,
+    oklch(0.68 0.15 268) 0%,
+    oklch(0.64 0.17 292) 28%,
+    oklch(0.71 0.14 352) 56%,
+    oklch(0.79 0.12 58) 82%,
+    oklch(0.78 0.09 225) 100%
+  );
+  --send-bg: oklch(0.215 0.018 282);
+  --send-fg: oklch(1 0 0);
 
   --shadow-hairline: 0 0 0 1px var(--line);
   --shadow-btn: 0 0 0 1px var(--line-strong), 0 1px 2px oklch(0 0 0 / 0.06);
@@ -101,10 +113,10 @@
 }
 
 .dark {
-  --neutral-canvas: oklch(0.185 0.007 205);
-  --neutral-page: oklch(0.235 0.008 205);
-  --neutral-line: oklch(0.335 0.009 205);
-  --neutral-line-strong: oklch(0.42 0.012 205);
+  --neutral-canvas: oklch(0.195 0.012 282);
+  --neutral-page: oklch(0.222 0.014 282);
+  --neutral-line: oklch(0.325 0.016 282);
+  --neutral-line-strong: oklch(0.405 0.022 282);
 
   --figma-frame-page: var(--neutral-page);
   --figma-v2-canvas: var(--neutral-canvas);
@@ -112,37 +124,49 @@
   --figma-v2-border: var(--neutral-line);
   --figma-v2-border-strong: var(--neutral-line-strong);
   --figma-v2-workspace-shadow:
-    0 0 0 1px var(--figma-v2-border), 0 2px 6px oklch(0 0 0 / 0.22);
+    0 0 0 1px var(--figma-v2-border), 0 2px 6px oklch(0 0 0 / 0.24);
 
   --page: var(--neutral-page);
   --canvas: var(--neutral-canvas);
-  --surface: oklch(0.275 0.008 205);
-  --inset: oklch(0.255 0.008 205);
-  --hover: oklch(0.3 0.009 205);
-  --hover-2: oklch(0.335 0.012 205);
+  --surface: oklch(0.262 0.015 282);
+  --inset: oklch(0.238 0.014 282);
+  --hover: oklch(0.292 0.018 282);
+  --hover-2: oklch(0.32 0.022 282);
 
-  --ink: oklch(0.955 0.004 205);
-  --ink-2: oklch(0.75 0.012 205);
-  --ink-3: oklch(0.71 0.012 205);
+  --ink: oklch(0.955 0.008 282);
+  --ink-2: oklch(0.785 0.016 282);
+  --ink-3: oklch(0.725 0.018 282);
 
   --line: var(--neutral-line);
   --line-strong: var(--neutral-line-strong);
-  --line-soft: oklch(0.3 0.008 205);
-  --field: oklch(0.29 0.009 205);
+  --line-soft: oklch(0.285 0.014 282);
+  --field: oklch(0.278 0.016 282);
 
-  --accent: oklch(0.74 0.065 205);
-  --accent-ink: oklch(0.82 0.05 205);
-  --accent-tint: oklch(0.31 0.025 205);
-  --accent-foreground: oklch(0.2 0.015 205);
+  --accent: oklch(0.705 0.142 280);
+  --accent-ink: oklch(0.845 0.082 280);
+  --accent-tint: oklch(0.305 0.052 282);
+  --accent-ring: oklch(0.465 0.095 280);
+  --accent-foreground: oklch(0.195 0.014 282);
 
   --green: oklch(0.705 0.154 153.814);
-  --green-foreground: oklch(0.2 0.015 205);
-  --green-tint: #263931;
+  --green-foreground: oklch(0.2 0.015 282);
+  --green-tint: #23382E;
   --orange: oklch(0.746 0.156 55.642);
   --orange-tint: oklch(0.746 0.156 55.642 / 0.14);
   --red: oklch(0.666 0.18 21.433);
-  --red-foreground: oklch(0.2 0.015 205);
+  --red-foreground: oklch(0.2 0.015 282);
   --red-tint: oklch(0.666 0.18 21.433 / 0.14);
+
+  --composer-ring-gradient: linear-gradient(
+    90deg,
+    oklch(0.66 0.14 268) 0%,
+    oklch(0.62 0.16 292) 28%,
+    oklch(0.68 0.13 352) 56%,
+    oklch(0.76 0.11 58) 82%,
+    oklch(0.74 0.09 225) 100%
+  );
+  --send-bg: oklch(0.955 0.008 282);
+  --send-fg: oklch(0.195 0.012 282);
 
   --shadow-hairline: 0 0 0 1px var(--line);
   --shadow-btn: 0 0 0 1px oklch(1 0 0 / 0.1), 0 1px 2px oklch(0 0 0 / 0.3);
@@ -228,6 +252,9 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-accent-ink: var(--accent-ink);
   --color-accent-tint: var(--accent-tint);
+  --color-accent-ring: var(--accent-ring);
+  --color-send: var(--send-bg);
+  --color-send-foreground: var(--send-fg);
   --color-green: var(--green);
   --color-green-foreground: var(--green-foreground);
   --color-green-tint: var(--green-tint);
@@ -264,18 +291,18 @@
    * 这里把「允许的字号」收成五档、档差 2px，散值由 `design/scale-guard.test.ts` 挡住。
    * 12px 已退休：UI 基准抬到 13px；正文档用 15px（沿用 `browser-tests/answer-typography.spec.ts`
    * 里已批准的「正文 15–16px」，不拿设计帧的 14 去覆盖一个量过的要求）。 */
-  --text-display: 20px;
+  --text-display: 24px;
   --text-display--line-height: 1.4;
-  --text-title: 17px;
+  --text-title: 20px;
   --text-title--line-height: 1.4;
   --text-body: 15px;
   --text-body--line-height: 1.75;
   /* 手稿单独一档行高：连写几小时的那个面，行距是产品的一部分。 */
   --text-manuscript: 16px;
   --text-manuscript--line-height: 1.9;
-  --text-ui: 13px;
+  --text-ui: 14px;
   --text-ui--line-height: 1.5;
-  --text-meta: 11px;
+  --text-meta: 12px;
   --text-meta--line-height: 1.5;
 
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
@@ -288,6 +315,24 @@
  * 这个工具就是给那些地方用的。JetBrains Mono 本身已经是等宽数字，所以 mono 那边不需要它。 */
 @utility numeric {
   font-variant-numeric: tabular-nums;
+}
+
+/* Hermes-inspired subtle iridescent hairline for the pill composer. Pure CSS,
+ * zero WebGL, static under reduced motion. */
+.composer-pill-ring {
+  padding: 1.5px;
+  background: var(--composer-ring-gradient);
+  box-shadow: 0 2px 10px oklch(0 0 0 / 0.05);
+  transition: box-shadow 180ms var(--ease-out-strong), opacity 180ms var(--ease-out-strong);
+}
+.composer-pill-ring:focus-within {
+  box-shadow: 0 4px 18px oklch(0.515 0.165 279 / 0.14);
+}
+.dark .composer-pill-ring {
+  box-shadow: 0 4px 16px oklch(0 0 0 / 0.32);
+}
+.dark .composer-pill-ring:focus-within {
+  box-shadow: 0 6px 22px oklch(0.705 0.142 280 / 0.22);
 }
 
 /* Workspace roots keep their layout identities while sharing the visual baseline.
@@ -680,6 +725,25 @@
 .markdown-preview p {
   margin: 0.7em 0;
 }
+/* 稿纸模式预览：直接落在白色稿纸上，跟随阅读偏好的缩进与段间距。 */
+.markdown-preview--manuscript p {
+  margin: 0 0 1em;
+}
+.markdown-preview--indent-first-line > p {
+  text-indent: 2em;
+}
+.markdown-preview--gap-small > p,
+.markdown-preview--gap-small > ul,
+.markdown-preview--gap-small > ol,
+.markdown-preview--gap-small > blockquote {
+  margin-bottom: calc(1em + 0.35em);
+}
+.markdown-preview--gap-large > p,
+.markdown-preview--gap-large > ul,
+.markdown-preview--gap-large > ol,
+.markdown-preview--gap-large > blockquote {
+  margin-bottom: calc(1em + 0.8em);
+}
 .markdown-preview ul,
 .markdown-preview ol {
   margin: 0.7em 0;
@@ -726,6 +790,64 @@
   margin: 1.2em 0;
   border: 0;
   border-top: 1px solid var(--color-line);
+}
+.markdown-preview .preview-code-wrap > pre {
+  margin: 0;
+}
+.answer-body .preview-code-wrap {
+  position: relative;
+  margin: 0.5rem 0;
+}
+.answer-body .preview-code-wrap > pre {
+  margin: 0;
+  padding-top: 2rem;
+}
+.answer-body .preview-code-wrap:not([data-code-lang]):not(:has(.preview-code-copy)) > pre {
+  padding-top: 0.75rem;
+}
+.answer-body .preview-code-wrap[data-code-lang]::before {
+  content: attr(data-code-lang);
+  position: absolute;
+  top: 0.4rem;
+  left: 0.75rem;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+  text-transform: lowercase;
+  pointer-events: none;
+}
+.answer-body .preview-code-copy {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.45rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-chip);
+  padding: 0.15rem 0.45rem;
+  font-size: 0.75rem;
+  line-height: 1.25;
+  color: var(--ink-3);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.answer-body .preview-code-copy:hover {
+  background: var(--hover);
+  color: var(--ink);
+  border-color: var(--line-soft);
+}
+.answer-body .preview-code-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.markdown-preview .preview-table-wrap {
+  margin: 0.8em 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.markdown-preview .preview-table-wrap > table {
+  margin: 0;
 }
 .markdown-preview table {
   margin: 0.8em 0;
@@ -817,9 +939,13 @@
   .project-segmented-control > button,
   .project-combobox-group,
   .project-field-control,
-  .project-combobox-trigger,
-  .project-field-option {
+  .project-combobox-trigger {
     min-height: 44px;
+    min-width: 44px;
+  }
+  /* HeroUI Popover enters with a slight scale transform (~0.95); 48px keeps touch options >= 44px throughout open animation. */
+  .project-field-option {
+    min-height: 48px;
     min-width: 44px;
   }
   .project-segmented-control { min-height: 48px; }

@@ -543,6 +543,7 @@ ToolCapabilityId = Literal[
     "materials.read.relationships",
     "materials.read.timeline",
     "materials.read.plot",
+    "materials.read.resources",
     "materials.propose",
     "materials.proposal.reject",
     "materials.write",
@@ -559,6 +560,8 @@ ToolCapabilityId = Literal[
     "story.delivery",
     "story.blueprint",
     "story.blueprint.propose",
+    "story.style",
+    "story.style.propose",
     "workspace.read",
     "workspace.write",
     "workspace.git",
@@ -744,6 +747,16 @@ class StoryIdArgs(StrictToolArgs):
 
 class MaterialEntityArgs(StrictToolArgs):
     entity_id: str = Field(min_length=1, max_length=200, description="Existing material entity stable ID")
+
+
+class EntityResourcesArgs(StrictToolArgs):
+    entity_id: str = Field(min_length=1, max_length=200, description="Existing entity stable ID")
+    up_to_chapter_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="Optional chapter ID cutoff; when provided, only deltas up to this chapter are projected",
+    )
 
 
 class MaterialSchemaArgs(StrictToolArgs):
@@ -959,6 +972,10 @@ class StageThreadChangeArgs(StrictToolArgs):
     status: str | None = Field(default=None, max_length=40)
     entity_ids: list[str] | None = Field(default=None, max_length=50)
     chapter_ids: list[str] | None = Field(default=None, max_length=50)
+    payoff_min_chapter: int | None = Field(default=None, ge=1, le=100_000)
+    payoff_max_chapter: int | None = Field(default=None, ge=1, le=100_000)
+    payoff_priority: Literal["high", "normal", "low"] | None = None
+    thread_kind: Literal["plot", "mystery", "character_arc", "foreshadowing"] | None = None
     source_stamp: str | None = Field(default=None, max_length=500)
     metadata: dict[str, Any] | None = None
     expected_revision_id: str | None = Field(default=None, max_length=200)
@@ -1122,7 +1139,12 @@ class StageBlueprintProposalArgs(StrictToolArgs):
         description="'book' 只用于全书层面规划；章节蓝图必须用 'chapter:<id>'，章节不存在时先用 manage_chapter 创建；省略时用本任务绑定的作用域",
     )
     content: dict[str, Any] = Field(
-        description="完整蓝图内容（book 或 chapter 形状）；字段与预算由服务端校验，超限整份拒绝",
+        description=(
+            "完整蓝图内容（book 或 chapter 形状）；字段与预算由服务端校验，超限整份拒绝。"
+            "全书蓝图支持可选 `style_profile`（pov_distance/sentence_rhythm/default_scene_type/anti_ai_strictness/custom_banned_phrases）"
+            "与 `reference_isolation`（forbidden_proper_nouns/template_name）；"
+            "章节蓝图支持可选 `scene_beats`（[{id,title,beat_kind:opening|conflict|reveal|hook,subtext,active_entity_id,hook_label}]）。"
+        ),
     )
     expected_current_hash: str = Field(
         min_length=1,
@@ -1131,6 +1153,124 @@ class StageBlueprintProposalArgs(StrictToolArgs):
     )
     expected_adopted_revision_id: str | None = Field(default=None, max_length=200)
     expected_book_revision_id: str | None = Field(default=None, max_length=200)
+
+
+class CompileSceneStyleArgs(StrictToolArgs):
+    chapter_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="可选：章节 ID；提供后会合并本章 style_override 与 scene_beats 场景推理，并受当前 POV 披露范围保护",
+    )
+    scene_type: Literal["auto", "confrontation", "action", "daily", "investigation", "general"] = Field(
+        default="auto",
+        description="场景类型：auto 会按章节规划或默认设定自动解析，或显式指定 confrontation/action/daily/investigation/general",
+    )
+    temporary_override: str = Field(
+        default="",
+        max_length=400,
+        description="可选：本轮/本场戏的临时调音要求",
+    )
+
+
+class CheckProseStyleArgs(StrictToolArgs):
+    content: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=120_000,
+        description="待检查的正文或片段；省略时必须提供 chapter_id 读取该章正文",
+    )
+    chapter_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="可选：章节 ID；提供后会加载本章规划覆写及登场人物作为专名/数字保护参考",
+    )
+    scene_type: Literal["auto", "confrontation", "action", "daily", "investigation", "general"] = Field(
+        default="auto",
+        description="用于对齐检查的场景类型",
+    )
+    protected_terms: list[str] | None = Field(
+        default=None,
+        max_length=64,
+        description="可选：额外要求在修订中严格保留不变的人物名或关键专名",
+    )
+
+    @model_validator(mode="after")
+    def validate_source(self) -> "CheckProseStyleArgs":
+        if self.content is None and self.chapter_id is None:
+            raise ValueError("provide either content or chapter_id")
+        return self
+
+
+class AnalyzeStyleSampleArgs(StrictToolArgs):
+    sample_text: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=60_000,
+        description="样本文本片段；与 chapter_id 二选一",
+    )
+    chapter_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="用于提取文风指标的章节 ID；与 sample_text 二选一，受当前 POV 披露范围保护",
+    )
+
+    @model_validator(mode="after")
+    def validate_target(self) -> "AnalyzeStyleSampleArgs":
+        if (self.sample_text is None) == (self.chapter_id is None):
+            raise ValueError("provide exactly one of sample_text or chapter_id")
+        return self
+
+
+class StageStyleProfileArgs(StrictToolArgs):
+    style_profile: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "全书文风参数局部补丁（会合并保留现有字段）：可传 pov_distance、sentence_rhythm、default_scene_type、"
+            "anti_ai_strictness、dialogue_ratio_hint、custom_banned_phrases、voice_exemplars、contrast_pairs"
+        ),
+    )
+    reference_isolation: dict[str, Any] | None = Field(
+        default=None,
+        description="拆书防串味隔离词表补丁：可传 template_name、forbidden_proper_nouns、local_replacement_hints、source_analysis_path",
+    )
+    style_requirements: str | None = Field(
+        default=None,
+        max_length=20_000,
+        description="可选：更新全书蓝图的文字风格要求",
+    )
+    chapter_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="暂存章节级 style_override 时提供目标章节 ID",
+    )
+    chapter_style_override: dict[str, Any] | None = Field(
+        default=None,
+        description="章节级局部文风覆写（pov_distance/sentence_rhythm/default_scene_type/dialogue_ratio_hint/override_note）",
+    )
+    expected_current_hash: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="可选 CAS 校验指纹；不传时按本次服务端读取的最新规划快照绑定并交由作者审阅采用",
+    )
+
+    @model_validator(mode="after")
+    def validate_patch(self) -> "StageStyleProfileArgs":
+        has_book = any(
+            item is not None for item in (self.style_profile, self.reference_isolation, self.style_requirements)
+        )
+        has_chapter = self.chapter_style_override is not None
+        if not has_book and not has_chapter:
+            raise ValueError("provide at least one style patch")
+        if has_chapter and not self.chapter_id:
+            raise ValueError("chapter_style_override requires chapter_id")
+        if has_book and has_chapter:
+            raise ValueError("stage book style_profile and chapter_style_override separately")
+        return self
 
 
 class DelegateReadonlyAnalysisArgs(StrictToolArgs):

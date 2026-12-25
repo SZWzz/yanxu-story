@@ -4,9 +4,7 @@ export type SettingsGroup =
   | 'connection'
   | 'knowledge'
   | 'agent'
-  | 'skills'
   | 'project'
-  | 'workspace'
   | 'appearance'
   | 'plugins'
   | 'about';

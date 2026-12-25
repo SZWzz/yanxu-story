@@ -1,0 +1,83 @@
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AppNavRail } from './AppNavRail';
+
+afterEach(() => cleanup());
+
+describe('AppNavRail conversation and simulation workspaces', () => {
+  it('lets a long project name wrap instead of truncating it', () => {
+    const longName = '灯塔手稿 评审二 my1lxy7u 很长很长的项目名称';
+    render(
+      <AppNavRail
+        brandName="砚叙"
+        projectName={longName}
+        compact={false}
+        workspaceSection="task"
+        settingsOpen={false}
+        versionOpen={false}
+        documentsOpen={false}
+        documentsOnlyPane={false}
+        onWorkspaceSelect={vi.fn()}
+        onOpenDocuments={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const switcher = screen.getByRole('button', { name: '切换项目' });
+    const name = within(switcher).getByText(longName);
+    expect(name.className).not.toMatch(/truncate/);
+    expect(name.className).toMatch(/line-clamp-3|whitespace-normal/);
+  });
+
+  it('keeps group chat in the existing 对话 workspace, not as a separate navigation page', () => {
+    const onWorkspaceSelect = vi.fn();
+    render(
+      <AppNavRail
+        brandName="砚叙"
+        projectName="长安夜雪"
+        compact={false}
+        workspaceSection="task"
+        settingsOpen={false}
+        versionOpen={false}
+        documentsOpen={false}
+        documentsOnlyPane={false}
+        onWorkspaceSelect={onWorkspaceSelect}
+        onOpenDocuments={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const conversation = screen.getByRole('button', { name: '对话' });
+    expect(screen.queryByRole('button', { name: '群聊' })).toBeNull();
+    expect(conversation.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: '推演剧场' }).getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: '推演剧场' }));
+    expect(onWorkspaceSelect).toHaveBeenLastCalledWith('stage');
+    fireEvent.click(conversation);
+    expect(onWorkspaceSelect).toHaveBeenLastCalledWith('task');
+  });
+
+  it('opens the real notification inbox from the bell even when there are no unread items', () => {
+    const onOpenNotifications = vi.fn();
+    render(
+      <AppNavRail
+        brandName="砚叙"
+        projectName="长安夜雪"
+        compact={false}
+        workspaceSection="task"
+        settingsOpen={false}
+        versionOpen={false}
+        documentsOpen={false}
+        documentsOnlyPane={false}
+        notificationUnreadCount={0}
+        notificationsOpen={false}
+        onOpenNotifications={onOpenNotifications}
+        onWorkspaceSelect={vi.fn()}
+        onOpenDocuments={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const bell = screen.getByRole('button', { name: '通知' });
+    expect(bell.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(bell);
+    expect(onOpenNotifications).toHaveBeenCalledTimes(1);
+  });
+});

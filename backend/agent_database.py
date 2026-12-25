@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+from .sqlite_support import open_readonly
 from .story_state_base import StoryStateError
 
 # 同 `request_timing`：uvicorn 只给 `uvicorn.*` 配 handler，root 没有。
@@ -92,7 +93,7 @@ def read_agent_session_identity(database: Path, project_id: str, session_id: str
     database = Path(database).resolve()
     if not database.is_file():
         return None
-    connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=5)
+    connection = open_readonly(database, timeout=5)
     try:
         connection.row_factory = sqlite3.Row
         if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_v2_sessions'").fetchone():
@@ -115,7 +116,7 @@ def _lock_for(path: Path) -> threading.RLock:
 def _completed(path: Path) -> bool:
     if not path.is_file():
         return False
-    connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
+    connection = open_readonly(path, timeout=5)
     try:
         has_marker = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_db_migrations'"
@@ -336,7 +337,7 @@ def ensure_agent_database(story_store: Any) -> Path:
         if _completed(target):
             return target
         if target.exists():
-            connection = sqlite3.connect(target.as_uri() + "?mode=ro", uri=True, timeout=5)
+            connection = open_readonly(target, timeout=5)
             try:
                 names = {
                     str(row[0])
@@ -365,7 +366,7 @@ def ensure_agent_database(story_store: Any) -> Path:
                     return target
                 # Use the connection-level backup API while holding the writer
                 # reservation, then release the gate only after atomic publish.
-                reader = sqlite3.connect(story_store.db_path.as_uri() + "?mode=ro", uri=True, timeout=30)
+                reader = open_readonly(story_store.db_path, timeout=30)
                 snapshot_connection = sqlite3.connect(snapshot, timeout=30)
                 try:
                     reader.backup(snapshot_connection, pages=128, sleep=0.01)
@@ -464,6 +465,27 @@ def delete_agent_project_rows(database: Path, project_id: str) -> dict[str, int]
                     if len(row) > 1 and row[1]:
                         orphan_run_ids.add(str(row[1]))
 
+        # Delete child table `typed_budget_coverage` before parent `typed_budget_dispatches`.
+        for table, column, value in (
+            ("typed_budget_coverage", "owner_namespace", project_id),
+        ):
+            exists = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            ).fetchone()
+            if not exists:
+                continue
+            quoted = _quoted(table)
+            columns = {
+                str(row[1])
+                for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+            }
+            if column in columns:
+                cursor = connection.execute(
+                    f"DELETE FROM {quoted} WHERE {_quoted(column)} = ?", (value,)
+                )
+                if cursor.rowcount:
+                    deleted[f"{table}(orphan)"] = int(cursor.rowcount)
+
         for table in namespace_tables:
             quoted = _quoted(table)
             columns = {
@@ -499,25 +521,10 @@ def delete_agent_project_rows(database: Path, project_id: str) -> dict[str, int]
             if cursor.rowcount:
                 deleted[f"{table}(orphan)"] = int(cursor.rowcount)
 
-        # `budgets`/`inbox_counters` 按 task_id；`typed_budget_coverage` 按 owner_namespace；
-        # `leases` 的键是资源字符串（`run:<id>` / `task:<id>`），按 id 子串清。
+        # `budgets`/`inbox_counters` 按 task_id；`leases` 按 id 子串清。
         _purge("budgets", "task_id", orphan_task_ids)
         _purge("budgets", "root_task_id", orphan_task_ids)
         _purge("inbox_counters", "task_id", orphan_task_ids)
-        for table, column, value in (
-            ("typed_budget_coverage", "owner_namespace", project_id),
-        ):
-            quoted = _quoted(table)
-            columns = {
-                str(row[1])
-                for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
-            }
-            if column in columns:
-                cursor = connection.execute(
-                    f"DELETE FROM {quoted} WHERE {_quoted(column)} = ?", (value,)
-                )
-                if cursor.rowcount:
-                    deleted[f"{table}(orphan)"] = int(cursor.rowcount)
         for resource_id in tuple(sorted(orphan_run_ids | orphan_task_ids)):
             cursor = connection.execute(
                 "DELETE FROM leases WHERE resource LIKE ?", (f"%{resource_id}%",)
@@ -525,23 +532,32 @@ def delete_agent_project_rows(database: Path, project_id: str) -> dict[str, int]
             if cursor.rowcount:
                 deleted["leases(orphan)"] = deleted.get("leases(orphan)", 0) + int(cursor.rowcount)
 
-        # 宿主阶段事实表没有 namespace 列，键是 reservation_id：孤儿判定靠"账上还有没有这笔预留"。
+        # 宿主阶段事实表没有 namespace 列，键是 reservation_id：孤儿判定同时检查 budgets 与 typed_budget_dispatches。
+        all_tables = {
+            str(row[0])
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        reservation_sources: list[str] = []
+        if "budgets" in all_tables:
+            reservation_sources.append("SELECT reservation_id FROM budgets")
+        if "typed_budget_dispatches" in all_tables:
+            reservation_sources.append("SELECT reservation_id FROM typed_budget_dispatches")
         for table in ("dispatch_phase_facts", "step_context_manifests"):
-            quoted = _quoted(table)
-            exists = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
-            ).fetchone()
-            if not exists:
+            if table not in all_tables:
                 continue
+            quoted = _quoted(table)
             columns = {
                 str(row[1])
                 for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
             }
             if "reservation_id" in columns:
-                cursor = connection.execute(
-                    f"DELETE FROM {quoted} WHERE reservation_id NOT IN"
-                    " (SELECT reservation_id FROM budgets)"
-                )
+                if reservation_sources:
+                    subquery = " UNION ".join(reservation_sources)
+                    cursor = connection.execute(
+                        f"DELETE FROM {quoted} WHERE reservation_id NOT IN ({subquery})"
+                    )
+                else:
+                    cursor = connection.execute(f"DELETE FROM {quoted}")
                 if cursor.rowcount:
                     deleted[f"{table}(orphan)"] = int(cursor.rowcount)
 
@@ -575,7 +591,7 @@ def read_control_schema(path: str | Path) -> dict[str, Any]:
     database = Path(path)
     if not database.is_file():
         return {"present": False, "tables": [], "control_schema_version": None}
-    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    connection = open_readonly(database, timeout=5)
     try:
         tables = sorted(
             str(row[0])

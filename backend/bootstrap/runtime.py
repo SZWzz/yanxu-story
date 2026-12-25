@@ -21,6 +21,7 @@ class AppRuntime:
         self.project_id = snapshot.project_id
         self.demo_mode = snapshot.demo_mode
         self.options = dict(snapshot.options)
+        self.rate_limit_enabled = bool(self.options.get("rate_limit_enabled", self.demo_mode))
         self.vault_root = Path(self.config["storage"]["notes_dir"]).expanduser().resolve()
         self.project_contexts = ProjectContextRegistry(default_project_id=self.project_id)
         self.plugin_manager: Any | None = None

@@ -11,7 +11,8 @@ import { GoalBar } from '../features/agent/GoalBar';
 import { CapabilityGate } from '../components/licensing/CapabilityNotice';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/Button';
-import { MoreHoriz, Page } from 'iconoir-react';
+import { WorkspaceTabBar, type WorkspaceTab } from '../components/ui/WorkspaceTabBar';
+import { MoreHoriz, SidebarExpand } from 'iconoir-react';
 import { useAgentStore } from '../state/agent';
 import type { AgentContextSelection } from '../state/agent';
 import { AGENT_WORKFLOW_PRESETS } from '../features/agent/workflowPresets';
@@ -20,6 +21,7 @@ import { useArtifactsStore } from '../state/artifacts';
 import { useDocumentsStore } from '../state/documents';
 import { useSettingsStore } from '../state/settings';
 import type { AppConfig } from '../services/config';
+import type { SimulationRoom, SimulationStageEvent } from '../services/simulations';
 import { fetchStoryChapter } from '../services/story';
 import { previewAgentContext } from '../services/agent';
 import { isPluginSection, type WorkspaceSection } from '../domain/workspace';
@@ -28,7 +30,6 @@ import { LazyFeatureLoading, LazyFeatureRegion } from './LazyFeatureRegion';
 
 type DeferredStoryNavigationStore = {
   requestEntityOpen: (entityId: string) => void;
-  setFace: (face: 'workflows') => void;
 };
 
 /**
@@ -150,10 +151,41 @@ function createLazyTaskContextPanel() {
   })));
 }
 
+function createLazyMemoryPanel() {
+  return lazy(() => import('../features/story/MemoryPanel').then(({ MemoryPanel }) => ({
+    default: MemoryPanel,
+  })));
+}
+
+const InitialSimulationStageWorkspace = lazy(() =>
+  import('../features/simulation/SimulationStageWorkspace').then(({ SimulationStageWorkspace }) => ({
+    default: SimulationStageWorkspace,
+  })),
+);
+
+const InitialGroupChatView = lazy(() =>
+  import('../features/simulation/GroupChatView').then(({ GroupChatView }) => ({
+    default: GroupChatView,
+  })),
+);
+
+const InitialGroupChatCreateDialog = lazy(() =>
+  import('../features/simulation/GroupChatDialogs').then(({ GroupChatCreateDialog }) => ({
+    default: GroupChatCreateDialog,
+  })),
+);
+
+const InitialAgentsWorkspace = lazy(() =>
+  import('../features/agents/AgentsWorkspace').then(({ AgentsWorkspace }) => ({
+    default: AgentsWorkspace,
+  })),
+);
+
 const InitialStoryPanel = createLazyStoryPanel();
 const InitialBlueprintWorkspace = createLazyBlueprintWorkspace();
 const InitialDeliveryPanel = createLazyDeliveryPanel();
 const InitialTaskContextPanel = createLazyTaskContextPanel();
+const InitialMemoryPanel = createLazyMemoryPanel();
 
 function WorkflowStarterIcon({ workflow }: { workflow: AgentWorkflowPreset['id'] }) {
   const iconClassName = 'size-[18px]';
@@ -217,34 +249,69 @@ export function AgentWorkspace({
   projectName,
   authorName = '',
   sessionId,
+  activeTabId = sessionId,
   taskTitle,
   workspaceSection,
+  groupChatRoom = null,
+  groupChatEvents = [],
+  groupChatReadState = 'ready',
+  groupChatCreateRequest = false,
+  onRefreshGroupChat,
+  onGroupChatRoomChange,
+  onGroupChatDeleted,
+  onDismissGroupChatCreate,
+  onGroupChatCreated,
   onOpenDocuments,
   onOpenWritingDocuments,
+  documentsOpen = false,
+  onCloseDocuments,
   onSelectTask,
   onOpenSettings,
   onOpenVersion,
+  onOpenNarrativeTarget,
   onWorkspaceSelect,
   onOpenBlueprint,
   onOpenBlueprintBook,
   onOpenGuideBlueprint,
+  onNewTask,
+  onChatWithAgent,
+  tabs,
+  onCloseTab,
+  onShowHome,
   browsedChapterId = null,
+  selectedStageGroupId = null,
+  onOpenStageGroup: _onOpenStageGroup,
   onRequireProject,
 }: {
+  /** A room tab is rendered inside this same Agent conversation workspace. */
+  groupChatRoom?: SimulationRoom | null;
+  groupChatEvents?: SimulationStageEvent[];
+  groupChatReadState?: 'loading' | 'ready' | 'failed';
+  onRefreshGroupChat?: () => void;
+  onGroupChatRoomChange?: (room: SimulationRoom) => void;
+  onGroupChatDeleted?: (roomId: string) => void;
+  onDismissGroupChatCreate?: () => void;
+  onGroupChatCreated?: (roomId: string) => void;
   config: AppConfig;
   projectId: string;
   /** 首页问候里的作者名；空串时保持原文案。 */
   authorName?: string;
   projectName?: string;
   sessionId: string | null;
+  /** Tab identity can be a room-prefixed id while sessionId stays null. */
+  activeTabId?: string | null;
   taskTitle: string | null;
   workspaceSection: WorkspaceSection;
   onOpenDocuments: () => void;
   onOpenWritingDocuments?: () => void;
+  /** Whether the real document dock currently owns the right workspace. */
+  documentsOpen?: boolean;
+  onCloseDocuments?: () => void;
   onSelectTask: (taskId: string) => void;
   onOpenSettings: () => void;
   /** 版本管理是整页工作面；故事资料面里的「历史」只留一个入口。 */
-  onOpenVersion?: () => void;
+  onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint', proposalsView?: 'proposals' | 'workflows') => void;
+  onOpenNarrativeTarget?: (target: 'threads' | 'book-blueprint') => void;
   onWorkspaceSelect: (section: WorkspaceSection) => void;
   /** 从任务面板深链到某一章的蓝图（B13）。 */
   onOpenBlueprint?: (chapterId: string) => void;
@@ -253,15 +320,75 @@ export function AgentWorkspace({
   onOpenGuideBlueprint?: (target: GuideBlueprintTarget) => void;
   /** 保留宿主创建入口的兼容参数；空态现在可直接在未绑定输入框里开始。 */
   onNewTask?: () => void;
+  /** 从「智能体」详情页点击「与智能体聊天」，直接以该智能体新建对话并跳回对话面。 */
+  onChatWithAgent?: (agent: { agentId: string; name: string; roleKind?: 'director' | 'character' | 'analyst' | 'critic' } | null) => void;
+  /** 多对话标签栏；缺省时退化为当前单会话标签。 */
+  tabs?: readonly WorkspaceTab[];
+  onCloseTab?: (tabId: string) => void;
+  onShowHome?: () => void;
   /** 蓝图面此刻浏览的那一章（B10）：与任务绑定的章不同时，Composer 会先让作者选。 */
   browsedChapterId?: string | null;
+  /** 从对话侧栏进入的指定房间 id。 */
+  selectedStageGroupId?: string | null;
+  /** 后台（包括已解散）的指定房间 id，仅由外部路由保留兼容。 */
+  onOpenStageGroup?: (groupId: string) => void;
+  /** 从现有对话侧栏「+ 新建群聊」打开建群弹窗，不启动模型。 */
+  groupChatCreateRequest?: boolean;
   onRequireProject?: () => boolean;
 }) {
   const loadArtifacts = useArtifactsStore((state) => state.load);
   const [taskContextOpen, setTaskContextOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
   const [taskContextMounted, setTaskContextMounted] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memoryMounted, setMemoryMounted] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const closeInspectors = () => {
+    setMemoryOpen(false);
+    setTaskContextOpen(false);
+    setDiagnosticsOpen(false);
+  };
+  const openInspectorFromMore = (which: 'taskContext' | 'memory' | 'diagnostics') => {
+    // The document dock and an inspector cannot own the right column at once.
+    // More-menu entries still replace an open dock by the normal dock action.
+    if (documentsOpen) onCloseDocuments?.();
+    if (which === 'taskContext') {
+      const next = !taskContextOpen;
+      closeInspectors();
+      setTaskContextMounted(true);
+      setTaskContextOpen(next);
+    } else if (which === 'memory') {
+      const next = !memoryOpen;
+      closeInspectors();
+      setMemoryMounted(true);
+      setMemoryOpen(next);
+    } else {
+      const next = !diagnosticsOpen;
+      closeInspectors();
+      setDiagnosticsOpen(next);
+    }
+  };
+  const openDocumentPanel = () => {
+    closeInspectors();
+    onOpenDocuments();
+  };
+  const toggleDocumentPanel = () => {
+    if (documentsOpen) {
+      closeInspectors();
+      onCloseDocuments?.();
+    } else {
+      openDocumentPanel();
+    }
+  };
+  useEffect(() => {
+    if (documentsOpen) {
+      // The side left-nav/command palette can also open the real dock. Keep
+      // inspectors mutually exclusive with that dock, not just with this state.
+      setMemoryOpen(false);
+      setTaskContextOpen(false);
+      setDiagnosticsOpen(false);
+    }
+  }, [documentsOpen]);
   const [moreOpen, setMoreOpen] = useState(false);
   /** 正在"点一下就跑"的起步卡片；同一时刻只允许一张，避免连点建出两条对话。 */
   const [startingWorkflow, setStartingWorkflow] = useState<string | null>(null);
@@ -299,9 +426,9 @@ export function AgentWorkspace({
   }, [onWorkspaceSelect, projectId, sessionId]);
   const runWorkflowStarter = useCallback(async (preset: AgentWorkflowPreset) => {
     if (onRequireProject?.() === false) return;
-    // 「资料全量盘点」走的不是提示词：它有按批次续跑的专门面板（故事资料 → 工作流）。
+    // 「资料全量盘点」收口在版本管理 → 提案与盘点。
     if (preset.id === 'canon_completion') {
-      deferStoryNavigation('task', (store) => store.setFace('workflows'));
+      onOpenVersion?.('proposals', 'workflows');
       return;
     }
     if (startingWorkflow !== null) return;
@@ -316,7 +443,7 @@ export function AgentWorkspace({
     // 先把工作面切到这条会话；提交放在 effect 里，等 sessionId 落地。
     setStarterPending({ sessionId: created, preset });
     onSelectTask(created);
-  }, [deferStoryNavigation, onRequireProject, onSelectTask, projectId, startingWorkflow]);
+  }, [onOpenVersion, onRequireProject, onSelectTask, projectId, startingWorkflow]);
 
   /**
    * 起步卡片的第一轮：等会话真的成为当前会话再发。
@@ -435,9 +562,11 @@ export function AgentWorkspace({
       }
     };
   }, [sessionId]);
-  const openChapterDocument = useCallback((path: string, writing = false) => {
+  const openChapterDocument = useCallback((path: string) => {
     useDocumentsStore.getState().requestOpenPath(path);
-    if (writing && onOpenWritingDocuments) onOpenWritingDocuments();
+    closeInspectors();
+    // 打开一份具体文稿时进入文稿工作区；右侧顶部按钮的「开始」页只负责入口。
+    if (onOpenWritingDocuments) onOpenWritingDocuments();
     else onOpenDocuments();
   }, [onOpenDocuments, onOpenWritingDocuments]);
   useEffect(() => {
@@ -455,6 +584,47 @@ export function AgentWorkspace({
     return (
       <section aria-label="当前工作区" className="flex h-full min-w-0 flex-col overflow-hidden">
         <PluginPageHost section={workspaceSection} projectId={projectId} />
+      </section>
+    );
+  }
+
+  // 智能体管理页（Hermes 风格列表 + 详情自定义页）。
+  if (workspaceSection === 'agents') {
+    return (
+      <section aria-label="当前工作区" className="flex h-full min-w-0 flex-col overflow-hidden">
+        <LazyFeatureRegion area="智能体" onReturn={() => onWorkspaceSelect('task')}>
+          <Suspense fallback={<LazyFeatureLoading area="智能体" onReturn={() => onWorkspaceSelect('task')} />}>
+            <InitialAgentsWorkspace
+              projectId={projectId}
+              projectName={projectName ?? config.name}
+              onChatWithAgent={(target) => {
+                if (onChatWithAgent) onChatWithAgent(target);
+                else onWorkspaceSelect('task');
+              }}
+              onOpenSettings={onOpenSettings}
+            />
+          </Suspense>
+        </LazyFeatureRegion>
+      </section>
+    );
+  }
+
+  // 推演剧场是独立一等工作面（yanxu-harness 0.8.0a1 多 Agent 沙盒）。
+  if (workspaceSection === 'stage') {
+    return (
+      <section aria-label="当前工作区" className="flex h-full min-w-0 flex-col overflow-hidden">
+        <LazyFeatureRegion area="推演剧场" onReturn={() => onWorkspaceSelect('task')}>
+          <Suspense fallback={<LazyFeatureLoading area="推演剧场" onReturn={() => onWorkspaceSelect('task')} />}>
+            <InitialSimulationStageWorkspace
+              projectId={projectId}
+              initialGroupId={selectedStageGroupId}
+              onSendToWriter={(prompt) => {
+                useAgentStore.getState().prefillComposer(prompt);
+                onWorkspaceSelect('task');
+              }}
+            />
+          </Suspense>
+        </LazyFeatureRegion>
       </section>
     );
   }
@@ -491,10 +661,8 @@ export function AgentWorkspace({
     <section
       aria-label="当前任务对话"
       className={cn(
-        'flex h-full min-w-0 flex-col overflow-hidden',
-        workspaceSection === 'task'
-          ? 'gap-2 rounded-window bg-surface p-3 pb-4 shadow-figma-workspace'
-          : 'gap-0 bg-transparent p-0',
+        'flex h-full min-w-0 flex-col overflow-hidden bg-surface',
+        workspaceSection === 'task' || groupChatRoom ? 'gap-0 p-0' : 'gap-0 bg-transparent p-0',
       )}
     >
       {/* 门禁用的"外壳就绪"标记：画面上看不到它，也不占页头那一行的高度。
@@ -520,115 +688,137 @@ export function AgentWorkspace({
           第三个收进「更多」。
           Figma 204/205 的中栏里没有这一行（那两帧只有左栏＋中栏，中栏自带页头），
           所以工作面不画它：文稿入口在轨道那一格，交付/故事资料不需要它。 */}
-      {workspaceSection === 'task' ? (
-      <header className="relative flex h-7 shrink-0 items-center">
-        {/* 标题与 768px 阅读列同轴（2026-12-14）：标题自己居中，动作按钮绝对贴右。
-            以前标题贴中栏最左，正文却从居中阅读列开始，两者差 230px。 */}
-        {taskTitle !== null ? (
-          // `min-w-0` 是必需的：flex 子项默认不肯缩到内容宽度以下，长任务名会把
-          // 390px 的视口撑出横向滚动（narrow-faces 那条量具量的就是这个）。
-          // `pr-20` 给右上角两颗动作按钮留出命中区；窄屏时标题在它们之前截断。
-          <h1 className="mx-auto min-w-0 w-full max-w-[var(--reading-max)] shrink truncate pr-20 text-display font-semibold">
-            {taskTitle.trim() || '未命名任务'}
-          </h1>
-        ) : null}
-        <div className="absolute right-0 flex items-center gap-1">
-        <Button
-          variant="quiet"
-          size="xs"
-          className="size-7 shrink-0 rounded-control p-0"
-          aria-label="打开文稿"
-          title="打开文稿"
-          onClick={onOpenDocuments}
-        >
-          <Page className="size-4" aria-hidden />
-        </Button>
-        <div className="relative" ref={moreContainerRef}>
-          <Button
-            variant="quiet"
-            size="xs"
-            aria-label="更多"
-            ref={moreTriggerRef}
-            aria-expanded={moreOpen}
-            aria-haspopup="menu"
-            aria-controls={moreOpen ? moreMenuId : undefined}
-            onClick={() => { moreOpenAtEnd.current = false; setMoreOpen((open) => !open); }}
-            onKeyDown={(event) => {
-              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-              event.preventDefault();
-              moreOpenAtEnd.current = event.key === 'ArrowUp';
-              setMoreOpen(true);
-            }}
-          >
-            <MoreHoriz className="size-4" aria-hidden />
-          </Button>
-          {moreOpen ? (
-            <div
-              role="menu"
-              ref={moreMenuRef}
-              id={moreMenuId}
-              aria-label="更多"
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  closeMore();
-                } else if (event.key === 'Tab') {
-                  closeMore();
-                } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-                  event.preventDefault();
-                  const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
-                  const current = items.indexOf(document.activeElement as HTMLButtonElement);
-                  const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
-                    : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-                  items[next]?.focus();
-                }
-              }}
-              className="absolute top-8 right-0 z-30 w-40 rounded-control border border-line bg-surface p-1 shadow-overlay"
-            >
-              <button
-                type="button"
-                role="menuitem"
-                aria-pressed={goalOpen}
-                onClick={() => { setGoalOpen((open) => !open); closeMore(); }}
-                className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
-              >
-                {goalOpen ? '收起目标模式' : '目标模式'}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                aria-pressed={taskContextOpen}
-                onClick={() => {
-                  setTaskContextOpen((open) => !open);
-                  setTaskContextMounted(true);
-                  closeMore();
-                }}
-                className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
-              >
-                {taskContextOpen ? '收起多目标任务' : '多目标任务'}
-              </button>
-              {sessionId ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  aria-pressed={diagnosticsOpen}
-                  onClick={() => {
-                    setDiagnosticsOpen((open) => !open);
-                    closeMore();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+      {(workspaceSection === 'task' || groupChatRoom) ? (
+        <WorkspaceTabBar
+          tabs={tabs ?? (sessionId ? [{ id: sessionId, title: taskTitle ?? '未命名任务' }] : [])}
+          activeTabId={activeTabId}
+          onSelectTab={onSelectTask}
+          onCloseTab={onCloseTab ?? (() => onShowHome?.())}
+          onShowHome={onShowHome}
+          onNewTab={onNewTask}
+          actions={
+            <>
+              {sessionId && !groupChatRoom ? (
+                <Button
+                  variant="quiet"
+                  size="xs"
+                  className={cn('size-7 shrink-0 rounded-control p-0', goalOpen && 'bg-accent-tint text-accent-ink')}
+                  aria-label={goalOpen ? '收起目标模式' : '目标模式'}
+                  title={goalOpen ? '收起目标模式' : '目标模式'}
+                  aria-pressed={goalOpen}
+                  onClick={() => setGoalOpen((open) => !open)}
                 >
-                  {diagnosticsOpen ? '收起技术诊断' : '技术诊断'}
-                </button>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+                    <circle cx="12" cy="12" r="8" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                </Button>
               ) : null}
-            </div>
-          ) : null}
-        </div>
-        </div>
-      </header>
+              <Button
+                variant="quiet"
+                size="xs"
+                className={cn(
+                  'size-7 shrink-0 justify-center gap-0 rounded-control p-0 shadow-none transition-colors',
+                  documentsOpen ? 'bg-hover text-ink hover:bg-hover-2' : 'bg-transparent text-ink-2 hover:bg-hover hover:text-ink',
+                )}
+                aria-label={documentsOpen ? '收起文稿' : '打开文稿'}
+                title={documentsOpen ? '收起文稿，保留草稿' : '打开文稿'}
+                aria-expanded={documentsOpen}
+                aria-controls={documentsOpen ? 'document-panel' : undefined}
+                onClick={toggleDocumentPanel}
+              >
+                <SidebarExpand className="size-4" aria-hidden />
+              </Button>
+              <div className="relative" ref={moreContainerRef}>
+                <Button
+                  variant="quiet"
+                  size="xs"
+                  aria-label="更多"
+                  ref={moreTriggerRef}
+                  aria-expanded={moreOpen}
+                  aria-haspopup="menu"
+                  aria-controls={moreOpen ? moreMenuId : undefined}
+                  onClick={() => { moreOpenAtEnd.current = false; setMoreOpen((open) => !open); }}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+                    event.preventDefault();
+                    moreOpenAtEnd.current = event.key === 'ArrowUp';
+                    setMoreOpen(true);
+                  }}
+                >
+                  <MoreHoriz className="size-4" aria-hidden />
+                </Button>
+                {moreOpen ? (
+                  <div
+                    role="menu"
+                    ref={moreMenuRef}
+                    id={moreMenuId}
+                    aria-label="更多"
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        closeMore();
+                      } else if (event.key === 'Tab') {
+                        closeMore();
+                      } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+                        event.preventDefault();
+                        const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+                        const current = items.indexOf(document.activeElement as HTMLButtonElement);
+                        const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+                          : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+                        items[next]?.focus();
+                      }
+                    }}
+                    className="absolute top-8 right-0 z-30 w-40 rounded-control border border-line bg-surface p-1 shadow-overlay"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-pressed={taskContextOpen}
+                      onClick={() => {
+                        openInspectorFromMore('taskContext');
+                        closeMore();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-control px-2 py-1 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+                    >
+                      {taskContextOpen ? '收起多目标任务' : '多目标任务'}
+                    </button>
+                    {sessionId ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        aria-pressed={diagnosticsOpen}
+                        onClick={() => {
+                          openInspectorFromMore('diagnostics');
+                          closeMore();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-control px-2 py-1 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+                      >
+                        {diagnosticsOpen ? '收起技术诊断' : '技术诊断'}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-pressed={memoryOpen}
+                      onClick={() => {
+                        openInspectorFromMore('memory');
+                        closeMore();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-control px-2 py-1 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+                    >
+                      {memoryOpen ? '收起 Agent 记忆' : 'Agent 记忆'}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </>
+          }
+        />
       ) : null}
 
+      <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
       {/* 阅读列：正文与输入区共享同一条居中的宽度上限，且**所有界面状态都从这里长出去** ——
           之前没有会话时 Timeline 提前返回一个不生长的 <p>，输入区就跟着浮到页面上四分之一处
           （F01 实测：空态距底 594px，工作态 20px，跳 604px）。 */}
@@ -639,19 +829,27 @@ export function AgentWorkspace({
           // 蓝图是项目级规划面，同样铺满。
           workspaceSection === 'story' || workspaceSection === 'delivery' || workspaceSection === 'blueprint'
             ? 'max-w-none gap-0'
-            : 'max-w-[var(--reading-max)] gap-2',
+            : groupChatRoom
+              ? 'max-w-none gap-0'
+              : 'max-w-[var(--reading-max)] gap-2 px-4 pb-3',
         )}
       >
-        {taskContextMounted ? (
-          <div hidden={!taskContextOpen} className="max-h-[42%] shrink-0 overflow-y-auto">
-            <LazyFeatureRegion area="多目标任务" onReturn={() => setTaskContextOpen(false)}>
-              <Suspense fallback={<LazyFeatureLoading area="多目标任务" onReturn={() => setTaskContextOpen(false)} />}>
-                <InitialTaskContextPanel projectId={projectId} sessionId={sessionId} />
-              </Suspense>
-            </LazyFeatureRegion>
-          </div>
-        ) : null}
-        {workspaceSection === 'story' ? (
+        {groupChatRoom ? (
+          <Suspense fallback={<LazyFeatureLoading area="群聊" onReturn={() => onWorkspaceSelect('task')} />}>
+            <InitialGroupChatView
+              key={`${projectId}:${groupChatRoom.group_id}`}
+              projectId={projectId}
+              room={groupChatRoom}
+              events={groupChatEvents}
+              onOpenDocument={openChapterDocument}
+              readState={groupChatReadState}
+              onRefresh={onRefreshGroupChat}
+              onRoomChange={onGroupChatRoomChange}
+              onDeleted={onGroupChatDeleted}
+              onOpenVersion={onOpenVersion}
+            />
+          </Suspense>
+        ) : workspaceSection === 'story' ? (
           <LazyFeatureRegion area="故事资料" onReturn={() => onWorkspaceSelect('task')}>
             <Suspense fallback={<LazyFeatureLoading area="故事资料" onReturn={() => onWorkspaceSelect('task')} />}>
               <InitialStoryPanel
@@ -700,7 +898,7 @@ export function AgentWorkspace({
                   height="558"
                   loading="lazy"
                   decoding="async"
-                  className="yanxu-home-logo mx-auto -mt-2 mb-9 h-auto w-[clamp(184px,22vw,240px)] dark:hidden"
+                  className="yanxu-home-logo mx-auto mb-4 h-auto w-[clamp(96px,10vw,128px)] dark:hidden"
                 />
                 <img
                   src="/static/logo-dark.svg"
@@ -710,15 +908,12 @@ export function AgentWorkspace({
                   height="558"
                   loading="lazy"
                   decoding="async"
-                  className="yanxu-home-logo mx-auto -mt-2 mb-9 hidden h-auto w-[clamp(184px,22vw,240px)] dark:block"
+                  className="yanxu-home-logo mx-auto mb-4 hidden h-auto w-[clamp(96px,10vw,128px)] dark:block"
                 />
                 <div className="yanxu-home-copy">
-                  <h1 className="text-display font-semibold tracking-tight text-balance">
+                  <h1 className="text-title font-medium tracking-tight text-balance text-ink-2">
                     {authorName ? `${authorName}，` : ''}今天，想把故事推进到哪一步？
                   </h1>
-                  <p className="mt-2 text-ui text-ink-2">
-                    选择一项快捷起步，或直接在下方输入你的想法
-                  </p>
                 </div>
               </header>
             ) : (
@@ -737,6 +932,9 @@ export function AgentWorkspace({
                   onDiagnosticsOpenChange={setDiagnosticsOpen}
                   hideDiagnosticsTrigger
                   onOpenSettings={onOpenSettings}
+                  onOpenVersion={onOpenVersion}
+                  onOpenNarrativeTarget={onOpenNarrativeTarget}
+                  onOpenDocument={openChapterDocument}
                 />
               </>
             )}
@@ -766,59 +964,92 @@ export function AgentWorkspace({
             </div>
             {sessionId === null ? (
               <section aria-label="创作起步提示" className="row-start-4 mx-auto w-full max-w-[var(--reading-max)] space-y-3 self-start">
-                <h2 className="text-ui font-medium text-ink-2">可以从这里开始</h2>
+                <h2 className="sr-only">可以从这里开始</h2>
                 {starterNotice ? (
-                  <p role="status" className="text-ui text-orange">{starterNotice}</p>
+                  <p role="status" className="text-center text-ui text-orange">{starterNotice}</p>
                 ) : null}
-                <ResumeWriting key={projectId} projectId={projectId} onOpenDocument={(path) => openChapterDocument(path, true)} onOpenBlueprint={() => onWorkspaceSelect('blueprint')} onSelectTask={onSelectTask} />
-                <div className="grid gap-3 sm:grid-cols-3">
+                <div className="flex flex-wrap items-center justify-center gap-2">
                   {AGENT_WORKFLOW_PRESETS.map((starter) => (
                     <button
                       key={starter.id}
                       type="button"
-                    aria-label={`启动工作流：${starter.id === 'canon_completion' ? '资料全量盘点' : starter.title}`}
+                      aria-label={`启动工作流：${starter.id === 'canon_completion' ? '资料全量盘点' : starter.title}`}
                       aria-busy={startingWorkflow === starter.id || undefined}
                       disabled={startingWorkflow !== null}
                       onClick={() => { void runWorkflowStarter(starter); }}
-                      className="group flex min-h-[116px] flex-col items-start gap-3 rounded-card border border-line bg-surface p-3.5 text-left transition-[transform,border-color,background-color] duration-150 hover:border-line-strong hover:bg-inset motion-safe:hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent motion-reduce:transition-none"
+                      className="inline-flex h-8 items-center gap-2 rounded-full border border-line bg-inset px-3 text-meta font-medium text-ink-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
                     >
-                      <span className="flex w-full items-center justify-between">
-                        <span className={`inline-flex size-9 items-center justify-center rounded-control ${STARTER_ICON_TONE[starter.id]}`}>
-                          <WorkflowStarterIcon workflow={starter.id} />
-                        </span>
-                        <svg
-                          aria-hidden="true"
-                          className="size-4 -translate-x-1 text-ink-3 opacity-0 transition-[opacity,transform] duration-150 group-hover:translate-x-0 group-hover:opacity-100 group-focus-visible:translate-x-0 group-focus-visible:opacity-100 motion-reduce:transition-none"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth="1.7"
-                          viewBox="0 0 24 24"
-                        >
-                          <path d="M5 12h13M13 6l6 6-6 6" />
-                        </svg>
+                      <span className={`inline-flex size-4 items-center justify-center rounded-full ${STARTER_ICON_TONE[starter.id]}`}>
+                        <WorkflowStarterIcon workflow={starter.id} />
                       </span>
-                      <span className="space-y-1">
-                        <span className="block text-ui font-medium text-ink">
-                          {startingWorkflow === starter.id
-                            ? '正在开始…'
-                            : starter.id === 'canon_completion' ? '资料全量盘点' : starter.title}
-                        </span>
-                        <span className="block text-meta leading-relaxed text-ink-2">
-                          {starter.id === 'canon_completion'
-                            ? '分批核对资料与时间状态，逐批记录已覆盖和待处理项'
-                            : starter.description}
-                        </span>
+                      <span>
+                        {startingWorkflow === starter.id
+                          ? '正在开始…'
+                          : starter.id === 'canon_completion' ? '资料全量盘点' : starter.title}
                       </span>
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    onClick={() => onWorkspaceSelect('stage')}
+                    className="inline-flex h-8 items-center gap-2 rounded-full border border-line bg-inset px-3 text-meta font-medium text-ink-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <span>发起多角色推演</span>
+                  </button>
                 </div>
+                <ResumeWriting key={projectId} projectId={projectId} onOpenDocument={(path) => openChapterDocument(path)} onOpenBlueprint={() => onWorkspaceSelect('blueprint')} onSelectTask={onSelectTask} />
               </section>
             ) : null}
             {sessionId === null ? <ChapterActivityHeatmap projectId={projectId} /> : null}
           </div>
         )}
+      </div>
+      {groupChatCreateRequest && onDismissGroupChatCreate ? (
+        <Suspense fallback={null}>
+          <InitialGroupChatCreateDialog
+            projectId={projectId}
+            onClose={onDismissGroupChatCreate}
+            onCreated={(roomId) => {
+              if (onGroupChatCreated) onGroupChatCreated(roomId);
+              else onDismissGroupChatCreate();
+            }}
+          />
+        </Suspense>
+      ) : null}
+      {workspaceSection === 'task' && !groupChatRoom && ((memoryMounted && memoryOpen) || (taskContextMounted && taskContextOpen)) ? (
+        <aside
+          aria-label="任务检查栏"
+          data-testid="agent-inspector-rail"
+          className="flex max-h-[45%] shrink-0 flex-col gap-3 overflow-y-auto border-l border-line bg-page p-3 lg:max-h-none lg:w-80"
+        >
+          {memoryMounted && memoryOpen ? (
+            <div className="rounded-card border border-line bg-surface p-3">
+              <div className="mb-2 flex items-center justify-between border-b border-line-soft pb-2">
+                <h2 className="text-ui font-semibold text-ink">Agent 记忆</h2>
+                <Button size="xs" variant="quiet" onClick={() => setMemoryOpen(false)}>收起</Button>
+              </div>
+              <LazyFeatureRegion area="记忆" onReturn={() => setMemoryOpen(false)}>
+                <Suspense fallback={<LazyFeatureLoading area="记忆" onReturn={() => setMemoryOpen(false)} />}>
+                  <InitialMemoryPanel projectId={projectId} />
+                </Suspense>
+              </LazyFeatureRegion>
+            </div>
+          ) : null}
+          {taskContextMounted && taskContextOpen ? (
+            <div className="rounded-card border border-line bg-surface p-3">
+              <div className="mb-2 flex items-center justify-between border-b border-line-soft pb-2">
+                <h2 className="text-ui font-semibold text-ink">多目标任务</h2>
+                <Button size="xs" variant="quiet" onClick={() => setTaskContextOpen(false)}>收起</Button>
+              </div>
+              <LazyFeatureRegion area="多目标任务" onReturn={() => setTaskContextOpen(false)}>
+                <Suspense fallback={<LazyFeatureLoading area="多目标任务" onReturn={() => setTaskContextOpen(false)} />}>
+                  <InitialTaskContextPanel projectId={projectId} sessionId={sessionId} />
+                </Suspense>
+              </LazyFeatureRegion>
+            </div>
+          ) : null}
+        </aside>
+      ) : null}
       </div>
     </section>
   );

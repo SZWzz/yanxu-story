@@ -53,6 +53,11 @@ export function isProviderRecoveryFailure(code: string | null | undefined): bool
   return PROVIDER_RECOVERY_CODES.has(value) || value.startsWith('provider_');
 }
 
+function isConflictFailure(code: string | null | undefined): boolean {
+  const value = String(code ?? '');
+  return value === 'agent_state_conflict' || value === 'agent_preparation_conflict';
+}
+
 export function Timeline({
   projectId,
   sessionId,
@@ -60,6 +65,9 @@ export function Timeline({
   onDiagnosticsOpenChange,
   hideDiagnosticsTrigger = false,
   onOpenSettings,
+  onOpenVersion,
+  onOpenNarrativeTarget,
+  onOpenDocument,
 }: {
   projectId: string;
   sessionId: string | null;
@@ -68,6 +76,9 @@ export function Timeline({
   hideDiagnosticsTrigger?: boolean;
   /** 就近「配置模型」：不取消已写的要求，也不重发。 */
   onOpenSettings?: () => void;
+  onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint') => void;
+  onOpenNarrativeTarget?: (target: 'threads' | 'book-blueprint') => void;
+  onOpenDocument?: (path: string) => void;
 }) {
   const stream = useAgentStore((state) => (sessionId ? state.streams[sessionId] : undefined));
   /**
@@ -272,6 +283,9 @@ export function Timeline({
                   approvalHost={turn.turnId === activeWaitingTurnId ? approvalHost : null}
                   events={eventsByTurn.get(turn.turnId) ?? NO_EVENTS}
                   onOpenSettings={onOpenSettings}
+                  onOpenVersion={onOpenVersion}
+                  onOpenNarrativeTarget={onOpenNarrativeTarget}
+                  onOpenDocument={onOpenDocument}
                 />
               ))}
               {pendingMessage ? <PendingMessageRow key={pendingMessage.id} message={pendingMessage} /> : null}
@@ -327,6 +341,9 @@ const TurnRow = memo(function TurnRow({
   approvalHost,
   events,
   onOpenSettings,
+  onOpenVersion,
+  onOpenNarrativeTarget,
+  onOpenDocument,
 }: {
   projectId: string;
   sessionId: string;
@@ -336,6 +353,9 @@ const TurnRow = memo(function TurnRow({
   approvalHost: HTMLDivElement | null;
   events: AgentEventPayload[];
   onOpenSettings?: () => void;
+  onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint') => void;
+  onOpenNarrativeTarget?: (target: 'threads' | 'book-blueprint') => void;
+  onOpenDocument?: (path: string) => void;
 }) {
   const retry = useAgentStore((state) => state.requestRetry);
   const regenerate = useAgentStore((state) => state.requestRegenerate);
@@ -460,10 +480,15 @@ const TurnRow = memo(function TurnRow({
                 outcome={part.closed && index < transcript.length - 1 ? 'succeeded' : turn.outcome}
               />
             ) : part.kind === 'tools' ? (
-              <ToolCallChips calls={executionCalls(part.events)} childRuns={turn.childRuns} />
+              <ToolCallChips
+                calls={executionCalls(part.events)}
+                childRuns={turn.childRuns}
+                onOpenVersion={onOpenVersion}
+                onOpenNarrativeTarget={onOpenNarrativeTarget}
+              />
             ) : (
               <div className="max-w-[var(--answer-max)]">
-                <AnswerBody projectId={projectId} text={part.text} streaming={running && !part.closed} />
+                <AnswerBody projectId={projectId} text={part.text} streaming={running && !part.closed} onOpenDocument={onOpenDocument} />
               </div>
             )}
           </div>
@@ -535,7 +560,14 @@ const TurnRow = memo(function TurnRow({
           )}
         >
           <span className="font-medium">{outcomeLabel(turn.outcome)}</span>
-          {turn.errorMessage ? <span className="min-w-0 flex-1 basis-40 whitespace-pre-wrap break-words">{turn.errorMessage.includes('provider=') || turn.errorMessage.includes('诊断：') ? '模型服务暂不可用，请检查模型连接后重试。' : turn.errorMessage}</span> : null}
+          {turn.errorMessage ? (
+            <span className="min-w-0 flex-1 basis-40 whitespace-pre-wrap break-words">
+              {isProviderRecoveryFailure(turn.errorCode) &&
+              (turn.errorMessage.includes('provider=') || turn.errorMessage.includes('诊断：'))
+                ? '模型服务暂不可用，请检查模型连接后重试。'
+                : turn.errorMessage}
+            </span>
+          ) : null}
           {turn.attemptCount > 1 ? <span>第 {turn.attemptCount} 次尝试</span> : null}
 
           <span className="ml-auto flex items-center gap-1">
@@ -544,7 +576,7 @@ const TurnRow = memo(function TurnRow({
                 配置模型
               </Button>
             ) : null}
-            {finished && turn.outcome !== 'unknown' && !retryNeedsReview ? (
+            {finished && turn.outcome !== 'unknown' && !retryNeedsReview && !isConflictFailure(turn.errorCode) ? (
               <Button size="xs" variant="quiet" onClick={() => void requestRetry()}>
                 重试
               </Button>

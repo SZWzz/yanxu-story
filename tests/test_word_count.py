@@ -86,3 +86,31 @@ def test_a_negative_target_is_refused(tmp_path):
     store = make_project(tmp_path, [("第一章", "雾从河面升起。")])
     with pytest.raises(ValueError):
         store.set_word_count_target(words=-1, characters=None)
+
+
+def test_word_count_reads_a_non_default_projects_notes(tmp_path, monkeypatch):
+    """非默认项目的笔记在 .storyide/projects/<id>/notes 下，字数不能读成 0。"""
+    from fastapi.testclient import TestClient
+
+    from backend import main
+
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    created = client.post("/api/story/projects", json={"project_id": "alpha", "name": "字数验证"})
+    assert created.status_code == 200, created.text
+    chapter = client.post(
+        "/api/story/chapters?project_id=alpha",
+        json={
+            "title": "第一章",
+            "note_path": "章节/第一章.md",
+            "content": "雾从河面升起。",
+            "status": "completed",
+        },
+    )
+    assert chapter.status_code == 200, chapter.text
+
+    result = client.get("/api/story/word-count?project_id=alpha")
+    assert result.status_code == 200, result.text
+    payload = result.json()
+    assert payload["chapters"][0]["words"] == 6
+    assert payload["total"]["words"] == 6

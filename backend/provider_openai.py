@@ -421,6 +421,8 @@ class OpenAICompatibleProvider:
         context_window: int | None = None,
         max_output_tokens: int | None = None,
         reasoning_effort: str = "none",
+        temperature: float | None = None,
+        top_p: float | None = None,
         dispatch_guard: Callable[[], Any] | None = None,
     ) -> None:
         self.base_url = _validate_base_url(base_url)
@@ -443,6 +445,8 @@ class OpenAICompatibleProvider:
         self.context_window = _positive_int(context_window)
         self.max_output_tokens = _positive_int(max_output_tokens)
         self.reasoning_effort = str(reasoning_effort or "none").strip().lower()
+        self.temperature = float(temperature) if isinstance(temperature, (int, float)) else None
+        self.top_p = float(top_p) if isinstance(top_p, (int, float)) else None
         self.dispatch_guard = dispatch_guard
         if not self.base_url or not self.model:
             raise ProviderUnavailable("model provider is not configured")
@@ -534,6 +538,14 @@ class OpenAICompatibleProvider:
                     }
                 elif include_reasoning and reasoning_effort and reasoning_effort != "none":
                     payload["reasoning_effort"] = reasoning_effort
+                reasoning_active = bool(
+                    include_reasoning and reasoning_effort not in {"", "none", "disabled"}
+                )
+                if not reasoning_active:
+                    if self.temperature is not None:
+                        payload["temperature"] = max(0.0, min(2.0, self.temperature))
+                    if self.top_p is not None:
+                        payload["top_p"] = max(0.05, min(1.0, self.top_p))
             return payload
 
         # OpenCode Go does not consistently support OpenAI's structured-output
@@ -684,6 +696,277 @@ class OpenAICompatibleProvider:
             project_id=request.project_id,
             input_fingerprint=request.input_fingerprint,
             usage=usage if isinstance(usage, dict) else None,
+        )
+
+    def generate_streaming(
+        self,
+        request: ModelRequest,
+        *,
+        max_total_seconds: float = 300.0,
+        on_progress: Callable[[str, str], None] | None = None,
+    ) -> ModelResult:
+        """Stream a text completion so idle socket timeouts track liveness, not total reasoning time.
+
+        Reasoning/thinking SSE chunks keep the connection alive without leaking
+        into ``ModelResult.text``. Non-SSE JSON responses fall back seamlessly.
+        """
+        import time as _time
+
+        endpoint = f"{api_base_url(self.base_url)}{self.endpoint_path}"
+        max_tokens = request.max_tokens
+        if self.context_window:
+            estimated_input_tokens = max(1, len(request.prompt) // 3)
+            available_tokens = max(1, self.context_window - estimated_input_tokens - 256)
+            max_tokens = min(max_tokens, available_tokens) if max_tokens is not None else available_tokens
+        if self.max_output_tokens:
+            max_tokens = (
+                min(max_tokens, self.max_output_tokens)
+                if max_tokens is not None
+                else self.max_output_tokens
+            )
+        configured_reasoning = request.metadata.get("reasoning_effort")
+        requested_reasoning = self.reasoning_effort if configured_reasoning is None else configured_reasoning
+        reasoning_effort, _reasoning_fallback = normalize_reasoning_effort(
+            self.name,
+            self.model,
+            str(requested_reasoning or "none"),
+        )
+        headers = {
+            "Accept": "text/event-stream, application/json",
+            "Content-Type": "application/json",
+            **CLIENT_IDENTITY_HEADERS,
+        }
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        if self.header_builder:
+            headers.update(self.header_builder(request))
+        if (
+            normalize_provider_name(self.name) == "command-code"
+            and COMMAND_CODE_SESSION_HEADER not in headers
+        ):
+            headers.update(_command_code_headers(request))
+
+        if self.endpoint_kind == OPENAI_RESPONSES:
+            payload: dict[str, Any] = {
+                "model": self.model,
+                "input": request.prompt,
+                "stream": True,
+            }
+            if max_tokens is not None:
+                payload["max_output_tokens"] = max_tokens
+            if reasoning_effort and reasoning_effort != "none":
+                payload["reasoning"] = {"effort": reasoning_effort}
+        elif self.endpoint_kind == ANTHROPIC_MESSAGES:
+            payload = {
+                "model": self.model,
+                "messages": [{"role": "user", "content": request.prompt}],
+                "max_tokens": max_tokens or 8192,
+                "stream": True,
+            }
+        else:
+            payload = {
+                "model": self.model,
+                "messages": [{"role": "user", "content": request.prompt}],
+                "stream": True,
+            }
+            if max_tokens is not None:
+                payload["max_tokens"] = max_tokens
+            if self.name == "opencode-go":
+                top_level, extra_body = _opencode_go_reasoning_fields(self.model, reasoning_effort)
+                payload.update(top_level)
+                payload.update(extra_body)
+            elif supports_binary_thinking_mode(self.name, self.model):
+                payload["thinking"] = {
+                    "type": "enabled" if reasoning_effort == "enabled" else "disabled"
+                }
+            elif reasoning_effort and reasoning_effort != "none":
+                payload["reasoning_effort"] = reasoning_effort
+            reasoning_active = reasoning_effort not in {"", "none", "disabled"}
+            if not reasoning_active:
+                if self.temperature is not None:
+                    payload["temperature"] = max(0.0, min(2.0, self.temperature))
+                if self.top_p is not None:
+                    payload["top_p"] = max(0.05, min(1.0, self.top_p))
+
+        http_request = urllib_request.Request(
+            endpoint,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        started_at = _time.monotonic()
+        last_emit_at = 0.0
+        last_stage = ""
+        parts: list[str] = []
+        usage: dict[str, Any] | None = None
+
+        def _emit_progress(stage: str, *, force: bool = False) -> None:
+            nonlocal last_emit_at, last_stage
+            if on_progress is None:
+                return
+            now = _time.monotonic()
+            min_interval = 0.25 if stage == "writing" else 0.5
+            if force or stage != last_stage or (now - last_emit_at) >= min_interval:
+                last_emit_at = now
+                last_stage = stage
+                try:
+                    on_progress(stage, "".join(parts) if stage == "writing" else "")
+                except Exception:
+                    pass
+
+        try:
+            with self._open_request(http_request) as response:
+                content_type = ""
+                if hasattr(response, "headers") and response.headers is not None:
+                    content_type = str(response.headers.get("Content-Type") or "").lower()
+                stream_completed = False
+                stream_error = False
+                current_sse_event = ""
+                if "event-stream" not in content_type and content_type and "json" in content_type:
+                    raw = response.read()
+                    response_json = json.loads(raw.decode("utf-8"))
+                    if self.endpoint_kind == OPENAI_RESPONSES:
+                        text = str(response_json.get("output_text") or "")
+                    elif self.endpoint_kind == ANTHROPIC_MESSAGES:
+                        text = "".join(
+                            str(part.get("text") or "")
+                            for part in response_json.get("content", [])
+                            if isinstance(part, Mapping) and part.get("type") == "text"
+                        )
+                    else:
+                        text = str(response_json["choices"][0]["message"]["content"] or "")
+                    usage_val = response_json.get("usage")
+                    if isinstance(usage_val, dict):
+                        usage = usage_val
+                    parts.append(text)
+                    stream_completed = True
+                else:
+                    for raw_line in response:
+                        if (_time.monotonic() - started_at) > max_total_seconds:
+                            raise ProviderTimeout()
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line or line.startswith(":"):
+                            continue
+                        if line.startswith("event:"):
+                            current_sse_event = line[len("event:"):].strip().lower()
+                            if current_sse_event == "error":
+                                stream_error = True
+                            continue
+                        if not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if not data_str:
+                            continue
+                        if data_str == "[DONE]":
+                            if parts:
+                                stream_completed = True
+                            break
+                        try:
+                            chunk = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(chunk, Mapping):
+                            continue
+                        if chunk.get("error") or chunk.get("type") in {"error", "response.error", "response.failed"}:
+                            stream_error = True
+                            break
+                        if self.endpoint_kind == OPENAI_RESPONSES:
+                            ev_type = str(chunk.get("type") or "")
+                            if ev_type == "response.output_text.delta":
+                                delta = chunk.get("delta")
+                                if isinstance(delta, str) and delta:
+                                    parts.append(delta)
+                                    _emit_progress("writing")
+                            elif "reasoning" in ev_type:
+                                _emit_progress("thinking")
+                            elif ev_type == "response.completed":
+                                stream_completed = True
+                                resp = chunk.get("response")
+                                if isinstance(resp, Mapping):
+                                    if isinstance(resp.get("usage"), dict):
+                                        usage = resp["usage"]
+                                    if not parts and isinstance(resp.get("output_text"), str):
+                                        parts.append(resp["output_text"])
+                        elif self.endpoint_kind == ANTHROPIC_MESSAGES:
+                            ev_type = str(chunk.get("type") or "")
+                            if ev_type == "content_block_delta":
+                                delta = chunk.get("delta")
+                                if isinstance(delta, Mapping) and delta.get("type") == "text_delta":
+                                    text = delta.get("text")
+                                    if isinstance(text, str) and text:
+                                        parts.append(text)
+                                        _emit_progress("writing")
+                                elif isinstance(delta, Mapping) and delta.get("type") == "thinking_delta":
+                                    _emit_progress("thinking")
+                            elif ev_type == "message_delta":
+                                if isinstance(chunk.get("usage"), dict):
+                                    usage = chunk["usage"]
+                            elif ev_type == "message_stop":
+                                stream_completed = True
+                                break
+                        else:
+                            if current_sse_event == "error":
+                                stream_error = True
+                                break
+                            # An event name only applies to the next data frame;
+                            # an old error event must not poison a later frame.
+                            current_sse_event = ""
+                            if isinstance(chunk.get("usage"), dict):
+                                usage = chunk["usage"]
+                            choices = chunk.get("choices")
+                            if isinstance(choices, list) and choices:
+                                first = choices[0]
+                                if isinstance(first, Mapping):
+                                    if first.get("finish_reason") in {"error", "stop", "length"}:
+                                        stream_error = stream_error or first.get("finish_reason") == "error"
+                                        stream_completed = True
+                                    delta = first.get("delta")
+                                    if isinstance(delta, Mapping):
+                                        # Reasoning/thinking deltas keep the socket alive without
+                                        # leaking internal chain-of-thought into public_text.
+                                        if delta.get("reasoning_content") or delta.get("reasoning"):
+                                            _emit_progress("thinking")
+                                        text = delta.get("content")
+                                        if isinstance(text, str) and text:
+                                            parts.append(text)
+                                            _emit_progress("writing")
+        except urllib_error.HTTPError as exc:
+            raise ModelServiceError(
+                _provider_http_error_message(
+                    exc,
+                    api_key=self.api_key,
+                    include_message=request.metadata.get("_connection_test") is True,
+                    sensitive_values=(request.prompt,),
+                )
+            ) from exc
+        except urllib_error.URLError as exc:
+            reason = str(getattr(exc, "reason", "connection failed"))
+            if "timed out" in reason.lower():
+                raise ProviderTimeout() from exc
+            raise ProviderUnavailable("provider connection failed") from exc
+        except TimeoutError as exc:
+            raise ProviderTimeout() from exc
+        except OSError as exc:
+            raise ProviderUnavailable("provider connection failed") from exc
+
+        if stream_error:
+            raise ModelServiceError("provider stream reported an error")
+        if not stream_completed:
+            raise ModelServiceError("provider stream ended before a terminal event")
+        content = "".join(parts)
+        if not content.strip():
+            raise ModelServiceError("provider response did not contain message content")
+        _emit_progress("writing", force=True)
+        output = _validate_output(request, content, provider=self.name)
+        return ModelResult(
+            status="succeeded",
+            text=content,
+            output=output,
+            provider=self.name,
+            model=self.model,
+            project_id=request.project_id,
+            input_fingerprint=request.input_fingerprint,
+            usage=usage,
         )
 
     def list_models(self, *, project_id: str = "", metadata: Mapping[str, Any] | None = None) -> list[str]:

@@ -178,8 +178,8 @@ test('切换标签不丢草稿和撤销历史', async ({ page, request }) => {
 
   // Back to the first tab: its draft and its undo stack both came with it.
   await page
-    .getByRole('list', { name: '已打开文档' })
-    .getByRole('button', { name: `${first.name}（${first.name}.md）`, exact: true })
+    .getByRole('tablist', { name: '已打开文档' })
+    .getByRole('tab', { name: `${first.name}（${first.name}.md）`, exact: true })
     .click();
   const editor = page.getByRole('textbox', { name: '文档正文' });
   await expect(editor).toHaveText(/写到一半/);
@@ -418,7 +418,7 @@ test('预览不会执行文档里的东西，内部链接回到应用内', async
 
   await preview.getByRole('link', { name: target }).click();
   await expect(page.getByRole('textbox', { name: '文档正文' })).toBeVisible();
-  const tabs = page.getByRole('list', { name: '已打开文档' });
+  const tabs = page.getByRole('tablist', { name: '已打开文档' });
   await expect(tabs.getByRole('button', { name: `${target}（${target}.md）`, exact: true })).toBeVisible();
 });
 
@@ -434,7 +434,7 @@ test('关闭带草稿的标签会被拦住，保存才写入服务器', async ({
   page.on('dialog', (dialog) => void dialog.dismiss());
   await page.getByRole('button', { name: `关闭 ${name}.md` }).click();
   // The tab is still there because the author has not decided yet.
-  await expect(page.getByRole('list', { name: '已打开文档' })).toContainText(name);
+  await expect(page.getByRole('tablist', { name: '已打开文档' })).toContainText(name);
 
   await page.getByRole('button', { name: '保存', exact: true }).click();
   // Either word is a pass: the autosave may have landed the same text first, and this

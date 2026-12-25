@@ -82,6 +82,7 @@ export function MaterialFieldsSection({
   const [showAll, setShowAll] = useState(false);
   const editorRef = useRef<HTMLElement>(null);
   const [loading, setLoading] = useState(defaultExpanded);
+  const [loaded, setLoaded] = useState(false);
   const [definitions, setDefinitions] = useState<MaterialFieldDefinition[]>([]);
   const [catalog, setCatalog] = useState<MaterialFieldDefinition[]>([]);
   /** 提升为共享的影响预览：先给作者看影响面，再决定要不要提升。 */
@@ -126,6 +127,7 @@ export function MaterialFieldsSection({
       fetchMaterialFields(projectId, typeKey),
     ]);
     setLoading(false);
+    setLoaded(true);
     if (valuesResult.kind !== 'ok') {
       setError(valuesResult.kind === 'failed' ? valuesResult.detail : valuesResult.kind);
       return;
@@ -392,21 +394,26 @@ export function MaterialFieldsSection({
   }).slice(0, 4);
   const previewDefinitions = quickDefinitions.length ? quickDefinitions : definitions.slice(0, 1);
   const shownDefinitions = compactRead && !editing && !showAll ? previewDefinitions : definitions;
+  const hasDefinitions = !loaded || definitions.length > 0 || editing || loading || Boolean(error);
 
   return (
     <section ref={editorRef} aria-labelledby="material-fields-title" className="border-t border-line-soft py-4" data-testid="material-fields-section">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 id="material-fields-title" className="text-ui font-medium text-ink">扩展属性</h3>
-        <div className="flex items-center gap-1">
+        {hasDefinitions ? <div className="flex items-center gap-1">
           {/* 「编辑」只在展开后的内容里出现（2026-11-22 审计 P2-7）：它原来和「收起」
               并排，两个按钮一个说"改"一个说"收"，作者得先读一遍才知道点哪个。 */}
           <Button size="xs" variant="quiet" aria-expanded={open} aria-controls="material-fields-body" onClick={() => setOpen((value) => !value)}>
             {open ? '收起扩展属性' : '展开扩展属性'}
           </Button>
-        </div>
+        </div> : null}
       </div>
 
-      {!open ? (
+      {!hasDefinitions ? (
+        <p className="mt-1 text-meta text-ink-3">这条资料还没有扩展属性。</p>
+      ) : null}
+
+      {!open && hasDefinitions ? (
         <p className="mt-1 text-meta text-ink-3">
           只用作者自己定义的字段。
         </p>
@@ -420,9 +427,6 @@ export function MaterialFieldsSection({
             </div>
           ) : null}
           {loading ? <p role="status" className="text-meta text-ink-2">正在读取扩展属性…</p> : null}
-          {definitions.length === 0 && !editing && !loading && !error ? (
-            <p className="text-meta text-ink-3">这条资料还没有扩展属性。</p>
-          ) : null}
           <ul className="space-y-1" data-testid="material-field-values">
             {shownDefinitions.map((definition) => (
               <li key={definition.id} className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-ui ${compactRead && !editing ? 'py-1' : ''}`}>

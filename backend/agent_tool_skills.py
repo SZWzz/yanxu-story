@@ -23,6 +23,20 @@ def skill_runtime(ctx: AgentToolContext) -> SkillRuntime:
     return SkillRuntime(workspace_root(ctx), deployable_tools=ctx.deployable_tool_names)
 
 
+def _agent_skill_allowed(ctx: AgentToolContext, skill_name: str) -> bool:
+    snapshot = ctx.context_snapshot if isinstance(ctx.context_snapshot, Mapping) else {}
+    mode = str(snapshot.get("_agent_skills_mode") or "all").strip().lower()
+    if mode == "selected":
+        allowed = snapshot.get("_agent_enabled_skills")
+        if isinstance(allowed, (list, tuple, set, frozenset)):
+            return skill_name in {str(item) for item in allowed}
+        return False
+    disabled = snapshot.get("_agent_disabled_skills")
+    if isinstance(disabled, (list, tuple, set, frozenset)):
+        return skill_name not in {str(item) for item in disabled}
+    return True
+
+
 def list_skills(ctx: AgentToolContext, args: ListSkillsArgs) -> dict[str, Any]:
     catalog = skill_runtime(ctx).list_skills()
     hidden = project_skill_material_hidden(ctx)
@@ -30,9 +44,20 @@ def list_skills(ctx: AgentToolContext, args: ListSkillsArgs) -> dict[str, Any]:
     def authored_by_project(item: Mapping[str, Any]) -> bool:
         return str(item.get("source") or "") == "project"
 
+    def visible_to_agent(item: Mapping[str, Any]) -> bool:
+        return _agent_skill_allowed(ctx, str(item.get("name") or ""))
+
     # The main list and skipped rows are separate carriers; both reveal names and paths.
-    visible = [item for item in catalog["skills"] if not (hidden and authored_by_project(item))]
-    visible_skipped = [item for item in catalog["skipped"] if not (hidden and authored_by_project(item))]
+    visible = [
+        item
+        for item in catalog["skills"]
+        if not (hidden and authored_by_project(item)) and visible_to_agent(item)
+    ]
+    visible_skipped = [
+        item
+        for item in catalog["skipped"]
+        if not (hidden and authored_by_project(item)) and visible_to_agent(item)
+    ]
     excluded_project_skills = (
         sum(1 for item in catalog["skills"] if authored_by_project(item))
         + sum(1 for item in catalog["skipped"] if authored_by_project(item))
@@ -81,6 +106,8 @@ def list_skills(ctx: AgentToolContext, args: ListSkillsArgs) -> dict[str, Any]:
 
 def view_skill(ctx: AgentToolContext, args: ViewSkillArgs) -> dict[str, Any]:
     hidden = project_skill_material_hidden(ctx)
+    if not _agent_skill_allowed(ctx, args.name):
+        raise SkillError("skill unavailable")
     try:
         result = skill_runtime(ctx).view_skill(args.name, args.path)
     except SkillError:

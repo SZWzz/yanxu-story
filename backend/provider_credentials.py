@@ -262,14 +262,17 @@ def _atomic_write(path: Path, content: str | bytes, *, mode: int = 0o600) -> Non
         dir=str(path.parent),
     )
     temporary_path = Path(temporary_name)
+    fd_owned = True
     try:
         os.chmod(temporary_path, mode)
         if isinstance(content, bytes):
+            fd_owned = False
             with os.fdopen(fd, "wb") as stream:
                 stream.write(content)
                 stream.flush()
                 os.fsync(stream.fileno())
         else:
+            fd_owned = False
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 stream.write(content)
                 stream.flush()
@@ -280,10 +283,11 @@ def _atomic_write(path: Path, content: str | bytes, *, mode: int = 0o600) -> Non
         except OSError:
             pass
     except Exception:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             temporary_path.unlink()
         except OSError:
@@ -751,3 +755,55 @@ def set_provider_profile(provider: str, profile: Mapping[str, Any]) -> None:
             secret_versions=secret_versions,
             disabled=disabled,
         )
+
+
+def set_provider_disabled(provider: str, disabled: bool) -> None:
+    """Toggle whether a provider is enabled in the shared pool without removing its key."""
+
+    name = normalize_provider_name(provider)
+    if not name:
+        raise ValueError("provider is required")
+    path = provider_credentials_path()
+    with _STORE_LOCK, _exclusive_store_lock(path):
+        payload = _read_raw(path)
+        credentials = _decrypt_entries(path, payload)
+        profiles = _provider_profiles_from_payload(payload)
+        secret_versions = _secret_versions_from_payload(payload)
+        disabled_set = {
+            normalize_provider_name(item)
+            for item in payload.get("disabled", [])
+            if normalize_provider_name(item)
+        }
+        if disabled:
+            disabled_set.add(name)
+        else:
+            disabled_set.discard(name)
+        _write_provider_credentials_with_disabled(
+            path,
+            credentials,
+            profiles=profiles,
+            secret_versions=secret_versions,
+            disabled=disabled_set,
+        )
+        if not disabled:
+            # A legacy machine-wide disabled entry otherwise keeps shadowing
+            # the account file forever. Re-enabling is an explicit user
+            # decision, so clear it from the lower-priority legacy layer too.
+            legacy = base_credentials_path()
+            if legacy != path and legacy.is_file():
+                with _exclusive_store_lock(legacy):
+                    legacy_payload = _read_raw(legacy)
+                    legacy_disabled = {
+                        normalize_provider_name(item)
+                        for item in legacy_payload.get("disabled", [])
+                        if normalize_provider_name(item)
+                    }
+                    if name in legacy_disabled:
+                        legacy_disabled.discard(name)
+                        _write_provider_credentials_with_disabled(
+                            legacy,
+                            _decrypt_entries(legacy, legacy_payload),
+                            profiles=_provider_profiles_from_payload(legacy_payload),
+                            secret_versions=_secret_versions_from_payload(legacy_payload),
+                            disabled=legacy_disabled,
+                        )

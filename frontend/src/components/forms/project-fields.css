@@ -1,10 +1,6 @@
 /* Loaded with the lazy workspace that uses the shared Project form adapters. */
 @reference '../../design/globals.css';
 
-@import 'tw-animate-css';
-@import '@heroui/styles/utilities';
-@import '@heroui/styles/variants';
-
 @import '@heroui/styles/components/description.css' layer(components);
 @import '@heroui/styles/components/error-message.css' layer(components);
 @import '@heroui/styles/components/field-error.css' layer(components);

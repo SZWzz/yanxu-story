@@ -22,7 +22,7 @@ const css = readFileSync(CSS_PATH, 'utf8');
 const definedColors = new Set([...css.matchAll(/--color-([a-z0-9-]+)\s*:/g)].map((m) => m[1]));
 const definedShadows = new Set([...css.matchAll(/--shadow-([a-z0-9-]+)\s*:/g)].map((m) => m[1]));
 /**
- * 字号也占 `text-*` 前缀（`text-ui` = 13px 与 `text-ink` = 颜色同前缀）。
+ * 字号也占 `text-*` 前缀（`text-ui` = 14px 与 `text-ink` = 颜色同前缀）。
  * 这里把 `--text-*` 命名空间一并认下来 —— 和下面 shadow 那一条同一个写法，
  * 好处是以后新增一档字号只需改 `@theme`，不用回来维护一张白名单。
  * 刻度的取值本身由 `design/scale-guard.test.ts` 守。
@@ -34,6 +34,7 @@ const BUILTIN_COLORS = new Set(['white', 'black', 'transparent', 'current', 'inh
 
 /** 这些前缀后面跟的不一定是颜色，先把 Tailwind 自带的尺寸/方向/工具类让开。 */
 const NOT_A_COLOR: Record<string, Set<string>> = {
+  bg: new Set(['gradient-to-l', 'gradient-to-r', 'gradient-to-t', 'gradient-to-b', 'gradient-to-tr', 'gradient-to-tl', 'gradient-to-br', 'gradient-to-bl']),
   border: new Set(['t', 'r', 'b', 'l', 's', 'e', 'x', 'y', 'none', 'solid', 'dashed', 'dotted', 'double', 'hidden', 'collapse', 'separate']),
   text: new Set(['xs', 'sm', 'base', 'lg', 'xl', '2xl', '3xl', '4xl', '5xl', 'left', 'center', 'right', 'justify', 'start', 'end', 'truncate', 'wrap', 'nowrap', 'pre', 'pre-line', 'break-all', 'break-words', 'uppercase', 'lowercase', 'capitalize', 'italic', 'bold', 'bolder', 'semibold', 'medium', 'normal', 'balance', 'pretty']),
   shadow: new Set(['none', 'sm', 'md', 'lg', 'xl', '2xl', 'inner']),

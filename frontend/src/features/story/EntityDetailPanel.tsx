@@ -223,7 +223,7 @@ export function EntityDetailPanel({
   const relationshipRequest = useRef(0);
   const factRequest = useRef(0);
   const [graphOpen, setGraphOpen] = useState(false);
-  const [detailView, setDetailView] = useState<'profile' | 'story'>('profile');
+  const [detailView, setDetailView] = useState<'profile' | 'story' | 'resources'>('profile');
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [editActions, setEditActions] = useState<Partial<Record<MaterialEditTarget, MaterialEditAction>>>({});
   const registerEditAction = useCallback((target: MaterialEditTarget, action: MaterialEditAction) => {
@@ -1179,7 +1179,11 @@ export function EntityDetailPanel({
 
       {!presentation.readOnlyCompatibility ? (
         <nav aria-label="资料内容" className="mx-4 flex gap-1 border-b border-line pb-3 md:mx-6">
-          {([{ id: 'profile', label: '设定' }, { id: 'story', label: '故事关联' }] as const).map((view) => (
+          {([
+            { id: 'profile', label: '设定' },
+            { id: 'story', label: '故事关联' },
+            ...(entity.kind === 'character' ? [{ id: 'resources', label: '资源账本' } as const] : []),
+          ] as const).map((view) => (
             <button
               key={view.id}
               type="button"
@@ -1223,61 +1227,21 @@ export function EntityDetailPanel({
             onEntityReloaded={onEntityReloaded}
           />
         ) : null}
-        {presentation.profileEditor === 'character' ? (
-          <CharacterProfileEditor
-            projectId={projectId}
-            entity={entity}
-            onEntityReloaded={onEntityReloaded}
-          />
-        ) : null}
-        {presentation.profileEditor === 'world' ? (
-          <WorldProfileEditor
-            projectId={projectId}
-            entity={entity}
-            onEntityReloaded={onEntityReloaded}
-          />
-        ) : null}
+        {(() => {
+          const editors = {
+            character: CharacterProfileEditor,
+            world: WorldProfileEditor,
+            organization: OrganizationProfileEditor,
+            faction: FactionProfileEditor,
+            place: PlaceProfileEditor,
+            term: TermProfileEditor,
+            object: ObjectProfileEditor,
+          } as const;
+          const ProfileEditor = editors[presentation.profileEditor as keyof typeof editors];
+          return ProfileEditor ? <ProfileEditor projectId={projectId} entity={entity} onEntityReloaded={onEntityReloaded} /> : null;
+        })()}
         {presentation.sections.worldRuleOwnershipSummary ? (
-          <WorldRuleOwnershipSummary
-            projectId={projectId}
-            world={entity}
-            onOpenEntity={onOpenEntity}
-          />
-        ) : null}
-        {presentation.profileEditor === 'organization' ? (
-          <OrganizationProfileEditor
-            projectId={projectId}
-            entity={entity}
-            onEntityReloaded={onEntityReloaded}
-          />
-        ) : null}
-        {presentation.profileEditor === 'faction' ? (
-          <FactionProfileEditor
-            projectId={projectId}
-            entity={entity}
-            onEntityReloaded={onEntityReloaded}
-          />
-        ) : null}
-        {presentation.profileEditor === 'place' ? (
-          <PlaceProfileEditor
-            projectId={projectId}
-            entity={entity}
-            onEntityReloaded={onEntityReloaded}
-          />
-        ) : null}
-        {presentation.profileEditor === 'term' ? (
-          <TermProfileEditor
-            projectId={projectId}
-            entity={entity}
-            onEntityReloaded={onEntityReloaded}
-          />
-        ) : null}
-        {presentation.profileEditor === 'object' ? (
-          <ObjectProfileEditor
-            projectId={projectId}
-            entity={entity}
-            onEntityReloaded={onEntityReloaded}
-          />
+          <WorldRuleOwnershipSummary projectId={projectId} world={entity} onOpenEntity={onOpenEntity} />
         ) : null}
         {presentation.profileEditor === 'specialized_compatibility' ? (
           <section aria-label="专用资料兼容提示" className="rounded-chip border border-line bg-inset px-3 py-2.5">
@@ -1985,8 +1949,12 @@ export function EntityDetailPanel({
             </div>
           </details>
         ) : null}
-        {entity.kind === 'character' ? <EntityResourceLedger projectId={projectId} entityId={entity.id} entityName={entity.name} /> : null}
       </div>
+      {entity.kind === 'character' ? (
+        <div id={`entity-resources-${entity.id}`} hidden={detailView !== 'resources'} className="space-y-4">
+          <EntityResourceLedger projectId={projectId} entityId={entity.id} entityName={entity.name} />
+        </div>
+      ) : null}
       </div>
       </div>
 

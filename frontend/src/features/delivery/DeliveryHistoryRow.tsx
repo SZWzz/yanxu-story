@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { NavArrowDown, TextSquare } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
-import { localDateTime } from '../../lib/time';
 import { deliveryDownloadHref, downloadDelivery, type DeliveryArtifact } from '../../services/delivery';
 import { useDeliveryStore } from '../../state/delivery';
 
@@ -12,8 +11,10 @@ function artifactTitle(artifact: DeliveryArtifact, projectName?: string): string
 }
 
 function deliveryTime(value: string): string {
-  if (!value || Number.isNaN(Date.parse(value))) return '生成时间未记录';
-  return localDateTime(value);
+  const date = new Date(value);
+  if (!value || !Number.isFinite(date.getTime())) return '生成时间未记录';
+  const pad = (part: number) => String(part).padStart(2, '0');
+  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 function byteSizeLabel(bytes: number | null): string {

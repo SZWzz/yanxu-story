@@ -36,11 +36,16 @@ export interface PluginSettingsSchema {
   required?: string[];
 }
 
+export type PluginScope = 'global' | 'agent' | 'global+agent';
+
 export interface PluginSummary {
   id: string;
   name: string;
   version: string;
   enabled: boolean;
+  scope?: PluginScope;
+  hasAgentTools?: boolean;
+  toolNames?: string[];
   status?: 'running' | 'stopped' | 'error';
   error?: string | null;
   permissions?: string[];
@@ -114,11 +119,20 @@ function pluginOf(value: unknown): PluginSummary | null {
   const status = body.status === 'running' || body.status === 'stopped' || body.status === 'error'
     ? body.status
     : undefined;
+  const scope: PluginScope | undefined =
+    body.scope === 'global' || body.scope === 'agent' || body.scope === 'global+agent'
+      ? body.scope
+      : undefined;
   return {
     id: body.id,
     name: body.name.trim() || body.id,
     version: typeof body.version === 'string' ? body.version : '',
     enabled: body.enabled,
+    ...(scope ? { scope } : {}),
+    ...(typeof body.has_agent_tools === 'boolean' ? { hasAgentTools: body.has_agent_tools } : {}),
+    ...(Array.isArray(body.tool_names)
+      ? { toolNames: body.tool_names.filter((item): item is string => typeof item === 'string') }
+      : {}),
     status,
     error: typeof body.error === 'string' ? body.error : null,
     permissions: Array.isArray(body.permissions)

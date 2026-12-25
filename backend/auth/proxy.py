@@ -79,6 +79,9 @@ class TrustedProxyMiddleware:
         if not self.enabled or scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
+        if str(scope.get("method", "")).upper() == "OPTIONS":
+            await self.app(scope, receive, send)
+            return
 
         path = str(scope.get("path", ""))
         if path in PROXY_EXEMPT_PATHS:

@@ -192,7 +192,7 @@ async def list_story_model_settings_models(data: dict, project_id: str | None = 
 
 
 @api_router.post("/story/ai/test", tags=["Story"])
-async def test_story_provider(data: dict, project_id: str | None = None):
+def test_story_provider(data: dict, project_id: str | None = None):
     try:
         request = ModelRequest(
             task=data.get("task", "provider_connection_check"),

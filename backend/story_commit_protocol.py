@@ -260,6 +260,102 @@ def restore_blueprint_rows(
         )
 
 
+ENTITY_PROFILE_AND_RESOURCE_TABLES: tuple[str, ...] = (
+    "story_entity_profiles",
+    "story_world_rule_profiles",
+    "story_world_profiles",
+    "story_organization_profiles",
+    "story_faction_profiles",
+    "story_place_profiles",
+    "story_term_profiles",
+    "story_object_profiles",
+    "story_entity_resources",
+    "story_resource_deltas",
+)
+
+
+def _snapshot_optional_table_rows(
+    connection: sqlite3.Connection, store: Any, table: str
+) -> list[dict[str, Any]]:
+    if not store._table_exists(connection, table):
+        return []
+    return _table_rows(connection, store, table)
+
+
+def snapshot_entity_profiles_and_resources(store: Any) -> dict[str, Any]:
+    """Capture structured entity profiles and resource ledger rows across commit restores."""
+
+    with store._connect() as connection:
+        return {
+            table: _snapshot_optional_table_rows(connection, store, table)
+            for table in ENTITY_PROFILE_AND_RESOURCE_TABLES
+        }
+
+
+def restore_entity_profiles_and_resources(
+    store: Any,
+    connection: sqlite3.Connection,
+    snapshot: Mapping[str, Any],
+    context: Mapping[str, Any] | None = None,
+) -> None:
+    """Restore structured entity profiles and resource ledger rows with FK validation."""
+
+    entity_ids = set((context or {}).get("entity_ids") or ())
+    if not entity_ids:
+        entity_ids = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT id FROM entities WHERE project_id = ?", (store.project_id,)
+            ).fetchall()
+        }
+    restored_resource_ids: set[str] = set()
+    for table in ENTITY_PROFILE_AND_RESOURCE_TABLES:
+        if table not in snapshot:
+            continue
+        if not store._table_exists(connection, table):
+            continue
+        rows = snapshot.get(table) or []
+        valid_columns = [
+            str(row[1])
+            for row in connection.execute(f'PRAGMA table_info("{table}")').fetchall()  # noqa: S608
+        ]
+        if not valid_columns:
+            continue
+        for item in rows:
+            row = dict(item)
+            if str(row.get("project_id") or "") != store.project_id:
+                raise StoryStateError(f"commit contains a cross-project {table} row")
+            entity_id = row.get("entity_id")
+            if entity_id is not None and str(entity_id) not in entity_ids:
+                # Entity no longer exists in this snapshot; drop orphaned profile/resource row.
+                continue
+            if table == "story_resource_deltas":
+                resource_id = str(row.get("resource_id") or "")
+                if resource_id not in restored_resource_ids:
+                    continue
+            cols = [col for col in valid_columns if col in row]
+            if not cols:
+                continue
+            quoted_cols = ", ".join(f'"{c}"' for c in cols)
+            marks = ", ".join("?" for _ in cols)
+            values = [row[c] for c in cols]
+            connection.execute(
+                f'INSERT OR REPLACE INTO "{table}" ({quoted_cols}) VALUES ({marks})',  # noqa: S608
+                values,
+            )
+            if table == "story_entity_resources" and row.get("id") is not None:
+                restored_resource_ids.add(str(row["id"]))
+
+
+def _restore_entity_profiles(
+    store: Any,
+    connection: sqlite3.Connection,
+    snapshot: Mapping[str, Any],
+    context: Mapping[str, Any],
+) -> None:
+    restore_entity_profiles_and_resources(store, connection, snapshot, context)
+
+
 SNAPSHOT_DOMAINS: tuple[SnapshotDomain, ...] = (
     SnapshotDomain("workflow", ("audits", "findings", "waivers", "proposal_meta", "jobs", "job_events"), snapshot_workflow, _restore_workflow),
     SnapshotDomain("catalog", ("catalogs", "catalog_members"), snapshot_catalog, _restore_plain("restore_catalog_rows")),
@@ -286,6 +382,12 @@ SNAPSHOT_DOMAINS: tuple[SnapshotDomain, ...] = (
         ("blueprint_heads", "blueprint_revisions"),
         snapshot_blueprint,
         _restore_plain("restore_blueprint_rows"),
+    ),
+    SnapshotDomain(
+        "entity_profiles_and_resources",
+        ENTITY_PROFILE_AND_RESOURCE_TABLES,
+        snapshot_entity_profiles_and_resources,
+        _restore_entity_profiles,
     ),
 )
 

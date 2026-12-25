@@ -223,15 +223,26 @@ export function App() {
 
   const visibleTasks = useMemo<SidebarTask[]>(
     () =>
-      sessions.map((session) => ({
-        id: session.id,
-        title: sessionTaskTitle(session),
-        updatedAtLabel: updatedLabel(session.updated_at),
-        // 服务端那一格说它在等什么才算待办：`ask` 只是一种授权模式，一个空闲的 ask 任务
-        // 与一个空闲的 full 任务在这一格上必须一模一样（F05 / G1）。
-        attention: session.attention ?? null,
-        archived: session.archived === true,
-      })),
+      sessions.map((session) => {
+        const ctx = session.context && typeof session.context === 'object' ? session.context : null;
+        const customAgentId = typeof ctx?.custom_agent_id === 'string' && ctx.custom_agent_id.trim()
+          ? ctx.custom_agent_id.trim()
+          : null;
+        const customAgentName = typeof ctx?.custom_agent_name === 'string' && ctx.custom_agent_name.trim()
+          ? ctx.custom_agent_name.trim()
+          : null;
+        return {
+          id: session.id,
+          title: sessionTaskTitle(session),
+          updatedAtLabel: updatedLabel(session.updated_at),
+          // 服务端那一格说它在等什么才算待办：`ask` 只是一种授权模式，一个空闲的 ask 任务
+          // 与一个空闲的 full 任务在这一格上必须一模一样（F05 / G1）。
+          attention: session.attention ?? null,
+          archived: session.archived === true,
+          customAgentId,
+          customAgentName,
+        };
+      }),
     [sessions],
   );
 
@@ -243,7 +254,7 @@ export function App() {
     [projectId, setSearch],
   );
 
-  const onNewTask = useCallback(async () => {
+  const onNewTask = useCallback(async (targetAgent?: { agentId: string; name: string; roleKind?: string } | null) => {
     if (!projectId || createSessionInFlight.current) return;
     const requestedProjectId = projectId;
     createSessionInFlight.current = true;
@@ -256,7 +267,14 @@ export function App() {
         useAgentStore.setState({ search: '', archive: 'active' });
         await useAgentStore.getState().loadSessions(requestedProjectId, { archive: 'active' });
       }
-      const sessionId = await useAgentStore.getState().createSession(requestedProjectId, '');
+      const context = targetAgent
+        ? {
+            custom_agent_id: targetAgent.agentId,
+            custom_agent_name: targetAgent.name,
+            ...(targetAgent.roleKind ? { custom_agent_role_kind: targetAgent.roleKind } : {}),
+          }
+        : undefined;
+      const sessionId = await useAgentStore.getState().createSession(requestedProjectId, '', null, context);
       if (sessionId && currentProjectId.current === requestedProjectId) setSelectedTaskId(sessionId);
     } catch {
       useAgentStore.setState({ detail: '创建新对话失败，请重试。' });
@@ -280,7 +298,7 @@ export function App() {
     setActiveProjectId(next);
   }, []);
 
-  const handleSelectTask = useCallback((taskId: string) => {
+  const handleSelectTask = useCallback((taskId: string | null) => {
     userNavigated.current = true;
     setPendingSessionRestore(null);
     setSelectedTaskId(taskId);
@@ -461,7 +479,7 @@ export function App() {
       onLoadMoreTasks={() => void loadMore()}
       onRetryTasks={() => { if (projectId) void loadSessions(projectId, { archive }); }}
       onSelectTask={handleSelectTask}
-      onNewTask={() => void onNewTask()}
+      onNewTask={(targetAgent) => void onNewTask(targetAgent)}
       onHome={onHome}
       newTaskPending={creatingSession}
       onSetTaskArchived={handleSetTaskArchived}

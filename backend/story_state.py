@@ -431,8 +431,9 @@ class StoryStateStore:
             raise StoryStateError(f"database schema preflight failed: {exc}") from exc
 
     def _open_connection(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.db_path, factory=_ClosingConnection)
+        connection = sqlite3.connect(self.db_path, factory=_ClosingConnection, timeout=30.0)
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout = 5000")
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
@@ -459,8 +460,9 @@ class StoryStateStore:
         set_word_count_target(self, words=words, characters=characters)
 
     def _open_agent_connection(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.agent_db_path, factory=_ClosingConnection)
+        connection = sqlite3.connect(self.agent_db_path, factory=_ClosingConnection, timeout=30.0)
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout = 5000")
         connection.execute("PRAGMA foreign_keys = ON")
         # 慢查询日志（2026-11-23 后端审计 P2-2）：`agent_v2_events` 98,590 行、
         # `agent.sqlite3` 392MB，此前没有任何 SQL 耗时埋点。包一层只观察，不改写结果。
@@ -1191,14 +1193,19 @@ class StoryStateStore:
             # 不拿 valid_from 那串裸 ISO 去顶故事位置 —— 未知就是未知（K 计划 §6 K03）。
             unphased = connection.execute(
                 """
-                SELECT r.id, r.status FROM relationships r
+                SELECT r.id, r.project_id, r.status FROM relationships r
                 WHERE NOT EXISTS (
                     SELECT 1 FROM relationship_episodes e WHERE e.relationship_id = r.id
                 )
                 """
             ).fetchall()
             for row in unphased:
-                self._insert_legacy_relationship_episode(connection, str(row[0]), str(row[1] or "active"))
+                self._insert_legacy_relationship_episode(
+                    connection,
+                    str(row[0]),
+                    str(row[2] or "active"),
+                    project_id=str(row[1]),
+                )
 
             initialize_extension_schema(connection)
             from .project_onboarding import initialize_onboarding
@@ -1258,18 +1265,21 @@ class StoryStateStore:
         if connection.execute("SELECT 1 FROM schema_meta WHERE key = ?", (marker,)).fetchone() is not None:
             return
         rows = connection.execute(
-            "SELECT id, artifact_path FROM delivery_artifacts WHERE project_id = ?", (self.project_id,)
+            "SELECT id, project_id, artifact_path FROM delivery_artifacts"
         ).fetchall()
-        for artifact_id, stored in rows:
-            resolved = resolve_delivery_path(self.vault_root, self.project_id, stored)
+        for artifact_id, row_project_id, stored in rows:
+            pid = str(row_project_id or "")
+            if not pid:
+                continue
+            resolved = resolve_delivery_path(self.vault_root, pid, stored)
             if resolved is None:
                 continue
-            relative = relative_delivery_path(self.project_id, resolved.name)
+            relative = relative_delivery_path(pid, resolved.name)
             if str(stored or "") == relative:
                 continue
             connection.execute(
                 "UPDATE delivery_artifacts SET artifact_path = ? WHERE id = ? AND project_id = ?",
-                (relative, artifact_id, self.project_id),
+                (relative, artifact_id, pid),
             )
         connection.execute(
             "INSERT INTO schema_meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO NOTHING", (marker,)
@@ -2788,7 +2798,12 @@ class StoryStateStore:
         return intervals_conflict(left, right)
 
     def _insert_legacy_relationship_episode(
-        self, connection: sqlite3.Connection, relationship_id: str, status: str
+        self,
+        connection: sqlite3.Connection,
+        relationship_id: str,
+        status: str,
+        *,
+        project_id: str | None = None,
     ) -> None:
         """一条关系至少有一段"无时点"的基线阶段。
 
@@ -2796,6 +2811,7 @@ class StoryStateStore:
         两端留 NULL —— 旧数据里那串 `valid_from` 是历史遗留值，不映射成故事位置。
         """
         now = _now()
+        target_project_id = self.project_id if project_id is None else project_id
         connection.execute(
             """
             INSERT INTO relationship_episodes (
@@ -2804,7 +2820,7 @@ class StoryStateStore:
                 metadata_json, revision_id, created_at, updated_at
             ) VALUES (?, ?, ?, NULL, NULL, ?, 'occurred', 'legacy', 0, '', '[]', '{}', '1', ?, ?)
             """,
-            (self._new_id("ep"), self.project_id, relationship_id, status, now, now),
+            (self._new_id("ep"), target_project_id, relationship_id, status, now, now),
         )
 
     def create_position(self, *, label: str, chapter_id: str | None=None, ordinal: float | None=None, calendar_label: str='', metadata: Mapping[str, Any] | None=None) -> dict[str, Any]:

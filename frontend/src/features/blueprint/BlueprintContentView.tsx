@@ -37,10 +37,8 @@ function Field({ label, value, children, full }: { label: string; value?: string
   }, [value, children, full, expanded]);
   const collapsible = !full && (overflowing || expanded);
   return (
-    // Figma 契约（`blueprint-layout.spec.ts` 钉住 10px 圆角、16/14 内边距、6px 间距）：
-    // 这一格是字段卡，不是文档段落。评审里"嵌套卡"的观感留给下一次版式重做。
-    <div className="flex min-w-0 flex-col gap-1.5 rounded-card bg-field px-4 py-3.5">
-      <dt className="text-ui font-medium text-ink">{label}</dt>
+    <div className="flex min-w-0 flex-col gap-1 border-b border-line-soft pb-3 last:border-b-0 last:pb-0">
+      <dt className="text-meta font-medium text-ink-3">{label}</dt>
       <dd ref={body} id={id} className={`whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-body ${value || children ? 'text-ink' : 'text-ink-3'} ${!full && !expanded ? 'line-clamp-4' : ''}`}>
         {children ?? (value || '未填写')}
       </dd>

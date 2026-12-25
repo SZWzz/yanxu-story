@@ -32,7 +32,7 @@ def test_restore_route_refuses_a_symlinked_restore_parent(monkeypatch, tmp_path)
     )
     assert created.status_code == 200
 
-    artifact = tmp_path / "alpha.zip"
+    artifact = tmp_path / ".storyide" / "backups" / "alpha.zip"
     backup = client.post(
         "/api/story/backups?project_id=alpha",
         json={"path": str(artifact)},

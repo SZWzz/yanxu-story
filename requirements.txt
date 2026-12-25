@@ -28,6 +28,6 @@ starlette>=0.46.0
 # `scripts/build_harness_wheel.py` 把那一份放进 wheelhouse，再从这里安装。`0.5.0a1` 起该版本
 # 也在正式 PyPI 上，但安装仍只吃仓库里那一份已核对字节，不跟索引漂移。
 # 也不再从项目内 `packages/agent-harness` 现场打包。
-yanxu-harness==0.6.0a1
+yanxu-harness==0.8.0a1
 # Shared .yxplugin verifier (built from yanxu-plugin-sdk, wheel in vendor/plugin-sdk).
 yanxu-plugin-sdk==0.2.0

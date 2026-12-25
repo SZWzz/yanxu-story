@@ -48,8 +48,12 @@ test('蓝图按 Figma 两栏分组，窄屏选择器切换保留作者稿，浅�
   expect(navRect.width).toBe(280);
   expect(cardRect.x - navRect.x - navRect.width).toBe(16);
   const field = workspace.getByRole('region', { name: '立意' }).locator('dl > div').first();
-  expect(await field.evaluate((node) => ({ radius: getComputedStyle(node).borderRadius, px: getComputedStyle(node).paddingLeft, py: getComputedStyle(node).paddingTop, gap: getComputedStyle(node).gap })))
-    .toEqual({ radius: '10px', px: '16px', py: '14px', gap: '6px' });
+  expect(await field.evaluate((node) => ({
+    background: getComputedStyle(node).backgroundColor,
+    borderBottom: getComputedStyle(node).borderBottomWidth,
+    paddingLeft: getComputedStyle(node).paddingLeft,
+    radius: getComputedStyle(node).borderRadius,
+  }))).toEqual({ background: 'rgba(0, 0, 0, 0)', borderBottom: '1px', paddingLeft: '0px', radius: '0px' });
   await expect(page.getByRole('button', { name: '保存工作副本' })).not.toBeVisible();
   // 2026-12-11：提案与版本历史搬去版本管理页，内容面最后一格是「让 AI 拟定提案」。
   await expect(workspace.getByRole('region', { name: '蓝图 AI 动作' })).toBeVisible();
@@ -76,6 +80,12 @@ test('蓝图按 Figma 两栏分组，窄屏选择器切换保留作者稿，浅�
   await expect(directory.getByRole('button', { name: title, exact: true })).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
+  const blueprintTabs = workspace.getByRole('tablist', { name: '蓝图视图' });
+  await expect(blueprintTabs).toHaveCSS('overflow-x', 'auto');
+  for (const tab of await blueprintTabs.getByRole('tab').all()) {
+    const box = await tab.boundingBox();
+    expect(box!.height).toBeLessThanOrEqual(32);
+  }
   const selector = workspace.getByRole('button', { name: '选择蓝图' });
   await expect(selector).toBeVisible();
   await expect(directory).not.toBeVisible();

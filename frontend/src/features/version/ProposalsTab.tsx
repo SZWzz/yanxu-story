@@ -20,15 +20,21 @@ import {
 import { useBlueprintStore } from '../blueprint/state';
 import type { BlueprintContent, BlueprintCurrent } from '../blueprint/types';
 import { BlueprintProposalDiff } from './BlueprintProposalDiff';
+import { StoryMaterialWorkflowPanel } from '../story/StoryMaterialWorkflowPanel';
 import { SPLIT_LAYOUT, SPLIT_LIST, blueprintWriteErrorText } from './versionShared';
 
 export function ProposalsTab({
   projectId,
   onOpenBlueprint,
+  initialView = 'proposals',
+  onContinueWorkflow,
 }: {
   projectId: string;
   onOpenBlueprint?: (scopeKey: string) => void;
+  initialView?: 'proposals' | 'workflows';
+  onContinueWorkflow?: (prompt: string) => void;
 }) {
+  const [view, setView] = useState<'proposals' | 'workflows'>(initialView);
   const [proposals, setProposals] = useState<PendingProposal[]>([]);
   const [canon, setCanon] = useState<CanonProposal[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -172,10 +178,41 @@ export function ProposalsTab({
     onOpenBlueprint?.(selectedProposal.scope_key);
   }, [selectedProposal, detail, projectId, onOpenBlueprint]);
 
+  useEffect(() => {
+    setView(initialView);
+  }, [initialView]);
+
   const total = proposals.length + canon.length;
 
   return (
-    <div className={SPLIT_LAYOUT} data-testid="version-proposals">
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 items-center gap-1 border-b border-line-soft px-4 py-2">
+        <Button
+          size="xs"
+          variant={view === 'proposals' ? 'primary' : 'quiet'}
+          aria-pressed={view === 'proposals'}
+          onClick={() => setView('proposals')}
+        >
+          待审提案
+        </Button>
+        <Button
+          size="xs"
+          variant={view === 'workflows' ? 'primary' : 'quiet'}
+          aria-pressed={view === 'workflows'}
+          onClick={() => setView('workflows')}
+        >
+          资料盘点工作流
+        </Button>
+      </div>
+      {view === 'workflows' ? (
+        <div className="min-h-0 flex-1 overflow-auto p-4">
+          <StoryMaterialWorkflowPanel
+            projectId={projectId}
+            onContinue={onContinueWorkflow ?? (() => undefined)}
+          />
+        </div>
+      ) : (
+    <div className={`${SPLIT_LAYOUT} min-h-0 flex-1`} data-testid="version-proposals">
       <div className={SPLIT_LIST}>
         <div className="shrink-0 border-b border-line-soft px-3 py-2 font-mono numeric text-meta text-ink-3">
           {loading ? '读取中…' : `${total} 条待确认 · ${proposals.length} 条蓝图 · ${canon.length} 条正典`}
@@ -288,6 +325,8 @@ export function ProposalsTab({
           </p>
         )}
       </div>
+    </div>
+      )}
     </div>
   );
 }

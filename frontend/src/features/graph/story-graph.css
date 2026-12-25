@@ -1,7 +1,5 @@
 @reference '../../design/globals.css';
 @import '@xyflow/react/dist/style.css';
-@import '@heroui/styles/utilities';
-@import '@heroui/styles/variants';
 @import '@heroui/styles/components/label.css' layer(components);
 @import '@heroui/styles/components/search-field.css' layer(components);
 

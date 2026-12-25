@@ -912,6 +912,14 @@ def _thread_change_values(current: Mapping[str, Any] | None, args: StageThreadCh
             "status": args.status or current.get("status", "open"),
             "entity_ids": list(args.entity_ids) if args.entity_ids is not None else current.get("entity_ids", []),
             "chapter_ids": list(args.chapter_ids) if args.chapter_ids is not None else current.get("chapter_ids", []),
+            "payoff_min_chapter": (
+                args.payoff_min_chapter if args.payoff_min_chapter is not None else current.get("payoff_min_chapter")
+            ),
+            "payoff_max_chapter": (
+                args.payoff_max_chapter if args.payoff_max_chapter is not None else current.get("payoff_max_chapter")
+            ),
+            "payoff_priority": args.payoff_priority if args.payoff_priority is not None else current.get("payoff_priority"),
+            "thread_kind": args.thread_kind if args.thread_kind is not None else current.get("thread_kind"),
             "source_stamp": args.source_stamp or current.get("source_stamp", "agent-proposal"),
             "metadata": dict(args.metadata) if args.metadata is not None else current.get("metadata", {}),
         }.items()

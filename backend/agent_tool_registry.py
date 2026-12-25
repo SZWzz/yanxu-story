@@ -23,6 +23,9 @@ from .agent_tool_schemas import (
     CreateMaterialExtensionFieldArgs,
     CreateStoryPositionArgs,
     AddStoryPositionPrecedenceArgs,
+    AnalyzeStyleSampleArgs,
+    CheckProseStyleArgs,
+    CompileSceneStyleArgs,
     ReadMaterialStateAtPositionArgs,
     QueryStoryStateArgs,
     AnalyzeStoryChangeArgs,
@@ -39,6 +42,7 @@ from .agent_tool_schemas import (
     DeliveryDetailArgs,
     DeliveryPreviewArgs,
     DiscardCardSetArgs,
+    EntityResourcesArgs,
     FinalizeChapterDraftArgs,
     ForgetAgentMemoryArgs,
     GetAgentMemoryArgs,
@@ -94,6 +98,7 @@ from .agent_tool_schemas import (
     StageSemanticRefactorArgs,
     StageSettingCandidatesArgs,
     StageStoryChangeArgs,
+    StageStyleProfileArgs,
     StageThreadChangeArgs,
     StoryIdArgs,
     StoryReferenceArgs,
@@ -170,6 +175,7 @@ _TOOL_SIDE_EFFECTS: dict[str, tuple[str, ...]] = {
     "create_story_delivery": ("delivery_write",),
     "stage_story_change": ("candidate_write",),
     "stage_blueprint_proposal": ("candidate_write",),
+    "stage_style_profile": ("candidate_write",),
 }
 
 
@@ -801,6 +807,19 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
                 max_result_chars=16_000,
             ),
             ToolDefinition(
+                name="get_entity_resources",
+                description=(
+                    "Read an entity's dynamic resource ledger (items, weapons, injuries, consumables, assets, and statuses) "
+                    "including chapter delta history and pending resource proposals. Pass optional up_to_chapter_id to inspect "
+                    "holdings as of a specific chapter."
+                ),
+                args_model=EntityResourcesArgs,
+                category="story.materials",
+                access="read",
+                handler=handlers["_get_entity_resources"],
+                max_result_chars=24_000,
+            ),
+            ToolDefinition(
                 name="get_material_extension_properties",
                 description=(
                     "Read applicable project-defined extension property definitions and current values for one model-visible material. "
@@ -893,6 +912,8 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
                 name="stage_story_changeset",
                 description=(
                     "Validate and stage up to 16 explicit allow-listed story actions as one reviewable candidate. "
+                    "Supports `type='record_resource_delta'` (with `action_id`, `entity_id`, `name`, `category`: item|weapon|injury|consumable|asset, "
+                    "`value_after`, `status_badge`: holding|limited|depleted|active|recovered, optional `chapter_id`/`note`) in addition to state/cognition/fact/relation actions. "
                     "The server records intent as candidate; this tool never changes canon or grants approval. "
                     "Use apply_story_proposals only after the author explicitly adopts this exact proposal."
                 ),
@@ -1781,13 +1802,10 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
         ToolDefinition(
             name="request_tool_capabilities",
             description=(
-                "Request declarations for one to three named capability groups needed by the author's current task. "
-                "This only queues eligible tool schemas for the next completed-batch boundary; it does not execute "
-                "tools, authorize writes, or change the author's requested phase. Capability results are independent: "
-                "each group reports a routing status and a resolution (available, needs_clarification, needs_approval, "
-                "deployment_hidden, or not_registered); an unavailable group does not block another eligible group. When "
-                "materials.apply is already available, continue by reading pending proposal IDs and applying the "
-                "author-approved proposals; materials.propose is only for staging new proposals."
+                "Request 1-3 named capability groups for the next batch boundary; never executes tools, grants "
+                "approval, or changes phase. Each group returns status/resolution independently (available, "
+                "needs_clarification, needs_approval, deployment_hidden, not_registered). Use materials.apply "
+                "for author-approved pending IDs; materials.propose only stages new ones."
             ),
             args_model=RequestToolCapabilitiesArgs,
             category="conversation.question.discovery",
@@ -1859,6 +1877,64 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             preview=handlers['_preview_reviewed_action'],
             handler=handlers['_stage_blueprint_proposal'],
             risk_level="low",
+        )
+    )
+    definitions.extend(
+        (
+            ToolDefinition(
+                name="compile_scene_style",
+                description=(
+                    "Compile the active scene-scoped style contract (merging book style_profile, chapter style_override, "
+                    "scene_beats inference, voice exemplars, contrast pairs, and full banned/isolated phrase lists). "
+                    "Read-only and POV-scope protected."
+                ),
+                args_model=CompileSceneStyleArgs,
+                category="story.style",
+                access="read",
+                handler=handlers["_compile_scene_style"],
+                max_result_chars=24_000,
+            ),
+            ToolDefinition(
+                name="check_prose_style",
+                description=(
+                    "Deterministically check draft prose or a chapter body against configured anti-AI phrases, "
+                    "reference proper noun leaks, statistical style signals (transition repetition, comma density, "
+                    "softener/adverb clustering), dialogue ratio, sentence rhythm alignment, and protected terms."
+                ),
+                args_model=CheckProseStyleArgs,
+                category="story.style",
+                access="read",
+                handler=handlers["_check_prose_style"],
+                max_result_chars=24_000,
+            ),
+            ToolDefinition(
+                name="analyze_style_sample",
+                description=(
+                    "Analyze sample prose or a disclosed chapter to extract objective sentence-length distribution, "
+                    "short-sentence ratio, dialogue ratio, style signals, and a suggested style_profile patch."
+                ),
+                args_model=AnalyzeStyleSampleArgs,
+                category="story.style",
+                access="read",
+                handler=handlers["_analyze_style_sample"],
+                max_result_chars=24_000,
+            ),
+            ToolDefinition(
+                name="stage_style_profile",
+                description=(
+                    "Stage a partial book style_profile/reference_isolation or chapter style_override proposal for "
+                    "author review without shuttling the full book synopsis/structure. Saved as proposed only; "
+                    "author adoption in the Blueprint workspace is still required."
+                ),
+                args_model=StageStyleProfileArgs,
+                category="story.style.propose",
+                access="propose",
+                requires_approval=True,
+                sequential=True,
+                preview=handlers["_preview_reviewed_action"],
+                handler=handlers["_stage_style_profile"],
+                risk_level="low",
+            ),
         )
     )
     return tuple(

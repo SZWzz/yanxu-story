@@ -51,7 +51,7 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 749, 
     for (let i = 0; i < 6; i++) await page.keyboard.press('Shift+ArrowLeft');
     const selection = await selectedText(editor);
     expect(selection.length).toBeGreaterThan(0);
-    await more.click();
+    if (width === 390) await more.click();
     await dock.getByRole('button', { name: '专注写作', exact: true }).click();
     await expect(dock).toHaveAttribute('data-focus-mode', 'true');
     await expect(page.getByRole('complementary', { name: '项目与创作任务' })).toHaveCount(0);
@@ -72,7 +72,7 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 749, 
     await input.press('Escape');
     await expect(search).toHaveCount(0);
     await expect.poll(() => selectedText(editor)).toBe(selection);
-    await more.click();
+    if (width === 390) await more.click();
     await dock.getByRole('button', { name: '专注写作', exact: true }).click();
     if (width === 390) {
       await more.click();

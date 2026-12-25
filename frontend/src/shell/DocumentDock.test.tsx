@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
 
 import { DocumentDock } from './DocumentDock';
 import { useDocumentsStore } from '../state/documents';
@@ -63,6 +64,7 @@ function renderDock(actions?: {
   onOpenBlueprint?: (chapterId: string) => void;
   onDiscussChapter?: (chapterId: string, title: string) => void;
   onReviewChapter?: (chapterId: string, savedRevisionId: string | null) => void;
+  showStartPage?: boolean;
 }) {
   render(
     <DocumentDock
@@ -73,6 +75,7 @@ function renderDock(actions?: {
       onOpenBlueprint={actions?.onOpenBlueprint}
       onDiscussChapter={actions?.onDiscussChapter}
       onReviewChapter={actions?.onReviewChapter}
+      showStartPage={actions?.showStartPage}
     />,
   );
 }
@@ -83,6 +86,151 @@ beforeEach(() => {
   useTreeStore.setState({ projectId: null, tree: null, status: 'idle', selectedPath: null });
   vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [chapterRow('ch-1', '章节/1.md')] });
   vi.mocked(fetchWordCount).mockResolvedValue({ kind: 'failed', detail: 'not mocked' } as never);
+});
+
+describe('DocumentDock · 停靠与文稿开始页', () => {
+  it('renders 开始 as the dock-level page and tab, not nested inside the manuscript workspace', async () => {
+    const search = vi.fn();
+    const story = vi.fn();
+    const openWorkspace = vi.fn();
+    useTreeStore.setState({ projectId: 'alpha', tree: { root: [], orphaned: [] }, status: 'ready', selectedPath: null });
+    render(<DocumentDock projectId="alpha" maximized={false} showStartPage onToggleMaximize={vi.fn()} onClose={vi.fn()} onQuickOpen={search} onOpenStoryTarget={story} onOpenDocumentsWorkspace={openWorkspace} />);
+    const dockTabs = screen.getByRole('tablist', { name: '已打开文档' });
+    expect(within(dockTabs).getByRole('tab', { name: '开始' }).getAttribute('aria-selected')).toBe('true');
+    expect(within(dockTabs).queryByRole('tab', { name: '文稿' })).toBeNull();
+    expect(within(dockTabs).queryByRole('button', { name: '关闭文稿' })).toBeNull();
+    // Start is a peer dock page, with no manuscript header, toolbar, paper, or tree.
+    expect(screen.queryByTestId('manuscript-paper')).toBeNull();
+    expect(screen.queryByRole('heading', { name: '文稿' })).toBeNull();
+    expect(screen.queryByRole('group', { name: '文稿操作' })).toBeNull();
+    expect(screen.queryByTestId('dock-tree')).toBeNull();
+    const guide = screen.getByRole('region', { name: '开始' });
+    const grid = within(guide).getByRole('list', { name: '写作者入口' });
+    expect(within(grid).getAllByRole('listitem')).toHaveLength(2);
+    expect(within(grid).getByRole('button', { name: '文稿' })).toBeTruthy();
+    expect(within(grid).queryByRole('button', { name: /新建文稿/ })).toBeNull();
+    expect(within(grid).queryByRole('button', { name: /浏览文稿目录/ })).toBeNull();
+    // 没有停靠宿主时，只剩落回中栏的两个故事入口。
+    expect(within(within(guide).getByRole('navigation', { name: '在右侧打开' })).getAllByRole('button')).toHaveLength(2);
+
+    fireEvent.click(within(guide).getByRole('button', { name: /搜索与跳转/ }));
+    expect(search).toHaveBeenCalledOnce();
+    fireEvent.click(within(guide).getByRole('button', { name: /故事资料/ }));
+    expect(story).toHaveBeenLastCalledWith('entities');
+    fireEvent.click(within(guide).getByRole('button', { name: /故事线/ }));
+    expect(story).toHaveBeenLastCalledWith('threads');
+    fireEvent.click(within(grid).getByRole('button', { name: '文稿' }));
+    expect(openWorkspace).toHaveBeenCalledOnce();
+    expect(useDocumentsStore.getState().openDocuments).toHaveLength(0);
+  });
+
+  it('docks every hub entry into the right column when a dock host is present', () => {
+    const dock = vi.fn();
+    const story = vi.fn();
+    useTreeStore.setState({ projectId: 'alpha', tree: { root: [], orphaned: [] }, status: 'ready', selectedPath: null });
+    render(<DocumentDock projectId="alpha" maximized={false} showStartPage onToggleMaximize={vi.fn()} onClose={vi.fn()} onOpenStoryTarget={story} onOpenDockSection={dock} />);
+    const hub = within(screen.getByRole('region', { name: '开始' })).getByRole('navigation', { name: '在右侧打开' });
+    expect(within(hub).getAllByRole('button')).toHaveLength(7);
+    fireEvent.click(within(hub).getByRole('button', { name: '故事线' }));
+    expect(dock).toHaveBeenLastCalledWith('story', 'threads');
+    fireEvent.click(within(hub).getByRole('button', { name: '图谱' }));
+    expect(dock).toHaveBeenLastCalledWith('graph', undefined);
+    expect(story).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original document workspace (tree, header, paper and original empty state) when opened from the left navigation', async () => {
+    useTreeStore.setState({ projectId: 'alpha', tree: { root: [], orphaned: [] }, status: 'ready', selectedPath: null });
+    render(
+      <DocumentDock
+        projectId="alpha"
+        maximized={false}
+        showStartPage={false}
+        onToggleMaximize={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('region', { name: '开始' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: '开始' })).toBeNull();
+    expect(screen.getByRole('tab', { name: '文稿' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('button', { name: '关闭文稿' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '文稿' })).toBeNull();
+    expect(screen.getByTestId('manuscript-paper')).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: '从一份文稿开始' })).toBeTruthy();
+    expect(screen.getByTestId('dock-tree')).toBeTruthy();
+  });
+
+  it('hides the duplicate 文稿 title in the dock and shows the active title only in focus mode', async () => {
+    openDocument('章节/1.md');
+    const { unmount } = render(
+      <DocumentDock projectId="alpha" maximized={false} onToggleMaximize={vi.fn()} onClose={vi.fn()} />,
+    );
+    expect(screen.queryByRole('heading', { name: '文稿' })).toBeNull();
+    unmount();
+    render(
+      <DocumentDock projectId="alpha" maximized={false} focused onOpenBlueprint={vi.fn()} onToggleMaximize={vi.fn()} onClose={vi.fn()} />,
+    );
+    expect(await screen.findByRole('heading', { name: '章节 ch-1' })).toBeTruthy();
+  });
+
+  it('opens 文稿 from the start page, then keeps both tabs available while switching between start, workspace and document tabs', async () => {
+    useTreeStore.setState({ projectId: 'alpha', tree: { root: [], orphaned: [] }, status: 'ready', selectedPath: null });
+    function ControlledDock() {
+      const [start, setStart] = useState(true);
+      const [documentsOpen, setDocumentsOpen] = useState(false);
+      return (
+        <DocumentDock
+          projectId="alpha"
+          maximized={false}
+          showStartPage={start}
+          startTabOpen
+          documentsTabOpen={documentsOpen}
+          onOpenDocumentsWorkspace={() => { setStart(false); setDocumentsOpen(true); }}
+          onShowStartPage={() => setStart(true)}
+          onSelectDockView={(view) => { if (view === 'documents') { setStart(false); setDocumentsOpen(true); } }}
+          onToggleMaximize={vi.fn()}
+          onClose={vi.fn()}
+        />
+      );
+    }
+    render(<ControlledDock />);
+    expect(screen.getByRole('region', { name: '开始' })).toBeTruthy();
+    const tabs = screen.getByRole('tablist', { name: '已打开文档' });
+    expect(within(tabs).getByRole('tab', { name: '开始' }).getAttribute('aria-selected')).toBe('true');
+    expect(within(tabs).queryByRole('tab', { name: '文稿' })).toBeNull();
+
+    fireEvent.click(within(screen.getByRole('region', { name: '开始' })).getByRole('button', { name: '文稿' }));
+    expect(screen.queryByRole('region', { name: '开始' })).toBeNull();
+    expect(screen.getByTestId('manuscript-paper')).toBeTruthy();
+    expect(within(tabs).getByRole('tab', { name: '开始' }).getAttribute('aria-selected')).toBe('false');
+    expect(within(tabs).getByRole('tab', { name: '文稿' }).getAttribute('aria-selected')).toBe('true');
+
+    act(() => openDocument('第一章.md'));
+    // Opening a document keeps the start page and its tab available.
+    expect(within(tabs).getByRole('tab', { name: '开始' }).getAttribute('aria-selected')).toBe('false');
+    expect(within(tabs).getByRole('tab', { name: '文稿' }).getAttribute('aria-selected')).toBe('false');
+    expect(within(tabs).getByRole('tab', { name: '第一章（第一章.md）' }).getAttribute('aria-selected')).toBe('true');
+
+    act(() => openDocument('第二章.md'));
+    fireEvent.click(within(tabs).getByRole('tab', { name: '文稿' }));
+    expect(screen.queryByRole('region', { name: '开始' })).toBeNull();
+    expect(screen.getByTestId('manuscript-paper')).toBeTruthy();
+    expect(within(tabs).getByRole('tab', { name: '开始' }).getAttribute('aria-selected')).toBe('false');
+    expect(within(tabs).getByRole('tab', { name: '第二章（第二章.md）' }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(within(tabs).getByRole('tab', { name: '第一章（第一章.md）' }));
+    expect(useDocumentsStore.getState().activeDocumentId).toBe('doc:第一章.md');
+    expect(within(tabs).getByRole('tab', { name: '第一章（第一章.md）' }).getAttribute('aria-selected')).toBe('true');
+    expect(within(tabs).getByRole('tab', { name: '第二章（第二章.md）' }).getAttribute('aria-selected')).toBe('false');
+
+    fireEvent.click(screen.getByRole('button', { name: '关闭 第二章.md' }));
+    expect(within(tabs).queryByRole('tab', { name: '第二章（第二章.md）' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '关闭 第一章.md' }));
+    // With no documents left, the original workspace remains and 文稿 is selected.
+    expect(within(tabs).getByRole('tab', { name: '文稿' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('heading', { name: '从一份文稿开始' })).toBeTruthy();
+    fireEvent.click(within(tabs).getByRole('tab', { name: '开始' }));
+    expect(screen.getByRole('region', { name: '开始' })).toBeTruthy();
+    expect(within(tabs).getByRole('tab', { name: '开始' }).getAttribute('aria-selected')).toBe('true');
+  });
 });
 
 describe('DocumentDock · 就近跳转（B13）', () => {
@@ -110,8 +258,8 @@ describe('DocumentDock · 就近跳转（B13）', () => {
   it('keeps another project buffer intact while excluding it from this writing surface', async () => {
     useDocumentsStore.getState().openDocument({ projectId: 'beta', documentId: 'foreign', path: '私有手记.md', content: '其他项目文字', fingerprint: 'fp' });
     useDocumentsStore.getState().updateDraft('foreign', '其他项目未保存的文字');
-    renderDock();
-    await screen.findByRole('heading', { name: '从一份文稿开始' });
+    renderDock({ showStartPage: true });
+    await screen.findByRole('heading', { name: '从这里开始写作' });
     expect(screen.queryByRole('button', { name: '私有手记.md' })).toBeNull();
     expect(useDocumentsStore.getState().openDocuments[0].draft).toBe('其他项目未保存的文字');
   });
@@ -120,16 +268,26 @@ describe('DocumentDock · 就近跳转（B13）', () => {
     openDocument('章节/1.md');
     renderDock({ onOpenBlueprint: vi.fn() });
     expect(await screen.findByRole('heading', { name: '章节 ch-1' })).toBeTruthy();
-    const tabs = screen.getByRole('list', { name: '已打开文档' });
-    expect(within(tabs).getByRole('button', { name: '章节 ch-1（章节/1.md）' }).textContent).toBe('章节 ch-1');
+    const tabs = screen.getByRole('tablist', { name: '已打开文档' });
+    expect(within(tabs).getByRole('tab', { name: '章节 ch-1（章节/1.md）' }).textContent).toBe('章节 ch-1');
     expect(screen.queryByText('未选中')).toBeNull();
     expect(screen.getByRole('button', { name: '文稿更多选项' })).toBeTruthy();
   });
 
-  it('空文稿区说明如何开始，并能重新打开收起的目录', async () => {
-    renderDock();
+  it('原本文稿工作区收起目录后，空态仍可重新打开目录', async () => {
+    useTreeStore.setState({ projectId: 'alpha', tree: { root: [], orphaned: [] }, status: 'ready', selectedPath: null });
+    render(
+      <DocumentDock
+        projectId="alpha"
+        maximized={false}
+        showStartPage={false}
+        onToggleMaximize={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
     await screen.findByRole('heading', { name: '从一份文稿开始' });
     fireEvent.click(screen.getByRole('button', { name: '收起草稿树' }));
+    expect(screen.queryByTestId('dock-tree')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '浏览文稿目录' }));
     expect(await screen.findByTestId('dock-tree')).toBeTruthy();
     expect(useDocumentsStore.getState().openDocuments).toHaveLength(0);
@@ -237,15 +395,18 @@ describe('DocumentDock · 文稿工作面', () => {
       />,
     );
 
-    const tabs = screen.getByRole('list', { name: '已打开文档' });
-    expect(within(tabs).getByRole('button', { name: '第一章（章节/第一章.md）' }).textContent).toBe('第一章');
+    const tabs = screen.getByRole('tablist', { name: '已打开文档' });
+    expect(within(tabs).getByRole('tab', { name: '第一章（章节/第一章.md）' }).textContent).toBe('第一章');
     expect(document.querySelector('.cm-gutter.cm-lineNumbers')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '文稿更多选项' }));
     fireEvent.click(screen.getByRole('button', { name: '显示行号' }));
     await waitFor(() => expect(document.querySelector('.cm-gutter.cm-lineNumbers')).toBeTruthy());
 
-    const dockSide = screen.getByRole('button', { name: '文稿栏停靠方向' });
-    expect(dockSide.textContent?.trim()).toBe('停靠在右侧');
+    const dockSide = within(tabs.closest('header')!).getByRole('button', { name: '文稿栏停靠方向' });
+    // Direction is now a compact dock-strip control at every viewport, including 开始.
+    expect(dockSide.getAttribute('aria-label')).toBe('文稿栏停靠方向');
+    expect(dockSide.getAttribute('aria-pressed')).toBe('false');
+    expect(dockSide.parentElement?.getAttribute('title')).toContain('现在在右边');
     expect(dockSide.querySelector('svg')).toBeTruthy();
     fireEvent.click(dockSide);
     expect(onToggleDockSide).toHaveBeenCalledOnce();
@@ -280,6 +441,7 @@ describe('DocumentDock · 草稿树覆盖层判据', () => {
     setWindowWidth(1440);
     const restore = stubDockWidth(676);
     try {
+      openDocument('章节/1.md');
       renderDock();
       const tree = await screen.findByTestId('dock-tree');
       expect(tree.getAttribute('role')).toBeNull();
@@ -293,9 +455,10 @@ describe('DocumentDock · 草稿树覆盖层判据', () => {
     setWindowWidth(390);
     const restore = stubDockWidth(390);
     try {
+      openDocument('章节/1.md');
       renderDock();
-      // 390 冷启动时目录是收着的（正文优先），先按空态那颗按钮把它打开。
-      fireEvent.click(await screen.findByRole('button', { name: '浏览文稿目录' }));
+      // 390 冷启动时目录是收着的（正文优先）。
+      fireEvent.click(await screen.findByRole('button', { name: '展开草稿树' }));
       const tree = await screen.findByTestId('dock-tree');
       expect(tree.getAttribute('role')).toBe('dialog');
       expect(tree.getAttribute('aria-modal')).toBe('true');
@@ -310,8 +473,9 @@ describe('DocumentDock · 草稿树覆盖层判据', () => {
     setWindowWidth(390);
     const restore = stubDockWidth(390);
     try {
+      openDocument('章节/1.md');
       renderDock();
-      fireEvent.click(await screen.findByRole('button', { name: '浏览文稿目录' }));
+      fireEvent.click(await screen.findByRole('button', { name: '展开草稿树' }));
       await screen.findByTestId('dock-tree');
       fireEvent.click(screen.getByTestId('dock-tree-scrim'));
       await waitFor(() => expect(screen.queryByTestId('dock-tree')).toBeNull());
@@ -324,8 +488,9 @@ describe('DocumentDock · 草稿树覆盖层判据', () => {
     setWindowWidth(390);
     const restore = stubDockWidth(390);
     try {
+      openDocument('章节/1.md');
       renderDock();
-      fireEvent.click(await screen.findByRole('button', { name: '浏览文稿目录' }));
+      fireEvent.click(await screen.findByRole('button', { name: '展开草稿树' }));
       await screen.findByTestId('dock-tree');
       fireEvent.keyDown(document, { key: 'Escape' });
       await waitFor(() => expect(screen.queryByTestId('dock-tree')).toBeNull());
@@ -360,6 +525,9 @@ describe('DocumentDock · 章节契约（2026-12-08）', () => {
     expect(panel.textContent).toContain('顾宁仍压在炼气三层');
     expect(panel.textContent).toContain('系统提示只用');
     expect(panel.textContent).toContain('不结算因果');
+    expect(panel.className).toContain('open:basis-full');
+    expect(panel.className).toContain('open:bg-inset');
+    expect(panel.className).not.toMatch(/(^|\s)bg-inset(\s|$)/);
   });
 
   it('没有契约时不画一个空面板', async () => {
@@ -521,5 +689,85 @@ describe('本章字数目标', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
 
     await waitFor(() => expect(saveChapterWordTarget).toHaveBeenCalledWith('alpha', 'ch-1', 4500));
+  });
+});
+
+describe('专注写作与入口层级', () => {
+  it('专注模式隐藏章节元数据与底栏，仅保留标题、保存状态和退出入口', async () => {
+    useDocumentsStore.getState().reset();
+    vi.mocked(fetchChapters).mockResolvedValue({
+      kind: 'ok',
+      chapters: [
+        {
+          ...chapterRow('ch-1', '章节/1.md'),
+          title: '第一章 雨夜',
+          contract: { goals: [{ id: 'g1', text: '立住人物冲突' }], author_notes: '克制描写' },
+        },
+      ],
+    });
+    openDocument('章节/1.md');
+    render(
+      <DocumentDock
+        projectId="alpha"
+        maximized={false}
+        focused
+        onToggleFocus={vi.fn()}
+        onToggleMaximize={vi.fn()}
+        onOpenBlueprint={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByRole('heading', { name: '第一章 雨夜' })).toBeTruthy();
+    expect(screen.getByTestId('focus-save-status').textContent).toContain('已同步');
+    expect(screen.getByRole('button', { name: '退出专注' })).toBeTruthy();
+    expect(screen.queryByTestId('chapter-neighbours')).toBeNull();
+    expect(screen.queryByTestId('chapter-contract')).toBeNull();
+    expect(screen.queryByTestId('chapter-prewrite-checklist')).toBeNull();
+    expect(screen.queryByTestId('dock-project-progress')).toBeNull();
+    expect(screen.queryByRole('button', { name: '预览' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '保存' })).toBeNull();
+  });
+
+  it('常规工具栏外露专注入口，保存按钮在已同步时禁用、有改动或结果未知时可点', async () => {
+    useDocumentsStore.getState().reset();
+    openDocument('章节/1.md');
+    render(
+      <DocumentDock
+        projectId="alpha"
+        maximized={false}
+        focused={false}
+        onToggleFocus={vi.fn()}
+        onToggleMaximize={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const layout = await screen.findByRole('group', { name: '文稿布局' });
+    const focusButton = within(layout)
+      .getAllByRole('button', { name: '专注写作' })
+      .find((el) => el.closest('details') === null);
+    expect(focusButton).toBeTruthy();
+
+    const saveButton = screen.getByRole('button', { name: '保存' });
+    expect(saveButton.hasAttribute('disabled') || saveButton.getAttribute('aria-disabled') === 'true').toBe(true);
+
+    useDocumentsStore.getState().updateDraft('doc:章节/1.md', '正文改动');
+    await waitFor(() => {
+      expect(saveButton.hasAttribute('disabled')).toBe(false);
+      expect(saveButton.getAttribute('aria-disabled')).not.toBe('true');
+    });
+
+    useDocumentsStore.setState((state) => ({
+      openDocuments: state.openDocuments.map((doc) => ({ ...doc, dirty: false })),
+      saveStates: {
+        ...state.saveStates,
+        'doc:章节/1.md': { phase: 'unknown', attempt: 1, savedAt: null, detail: null },
+      },
+    }));
+    await waitFor(() => {
+      expect(saveButton.hasAttribute('disabled')).toBe(false);
+      expect(saveButton.getAttribute('aria-disabled')).not.toBe('true');
+    });
   });
 });

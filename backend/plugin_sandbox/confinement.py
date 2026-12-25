@@ -46,13 +46,16 @@ def _darwin_profile(*, package_dir: Path, storage_dir: Path, worker_path: Path, 
     That keeps ``~/Documents`` and other projects unreadable while Python can still
     load its standard library and FastAPI from the app's own environment.
     """
-    read_paths = [
+    reallow_paths = [
         package_dir,
         storage_dir,
         *([worker_path.parent] if worker_path.parent.exists() else []),
         *site_packages,
-        *([notes_read_dir] if notes_read_dir else []),
         *(_app_read_roots()),
+    ]
+    read_paths = [
+        *reallow_paths,
+        *([notes_read_dir] if notes_read_dir else []),
     ]
     deny_paths = ["/Users", "/Volumes", "/private/var/root", "/private/var/folders"]
     lines = [
@@ -63,11 +66,30 @@ def _darwin_profile(*, package_dir: Path, storage_dir: Path, worker_path: Path, 
         "(allow file-read*)",
         "(deny file-read* " + " ".join(f'(subpath "{_escape_profile(p)}")' for p in deny_paths) + ")",
         "(allow file-read* " + " ".join(f'(subpath "{_escape_profile(str(p))}")' for p in read_paths) + ")",
+    ]
+    if notes_read_dir is not None:
+        # Default project notes_root == vault_root: block .storyide (databases, auth
+        # sessions, other projects) even when notes:read is granted, then re-allow the
+        # plugin's own package/storage/site_packages in case plugins_dir sits inside it.
+        storyide_dir = notes_read_dir / ".storyide"
+        lines.append(f'(deny file-read* (subpath "{_escape_profile(str(storyide_dir))}"))')
+        lines.append(
+            "(allow file-read* "
+            + " ".join(f'(subpath "{_escape_profile(str(p))}")' for p in reallow_paths)
+            + ")"
+        )
+    lines.extend([
         f'(allow file-write* (subpath "{_escape_profile(str(storage_dir))}"))',
         '(allow file-write* (literal "/dev/null"))',
-    ]
+    ])
     if "network" in permissions:
         lines.append("(allow network-outbound)")
+        # Prevent plugins with outbound network permission from reaching the local
+        # Yanxu API or cloud/link-local metadata services.
+        lines.append('(deny network-outbound (remote ip "localhost:*"))')
+        lines.append('(deny network-outbound (remote ip "127.0.0.1:*"))')
+        lines.append('(deny network-outbound (remote ip "::1:*"))')
+        lines.append('(deny network-outbound (remote ip "169.254.*:*"))')
     return "\n".join(lines)
 
 
@@ -109,10 +131,13 @@ def _bwrap(python: str, args: list[str], *, package_dir: Path, storage_dir: Path
             command += ["--ro-bind", root, root]
     for root in _app_read_roots():
         command += ["--ro-bind", str(root), str(root)]
-    for root in site_packages:
-        command += ["--ro-bind", str(root), str(root)]
     if notes_read_dir is not None:
         command += ["--ro-bind", str(notes_read_dir), str(notes_read_dir)]
+        storyide_dir = notes_read_dir / ".storyide"
+        if storyide_dir.exists():
+            command += ["--tmpfs", str(storyide_dir)]
+    for root in site_packages:
+        command += ["--ro-bind", str(root), str(root)]
     if worker_path.parent.exists():
         command += ["--ro-bind", str(worker_path.parent), str(worker_path.parent)]
     command += [

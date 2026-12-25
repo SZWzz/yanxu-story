@@ -362,25 +362,7 @@ describe('story panel', () => {
     expect(screen.getByRole('treeitem', { name: '林九' })).toBeTruthy();
   });
 
-  it('continues a bounded relationship list from its server offset', async () => {
-    vi.mocked(fetchRelationships)
-      .mockResolvedValueOnce({
-        kind: 'ok', relationships: [relationshipRow({ id: 'rel_first', source_entity_id: 'source_first' })], hasMore: true,
-      })
-      .mockResolvedValueOnce({
-        kind: 'ok', relationships: [relationshipRow({ id: 'rel_second', source_entity_id: 'source_second' })], hasMore: false,
-      });
-    await openFace('关系');
-
-    expect(screen.getByText('source_first')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '加载更多关系' }));
-
-    await waitFor(() => expect(screen.getByText('source_second')).toBeTruthy());
-    expect(fetchRelationships).toHaveBeenLastCalledWith('alpha', { limit: 50, offset: 1 });
-    expect(screen.queryByRole('button', { name: '加载更多关系' })).toBeNull();
-  });
-
-  it('keeps low-level facts, memory, and history under an explicit advanced entry', async () => {
+  it('keeps only core canon faces (资料库, 故事线, and advanced 事实) in the face menu', async () => {
     await mount();
 
     // 设计 204 的页头只有「故事资料」这一行；换面藏在名字后面的菜单里。
@@ -390,13 +372,14 @@ describe('story panel', () => {
     fireEvent.click(screen.getByRole('button', { name: '切换资料面' }));
     const menu = screen.getByRole('menu', { name: '资料面' });
     expect(within(menu).getByRole('menuitem', { name: '资料库' })).toBeTruthy();
-    expect(within(menu).getByRole('menuitem', { name: '关系' })).toBeTruthy();
     expect(within(menu).getByRole('menuitem', { name: '故事线' })).toBeTruthy();
-    // 低层的三面在一个组标题下面，不是跟主面平铺。
     expect(within(menu).getByText('高级资料')).toBeTruthy();
     expect(within(menu).getByRole('menuitem', { name: '事实' })).toBeTruthy();
-    expect(within(menu).getByRole('menuitem', { name: '记忆' })).toBeTruthy();
-    expect(within(menu).getByRole('menuitem', { name: '历史' })).toBeTruthy();
+    expect(within(menu).queryByRole('menuitem', { name: '关系' })).toBeNull();
+    expect(within(menu).queryByRole('menuitem', { name: '时间' })).toBeNull();
+    expect(within(menu).queryByRole('menuitem', { name: '工作流' })).toBeNull();
+    expect(within(menu).queryByRole('menuitem', { name: '记忆' })).toBeNull();
+    expect(within(menu).queryByRole('menuitem', { name: '历史' })).toBeNull();
   });
 
   it('shows the rows the server listed and names the document it read them from', async () => {

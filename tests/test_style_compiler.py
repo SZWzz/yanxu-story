@@ -156,3 +156,93 @@ def test_style_compiler_hooks_into_agent_instructions_review_and_http_preview(mo
     assert style_findings
     matched_text = " ".join(f["message"] for f in style_findings)
     assert "令人意想不到" in matched_text or "不禁" in matched_text
+
+
+def test_deep_style_compiler_signals_redaction_and_sample_analysis(tmp_path):
+    from backend.story_blueprint_rules import normalize_chapter_content
+    from backend.story_style_compiler import (
+        analyze_style_sample,
+        check_prose_style,
+        infer_scene_type_for_chapter,
+        scan_style_signals,
+    )
+
+    book = normalize_book_content({
+        "style_requirements": "白描克制",
+        "style_profile": {
+            "pov_distance": "close_third",
+            "sentence_rhythm": "action_short",
+            "default_scene_type": "auto",
+            "anti_ai_strictness": "strict",
+            "dialogue_ratio_hint": "35~55%",
+            "custom_banned_phrases": [f"禁词{i:02d}" for i in range(1, 16)],
+            "voice_exemplars": ["顾长安抬手按住剑柄，茶盏里的水纹微微晃了晃。"],
+            "contrast_pairs": [
+                {"ai_pattern": "他心中五味杂陈", "preferred": "他盯着茶杯沿上的豁口，没说话", "note": "动作代心理"}
+            ],
+        },
+        "reference_isolation": {
+            "template_name": "参考模板",
+            "forbidden_proper_nouns": ["顾长安"],
+            "local_replacement_hints": {"顾长安": "沈清"},
+        },
+    })
+    assert book["style_profile"]["voice_exemplars"] == ["顾长安抬手按住剑柄，茶盏里的水纹微微晃了晃。"]
+    assert len(book["style_profile"]["contrast_pairs"]) == 1
+
+    chapter = normalize_chapter_content({
+        "title": "第二章",
+        "scene_beats": [
+            {"id": "b1", "title": "堂前对峙", "beat_kind": "conflict", "subtext": "试探口风", "hook_label": ""}
+        ],
+        "style_override": {
+            "sentence_rhythm": "dialogue_driven",
+            "dialogue_ratio_hint": "50~70%",
+            "override_note": "本场对话密集，收紧旁白",
+        },
+    })
+    inferred = infer_scene_type_for_chapter("继续写这一段", chapter_content=chapter, default_scene="general")
+    assert inferred == "confrontation"
+
+    compiled = compile_style_rules(book, chapter_content=chapter, scene_type="auto", viewer_name="沈清")
+    # All 15 banned phrases should be tracked and compiled without slicing at [:10].
+    assert "禁词15" in compiled["compiled_text"]
+    assert len(compiled["active_banned_phrases"]) >= 15
+    # Reference proper noun inside voice exemplar must be redacted before reaching generation.
+    assert "顾长安" not in compiled["compiled_text"].split("[禁忌]")[0]
+    assert "[参考专名]" in compiled["compiled_text"]
+    assert "避免：他心中五味杂陈 -> 改用：他盯着茶杯沿上的豁口，没说话" in compiled["compiled_text"]
+    assert "dialogue_driven" in compiled["rule_subset_labels"]
+
+    noisy_prose = (
+        "值得注意的是，夜色深沉。值得注意的是，风声在窗外停顿了。"
+        "似乎仿佛隐隐有一种难以言喻的压力落在肩头，他微微轻轻缓缓不禁抬眼望去，看着门外那把生锈的钥匙，看着台阶上的青苔，看着熄灭的灯笼，看着墙角湿漉漉的砖缝，也看着檐角滴落的冷雨。"
+        "顾长安站在廊下。"
+    )
+    sig = scan_style_signals(noisy_prose)
+    rule_ids = {item["rule_id"] for item in sig["findings"]}
+    assert "template.transition" in rule_ids
+    assert "surface.repeated-softeners" in rule_ids
+    assert "surface.action-adverb-stack" in rule_ids
+    assert "rhythm.comma-density" in rule_ids
+
+    checked = check_prose_style(
+        noisy_prose,
+        book_content=book,
+        chapter_content=chapter,
+        protected_terms=["沈清"],
+    )
+    assert checked["metrics"]["dialogue_ratio"] == 0.0
+    assert checked["anti_ai_hits"]
+    assert checked["reference_noun_leaks"]
+    assert any("对话" in note for note in checked["alignment_notes"])
+
+    sample = (
+        "「钥匙在哪？」沈清问。\n"
+        "「在灯座底下。」对方压低声音。\n"
+        "沈清伸手一探。摸到了冷硬的铜边。他抽回手，转身就走。"
+    )
+    analyzed = analyze_style_sample(sample)
+    assert 0.25 < analyzed["metrics"]["dialogue_ratio"] < 0.35
+    assert analyzed["suggested_style_profile"]["sentence_rhythm"] in {"action_short", "dialogue_driven", "balanced"}
+    assert analyzed["exemplar_excerpt"]

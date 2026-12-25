@@ -23,9 +23,9 @@ describe('Figma typography', () => {
     expect(firstFontFamily('mono')).toBe('JetBrains Mono');
   });
 
-  it('故事资料详情的主标题走 display 档（20px / 600）', () => {
+  it('故事资料详情的主标题走 display 档（24px / 600）', () => {
     // 契约变更（2026-10-06，U02）：旧断言钉的是 `text-[17px] font-bold`（早先的 Figma 帧）。
-    // 设计规范 §2.1/§2.2 把卡内主标题定在 display 20，且字重只留 400/500/600 —— 不再有 bold。
+    // 设计规范 §2.1/§2.2 把卡内主标题定在 display 24，且字重只留 400/500/600 —— 不再有 bold。
     expect(entityTitleTag).toMatch(/text-display\s+font-semibold/);
     expect(entityTitleTag).not.toMatch(/font-bold/);
   });

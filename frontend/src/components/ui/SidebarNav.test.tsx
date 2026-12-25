@@ -96,7 +96,13 @@ describe('SidebarNav', () => {
 
     const activeRow = screen.getByRole('button', { name: /续写第八章/ }).closest('li');
     expect(activeRow).not.toBeNull();
-    fireEvent.click(within(activeRow as HTMLElement).getByRole('button', { name: '更多对话操作' }));
+    const moreBtn = within(activeRow as HTMLElement).getByRole('button', { name: '更多对话操作' });
+    expect(moreBtn.className).toContain('opacity-0');
+    expect(moreBtn.className).not.toContain('pointer-events-none');
+    expect(moreBtn.className).toContain('group-hover/task:opacity-100');
+    expect(moreBtn.className).toContain('group-focus-within/task:opacity-100');
+    fireEvent.click(moreBtn);
+    expect(moreBtn.className).toContain('opacity-100');
     fireEvent.click(screen.getByRole('menuitem', { name: '归档对话' }));
     expect(onSetTaskArchived).toHaveBeenCalledWith('s1', true);
 
@@ -304,5 +310,53 @@ describe('SidebarNav', () => {
     });
     const row = screen.getByRole('button', { name: /废弃的开篇/ });
     expect(row.textContent).toContain('已归档');
+  });
+
+  it('omits 叙事工作台 and focuses the five core project workspaces', () => {
+    const onWorkspaceSelect = vi.fn();
+    render(
+      <SidebarNav
+        projectName="长夜与灯火"
+        tasks={tasks}
+        selectedTaskId="s1"
+        collapsed={false}
+        searchValue=""
+        onSearchChange={vi.fn()}
+        workspaceSection="blueprint"
+        onWorkspaceSelect={onWorkspaceSelect}
+        onCollapsedChange={vi.fn()}
+        onSelectTask={vi.fn()}
+        onNewTask={vi.fn()}
+        onOpenDocuments={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const nav = screen.getByRole('navigation', { name: '项目内容' });
+    expect(within(nav).queryByRole('button', { name: '叙事工作台' })).toBeNull();
+    expect(within(nav).queryByLabelText('叙事工作台快捷入口')).toBeNull();
+    expect(within(nav).getByRole('button', { name: '蓝图' }).getAttribute('aria-pressed')).toBe('true');
+
+    cleanup();
+    const onCollapsedSelect = vi.fn();
+    render(
+      <SidebarNav
+        projectName="长夜与灯火"
+        tasks={tasks}
+        selectedTaskId="s1"
+        collapsed
+        searchValue=""
+        onSearchChange={vi.fn()}
+        workspaceSection="task"
+        onWorkspaceSelect={onCollapsedSelect}
+        onCollapsedChange={vi.fn()}
+        onSelectTask={vi.fn()}
+        onNewTask={vi.fn()}
+        onOpenDocuments={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: '叙事工作台' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '蓝图' }));
+    expect(onCollapsedSelect).toHaveBeenCalledWith('blueprint');
   });
 });

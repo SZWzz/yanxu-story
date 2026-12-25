@@ -313,6 +313,7 @@ from .agent_tool_story_reads import (
     _find_story_semantic_references,
     _get_story_card_set,
     _get_story_delivery,
+    _get_entity_resources,
     _get_story_entity,
     _get_material_detail,
     _get_material_schema,
@@ -365,6 +366,12 @@ from .agent_tool_memory import (
 from .agent_tool_history import (
     open_agent_history as _open_agent_history,
     search_agent_history as _search_agent_history,
+)
+from .agent_tool_style import (
+    _analyze_style_sample,
+    _check_prose_style,
+    _compile_scene_style,
+    _stage_style_profile,
 )
 from .agent_tool_narrative_workflows import (
     SCOPE_AUDIT_KEY,
@@ -3163,6 +3170,7 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_update_goal', _update_goal_tool),
         ('_get_story_card_set', _get_story_card_set),
         ('_get_story_delivery', _get_story_delivery),
+        ('_get_entity_resources', _get_entity_resources),
         ('_get_story_entity', _get_story_entity),
         ('_get_material_detail', _get_material_detail),
         ('_get_material_extension_properties', _get_material_extension_properties),
@@ -3241,6 +3249,10 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_search_story_context', _search_story_context),
         ('_select_story_card', _select_story_card),
         ('_stage_blueprint_proposal', _stage_blueprint_proposal),
+        ('_stage_style_profile', _stage_style_profile),
+        ('_compile_scene_style', _compile_scene_style),
+        ('_check_prose_style', _check_prose_style),
+        ('_analyze_style_sample', _analyze_style_sample),
         ('_stage_chapter_change', _stage_chapter_change),
         ('_stage_chapter_draft_segment', _stage_chapter_draft_segment),
         ('_finalize_chapter_draft', _finalize_chapter_draft),

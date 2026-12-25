@@ -506,7 +506,7 @@ class ReviewService:
             chapter = self.store.get_chapter(str(context["chapter_id"]))
             body = get_note_content(str(self.notes_root), chapter["note_path"]) if chapter else ""
             if body:
-                from .story_style_compiler import scan_anti_ai_phrases
+                from .story_style_compiler import check_prose_style, scan_anti_ai_phrases
                 from .story_cognition_hints import (
                     compute_onstage_cognition_gaps,
                     scan_unaware_cognition_leaks,
@@ -514,7 +514,36 @@ class ReviewService:
 
                 book_current = self.store.blueprint_service().current("book")
                 book_content = book_current.get("content") if isinstance(book_current, Mapping) else {}
+                ch_current = self.store.blueprint_service().current(f"chapter:{context['chapter_id']}")
+                ch_content = ch_current.get("content") if isinstance(ch_current, Mapping) else {}
                 findings.extend(scan_anti_ai_phrases(str(body), book_content=book_content))
+                if isinstance(book_content, Mapping) and (
+                    isinstance(book_content.get("style_profile"), Mapping)
+                    or isinstance(ch_content.get("style_override") if isinstance(ch_content, Mapping) else None, Mapping)
+                ):
+                    prose_check = check_prose_style(
+                        str(body),
+                        book_content=book_content,
+                        chapter_content=ch_content if isinstance(ch_content, Mapping) else None,
+                    )
+                    for sig in prose_check["signals"]:
+                        findings.append(
+                            {
+                                "rule_id": "style.signal_warning",
+                                "severity": "info",
+                                "message": f"文风信号提示（{sig['rule_id']}）：{sig['excerpt']}",
+                                "source": sig,
+                            }
+                        )
+                    for note in prose_check["alignment_notes"]:
+                        findings.append(
+                            {
+                                "rule_id": "style.alignment_hint",
+                                "severity": "info",
+                                "message": f"文风节奏核对：{note}",
+                                "source": {"metrics": prose_check["metrics"]},
+                            }
+                        )
                 from .story_analysis_import import scan_reference_proper_noun_leaks
 
                 findings.extend(scan_reference_proper_noun_leaks(str(body), book_content=book_content))

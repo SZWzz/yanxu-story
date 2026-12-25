@@ -39,16 +39,15 @@ import {
 import { RetrievalGroup } from './SettingsRetrievalSection';
 import { ProviderGroup } from './SettingsProviderSection';
 import { AppearanceGroup, ProjectGroup } from './SettingsProjectAndAppearance';
+import { DefaultAgentQuickCard } from './DefaultAgentQuickCard';
 
 export type { SettingsGroup };
 
 const GROUPS: { id: SettingsGroup; label: string }[] = [
-  { id: 'connection', label: '模型与连接' },
+  { id: 'connection', label: '模型供应商' },
   { id: 'knowledge', label: '知识检索' },
-  { id: 'agent', label: 'Agent 行为' },
-  { id: 'skills', label: 'Agent 技能' },
-  { id: 'project', label: '项目' },
-  { id: 'workspace', label: '工作区' },
+  { id: 'agent', label: '默认智能体与技能' },
+  { id: 'project', label: '项目与工作区' },
   { id: 'appearance', label: '外观' },
   { id: 'plugins', label: '插件' },
   { id: 'about', label: '关于' },
@@ -592,9 +591,9 @@ function SemanticRoutingGroup({
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-ui text-ink-2">CommandCode API 密钥</span>
             <span role="status" className="text-meta text-ink-3">
-              {providerHasKey ? '已配置，将复用模型与连接中的密钥。' : '未配置；请先在模型与连接中保存密钥。'}
+              {providerHasKey ? '已配置，将复用模型供应商中的密钥。' : '未配置；请先在模型供应商中保存密钥。'}
             </span>
-            <Button size="sm" variant="quiet" onClick={onOpenConnection}>打开模型与连接</Button>
+            <Button size="sm" variant="quiet" onClick={onOpenConnection}>打开模型供应商</Button>
           </div>
           <p className="text-meta text-ink-3">不另存密钥；运行时读取现有凭据。</p>
         </div>
@@ -806,22 +805,31 @@ export function SettingsPage({
     </div>
     </CapabilityGate>
   ) : selectedGroup === 'agent' ? (
-    <SemanticRoutingGroup
-      projectId={projectId}
-      onDirtyChange={(dirty) => reportDirty('semantic', dirty)}
-      discardToken={discardToken}
-      onOpenConnection={() => selectGroup('connection')}
-    />
-  ) : selectedGroup === 'skills' ? (
-    <SkillsSettingsPanel projectId={projectId} />
+    <div className="space-y-8">
+      <DefaultAgentQuickCard projectId={projectId} />
+      <div className="border-t border-line pt-6">
+        <SemanticRoutingGroup
+          projectId={projectId}
+          onDirtyChange={(dirty) => reportDirty('semantic', dirty)}
+          discardToken={discardToken}
+          onOpenConnection={() => selectGroup('connection')}
+        />
+      </div>
+      <div className="border-t border-line pt-6">
+        <SkillsSettingsPanel projectId={projectId} />
+      </div>
+    </div>
   ) : selectedGroup === 'project' ? (
-    <ProjectGroup
-      projectId={projectId}
-      onDirtyChange={(dirty) => reportDirty('project', dirty)}
-      discardToken={discardToken}
-    />
-  ) : selectedGroup === 'workspace' ? (
-    <WorkspacePanel />
+    <div className="space-y-8">
+      <ProjectGroup
+        projectId={projectId}
+        onDirtyChange={(dirty) => reportDirty('project', dirty)}
+        discardToken={discardToken}
+      />
+      <div className="border-t border-line pt-6">
+        <WorkspacePanel />
+      </div>
+    </div>
   ) : selectedGroup === 'plugins' ? (
     <>
       <PluginSlotHost
@@ -848,10 +856,10 @@ export function SettingsPage({
       ref={ref}
       data-layout="figma-settings"
       data-theme-frame="theme-v2-canvas"
-      className="@container flex h-full min-h-0 w-full min-w-0 flex-col gap-4 overflow-hidden rounded-window bg-page-v2 p-3 text-ui shadow-figma-workspace md:p-5"
+      className="@container flex h-full min-h-0 w-full min-w-0 flex-col gap-4 overflow-hidden bg-surface p-4 text-ui md:p-6"
     >
-      <header className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
-        <h1 className="text-display font-semibold">设置</h1>
+      <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line-soft pb-3">
+        <h1 className="text-display font-semibold tracking-tight">设置</h1>
         <Button className="ml-auto h-8 shrink-0 rounded-control! bg-field px-3.5 text-ui text-ink-2 shadow-none hover:bg-hover" size="sm" variant="quiet" onClick={onClose}>
           返回工作区
         </Button>
@@ -867,7 +875,7 @@ export function SettingsPage({
             if (next !== null) selectGroup(next as SettingsEntry);
           }}
         />
-        <nav aria-label="设置分组" className="hidden shrink-0 space-y-1 overflow-y-auto @3xl:block @3xl:w-[220px]">
+        <nav aria-label="设置分组" className="hidden shrink-0 space-y-1 overflow-y-auto rounded-card border border-line-soft bg-page p-2 @3xl:block @3xl:w-[216px]">
           {sidebarEntries.map((row) => (
             <button
               key={row.id}
@@ -876,10 +884,10 @@ export function SettingsPage({
               aria-pressed={group === row.id}
               onClick={() => selectGroup(row.id)}
               className={
-                'flex h-9 w-full items-center rounded-control border-l-2 px-2.5 text-left text-ui font-medium ' +
+                'flex h-9 w-full items-center rounded-control px-3 text-left text-ui font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ' +
                 (group === row.id
-                  ? 'border-accent bg-surface text-ink'
-                  : 'border-transparent text-ink-2 hover:bg-hover hover:text-ink')
+                  ? 'bg-accent-tint font-semibold text-accent-ink'
+                  : 'text-ink-2 hover:bg-hover hover:text-ink')
               }
             >
               {row.label}
@@ -896,7 +904,7 @@ export function SettingsPage({
             >
               <div
                 data-settings-plugin-page={id.startsWith('plugin:') ? '' : undefined}
-                className="w-full max-w-[892px] rounded-card bg-surface p-4 shadow-card md:p-6"
+                className="w-full max-w-[892px] rounded-card border border-line bg-surface p-4 md:p-6"
               >
                 {groupContent(id)}
               </div>

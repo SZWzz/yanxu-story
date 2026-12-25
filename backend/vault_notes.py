@@ -36,8 +36,10 @@ def get_note_content(notes_dir: str, note_path: str) -> Optional[str]:
     if not full_path.exists() or not full_path.is_file():
         return None
 
-    # Security check: ensure the path is within notes_dir
+    # Security check: ensure the path is within notes_dir and is a markdown note
     if not validate_path_security(notes_dir, full_path):
+        return None
+    if full_path.suffix.lower() != ".md":
         return None
 
     with open(full_path, 'r', encoding='utf-8') as f:

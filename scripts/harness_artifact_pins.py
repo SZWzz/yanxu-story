@@ -24,18 +24,17 @@ HARNESS_DISTRIBUTION = "yanxu-harness"
 HARNESS_IMPORT_NAME = "yanxu_harness"
 
 #: 已验收并锁定的版本。依赖声明必须写成 `yanxu-harness==<这个值>`。
-HARNESS_VERSION = "0.6.0a1"
+HARNESS_VERSION = "0.8.0a1"
 
 #: 随仓库提供的 wheel 文件名；必须与 `HARNESS_VERSION` 自洽。
 HARNESS_WHEEL_FILENAME = f"{HARNESS_IMPORT_NAME}-{HARNESS_VERSION}-py3-none-any.whl"
 
 #: wheel 的 sha256（与发行报告的 `verification-report.md` 同一份制品）。
-HARNESS_WHEEL_SHA256 = "2e62d146c5c0e5033b169a86da2be5a3c3f01604cd06a0ed470ad21bbb978a25"
+HARNESS_WHEEL_SHA256 = "56d4f266f1a826b7873c1849fae3c1b5bb643d30385a6afeb63f0e4a1fe4ceac"
 
 #: 构建该 wheel 的源码提交（独立仓库 `yanxu_harness`，构建时工作树干净）。
-#: `v0.6.0a1` 是 annotated tag `e92f2d5b` 指向的提交；Release 工作流产物里的
-#: `verification-report.md` 记录的就是这一行。
-HARNESS_SOURCE_COMMIT = "62ecf79500856156fb0dc6c119679e33ff14f48f"
+#: `v0.8.0a1` 是 annotated tag `9a5ba037` 指向的提交。
+HARNESS_SOURCE_COMMIT = "792ac0d31ba9fa15e6cfd903fcbde5a3f986ea17"
 
 #: 制品与来源材料的仓库位置（相对仓库根）。
 HARNESS_VENDOR_DIR = "vendor/harness"

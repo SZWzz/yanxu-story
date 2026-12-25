@@ -17,6 +17,7 @@ from typing import Any
 logger = logging.getLogger("uvicorn.error")
 
 from .agent_store import AGENT_SCHEMA_VERSION, AgentStore
+from .agent_environment import AgentEnvironment
 from .agent_memory import AgentMemoryStore
 from .agent_memory_layers import (
     account_memory_path,
@@ -241,6 +242,7 @@ _OPTIONAL_COUNTED_TABLES = (
     "story_resource_deltas",
     # 只读分支沙盒推演记录：作者在采纳前可保留/对比的 What-If 推演卡片，归入可选对账表。
     "story_branch_sandboxes",
+    "notifications",
 )
 
 
@@ -408,7 +410,7 @@ def _strip_legacy_agent_tables(database: Path) -> None:
 
 
 def _scope_agent_snapshot(database: Path, project_id: str) -> None:
-    """Keep one project's Agent rows and scrub vault-wide migration metadata."""
+    """Keep one project's Agent and Harness control-plane rows (fail-closed)."""
 
     connection = sqlite3.connect(database)
     try:
@@ -419,8 +421,10 @@ def _scope_agent_snapshot(database: Path, project_id: str) -> None:
             for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
             ).fetchall()
-            if str(row[0]).startswith(("agent_", "agent_v2_"))
+            if not str(row[0]).startswith("sqlite_")
         ]
+        table_set = set(tables)
+        placeholders = lambda values: ",".join("?" for _ in values) or "NULL"
         fts_table = "agent_v2_history_search_fts"
         fts_shadow_tables = {
             f"{fts_table}_config",
@@ -429,23 +433,178 @@ def _scope_agent_snapshot(database: Path, project_id: str) -> None:
             f"{fts_table}_docsize",
             f"{fts_table}_idx",
         }
-        has_history_fts = fts_table in tables
+        has_history_fts = fts_table in table_set
+        meta_tables = {
+            "agent_db_migrations",
+            "agent_v2_schema_meta",
+            "blackboard_meta",
+            "control_meta",
+            "group_meta",
+            "harness_meta",
+            "peer_meta",
+        }
+        # Collect owning task/run/group identities before pruning control-plane tables.
+        task_ids: set[str] = set()
+        run_ids: set[str] = set()
+        if "tasks" in table_set:
+            task_cols = {str(r[1]) for r in connection.execute('PRAGMA table_info("tasks")').fetchall()}
+            if "namespace" in task_cols:
+                select_cols = "task_id" + (", run_id" if "run_id" in task_cols else "")
+                for row in connection.execute(
+                    f"SELECT {select_cols} FROM tasks WHERE namespace = ?", (project_id,)
+                ).fetchall():
+                    if row[0]:
+                        task_ids.add(str(row[0]))
+                    if len(row) > 1 and row[1]:
+                        run_ids.add(str(row[1]))
+        group_ids: set[str] = set()
+        if "groups" in table_set:
+            group_cols = {str(r[1]) for r in connection.execute('PRAGMA table_info("groups")').fetchall()}
+            if "namespace" in group_cols:
+                for row in connection.execute(
+                    "SELECT group_id FROM groups WHERE namespace = ?", (project_id,)
+                ).fetchall():
+                    if row[0]:
+                        group_ids.add(str(row[0]))
+
+        # First pass: tables with an explicit owning column (project_id/namespace/owner_namespace).
+        handled: set[str] = set()
         for table in tables:
             quoted = '"' + table.replace('"', '""') + '"'
             columns = {
                 str(row[1])
                 for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
             }
+            if has_history_fts and table in fts_shadow_tables:
+                handled.add(table)
+                continue
+            if table in meta_tables:
+                handled.add(table)
+                continue
+            if table == "leases":
+                # Execution leases are never valid outside the live process.
+                connection.execute(f"DELETE FROM {quoted}")
+                handled.add(table)
+                continue
             if "project_id" in columns:
                 connection.execute(
-                    f"DELETE FROM {quoted} WHERE project_id IS NOT NULL AND project_id <> ?",
+                    f"DELETE FROM {quoted} WHERE project_id IS NULL OR project_id <> ?",
                     (project_id,),
                 )
-            elif has_history_fts and table in fts_shadow_tables:
-                # FTS5 shadow tables are index internals and have no project key.
-                # Rebuild them after project-owned virtual rows are removed.
+                handled.add(table)
+            elif "namespace" in columns:
+                connection.execute(
+                    f"DELETE FROM {quoted} WHERE namespace IS NULL OR namespace <> ?",
+                    (project_id,),
+                )
+                handled.add(table)
+            elif "owner_namespace" in columns:
+                connection.execute(
+                    f"DELETE FROM {quoted} WHERE owner_namespace IS NULL OR owner_namespace <> ?",
+                    (project_id,),
+                )
+                handled.add(table)
+
+        # Second pass: child/control-plane tables scoped via task_id/run_id/group_id/reservation_id.
+        for table in tables:
+            if table in handled:
                 continue
-            elif table not in {"agent_db_migrations", "agent_v2_schema_meta"}:
+            quoted = '"' + table.replace('"', '""') + '"'
+            columns = {
+                str(row[1])
+                for row in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+            }
+            if table == "budgets":
+                if task_ids:
+                    marks = placeholders(task_ids)
+                    connection.execute(
+                        f"DELETE FROM {quoted} "
+                        f"WHERE (task_id IS NULL OR task_id NOT IN ({marks})) "
+                        f"AND (root_task_id IS NULL OR root_task_id NOT IN ({marks}))",
+                        tuple(sorted(task_ids)) * 2,
+                    )
+                else:
+                    connection.execute(f"DELETE FROM {quoted}")
+            elif table in {"claim_counters", "inbox_counters", "task_claims"}:
+                if task_ids:
+                    connection.execute(
+                        f"DELETE FROM {quoted} WHERE task_id IS NULL OR task_id NOT IN ({placeholders(task_ids)})",
+                        tuple(sorted(task_ids)),
+                    )
+                else:
+                    connection.execute(f"DELETE FROM {quoted}")
+            elif table == "runs":
+                if run_ids:
+                    connection.execute(
+                        f"DELETE FROM {quoted} WHERE run_id IS NULL OR run_id NOT IN ({placeholders(run_ids)})",
+                        tuple(sorted(run_ids)),
+                    )
+                else:
+                    connection.execute(f"DELETE FROM {quoted}")
+            elif table == "events":
+                clauses: list[str] = []
+                params: list[str] = []
+                if "group_id" in columns and group_ids:
+                    clauses.append(f"group_id IN ({placeholders(group_ids)})")
+                    params.extend(sorted(group_ids))
+                if "run_id" in columns and run_ids:
+                    clauses.append(f"run_id IN ({placeholders(run_ids)})")
+                    params.extend(sorted(run_ids))
+                if clauses:
+                    connection.execute(
+                        f"DELETE FROM {quoted} WHERE NOT ({' OR '.join(clauses)})",
+                        tuple(params),
+                    )
+                else:
+                    connection.execute(f"DELETE FROM {quoted}")
+            elif table == "inputs":
+                if "task_id" in columns:
+                    if task_ids:
+                        connection.execute(
+                            f"DELETE FROM {quoted} WHERE task_id IS NULL OR task_id NOT IN ({placeholders(task_ids)})",
+                            tuple(sorted(task_ids)),
+                        )
+                    else:
+                        connection.execute(f"DELETE FROM {quoted}")
+                elif "run_id" in columns:
+                    if run_ids:
+                        connection.execute(
+                            f"DELETE FROM {quoted} WHERE run_id IS NULL OR run_id NOT IN ({placeholders(run_ids)})",
+                            tuple(sorted(run_ids)),
+                        )
+                    else:
+                        connection.execute(f"DELETE FROM {quoted}")
+                else:
+                    count = int(connection.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0])
+                    if count:
+                        raise BackupError(f"Agent backup cannot safely scope unowned table: {table}")
+            elif "reservation_id" in columns:
+                checks: list[str] = []
+                if "budgets" in table_set:
+                    checks.append("reservation_id IN (SELECT reservation_id FROM budgets)")
+                if "typed_budget_dispatches" in table_set:
+                    checks.append("reservation_id IN (SELECT reservation_id FROM typed_budget_dispatches)")
+                if checks:
+                    connection.execute(f"DELETE FROM {quoted} WHERE NOT ({' OR '.join(checks)})")
+                else:
+                    connection.execute(f"DELETE FROM {quoted}")
+            elif "task_id" in columns:
+                if task_ids:
+                    connection.execute(
+                        f"DELETE FROM {quoted} WHERE task_id IS NULL OR task_id NOT IN ({placeholders(task_ids)})",
+                        tuple(sorted(task_ids)),
+                    )
+                else:
+                    connection.execute(f"DELETE FROM {quoted}")
+            elif "run_id" in columns:
+                if run_ids:
+                    connection.execute(
+                        f"DELETE FROM {quoted} WHERE run_id IS NULL OR run_id NOT IN ({placeholders(run_ids)})",
+                        tuple(sorted(run_ids)),
+                    )
+                else:
+                    connection.execute(f"DELETE FROM {quoted}")
+            else:
                 count = int(connection.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0])
                 if count:
                     raise BackupError(
@@ -460,7 +619,7 @@ def _scope_agent_snapshot(database: Path, project_id: str) -> None:
                 raise BackupError(
                     "Agent backup cannot rebuild its project-scoped history search index"
                 ) from exc
-        if "agent_db_migrations" in tables:
+        if "agent_db_migrations" in table_set:
             connection.execute(
                 "UPDATE agent_db_migrations SET source_sha256 = ?, row_summary_json = ?",
                 (
@@ -709,11 +868,167 @@ def _scope_goal_snapshot(source: Path, destination: Path, project_id: str) -> No
         }
         for table in ("goal_rounds", "goal_events", "goal_requests", "goal_records", "goal_evidence"):
             if table in tables:
-                writer.execute(f"DELETE FROM {table} WHERE namespace != ?", (project_id,))
+                writer.execute(f"DELETE FROM {table} WHERE namespace IS NULL OR namespace <> ?", (project_id,))
         writer.commit()
+        writer.execute("VACUUM")
     finally:
         writer.close()
         reader.close()
+
+
+def _scope_simulation_snapshot(database: Path, project_id: str) -> None:
+    """Keep only one project's simulation rows in a vault-wide SQLite copy."""
+
+    connection = sqlite3.connect(database)
+    try:
+        connection.execute("PRAGMA foreign_keys = OFF")
+        connection.execute("BEGIN IMMEDIATE")
+        tables = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        placeholders = lambda values: ",".join("?" for _ in values) or "NULL"
+        group_ids = {
+            str(row[0])
+            for table in ("story_simulation_bindings", "groups")
+            if table in tables
+            for row in connection.execute(
+                f"SELECT group_id FROM {table} WHERE "
+                + ("project_id = ?" if table == "story_simulation_bindings" else "namespace = ?"),
+                (project_id,),
+            )
+        }
+        task_ids = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT task_id FROM tasks WHERE namespace = ?", (project_id,)
+            )
+        } if "tasks" in tables else set()
+        run_ids = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT run_id FROM tasks WHERE namespace = ? AND run_id <> ''",
+                (project_id,),
+            )
+        } if "tasks" in tables else set()
+        task_cols = ("root_task_id", "task_id")
+        keep_meta = {
+            "blackboard_meta", "control_meta", "group_meta",
+            "harness_meta", "peer_meta",
+        }
+        for table in sorted(tables):
+            if table.startswith("sqlite_") or table in keep_meta:
+                continue
+            quoted = '"' + table.replace('"', '""') + '"'
+            columns = {
+                str(row[1])
+                for row in connection.execute(f"PRAGMA table_info({quoted})")
+            }
+            if table == "story_simulation_run_reservations":
+                # A copied worker lease is never valid after restore or export.
+                connection.execute(f"DELETE FROM {quoted}")
+            elif table.startswith(("story_simulation_bindings", "story_custom_agents",
+                                 "story_simulation_presets", "story_simulation_meta")):
+                connection.execute(f"DELETE FROM {quoted} WHERE project_id <> ?", (project_id,))
+            elif "namespace" in columns:
+                connection.execute(f"DELETE FROM {quoted} WHERE namespace IS NULL OR namespace <> ?", (project_id,))
+            elif table == "events":
+                if group_ids:
+                    connection.execute(
+                        f"DELETE FROM {quoted} WHERE group_id IS NULL OR group_id NOT IN ({placeholders(group_ids)})",
+                        tuple(sorted(group_ids)),
+                    )
+                else:
+                    connection.execute(f"DELETE FROM {quoted}")
+            elif table in {"claim_counters", "inbox_counters", "task_claims"}:
+                if task_ids:
+                    connection.execute(
+                        f"DELETE FROM {quoted} WHERE task_id NOT IN ({placeholders(task_ids)})",
+                        tuple(sorted(task_ids)),
+                    )
+                else:
+                    connection.execute(f"DELETE FROM {quoted}")
+            elif table == "budgets":
+                if task_ids:
+                    marks = placeholders(task_ids)
+                    connection.execute(
+                        f"DELETE FROM {quoted} WHERE (task_id IS NULL OR task_id NOT IN ({marks})) "
+                        f"AND (root_task_id IS NULL OR root_task_id NOT IN ({marks}))",
+                        tuple(sorted(task_ids)) * 2,
+                    )
+                else:
+                    connection.execute(f"DELETE FROM {quoted}")
+            elif table == "runs":
+                if run_ids:
+                    connection.execute(
+                        f"DELETE FROM {quoted} WHERE run_id NOT IN ({placeholders(run_ids)})",
+                        tuple(sorted(run_ids)),
+                    )
+                else:
+                    connection.execute(f"DELETE FROM {quoted}")
+            elif table == "leases":
+                # A copied execution lease is not valid outside its process.
+                connection.execute(f"DELETE FROM {quoted}")
+            else:
+                raise BackupError(f"simulation backup cannot safely scope unowned table: {table}")
+        connection.commit()
+        connection.execute("VACUUM")
+    finally:
+        connection.close()
+
+
+def _simulation_counts(database: Path) -> dict[str, int]:
+    connection = sqlite3.connect(database)
+    try:
+        tables = [
+            str(row[0]) for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+            )
+        ]
+        counts: dict[str, int] = {}
+        for table in tables:
+            if table.startswith("sqlite_"):
+                continue
+            quoted = '"' + table.replace('"', '""') + '"'
+            counts[table] = int(connection.execute(f'SELECT COUNT(*) FROM {quoted}').fetchone()[0])
+        return counts
+    finally:
+        connection.close()
+
+
+def _agent_environment_members(
+    env: Any,
+    prefix: str,
+    files: dict[str, dict[str, Any]],
+    payloads: dict[str, bytes],
+) -> None:
+    """Collect only one project's agent environment, refusing links outside it."""
+
+    root = env.root
+    if not root.exists():
+        return
+    if root.is_symlink() or not root.is_dir():
+        raise BackupError(f"agent environment is not a regular directory: {prefix}")
+    resolved_root = root.resolve()
+    for path in sorted(root.rglob("*")):
+        if path.is_dir():
+            continue
+        if path.is_symlink() or not path.is_file():
+            raise BackupError(f"agent environment contains a link or special file: {prefix}")
+        relative = path.relative_to(root).as_posix()
+        if not relative or not _safe_member(relative):
+            raise BackupError(f"agent environment contains an unsafe path: {prefix}")
+        resolved = path.resolve()
+        if resolved_root not in resolved.parents:
+            raise BackupError(f"agent environment path escapes its root: {prefix}")
+        member = f"{prefix}/{relative}"
+        payload = path.read_bytes()
+        if member in files:
+            raise BackupError(f"duplicate agent environment member: {member}")
+        payloads[member] = payload
+        files[member] = {"sha256": hashlib.sha256(payload).hexdigest(), "size": len(payload)}
 
 
 def create_story_backup(
@@ -801,12 +1116,24 @@ def create_story_backup(
             _scope_snapshot(knowledge_database, store.project_id)
         except StoryStateError as exc:
             raise BackupError(str(exc)) from exc
+        simulation_database: Path | None = None
+        simulation_store_path = store.state_dir / "simulations.sqlite3"
+        if simulation_store_path.is_file():
+            # Initialize additive tables on a throwaway snapshot, never on the source.
+            simulation_database = temporary_path / "simulations.sqlite3"
+            reader = sqlite3.connect(simulation_store_path, timeout=30)
+            writer = sqlite3.connect(simulation_database)
+            try:
+                reader.backup(writer)
+            finally:
+                writer.close()
+                reader.close()
+            _scope_simulation_snapshot(simulation_database, store.project_id)
         goal_members: dict[str, Path] = {}
-        for name, member in (
-            ("goals.sqlite3", "goals/goals.sqlite3"),
-            ("goal_evidence.sqlite3", "goals/evidence.sqlite3"),
-        ):
-            source_goal = notes_root / ".storyide" / name
+        from .vault_storage_registry import backup_domain_pairs
+
+        for name, member in backup_domain_pairs("goals", "goal_evidence"):
+            source_goal = store.state_dir / name
             if source_goal.is_file():
                 scoped_goal = temporary_path / name
                 _scope_goal_snapshot(source_goal, scoped_goal, store.project_id)
@@ -833,6 +1160,33 @@ def create_story_backup(
                 delivery_rows = []
         finally:
             connection.close()
+        agent_payloads: dict[str, bytes] = {}
+        env_root = notes_root / ".storyide"
+        _agent_environment_members(
+            AgentEnvironment(notes_root, "default"),
+            "agent-env/default",
+            files,
+            agent_payloads,
+        )
+        if simulation_database is not None:
+            from .agent_simulations import SimulationStore
+
+            sim_reader = SimulationStore(simulation_database)
+            try:
+                agent_ids = [str(row["agent_id"]) for row in sim_reader.list_agents(store.project_id)]
+            finally:
+                sim_reader.close()
+            for agent_id in sorted(set(agent_ids)):
+                _agent_environment_members(
+                    AgentEnvironment(notes_root, agent_id),
+                    f"agent-env/custom/{agent_id}",
+                    files,
+                    agent_payloads,
+                )
+            files["simulations.sqlite3"] = {
+                "sha256": _digest(simulation_database),
+                "size": simulation_database.stat().st_size,
+            }
         delivery_directory = delivery_root(store.vault_root, store.project_id)
         delivery_filenames: set[str] = set()
         for artifact_id, artifact_format, artifact_path in delivery_rows:
@@ -907,7 +1261,7 @@ def create_story_backup(
         counts = _snapshot_counts(database, agent_database, knowledge_database, store.project_id)
         manifest = {
             "format": "storyide-backup",
-            "backup_format_version": 3,
+            "backup_format_version": 4,
             "schema_name": SCHEMA_NAME,
             "schema_version": SCHEMA_VERSION,
             "agent_schema_version": AgentStore.get_agent_schema_version(store),
@@ -917,6 +1271,10 @@ def create_story_backup(
             # the engine directory remains private runtime state and is not archived.
             "delivery_files": delivery_files,
             "counts": counts,
+            "simulation_counts": (
+                _simulation_counts(simulation_database)
+                if simulation_database is not None else {}
+            ),
             # Which tables this backup claims to have counted. Without it, "the manifest
             # says nothing about that table" means either "an older program could not
             # have known it" or "someone deleted the line", and the restore gate has to
@@ -929,19 +1287,32 @@ def create_story_backup(
             archive.write(database, "story.sqlite3")
             archive.write(agent_database, "agent.sqlite3")
             archive.write(knowledge_database, "knowledge.sqlite3")
+            if simulation_database is not None:
+                archive.write(simulation_database, "simulations.sqlite3")
             for member, path in goal_members.items():
                 archive.write(path, member)
             for path, member in document_paths:
                 archive.write(path, member)
             for member, payload in delivery_payloads.items():
                 archive.writestr(member, payload)
+            for member, payload in agent_payloads.items():
+                temporary_member = temporary_path / "agent-env.zip-member"
+                temporary_member.write_bytes(payload)
+                archive.write(temporary_member, member)
+                temporary_member.unlink()
             if memory_member in files:
                 archive.write(memory_path, memory_member)
             if project_memory_member in files:
                 archive.write(project_memory_file, project_memory_member)
             if account_memory_member in files:
                 archive.write(account_memory_file, account_memory_member)
-        shutil.copyfile(temporary_zip, destination)
+        staged_dest = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
+        try:
+            shutil.copyfile(temporary_zip, staged_dest)
+            os.replace(staged_dest, destination)
+        except Exception:
+            staged_dest.unlink(missing_ok=True)
+            raise
     return destination
 
 
@@ -985,7 +1356,11 @@ def restore_story_backup(
     try:
         try:
             with zipfile.ZipFile(source, "r") as archive:
-                names = set(archive.namelist())
+                infos = archive.infolist()
+                names_list = [info.filename for info in infos]
+                names = set(names_list)
+                if len(names_list) != len(names):
+                    raise BackupError("backup contains duplicate members")
                 if "manifest.json" not in names or "story.sqlite3" not in names:
                     raise BackupError("backup is missing required members")
                 if any(not _safe_member(name) for name in names):
@@ -1010,7 +1385,7 @@ def restore_story_backup(
                     backup_format_version = int(manifest.get("backup_format_version", 1))
                 except (TypeError, ValueError) as exc:
                     raise BackupError("unsupported backup format") from exc
-                if backup_format_version < 1 or backup_format_version > 3:
+                if backup_format_version < 1 or backup_format_version > 4:
                     raise BackupError("unsupported backup format")
                 has_agent_database = "agent.sqlite3" in names
                 if backup_format_version >= 2 and not has_agent_database:
@@ -1052,13 +1427,27 @@ def restore_story_backup(
                         raise BackupError("backup delivery file map does not match members")
                 elif any(name.startswith("delivery-artifacts/") for name in names):
                     raise BackupError("backup delivery file map is missing")
+                max_restore_bytes = 2 * 1024 * 1024 * 1024
+                total_restored = 0
                 for member in sorted(names - {"manifest.json"}):
                     info = expected_files.get(member) or {}
+                    expected_size = int(info.get("size", -1))
+                    if expected_size < 0 or total_restored + expected_size > max_restore_bytes:
+                        raise BackupError(f"backup member exceeds restore size limit: {member}")
                     output = staging / member
                     output.parent.mkdir(parents=True, exist_ok=True)
+                    written = 0
                     with archive.open(member) as input_stream, output.open("wb") as output_stream:
-                        shutil.copyfileobj(input_stream, output_stream)
-                    if int(info.get("size", -1)) != output.stat().st_size or info.get("sha256") != _digest(output):
+                        while True:
+                            chunk = input_stream.read(64 * 1024)
+                            if not chunk:
+                                break
+                            written += len(chunk)
+                            total_restored += len(chunk)
+                            if written > expected_size or total_restored > max_restore_bytes:
+                                raise BackupError(f"backup member exceeds expected size: {member}")
+                            output_stream.write(chunk)
+                    if expected_size != written or info.get("sha256") != _digest(output):
                         raise BackupError(f"backup checksum mismatch: {member}")
             if has_agent_database:
                 agent_connection = sqlite3.connect(staging / "agent.sqlite3")
@@ -1102,9 +1491,16 @@ def restore_story_backup(
                 staging / "knowledge.sqlite3",
                 restored_root / ".storyide" / "knowledge.sqlite3",
             )
+        has_simulation_database = "simulations.sqlite3" in names
+        if has_simulation_database:
+            shutil.copy2(
+                staging / "simulations.sqlite3",
+                restored_root / ".storyide" / "simulations.sqlite3",
+            )
+        from .vault_storage_registry import backup_domain_pairs as _backup_domain_pairs
+
         for member, target_name in (
-            ("goals/goals.sqlite3", "goals.sqlite3"),
-            ("goals/evidence.sqlite3", "goal_evidence.sqlite3"),
+            (member, name) for name, member in _backup_domain_pairs("goals", "goal_evidence")
         ):
             if (staging / member).is_file():
                 shutil.copy2(staging / member, restored_root / ".storyide" / target_name)
@@ -1114,6 +1510,38 @@ def restore_story_backup(
                 output = restored_root / relative
                 output.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(document, output)
+        if has_simulation_database:
+            from .agent_simulations import SimulationStore
+
+            simulation_counts = manifest.get("simulation_counts")
+            if not isinstance(simulation_counts, dict) or not simulation_counts:
+                raise BackupError("backup simulation database has no row counts")
+            restored_simulation = restored_root / ".storyide" / "simulations.sqlite3"
+            if _simulation_counts(restored_simulation) != simulation_counts:
+                raise BackupError("restored simulation state counts do not match manifest")
+        restored_notes = (
+            restored_root if project_id == "default"
+            else restored_root / ".storyide" / "projects" / project_id / "notes"
+        )
+        for member in sorted(names):
+            if member.startswith("agent-env/default/"):
+                relative = member[len("agent-env/default/"):]
+                output = restored_notes / ".storyide" / "agent" / relative
+            elif member.startswith("agent-env/custom/"):
+                rest = member[len("agent-env/custom/"):]
+                agent_id, separator, relative = rest.partition("/")
+                if not separator or not relative:
+                    raise BackupError("backup agent environment member is invalid")
+                from .agent_environment import sanitize_agent_id
+                try:
+                    sanitize_agent_id(agent_id)
+                except ValueError as exc:
+                    raise BackupError("backup agent environment identifier is invalid") from exc
+                output = restored_notes / ".storyide" / "agents" / agent_id / relative
+            else:
+                continue
+            output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(staging / member, output)
         if has_delivery_file_map:
             restored_database = restored_root / ".storyide" / "story.sqlite3"
             connection = sqlite3.connect(restored_database)

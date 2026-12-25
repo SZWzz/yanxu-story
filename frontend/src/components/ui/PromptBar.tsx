@@ -35,6 +35,10 @@ export interface ModelSummary {
   /** 完整模型 id（`provider/model`）；窄栏只显示 `label`，悬停与读屏用这一格。 */
   fullLabel?: string;
   tone: 'ok' | 'warn' | 'error' | 'neutral';
+  /** 还在读取模型配置时显示骨架，不把「读取中」当成最终状态。 */
+  loading?: boolean;
+  /** 窄屏用的短标签；完整标签仍保留给宽屏与读屏。 */
+  shortLabel?: string;
 }
 
 export interface ContextUsage {
@@ -72,6 +76,32 @@ const SUMMARY_TONE: Record<ModelSummary['tone'], string> = {
   error: 'text-red',
   neutral: 'text-ink-3',
 };
+
+function ModelSummaryText({ summary }: { summary: ModelSummary }) {
+  if (summary.loading) {
+    return (
+      <span data-testid="model-summary" role="status" aria-labelledby="composer-model-label" className="min-w-0 flex-1">
+        <span aria-hidden className="block h-2.5 w-24 animate-pulse rounded-chip bg-hover motion-reduce:animate-none" />
+        <span className="sr-only">{summary.label}</span>
+      </span>
+    );
+  }
+  return (
+    <span
+      data-testid="model-summary"
+      role="status"
+      aria-labelledby="composer-model-label"
+      className={cn('min-w-0 flex-1 truncate text-left font-medium', SUMMARY_TONE[summary.tone])}
+    >
+      {summary.shortLabel ? (
+        <>
+          <span className="sm:hidden">{summary.shortLabel}</span>
+          <span className="hidden sm:inline">{summary.label}</span>
+        </>
+      ) : summary.label}
+    </span>
+  );
+}
 
 const LazyModelPickerPopover = lazy(() => import('./ModelPickerPopover'));
 
@@ -326,7 +356,7 @@ export function PromptBar({
     <>
     <div
       className={cn(
-        'flex shrink-0 flex-col gap-2 rounded-window bg-surface p-2.5 shadow-card transition-shadow duration-200 focus-within:shadow-raised',
+        'composer-pill-ring flex shrink-0 flex-col rounded-window',
         draggingFiles && 'ring-2 ring-accent',
       )}
       data-testid="composer"
@@ -350,6 +380,7 @@ export function PromptBar({
         onDropFiles(files);
       }}
     >
+      <div className="flex flex-col gap-2 rounded-window bg-surface p-2">
       {draggingFiles ? (
         <p role="status" className="flex items-center gap-2 rounded-control border border-dashed border-accent bg-accent-tint/60 px-3 py-2 text-ui font-medium text-accent-ink">
           松开即可导入 .md 文档到资料库，或附加 .zip Skill 包
@@ -588,14 +619,7 @@ export function PromptBar({
                     'bg-ink-3': modelSummary.tone === 'neutral',
                   })}
                 />
-                <span
-                  data-testid="model-summary"
-                  role="status"
-                  aria-labelledby="composer-model-label"
-                  className={cn('min-w-0 flex-1 truncate text-left font-medium', SUMMARY_TONE[modelSummary.tone])}
-                >
-                  {modelSummary.label}
-                </span>
+                <ModelSummaryText summary={modelSummary} />
               </span>
               <NavArrowDown className="size-3.5 shrink-0 text-ink-3" aria-hidden />
             </Button>
@@ -631,14 +655,7 @@ export function PromptBar({
                   'bg-ink-3': modelSummary.tone === 'neutral',
                 })}
               />
-              <span
-                data-testid="model-summary"
-                role="status"
-                aria-labelledby="composer-model-label"
-                className={cn('min-w-0 flex-1 truncate text-left font-medium', SUMMARY_TONE[modelSummary.tone])}
-              >
-                {modelSummary.label}
-              </span>
+              <ModelSummaryText summary={modelSummary} />
             </span>
             <NavArrowDown className="size-3.5 shrink-0 text-ink-3" aria-hidden />
           </Button>
@@ -656,26 +673,30 @@ export function PromptBar({
             </Button>
           ) : null}
           <Button
-          variant={onStop ? 'danger' : 'accent'}
+            variant={onStop ? 'danger' : 'quiet'}
             size="sm"
-            className="h-7 rounded-full"
-          onClick={onStop ?? submit}
-          disabled={onStop ? stopping : !canSend}
-          aria-label={onStop
-            ? stopping
-              ? '正在中止当前请求'
-              : '中止当前请求'
-            : undefined}
-          aria-busy={submitting || stopping}
+            className={cn(
+              'h-7 rounded-full px-3',
+              !onStop && 'bg-send text-send-foreground hover:bg-send/90 disabled:bg-hover disabled:text-ink-3',
+            )}
+            onClick={onStop ?? submit}
+            disabled={onStop ? stopping : !canSend}
+            aria-label={onStop
+              ? stopping
+                ? '正在中止当前请求'
+                : '中止当前请求'
+              : undefined}
+            aria-busy={submitting || stopping}
           >
-          {onStop ? (
-            <>
-              <Square className="size-3" aria-hidden />
-              {stopping ? '中止中' : stopLabel}
-            </>
-          ) : submitting ? '提交中' : retryPending ? '核对并重试原请求' : '发送'}
+            {onStop ? (
+              <>
+                <Square className="size-3" aria-hidden />
+                {stopping ? '中止中' : stopLabel}
+              </>
+            ) : submitting ? '提交中' : retryPending ? '核对并重试原请求' : '发送'}
           </Button>
         </div>
+      </div>
       </div>
     </div>
     {footer ? <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2 px-1 empty:hidden" data-testid="composer-footer">{footer}</div> : null}

@@ -825,17 +825,28 @@ class SkillRuntime:
                 result["required_tool_availability"] = "unknown"
         return result
 
-    def system_prompt_index(self, *, include_project_skills: bool = True) -> str:
+    def system_prompt_index(
+        self,
+        *,
+        include_project_skills: bool = True,
+        allowed_names: Iterable[str] | None = None,
+        disabled_names: Iterable[str] | None = None,
+    ) -> str:
         """拼进系统指令的那份索引。`include_project_skills=False` 时把作者放进这个项目的技能整格摘掉。
 
         DEC-005：项目技能的名字与描述都是作者写的自由文本，没有任何可判挂点 ⇒ 判不动就不进模型输入。
         平台自带的（`source == "builtin"`）不受这一条牵连。
+        同时按智能体级策略（`allowed_names` / `disabled_names`）过滤，避免已禁用的技能仍出现在提示索引里。
         """
         catalog = self.list_skills()
+        allow_set = {str(n).strip() for n in allowed_names if str(n).strip()} if allowed_names is not None else None
+        deny_set = {str(n).strip() for n in disabled_names if str(n).strip()} if disabled_names is not None else set()
         skills = [
             item
             for item in catalog["skills"]
-            if include_project_skills or str(item.get("source") or "") != "project"
+            if (include_project_skills or str(item.get("source") or "") != "project")
+            and str(item.get("name") or "") not in deny_set
+            and (allow_set is None or str(item.get("name") or "") in allow_set)
         ]
         if not skills:
             return ""

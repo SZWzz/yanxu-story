@@ -180,7 +180,7 @@ export function graphMotionDuration(duration: number): number {
 }
 
 export function GraphLegend() {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   return (
     <div
       data-testid="graph-legend"
@@ -254,7 +254,7 @@ export function GraphCanvasControls({ onResetLayout }: { onResetLayout: () => vo
     <div
       role="group"
       aria-label="画布缩放与布局"
-      className="absolute bottom-3 left-3 z-10 flex items-center gap-1 rounded-control border border-line bg-surface/95 p-1 shadow-card backdrop-blur"
+      className="absolute bottom-3 left-3 z-10 flex items-center gap-1 rounded-control bg-surface/95 p-1 shadow-card backdrop-blur"
     >
       <Button size="xs" variant="ghost" className="pointer-coarse:min-h-11" aria-label="放大图谱" title="放大" onClick={() => { void zoomIn({ duration: graphMotionDuration(140) }); }}>
         +

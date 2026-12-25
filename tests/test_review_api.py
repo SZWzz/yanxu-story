@@ -35,7 +35,7 @@ def test_review_and_backup_routes_use_the_same_story_project_boundary(monkeypatc
     assert committed.status_code == 200
     assert committed.json()["commit"]["id"]
 
-    backup_path = tmp_path / "backups" / "alpha.zip"
+    backup_path = tmp_path / ".storyide" / "backups" / "alpha.zip"
     backup = client.post(
         "/api/story/backups?project_id=alpha",
         json={"path": str(backup_path)},

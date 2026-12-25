@@ -261,7 +261,7 @@ export function StoryGraphPanel({
                 return (
                   <g key={row.id}>
                     <line x1={x1} y1={source.y} x2={x2} y2={target.y} stroke="var(--line-strong)" strokeWidth="1.5" />
-                    <text x={(x1 + x2) / 2} y={(source.y + target.y) / 2 - 5} textAnchor="middle" fill="var(--ink-2)" fontSize="11">
+                    <text x={(x1 + x2) / 2} y={(source.y + target.y) / 2 - 5} textAnchor="middle" fill="var(--ink-2)" fontSize="12">
                       {shortLabel(row.label || row.type, 14)}
                     </text>
                   </g>

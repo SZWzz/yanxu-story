@@ -73,9 +73,9 @@ test('390px 交付问题章节有可读宽度，操作完整落在容器内', as
 test('390px 路由模式四项都在控件边界内，切分组保留项目草稿', async ({ page }) => {
   await open(page); await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: '设置', exact: true }).click();
-  await settingsGroup(page, '项目');
+  await settingsGroup(page, '项目与工作区');
   await page.getByLabel('项目名字', { exact: true }).fill('未保存书名');
-  await settingsGroup(page, 'Agent 行为');
+  await settingsGroup(page, 'Agent 与技能');
   const group = page.getByRole('tablist', { name: '工具路由模式' });
   await expect(group).toBeVisible();
   const rect = await group.boundingBox();
@@ -83,7 +83,7 @@ test('390px 路由模式四项都在控件边界内，切分组保留项目草�
     const r = await tab.boundingBox(); expect(r!.x).toBeGreaterThanOrEqual(rect!.x);
     expect(r!.x + r!.width).toBeLessThanOrEqual(rect!.x + rect!.width + 1);
   }
-  await settingsGroup(page, '项目');
+  await settingsGroup(page, '项目与工作区');
   await expect(page.getByLabel('项目名字', { exact: true })).toHaveValue('未保存书名');
 });
 

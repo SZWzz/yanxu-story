@@ -24,16 +24,17 @@ const LONG_FILE = '第三十九章-那些没能一起回来的人的名字与未
 
 async function openTask(page: import('@playwright/test').Page, title: string) {
   await page.goto('/');
-  await page.waitForSelector('aside[aria-label="项目与创作任务"]');
+  await page.waitForSelector('[data-testid="app-nav-rail"]');
   const expand = page.getByRole('button', { name: '展开任务侧栏' });
-  if (await expand.count()) {
+  if (await expand.isVisible().catch(() => false)) {
     await expand.click();
     await page.waitForTimeout(400);
   }
+  await page.waitForSelector('aside[aria-label="项目与创作任务"]');
   await page.getByRole('button', { name: new RegExp(title.slice(0, 12)) }).first().click();
   await page.waitForTimeout(500);
   const collapse = page.getByRole('button', { name: '折叠任务侧栏' });
-  if (await collapse.count()) {
+  if (await collapse.isVisible().catch(() => false)) {
     await collapse.click();
     await page.waitForTimeout(400);
   }

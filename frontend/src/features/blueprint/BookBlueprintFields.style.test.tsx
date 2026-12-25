@@ -80,4 +80,20 @@ describe('BookBlueprintFields style compiler', () => {
     expect(await screen.findByTestId('style-compiler-preview')).toBeTruthy();
     expect(screen.getByTestId('style-compiler-preview').textContent).toContain('148 tokens');
   });
+
+  it('provides quick section navigation to jump between core fields and style isolation', () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    render(
+      <BookBlueprintFields
+        projectId="alpha"
+        content={emptyBook()}
+        onChange={vi.fn()}
+      />,
+    );
+
+    const styleJump = screen.getByRole('button', { name: '文风与拆书' });
+    fireEvent.click(styleJump);
+    expect(scrollIntoView).toHaveBeenCalled();
+  });
 });

@@ -68,7 +68,7 @@ const status = {
 
 function windowBackground() {
   const dark = status.theme === 'dark' || (!status.theme || status.theme === 'system') && nativeTheme?.shouldUseDarkColors;
-  return dark ? '#1b2020' : '#f5f8f8';
+  return dark ? '#14141A' : '#F0F1F5';
 }
 
 function setTheme(theme) {
@@ -162,13 +162,14 @@ function wireWindow(window) {
 
 function createWindow() {
   const window = new BrowserWindow({
-    width: 1280,
-    height: 860,
+    width: 1360,
+    height: 880,
     minWidth: 440,
     minHeight: 520,
     show: !IS_SMOKE,
     backgroundColor: windowBackground(),
     title: 'Yanxu Story',
+    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' } : {}),
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

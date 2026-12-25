@@ -127,8 +127,8 @@ test('图谱打开资料的深链在资料面异步挂载后仍选中指定条�
   await workspaceNav.getByRole('button', { name: '图谱', exact: true }).click();
   const graph = page.getByRole('region', { name: '图谱工作面' });
   await expect(graph.getByRole('button', { name: entityName, exact: true })).toBeVisible({ timeout: 10_000 });
-  // 共享 vault 里节点多、画布铺得开：不先适配，节点可能落在可视区之外（画布 overflow:hidden）。
-  await graph.getByRole('button', { name: '适配画布' }).click();
+  // 共享 vault 里节点多，切到清单选择节点避免画布节点位置变化导致命中偏差。
+  await graph.getByRole('radio', { name: '清单', exact: true }).click();
   await graph.getByRole('button', { name: entityName, exact: true }).click();
   await graph.getByRole('button', { name: '打开资料', exact: true }).click();
 
@@ -138,12 +138,12 @@ test('图谱打开资料的深链在资料面异步挂载后仍选中指定条�
   await expect(storyPanel.getByRole('heading', { name: entityName, exact: true })).toBeVisible();
 });
 
-test('创作起步的资料盘点入口进入工作流资料面', async ({ page }) => {
+test('创作起步的资料盘点入口进入版本管理提案与盘点工作流', async ({ page }) => {
   await openDefaultWorkspace(page);
   await page.getByRole('button', { name: '启动工作流：资料全量盘点', exact: true }).click();
-  const storyPanel = page.getByTestId('story-panel');
-  await expect(storyPanel).toBeVisible({ timeout: 10_000 });
-  await expect(storyPanel.getByRole('heading', { name: '工作流', exact: true })).toBeVisible();
+  const versionPane = page.getByTestId('version-workspace');
+  await expect(versionPane).toBeVisible({ timeout: 10_000 });
+  await expect(versionPane.getByRole('region', { name: '资料维护工作流' })).toBeVisible({ timeout: 10_000 });
 });
 
 const featureFailures = [

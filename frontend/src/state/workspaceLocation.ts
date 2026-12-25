@@ -13,7 +13,7 @@ import type { WorkspaceSection } from '../domain/workspace';
 export const WORKSPACE_LOCATION_KEY = 'storyide:workspace-location';
 export const WORKSPACE_LOCATION_VERSION = 1;
 
-const SECTIONS: readonly WorkspaceSection[] = ['task', 'story', 'graph', 'blueprint', 'delivery'];
+const SECTIONS: readonly WorkspaceSection[] = ['task', 'stage', 'story', 'graph', 'blueprint', 'delivery'];
 
 export interface WorkspaceLocationHint {
   v: typeof WORKSPACE_LOCATION_VERSION;

@@ -38,6 +38,35 @@ beforeEach(() => {
 });
 
 describe('delivery panel', () => {
+  it('points to the generate button when preflight is ready and no file exists yet', async () => {
+    render(<DeliveryPanel projectId="alpha" />);
+    expect(await screen.findByText('还没有生成过交付文件。点击右上角「生成交付文件」开始。')).toBeTruthy();
+  });
+
+  it('offers a generate action inside the empty delivery card', async () => {
+    vi.mocked(createDelivery).mockResolvedValueOnce({ kind: 'refused', message: 'test' } as never);
+    render(<DeliveryPanel projectId="alpha" />);
+    const empty = (await screen.findByText('还没有生成过交付文件。点击右上角「生成交付文件」开始。')).closest('li')!;
+    const button = within(empty).getByRole('button', { name: '生成交付文件' });
+    fireEvent.click(button);
+    await waitFor(() => expect(createDelivery).toHaveBeenCalled());
+  });
+
+  it('shows a delivery preview with the selected chapters and format', async () => {
+    vi.mocked(previewDelivery).mockResolvedValueOnce(preview({
+      chapters: [
+        { id: 'c1', title: '第一章', note_path: '章节/第一章.md', status: 'completed' },
+        { id: 'c2', title: '第二章', note_path: '章节/第二章.md', status: 'completed' },
+      ],
+    }) as never);
+    render(<DeliveryPanel projectId="alpha" />);
+    const previewSection = await screen.findByTestId('delivery-preview');
+    expect(previewSection.textContent).toContain('markdown');
+    expect(previewSection.textContent).toContain('2 章');
+    expect(previewSection.textContent).toContain('第一章');
+    expect(previewSection.textContent).toContain('第二章');
+  });
+
   it('用作品名、真实章数和明确时间识别机器命名的历史交付，保留原文件名', async () => {
     const { listDeliveries } = await import('../../services/delivery');
     vi.mocked(listDeliveries).mockResolvedValueOnce({ kind: 'ok', artifacts: [{
@@ -153,7 +182,7 @@ describe('delivery panel', () => {
   it('offers 生成 only after the server’s preflight says ready', async () => {
     render(<DeliveryPanel projectId="alpha" />);
     await waitFor(() => expect(screen.getByTestId('delivery-preflight').textContent).toContain('可以交付：2 章'));
-    expect(screen.getByRole('button', { name: '生成交付文件' }).hasAttribute('disabled')).toBe(false);
+    expect(screen.getByTestId('delivery-generate').hasAttribute('disabled')).toBe(false);
 
     vi.mocked(previewDelivery).mockResolvedValueOnce(
       preview({ status: 'blocked', chapterCount: 0, issues: [{ code: 'no_chapters' }] }) as never,
@@ -164,7 +193,7 @@ describe('delivery panel', () => {
     expect(screen.getByTestId('delivery-preflight').textContent).toContain('预检未通过');
     expect(screen.getByTestId('delivery-issues').textContent).toContain('还没有任何章节');
     // 本仓库没有 jest-dom：直接看真实属性。
-    expect(screen.getByRole('button', { name: '生成交付文件' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByTestId('delivery-generate').hasAttribute('disabled')).toBe(true);
     expect(createDelivery).not.toHaveBeenCalled();
   });
 
@@ -206,7 +235,7 @@ describe('delivery panel', () => {
     await waitFor(() => expect(screen.getByTestId('delivery-preflight')).toBeTruthy());
     vi.mocked(createDelivery).mockResolvedValueOnce({ kind: 'refused', message: 'delivery_blocked' });
 
-    fireEvent.click(screen.getByRole('button', { name: '生成交付文件' }));
+    fireEvent.click(screen.getByTestId('delivery-generate'));
 
     const notice = await screen.findByTestId('delivery-notice');
     expect(notice.textContent).toContain('delivery_blocked');
@@ -266,7 +295,7 @@ describe('delivery panel', () => {
     expect(reminder.textContent).not.toContain('pending_proposals');
     expect(screen.queryByTestId('delivery-issues')).toBeNull();
     expect(screen.getByTestId('delivery-preflight').textContent).toContain('可以交付：2 章');
-    expect(screen.getByRole('button', { name: '生成交付文件' }).hasAttribute('disabled')).toBe(false);
+    expect(screen.getByTestId('delivery-generate').hasAttribute('disabled')).toBe(false);
     fireEvent.click(within(reminder).getByRole('button', { name: '回到任务对话处理提案' }));
     expect(onOpenTask).toHaveBeenCalledTimes(1);
   });
@@ -278,7 +307,7 @@ describe('delivery panel', () => {
     }) as never);
     render(<DeliveryPanel projectId="alpha" />);
 
-    expect(await screen.findByText('还没有生成过交付文件。')).toBeTruthy();
+    expect(await screen.findByText('先处理上面的问题，再生成交付文件。')).toBeTruthy();
   });
 });
 

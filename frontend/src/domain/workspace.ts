@@ -3,6 +3,8 @@ import type { AppConfig } from '../services/config';
 /** The author-facing surface shown in the centre pane. */
 export type WorkspaceSection =
   | 'task'
+  | 'agents'
+  | 'stage'
   | 'story'
   | 'graph'
   | 'blueprint'
@@ -26,6 +28,8 @@ export function pluginSection(pluginId: string, pageId: string): WorkspaceSectio
  */
 export const WORKSPACE_SECTION_LABELS: Record<string, string> = {
   task: '任务',
+  agents: '智能体',
+  stage: '推演剧场',
   story: '故事资料',
   graph: '图谱',
   blueprint: '蓝图',

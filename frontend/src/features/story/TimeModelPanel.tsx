@@ -25,7 +25,13 @@ function positionLabel(positionId: string, byId: ReadonlyMap<string, StoryPositi
   return byId.get(positionId)?.label ?? positionId;
 }
 
-export function TimeModelPanel({ projectId }: { projectId: string }) {
+export function TimeModelPanel({
+  projectId,
+  onSaved,
+}: {
+  projectId: string;
+  onSaved?: () => void;
+}) {
   const [model, setModel] = useState<LoadState>({ kind: 'loading' });
   const [calendarName, setCalendarName] = useState('');
   const [eraName, setEraName] = useState('');
@@ -91,6 +97,7 @@ export function TimeModelPanel({ projectId }: { projectId: string }) {
           ? { ...current, value: { ...current.value, settings: result.settings } }
           : current);
         setNotice(`已保存并记录 Story Commit：${result.commit.id}`);
+        onSaved?.();
       } else if (result.kind === 'unknown-outcome') {
         setNotice(result.detail);
         const refreshed = await fetchStoryTimeModel(projectId);
@@ -124,7 +131,7 @@ export function TimeModelPanel({ projectId }: { projectId: string }) {
               历法、纪元与最小单位。先后关系以显式位置连线为准。
             </p>
           </div>
-          <span className="shrink-0 text-meta text-ink-3">版本 {model.value.settings.revision_id}</span>
+          <span className="shrink-0 rounded-chip bg-inset px-2 py-0.5 font-mono text-meta text-ink-2 numeric">版本 {model.value.settings.revision_id}</span>
         </div>
 
         <div className="mt-4 grid gap-3 md:grid-cols-3">
@@ -171,33 +178,43 @@ export function TimeModelPanel({ projectId }: { projectId: string }) {
       <section aria-labelledby="story-time-positions-title" className="mt-4 rounded-card border border-line bg-surface p-4">
         <div className="flex items-center gap-2">
           <h3 id="story-time-positions-title" className="font-semibold">已登记的故事位置</h3>
-          <span className="text-meta text-ink-3">{positions.length}</span>
+          <span className="rounded-chip bg-inset px-2 py-0.5 font-mono text-meta text-ink-2 numeric">{positions.length}</span>
         </div>
         <p className="mt-1 text-meta text-ink-3">
           Agent 可按你的指示登记位置并连接先后顺序；未连线的位置不会自动排序。
         </p>
         {positions.length ? (
-          <ul className="mt-3 divide-y divide-line">
+          <ul className="mt-3 divide-y divide-line-soft">
             {positions.map((position) => (
-              <li key={position.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2 first:pt-0">
-                <span className="font-medium">{position.label}</span>
-                {position.calendar_label ? <span className="text-meta text-ink-2">{position.calendar_label}</span> : null}
-                {position.ordinal === null ? <span className="text-meta text-ink-3">顺序未定</span> : <span className="text-meta text-ink-3">显式序号 {position.ordinal}</span>}
-                {position.chapter_id ? <span className="ml-auto text-meta text-ink-3">章节 {position.chapter_id}</span> : null}
+              <li key={position.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-2 first:pt-0">
+                <span className="font-medium text-ink">{position.label}</span>
+                {position.calendar_label ? (
+                  <span className="rounded-chip bg-inset px-2 py-0.5 font-mono text-meta text-ink-2">{position.calendar_label}</span>
+                ) : null}
+                {position.ordinal === null ? (
+                  <span className="rounded-chip bg-inset px-2 py-0.5 text-meta text-ink-3">顺序未定</span>
+                ) : (
+                  <span className="rounded-chip bg-accent-tint px-2 py-0.5 font-mono text-meta text-accent-ink numeric">显式序号 {position.ordinal}</span>
+                )}
+                {position.chapter_id ? (
+                  <span className="ml-auto rounded-chip border border-line-soft bg-page px-2 py-0.5 font-mono text-meta text-ink-3">章节 {position.chapter_id}</span>
+                ) : null}
               </li>
             ))}
           </ul>
         ) : <p className="mt-3 text-meta text-ink-3">还没有位置记录。</p>}
         {edges.length ? (
-          <div className="mt-3 border-t border-line pt-3">
-            <h4 className="text-meta font-medium">明确连线</h4>
-            <ul className="mt-1 space-y-1 text-meta text-ink-2">
+          <div className="mt-3 border-t border-line-soft pt-3">
+            <h4 className="text-meta font-semibold text-ink-2">明确连线</h4>
+            <ul className="mt-2 space-y-1 text-meta text-ink-2">
               {edges.map((edge) => (
-                <li key={edge.id}>
-                  {positionLabel(edge.from_position_id, positionsById)}
-                  {edge.kind === 'precedence' ? ' 早于 ' : ' 导致 '}
-                  {positionLabel(edge.to_position_id, positionsById)}
-                  {edge.note ? ` · ${edge.note}` : ''}
+                <li key={edge.id} className="flex flex-wrap items-center gap-1 rounded-control bg-inset/60 px-2 py-1">
+                  <span className="font-medium text-ink">{positionLabel(edge.from_position_id, positionsById)}</span>
+                  <span className={edge.kind === 'precedence' ? 'rounded-chip bg-accent-tint px-1 text-accent-ink' : 'rounded-chip bg-orange-tint px-1 text-orange'}>
+                    {edge.kind === 'precedence' ? '早于 →' : '导致 →'}
+                  </span>
+                  <span className="font-medium text-ink">{positionLabel(edge.to_position_id, positionsById)}</span>
+                  {edge.note ? <span className="text-ink-3">· {edge.note}</span> : null}
                 </li>
               ))}
             </ul>

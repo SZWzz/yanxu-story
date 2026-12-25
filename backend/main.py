@@ -239,7 +239,7 @@ from .bootstrap.runtime import (
     current_runtime,
     set_default_runtime,
 )
-from .licensing_gate import LicenseGateMiddleware
+from .bootstrap.middleware import configure_app_middleware
 from .http.dependencies import (
     api_key_header,
     auth_enabled,
@@ -250,7 +250,8 @@ from .http.dependencies import (
     verify_password,
 )
 from .local_secret import local_session_secret
-from .http.rate_limits import create_limiter, rate_limit
+from .licensing_gate import require_license_for_request
+from .http.rate_limits import rate_limit
 from .http.errors import (
     http_exception_handler,
     narrative_http_error,
@@ -450,6 +451,8 @@ from .http.routers.context import (
     search_story_rag,
 )
 from .http.routers.agent_plans import plan_routes as agent_plans_api_router
+from .http.routers.simulations import simulations_api_router
+from .http.routers.notifications import api_router as notifications_api_router
 from .http.routers.agent import (
     api_router as agent_api_router,
     _agent_project_id,
@@ -561,67 +564,15 @@ app = FastAPI(
 )
 app.state.runtime = _default_runtime
 
-# CORS middleware configuration
-# Use config.yaml to control allowed origins. The default is an explicit list
-# of local development origins so credentialed requests never inherit a
-# wildcard policy.
-allowed_origins = config.get('server', {}).get('allowed_origins', ["http://127.0.0.1:8000"])
-# Starlette swaps the wildcard for the requesting Origin once a cookie is present,
-# so "*" plus credentials would allow credentialed reads from any origin.
-_allow_credentials = "*" not in allowed_origins
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=allowed_origins,
-    allow_credentials=_allow_credentials,
-    allow_methods=["*"],
-    allow_headers=["*"],
+_session_secret = local_session_secret(config)
+allowed_origins = configure_app_middleware(
+    app,
+    config,
+    runtime=_default_runtime,
+    session_secret=_session_secret,
+    auth_required_by_config=_auth_required_by_config,
 )
 logger.info("CORS allowed origins: %s", allowed_origins)
-
-# The vendored libraries are served from here rather than a CDN, so nothing
-# compresses them for us. The threshold leaves small responses alone, where the
-# gzip header would cost more than it saves.
-app.add_middleware(GZipMiddleware, minimum_size=1000)
-
-# 请求耗时日志（2026-11-23 后端审计 P2-1）：uvicorn 的 access log 只记状态码，
-# 不记耗时 —— 线上变慢时无法定位是哪个端点。这条中间件只观察，不改写响应。
-app.add_middleware(RequestTimingMiddleware)
-
-# 买断能力闸门（2026-12-03，P1-T03）：`licensing.enforce` 默认 false，所以这条
-# 中间件在默认配置下是 no-op。放在认证中间件**之前**注册，认证仍是最外层先跑。
-app.add_middleware(LicenseGateMiddleware)
-
-# Session middleware for authentication. When the deployment has no explicit
-# `authentication.secret_key`, a stable local secret is persisted under the user config
-# directory; generating a fresh one per process logs the author out on every restart.
-# Security: Session ID is regenerated after login to prevent session fixation attacks.
-_session_secret = local_session_secret(config)
-app.add_middleware(
-    SessionMiddleware,
-    secret_key=_session_secret,
-    max_age=config.get('authentication', {}).get('session_max_age', 604800),  # 7 days default
-    same_site='lax',  # Prevents CSRF attacks
-    https_only=resolve_cookie_secure(config.get('server', {}), config.get('authentication', {})),
-)
-app.state.session_secret = _session_secret
-# Cookie-authenticated writes must prove their origin; API-key clients are exempt because
-# they never present a browser cookie. Disabled entirely while authentication is off.
-app.add_middleware(
-    CsrfOriginMiddleware,
-    enabled=_auth_required_by_config,
-    allowed_origins=allowed_origins,
-    secret=_session_secret,
-    trusted_proxy=bool(config.get('authentication', {}).get('trusted_proxy', False)),
-)
-app.add_middleware(
-    MachineSurfaceMiddleware,
-    enabled=_auth_required_by_config,
-)
-app.add_middleware(
-    TrustedProxyMiddleware,
-    enabled=bool(config.get('authentication', {}).get('trusted_proxy', False)),
-    secret=str(config.get('authentication', {}).get('proxy_secret') or ''),
-)
 
 # Demo mode - Centralizes all demo-specific restrictions
 # When DEMO_MODE=true, enables rate limiting and other demo protections
@@ -696,11 +647,9 @@ if (_share_origin_raw or '').strip() and not SHARE_PUBLIC_ORIGIN:
 elif SHARE_PUBLIC_ORIGIN:
     logger.info("Share public origin: %s (from %s)", SHARE_PUBLIC_ORIGIN, _share_origin_source)
 
-limiter = create_limiter(enabled=DEMO_MODE)
-app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-if DEMO_MODE:
-    logger.info("DEMO MODE enabled - Rate limiting active")
+limiter = app.state.limiter
+if _default_runtime.rate_limit_enabled:
+    logger.info("Rate limiting active (DEMO_MODE=%s)", DEMO_MODE)
 
 class _PluginManagerCompatibilityProxy:
     """Keep the old module attribute lazy so importing main performs no plugin I/O."""
@@ -816,7 +765,7 @@ app.include_router(identity_public_router)
 # Create API router with authentication dependency applied globally
 api_router = APIRouter(
     prefix="/api",
-    dependencies=[Depends(require_auth)]  # Apply auth to ALL routes in this router
+    dependencies=[Depends(require_auth), Depends(require_license_for_request)],
 )
 
 def get_story_store(project_id: str | None = None) -> StoryStateStore:
@@ -1453,7 +1402,7 @@ async def get_story_word_count(project_id: str | None = None):
     """全书字数：逐章 + 合计 + 目标（2026-11-24 创作者缺失功能 2）。"""
     try:
         context = get_project_context(project_id)
-        return project_word_count(context.story_store, notes_root=context.vault_root)
+        return project_word_count(context.story_store, notes_root=context.notes_root)
     except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
         raise workflow_http_error(exc) from exc
 
@@ -1529,6 +1478,9 @@ api_router.include_router(agent_api_router)
 
 # H50-10：作者计划控制面（默认关闭；config.storage.agent_plans_enabled 为真才提供服务）。
 api_router.include_router(agent_plans_api_router)
+# 0.8.0a1 实验性多 Agent 推演剧场 API。
+api_router.include_router(simulations_api_router)
+api_router.include_router(notifications_api_router)
 
 # YMC01：外部工具（MCP）设置/发现/项目绑定入口。它是作者设置面，不是 Agent 消息入口。
 api_router.include_router(mcp_api_router)
@@ -1740,47 +1692,14 @@ def create_app(snapshot=None) -> FastAPI:
         if getattr(route, "path", "") not in _DOCS_ROUTE_PATHS
     )
     application.exception_handlers.update(app.exception_handlers)
-    allowed_origins = settings.get('server', {}).get(
-        'allowed_origins', ["http://127.0.0.1:8000"]
-    )
-    application.add_middleware(
-        CORSMiddleware,
-        allow_origins=allowed_origins,
-        allow_credentials="*" not in allowed_origins,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-    application.add_middleware(GZipMiddleware, minimum_size=1000)
-    application.add_middleware(LicenseGateMiddleware)
     session_secret = local_session_secret(settings)
-    application.add_middleware(
-        SessionMiddleware,
-        secret_key=session_secret,
-        max_age=settings.get('authentication', {}).get('session_max_age', 604800),
-        same_site='lax',
-        https_only=resolve_cookie_secure(
-            settings.get('server', {}), settings.get('authentication', {})
-        ),
+    configure_app_middleware(
+        application,
+        settings,
+        runtime=runtime,
+        session_secret=session_secret,
+        auth_required_by_config=auth_required_by_config,
     )
-    application.state.session_secret = session_secret
-    application.add_middleware(
-        CsrfOriginMiddleware,
-        enabled=auth_required_by_config,
-        allowed_origins=allowed_origins,
-        secret=session_secret,
-        trusted_proxy=bool(settings.get('authentication', {}).get('trusted_proxy', False)),
-    )
-    application.add_middleware(
-        MachineSurfaceMiddleware,
-        enabled=auth_required_by_config,
-    )
-    application.add_middleware(
-        TrustedProxyMiddleware,
-        enabled=bool(settings.get('authentication', {}).get('trusted_proxy', False)),
-        secret=str(settings.get('authentication', {}).get('proxy_secret') or ''),
-    )
-    application.add_middleware(RuntimeBindingMiddleware, runtime=runtime)
-    application.state.limiter = create_limiter(enabled=runtime.demo_mode)
     application.state.runtime = runtime
     return application
 
@@ -1788,7 +1707,6 @@ def create_app(snapshot=None) -> FastAPI:
 # Assigning the lifespan after all route setup keeps the current module layout
 # intact while replacing deprecated startup decorators with one app lifecycle.
 app.router.lifespan_context = _runtime_lifespan
-app.add_middleware(RuntimeBindingMiddleware, runtime=_default_runtime)
 
 
 if __name__ == "__main__":

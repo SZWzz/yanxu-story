@@ -12,6 +12,8 @@ import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { fetchProviderModels, fetchProviderOptions, type ModelMetadata, type ProviderOption } from '../../services/retrieval';
 import { TEST_LABEL, useSettingsStore, type ModelSettings } from '../../state/settings';
 import { McpSettingsPanel } from './McpSettingsPanel';
+import { ProviderPoolSection } from './ProviderPoolSection';
+import { notifySimulationsChanged } from '../../services/simulations';
 import { CapabilityGate } from '../../components/licensing/CapabilityNotice';
 import { WebSearchSettingsPanel } from './WebSearchSettingsPanel';
 
@@ -433,6 +435,7 @@ export function SettingsPanel({
         } : {}),
         apiKey: '',
       }));
+      notifySimulationsChanged();
     }
   };
 
@@ -463,6 +466,22 @@ export function SettingsPanel({
         inert={section !== 'model'}
         tabIndex={0}
       >
+        {!setupOnly ? (
+          <ProviderPoolSection
+            projectId={projectId}
+            activeProviderId={draft.provider}
+            onSelectProvider={(providerId) => {
+              const found = providerCatalog.providers.find((item) => item.id === providerId);
+              setDraft((current) => ({
+                ...current,
+                provider: providerId,
+                baseUrl: found?.baseUrl ?? current.baseUrl,
+                model: found?.model ?? '',
+                apiKey: '',
+              }));
+            }}
+          />
+        ) : null}
         {!setupOnly ? <header className="flex min-h-8 flex-wrap items-center gap-2">
           <h2 className="text-title font-semibold">模型设置</h2>
           <span className="inline-flex h-[22px] items-center rounded-chip bg-field px-2 text-meta text-ink-2">

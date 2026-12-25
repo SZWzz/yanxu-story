@@ -89,8 +89,10 @@ export function ThreadPayoffSummaryPill({ status }: { status: StoryThreadPayoffS
     <span
       data-testid="thread-payoff-summary"
       className={cn(
-        'ml-auto rounded-full border border-line px-2 py-0.5 text-meta font-medium',
-        status.overdue_count > 0 ? 'bg-inset text-red' : 'bg-inset text-ink-2',
+        'ml-auto inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-meta font-medium numeric',
+        status.overdue_count > 0
+          ? 'border-red/25 bg-red-tint text-red'
+          : 'border-orange/25 bg-orange-tint text-orange',
       )}
     >
       {status.approaching_count} 条临期 · {status.overdue_count} 条超期
@@ -107,16 +109,21 @@ export function ThreadPayoffBadge({
 }) {
   const badge = payoffBadgeText(item, row);
   if (!badge) return null;
+  const urgency = item?.urgency_status;
   return (
     <span
       data-testid={`thread-payoff-badge-${row.id}`}
       className={cn(
-        'shrink-0 rounded-full border border-line px-2 py-0.5 text-meta',
-        item?.urgency_status === 'overdue'
-          ? 'bg-inset text-red'
-          : item?.urgency_status === 'approaching'
-            ? 'bg-inset text-ink'
-            : 'bg-inset text-ink-3',
+        'shrink-0 rounded-full border px-2 py-0.5 text-meta numeric',
+        urgency === 'overdue'
+          ? 'border-red/25 bg-red-tint font-medium text-red'
+          : urgency === 'approaching'
+            ? 'border-orange/25 bg-orange-tint font-medium text-orange'
+            : urgency === 'settled'
+              ? 'border-green/25 bg-green-tint text-green'
+              : urgency === 'on_track'
+                ? 'border-accent-ring bg-accent-tint text-accent-ink'
+                : 'border-line bg-inset text-ink-3',
       )}
     >
       {badge}

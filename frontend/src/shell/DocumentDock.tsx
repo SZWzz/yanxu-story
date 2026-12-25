@@ -9,7 +9,7 @@ import { useWritingPreferences } from '../state/writingPreferences';
 import { RemoteChange } from '../components/editor/RemoteChange';
 import { DocumentTree } from '../components/tree/DocumentTree';
 import { Button as HeroButton, ToggleButton } from '@heroui/react';
-import { ArrowLeft, EditPencil, Expand, Eye, FloppyDisk, LayoutLeft, LayoutRight, List, MoreHoriz, Page, SidebarCollapse, SidebarExpand, Xmark } from 'iconoir-react';
+import { ArrowLeft, BookStack, ChatBubble, Delivery, GraphUp, Group, User, Collapse, Compass, EditPencil, Expand, ExpandLines, Eye, FloppyDisk, LayoutLeft, LayoutRight, List, MoreHoriz, NavArrowDown, NavArrowLeft, NavArrowRight, Page, Search, SidebarCollapse, SidebarExpand, Xmark } from 'iconoir-react';
 import { WorkspaceEmptyState } from '../components/ui/WorkspaceEmptyState';
 import { mediaUrl } from '../domain/preview';
 import { shouldOverlayDockTree } from '../domain/layout';
@@ -24,6 +24,8 @@ import { fetchWordCount } from '../services/delivery';
 import { useOpenPathRequest } from './useOpenRequest';
 import { useTreeStore } from '../state/tree';
 import { ChapterStatusAction } from '../features/chapters/ChapterStatusAction';
+import { ChapterPrewriteChecklistDrawer } from '../features/writing/ChapterPrewriteChecklistDrawer';
+import type { DockSection, DockView } from './DockedSectionPanel';
 
 type ChapterContractGoal = { id: string; text: string };
 
@@ -100,8 +102,49 @@ export function DocumentDock({
   onToggleFocus,
   onReturnWriting,
   onQuickOpen,
+  onOpenStoryTarget,
+  onOpenDockSection,
+  showStartPage = false,
+  startTabOpen = showStartPage,
+  documentsTabOpen = !showStartPage,
+  onOpenDocumentsWorkspace,
+  dockPanels = [],
+  dockView = 'documents',
+  onSelectDockView,
+  onSelectDocumentsTab,
+  onShowStartPage,
+  onCloseDocumentsTab,
+  onCloseDockPanel,
+  onPopOutDockPanel,
+  dockSectionLabelOf,
+  showDocumentsContent = true,
 }: {
+  /** 「开始」页里的“在右侧打开”入口：把对应页面停靠进右侧坞。 */
+  onOpenDockSection?: (section: DockStartSection, face?: 'threads' | 'entities') => void;
+  /** 右侧顶部按钮打开的是「开始」页；左侧导航/文稿入口打开的是原本文稿工作区。 */
+  showStartPage?: boolean;
+  /** 开始标签是否已打开；默认跟随 showStartPage。 */
+  startTabOpen?: boolean;
+  /** 文稿标签是否已打开；默认在非开始页时打开。 */
+  documentsTabOpen?: boolean;
+  /** 开始页的「文稿」入口：切回原本文稿工作区。 */
+  onOpenDocumentsWorkspace?: () => void;
+  /** 右侧坞里已停靠的分区页面；与文稿共用同一条顶层标签栏。 */
+  dockPanels?: readonly DockSection[];
+  dockView?: DockView;
+  onSelectDockView?: (view: DockView) => void;
+  /** 点击顶层「文稿」标签：切回原本文稿工作区。 */
+  onSelectDocumentsTab?: () => void;
+  onShowStartPage?: () => void;
+  /** 关闭顶层「文稿」标签：只移除这个标签，不收起整个右侧 Dock。 */
+  onCloseDocumentsTab?: () => void;
+  onCloseDockPanel?: (section: DockSection) => void;
+  onPopOutDockPanel?: (section: DockSection) => void;
+  dockSectionLabelOf?: (section: DockSection) => string;
+  /** 分区页面激活时，文稿 Dock 只保留顶层标签栏，不渲染文稿内容。 */
+  showDocumentsContent?: boolean;
   onQuickOpen?: () => void;
+  onOpenStoryTarget?: (target: 'threads' | 'entities') => void;
   onReturnWriting?: () => void;
   focused?: boolean;
   onToggleFocus?: () => void;
@@ -226,8 +269,9 @@ export function DocumentDock({
     onToggleFocus?.();
     requestAnimationFrame(() => dockRef.current?.querySelector<HTMLElement>('.cm-content')?.focus());
   }, [onToggleFocus]);
+  const onStartPage = showDocumentsContent && showStartPage;
   useEffect(() => {
-    if (!focused) return;
+    if (!focused || onStartPage) return;
     const exit = (event: KeyboardEvent) => {
       const overlay = Array.from(document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open], .cm-search')).some(node => !node.closest('[hidden], [inert]') && getComputedStyle(node).display !== 'none');
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || chapterMenu.current?.open || overlay) return;
@@ -237,7 +281,7 @@ export function DocumentDock({
     };
     window.addEventListener('keydown', exit, true);
     return () => window.removeEventListener('keydown', exit, true);
-  }, [focused, toggleFocus]);
+  }, [focused, onStartPage, toggleFocus]);
   useEffect(() => {
     const closeOutside = (event: PointerEvent) => {
       const menu = chapterMenu.current;
@@ -251,7 +295,7 @@ export function DocumentDock({
    * 覆盖层态的文件树是一层浮起来的抽屉，必须有出口：Escape 关、Tab 不逃到背后页面。
    * 并排态（`narrow === false`）不挂这些监听 —— 那时树是版面的一部分，不是浮层。
    */
-  const treeOverlayOpen = narrow && !treeCollapsed && !focused;
+  const treeOverlayOpen = narrow && !treeCollapsed && !focused && !onStartPage;
   const treePanelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!treeOverlayOpen) return;
@@ -558,6 +602,11 @@ export function DocumentDock({
   };
 
   const stats = useMemo(() => textStats(active?.draft ?? ''), [active?.draft]);
+  const activeTitle = active
+    ? chapterForActive?.title || active.path.split('/').pop()?.replace(/\.md$/i, '') || active.path
+    : '';
+  const saveNeedsAttention = saveState?.phase === 'unknown' || saveState?.phase === 'blocked' || saveState?.phase === 'retrying';
+  const canManualSave = Boolean(active && (active.dirty || saveNeedsAttention));
 
   /**
    * 今日字数：只在"当前文稿的字数"变化时记一笔。基线按文稿分开，所以切章不会把
@@ -573,6 +622,73 @@ export function DocumentDock({
         : recorded.progress;
     });
   }, [activeDocumentId, stats.words]);
+  const dockStyle = { '--manuscript-size': `${readingPreferences.fontSize}px`, '--manuscript-leading': readingPreferences.lineHeight, '--reading-max': `${readingPreferences.width}px` } as CSSProperties;
+  const dockTabs = (
+    <DocumentDockTabs
+      documents={scopedDocuments}
+      titles={chapterByPath}
+      activeDocumentId={activeDocumentId}
+      startPageActive={onStartPage}
+      startTabOpen={startTabOpen}
+      documentsTabOpen={documentsTabOpen}
+      dockPanels={dockPanels}
+      dockView={dockView}
+      onSelectDockView={onSelectDockView}
+      onSelectDocumentsTab={onSelectDocumentsTab}
+      onShowStartPage={onShowStartPage}
+      onCloseDocumentsTab={onCloseDocumentsTab ?? onClose}
+      onCloseDockPanel={onCloseDockPanel}
+      onPopOutDockPanel={onPopOutDockPanel}
+      dockSectionLabelOf={dockSectionLabelOf}
+      maximized={maximized}
+      onSelect={setActive}
+      onClose={closeDocument}
+      onCloseWorkspace={onClose}
+      onToggleMaximize={onToggleMaximize}
+      dockSide={dockSide}
+      onToggleDockSide={onToggleDockSide}
+      dockSideHint={dockSideHint}
+      dockSideLockedReason={dockSideLockedReason}
+    />
+  );
+
+  if (!showDocumentsContent) {
+    return (
+      <section
+        id="document-panel"
+        ref={dockRef}
+        aria-label="文稿工作区"
+        data-focus-mode="false"
+        style={dockStyle}
+        className="@container relative flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden border-l border-line bg-page text-ink"
+      >
+        {!focused ? dockTabs : null}
+      </section>
+    );
+  }
+
+  // 右侧顶部按钮在无文稿时打开顶层「开始」页；左侧导航/文稿入口
+  // 仍走下面的原本文稿工作区（页头、工具条、目录树、纸张卡片）。
+  if (onStartPage) {
+    return (
+      <section
+        id="document-panel"
+        ref={dockRef}
+        aria-label="文稿工作区"
+        data-focus-mode="false"
+        style={dockStyle}
+        className="@container relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden border-l border-line bg-page text-ink"
+      >
+        {dockTabs}
+        <DocumentStartGuide
+          onOpenDocumentsWorkspace={onOpenDocumentsWorkspace}
+          onSearch={onQuickOpen}
+          onOpenStoryTarget={onOpenStoryTarget}
+          onOpenDockSection={onOpenDockSection}
+        />
+      </section>
+    );
+  }
 
   return (
     <section
@@ -580,10 +696,12 @@ export function DocumentDock({
       ref={dockRef}
       aria-label="文稿工作区"
       data-focus-mode={focused ? 'true' : 'false'}
-      style={{ '--manuscript-size': `${readingPreferences.fontSize}px`, '--manuscript-leading': readingPreferences.lineHeight, '--reading-max': `${readingPreferences.width}px` } as CSSProperties}
-      className="@container relative flex h-full min-h-0 min-w-0 flex-col gap-3 overflow-hidden rounded-window bg-page-v2 p-3 text-ink shadow-figma-workspace md:p-4"
+      style={dockStyle}
+      className="@container relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden border-l border-line bg-page text-ink"
     >
-      <header className="flex min-h-8 shrink-0 flex-wrap items-center gap-2">
+      {!focused ? dockTabs : null}
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3 md:p-4">
+      <header className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-line-soft pb-2">
 
         <ToggleButton
           variant="ghost"
@@ -599,60 +717,127 @@ export function DocumentDock({
           <SidebarExpand className={treeCollapsed ? 'size-4' : 'size-4 hidden'} aria-hidden />
           <SidebarCollapse className={treeCollapsed ? 'size-4 hidden' : 'size-4'} aria-hidden />
         </ToggleButton>
-        <h2 className="text-title font-semibold">文稿</h2>
-        {focused ? <span className="text-meta text-ink-3">专注</span> : null}
+        {focused ? (
+          <h2 className="min-w-0 truncate text-ui font-medium text-ink-2" title={active ? activeTitle : undefined}>
+            {active ? activeTitle : '文稿'}
+          </h2>
+        ) : null}
+        {focused ? <span className="shrink-0 text-meta text-ink-3">专注</span> : null}
         {onReturnWriting ? <HeroButton variant="ghost" size="sm" onPress={onReturnWriting} aria-label="返回写作文稿" className="min-h-11! text-ui! sm:min-h-8!">返回写作</HeroButton> : null}
         <div role="group" aria-label="文稿操作" className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
-          <div className="flex items-center gap-2">
-          <ToggleButton
-            variant="ghost"
-            size="sm"
-            className={cn(toolbarActionClass, 'border border-line bg-field text-ink-2 hover:bg-hover')}
-            onChange={setPreview}
-            isSelected={preview}
-            isDisabled={!active}
-          >
-            {preview ? <EditPencil className="size-4 shrink-0" aria-hidden /> : <Eye className="size-4 shrink-0" aria-hidden />}
-            <span>{preview ? '编辑' : '预览'}</span>
-          </ToggleButton>
-          {/* 自动保存一直开着（底部状态栏写着「已同步」/「保存中」）。这一颗是手动
-              兜底，不该占主按钮的位置——主按钮给人一种"不点就不存"的错觉。 */}
-          <HeroButton
-            className={toolbarActionClass}
-            variant="tertiary"
-            size="sm"
-            onPress={() => void saveNow()}
-            isDisabled={!active}
-          >
-            <FloppyDisk className="size-4 shrink-0" aria-hidden /><span>保存</span>
-          </HeroButton>
-          </div>
-          <div role="group" aria-label="文稿布局" className="flex items-center gap-1 border-l border-line pl-2">
-          {/* 窄屏工具条只有一行，放不下这一颗；那里改从「文稿更多选项」里开。 */}
-          <ToggleButton
-            variant="ghost"
-            size="sm"
-            className={cn(toolbarIconClass, 'hidden! sm:inline-flex!')}
-            aria-label="文档大纲"
-            isSelected={outlineOpen}
-            isDisabled={!active || outlineEntries.length === 0}
-            onChange={() => setOutlineOpen((open) => !open)}
-          >
-            <List className="size-4" aria-hidden />
-          </ToggleButton>
-          <span className="inline-flex" title={focused ? '退出专注写作（Esc）' : maximized ? '返回任务，保留当前文稿' : '放大文稿'}>
-          <ToggleButton className={toolbarIconClass} variant="ghost" size="sm" onChange={focused ? toggleFocus : onToggleMaximize} isSelected={focused || maximized} aria-label={focused ? '退出专注' : maximized ? '返回任务' : '放大'}>
-            {maximized ? <ArrowLeft className="size-4" aria-hidden /> : <Expand className="size-4" aria-hidden />}
-          </ToggleButton>
-          </span>
+          {focused ? (
+            <>
+              <span
+                role="status"
+                data-testid="focus-save-status"
+                className="flex items-center gap-2 font-mono text-meta text-ink-3"
+              >
+                <span>{active ? savePhaseText(active.dirty, saveState) : '未打开文稿'}</span>
+                {feedback ? (
+                  <span
+                    className={cn(
+                      feedback.tone === 'ok' && 'text-green',
+                      feedback.tone === 'warn' && 'text-orange',
+                      feedback.tone === 'error' && 'text-red',
+                    )}
+                  >
+                    {feedback.text}
+                  </span>
+                ) : null}
+              </span>
+              <span className="inline-flex" title="退出专注写作（Esc）">
+                <HeroButton
+                  className={cn(toolbarActionClass, 'border border-line bg-field text-ink-2 hover:bg-hover')}
+                  variant="ghost"
+                  size="sm"
+                  aria-label="退出专注"
+                  onPress={toggleFocus}
+                >
+                  <Collapse className="size-4 shrink-0" aria-hidden />
+                  <span>退出专注</span>
+                </HeroButton>
+              </span>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center gap-2">
+                <ToggleButton
+                  variant="ghost"
+                  size="sm"
+                  className={cn(toolbarActionClass, 'border border-line bg-field text-ink-2 hover:bg-hover')}
+                  onChange={setPreview}
+                  isSelected={preview}
+                  isDisabled={!active}
+                >
+                  {preview ? <EditPencil className="size-4 shrink-0" aria-hidden /> : <Eye className="size-4 shrink-0" aria-hidden />}
+                  <span>{preview ? '编辑' : '预览'}</span>
+                </ToggleButton>
+                {/* 自动保存一直开着（底部状态栏写着「已同步」/「保存中」）。这一颗是手动
+                    兜底，已同步且无异常状态时弱化并禁用，避免给人一种"不点就不存"的错觉。 */}
+                <span
+                  className="inline-flex"
+                  title={
+                    !active
+                      ? '未打开文稿'
+                      : saveNeedsAttention
+                        ? '当前保存状态需要确认'
+                        : active.dirty
+                          ? '手动保存当前修改（⌘/Ctrl+S）'
+                          : '已同步；自动保存已开启'
+                  }
+                >
+                  <HeroButton
+                    className={cn(toolbarActionClass, !canManualSave && 'text-ink-3! opacity-60!')}
+                    variant="tertiary"
+                    size="sm"
+                    onPress={() => void saveNow()}
+                    isDisabled={!canManualSave}
+                  >
+                    <FloppyDisk className="size-4 shrink-0" aria-hidden /><span>保存</span>
+                  </HeroButton>
+                </span>
+              </div>
+              <div role="group" aria-label="文稿布局" className="flex items-center gap-1 border-l border-line pl-2">
+                {/* 窄屏工具条只有一行，放不下大纲和专注；那里改从「文稿更多选项」里开。 */}
+                <ToggleButton
+                  variant="ghost"
+                  size="sm"
+                  className={cn(toolbarIconClass, 'hidden! sm:inline-flex!')}
+                  aria-label="文档大纲"
+                  isSelected={outlineOpen}
+                  isDisabled={!active || outlineEntries.length === 0}
+                  onChange={() => setOutlineOpen((open) => !open)}
+                >
+                  <List className="size-4" aria-hidden />
+                </ToggleButton>
+                {onToggleFocus ? (
+                  <span className="hidden sm:inline-flex" title="专注写作（仅保留正文、保存状态与退出）">
+                    <ToggleButton
+                      variant="ghost"
+                      size="sm"
+                      className={cn(toolbarActionClass, 'text-ink-2! hover:bg-hover')}
+                      aria-label="专注写作"
+                      isSelected={false}
+                      isDisabled={!active}
+                      onChange={toggleFocus}
+                    >
+                      <ExpandLines className="size-4 shrink-0" aria-hidden />
+                      <span>专注</span>
+                    </ToggleButton>
+                  </span>
+                ) : null}
+              </div>
+            </>
+          )}
+          <div className="flex items-center gap-1">
           <details ref={chapterMenu} className="relative" onKeyDown={(event) => {
             if (event.key === 'Escape') { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); event.stopPropagation(); }
           }}>
             <summary role="button" aria-label="文稿更多选项" title="文稿更多选项" className="flex size-11 sm:size-8 cursor-pointer list-none items-center justify-center rounded-control text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [&::-webkit-details-marker]:hidden"><MoreHoriz className="size-4" aria-hidden /></summary>
-            <div className="absolute top-full right-0 z-30 mt-2 flex max-h-[calc(100dvh-160px)] w-64 max-w-[calc(100vw-80px)] flex-col items-stretch gap-1 overflow-y-auto overscroll-contain rounded-card border border-line bg-surface p-2 shadow-overlay [&>button]:h-auto [&>button]:min-h-11 [&>button]:w-full [&>button]:justify-start [&>button]:whitespace-normal [&>button]:py-2">
+            <div className="absolute top-full right-0 z-30 mt-2 flex max-h-[calc(100dvh-160px)] w-64 max-w-[calc(100vw-80px)] flex-col items-stretch gap-1 overflow-y-auto overscroll-contain rounded-card bg-surface p-2 shadow-overlay [&>button]:h-auto [&>button]:min-h-11 [&>button]:w-full [&>button]:justify-start [&>button]:whitespace-normal [&>button]:py-2">
           <p className="px-2 text-meta text-ink-3">阅读与布局</p>
           {onQuickOpen ? <HeroButton variant="ghost" size="sm" onPress={() => { if (chapterMenu.current) chapterMenu.current.open = false; onQuickOpen(); }} className="flex! min-h-11! w-full! justify-start! px-2! text-ui!">搜索与跳转</HeroButton> : null}
-          {onToggleFocus ? <HeroButton variant="ghost" size="sm" isDisabled={!active} onPress={toggleFocus} className="flex! min-h-11! w-full! justify-start! px-2! text-ui!">{focused ? '退出专注写作' : '专注写作'}</HeroButton> : null}
+          {onToggleFocus ? <HeroButton variant="ghost" size="sm" isDisabled={!active} onPress={toggleFocus} className="flex! sm:hidden! min-h-11! w-full! justify-start! px-2! text-ui!">{focused ? '退出专注写作' : '专注写作'}</HeroButton> : null}
           <ToggleButton
             variant="ghost"
             size="sm"
@@ -667,22 +852,6 @@ export function DocumentDock({
           <ToggleButton variant="ghost" size="sm" isSelected={showLineNumbers} onChange={setShowLineNumbers} className="flex! min-h-11! w-full! items-center! justify-start! gap-2! rounded-control! px-2! text-ui! font-normal!">
             <span aria-hidden className="inline-flex size-4 shrink-0 items-center justify-center rounded-chip border border-line-strong text-accent-ink">{showLineNumbers ? '✓' : ''}</span><span>显示行号</span>
           </ToggleButton>
-        <span className="block" title={dockSideHint}>
-          <ToggleButton
-            variant="ghost"
-            size="sm"
-            aria-label="文稿栏停靠方向"
-            aria-description={dockSideHint}
-            isSelected={dockSide === 'left'}
-            isDisabled={dockSideLockedReason !== null || onToggleDockSide === undefined}
-            onChange={() => onToggleDockSide?.()}
-            className="flex! h-auto! min-h-11! w-full! items-center! justify-start! gap-2! rounded-control! bg-transparent! px-2! py-2! text-ui! text-ink-2 shadow-none hover:bg-hover"
-          >
-            {dockSide === 'left' ? <LayoutLeft className="size-4" aria-hidden /> : <LayoutRight className="size-4" aria-hidden />}
-            停靠在{dockSide === 'left' ? '左侧' : '右侧'}
-          </ToggleButton>
-        </span>
-          {dockSideLockedReason ? <p className="px-2 pb-2 text-meta text-ink-3">仅并排显示时可调整停靠方向。</p> : null}
           {chapterForActive ? <p className="border-t border-line-soft px-2 pt-2 text-meta text-ink-3">本章操作</p> : null}
           {onOpenBlueprint && chapterForActive ? (
             <HeroButton
@@ -723,22 +892,9 @@ export function DocumentDock({
           {chapterForActive ? <ChapterStatusAction projectId={projectId} chapterId={chapterForActive.id} status={chapterForActive.status} onChanged={() => setChapterStatusEpoch((value) => value + 1)} /> : null}
             </div>
           </details>
-          <span className="inline-flex" title="收起文稿，保留草稿">
-          <HeroButton className={toolbarIconClass} variant="ghost" size="sm" onPress={onClose} aria-label="收起文稿工作区">
-            <Xmark className="size-4" aria-hidden />
-          </HeroButton>
-          </span>
           </div>
         </div>
       </header>
-
-      {!focused ? <DocumentTabs
-        documents={scopedDocuments}
-        titles={chapterByPath}
-        activeDocumentId={activeDocumentId}
-        onSelect={setActive}
-        onClose={closeDocument}
-      /> : null}
 
       <RemoteChange documentId={active?.documentId ?? null} onRecheck={() => void recheckRemote()} />
 
@@ -792,7 +948,7 @@ export function DocumentDock({
             aria-label={narrow ? '草稿树' : undefined}
             className={
               narrow
-                ? 'absolute inset-y-0 left-0 z-20 flex min-h-0 w-[min(18rem,85%)] shrink-0 overflow-hidden rounded-card border border-line bg-surface shadow-overlay'
+                ? 'absolute inset-y-0 left-0 z-20 flex min-h-0 w-[min(18rem,85%)] shrink-0 overflow-hidden rounded-card bg-surface shadow-overlay'
                 : 'flex min-h-0 shrink-0 overflow-hidden'
             }
             style={narrow ? undefined : { width: treeWidthPx }}
@@ -803,103 +959,132 @@ export function DocumentDock({
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-card bg-surface shadow-card" data-testid="manuscript-paper">
           {active ? (
             <>
+              {!focused ? (
               <header className="shrink-0 border-b border-line-soft">
-                <div className="mx-auto w-full max-w-[var(--reading-max)] px-[clamp(16px,3cqi,40px)] py-4">
-                <h3 className="truncate text-title font-semibold" title={chapterForActive?.title || active.path}>{chapterForActive?.title || active.path.split('/').pop()?.replace(/\.md$/i, '')}</h3>
-                <p className="mt-1 truncate text-meta text-ink-3" title={active.path}>{active.path}</p>
-                {chapterForActive ? (
-                  <div className="mt-2 flex items-center gap-1" data-testid="chapter-neighbours">
-                    <button
-                      type="button"
-                      className="rounded-control px-2 py-1 text-meta text-ink-2 hover:bg-hover disabled:opacity-40"
-                      disabled={!chapterNeighbours.previous}
-                      onClick={() => {
-                        const target = chapterNeighbours.previous;
-                        if (target) void openByPath(target.path);
-                      }}
-                    >
-                      上一章
-                    </button>
-                    <button
-                      type="button"
-                      className="rounded-control px-2 py-1 text-meta text-ink-2 hover:bg-hover disabled:opacity-40"
-                      disabled={!chapterNeighbours.next}
-                      onClick={() => {
-                        const target = chapterNeighbours.next;
-                        if (target) void openByPath(target.path);
-                      }}
-                    >
-                      下一章
-                    </button>
-                    <span aria-hidden className="mx-1 h-4 w-px bg-line" />
-                    {targetEditing ? (
-                      <span className="flex items-center gap-1">
-                        <input
-                          aria-label="本章字数目标"
-                          type="number"
-                          min={0}
-                          step={100}
-                          value={targetDraft}
-                          autoFocus
-                          onChange={(event) => setTargetDraft(event.target.value)}
-                          onKeyDown={(event) => {
-                            if (event.key === 'Enter') {
+                <div className="mx-auto w-full max-w-[var(--reading-max)] px-[clamp(16px,3cqi,40px)] py-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <h3 className="min-w-0 truncate text-title font-semibold tracking-tight text-ink" title={activeTitle}>{activeTitle}</h3>
+                    {chapterForActive ? (
+                      <div className="flex shrink-0 items-center gap-1" data-testid="chapter-neighbours">
+                        <button
+                          type="button"
+                          className="inline-flex min-h-7 pointer-coarse:min-h-11 items-center gap-1 rounded-control px-2 py-0.5 text-meta text-ink-2 transition-colors hover:bg-hover hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent"
+                          disabled={!chapterNeighbours.previous}
+                          onClick={() => {
+                            const target = chapterNeighbours.previous;
+                            if (target) void openByPath(target.path);
+                          }}
+                        >
+                          <NavArrowLeft className="size-3.5 shrink-0" aria-hidden />
+                          <span>上一章</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="inline-flex min-h-7 pointer-coarse:min-h-11 items-center gap-1 rounded-control px-2 py-0.5 text-meta text-ink-2 transition-colors hover:bg-hover hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent"
+                          disabled={!chapterNeighbours.next}
+                          onClick={() => {
+                            const target = chapterNeighbours.next;
+                            if (target) void openByPath(target.path);
+                          }}
+                        >
+                          <span>下一章</span>
+                          <NavArrowRight className="size-3.5 shrink-0" aria-hidden />
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-ink-3">
+                    <p className="max-w-[30ch] truncate" title={active.path}>{active.path}</p>
+                    {chapterForActive ? (
+                      <>
+                        {targetEditing ? (
+                          <span className="inline-flex items-center gap-1">
+                            <input
+                              aria-label="本章字数目标"
+                              type="number"
+                              min={0}
+                              step={100}
+                              value={targetDraft}
+                              autoFocus
+                              onChange={(event) => setTargetDraft(event.target.value)}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter') {
+                                  const parsed = Number(targetDraft);
+                                  void saveTarget(Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null);
+                                }
+                                if (event.key === 'Escape') setTargetEditing(false);
+                              }}
+                              className="h-6 w-24 rounded-control border border-line-strong bg-field px-2 text-meta text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            />
+                            <button type="button" className="rounded-control px-1.5 py-0.5 text-meta text-accent-ink hover:bg-hover" onClick={() => {
                               const parsed = Number(targetDraft);
                               void saveTarget(Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null);
-                            }
-                            if (event.key === 'Escape') setTargetEditing(false);
-                          }}
-                          className="h-7 w-24 rounded-control border border-line-strong bg-field px-2 text-meta text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            }}>保存</button>
+                            <button type="button" className="rounded-control px-1 py-0.5 text-meta text-ink-3 hover:bg-hover" onClick={() => { setTargetDraft(''); void saveTarget(null); }}>清除</button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid="chapter-word-target"
+                            className="inline-flex min-h-6 pointer-coarse:min-h-11 items-center rounded-control px-1.5 py-0.5 text-meta text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+                            title="本章字数目标只影响这一章的进度显示"
+                            onClick={() => {
+                              setTargetDraft(chapterTarget === null ? '' : String(chapterTarget));
+                              setTargetEditing(true);
+                            }}
+                          >
+                            {chapterTarget === null
+                              ? '设本章目标'
+                              : `目标 ${chapterTarget.toLocaleString('zh-CN')} 字（${Math.min(100, Math.round((stats.words / chapterTarget) * 100))}%）`}
+                          </button>
+                        )}
+                        {hasContract ? (
+                          <details
+                            className="group open:order-last open:mt-2 open:basis-full open:rounded-control open:border open:border-line-soft open:bg-inset open:px-3 open:py-2.5"
+                            data-testid="chapter-contract"
+                          >
+                            <summary className="inline-flex min-h-6 pointer-coarse:min-h-11 cursor-pointer list-none items-center gap-1 rounded-control px-1.5 py-0.5 text-meta text-ink-2 transition-colors hover:bg-hover hover:text-ink [&::-webkit-details-marker]:hidden">
+                              <span>本章契约</span>
+                              <span className="text-ink-3">
+                                {[
+                                  activeContract.goals.length > 0 ? `${activeContract.goals.length} 条目标` : '',
+                                  activeContract.notes ? '有备注' : '',
+                                ].filter(Boolean).join(' · ')}
+                              </span>
+                              <NavArrowDown className="size-3.5 shrink-0 text-ink-3 transition-transform group-open:rotate-180" aria-hidden />
+                            </summary>
+                            <div className="mt-2 border-t border-line-soft pt-2">
+                              {activeContract.goals.length > 0 ? (
+                                <ul className="list-disc space-y-1 pl-4 text-meta text-ink-2">
+                                  {activeContract.goals.map((goal) => (
+                                    <li key={goal.id}>{goal.text}</li>
+                                  ))}
+                                </ul>
+                              ) : null}
+                              {activeContract.notes ? (
+                                <p className={cn('whitespace-pre-wrap text-meta text-ink-3', activeContract.goals.length > 0 && 'mt-2')}>{activeContract.notes}</p>
+                              ) : null}
+                            </div>
+                          </details>
+                        ) : null}
+                        <ChapterPrewriteChecklistDrawer
+                          inline
+                          projectId={projectId}
+                          chapterId={chapterForActive.id}
+                          onOpenStoryTarget={onOpenStoryTarget}
                         />
-                        <button type="button" className="rounded-control px-2 py-1 text-meta text-accent-ink hover:bg-hover" onClick={() => {
-                          const parsed = Number(targetDraft);
-                          void saveTarget(Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null);
-                        }}>保存</button>
-                        <button type="button" className="rounded-control px-1 py-1 text-meta text-ink-3 hover:bg-hover" onClick={() => { setTargetDraft(''); void saveTarget(null); }}>清除</button>
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        data-testid="chapter-word-target"
-                        className="rounded-control px-2 py-1 text-meta text-ink-2 hover:bg-hover"
-                        title="本章字数目标只影响这一章的进度显示"
-                        onClick={() => {
-                          setTargetDraft(chapterTarget === null ? '' : String(chapterTarget));
-                          setTargetEditing(true);
-                        }}
-                      >
-                        {chapterTarget === null
-                          ? '设本章目标'
-                          : `本章目标 ${chapterTarget.toLocaleString('zh-CN')} 字（${Math.min(100, Math.round((stats.words / chapterTarget) * 100))}%）`}
-                      </button>
-                    )}
+                      </>
+                    ) : null}
                   </div>
-                ) : null}
-                {hasContract ? (
-                  <details className="mt-2 rounded-control bg-inset px-2 py-1.5" data-testid="chapter-contract">
-                    <summary className="cursor-pointer text-meta text-ink-2">
-                      本章契约
-                      {activeContract.goals.length > 0 ? ` · ${activeContract.goals.length} 条目标` : ''}
-                      {activeContract.notes ? ' · 有作者备注' : ''}
-                    </summary>
-                    {activeContract.goals.length > 0 ? (
-                      <ul className="mt-2 list-disc space-y-1 pl-4 text-meta text-ink-2">
-                        {activeContract.goals.map((goal) => (
-                          <li key={goal.id}>{goal.text}</li>
-                        ))}
-                      </ul>
-                    ) : null}
-                    {activeContract.notes ? (
-                      <p className="mt-2 whitespace-pre-wrap text-meta text-ink-3">{activeContract.notes}</p>
-                    ) : null}
-                  </details>
-                ) : null}
                 </div>
               </header>
+              ) : null}
               {preview ? (
-                <div className="flex min-h-0 flex-1 flex-col p-3">
+                <div className="min-h-0 flex-1 overflow-auto">
                   <MarkdownPreview
                     manuscript
+                    indentFirstLine={readingPreferences.indentFirstLine}
+                    paragraphGap={readingPreferences.paragraphGap}
                     source={active.draft}
                     currentPath={active.path}
                     projectId={projectId}
@@ -991,6 +1176,7 @@ export function DocumentDock({
                   </div>
                 </div>
               )}
+              {!focused ? (
               <p className="mx-4 flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-line py-2 font-mono text-meta text-ink-3" role="status">
                 <span>{savePhaseText(active.dirty, saveState)}</span>
                 <span>·</span>
@@ -1024,6 +1210,7 @@ export function DocumentDock({
                   </span>
                 )}
               </p>
+              ) : null}
             </>
           ) : (
             <WorkspaceEmptyState
@@ -1038,6 +1225,7 @@ export function DocumentDock({
           )}
         </div>
       </div>
+      </div>
     </section>
   );
 
@@ -1050,6 +1238,158 @@ export function DocumentDock({
     }
     return openFromTree({ documentId: entry.documentId, path });
   }
+}
+
+export type DockStartSection = 'agents' | 'stage' | 'story' | 'graph' | 'blueprint' | 'delivery';
+type StoryFace = 'threads' | 'entities';
+
+type StartEntry = {
+  key: string;
+  label: string;
+  hint: string;
+  icon: typeof Compass;
+  section: DockStartSection;
+  face?: StoryFace;
+};
+
+/** 「开始」页上的查阅入口：每一项都在右侧坞里打开，中栏的对话保持不动。 */
+const DOCK_START_GROUPS: { title: string; entries: StartEntry[] }[] = [
+  {
+    title: '故事',
+    entries: [
+      { key: 'entities', label: '故事资料', hint: '人物、设定与世界规则', icon: BookStack, section: 'story', face: 'entities' },
+      { key: 'threads', label: '故事线', hint: '主线、支线与伏笔进度', icon: ChatBubble, section: 'story', face: 'threads' },
+      { key: 'graph', label: '图谱', hint: '人物与事件的关系网', icon: GraphUp, section: 'graph' },
+    ],
+  },
+  {
+    title: '规划与产出',
+    entries: [
+      { key: 'blueprint', label: '蓝图', hint: '全书与章节的规划', icon: Compass, section: 'blueprint' },
+      { key: 'delivery', label: '交付', hint: '预检、导出与历史', icon: Delivery, section: 'delivery' },
+    ],
+  },
+  {
+    title: '协作',
+    entries: [
+      { key: 'agents', label: '智能体', hint: '管理写作伙伴与角色', icon: User, section: 'agents' },
+      { key: 'stage', label: '推演剧场', hint: '多角色推演与群聊', icon: Group, section: 'stage' },
+    ],
+  },
+];
+
+const startActionClass = 'group flex h-9 w-full min-w-0 items-center gap-2 rounded-control px-2.5 text-left text-ui text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent';
+const startEntryClass = 'group flex w-full min-w-0 items-center gap-3 rounded-card border border-line-soft bg-page px-3 py-2.5 text-left transition-colors hover:border-line hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent';
+
+/** The right-side "开始" dock page used before any document is open.
+ * Top: the 文稿 entry (opens the original document workspace) and search.
+ * Below: a navigation hub whose entries dock an existing workspace into this
+ * same right column. Without a dock host (`onOpenDockSection`), the story
+ * entries fall back to the centre. */
+function DocumentStartGuide({
+  onOpenDocumentsWorkspace,
+  onSearch,
+  onOpenStoryTarget,
+  onOpenDockSection,
+}: {
+  onOpenDocumentsWorkspace?: () => void;
+  onSearch?: () => void;
+  onOpenStoryTarget?: (target: StoryFace) => void;
+  onOpenDockSection?: (section: DockStartSection, face?: StoryFace) => void;
+}) {
+  const openEntry = (entry: StartEntry) => {
+    if (onOpenDockSection) onOpenDockSection(entry.section, entry.face);
+    else if (entry.face && onOpenStoryTarget) onOpenStoryTarget(entry.face);
+  };
+  const groups = DOCK_START_GROUPS
+    .map((group) => ({
+      ...group,
+      entries: group.entries.filter((entry) => onOpenDockSection || (entry.face && onOpenStoryTarget)),
+    }))
+    .filter((group) => group.entries.length > 0);
+
+  return (
+    <div
+      role="region"
+      aria-label="开始"
+      data-testid="document-start-guide"
+      className="@container flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface text-ink"
+    >
+      <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 py-6 @md:px-6 @md:py-8">
+        <header className="flex items-center gap-3">
+          <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-card bg-accent-tint text-accent-ink">
+            <Compass className="size-5" strokeWidth={1.5} />
+          </span>
+          <div className="min-w-0">
+            <h3 className="text-title font-semibold tracking-tight text-ink">从这里开始写作</h3>
+            <p className="text-meta text-ink-3">写文稿，或把资料、图谱、蓝图停靠在右侧，边聊边查。</p>
+          </div>
+        </header>
+
+        <section aria-label="写作" className="flex flex-col gap-2">
+          <h4 className="px-1 text-meta font-medium text-ink-3">写作</h4>
+          <ul aria-label="写作者入口" className="grid grid-cols-1 gap-1 rounded-card border border-line-soft bg-page p-1 @md:grid-cols-2">
+            <li>
+              <button type="button" className={startActionClass} onClick={onOpenDocumentsWorkspace}>
+                <Page className="size-4 shrink-0 text-ink-3 group-hover:text-accent-ink" aria-hidden />
+                <span className="truncate">文稿</span>
+              </button>
+            </li>
+            {onSearch ? (
+              <li>
+                <button type="button" className={startActionClass} onClick={onSearch}>
+                  <Search className="size-4 shrink-0 text-ink-3 group-hover:text-accent-ink" aria-hidden />
+                  <span className="truncate">搜索与跳转</span>
+                  <kbd className="ml-auto hidden shrink-0 font-mono text-meta text-ink-3 @md:inline">⌘K</kbd>
+                </button>
+              </li>
+            ) : null}
+          </ul>
+        </section>
+
+        {groups.length > 0 ? (
+          <nav aria-label="在右侧打开" className="flex flex-col gap-4">
+            <div className="flex items-baseline justify-between gap-2 px-1">
+              <h4 className="text-meta font-medium text-ink-3">{onOpenDockSection ? '在右侧打开' : '查阅'}</h4>
+              {onOpenDockSection ? <span className="text-meta text-ink-3">对话留在中栏</span> : null}
+            </div>
+            {groups.map((group) => (
+              <div key={group.title} className="flex flex-col gap-2">
+                <p className="px-1 text-meta text-ink-3">{group.title}</p>
+                <ul aria-label={group.title} className="grid grid-cols-1 gap-2 @sm:grid-cols-2">
+                  {group.entries.map((entry) => {
+                    const Icon = entry.icon;
+                    return (
+                      <li key={entry.key}>
+                        <button
+                          type="button"
+                          aria-label={entry.label}
+                          title={onOpenDockSection ? `在右侧打开${entry.label}` : entry.label}
+                          className={startEntryClass}
+                          onClick={() => openEntry(entry)}
+                        >
+                          <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-control bg-surface text-ink-3 shadow-hairline transition-colors group-hover:text-accent-ink">
+                            <Icon className="size-4" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-ui font-medium text-ink">{entry.label}</span>
+                            <span className="block truncate text-meta text-ink-3">{entry.hint}</span>
+                          </span>
+                          {onOpenDockSection ? <LayoutRight className="size-4 shrink-0 text-ink-3 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden /> : null}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ))}
+          </nav>
+        ) : null}
+
+        <p className="text-center text-meta leading-relaxed text-ink-3">不要担心写错，只有保存下来的文稿才会进入版本记录。</p>
+      </div>
+    </div>
+  );
 }
 
 /** The save machine's phase, in the author's words rather than a spinner colour. */
@@ -1101,64 +1441,238 @@ function RecoveryPrompt({
   );
 }
 
-function DocumentTabs({
+function DocumentDockTabs({
   documents,
+  titles,
   activeDocumentId,
+  startPageActive,
+  startTabOpen,
+  documentsTabOpen,
+  dockPanels,
+  dockView,
+  onSelectDockView,
+  onSelectDocumentsTab,
+  onShowStartPage,
+  onCloseDocumentsTab,
+  onCloseDockPanel,
+  onPopOutDockPanel,
+  dockSectionLabelOf,
+  maximized,
   onSelect,
   onClose,
-  titles,
+  onCloseWorkspace,
+  onToggleMaximize,
+  dockSide,
+  onToggleDockSide,
+  dockSideHint,
+  dockSideLockedReason,
 }: {
   titles: Record<string, { title: string }>;
   documents: DocumentDraft[];
   activeDocumentId: string | null;
+  /** 当前是否选中「开始」页；开始与文稿标签按是否打开显示，打开文稿后仍可切回开始。 */
+  startPageActive: boolean;
+  startTabOpen: boolean;
+  documentsTabOpen: boolean;
+  dockPanels: readonly DockSection[];
+  dockView: DockView;
+  onSelectDockView?: (view: DockView) => void;
+  onSelectDocumentsTab?: () => void;
+  onShowStartPage?: () => void;
+  onCloseDocumentsTab: () => void;
+  onCloseDockPanel?: (section: DockSection) => void;
+  onPopOutDockPanel?: (section: DockSection) => void;
+  dockSectionLabelOf?: (section: DockSection) => string;
+  maximized: boolean;
   onSelect: (documentId: string) => void;
   onClose: (documentId: string) => void;
+  onCloseWorkspace: () => void;
+  onToggleMaximize: () => void;
+  dockSide: 'right' | 'left';
+  onToggleDockSide?: () => void;
+  dockSideHint: string;
+  dockSideLockedReason: string | null;
 }) {
-  if (documents.length === 0) return null;
+  const documentsActive = dockView === 'documents';
+  const startSelected = documentsActive && startPageActive;
+  const documentsTabSelected = documentsActive && !startPageActive && !activeDocumentId;
+  const showStartTab = startTabOpen || startSelected;
+  const showDocumentsTab = documentsTabOpen;
+  const activeSectionLabel = dockView === 'documents' ? null : (dockSectionLabelOf?.(dockView) ?? dockView);
   return (
-    <ul className="flex min-h-8 shrink-0 flex-nowrap gap-1 overflow-x-auto" aria-label="已打开文档">
-      {documents.map((document) => {
-        const selected = document.documentId === activeDocumentId;
-        const label = titles[document.path]?.title || document.path.split('/').pop()?.replace(/\.md$/i, '') || document.path;
-        return (
-          <li key={document.documentId} className="min-w-0 shrink-0">
-            <span
+    <header className="flex min-h-10 shrink-0 items-stretch border-b border-line-soft bg-surface" data-testid="document-dock-chrome">
+      <div role="tablist" aria-label="已打开文档" className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
+        {showStartTab ? (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={startSelected}
+            onClick={() => onShowStartPage?.()}
+            className={cn(
+              'flex shrink-0 items-center gap-1 border-r border-line-soft px-3 text-ui transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+              startSelected ? 'bg-inset font-medium text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
+            )}
+          >
+            <Compass className="size-4 shrink-0" aria-hidden />
+            开始
+          </button>
+        ) : null}
+        {showDocumentsTab ? (
+          <div
+            className={cn(
+              'flex shrink-0 items-stretch border-r border-line-soft transition-colors',
+              documentsTabSelected ? 'bg-inset text-ink' : 'bg-surface text-ink-2 hover:bg-hover hover:text-ink',
+            )}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={documentsTabSelected}
+              onClick={() => (onSelectDocumentsTab ? onSelectDocumentsTab() : onSelectDockView?.('documents'))}
               className={cn(
-                'inline-flex min-h-9 max-w-[240px] items-center gap-1 rounded-control py-1 pr-1 pl-2 text-ui',
-                selected ? 'bg-surface text-ink shadow-card' : 'text-ink-2 hover:bg-hover',
+                'flex shrink-0 items-center px-3 text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+                documentsTabSelected && 'font-medium',
               )}
             >
-              <HeroButton
-                type="button"
-                size="sm"
-                variant="ghost"
-                aria-pressed={selected}
-                aria-label={`${label}（${document.path}）`}
-                onPress={() => onSelect(document.documentId)}
-                className="min-w-0! justify-start! truncate! p-0! text-ui!"
-              >
-                <span className="truncate" title={document.path}>{label}</span>
-              </HeroButton>
-              {document.dirty && (
-                // Dirty reads as text too, not only as a dot or colour.
-                <span aria-label="有未保存修改" className="shrink-0 text-orange">
-                  ●
-                </span>
+              文稿
+            </button>
+            <button
+              type="button"
+              aria-label="关闭文稿"
+              title="关闭文稿"
+              onClick={onCloseDocumentsTab}
+              className="my-auto mr-1 grid size-6 shrink-0 place-items-center rounded-control text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <Xmark className="size-3" aria-hidden />
+            </button>
+          </div>
+        ) : null}
+        {documents.map((document) => {
+          const selected = documentsActive && !startPageActive && document.documentId === activeDocumentId;
+          const label = titles[document.path]?.title || document.path.split('/').pop()?.replace(/\.md$/i, '') || document.path;
+          return (
+            <div
+              key={document.documentId}
+              className={cn(
+                'group flex shrink-0 items-stretch border-r border-line-soft transition-colors',
+                selected ? 'bg-inset text-ink' : 'bg-surface text-ink-2 hover:bg-hover hover:text-ink',
               )}
-              <HeroButton
+              onAuxClick={(event) => {
+                if (event.button !== 1) return;
+                event.preventDefault();
+                onClose(document.documentId);
+              }}
+            >
+              <button
                 type="button"
-                size="sm"
-                variant="ghost"
-                onPress={() => onClose(document.documentId)}
-                aria-label={`关闭 ${document.path}`}
-                className="size-11! sm:size-8! min-w-0! shrink-0 rounded-control! p-0! text-ui! hover:bg-hover-2"
+                role="tab"
+                aria-selected={selected}
+                title={document.path}
+                aria-label={`${label}（${document.path}）`}
+                onClick={() => {
+                  onSelectDockView?.('documents');
+                  onSelect(document.documentId);
+                }}
+                className="flex min-w-0 max-w-[240px] flex-1 items-center gap-1 px-3 text-left text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
               >
-                ×
-              </HeroButton>
-            </span>
-          </li>
-        );
-      })}
-    </ul>
+                <span className={cn('truncate', selected && 'font-medium')}>{label}</span>
+                {document.dirty ? (
+                  <span aria-label="有未保存修改" title="未保存" className="size-1.5 shrink-0 rounded-full bg-orange" />
+                ) : null}
+              </button>
+              <button
+                type="button"
+                aria-label={`关闭 ${document.path}`}
+                title="关闭文稿"
+                onClick={() => onClose(document.documentId)}
+                className={cn(
+                  'my-auto mr-1 grid size-6 shrink-0 place-items-center rounded-control text-ink-3 transition-opacity hover:bg-hover-2 hover:text-ink focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent group-hover:opacity-100',
+                  selected ? 'opacity-100' : 'opacity-0',
+                )}
+              >
+                <Xmark className="size-3" aria-hidden />
+              </button>
+            </div>
+          );
+        })}
+        {dockPanels.map((section) => {
+          const selected = dockView === section;
+          const label = dockSectionLabelOf?.(section) ?? section;
+          return (
+            <div
+              key={section}
+              className={cn(
+                'group flex shrink-0 items-stretch border-r border-line-soft transition-colors',
+                selected ? 'bg-inset text-ink' : 'bg-surface text-ink-2 hover:bg-hover hover:text-ink',
+              )}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => onSelectDockView?.(section)}
+                className="flex shrink-0 items-center px-3 text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+              >
+                <span className={cn(selected && 'font-medium')}>{label}</span>
+              </button>
+              <button
+                type="button"
+                aria-label={`关闭${label}`}
+                title="关闭"
+                onClick={() => onCloseDockPanel?.(section)}
+                className="my-auto mr-1 grid size-6 shrink-0 place-items-center rounded-control text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <Xmark className="size-3" aria-hidden />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+      <div className="flex shrink-0 items-center gap-1 px-1">
+        {activeSectionLabel && onPopOutDockPanel && dockView !== 'documents' ? (
+          <button
+            type="button"
+            aria-label={`在中栏全屏打开${activeSectionLabel}`}
+            title="在中栏全屏打开"
+            onClick={() => onPopOutDockPanel(dockView)}
+            className="grid size-8 shrink-0 place-items-center rounded-control text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <Expand className="size-4" aria-hidden />
+          </button>
+        ) : null}
+        <span className="inline-flex" title={dockSideHint}>
+          <ToggleButton
+            variant="ghost"
+            size="sm"
+            aria-label="文稿栏停靠方向"
+            aria-description={dockSideHint}
+            isSelected={dockSide === 'left'}
+            isDisabled={dockSideLockedReason !== null || onToggleDockSide === undefined}
+            onChange={() => onToggleDockSide?.()}
+            className={cn(toolbarIconClass, 'hidden! sm:inline-flex!')}
+          >
+            {dockSide === 'left' ? <LayoutLeft className="size-4" aria-hidden /> : <LayoutRight className="size-4" aria-hidden />}
+          </ToggleButton>
+        </span>
+        <button
+          type="button"
+          aria-label={maximized ? '返回任务' : '放大'}
+          title={maximized ? '返回任务，保留当前文稿' : '放大文稿'}
+          onClick={onToggleMaximize}
+          className="grid size-8 shrink-0 place-items-center rounded-control text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          {maximized ? <ArrowLeft className="size-4" aria-hidden /> : <Expand className="size-4" aria-hidden />}
+        </button>
+        <button
+          type="button"
+          aria-label="收起文稿工作区"
+          title="收起文稿，保留草稿"
+          onClick={onCloseWorkspace}
+          className="grid size-8 shrink-0 place-items-center rounded-control text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <Xmark className="size-4" aria-hidden />
+        </button>
+      </div>
+    </header>
   );
 }

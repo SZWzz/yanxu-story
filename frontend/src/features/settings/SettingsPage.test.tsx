@@ -136,12 +136,12 @@ const project: StoryProject = { id: 'default', name: '决裂之后的小说', de
 
 it('保留切换设置分组后的项目输入，隐藏表单不在可访问树中', async () => {
   render(<SettingsPage projectId="alpha" projectName="测试" onClose={() => {}} />);
-  fireEvent.click(screen.getByRole('button', { name: '项目' }));
+  fireEvent.click(screen.getByRole('button', { name: '项目与工作区' }));
   fireEvent.change(await screen.findByLabelText('项目名字'), { target: { value: '未保存的新书名' } });
   fireEvent.change(screen.getByLabelText('项目简介'), { target: { value: '未保存的简介' } });
   fireEvent.click(screen.getByRole('button', { name: '外观' }));
   expect(screen.queryByRole('textbox', { name: '项目名字' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: '项目' }));
+  fireEvent.click(screen.getByRole('button', { name: '项目与工作区' }));
   expect((await screen.findByLabelText('项目名字') as HTMLInputElement).value).toBe('未保存的新书名');
   expect((screen.getByLabelText('项目简介') as HTMLInputElement).value).toBe('未保存的简介');
   expect(saveStoryProject).not.toHaveBeenCalled();
@@ -150,12 +150,12 @@ it('保留切换设置分组后的项目输入，隐藏表单不在可访问树�
 it('保留切换分组后的模型和路由草稿，不把密钥写入存储', async () => {
   render(<SettingsPage projectId="alpha" projectName="测试" onClose={() => {}} />);
   fireEvent.change(await screen.findByLabelText(/^API 密钥/), { target: { value: 'draft-only-key' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Agent 行为' }));
+  fireEvent.click(screen.getByRole('button', { name: '默认智能体与技能' }));
   fireEvent.change(await screen.findByLabelText('语义路由模型'), { target: { value: 'draft-routing-model' } });
   fireEvent.click(screen.getByRole('button', { name: '外观' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Agent 行为' }));
+  fireEvent.click(screen.getByRole('button', { name: '默认智能体与技能' }));
   expect((await screen.findByLabelText('语义路由模型') as HTMLInputElement).value).toBe('draft-routing-model');
-  fireEvent.click(screen.getByRole('button', { name: '模型与连接' }));
+  fireEvent.click(screen.getByRole('button', { name: '模型供应商' }));
   expect((await screen.findByLabelText(/^API 密钥/) as HTMLInputElement).value).toBe('draft-only-key');
   expect(JSON.stringify(localStorage)).not.toContain('draft-only-key');
   expect(JSON.stringify(sessionStorage)).not.toContain('draft-only-key');
@@ -250,7 +250,11 @@ function mount() {
 async function openGroup(label: string) {
   const groupLabel = label === '检索' || label === '向量' || label === 'Agentic 检索'
     ? '知识检索'
-    : label === '语义路由' ? 'Agent 行为' : label;
+    : label === '语义路由'
+      ? '默认智能体与技能'
+      : label === '项目'
+        ? '项目与工作区'
+        : label;
   fireEvent.click(screen.getByRole('button', { name: groupLabel }));
   if (label === '向量' || label === 'Agentic 检索') {
     fireEvent.click(screen.getByText('高级检索设置'));
@@ -455,22 +459,31 @@ describe('settings page', () => {
     expect(screen.getByText('检索调优与诊断').closest('details')?.open).toBe(false);
   });
 
-  it('has eight groups with Plugins before About and lands on the connection group', async () => {
+  it('has seven consolidated groups with Plugins before About and lands on the connection group', async () => {
     mount();
     const nav = screen.getByRole('navigation', { name: '设置分组' });
-    for (const label of ['模型与连接', '知识检索', 'Agent 行为', 'Agent 技能', '项目', '外观', '插件', '关于']) {
+    for (const label of ['模型供应商', '知识检索', '默认智能体与技能', '项目与工作区', '外观', '插件', '关于']) {
       expect(within(nav).getByRole('button', { name: label })).toBeTruthy();
     }
-    expect(within(nav).getAllByRole('button').slice(-2).map((button) => button.getAttribute('aria-label'))).toEqual(['插件', '关于']);
+    expect(within(nav).getAllByRole('button').slice(-3).map((button) => button.getAttribute('aria-label'))).toEqual(['外观', '插件', '关于']);
     await waitFor(() => expect(screen.getByTestId('settings-panel')).toBeTruthy());
   });
 
-  it('opens the Agent skills settings group', async () => {
+  it('opens the consolidated Agent and skills group with both routing and skills panels', async () => {
     mount();
     const nav = screen.getByRole('navigation', { name: '设置分组' });
-    fireEvent.click(within(nav).getByRole('button', { name: 'Agent 技能' }));
+    fireEvent.click(within(nav).getByRole('button', { name: '默认智能体与技能' }));
+    expect(await screen.findByLabelText('语义路由模型')).toBeTruthy();
     expect(await screen.findByTestId('skills-settings-panel')).toBeTruthy();
     expect(await screen.findByText(/还没有可用技能/)).toBeTruthy();
+  });
+
+  it('opens the consolidated Project and workspace group with both ProjectGroup and WorkspacePanel', async () => {
+    mount();
+    const nav = screen.getByRole('navigation', { name: '设置分组' });
+    fireEvent.click(within(nav).getByRole('button', { name: '项目与工作区' }));
+    expect(await screen.findByLabelText('项目名字')).toBeTruthy();
+    expect(await screen.findByTestId('workspace-panel')).toBeTruthy();
   });
 
   it('uses an accessible HeroUI trigger for compact settings navigation', async () => {

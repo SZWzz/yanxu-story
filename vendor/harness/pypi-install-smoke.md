@@ -1,18 +1,14 @@
-# PyPI installation smoke: 0.6.0a1
+# PyPI installation smoke: 0.8.0a1
 
-Installed from the public `https://pypi.org/simple/` index in a new virtual environment with cache
-disabled. The base runtime remains standard-library-only; the base install resolved only the
-`yanxu-harness` wheel.
+Downloaded `yanxu_harness-0.8.0a1-py3-none-any.whl` from the official PyPI metadata URL
+(`https://pypi.org/pypi/yanxu-harness/0.8.0a1/json`), verified size (`828148` bytes) and SHA-256
+(`56d4f266f1a826b7873c1849fae3c1b5bb643d30385a6afeb63f0e4a1fe4ceac`), vendored into
+`vendor/harness/`, and installed offline into the host `.venv`.
 
-Runtime and distribution versions both report `0.6.0a1`. Module import resolves to the new
-environment's `site-packages`, outside the source checkout. Official PyPI wheel/sdist SHA-256 values
-match the artifacts produced and verified by the release workflow.
+Runtime and distribution versions both report `0.8.0a1`; base dependencies remain stdlib-only.
+New multi-agent packages (`yanxu_harness.groups`, `yanxu_harness.context.compartments`,
+`yanxu_harness.tasks.peer_store`, `yanxu_harness.evals.multi_agent`,
+`yanxu_harness.testing.isolation`) are importable from `site-packages`.
 
-| Example from the verified published sdist | Exit |
-| --- | --- |
-| `21_goal_rounds.py` | 0 |
-
-The optional MCP extra was not installed in this smoke; the release workflow separately installed
-and tested the published wheel and sdist outside the source tree, including examples 01–21. No paid
-model provider was called. This smoke does not replace the release workflow or cross-platform
-source matrix.
+No paid model provider was called. This local verification covers the host repository's
+macOS Python 3.12 environment only and does not replace cross-platform CI matrices.

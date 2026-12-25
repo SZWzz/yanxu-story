@@ -102,6 +102,15 @@ EventSink = Callable[[HarnessEvent], Awaitable[None]]
 InstructionsFor = Callable[[AgentToolContext, ExecutionPlan | None], str]
 MAX_AUTOMATIC_OUTPUT_CONTINUATIONS = 3
 MAX_CONTEXT_OVERFLOW_RETRIES_PER_REQUEST = 1
+MAX_DISCONNECT_RETRIES_PER_REQUEST = 2
+DISCONNECT_RETRY_DELAYS_SECONDS: tuple[float, ...] = (0.5, 1.5)
+_TRANSIENT_DISCONNECT_ERROR_TOKENS = (
+    "RemoteDisconnected",
+    "ConnectionResetError",
+    "BrokenPipeError",
+    "IncompleteRead",
+    "SSLEOFError",
+)
 _INTERNAL_OUTPUT_CONTINUATION_PREFIX = "[Yanxu internal output continuation v1]"
 _INTERNAL_OUTPUT_CONTINUATION_PROMPT = (
     f"{_INTERNAL_OUTPUT_CONTINUATION_PREFIX}\n"
@@ -109,6 +118,129 @@ _INTERNAL_OUTPUT_CONTINUATION_PROMPT = (
     "从上一条回复的末尾紧接着继续；不要重复已输出内容、重新开头或改变格式。"
     "如果后续任务需要工具，请提供完整有效的参数并遵守现有授权；无法可靠续写时明确说明未完成。"
 )
+
+
+def _has_visible_output_or_tool_call(message: AssistantMessage) -> bool:
+    for block in message.content or ():
+        block_type = getattr(block, "type", None)
+        if block_type == "text" and str(getattr(block, "text", "") or ""):
+            return True
+        if isinstance(block, ToolCall) or block_type in {"tool_call", "toolCall"}:
+            return True
+    return False
+
+
+def _retryable_disconnect_reason(
+    final: AssistantMessage,
+    diagnostics: Mapping[str, Any] | None,
+) -> str | None:
+    if final.stop_reason is not StopReason.ERROR:
+        return None
+    code, _, detail = str(final.error_message or "").partition(":")
+    code = code.strip()
+    close_reason = str((diagnostics or {}).get("close_reason") or "").strip()
+    if code == "provider_failed" and (
+        close_reason == "eof"
+        or (not close_reason and "without a terminal frame (EOF)" in detail)
+    ):
+        return "eof"
+    if code == "provider_unavailable":
+        if "ConnectionRefusedError" in detail:
+            return None
+        if any(token in detail for token in _TRANSIENT_DISCONNECT_ERROR_TOKENS):
+            return "transport_disconnect"
+    return None
+
+
+async def _sleep_with_cancel(
+    delay_seconds: float,
+    signal: Any,
+    deadline_at: float | None,
+) -> bool:
+    """Sleep up to delay_seconds in cancellable slices; return False if cancelled or expired."""
+    remaining = max(0.0, float(delay_seconds))
+    while remaining > 0.0:
+        if bool(getattr(signal, "cancelled", False)):
+            return False
+        if deadline_at is not None and time.time() >= deadline_at:
+            return False
+        step = min(0.05, remaining)
+        await asyncio.sleep(step)
+        remaining -= step
+    if bool(getattr(signal, "cancelled", False)):
+        return False
+    if deadline_at is not None and time.time() >= deadline_at:
+        return False
+    return True
+
+
+class _DisconnectRecoveryStream:
+    """Retry transient stream disconnects only before visible text or tool calls."""
+
+    def __init__(
+        self,
+        initial: Any,
+        initial_raw: Any,
+        recover: Callable[
+            [Any, int, AssistantMessage, bool, bool, int],
+            Awaitable[tuple[Any, Any, int] | None],
+        ],
+        *,
+        initial_ordinal: int = 1,
+    ) -> None:
+        self._active = initial
+        self._active_raw = initial_raw
+        self._active_ordinal = initial_ordinal
+        self._recover = recover
+        self._final: AssistantMessage | None = None
+
+    async def __aiter__(self):
+        emitted_start = False
+        retry_index = 0
+        while True:
+            saw_visible_text = False
+            saw_tool_call = False
+            saw_error = False
+            error_frame: Any = None
+            async for frame in self._active:
+                kind = frame.get("type") if isinstance(frame, Mapping) else getattr(frame, "type", None)
+                if kind == "error":
+                    saw_error = True
+                    error_frame = frame
+                    break
+                if kind == "start":
+                    if emitted_start:
+                        continue
+                    emitted_start = True
+                elif kind == "text_delta":
+                    text_delta = frame.get("text_delta") if isinstance(frame, Mapping) else getattr(frame, "text_delta", "")
+                    if str(text_delta or ""):
+                        saw_visible_text = True
+                elif kind in {"toolcall_start", "toolcall_delta", "toolcall_end"}:
+                    saw_tool_call = True
+                yield frame
+            final = await self._active.result()
+            retry_index += 1
+            recovered = await self._recover(
+                self._active_raw,
+                self._active_ordinal,
+                final,
+                saw_visible_text,
+                saw_tool_call,
+                retry_index,
+            )
+            if recovered is not None:
+                self._active, self._active_raw, self._active_ordinal = recovered
+                continue
+            self._final = final
+            if saw_error and error_frame is not None:
+                yield error_frame
+            return
+
+    async def result(self) -> AssistantMessage:
+        if self._final is None:
+            self._final = await self._active.result()
+        return self._final
 
 
 class _ContextOverflowRecoveryStream:
@@ -3094,7 +3226,8 @@ class CoreHarness:
                         "dispatch_replayed: this dispatch identity has no fresh permission to call the provider",
                     )
             result = self.stream_fn(model, context, resolved_options)
-            initial_stream = await result if inspect.isawaitable(result) else result
+            initial_raw_stream = await result if inspect.isawaitable(result) else result
+            next_ordinal = [2]
 
             async def track_dispatch(stream: Any, request_ordinal: int) -> _RequestUsageStream:
                 await on_event(
@@ -3139,11 +3272,135 @@ class CoreHarness:
 
                 return _RequestUsageStream(stream, report_usage)
 
-            initial_stream = await track_dispatch(initial_stream, 1)
+            initial_stream = await track_dispatch(initial_raw_stream, 1)
             if reservation is not None:
                 initial_stream = _MeteredStream(
                     initial_stream, meter=self.dispatch_meter, reservation=reservation
                 )
+
+            async def recover_disconnect(
+                raw_stream: Any,
+                current_ordinal: int,
+                final: AssistantMessage,
+                saw_visible_text: bool,
+                saw_tool_call: bool,
+                retry_index: int,
+            ) -> tuple[Any, Any, int] | None:
+                if retry_index > MAX_DISCONNECT_RETRIES_PER_REQUEST:
+                    return None
+                signal = resolved_options.get("signal")
+                if bool(getattr(signal, "cancelled", False)):
+                    return None
+                if self._deadline_at is not None and time.time() >= self._deadline_at:
+                    return None
+                if saw_visible_text or saw_tool_call or _has_visible_output_or_tool_call(final):
+                    return None
+                diagnostics = public_stream_diagnostics(getattr(raw_stream, "transport_diagnostics", None))
+                reason = _retryable_disconnect_reason(final, diagnostics)
+                if reason is None:
+                    return None
+                retry_refusal = ""
+                if self.dispatch_guard is not None:
+                    try:
+                        retry_refusal = str(self.dispatch_guard() or "")
+                    except Exception as exc:  # noqa: BLE001 - 闸门自己炸了也不许把重发发出去
+                        retry_refusal = f"dispatch_guard_failed: {type(exc).__name__}"
+                if retry_refusal:
+                    code, _, detail = retry_refusal.partition(":")
+                    await on_event(
+                        HarnessEvent(
+                            "request_budget",
+                            "dispatch_refused",
+                            {
+                                "model_request_id": model_request_id,
+                                "request_ordinal": current_ordinal,
+                                "reason": "retry_dispatch_refused",
+                                "dispatch_attempted": False,
+                                "code": code.strip(),
+                                "detail": detail.strip(),
+                            },
+                        )
+                    )
+                    return None
+                retry_ordinal = next_ordinal[0]
+                delay_seconds = (
+                    DISCONNECT_RETRY_DELAYS_SECONDS[
+                        min(retry_index - 1, len(DISCONNECT_RETRY_DELAYS_SECONDS) - 1)
+                    ]
+                    if DISCONNECT_RETRY_DELAYS_SECONDS
+                    else 0.0
+                )
+                error_code = str(final.error_message or "").partition(":")[0].strip()
+                retry_payload: dict[str, Any] = {
+                    "model_request_id": model_request_id,
+                    "request_ordinal": current_ordinal,
+                    "next_request_ordinal": retry_ordinal,
+                    "retry_count": retry_index,
+                    "max_retries": MAX_DISCONNECT_RETRIES_PER_REQUEST,
+                    "delay_seconds": delay_seconds,
+                    "reason": reason,
+                    "error_code": error_code,
+                }
+                upstream_ids = diagnostics.get("upstream_request_ids")
+                if isinstance(upstream_ids, Mapping) and upstream_ids:
+                    retry_payload["upstream_request_ids"] = dict(upstream_ids)
+                await on_event(HarnessEvent("provider_stream_retry", "retrying", retry_payload))
+                if not await _sleep_with_cancel(delay_seconds, signal, self._deadline_at):
+                    return None
+                retry_reservation: Any = None
+                if self.dispatch_meter is not None:
+                    try:
+                        retry_reservation = await self.dispatch_meter.reserve(
+                            dispatch_identity=f"{model_request_id}:disconnect:{retry_index}",
+                            request_instance=model_request_id,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - 预算拒绝也是"没派发"，不许发出去
+                        from .dispatch_metering import refusal_code
+
+                        await on_event(
+                            HarnessEvent(
+                                "request_budget",
+                                "dispatch_refused",
+                                {
+                                    "model_request_id": model_request_id,
+                                    "request_ordinal": retry_ordinal,
+                                    "reason": "retry_dispatch_refused",
+                                    "dispatch_attempted": False,
+                                    "code": refusal_code(exc),
+                                    "detail": str(exc),
+                                },
+                            )
+                        )
+                        return None
+                    if retry_reservation is None:
+                        await on_event(
+                            HarnessEvent(
+                                "request_budget",
+                                "dispatch_refused",
+                                {
+                                    "model_request_id": model_request_id,
+                                    "request_ordinal": retry_ordinal,
+                                    "reason": "retry_dispatch_refused",
+                                    "dispatch_attempted": False,
+                                    "code": "dispatch_replayed",
+                                    "detail": "this dispatch identity has no fresh permission to call the provider",
+                                },
+                            )
+                        )
+                        return None
+                next_ordinal[0] = retry_ordinal + 1
+                retry_result = self.stream_fn(model, context, resolved_options)
+                retry_raw = await retry_result if inspect.isawaitable(retry_result) else retry_result
+                retry_stream = await track_dispatch(retry_raw, retry_ordinal)
+                if retry_reservation is not None:
+                    retry_stream = _MeteredStream(
+                        retry_stream, meter=self.dispatch_meter, reservation=retry_reservation
+                    )
+                return retry_stream, retry_raw, retry_ordinal
+
+            initial_stream = _DisconnectRecoveryStream(
+                initial_stream, initial_raw_stream, recover_disconnect, initial_ordinal=1
+            )
             retry_fingerprint: list[str | None] = [None]
             retry_dispatched = [False]
 
@@ -3162,9 +3419,10 @@ class CoreHarness:
                 signal = resolved_options.get("signal")
                 canceled = bool(getattr(signal, "cancelled", False))
                 clean_rejection = not saw_frame and not final.content and not canceled
+                dispatched_ordinal = max(1, int(next_ordinal[0]) - 1)
                 provider_report = {
                     "model_request_id": model_request_id,
-                    "request_ordinal": 1,
+                    "request_ordinal": dispatched_ordinal,
                     "overflow_retry_count": 0,
                     "provider_error_code": "provider_context_overflow",
                     "payload_fingerprint": report.get("payload_fingerprint"),
@@ -3184,7 +3442,7 @@ class CoreHarness:
                     "reason": "provider_context_overflow",
                     "provider_error_code": "provider_context_overflow",
                     "model_request_id": model_request_id,
-                    "request_ordinal": 1,
+                    "request_ordinal": dispatched_ordinal,
                     "overflow_retry_count": 0,
                 }
                 try:
@@ -3205,7 +3463,7 @@ class CoreHarness:
                             {
                                 **provider_report,
                                 "reason": "context_projection_failed",
-                                "retry_ordinal": 2,
+                                "retry_ordinal": dispatched_ordinal + 1,
                                 "dispatch_attempted": False,
                             },
                         )
@@ -3219,7 +3477,7 @@ class CoreHarness:
                             {
                                 **provider_report,
                                 "reason": "context_projection_unavailable",
-                                "retry_ordinal": 2,
+                                "retry_ordinal": dispatched_ordinal + 1,
                                 "dispatch_attempted": False,
                             },
                         )
@@ -3234,7 +3492,7 @@ class CoreHarness:
                     "model_request_id": model_request_id,
                     "provider": str(getattr(model, "provider", "") or ""),
                     "model": str(getattr(model, "id", "") or getattr(model, "model", "") or ""),
-                    "request_ordinal": 2,
+                    "request_ordinal": dispatched_ordinal + 1,
                     "overflow_retry_count": 1,
                     "projection_attempted": True,
                     "projection_applied": True,
@@ -3309,9 +3567,11 @@ class CoreHarness:
                     return None
                 await on_event(HarnessEvent("request_budget", "accepted", retry_report))
                 retry_dispatched[0] = True
+                retry_ordinal = next_ordinal[0]
+                next_ordinal[0] = retry_ordinal + 1
                 retry_result = self.stream_fn(model, retry_context, resolved_options)
                 retry_stream = await retry_result if inspect.isawaitable(retry_result) else retry_result
-                return await track_dispatch(retry_stream, 2)
+                return await track_dispatch(retry_stream, retry_ordinal)
 
             async def on_retry_final(final: AssistantMessage) -> None:
                 if not retry_dispatched[0] or not has_context_overflow_code(final):

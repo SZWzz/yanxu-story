@@ -126,7 +126,11 @@ async def get_license():
 
 
 def _csrf_token(request: Request, settings: dict) -> str:
-    if not settings.get("authentication", {}).get("enabled", False):
+    runtime = getattr(request.app.state, "runtime", None)
+    required = auth_required_in(runtime) if runtime is not None else bool(
+        settings.get("authentication", {}).get("enabled", False)
+    )
+    if not required:
         return ""
     secret = str(getattr(request.app.state, "session_secret", "") or "")
     cookie = session_cookie_value(request.headers.get("cookie", ""))

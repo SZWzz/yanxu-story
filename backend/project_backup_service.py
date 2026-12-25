@@ -6,8 +6,44 @@ from pathlib import Path
 from typing import Any
 
 from .bootstrap.runtime import AppRuntime
-from .project_context import context_for_runtime, notes_dir_for_runtime
+from .project_context import context_for_runtime, existing_context_for_runtime, notes_dir_for_runtime
 from .story_backup import BackupError, create_story_backup, restore_story_backup
+
+
+def _backups_dir(context: Any) -> Path:
+    vault_root = Path(context.vault_root).resolve()
+    current = vault_root
+    for part in (".storyide", "backups"):
+        current = current / part
+        if current.is_symlink():
+            raise BackupError("backup directory path is invalid")
+        if current.exists() and not current.is_dir():
+            raise BackupError("backup directory path is not a directory")
+        resolved = current.resolve()
+        if resolved != current or vault_root not in resolved.parents:
+            raise BackupError("backup directory escapes project data root")
+    return current
+
+
+def _resolve_backup_artifact(context: Any, requested: str | Path | None) -> Path:
+    backups_dir = _backups_dir(context)
+    candidate = Path(requested) if requested else backups_dir / "storyide.zip"
+    if candidate.suffix.lower() != ".zip":
+        raise BackupError("backup path must use the .zip extension")
+    raw_path = candidate.expanduser()
+    if raw_path.is_symlink():
+        raise BackupError("backup path must not be a symlink")
+    # Walk existing parent segments inside backups_dir to reject symlinked parents.
+    target = raw_path.resolve()
+    if backups_dir not in target.parents:
+        raise BackupError("backup path must stay inside .storyide/backups")
+    rel = target.relative_to(backups_dir)
+    cursor = backups_dir
+    for part in rel.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise BackupError("backup path must not traverse symlinks")
+    return target
 
 
 def create_project_backup(
@@ -15,16 +51,10 @@ def create_project_backup(
     project_id: str | None,
     destination: str | Path | None,
 ) -> dict[str, str]:
-    """Create one project's archive at a path contained by its vault."""
+    """Create one project's archive at a path contained by .storyide/backups."""
 
     context = context_for_runtime(runtime, project_id)
-    requested_destination = destination or (
-        context.vault_root / ".storyide" / "backups" / "storyide.zip"
-    )
-    target = Path(requested_destination).expanduser().resolve()
-    vault_root = context.vault_root.resolve()
-    if vault_root not in target.parents:
-        raise BackupError("backup path must stay inside the project root")
+    target = _resolve_backup_artifact(context, destination)
     artifact = create_story_backup(
         context.story_store,
         notes_dir_for_runtime(runtime, context.project_id, create=True),
@@ -66,7 +96,9 @@ def restore_project_backup(
 ) -> dict[str, Any]:
     """Restore one project's archive into a new vault-local directory."""
 
-    context = context_for_runtime(runtime, project_id)
-    source = Path(artifact or "").expanduser().resolve()
+    context = existing_context_for_runtime(runtime, project_id)
+    if not artifact or not str(artifact).strip():
+        raise BackupError("backup path is required")
+    source = _resolve_backup_artifact(context, artifact)
     target = _restore_target(context, str(target_name or "").strip())
     return restore_story_backup(source, target, project_id=context.project_id)

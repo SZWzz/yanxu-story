@@ -879,6 +879,9 @@ def test_only_the_persistence_layer_opens_a_database_connection() -> None:
         # A0-4/A0-5：会话、审计与登录冷却住在 <vault>/.storyide/auth.sqlite3，
         # 与故事库分开；它是持久层，不是业务层。
         "backend/auth/store.py",
+        # 实验性多 Agent 推演与自定义智能体元数据住在 <vault>/.storyide/simulations.sqlite3，
+        # 与故事库分开；它是持久层，不是业务层。
+        "backend/agent_simulations.py",
         "backend/story_state.py",
         "backend/story_backup.py",
         "backend/knowledge_store.py",

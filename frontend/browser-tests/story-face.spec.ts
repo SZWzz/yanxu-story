@@ -438,10 +438,11 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   ).toContainText('人物.md');
 
   // ② 存为一版：列表里那一行必须是服务端答回来的，不是界面自己添的。
-  await selectStoryFace(page, '历史');
+  await page.getByRole('button', { name: '版本管理', exact: true }).click();
+  await expect(page.getByTestId('version-canon')).toBeVisible();
   await page.getByLabel('本版说明').fill(commitMessage);
   await page.getByRole('button', { name: '存为新版本' }).click();
-  const row = page.locator('[data-testid="history-commit-row"]', { hasText: commitMessage });
+  const row = page.getByTestId('version-commit-row').filter({ hasText: commitMessage });
   await expect(row).toBeVisible();
   const listed = (await (await request.get(`/api/story/commits?project_id=${project}`)).json())
     .commits;
@@ -449,6 +450,7 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   const commitsAfterCreate = listed.length;
 
   // ③ 再登记一条：这一条应当被回退掉 —— 但它落进正文的那一段不该跟着回去。
+  await openStoryFace(page);
   await selectStoryFace(page, '资料库');
   await openNewEntityCard(page);
   await page.getByRole('textbox', { name: '名称' }).fill(added);
@@ -461,27 +463,15 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   expect(await serverNote(request, '人物.md')).toContain(added);
 
   // ④ 差异是服务端算的（`diff_commit`），界面只报它答回来的那几组。
-  await selectStoryFace(page, '历史');
-  await row.getByRole('button', { name: '看差异' }).click();
-  await expect(page.getByTestId('history-collection-entities')).toContainText('1 新增');
+  await page.getByRole('button', { name: '版本管理', exact: true }).click();
+  await row.click();
+  await expect(page.getByTestId('version-collection-entities')).toContainText('1 新增');
 
-  // ⑤ 取消一次不许产生任何写：作者点的是「先不恢复」，历史就还是那一条。
-  await row.getByRole('button', { name: '回到这一版' }).click();
-  const dialog = page.getByRole('alertdialog');
-  await expect(dialog).toContainText('不会');
-  await expect(dialog).toContainText('Markdown');
-  await page.getByRole('button', { name: '先不恢复' }).click();
-  await expect(dialog).toBeHidden();
-  expect(await commitCount()).toBe(commitsAfterCreate);
-
-  // ⑥ 真的确认之后：正文留着新写的那一段，结构化索引回到那一版。
-  await row.getByRole('button', { name: '回到这一版' }).click();
-  await page.getByRole('button', { name: '确认回到这一版' }).click();
-  // 这一条是**恢复回执**（历史面自己的 status），不是设定回执；面板里同时还有
-  // 别的 role=status，所以按文案筛一条，而不是数第几个。
+  // ⑤ 确认回退正典：正文留着新写的那一段，结构化索引回到那一版。
+  await page.getByRole('button', { name: '确认回退正典' }).click();
   await expect(
-    page.getByTestId('story-panel').getByRole('status').filter({ hasText: '正文文件没有被改动' }),
-  ).toContainText('正文文件没有被改动');
+    page.getByTestId('version-diff').getByRole('status').filter({ hasText: '已回退正典' }),
+  ).toContainText('已回退正典');
 
   const gone = (await (
     await request.get(
@@ -501,13 +491,13 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   expect(await commitCount()).toBeGreaterThan(commitsAfterCreate);
 });
 
-test('读不到故事历史时说"读不到"，不说"还没有一条提交"', async ({ page }) => {
+test('读不到故事历史时说"读不到"，不说"还没有提交"', async ({ page }) => {
   await page.route('**/api/story/commits?**', (route) => route.abort());
-  await openStoryFace(page);
-  await selectStoryFace(page, '历史');
+  await page.goto('/');
+  await page.getByRole('button', { name: '版本管理', exact: true }).click();
 
-  await expect(page.getByText(/读不到故事历史/)).toBeVisible();
-  await expect(page.getByText(/还没有一条提交/)).toBeHidden();
+  await expect(page.getByText(/读不到正典历史/)).toBeVisible();
+  await expect(page.getByText(/还没有提交/)).toBeHidden();
   await page.unroute('**/api/story/commits?**');
 });
 test('事实那一面能从界面登记并改状态：写进去的与读回来的都以服务端为准', async ({ page, request }) => {

@@ -1,7 +1,4 @@
 @reference '../../design/globals.css';
-@import 'tw-animate-css';
-@import '@heroui/styles/utilities';
-@import '@heroui/styles/variants';
 @import '@heroui/styles/components/popover.css' layer(components);
 @import '@heroui/styles/components/search-field.css' layer(components);
 @import '@heroui/styles/components/list-box.css' layer(components);

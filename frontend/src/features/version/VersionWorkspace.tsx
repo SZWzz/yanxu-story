@@ -25,26 +25,30 @@ const TABS: { id: Tab; label: string; icon: typeof GitCommit }[] = [
   { id: 'canon', label: '正典检查点', icon: GitCommit },
   { id: 'prose', label: '正文版本', icon: Page },
   { id: 'blueprint', label: '蓝图版本', icon: Book },
-  { id: 'proposals', label: '提案', icon: Label },
+  { id: 'proposals', label: '提案与盘点', icon: Label },
 ];
 
 export function VersionWorkspace({
   projectId,
   onClose,
   onOpenBlueprint,
+  onContinueWorkflow,
   initialTab = 'canon',
+  initialProposalsView = 'proposals',
 }: {
   projectId: string;
   onClose: () => void;
   /** 「以此提案编辑」：把提案复制成工作副本，再跳到蓝图工作区。 */
   onOpenBlueprint?: (scopeKey: string) => void;
+  onContinueWorkflow?: (prompt: string) => void;
   initialTab?: Tab;
+  initialProposalsView?: 'proposals' | 'workflows';
 }) {
   const [tab, setTab] = useState<Tab>(initialTab);
 
   return (
-    <div className="@container flex h-full min-h-0 flex-col bg-page" data-testid="version-workspace">
-      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line px-4 py-2.5">
+    <div className="@container flex h-full min-h-0 flex-col bg-surface" data-testid="version-workspace">
+      <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line-soft bg-surface px-5 py-2">
         <h1 className="shrink-0 whitespace-nowrap text-title font-semibold text-ink">版本管理</h1>
         <div
           className="flex max-w-full min-w-0 items-center gap-1 overflow-x-auto rounded-control bg-inset p-0.5"
@@ -102,7 +106,12 @@ export function VersionWorkspace({
         {tab === 'prose' ? <ProseTab projectId={projectId} /> : null}
         {tab === 'blueprint' ? <BlueprintTab projectId={projectId} /> : null}
         {tab === 'proposals' ? (
-          <ProposalsTab projectId={projectId} onOpenBlueprint={onOpenBlueprint} />
+          <ProposalsTab
+            projectId={projectId}
+            onOpenBlueprint={onOpenBlueprint}
+            initialView={initialProposalsView}
+            onContinueWorkflow={onContinueWorkflow}
+          />
         ) : null}
       </div>
     </div>

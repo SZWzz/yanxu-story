@@ -6909,3 +6909,126 @@ CG-00–08已实现：独立就绪/控制/操作回执、宿主冻结事实与�
 叙事草稿/改稿路径在 `story_narrative.py` 新增 `_draft_prose_guidance()`：只从内置应用 Skill 读主技能和指定参考，写入私有 `input_data`、worker prompt 和对应 `output_protocol` 仍原样保留。读取失败时不伪造注入，也不偷偷读项目技能（它们不在无可选 Skill 的 worker 授权路径内）。这份指导只随 `kind == "draft"` 和经审稿确认的改稿任务走；direction / outline / setting / review 不携带。
 
 RED→GREEN：新增 4 项测试覆盖默认参考激活、内置 prose guidance 进入草稿与确认改稿的 provider prompt、草稿 worker 真正发给 provider 的请求携带该内容、普通轮次不携带。聚焦套件 `tests/test_agent_skills.py tests/test_skill_readiness_routing.py tests/test_skill_routing_metadata.py tests/test_skill_readiness_agent_service.py tests/test_narrative_director.py tests/test_candidate_review_revision.py tests/test_agent_workflows.py tests/test_agent_creation_guidance.py tests/test_agent_tool_skills.py tests/test_narrative_run_idempotency.py tests/agent_runtime/test_skill_goal_routing.py tests/test_story_api.py tests/test_agent_tool_scope.py`：422 passed；`tests/test_release_paths.py`：21 passed；`ruff check` 针对改动 Python 文件通过；`git diff --check` 干净。未运行真实 provider、完整 Python 全量或前端测试，未调用任何真实模型验证效果，也未重打安装包。本机有 uvicorn 进程监听 127.0.0.1:8000，未重启、未验证其 health 或更新状态；因此代码改动对已在运行的旧进程尚不会生效，验证只代表源码与临时 vault。
+
+## 2026-12-23 项目通知收件箱（已实现，聚焦验证通过）
+
+原「通知」只是 attention + 待审提案的派生计数，点击跳转，没有通知实体、已读/移除状态或持久化。现在新增项目级 `notifications` 表（story schema 12 → 13）与 `/api/projects/{project_id}/notifications` 列表/已读/全部已读/移除接口；`NotificationService` 从最新 Agent 回合（等待确认、结果未知、失败、新完成）和待审蓝图/正典提案物化通知，按 `dedupe_key` 幂等，状态推进后旧通知自动已读。前端新增真实通知抽屉（与左侧导航/对话侧栏同侧，左侧滑出）、未读计数、全部/未读筛选、刷新、单条已读、全部已读、移除，以及任务/版本管理提案标签跳转；铃铛始终可打开收件箱，15 秒静默刷新并在聚焦/可见时刷新，切项目清空缓存。
+
+验证：通知后端 7 项、schema/迁移/状态聚焦 53 项、checkpoint/蓝图/Agent 任务 58 项通过；前端 typecheck、通知/壳/导航聚焦 67 项通过；真实浏览器通知门禁 1 passed (5.0s)，群聊浏览器回归 1 passed (5.9s)；build 通过。全量前端单测 2309 passed / 1 failed，唯一失败是用户既有文稿改动触发的 scale-guard（`DocumentDock.tsx`、`ChapterPrewriteChecklistDrawer.tsx` 的 `mt-1.5`/`gap-0.5`），通知新文件无半格间距。详见 [通知收件箱实施记录](notifications-2026-12-23.md)。
+
+## 2026-12-24 推演剧场与普通群聊隔离（已实现，聚焦验证通过）
+
+推演剧场保留独立页面，不并入普通群聊；但按 `room_mode` 隔离。剧场房间列表只保留 `simulation`，读取当前房间也校验模式；新建固定 `room_mode=simulation`，移除「作者群聊」「多智能体协作」模式与群聊发送/重试/停止分支，只保留导演干预、推进/连续推演、取消、回退、收敛节拍与送交主 Agent。普通群聊继续在现有 Agent 对话页展示 `group_chat` 与历史 `collaboration` 房间。后端合同未改，已有房间无需迁移。
+
+验证：typecheck、聚焦前端 8 项、build 通过；真实浏览器剧场隔离门禁 1 passed (4.5s)，普通群聊浏览器回归 1 passed (6.3s)。全量前端单测期间出现 6 个并发改动相关失败（numeric-guard、scale-guard、PromptBar、AuthorizationModeControl、Timeline 两项），本轮未改这些文件，未回退并发改动。详见 [推演剧场隔离记录](simulation-theater-isolation-2026-12-24.md)。
+
+## 2026-12-24 评审发现修复（聚焦验证通过，保留未验证边界）
+
+修复评审中会在真实临时 vault 复现的问题：推演库（含 blackboard/任务/事件）与智能体环境按项目进入备份与恢复；项目删除可持久重试并清除推演、自定义智能体及环境，重新建同名项目不再带出旧数据；通知进入备份对账并改由 Agent store 连接读取；推演/智能体 HTTP 入口核验真实项目，自定义环境统一落在项目 notes 根，不存在的项目不能借默认智能体回退写共享目录；事件 API 只返回 public，群聊默认读快照不回传其他角色认知/资源账本，清空授权不会恢复旧成员工具；共享 Provider probe 的临时地址不沿用已存密钥，账号命名空间可清除旧禁用状态。
+
+推演 run 到步数上限返回 `incomplete` 与 `simulation_step_limit` 并置 paused；step 内在模型等待及落库前响应取消，迟到回复不成为发言；流式 Provider 遇 error 帧、未知终态或缺少终态不再成功。群聊用持久房间 run reservation 串行化并发（不跨进程自动抢占），控制路由仅允许 simulation；删除房间在同一事务清掉 harness 输入、任务、事件、预算和消息。前端群聊草稿按房间/提交快照保护，不覆盖新输入，不将旧失败写入新房间；共享标签按 project/room 重挂载，群聊轮询以 room 请求代次丢弃过期回包，通知乐观已读不被先前 GET 回盖，剧场显示未收敛。
+
+验证：后端受影响及新增回归 83 passed；备份恢复/导航/删除及边界门禁 82 passed；前端受影响 11 文件 138 passed（含 ProjectShell 66、GroupChatView 13）；typecheck、lint（0 error / 38 既有 warnings）、Vite build 通过，build map 检查与 dist digest 记录成功；修改 Python ruff 与 diff-check 通过。所有测试只落临时目录，未跑真实 Provider、未对真实 vault 写入、未重启运行中服务、未重打桌面安装包、未跑全量浏览器或全量 Python。外层 `backend/agent_runtime/runner.py` 的 deadline 混用、完整上下文预算与跨进程强一致性仍属未验证的剩余边界，不能把聚焦通过扩大为全库或发布门禁通过。
+
+## 2026-12-24 右侧文稿 Dock 与开始页（聚焦验证通过）
+
+按作者澄清修正：顶部仍保留原 Iconoir `SidebarExpand` 侧栏展开图标，不换成 DSH 的 flat-list 图标；只调整右侧展开后的内容与停靠层级。右侧栏现在由 `DocumentDock` 自己拥有顶层停靠条（参考智能体对话的 `WorkspaceTabBar`：同高、同边框、同选中底色、同关闭按钮显隐与中键关闭）。无文稿时整个右侧栏就是「开始」页：`开始` 是停靠条里的选中标签，下面是 DSH 风格的双列图标卡片（新建文稿、搜索与跳转、浏览文稿目录、故事资料、故事线），不再嵌套在文稿标题栏、工具栏、纸张卡片或目录树里。点击“浏览文稿目录”切到同级的「文稿目录」标签页；打开文稿后停靠条显示文稿标签（带完整路径的无障碍名称、关闭按钮、未保存标记），可切换/关闭，关闭最后一份回到「开始」。放大、收起、停靠方向提升到 Dock 顶栏，开始页与文稿页共用；文稿编辑、保存、目录、专注模式仍留在文稿标签内容区。检查器继续只在“更多”菜单，与文稿 Dock 互斥。
+
+验证：`npm --prefix frontend test -- --run src/shell/ProjectShell.test.tsx src/shell/DocumentDock.test.tsx` **102 passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run lint`（0 error / 38 既有 warnings）、`npm --prefix frontend run build`（含 map 检查与 dist digest）通过；`git diff --check` 通过。隔离临时后端浏览器 `browser-tests/right-workspace.spec.ts` **3 passed**（原 SidebarExpand 图标、开始页顶层标签、目录同级页、两份文稿标签切换/关闭、关闭最后一份回开始、检查器互斥）。全量前端单测 **2328 passed / 2 failed**：`numeric-guard` 的既有 `SidebarNav` 读数类名与 `scale-guard` 的 8 条既有半格间距；本轮新增的 `gap-1.5/2.5/0.5` 已改回 4pt 档位，未扩大既有债务。`workspace-polish` 已通过本轮开始页/目录页段落，随后在既有“设置”导航定位处超时；`document-reading` 同轮运行未见失败记录，但未取得总汇总。所有浏览器写入仅用临时 vault，未操作真实作者 vault、未调用真实 Provider、未重打安装包；Web 构建已更新，现有 8000 服务 health 正常且 `stale=false`，刷新即可加载新 dist。
+
+## 2026-12-24 右侧开始页入口修正（聚焦验证通过）
+
+按作者反馈修正两处：左侧导航「文稿」不再进入右侧「开始」页，而是打开原本文稿工作区（文稿页头、工具条、目录树、纸张卡片和原空态“从一份文稿开始”）；右侧顶部按钮仍打开「开始」页。`ProjectShell` 新增 `dockStartPage` 状态区分入口：右侧顶部按钮 `openStartPage` 置为开始页，左侧导航 `openDocumentsFullscreen`、坞内打开文稿 `openDocumentsDock`、开始页的「文稿」入口、坞顶「文稿」标签、返回写作等均置为原本文稿工作区。`DocumentDock` 新增 `showStartPage` / `onOpenDocumentsWorkspace`，无文稿时按入口选择开始页或原本文稿工作区，不再用“无文稿”直接决定。开始页写作区删除“新建文稿”“浏览文稿目录”及目录页，只保留功能图标入口「文稿」和“搜索与跳转”；点击「文稿」切回原本文稿工作区。右侧坞分区（故事资料、故事线、图谱、蓝图、交付、智能体、推演剧场）保留。
+
+验证：`npm --prefix frontend test -- --run src/shell/DocumentDock.test.tsx src/shell/ProjectShell.test.tsx src/components/ui/WorkspaceTabBar.test.tsx` **107 passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run lint`（0 error / 38 既有 warnings）、`npm --prefix frontend run build`（含 map 检查与 dist digest）、`git diff --check` 通过。隔离临时后端浏览器 `browser-tests/right-workspace.spec.ts` **4 passed**（右侧顶部进入开始页且只有「文稿」写作入口、左侧导航进入原本文稿工作区、开始页「文稿」切回原本文稿工作区、文稿标签切换/关闭）。全量前端单测 **2331 passed / 2 failed**：既有 `numeric-guard` 与 `scale-guard` 的 8 条既有半格间距；并行开始页新增的 `gap-1.5` 已改回 4pt 档位，未扩大既有债务。`workspace-polish` 已通过本轮左侧文稿原本文稿工作区段落，随后在既有“设置”导航定位处超时。所有浏览器写入仅用临时 vault，未操作真实作者 vault、未调用真实 Provider、未重打安装包；Web 构建已更新，现有 8000 服务 health 正常且 `stale=false`，刷新即可加载新 dist。
+
+## 2026-12-24 右侧 Dock 顶栏与对话标签栏对齐（聚焦验证通过）
+
+按作者反馈修正右侧 Dock 顶栏错位。实测发现两处：原本文稿工作区/打开文稿后的 `DocumentDock` 把 `p-3 md:p-4` 放在整个 section 上，`DocumentDockTabs` 被内边距推到 y=16；有右侧坞分区标签时 `ProjectShell` 的 `DockPanelTabs` 是 36px 独立一行，下面又叠了 `DocumentDockTabs`（y=52），而对话标签栏是 y=0、40px。现在把文稿 Dock 的内边距移到顶栏下方的内容容器，顶栏贴顶 y=0、40px；并把右侧坞的「开始/文稿/已打开文稿/分区页面」合并到 `DocumentDockTabs` 同一条 40px 顶栏，分区激活时 `DocumentDock` 只保留这条顶栏，不再叠第二行。`ProjectShell` 不再单独渲染 `DockPanelTabs`，改为把 `dockPanels`、`dockView`、选择/关闭/弹出回调传给 `DocumentDock`；分区标签、关闭、全屏打开、文稿标签切换与开始页入口保持可用。
+
+验证：`npm --prefix frontend test -- --run src/shell/ProjectShell.test.tsx src/shell/DocumentDock.test.tsx` **105 passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run lint`（0 error / 38 既有 warnings）、`npm --prefix frontend run build`（含 map 检查与 dist digest）、`git diff --check` 通过。隔离临时后端浏览器 `browser-tests/right-workspace.spec.ts` **5 passed**，新增几何回归确认右侧 Dock 顶栏与对话标签栏同为 y=0、40px 高，且分区标签与文稿标签共用同一条顶栏、无第二条“右侧坞页面”标签栏。全量前端单测 **2331 passed / 2 failed**，仅剩既有 `numeric-guard` 与 `scale-guard` 的 8 条既有半格间距。所有浏览器写入仅用临时 vault，未操作真实作者 vault、未调用真实 Provider、未重打安装包；Web 构建已更新，现有 8000 服务 health 正常且 `stale=false`，刷新即可加载新 dist。
+
+## 2026-12-24 左侧导航文稿改为右侧 Dock 停靠（聚焦验证通过）
+
+按作者反馈修正：左侧导航「文稿」之前调用 `openDocumentsFullscreen`，会强制最大化成整屏，所以没有停靠在右侧 Dock。新增 `openDocumentsDocked` 专供左侧导航：切回原本文稿工作区、打开右侧 Dock、把 `workspaceSection` 切回 `task` 保留中栏对话；若当前 `dockMaximized` 则恢复并排，若为 `single-pane` 则显示文稿面板。快速跳转/写作入口仍保留原来的 `openDocumentsFullscreen` 行为。右侧顶部按钮仍打开「开始」页，开始页的「文稿」入口仍切回原本文稿工作区。
+
+验证：`npm --prefix frontend test -- --run src/shell/ProjectShell.test.tsx src/shell/DocumentDock.test.tsx` **105 passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run lint`（0 error / 38 既有 warnings）、`npm --prefix frontend run build`（含 map 检查与 dist digest）、`git diff --check` 通过。隔离临时后端浏览器 `browser-tests/right-workspace.spec.ts` **5 passed**，左侧导航「文稿」现在确认对话仍可见、分隔条可见、原本文稿工作区停靠在右侧 Dock。全量前端单测 **2331 passed / 2 failed**，仅剩既有 `numeric-guard` 与 `scale-guard` 的 8 条既有半格间距。所有浏览器写入仅用临时 vault，未操作真实作者 vault、未调用真实 Provider、未重打安装包；Web 构建已更新，现有 8000 服务 health 正常且 `stale=false`，刷新即可加载新 dist。
+
+## 2026-12-24 原本文稿工作区补回顶层「文稿」停靠标签（聚焦验证通过）
+
+按作者反馈修正：左侧导航「文稿」打开原本文稿工作区后，右侧 Dock 顶栏左侧为空，没有停靠的上方标题；内容区里的“文稿”只是文稿页自己的页头。现在 `DocumentDockTabs` 在无文稿的原本文稿工作区显示选中的顶层「文稿」标签（与对话栏的「主页」标签对应），开始页仍只显示「开始」标签，打开文稿后由文稿标签替换；有右侧坞分区时「文稿」标签继续与分区标签共用同一条 40px 顶栏。关闭最后一份文稿回到原本文稿工作区时也显示选中的「文稿」标签。
+
+验证：`npm --prefix frontend test -- --run src/shell/ProjectShell.test.tsx src/shell/DocumentDock.test.tsx` **105 passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run lint`（0 error / 38 既有 warnings）、`npm --prefix frontend run build`（含 map 检查与 dist digest）、`git diff --check` 通过。隔离临时后端浏览器 `browser-tests/right-workspace.spec.ts` **5 passed**，确认左侧导航「文稿」后顶层「文稿」标签选中、对话仍可见、分隔条可见、原本文稿工作区停靠在右侧 Dock。全量前端单测 **2331 passed / 2 failed**，仅剩既有 `numeric-guard` 与 `scale-guard` 的 8 条既有半格间距。所有浏览器写入仅用临时 vault，未操作真实作者 vault、未调用真实 Provider、未重打安装包；Web 构建已更新，现有 8000 服务 health 正常且 `stale=false`，刷新即可加载新 dist。
+
+## 2026-12-24 右侧常驻开始/文稿标签与左侧导航恢复全屏（聚焦验证通过）
+
+按作者反馈修正三点：左侧导航「文稿」恢复之前的全屏原本文稿工作区（`openDocumentsFullscreen`，不再走停靠并排）；右侧 Dock 顶栏常驻「开始」和「文稿」两个标签，打开文稿后「开始」标签与开始页仍保留，可随时切回，文稿标签与已打开文稿标签并列；「文稿」标签增加关闭按钮（`aria-label="关闭文稿"`），点击关闭右侧 Dock。`DocumentDock` 的 `showStartPage` 默认改为 false，开始页内容由 `showStartPage` 直接控制（不再要求无文稿），因此有文稿时也能显示开始页；`DocumentDockTabs` 用 `startPageActive` 区分开始/文稿/文稿标签选中态，开始与文稿标签始终渲染。左侧导航恢复全屏后，右侧 Dock 顶栏仍显示「开始」和「文稿」标签，文稿标签选中。
+
+验证：`npm --prefix frontend test -- --run src/shell/ProjectShell.test.tsx src/shell/DocumentDock.test.tsx` **105 passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run lint`（0 error / 38 既有 warnings）、`npm --prefix frontend run build`（含 map 检查与 dist digest）、`git diff --check` 通过。隔离临时后端浏览器 `browser-tests/right-workspace.spec.ts` **5 passed**，确认左侧导航恢复全屏原本文稿工作区、右侧「开始」标签在打开文稿后仍保留、文稿标签可关闭 Dock。全量前端单测 **2331 passed / 2 failed**，仅剩既有 `numeric-guard` 与 `scale-guard` 的 8 条既有半格间距。所有浏览器写入仅用临时 vault，未操作真实作者 vault、未调用真实 Provider、未重打安装包；Web 构建已更新，现有 8000 服务 health 正常且 `stale=false`，刷新即可加载新 dist。
+
+## 2026-12-24 右侧 Dock 默认只打开开始标签（聚焦验证通过）
+
+按作者反馈修正：右侧 Dock 展开后默认只显示「开始」标签，不再同时出现「文稿」标签。`ProjectShell` 新增 `dockStartOpen` / `dockDocumentsOpen` 两个打开态：右侧顶部按钮只置 `dockStartOpen`；开始页的「文稿」入口、左侧导航「文稿」、坞内打开文稿、返回写作等才置 `dockDocumentsOpen`。`DocumentDockTabs` 按打开态渲染「开始」「文稿」标签：开始页只显示开始；从左侧导航进入文稿工作区只显示文稿；打开文稿后两者并存，可随时切回开始。从开始页停靠分区页面时保留开始页作为返回面，关闭分区回到开始页；从文稿工作区停靠则回到文稿工作区。新增 3 项 ProjectShell 回归（默认只开始、左侧导航只文稿、开始页停靠分区不打开文稿标签），并更新 DocumentDock / right-workspace 断言。
+
+验证：`npm --prefix frontend test -- --run src/shell/DocumentDock.test.tsx src/shell/ProjectShell.test.tsx src/components/ui/WorkspaceTabBar.test.tsx` **110 passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run lint`（0 error / 38 既有 warnings）、`npm --prefix frontend run build`（含 map 检查与 dist digest）、`git diff --check` 通过；隔离临时后端浏览器 `browser-tests/right-workspace.spec.ts` **5 passed**。全量前端单测 **2334 passed / 2 failed**，仅剩既有 `numeric-guard` 与 `scale-guard` 的 8 条既有半格间距。`workspace-polish.spec.ts` 在到达本轮断言前于既有“故事资料”导航点击处被 scrim 拦截（4 failed，既有问题），未取得该 spec 的通过汇总；全量浏览器未运行。所有浏览器写入仅用临时 vault，未操作真实作者 vault、未调用真实 Provider、未重打安装包；Web 构建已更新，现有 8000 服务 health 正常且 `stale=false`，刷新即可加载新 dist。
+
+## 2026-12-24 左侧文稿选中态跟随实际可见的文稿工作区（聚焦验证通过）
+
+按作者反馈修正：右侧 Dock 展开显示「开始」页时，左侧导航「文稿」不再显示选中。`ProjectShell` 传给 `AppNavRail` 的 `documentsOpen` 改为 `showDock && dockView === 'documents' && !dockStartPage`：只有文稿工作区实际可见（右侧 Dock 的「文稿」页、全屏/放大文稿）时左侧「文稿」才选中；显示「开始」页或停靠分区页面时不选中。新增 ProjectShell 回归覆盖开始页不选中、进入文稿工作区选中、切回开始页取消选中；right-workspace 浏览器断言同步。
+
+验证：`npm --prefix frontend test -- --run src/shell/ProjectShell.test.tsx src/shell/DocumentDock.test.tsx src/components/ui/AppNavRail.test.tsx` **111 passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run lint`（0 error / 38 既有 warnings）、`npm --prefix frontend run build`（含 map 检查与 dist digest）、`git diff --check` 通过；隔离临时后端浏览器 `browser-tests/right-workspace.spec.ts` **5 passed**。全量前端单测 **2335 passed / 2 failed**，仅剩既有 `numeric-guard` 与 `scale-guard` 的 8 条既有半格间距；全量浏览器未运行。所有浏览器写入仅用临时 vault，未操作真实作者 vault、未调用真实 Provider、未重打安装包；Web 构建已更新，现有 8000 服务 health 正常且 `stale=false`，刷新即可加载新 dist。
+
+## 2026-12-24 关闭文稿标签不再收起右侧 Dock（聚焦验证通过）
+
+按作者反馈修正：右侧 Dock 顶栏「文稿」标签的关闭按钮之前调用 `onCloseWorkspace`，会把整个右侧 Dock 收起，且 `dockDocumentsOpen` 状态保留，重新展开后「文稿」标签仍在。现在 `DocumentDock` 区分 `onCloseDocumentsTab`（只移除文稿标签）与 `onCloseWorkspace`（Dock 级收起）；`ProjectShell` 的 `closeDocumentsTab` 把文稿标签打开态置为 false，若当前正停在文稿页则回到开始页并保留右侧 Dock；`dockDocumentsOpen` 改为 `boolean | null`（null 按文稿工作区是否可见推导），点击文档标签不再强制重新打开已关闭的文稿标签。关闭分区页面时若文稿标签已关且没有活动文稿，也回到开始页而不是落回无标签的文稿页。新增 ProjectShell 回归与 right-workspace 浏览器用例覆盖关闭文稿标签后 Dock 仍开、回到开始页、重新展开不复活文稿标签。
+
+验证：`npm --prefix frontend test -- --run src/shell/ProjectShell.test.tsx src/shell/DocumentDock.test.tsx src/components/ui/AppNavRail.test.tsx` **113 passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run lint`（0 error / 38 既有 warnings）、`npm --prefix frontend run build`（含 map 检查与 dist digest）、`git diff --check` 通过；隔离临时后端浏览器 `browser-tests/right-workspace.spec.ts` **6 passed**。全量前端单测 **2337 passed / 2 failed**，仅剩既有 `numeric-guard` 与 `scale-guard` 的 8 条既有半格间距；全量浏览器未运行。所有浏览器写入仅用临时 vault，未操作真实作者 vault、未调用真实 Provider、未重打安装包；Web 构建已更新，现有 8000 服务 health 正常且 `stale=false`，刷新即可加载新 dist。
+
+## 2026-12-24 前端完整评审问题全部修复（聚焦验证通过）
+
+按前端完整评审的 P1/P2/P3 与次要问题逐项修复：
+
+- 交付页字数：`backend/main.py#get_story_word_count` 改用 `context.notes_root`，非默认项目不再显示「全书 0 字」；新增 `tests/test_word_count.py#test_word_count_reads_a_non_default_projects_notes`。
+- 图谱页：图例默认折叠；「只看 / 类别 / 关系名称 / 突出直接关联」收进「筛选」展开区；「连接资料」移到页头；画布高度优先。
+- 蓝图页：字段从嵌套灰卡片改为文档式定义列表（字段名 `text-meta`、正文 `text-body`、分隔线）；390px 标签栏横向滚动、标签不换行，「进入推演剧场」独立按钮。
+- 停靠页：`StoryPanel` / `StoryGraphWorkspace` / `BlueprintWorkspace` / `DeliveryPanel` / `AgentsWorkspace` / `SimulationStageWorkspace` 增加 `docked` compact 模式，隐藏重复页头；`DockedSectionPanel` 传 `docked`；左侧导航只高亮当前激活的 Dock 视图（`dockedSections` 只传 `dockView`）。
+- 视觉系统：字号收敛为 display 24 / title 20 / body 15 / manuscript 16 / ui 14 / meta 12；迁移 13px 字面量；修复 `numeric-guard`（`sidebar-task-meta` 加 `numeric`）与 `scale-guard` 8 条半格间距；蓝图字段、首页对话面板智能体卡与项目卡、蓝图 AI 动作区、设置供应商池改为行 + 分隔线；图谱 SVG 标签 11px 提到 12px；图谱底部控件与文稿菜单去掉细边框 + 大阴影组合。浏览器检测器复跑：home / story / graph / blueprint 的 `flat-type-hierarchy` 与 `nested-cards` 已消失；manuscript 仍报 `flat-type-hierarchy`（11px 来自第三方/布局），`clipped-overflow-container` 与 `cramped-padding` 为布局误报。
+- 次要：故事资料空态文案改为「选中一条资料后…」；扩展属性为空时隐藏收起/展开按钮并直接说明；设置供应商池改行列表避免模型名截断；交付页新增「交付预览」章节/格式/字数；版本管理空态改为居中可操作空态（创建第一个检查点聚焦输入）；智能体页导入按钮改为「导入智能体」并补空态提示；推演剧场页头去掉 Harness 0.8 / POV 术语，显示私有/导演视角与新建智能体收进「更多」；首页章节活动默认只显示摘要、按需展开热力图；群聊加载改为骨架；窄屏底部「对话/文稿」只在对话工作面显示。
+- 顺带修复：`AgentWorkspace#openChapterDocument` 打开具体文稿时进入文稿工作区（不再落到开始页），交付问题「打开对应文稿」能直接看到正文。
+- 更新浏览器测试选择器/首运行初始化：`writing-experience`、`delivery-face`、`workspace-polish` 使用当前 `AppNavRail` 与 `ensureExistingStoryWorkspace`。
+
+验证：`npm --prefix frontend test` **235 files / 2347 tests passed**（`numeric-guard` 与 `scale-guard` 已转绿）；`npm --prefix frontend run typecheck`、`npm --prefix frontend run lint`（0 error / 38 既有 warnings）、`npm --prefix frontend run build`（含 map 检查与 dist digest）、`git diff --check` 通过；相关浏览器 spec **30 passed**（`right-workspace` 6、`blueprint-layout`、`answer-typography`、`graph-face`、`global-ui-reading`、`simulation-theater-isolation` 共 17；`delivery-face` 2 + `writing-experience` 9；`workspace-polish` 4）；Python 聚焦 **134 passed**（`test_story_state`、`test_story_api`、`test_word_count`、`test_project_boundary`、`test_frontend_api_paths`、`test_error_contract`、`test_backend_bootstrap`）。全量浏览器与全量 Python 未运行。所有浏览器写入仅用临时 vault，未操作真实作者 vault、未调用真实 Provider、未重打安装包；Web 构建已更新，已重启 8000 服务以应用后端字数修复，health 正常且 `stale=false`，刷新即可加载新 dist。
+
+## 2026-12-24 第二轮前端评审剩余问题修复（聚焦验证通过）
+
+按第二轮评审的 P2/P3 收尾：
+
+- 文稿工作区：非专注模式隐藏重复「文稿」标题，只保留树开关与工具条；专注模式仍显示当前文稿标题。
+- 项目切换器：长项目名改为两行 `line-clamp-2`，不再截断；按钮 `min-h-8`。
+- 交付页：空态文案改为「还没有生成过交付文件。点击右上角『生成交付文件』开始。」；预检未通过时「先处理上面的问题，再生成交付文件。」
+- 图谱：筛选按钮增加隐藏类型/类别计数、关系名称/突出关联状态圆点与 `aria-description`。
+- 蓝图：窄屏标签栏加右侧渐隐滚动提示与 `aria-description`；`token-guard` 允许 `gradient-to-*` 方向工具类。
+- 首页：任务列表加载改骨架；模型摘要读取中改骨架（保留 `sr-only` 文案）。
+- 热力图：按作者最新反馈恢复默认展开，移除「展开/收起热力图」按钮与摘要折叠态；保留每天/每周/累计总量切换。
+- 测试更新：`DocumentDock` / `AppNavRail` / `DeliveryPanel` / `StoryGraphWorkspace` / `BlueprintWorkspace` / `ConversationPanel` / `PromptBar` / `ChapterActivityHeatmap` 及 `right-workspace` / `workspace-polish` 断言。
+
+验证：`npm --prefix frontend test -- --testTimeout=15000` **235 files / 2354 tests passed**（默认 5s 超时在机器负载下出现个别超时，单独重跑通过；提高超时后全绿）；`npm --prefix frontend run typecheck`、`npm --prefix frontend run lint`（0 error / 38 既有 warnings）、`npm --prefix frontend run build`（含 map 检查与 dist digest）、`git diff --check` 通过；浏览器 `right-workspace`、`workspace-polish`、`blueprint-layout`、`graph-face`、`writing-experience`、`delivery-face` 共 **24 passed**。本轮未改后端，Python 聚焦沿用上一轮 134 passed；全量浏览器与全量 Python 未运行。Web 构建已更新，8000 服务 health 正常且 `stale=false`。
+
+## 2026-12-25 第三轮前端评审（聚焦验证通过）
+
+第三轮复看：第二轮 P2/P3 收尾已落地，检测器复跑 home 的 `text-overflow` 与 `nested-cards` 已消失；剩余为 `clipped-overflow-container` / `cramped-padding` 布局误报、文稿页 `flat-type-hierarchy` 启发式（11px 来自第三方/布局）与文稿树行/纸张卡片的 `nested-cards` 误报。评审中把项目切换器长名从两行改为三行（`line-clamp-3`），确保「灯塔手稿 评审三 my259iez」这类长名在 156px 轨内完整显示；其余页面保持第二轮收尾状态。热力图按作者要求保持默认展开，不再提供收起。
+
+验证：`npm --prefix frontend test -- --testTimeout=15000` **237 files / 2366 tests passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run lint`（0 error / 36 warnings）、`npm --prefix frontend run build`（含 map 检查与 dist digest）、`git diff --check` 通过；浏览器 `right-workspace` + `workspace-polish` 复跑 **10 passed**（第二轮 24 passed 的其余 spec 未再复跑）。本轮未改后端，Python 聚焦沿用上一轮 134 passed；全量浏览器与全量 Python 未运行。Web 构建已更新，8000 服务 health 正常且 `stale=false`。
+
+## 2026-12-25 第三轮评审 P3 收尾（聚焦验证通过）
+
+按第三轮评审的 P3 全部修复：
+
+- 热力图：保持默认展开，不恢复收起；空单元格从 `bg-hover` 改为 `bg-hover/60`，移除 `min-h-[230px]` 强制高度，累计总量视图无数据时补空态说明。
+- 交付页：空态卡片内增加「生成交付文件」按钮（预检 ready 时可用），顶部按钮加 `data-testid`；空态文案保留。
+- 图谱：筛选按钮的 6px 圆点改为计数徽标（隐藏类型/类别 + 关系名称 + 突出关联），保留 `aria-description`。
+- 模型摘要：新增 `shortLabel`，窄屏显示「未配置 / 读取失败 / 需登录」，宽屏与读屏保留完整标签。
+- 蓝图：窄屏标签栏渐隐提示加宽并加右箭头，保留 `aria-description`。
+- 测试更新：`ChapterActivityHeatmap` / `DeliveryPanel` / `StoryGraphWorkspace` / `PromptBar` / `BlueprintWorkspace` / `delivery-face` 断言。
+
+验证：`npm --prefix frontend test -- --testTimeout=15000` **237 files / 2369 tests passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run lint`（0 error / 36 warnings）、`npm --prefix frontend run build`（含 map 检查与 dist digest）、`git diff --check` 通过；浏览器 `right-workspace`、`workspace-polish`、`blueprint-layout`、`graph-face`、`writing-experience`、`delivery-face`、`answer-typography` 共 **29 passed**。本轮未改后端，Python 聚焦沿用上一轮 134 passed；全量浏览器与全量 Python 未运行。Web 构建已更新，8000 服务 health 正常且 `stale=false`。

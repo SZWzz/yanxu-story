@@ -293,6 +293,48 @@ describe('Timeline', () => {
     expect(screen.getByRole('button', { name: '配置模型' })).toBeTruthy();
   });
 
+  it('状态冲突与非 provider 的 agent_failed 不误报为模型服务暂不可用', () => {
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '继续改第五章' } },
+      {
+        sequence: 2,
+        type: 'run_failed',
+        turn_id: 't1',
+        payload: {
+          code: 'agent_state_conflict',
+          message: '任务恢复或执行时发现记录冲突：checkpoint 的指令指纹为空或已变化，不能按旧快照恢复',
+          retryable: false,
+        },
+      },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" onOpenSettings={() => {}} />);
+
+    expect(screen.getByText('任务恢复或执行时发现记录冲突：checkpoint 的指令指纹为空或已变化，不能按旧快照恢复')).toBeTruthy();
+    expect(screen.queryByText('模型服务暂不可用，请检查模型连接后重试。')).toBeNull();
+    expect(screen.queryByRole('button', { name: '配置模型' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+  });
+
+  it('非 provider 错误即使带诊断字段也不改写成模型连接故障', () => {
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '继续改第五章' } },
+      {
+        sequence: 2,
+        type: 'run_failed',
+        turn_id: 't1',
+        payload: {
+          code: 'agent_failed',
+          message: 'Agent 运行失败，未生成可确认的回答。（诊断：provider=command-code；model=deepseek/deepseek-v4.1-flash；HTTP 409）',
+        },
+      },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" onOpenSettings={() => {}} />);
+
+    expect(screen.queryByText('模型服务暂不可用，请检查模型连接后重试。')).toBeNull();
+    expect(screen.getAllByText(/Agent 运行失败，未生成可确认的回答。/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByRole('button', { name: '配置模型' })).toBeNull();
+  });
+
   it('不再把尝试用量作为单独的折叠行显示', () => {
     seed([
       { sequence: 1, type: 'run_queued', turn_id: 't1', attempt_id: 'at-1', run_id: 'run-1', payload: { prompt: '重试前的用量' } },
@@ -1431,10 +1473,103 @@ describe('回复的安全排版与技术诊断收起（F04 第 3 片）', () => 
     expect(body.querySelector('h2')?.textContent).toBe('结尾处理');
     expect(body.querySelector('strong')?.textContent).toBe('推回去');
     // 字号真正的实测在浏览器门（answer-typography.spec.ts 量到 15px、每行 34–45 字）。
-    // 这里只钉住"用的是正文档 token"，别退回界面档（text-ui = 13px）。
+    // 这里只钉住"用的是正文档 token"，别退回界面档（text-ui = 14px）。
     expect(body.className).toMatch(/(^|\s)text-body(\s|$)/);
     // 行内码是 `[&_code]:text-ui`，所以只能匹配裸类名，不能整串包含判断。
     expect(body.className).not.toMatch(/(^|\s)text-ui(\s|$)/);
+  });
+
+  it('正文里的 GFM 表格渲染成带滚动容器与表头/单元格样式的真表格', () => {
+    seedAnswer(
+      [
+        '| 章 | 指标 | 改前 | 改后 |',
+        '| --- | --- | --- | --- |',
+        '| 八 | 逗号密度信号 | 1 条 | 0 条 |',
+        '| 二 | 对话占比 | 0% | 4.0% |',
+      ].join('\n'),
+    );
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    const body = screen.getByTestId('answer-body');
+    const wrap = body.querySelector('.preview-table-wrap');
+    expect(wrap).not.toBeNull();
+    const table = wrap?.querySelector('table');
+    expect(table).not.toBeNull();
+    expect([...(table?.querySelectorAll('thead th') ?? [])].map((cell) => cell.textContent)).toEqual([
+      '章',
+      '指标',
+      '改前',
+      '改后',
+    ]);
+    expect(table?.querySelectorAll('tbody tr')).toHaveLength(2);
+    expect(body.className).toContain('[&_table]:');
+    expect(body.className).toContain('[&_th]:');
+    expect(body.className).toContain('[&_td]:');
+  });
+
+  it('中文标点紧邻粗体、任务清单、标题层级、代码块与行内语义样式都能正确排版', () => {
+    seedAnswer(
+      [
+        '#### 四级标题',
+        '##### 五级标题',
+        '###### 六级标题',
+        '',
+        '**第二章对话占比 4%、第九章 11.3%，仍明显低于全书其他章（20–50%）。**第二章是单人戏。',
+        '',
+        '- [x] 已完成项',
+        '- [ ] 待办项',
+        '',
+        '| 列一 | 居中 | 右对齐 |',
+        '| :--- | :---: | ---: |',
+        '| 甲 | 乙 | 10 |',
+        '',
+        '```ts',
+        'const count = 1;',
+        '```',
+        '',
+        '<mark>高亮</mark> <ins>新增</ins> ~~删除~~ <u>下划线</u> H<sub>2</sub>O x<sup>2</sup>',
+      ].join('\n'),
+    );
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    const body = screen.getByTestId('answer-body');
+    expect(body.querySelector('h4')?.textContent).toBe('四级标题');
+    expect(body.querySelector('h5')?.textContent).toBe('五级标题');
+    expect(body.querySelector('h6')?.textContent).toBe('六级标题');
+    expect(body.querySelector('strong')?.textContent).toBe(
+      '第二章对话占比 4%、第九章 11.3%，仍明显低于全书其他章（20–50%）。',
+    );
+    expect(body.textContent).not.toContain('**');
+    expect(body.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
+    expect(body.querySelector('thead th:nth-child(2)')?.getAttribute('align')).toBe('center');
+    expect(body.querySelector('thead th:nth-child(3)')?.getAttribute('align')).toBe('right');
+    const codeWrap = body.querySelector('.preview-code-wrap');
+    expect(codeWrap?.getAttribute('data-code-lang')).toBe('ts');
+    expect(codeWrap?.querySelector('button[aria-label="复制代码"]')).not.toBeNull();
+    expect(body.className).toContain('[&_h4]:');
+    expect(body.className).toContain('[&_pre]:text-ui');
+    expect(body.className).toContain('[&_.preview-blocked]:');
+    expect(body.className).toContain('[&_mark]:');
+    expect(body.className).toContain('[&_ins]:');
+    expect(body.className).toContain('[&_sup]:');
+    expect(body.className).toContain('[&_sub]:');
+    expect(body.className).toContain('[&_s]:');
+    expect(body.className).toContain('[&_u]:');
+    expect(body.className).toContain('[&_img]:');
+    expect(body.className).toContain('[&_a]:text-accent');
+    expect(body.className).toContain('[overflow-wrap:anywhere]');
+    expect(body.className).toContain('[&_th[align=center]]:text-center');
+    expect(body.className).toContain('[&_th[align=right]]:text-right');
+  });
+
+  it('回答里的内部文档链接点击后交给 onOpenDocument，不触发空锚点跳转', () => {
+    const onOpenDocument = vi.fn();
+    seedAnswer('详见 [[第二章]] 的改动。');
+    render(<Timeline projectId="alpha" sessionId="s1" onOpenDocument={onOpenDocument} />);
+    const link = screen.getByTestId('answer-body').querySelector('a[data-preview-link="internal"]') as HTMLAnchorElement;
+    expect(link).not.toBeNull();
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    const notCancelled = link.dispatchEvent(click);
+    expect(notCancelled).toBe(false);
+    expect(onOpenDocument).toHaveBeenCalledWith('第二章.md');
   });
 
   it('危险载荷进不来：onerror、script、javascript: 一个都不留', () => {

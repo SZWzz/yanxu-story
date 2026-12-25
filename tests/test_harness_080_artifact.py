@@ -1,21 +1,21 @@
-"""H60-01：把唯一发行物换成正式 `0.6.0a1`，并且四处声明仍指同一份字节。
+"""H80-01：把唯一发行物换成正式 `0.8.0a1`，并且四处声明仍指同一份字节。
 
-这一格管的是**换包本身**，不管新能力有没有接上：
+这一格管的是**换包本身**：
 
 * `scripts/harness_artifact_pins.py` 与 `vendor/harness/` 的字节是官方 PyPI 上那一份
   （版本、文件名、wheel/sdist 摘要、来源提交）；
 * 依赖声明（`requirements.txt`、`pyproject.toml` 基础与 `[mcp]` extra、`requirements-mcp.txt`、
   `requirements-mcp.lock`）同版同 digest，基础安装不因换包多装 SDK；
-* 运行时守卫的版本常量跟上，并且守卫核对的模块/符号在装好的 0.6.0a1 里都在；
-* 发行目录里只剩这一份 wheel（旧的 0.3.0a1 制品不许留在原地冒充历史）。
-
-断言写死正式发行事实（而不是"pin 与别处相等"）：两边一起改成错的也能自证绿，
-是 0.3.0a1 之前那版守卫留下的教训。
+* 运行时守卫的版本常量跟上，并且守卫核对的模块/符号在装好的 0.8.0a1 里都在；
+* `0.8.0a1` 的通用多 Agent 模块（`groups` / `compartments` / `peer_store` / `evals.multi_agent` /
+  `testing.isolation`）可从 `site-packages` 正常导入；
+* 发行目录里只剩这一份 wheel。
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib
 import importlib.metadata as metadata
 import importlib.util
 import json
@@ -28,17 +28,17 @@ REPO = Path(__file__).resolve().parents[1]
 VENDOR = REPO / "vendor" / "harness"
 PINS_PATH = REPO / "scripts" / "harness_artifact_pins.py"
 
-#: 正式发行事实（PyPI 元数据 2026-12-14，来源提交 `c6f8dca`，见方案 §1）。
-VERSION = "0.6.0a1"
-WHEEL = "yanxu_harness-0.6.0a1-py3-none-any.whl"
-WHEEL_SHA256 = "2e62d146c5c0e5033b169a86da2be5a3c3f01604cd06a0ed470ad21bbb978a25"
-WHEEL_BYTES = 778802
-SDIST_SHA256 = "d04904c0ca8a1dc6afdfe76404cd7a18cd3a221040cf0b8f0bb9bfc2d76e6617"
-SOURCE_COMMIT = "62ecf79500856156fb0dc6c119679e33ff14f48f"
+#: 正式发行事实（PyPI 元数据 2026-12-22，tag `v0.8.0a1` → 提交 `792ac0d`）。
+VERSION = "0.8.0a1"
+WHEEL = "yanxu_harness-0.8.0a1-py3-none-any.whl"
+WHEEL_SHA256 = "56d4f266f1a826b7873c1849fae3c1b5bb643d30385a6afeb63f0e4a1fe4ceac"
+WHEEL_BYTES = 828148
+SDIST_SHA256 = "2063170c9cf40c3565e905ca73aec4ca0d6dc88639c0a48eb001d78385748802"
+SOURCE_COMMIT = "792ac0d31ba9fa15e6cfd903fcbde5a3f986ea17"
 
 
 def _load_pins():
-    spec = importlib.util.spec_from_file_location("harness_artifact_pins_h60", PINS_PATH)
+    spec = importlib.util.spec_from_file_location("harness_artifact_pins_h80", PINS_PATH)
     assert spec and spec.loader, f"无法载入 {PINS_PATH}"
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -93,7 +93,7 @@ def test_dependency_declarations_all_pin_the_same_release() -> None:
     project = (REPO / "pyproject.toml").read_text(encoding="utf-8")
     assert f'"{expected}"' in project, "pyproject 基础依赖没有钉死新版本"
     assert f'"{extra}"' in project, "pyproject 的 [mcp] extra 没有钉死新版本"
-    assert 'yanxu-harness==0.3.0a1' not in project
+    assert 'yanxu-harness==0.6.0a1' not in project
 
     requirements_mcp = (REPO / "requirements-mcp.txt").read_text(encoding="utf-8")
     assert extra in requirements_mcp
@@ -123,7 +123,7 @@ def test_the_wheel_keeps_the_base_install_sdk_free() -> None:
 def test_the_running_harness_is_the_new_release_from_site_packages() -> None:
     pins = _load_pins()
 
-    assert metadata.version("yanxu-harness") == VERSION, "项目 venv 里装的还不是 0.6.0a1"
+    assert metadata.version("yanxu-harness") == VERSION, "项目 venv 里装的还不是 0.8.0a1"
     import yanxu_harness
 
     assert yanxu_harness.__version__ == VERSION
@@ -131,6 +131,17 @@ def test_the_running_harness_is_the_new_release_from_site_packages() -> None:
     assert "site-packages" in resolved.parts, f"导入解析到了非安装来源：{resolved}"
     assert (REPO / "packages" / "agent-harness" / "src").resolve() not in resolved.parents
     assert pins.HARNESS_VERSION == yanxu_harness.__version__
+
+    # 0.8.0a1 多 Agent 通用原语可导入且来自同一安装路径。
+    for module_name in (
+        "yanxu_harness.groups",
+        "yanxu_harness.context.compartments",
+        "yanxu_harness.tasks.peer_store",
+        "yanxu_harness.evals.multi_agent",
+        "yanxu_harness.testing.isolation",
+    ):
+        mod = importlib.import_module(module_name)
+        assert "site-packages" in Path(mod.__file__).resolve().parts
 
 
 def test_the_runtime_guard_covers_the_new_release() -> None:
@@ -143,7 +154,7 @@ def test_the_runtime_guard_covers_the_new_release() -> None:
         importlib.import_module(module_name)
     for module_name, attribute in guard.HARNESS_REQUIRED_SYMBOLS:
         module = importlib.import_module(module_name)
-        assert hasattr(module, attribute), f"{module_name}:{attribute} 在 0.6.0a1 里不见了"
+        assert hasattr(module, attribute), f"{module_name}:{attribute} 在 0.8.0a1 里不见了"
 
     guard.verify_harness_runtime.cache_clear()
     facts = guard.verify_harness_runtime()
@@ -151,13 +162,6 @@ def test_the_runtime_guard_covers_the_new_release() -> None:
 
 
 def test_no_declaration_still_points_at_the_old_release() -> None:
-    """换包之后旧版本号不许留在会生效的声明里（注释/历史文档保留原数字）。
-
-    判据是“声明”而不是“文本”：
-    `==0.3.0a1`（依赖）与 `HARNESS_VERSION = "0.3.0a1"`（pin/守卫）才是会决定装哪一份的写法，
-    而 pin 模块/docstring 里提到历史版本属于归属记录，不该被这条门当成漂移。
-    """
-
     declarations = [
         REPO / "requirements.txt",
         REPO / "requirements-mcp.txt",
@@ -167,7 +171,8 @@ def test_no_declaration_still_points_at_the_old_release() -> None:
     for path in declarations:
         text = path.read_text(encoding="utf-8")
         assert "==0.3.0a1" not in text, f"{path.relative_to(REPO)} 仍声明旧版本"
-        assert "==0.5.0a1" not in text, f"{path.relative_to(REPO)} 仍声明上一版发行物"
+        assert "==0.5.0a1" not in text, f"{path.relative_to(REPO)} 仍声明旧版本"
+        assert "==0.6.0a1" not in text, f"{path.relative_to(REPO)} 仍声明上一版发行物"
 
     constants = [
         REPO / "scripts" / "harness_artifact_pins.py",
@@ -175,12 +180,9 @@ def test_no_declaration_still_points_at_the_old_release() -> None:
     ]
     for path in constants:
         text = path.read_text(encoding="utf-8")
-        assert not re.search(r'(?:HARNESS_VERSION|HARNESS_REQUIRED_VERSION)\s*=\s*"0\.3\.0a1"', text), (
-            f"{path.relative_to(REPO)} 的版本常量还指向旧发行物"
-        )
-        assert not re.search(r'(?:HARNESS_VERSION|HARNESS_REQUIRED_VERSION)\s*=\s*"0\.5\.0a1"', text), (
+        assert not re.search(r'(?:HARNESS_VERSION|HARNESS_REQUIRED_VERSION)\s*=\s*"0\.6\.0a1"', text), (
             f"{path.relative_to(REPO)} 的版本常量仍停在上一版发行物"
         )
-        assert re.search(r'(?:HARNESS_VERSION|HARNESS_REQUIRED_VERSION)\s*=\s*"0\.6\.0a1"', text), (
-            f"{path.relative_to(REPO)} 没有把版本常量抬到 0.6.0a1"
+        assert re.search(r'(?:HARNESS_VERSION|HARNESS_REQUIRED_VERSION)\s*=\s*"0\.8\.0a1"', text), (
+            f"{path.relative_to(REPO)} 没有把版本常量抬到 0.8.0a1"
         )

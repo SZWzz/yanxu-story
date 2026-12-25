@@ -64,7 +64,7 @@ dependencies = [
     # `vendor/harness/`，digest 在 `scripts/harness_artifact_pins.py`，本地/CI/容器一律先从
     # wheelhouse 安装这一份（`scripts/build_harness_wheel.py`），不跟 PyPI 索引漂移，
     # 也不再从项目内 `packages/agent-harness` 现场打包（方案 §6；门见 tests/test_harness_artifact_lock.py）。
-    "yanxu-harness==0.6.0a1",
+    "yanxu-harness==0.8.0a1",
     "yanxu-plugin-sdk==0.2.0",
 ]
 
@@ -73,7 +73,7 @@ dependencies = [
 # 基础安装不装 SDK；未启用 MCP 时普通启动、全部既有测试与 Docker 默认构建都不需要它。
 # 树外安装证明见 `scripts/ymc_packaging_proof.py`。
 mcp = [
-    "yanxu-harness[mcp]==0.6.0a1",
+    "yanxu-harness[mcp]==0.8.0a1",
 ]
 dev = [
     "pytest>=7.0.0",

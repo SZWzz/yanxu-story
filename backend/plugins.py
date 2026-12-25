@@ -621,11 +621,24 @@ class PluginManager:
     # ── views ─────────────────────────────────────────────────────────────
 
     def describe(self, plugin: InstalledPlugin) -> dict[str, Any]:
+        has_agent_tools = "agent:tools" in plugin.manifest.permissions and bool(plugin.manifest.tools)
+        has_global_surface = bool(plugin.manifest.pages or plugin.manifest.slots) or any(
+            perm in plugin.manifest.permissions for perm in ("notes:read", "notes:write", "provider:read")
+        )
+        if has_agent_tools and has_global_surface:
+            scope = "global+agent"
+        elif has_agent_tools:
+            scope = "agent"
+        else:
+            scope = "global"
         return {
             "id": plugin.manifest.id,
             "name": plugin.manifest.name,
             "version": plugin.manifest.version,
             "enabled": plugin.enabled,
+            "scope": scope,
+            "has_agent_tools": has_agent_tools,
+            "tool_names": [f"plugin_{plugin.manifest.id}_{tool.name}" for tool in plugin.manifest.tools],
             "status": "running" if plugin.running else ("error" if plugin.error else "stopped"),
             "error": plugin.error,
             "permissions": list(plugin.manifest.permissions),

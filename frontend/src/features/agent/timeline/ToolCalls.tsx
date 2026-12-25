@@ -45,9 +45,11 @@ export function ToolChipIcon({ kind, className }: { kind: ToolChipIconKind; clas
   );
 }
 
-export function ToolCallChips({ calls, childRuns }: {
+export function ToolCallChips({ calls, childRuns, onOpenVersion, onOpenNarrativeTarget }: {
   calls: ExecutionCall[];
   childRuns: AgentChildRunView[];
+  onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint') => void;
+  onOpenNarrativeTarget?: (target: 'threads' | 'book-blueprint') => void;
 }) {
   const [open, setOpen] = useState(false);
   const [showAll, setShowAll] = useState(false);
@@ -177,7 +179,7 @@ export function ToolCallChips({ calls, childRuns }: {
                     <div className="min-h-0 overflow-hidden">
                       <div className="mt-1 mb-1 ml-2 flex flex-col gap-1 border-l border-line py-0.5 pl-3.5">
                         <div data-testid={`tool-call-detail-${call.key}`}>
-                          <ToolCallDetails call={call} />
+                          <ToolCallDetails call={call} onOpenVersion={onOpenVersion} onOpenNarrativeTarget={onOpenNarrativeTarget} />
                           <ChildAgentAssociations
                             children={childRuns.filter((child) => child.tool_call_id === call.key)}
                           />
@@ -204,11 +206,26 @@ export function ToolCallChips({ calls, childRuns }: {
   );
 }
 
-export function ToolCallDetails({ call }: { call: ExecutionCall }) {
+export function ToolCallDetails({ call, onOpenVersion, onOpenNarrativeTarget }: {
+  call: ExecutionCall;
+  onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint') => void;
+  onOpenNarrativeTarget?: (target: 'threads' | 'book-blueprint') => void;
+}) {
   if (isSearchCall(call)) {
     const sources = searchSources(call.result);
     if (sources.length > 0) return <SearchTrace calls={[call]} />;
   }
+
+  const showProposalJump = call.status === '已完成' && (
+    call.toolName === 'stage_blueprint_proposal' || call.toolName === 'stage_story_changeset'
+  );
+  const directTarget = call.status === '已完成'
+    ? call.toolName === 'stage_thread_change'
+      ? 'threads'
+      : call.toolName === 'stage_blueprint_proposal'
+        ? 'book-blueprint'
+        : null
+    : null;
 
   return (
     <>
@@ -224,6 +241,28 @@ export function ToolCallDetails({ call }: { call: ExecutionCall }) {
         })}
         {call.steps.length === 0 ? <li className="text-[11.5px] text-ink-3">暂无状态记录</li> : null}
       </ol>
+      {(showProposalJump && onOpenVersion) || (directTarget && onOpenNarrativeTarget) ? (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {showProposalJump && onOpenVersion ? (
+            <button
+              type="button"
+              onClick={() => onOpenVersion('proposals')}
+              className="rounded-control border border-line bg-surface px-2 py-1 text-meta text-accent-ink hover:bg-hover"
+            >
+              前往版本管理采用
+            </button>
+          ) : null}
+          {directTarget && onOpenNarrativeTarget ? (
+            <button
+              type="button"
+              onClick={() => onOpenNarrativeTarget(directTarget)}
+              className="rounded-control border border-line bg-surface px-2 py-1 text-meta text-ink-2 hover:bg-hover hover:text-ink"
+            >
+              {directTarget === 'threads' ? '在故事线查看' : '查看全书蓝图'}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {call.toolName === 'apply_story_proposals' ? <StoryApplyBusinessSummary result={call.result} /> : null}
     </>
   );

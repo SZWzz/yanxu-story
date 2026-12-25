@@ -16,12 +16,37 @@ import type { SearchSource } from './eventProjection';
  */
 
 const ANSWER_CLASS = cn(
-  'answer-body max-w-[var(--answer-max)] px-1 py-1 text-body leading-relaxed break-words',
-  '[&_h1]:text-display [&_h2]:text-title [&_h3]:text-body [&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold [&_h1]:mt-3 [&_h1]:mb-1 [&_h2]:mt-3 [&_h2]:mb-1 [&_h3]:mt-2 [&_h3]:mb-1',
-  '[&_p]:my-2 [&_ul]:my-2 [&_ol]:my-2 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5 [&_li]:my-1',
+  'answer-body max-w-[var(--answer-max)] px-1 py-1 text-body leading-relaxed break-words [overflow-wrap:anywhere]',
+  '[&>span>:first-child]:mt-0 [&>span>:last-child]:mb-0',
+  '[&_h1]:mt-3 [&_h1]:mb-1 [&_h1]:text-display [&_h1]:font-semibold',
+  '[&_h2]:mt-3 [&_h2]:mb-1 [&_h2]:text-title [&_h2]:font-semibold',
+  '[&_h3]:mt-3 [&_h3]:mb-1 [&_h3]:text-body [&_h3]:font-semibold',
+  '[&_h4]:mt-2 [&_h4]:mb-1 [&_h4]:text-body [&_h4]:font-semibold [&_h4]:text-ink',
+  '[&_h5]:mt-2 [&_h5]:mb-1 [&_h5]:text-ui [&_h5]:font-semibold [&_h5]:text-ink-2',
+  '[&_h6]:mt-2 [&_h6]:mb-1 [&_h6]:text-meta [&_h6]:font-semibold [&_h6]:text-ink-3',
+  '[&_p]:my-2 [&_strong]:font-semibold [&_b]:font-semibold',
+  '[&_ul]:my-2 [&_ol]:my-2 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5 [&_li]:my-1',
+  '[&_ul_ul]:my-1 [&_ul_ul]:list-[circle] [&_ul_ul_ul]:list-[square] [&_ol_ul]:my-1 [&_ul_ol]:my-1 [&_ol_ol]:my-1',
+  '[&_li:has(>input[type=checkbox])]:-ml-4 [&_li:has(>input[type=checkbox])]:list-none [&_li_input[type=checkbox]]:mr-2 [&_li_input[type=checkbox]]:align-middle [&_li_input[type=checkbox]]:accent-[var(--accent)]',
   '[&_code]:rounded-chip [&_code]:bg-field [&_code]:px-1 [&_code]:font-mono [&_code]:text-ui',
-  '[&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-line-soft [&_pre]:bg-field [&_pre]:p-3 [&_pre_code]:bg-transparent [&_pre_code]:p-0',
-  '[&_blockquote]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-line-strong [&_blockquote]:pl-3 [&_blockquote]:text-ink-2 [&_a]:underline [&_a]:decoration-line-strong [&_a]:underline-offset-2',
+  '[&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-line-soft [&_pre]:bg-field [&_pre]:p-3 [&_pre]:text-ui [&_pre]:leading-relaxed [&_pre_code]:bg-transparent [&_pre_code]:p-0',
+  '[&_blockquote]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-line-strong [&_blockquote]:pl-3 [&_blockquote]:text-ink-2 [&_blockquote>:first-child]:mt-0 [&_blockquote>:last-child]:mb-0',
+  '[&_a]:text-accent [&_a]:underline [&_a]:decoration-accent/50 [&_a]:underline-offset-2 [&_a:hover]:decoration-accent [&_a:focus-visible]:rounded-chip [&_a:focus-visible]:outline-none [&_a:focus-visible]:ring-2 [&_a:focus-visible]:ring-accent',
+  '[&_img]:my-2 [&_img]:h-auto [&_img]:max-w-full [&_img]:rounded-control [&_img]:border [&_img]:border-line-soft',
+  '[&_.preview-blocked]:cursor-help [&_.preview-blocked]:rounded-chip [&_.preview-blocked]:bg-red-tint [&_.preview-blocked]:px-1 [&_.preview-blocked]:text-red [&_.preview-blocked]:line-through',
+  '[&_.preview-table-wrap]:my-3 [&_.preview-table-wrap]:max-w-full [&_.preview-table-wrap]:overflow-x-auto [&_.preview-table-wrap]:rounded-control [&_.preview-table-wrap]:border [&_.preview-table-wrap]:border-line-soft [&_.preview-table-wrap]:bg-surface',
+  '[&_table]:w-full [&_table]:border-collapse [&_table]:text-left [&_table]:text-ui [&_table]:leading-snug [&_table]:tabular-nums',
+  '[&_thead]:bg-field',
+  '[&_th]:whitespace-nowrap [&_th]:border-b [&_th]:border-line [&_th]:px-3 [&_th]:py-2 [&_th]:font-semibold [&_th]:text-ink',
+  '[&_td]:border-b [&_td]:border-line-soft [&_td]:px-3 [&_td]:py-2 [&_td]:align-top [&_td]:text-ink-2',
+  '[&_th[align=left]]:text-left [&_th[align=center]]:text-center [&_th[align=right]]:text-right',
+  '[&_td[align=left]]:text-left [&_td[align=center]]:text-center [&_td[align=right]]:text-right',
+  '[&_tbody_tr:last-child_td]:border-b-0 [&_tbody_tr:hover]:bg-hover/40',
+  '[&_hr]:my-3 [&_hr]:border-0 [&_hr]:border-t [&_hr]:border-line-soft',
+  '[&_del]:text-ink-3 [&_del]:line-through [&_s]:text-ink-3 [&_s]:line-through',
+  '[&_u]:underline [&_u]:underline-offset-2 [&_mark]:rounded-chip [&_mark]:bg-orange-tint [&_mark]:px-1 [&_mark]:text-ink',
+  '[&_ins]:underline [&_ins]:decoration-green [&_ins]:underline-offset-2',
+  '[&_sup]:align-super [&_sup]:text-[0.75em] [&_sub]:align-sub [&_sub]:text-[0.75em]',
 );
 
 /**
@@ -41,13 +66,16 @@ export function AnswerBody({
   projectId,
   text,
   streaming = false,
+  onOpenDocument,
 }: {
   projectId: string;
   text: string;
   streaming?: boolean;
+  onOpenDocument?: (path: string) => void;
 }) {
   const [streamedText, setStreamedText] = useState(text);
   const lastRenderedAt = useRef(0);
+  const contentRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     if (!streaming || streamedText === text) return;
@@ -71,6 +99,68 @@ export function AnswerBody({
       return null;
     }
   }, [renderedSource, projectId]);
+
+  useEffect(() => {
+    if (streaming || !contentRef.current || html === null) return;
+    let cancelled = false;
+    const timers: number[] = [];
+    const disposers: Array<() => void> = [];
+    for (const wrap of contentRef.current.querySelectorAll<HTMLElement>('.preview-code-wrap')) {
+      const pre = wrap.querySelector('pre');
+      if (!pre || wrap.querySelector('.preview-code-copy')) continue;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'preview-code-copy';
+      button.setAttribute('aria-label', '复制代码');
+      button.textContent = '复制';
+      const handleCopy = () => {
+        const value = pre.querySelector('code')?.textContent ?? pre.textContent ?? '';
+        const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+        if (!clipboard?.writeText) {
+          button.textContent = '复制失败';
+          return;
+        }
+        void clipboard.writeText(value).then(
+          () => {
+            if (cancelled) return;
+            button.textContent = '已复制';
+            timers.push(window.setTimeout(() => { button.textContent = '复制'; }, 1600));
+          },
+          () => {
+            if (cancelled) return;
+            button.textContent = '复制失败';
+            timers.push(window.setTimeout(() => { button.textContent = '复制'; }, 1600));
+          },
+        );
+      };
+      button.addEventListener('click', handleCopy);
+      wrap.appendChild(button);
+      disposers.push(() => {
+        button.removeEventListener('click', handleCopy);
+        button.remove();
+      });
+    }
+    return () => {
+      cancelled = true;
+      for (const timer of timers) window.clearTimeout(timer);
+      for (const dispose of disposers) dispose();
+    };
+  }, [html, streaming]);
+
+  const handleLinkClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement | null;
+    const anchor = target?.closest?.('[data-preview-link]') as HTMLElement | null;
+    if (!anchor) return;
+    const kind = anchor.getAttribute('data-preview-link');
+    if (kind === 'internal' && anchor.tagName === 'A') {
+      event.preventDefault();
+      const path = anchor.getAttribute('data-preview-target');
+      if (path && onOpenDocument) onOpenDocument(path);
+    } else if (kind === 'attachment' && anchor.tagName === 'A') {
+      event.preventDefault();
+    }
+  };
+
   const cursor = streaming ? (
     <span
       aria-hidden="true"
@@ -93,8 +183,8 @@ export function AnswerBody({
     );
   }
   return (
-    <div data-testid="answer-body" className={ANSWER_CLASS} {...live}>
-      <span dangerouslySetInnerHTML={{ __html: html }} />
+    <div data-testid="answer-body" className={ANSWER_CLASS} onClick={handleLinkClick} {...live}>
+      <span ref={contentRef} dangerouslySetInnerHTML={{ __html: html }} />
       {cursor}
     </div>
   );
@@ -212,6 +302,7 @@ export function AnswerFooter({
   const sourceListId = useId();
   const followUps = useMemo(() => answerFollowUps(prompt, text), [prompt, text]);
   const [copyOutcome, setCopyOutcome] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const copyTimerRef = useRef<number | null>(null);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [feedback, setFeedback] = useState<AgentAnswerFeedbackRating>(initialFeedback);
   const [savingFeedback, setSavingFeedback] = useState(false);
@@ -221,22 +312,35 @@ export function AnswerFooter({
   const [actionError, setActionError] = useState('');
 
   useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
     setFeedback(initialFeedback);
     setFeedbackNotice('');
     setFeedbackError('');
   }, [attemptId, initialFeedback]);
 
   async function copyAnswer() {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
     const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
     if (!clipboard?.writeText) {
       setCopyOutcome('failed');
+      copyTimerRef.current = window.setTimeout(() => { setCopyOutcome('idle'); }, 1600);
       return;
     }
     try {
       await clipboard.writeText(text);
       setCopyOutcome('copied');
+      copyTimerRef.current = window.setTimeout(() => { setCopyOutcome('idle'); }, 1600);
     } catch {
       setCopyOutcome('failed');
+      copyTimerRef.current = window.setTimeout(() => { setCopyOutcome('idle'); }, 1600);
     }
   }
 
@@ -457,7 +561,7 @@ export function AnswerFooter({
               className="group/followup flex min-h-9 items-center gap-2 rounded-control border border-line-soft bg-inset/60 px-3 py-2 text-left text-ui text-ink transition-colors hover:border-line hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               onClick={() => addFollowUp(followUp.prompt)}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--ink-3)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0 text-ink-3">
                 <path d="m9 14-5 5 5 5" />
                 <path d="M20 4v7a6 6 0 0 1-6 6H4" />
               </svg>

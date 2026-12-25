@@ -12,6 +12,8 @@ import { renderPreview, type PreviewContext } from '../../domain/preview';
  */
 export interface MarkdownPreviewProps extends PreviewContext {
   manuscript?: boolean;
+  indentFirstLine?: boolean;
+  paragraphGap?: 'none' | 'small' | 'large';
   source: string;
   onOpenDocument: (path: string) => void;
   onOpenAttachment: (path: string) => void;
@@ -21,21 +23,53 @@ export interface MarkdownPreviewProps extends PreviewContext {
 export function MarkdownPreview({
   source,
   manuscript = false,
+  indentFirstLine = false,
+  paragraphGap = 'none',
   currentPath,
   projectId,
   onOpenDocument,
   onOpenAttachment,
   onBlocked,
 }: MarkdownPreviewProps) {
-  const html = useMemo(
-    () => renderPreview(source, { currentPath, projectId }, { frontmatter: true }),
-    [source, currentPath, projectId],
-  );
+  const html = useMemo(() => {
+    try {
+      return renderPreview(source, { currentPath, projectId }, { frontmatter: true });
+    } catch {
+      return null;
+    }
+  }, [source, currentPath, projectId]);
+
+  const surfaceClass = manuscript
+    ? [
+        'markdown-preview markdown-preview--manuscript min-h-full w-full px-[clamp(16px,3cqi,40px)] pt-6 pb-12 text-ink',
+        indentFirstLine ? 'markdown-preview--indent-first-line' : '',
+        paragraphGap === 'small' ? 'markdown-preview--gap-small' : '',
+        paragraphGap === 'large' ? 'markdown-preview--gap-large' : '',
+      ].filter(Boolean).join(' ')
+    : 'markdown-preview min-h-0 flex-1 overflow-auto rounded-control bg-field px-4 py-3 text-body text-ink shadow-inset-field';
+
+  const manuscriptStyle = manuscript
+    ? { fontSize: 'var(--manuscript-size)', lineHeight: 'var(--manuscript-leading)', maxWidth: 'var(--reading-max)', width: '100%', marginInline: 'auto' }
+    : undefined;
+
+  if (html === null) {
+    return (
+      <div
+        className={`${surfaceClass} whitespace-pre-wrap`}
+        style={manuscriptStyle}
+        role="document"
+        aria-label="Markdown 预览"
+        tabIndex={0}
+      >
+        {source}
+      </div>
+    );
+  }
 
   return (
     <div
-      className="markdown-preview min-h-0 flex-1 overflow-auto rounded-control bg-field px-4 py-3 text-body text-ink shadow-inset-field"
-      style={manuscript ? { fontSize: 'var(--manuscript-size)', lineHeight: 'var(--manuscript-leading)', maxWidth: 'var(--reading-max)', width: '100%', marginInline: 'auto' } : undefined}
+      className={surfaceClass}
+      style={manuscriptStyle}
       role="document"
       aria-label="Markdown 预览"
       tabIndex={0}
@@ -46,10 +80,10 @@ export function MarkdownPreview({
         const kind = anchor.getAttribute('data-preview-link');
         const target = anchor.getAttribute('data-preview-target') ?? '';
         // External links and same-document anchors do their own job in the browser.
-        if (kind === 'internal') {
+        if (kind === 'internal' && anchor.tagName === 'A') {
           event.preventDefault();
           onOpenDocument(target);
-        } else if (kind === 'attachment') {
+        } else if (kind === 'attachment' && anchor.tagName === 'A') {
           event.preventDefault();
           onOpenAttachment(target);
         } else if (kind === 'blocked') {

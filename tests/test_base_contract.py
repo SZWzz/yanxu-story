@@ -47,16 +47,17 @@ def test_story_state_exposes_schema_migration_and_safe_backup(tmp_path):
     assert info["schema_name"] == "storyide-story-state"
     # 2026-11-25 快照更新：`STORY_SCHEMA_VERSION` 已到 11（新增了交付、字数目标等表）。
     # 2026-11-29：`chapter_revisions` 加 `content` 列，版本 11 → 12。
-    assert info["schema_version"] == 12
+    # 2026-12-23：项目级通知收件箱（已读/移除状态），版本 12 → 13。
+    assert info["schema_version"] == 13
     assert info["project_id"] == "alpha"
 
     report = store.dry_run_migration()
     assert report["status"] == "up_to_date"
-    assert report["current_version"] == report["target_version"] == 12
+    assert report["current_version"] == report["target_version"] == 13
     assert report["project_id"] == "alpha"
 
     backup = store.backup_to(tmp_path / "backups" / "story.sqlite3")
-    assert backup["schema_version"] == 12
+    assert backup["schema_version"] == 13
     assert Path(backup["path"]).exists()
     assert Path(backup["path"]).read_bytes()
 

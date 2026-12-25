@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreHoriz } from 'iconoir-react';
 
+import { cn } from '../../lib/utils';
 import type { SidebarTask } from './SidebarNav';
 
 export type SidebarSessionActionResult =
@@ -128,7 +129,10 @@ export function ConversationActions({
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         title={`对话操作：${task.title}`}
-        className="absolute top-1/2 right-1 z-20 grid size-7 -translate-y-1/2 place-items-center rounded-control text-ink-3 hover:bg-hover-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className={cn(
+          'absolute top-1/2 right-1.5 z-20 grid size-6 -translate-y-1/2 place-items-center rounded-chip text-ink-3 opacity-0 transition-opacity duration-150 hover:bg-hover-2 hover:text-ink focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent group-hover/task:opacity-100 group-focus-within/task:opacity-100 [@media(hover:none)]:opacity-100',
+          open && 'bg-hover-2 text-ink opacity-100',
+        )}
         onClick={(event) => {
           event.stopPropagation();
           setOpen((value) => !value);

@@ -1,0 +1,599 @@
+import { useState } from 'react';
+
+import type {
+  BlueprintReferenceIsolation,
+  BlueprintStylePreviewResult,
+  BlueprintStyleProfile,
+  BookBlueprintContent,
+} from './types';
+import { importBlueprintAnalysis, previewBlueprintStyle } from './services';
+import { Button } from '../../components/ui/Button';
+import { ProjectSelect } from '../../components/forms/ProjectSelect';
+import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
+import { ProjectTextField } from '../../components/forms/ProjectTextField';
+
+const POV_DISTANCE_OPTIONS = [
+  { id: 'unspecified', label: '未指定（跟随章节/对话要求）' },
+  { id: 'close_third', label: '贴身第三人称限知（禁止全知跳视角）' },
+  { id: 'first_person', label: '第一人称限知（仅写“我”所感）' },
+  { id: 'omniscient', label: '节制全知视角（切换须分段）' },
+];
+
+const SENTENCE_RHYTHM_OPTIONS = [
+  { id: 'unspecified', label: '默认自然节奏' },
+  { id: 'action_short', label: '短句动作推动（少形容词）' },
+  { id: 'balanced', label: '张弛交替（长短句错落）' },
+  { id: 'atmospheric_long', label: '氛围细描（感官与时间质感）' },
+  { id: 'dialogue_driven', label: '对白主导（靠话锋与停顿推进）' },
+];
+
+const SCENE_TYPE_OPTIONS = [
+  { id: 'auto', label: '随章节标签切换（打斗/对峙/日常）' },
+  { id: 'confrontation', label: '对峙戏' },
+  { id: 'action', label: '打斗/突围' },
+  { id: 'daily', label: '日常/过渡' },
+  { id: 'investigation', label: '探案/查验' },
+  { id: 'general', label: '常规叙事' },
+];
+
+const ANTI_AI_OPTIONS = [
+  { id: 'strict', label: '严格（禁用“不禁/仿佛/空气凝固”等）' },
+  { id: 'standard', label: '标准（禁用高频模板腔）' },
+  { id: 'off', label: '关闭' },
+];
+
+const STYLE_PRESETS: ReadonlyArray<{
+  id: string;
+  label: string;
+  patch: Partial<BlueprintStyleProfile>;
+}> = [
+  {
+    id: 'gritty_action',
+    label: '冷峻动作写实',
+    patch: {
+      pov_distance: 'close_third',
+      sentence_rhythm: 'action_short',
+      default_scene_type: 'action',
+      anti_ai_strictness: 'strict',
+    },
+  },
+  {
+    id: 'suspense_investigation',
+    label: '探案悬疑对峙',
+    patch: {
+      pov_distance: 'close_third',
+      sentence_rhythm: 'balanced',
+      default_scene_type: 'investigation',
+      anti_ai_strictness: 'strict',
+    },
+  },
+  {
+    id: 'intimate_romance',
+    label: '第一人称氛围',
+    patch: {
+      pov_distance: 'first_person',
+      sentence_rhythm: 'atmospheric_long',
+      default_scene_type: 'daily',
+      anti_ai_strictness: 'standard',
+    },
+  },
+  {
+    id: 'ensemble_dialogue',
+    label: '群像对话博弈',
+    patch: {
+      pov_distance: 'omniscient',
+      sentence_rhythm: 'dialogue_driven',
+      default_scene_type: 'confrontation',
+      anti_ai_strictness: 'standard',
+    },
+  },
+];
+
+export function normalizedStyleProfile(content: BookBlueprintContent): Required<BlueprintStyleProfile> {
+  const current = content.style_profile ?? {};
+  return {
+    pov_distance: current.pov_distance || 'unspecified',
+    sentence_rhythm: current.sentence_rhythm || 'unspecified',
+    default_scene_type: current.default_scene_type || 'auto',
+    anti_ai_strictness: current.anti_ai_strictness || 'standard',
+    dialogue_ratio_hint: current.dialogue_ratio_hint || '',
+    custom_banned_phrases: Array.isArray(current.custom_banned_phrases) ? current.custom_banned_phrases : [],
+    voice_exemplars: Array.isArray(current.voice_exemplars) ? current.voice_exemplars : [],
+    contrast_pairs: Array.isArray(current.contrast_pairs) ? current.contrast_pairs : [],
+  };
+}
+
+export function normalizedReferenceIsolation(content: BookBlueprintContent): BlueprintReferenceIsolation {
+  const current = content.reference_isolation;
+  return {
+    source_analysis_path: current?.source_analysis_path || '',
+    template_name: current?.template_name || '',
+    forbidden_proper_nouns: Array.isArray(current?.forbidden_proper_nouns)
+      ? current.forbidden_proper_nouns
+      : [],
+    local_replacement_hints: current?.local_replacement_hints ?? {},
+  };
+}
+
+/**
+ * Shared Book Style Compiler + Reference Isolation & Analysis Import sections.
+ * Used by both BookBlueprintFields and NarrativeStudioWorkspace.
+ */
+export function BookStyleAndIsolationSection({
+  projectId,
+  content,
+  disabled,
+  onChange,
+}: {
+  projectId?: string;
+  content: BookBlueprintContent;
+  disabled?: boolean;
+  onChange: (next: BookBlueprintContent) => void;
+}) {
+  const profile = normalizedStyleProfile(content);
+  const isolation = normalizedReferenceIsolation(content);
+  const [preview, setPreview] = useState<BlueprintStylePreviewResult | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [copiedPreview, setCopiedPreview] = useState(false);
+  const [phraseInput, setPhraseInput] = useState('');
+  const [exemplarInput, setExemplarInput] = useState('');
+  const [aiPatternInput, setAiPatternInput] = useState('');
+  const [preferredInput, setPreferredInput] = useState('');
+  const [isoInput, setIsoInput] = useState('');
+  const [importerOpen, setImporterOpen] = useState(false);
+  const [analysisPath, setAnalysisPath] = useState('');
+  const [analysisMarkdown, setAnalysisMarkdown] = useState('');
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+
+  const updateIsolation = (patch: Partial<BlueprintReferenceIsolation>) => {
+    onChange({ ...content, reference_isolation: { ...isolation, ...patch } });
+  };
+
+  const addIsolationNoun = () => {
+    const clean = isoInput.trim();
+    if (!clean) return;
+    if (!isolation.forbidden_proper_nouns.includes(clean)) {
+      updateIsolation({
+        forbidden_proper_nouns: [...isolation.forbidden_proper_nouns, clean],
+      });
+    }
+    setIsoInput('');
+  };
+
+  const removeIsolationNoun = (noun: string) => {
+    updateIsolation({
+      forbidden_proper_nouns: isolation.forbidden_proper_nouns.filter((item) => item !== noun),
+    });
+  };
+
+  const runImportAnalysis = async () => {
+    if (!projectId || typeof importBlueprintAnalysis !== 'function' || importBusy) return;
+    if (!analysisPath.trim() && !analysisMarkdown.trim()) return;
+    setImportBusy(true);
+    setImportError(null);
+    const res = await importBlueprintAnalysis(projectId, {
+      sourcePath: analysisPath.trim(),
+      markdownText: analysisMarkdown,
+    });
+    setImportBusy(false);
+    if (res.kind !== 'ok') {
+      setImportError(res.kind === 'refused' ? res.message : '导入拆书结构失败');
+      return;
+    }
+    const imported = res.value;
+    const mergedStructure = content.structure.trim()
+      ? `${content.structure.trim()}\n\n${imported.suggested_structure}`.trim()
+      : imported.suggested_structure;
+    const mergedNouns = [...new Set([
+      ...isolation.forbidden_proper_nouns,
+      ...imported.reference_isolation.forbidden_proper_nouns,
+    ])];
+    onChange({
+      ...content,
+      structure: mergedStructure,
+      reference_isolation: {
+        ...imported.reference_isolation,
+        forbidden_proper_nouns: mergedNouns,
+        local_replacement_hints: {
+          ...isolation.local_replacement_hints,
+          ...imported.reference_isolation.local_replacement_hints,
+        },
+      },
+    });
+    setImporterOpen(false);
+    setAnalysisPath('');
+    setAnalysisMarkdown('');
+  };
+
+  const updateProfile = (patch: Partial<BlueprintStyleProfile>) => {
+    const nextProfile: Required<BlueprintStyleProfile> = { ...profile, ...patch };
+    onChange({ ...content, style_profile: nextProfile });
+  };
+
+  const addBannedPhrase = () => {
+    const clean = phraseInput.trim();
+    if (!clean) return;
+    if (!profile.custom_banned_phrases.includes(clean)) {
+      updateProfile({ custom_banned_phrases: [...profile.custom_banned_phrases, clean] });
+    }
+    setPhraseInput('');
+  };
+
+  const removeBannedPhrase = (phrase: string) => {
+    updateProfile({
+      custom_banned_phrases: profile.custom_banned_phrases.filter((item) => item !== phrase),
+    });
+  };
+
+  const addExemplar = () => {
+    const clean = exemplarInput.trim();
+    if (!clean || profile.voice_exemplars.length >= 2) return;
+    if (!profile.voice_exemplars.includes(clean)) {
+      updateProfile({ voice_exemplars: [...profile.voice_exemplars, clean] });
+    }
+    setExemplarInput('');
+  };
+
+  const removeExemplar = (index: number) => {
+    updateProfile({
+      voice_exemplars: profile.voice_exemplars.filter((_, idx) => idx !== index),
+    });
+  };
+
+  const addContrastPair = () => {
+    const aiPattern = aiPatternInput.trim();
+    const preferred = preferredInput.trim();
+    if (!aiPattern || !preferred || profile.contrast_pairs.length >= 12) return;
+    const filtered = profile.contrast_pairs.filter((item) => item.ai_pattern !== aiPattern);
+    updateProfile({ contrast_pairs: [...filtered, { ai_pattern: aiPattern, preferred }] });
+    setAiPatternInput('');
+    setPreferredInput('');
+  };
+
+  const removeContrastPair = (aiPattern: string) => {
+    updateProfile({
+      contrast_pairs: profile.contrast_pairs.filter((item) => item.ai_pattern !== aiPattern),
+    });
+  };
+
+  const runPreview = async (overrideProfile?: Required<BlueprintStyleProfile>) => {
+    if (!projectId || typeof previewBlueprintStyle !== 'function' || previewBusy) return;
+    const activeProfile = overrideProfile ?? profile;
+    setPreviewBusy(true);
+    setPreviewError(null);
+    const sceneForPreview =
+      activeProfile.default_scene_type === 'auto' ? 'confrontation' : activeProfile.default_scene_type;
+    const result = await previewBlueprintStyle(projectId, {
+      style_profile: activeProfile,
+      style_requirements: content.style_requirements,
+      scene_type: sceneForPreview,
+    });
+    setPreviewBusy(false);
+    if (result.kind === 'ok') {
+      setPreview(result.value);
+    } else {
+      setPreviewError(result.kind === 'refused' ? result.message : '编译预览暂不可用');
+    }
+  };
+
+  const applyPreset = (presetPatch: Partial<BlueprintStyleProfile>) => {
+    const nextProfile: Required<BlueprintStyleProfile> = { ...profile, ...presetPatch };
+    onChange({ ...content, style_profile: nextProfile });
+    void runPreview(nextProfile);
+  };
+
+  return (
+    <div className="grid gap-2">
+      <section
+        className="mt-1 grid gap-2 rounded-card border border-line bg-inset p-3"
+        aria-label="结构化文风参数（Style Compiler）"
+        data-testid="style-compiler-panel"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-ui font-semibold text-ink">结构化文风参数（Style Compiler）</h4>
+          {projectId ? (
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={disabled || previewBusy}
+              onClick={() => { void runPreview(); }}
+            >
+              {previewBusy ? '编译中…' : '预览编译指令'}
+            </Button>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="快捷文风预设">
+          <span className="text-meta text-ink-3">一键预设：</span>
+          {STYLE_PRESETS.map((preset) => (
+            <Button
+              key={preset.id}
+              size="xs"
+              variant="quiet"
+              disabled={disabled}
+              onClick={() => applyPreset(preset.patch)}
+            >
+              {preset.label}
+            </Button>
+          ))}
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <ProjectSelect
+            label="默认叙事视角距离"
+            ariaLabel="默认叙事视角距离"
+            value={profile.pov_distance}
+            disabled={disabled}
+            options={POV_DISTANCE_OPTIONS}
+            onChange={(value) => updateProfile({ pov_distance: value ?? 'unspecified' })}
+          />
+          <ProjectSelect
+            label="句式与对话节奏"
+            ariaLabel="句式与对话节奏"
+            value={profile.sentence_rhythm}
+            disabled={disabled}
+            options={SENTENCE_RHYTHM_OPTIONS}
+            onChange={(value) => updateProfile({ sentence_rhythm: value ?? 'unspecified' })}
+          />
+          <ProjectSelect
+            label="当前启用场景子集"
+            ariaLabel="当前启用场景子集"
+            value={profile.default_scene_type}
+            disabled={disabled}
+            options={SCENE_TYPE_OPTIONS}
+            onChange={(value) => updateProfile({ default_scene_type: value ?? 'auto' })}
+          />
+          <ProjectSelect
+            label="AI 腔抑制强度"
+            ariaLabel="AI 腔抑制强度"
+            value={profile.anti_ai_strictness}
+            disabled={disabled}
+            options={ANTI_AI_OPTIONS}
+            onChange={(value) => updateProfile({ anti_ai_strictness: value ?? 'standard' })}
+          />
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <ProjectTextField
+            label="对话占比参考（选填）"
+            ariaLabel="对话占比参考"
+            value={profile.dialogue_ratio_hint}
+            disabled={disabled}
+            placeholder="例如 40~55%"
+            onChange={(value) => updateProfile({ dialogue_ratio_hint: value })}
+          />
+          <div className="flex items-end gap-2">
+            <ProjectTextField
+              label="追加自定义禁用词"
+              ariaLabel="追加自定义禁用词"
+              className="min-w-0 flex-1"
+              value={phraseInput}
+              disabled={disabled}
+              placeholder="例如：空气凝固 / 不禁"
+              onChange={setPhraseInput}
+            />
+            <Button size="sm" variant="secondary" disabled={disabled || !phraseInput.trim()} onClick={addBannedPhrase}>
+              添加禁用词
+            </Button>
+          </div>
+        </div>
+        {profile.custom_banned_phrases.length > 0 ? (
+          <ul className="flex flex-wrap gap-1" aria-label="自定义禁用词表">
+            {profile.custom_banned_phrases.map((phrase) => (
+              <li key={phrase}>
+                <Button
+                  size="xs"
+                  variant="quiet"
+                  disabled={disabled}
+                  aria-label={`移除禁用词 ${phrase}`}
+                  onClick={() => removeBannedPhrase(phrase)}
+                >
+                  禁用：{phrase} ×
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <details className="rounded-control border border-line-soft bg-surface p-2">
+          <summary className="cursor-pointer select-none text-ui font-medium text-ink">
+            语感示范样稿（{profile.voice_exemplars.length}/2）与纠偏对照表（{profile.contrast_pairs.length}/12）
+          </summary>
+          <div className="mt-2 grid gap-2">
+            <div className="flex flex-wrap items-end gap-2">
+              <ProjectTextAreaField
+                label="添加语感示范样稿（仅学习句长与停顿节奏）"
+                ariaLabel="添加语感示范样稿"
+                className="min-w-0 flex-1"
+                value={exemplarInput}
+                rows={2}
+                disabled={disabled || profile.voice_exemplars.length >= 2}
+                placeholder="粘贴 1 段代表本书语气与节奏的示范文本（最多 2 段）"
+                onChange={setExemplarInput}
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={disabled || profile.voice_exemplars.length >= 2 || !exemplarInput.trim()}
+                onClick={addExemplar}
+              >
+                添加样稿
+              </Button>
+            </div>
+            {profile.voice_exemplars.length > 0 ? (
+              <ul className="grid gap-2" aria-label="语感示范样稿列表">
+                {profile.voice_exemplars.map((sample, index) => (
+                  <li key={`${index}-${sample.slice(0, 12)}`} className="flex items-start justify-between gap-2 rounded-control border border-line bg-inset p-2 text-meta text-ink-2">
+                    <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{sample}</span>
+                    <Button size="xs" variant="quiet" disabled={disabled} onClick={() => removeExemplar(index)}>
+                      移除
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+              <ProjectTextField
+                label="避免的 AI 腔模式"
+                ariaLabel="避免的 AI 腔模式"
+                value={aiPatternInput}
+                disabled={disabled || profile.contrast_pairs.length >= 12}
+                placeholder="例如：心中五味杂陈"
+                onChange={setAiPatternInput}
+              />
+              <ProjectTextField
+                label="建议改写表达"
+                ariaLabel="建议改写表达"
+                value={preferredInput}
+                disabled={disabled || profile.contrast_pairs.length >= 12}
+                placeholder="例如：盯着茶杯沿的豁口不语"
+                onChange={setPreferredInput}
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={disabled || profile.contrast_pairs.length >= 12 || !aiPatternInput.trim() || !preferredInput.trim()}
+                onClick={addContrastPair}
+              >
+                添加对照
+              </Button>
+            </div>
+            {profile.contrast_pairs.length > 0 ? (
+              <ul className="grid gap-2" aria-label="去 AI 腔纠偏对照列表">
+                {profile.contrast_pairs.map((pair) => (
+                  <li key={pair.ai_pattern} className="flex items-center justify-between gap-2 rounded-control border border-line bg-inset px-2 py-1 text-meta text-ink-2">
+                    <span className="min-w-0 flex-1 break-words">
+                      避免：{pair.ai_pattern} → 改用：{pair.preferred}
+                    </span>
+                    <Button size="xs" variant="quiet" disabled={disabled} onClick={() => removeContrastPair(pair.ai_pattern)}>
+                      移除
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        </details>
+        {previewError ? <p className="text-meta text-red" role="status">{previewError}</p> : null}
+        {preview ? (
+          <div
+            className="rounded-control border border-line bg-surface p-2 text-meta"
+            data-testid="style-compiler-preview"
+          >
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+              <strong className="text-ink">
+                编译预览（{preview.scene_label} · 约 {preview.estimated_tokens} tokens）
+              </strong>
+              <div className="flex items-center gap-2">
+                <span className="rounded-full bg-inset px-2 py-0.5 text-accent">替代全量静态长规则</span>
+                <Button
+                  size="xs"
+                  variant="quiet"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(preview.compiled_text).then(() => {
+                      setCopiedPreview(true);
+                      setTimeout(() => setCopiedPreview(false), 1800);
+                    }).catch(() => {});
+                  }}
+                >
+                  {copiedPreview ? '已复制' : '复制编译指令'}
+                </Button>
+              </div>
+            </div>
+            <pre className="whitespace-pre-wrap break-words font-mono text-ink-2">{preview.compiled_text}</pre>
+          </div>
+        ) : null}
+      </section>
+
+      <section
+        className="mt-1 grid gap-2 rounded-card border border-line bg-inset p-3"
+        aria-label="参考拆书模板与专名防泄漏隔离表"
+        data-testid="reference-isolation-panel"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h4 className="text-ui font-semibold text-ink">参考拆书模板与专名防泄漏隔离表</h4>
+            <p className="text-meta text-ink-3">
+              {isolation.template_name
+                ? `已关联模板：${isolation.template_name} · 起草与审稿时自动扫描防串名`
+                : '可从项目内拆书笔记导入结构骨架，并将参考书专名加入防泄漏隔离词表'}
+            </p>
+          </div>
+          {projectId ? (
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={disabled}
+              onClick={() => setImporterOpen((open) => !open)}
+            >
+              {importerOpen ? '收起导入' : '从拆书导入'}
+            </Button>
+          ) : null}
+        </div>
+        {importerOpen ? (
+          <div className="grid gap-2 rounded-control border border-line bg-surface p-2">
+            <ProjectTextField
+              label="项目内拆书笔记路径（选填）"
+              ariaLabel="项目内拆书笔记路径"
+              value={analysisPath}
+              disabled={disabled || importBusy}
+              placeholder="例如：notes/参考样本甲拆书.md"
+              onChange={setAnalysisPath}
+            />
+            <ProjectTextAreaField
+              label="或直接粘贴拆书 Markdown"
+              ariaLabel="粘贴拆书 Markdown"
+              value={analysisMarkdown}
+              rows={3}
+              disabled={disabled || importBusy}
+              onChange={setAnalysisMarkdown}
+            />
+            {importError ? <p className="text-meta text-red" role="status">{importError}</p> : null}
+            <div className="flex justify-end gap-2">
+              <Button size="xs" variant="ghost" disabled={importBusy} onClick={() => setImporterOpen(false)}>取消</Button>
+              <Button
+                size="xs"
+                variant="primary"
+                disabled={disabled || importBusy || (!analysisPath.trim() && !analysisMarkdown.trim())}
+                onClick={() => { void runImportAnalysis(); }}
+              >
+                {importBusy ? '解析导入中…' : '提取结构与隔离专名'}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+        <div className="flex flex-wrap items-end gap-2">
+          <ProjectTextField
+            label="添加参考隔离专名"
+            ariaLabel="添加参考隔离专名"
+            className="min-w-0 flex-1"
+            value={isoInput}
+            disabled={disabled}
+            placeholder="例如：顾长安 / 天机阁 / 太虚剑气"
+            onChange={setIsoInput}
+          />
+          <Button size="sm" variant="secondary" disabled={disabled || !isoInput.trim()} onClick={addIsolationNoun}>
+            + 添加隔离词
+          </Button>
+        </div>
+        {isolation.forbidden_proper_nouns.length > 0 ? (
+          <ul className="flex flex-wrap gap-1" aria-label="参考隔离词表">
+            {isolation.forbidden_proper_nouns.map((noun) => (
+              <li key={noun}>
+                <Button
+                  size="xs"
+                  variant="quiet"
+                  disabled={disabled}
+                  aria-label={`移除隔离词 ${noun}`}
+                  onClick={() => removeIsolationNoun(noun)}
+                >
+                  禁混入：{noun} ×
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-meta text-ink-3">尚未添加参考隔离专名。</p>
+        )}
+      </section>
+    </div>
+  );
+}

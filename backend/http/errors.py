@@ -29,9 +29,9 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 
     if exc.status_code == 401:
         if request.url.path.startswith("/api/"):
-            return JSONResponse(status_code=401, content={"detail": exc.detail})
-        return RedirectResponse(url="/login", status_code=303)
-    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+            return JSONResponse(status_code=401, content={"detail": exc.detail}, headers=exc.headers)
+        return RedirectResponse(url="/login", status_code=303, headers=exc.headers)
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
 
 
 def story_http_error(error: StoryStateError) -> HTTPException:

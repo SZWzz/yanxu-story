@@ -237,15 +237,30 @@ async def export_note_to_html(request: Request, note_path: str, theme: Optional[
         )
 
         # Return as downloadable file or inline (for print preview)
+        security_headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "X-Frame-Options": "SAMEORIGIN",
+        }
         if download:
             return Response(
                 content=html_content,
                 media_type="text/html",
-                headers=_attachment_headers(f"{title}.html"),
+                headers={**_attachment_headers(f"{title}.html"), **security_headers},
             )
         else:
             # Return inline for browser display (print preview)
-            return HTMLResponse(content=html_content)
+            return HTMLResponse(
+                content=html_content,
+                headers={
+                    **security_headers,
+                    "Content-Security-Policy": (
+                        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                        "font-src 'self' data:; connect-src 'none'; frame-ancestors 'self'"
+                    ),
+                },
+            )
     except HTTPException:
         raise
     except Exception as e:

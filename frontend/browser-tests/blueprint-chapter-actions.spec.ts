@@ -107,7 +107,11 @@ test('本章未保存蓝图与刷新后的恢复稿都阻止删除', async ({ pa
   await expect(dialog.getByRole('button', { name: '确认删除章节' })).toBeDisabled();
   await dialog.getByRole('button', { name: '取消' }).click();
   await page.waitForTimeout(1200);
+  // 先回到全书蓝图再刷新，使章节编辑器在重载后处于未挂载状态，验证未挂载时仍会读 IndexedDB 恢复稿拦截删除。
+  await page.getByRole('button', { name: '全书蓝图', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '全书蓝图', exact: true })).toBeVisible();
   await openBlueprint(page);
+  await expect(more).toBeVisible();
   await more.click(); await page.getByRole('menuitem', { name: '删除章节' }).click();
   await expect(dialog).toContainText('本章还有本地未保存稿');
   await expect(dialog.getByRole('button', { name: '确认删除章节' })).toBeDisabled();

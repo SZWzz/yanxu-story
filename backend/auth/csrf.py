@@ -109,26 +109,29 @@ class CsrfOriginMiddleware:
             return
 
         headers = {key.decode("latin-1").lower(): value.decode("latin-1") for key, value in scope.get("headers", [])}
-        origin = normalize_origin(headers.get("origin", ""))
-        referer = normalize_origin(headers.get("referer", ""))
+        raw_origin = headers.get("origin")
+        raw_referer = headers.get("referer")
         accepted = self._accepted_origins(scope, headers)
 
-        if origin:
-            if origin not in accepted:
+        if raw_origin is not None:
+            origin = normalize_origin(raw_origin)
+            if not origin or origin not in accepted:
                 status, body, response_headers = _reject("request origin is not allowed")
                 await _send(send, status, body, response_headers)
                 return
-        elif referer:
-            if referer not in accepted:
+        elif raw_referer is not None:
+            referer = normalize_origin(raw_referer)
+            if not referer or referer not in accepted:
                 status, body, response_headers = _reject("request referer is not allowed")
                 await _send(send, status, body, response_headers)
                 return
         else:
             cookie_value = session_cookie_value(headers.get("cookie", ""), self.cookie_name)
-            if cookie_value:
+            has_api_key_header = bool(headers.get("authorization") or headers.get("x-api-key"))
+            if cookie_value or (self.trusted_proxy and not has_api_key_header):
                 fetch_site = headers.get("sec-fetch-site", "").strip().lower()
                 presented = headers.get(CSRF_HEADER, "").strip()
-                expected = csrf_token_for_cookie(self.secret, cookie_value)
+                expected = csrf_token_for_cookie(self.secret, cookie_value) if cookie_value else ""
                 if fetch_site not in SAFE_FETCH_SITES and not (
                     expected and presented and hmac.compare_digest(presented, expected)
                 ):

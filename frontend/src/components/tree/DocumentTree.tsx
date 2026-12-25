@@ -256,9 +256,14 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
                 id="tree-search"
                 aria-describedby="tree-search-hint"
                 placeholder="查找文件"
-                className="min-w-0 flex-1 bg-transparent text-ui text-ink outline-none placeholder:text-ink-3"
+                className="min-w-0 flex-1 bg-transparent text-ui text-ink outline-none placeholder:text-ink-3 [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
               />
-              <SearchField.ClearButton aria-label="清空搜索" className="text-ink-3 hover:text-ink" />
+              {filter ? (
+                <SearchField.ClearButton
+                  aria-label="清空搜索"
+                  className="inline-flex size-5 shrink-0 items-center justify-center rounded-chip p-0 text-ink-3 hover:bg-hover hover:text-ink"
+                />
+              ) : null}
             </SearchField.Group>
           </SearchField>
           <Dropdown isOpen={newMenuOpen} onOpenChange={setNewMenuOpen}>
@@ -341,14 +346,16 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
           >
             导出全部
           </HeroButton>
-          <HeroButton
-            size="sm"
-            variant="tertiary"
-            className="ml-1 h-7! rounded-control! bg-field px-3! text-ui text-ink-2 shadow-none hover:bg-hover"
-            onPress={() => setReplaceOpen(true)}
-          >
-            替换
-          </HeroButton>
+          <span className="ml-1 inline-flex" title="跨全书查找替换（先预览命中，再写入）">
+            <HeroButton
+              size="sm"
+              variant="tertiary"
+              className="h-7! rounded-control! bg-field px-2.5! text-ui text-ink-2 shadow-none hover:bg-hover"
+              onPress={() => setReplaceOpen(true)}
+            >
+              全书替换
+            </HeroButton>
+          </span>
         </div>
       </div>
 

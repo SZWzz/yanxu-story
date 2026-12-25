@@ -374,7 +374,7 @@ function ThinkingLabel({ label, running }: { label: string; running: boolean }) 
   return (
     <span
       role={running ? 'status' : undefined}
-      className={running ? 'agent-activity-shimmer whitespace-nowrap text-[13px] font-medium' : 'whitespace-nowrap text-[13px] font-medium text-ink-2'}
+      className={running ? 'agent-activity-shimmer whitespace-nowrap text-ui font-medium' : 'whitespace-nowrap text-ui font-medium text-ink-2'}
       style={running ? undefined : { animation: 'fade-in 350ms ease-out both' }}
     >
       {label}

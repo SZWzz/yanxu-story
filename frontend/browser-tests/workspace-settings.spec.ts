@@ -12,7 +12,7 @@ async function openWorkspaceGroup(page: Page) {
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await page.getByRole('navigation', { name: '设置分组' })
-    .getByRole('button', { name: '工作区', exact: true })
+    .getByRole('button', { name: '项目与工作区', exact: true })
     .click();
   await expect(page.getByTestId('workspace-panel')).toBeVisible();
 }
@@ -42,7 +42,7 @@ test('窄窗口里工作区分组可达且不横向溢出', async ({ page, reque
   const picker = page.getByRole('button', { name: /设置分组/ });
   await picker.focus();
   await page.keyboard.press('Enter');
-  await page.getByRole('option', { name: '工作区', exact: true }).click();
+  await page.getByRole('option', { name: '项目与工作区', exact: true }).click();
 
   const panel = page.getByTestId('workspace-panel');
   await expect(panel).toBeVisible();

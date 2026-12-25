@@ -8,6 +8,7 @@ service), so these routes are ordinary same-origin API calls. The login *form* p
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 from ...account_settings import AccountSettingsError
 from ...auth.service import revoke_all
@@ -37,7 +38,7 @@ def _client_ip(request: Request) -> str:
 async def identity_status():
     """``ok`` / ``offline`` / ``unauthorized`` / ``signed_out`` / ``not_configured``."""
 
-    return status(current_runtime())
+    return await run_in_threadpool(status, current_runtime())
 
 
 @api_router.post("/auth/identity/logout", tags=["System"])
@@ -45,8 +46,9 @@ async def identity_logout(request: Request):
     """Sign out locally and at the account service, then revoke local sessions."""
 
     runtime = current_runtime()
-    confirmed = sign_out(runtime)
-    revoked = revoke_all(
+    confirmed = await run_in_threadpool(sign_out, runtime)
+    revoked = await run_in_threadpool(
+        revoke_all,
         runtime,
         ip=_client_ip(request),
         user_agent=request.headers.get("user-agent", ""),
@@ -61,7 +63,7 @@ async def read_account_settings():
     Never returns a key: the document is allow-listed in `backend/account_settings.py`.
     """
 
-    return status_for_settings(current_runtime())
+    return await run_in_threadpool(status_for_settings, current_runtime())
 
 
 @api_router.put("/auth/identity/settings", tags=["System"])
@@ -80,7 +82,7 @@ async def write_account_settings(request: Request):
     if not isinstance(updates, dict):
         raise HTTPException(status_code=422, detail={"code": "invalid_account_setting"})
     try:
-        return save_account_settings(current_runtime(), updates)
+        return await run_in_threadpool(save_account_settings, current_runtime(), updates)
     except AccountSettingsError as exc:
         raise HTTPException(
             status_code=422,
@@ -94,7 +96,7 @@ async def write_account_settings(request: Request):
 async def sync_account_settings():
     """Re-run the pull/push cycle (used by the "retry" affordance)."""
 
-    return refresh_account_settings(current_runtime())
+    return await run_in_threadpool(refresh_account_settings, current_runtime())
 
 
 @api_router.get("/auth/identity/vault", tags=["System"])
@@ -107,7 +109,7 @@ async def read_vault_owner():
 
     from ...vault_owner import read_owner_in_vault
 
-    owner = read_owner_in_vault(current_runtime().vault_root)
+    owner = await run_in_threadpool(read_owner_in_vault, current_runtime().vault_root)
     return {"bound": bool(owner.user_id), **owner.public()}
 
 
@@ -121,7 +123,7 @@ async def resolve_account_settings_conflict(request: Request):
         raise HTTPException(status_code=422, detail={"code": "invalid_conflict_choice"}) from exc
     choice = str((payload or {}).get("choice") or "") if isinstance(payload, dict) else ""
     try:
-        return resolve_settings_conflict(current_runtime(), choice)
+        return await run_in_threadpool(resolve_settings_conflict, current_runtime(), choice)
     except IdentityError as exc:
         status_code = 409 if exc.code in {"invalid_request"} else 401
         raise HTTPException(status_code=status_code, detail={"code": exc.code}) from exc

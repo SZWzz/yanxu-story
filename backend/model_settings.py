@@ -336,9 +336,9 @@ def list_provider_models(
     configured_provider = normalize_provider_name(values.get("provider") or "offline")
     provider_changed = provider is not None and next_provider != configured_provider
     saved_profile = get_provider_profile(next_provider) if provider_changed else {}
+    saved_base_url = str(saved_profile.get("base_url") or "")
     resolved_base_url = str(
-        base_url
-        or saved_profile.get("base_url")
+        saved_base_url
         or (definition["base_url"] if provider_changed else values.get("base_url"))
         or definition["base_url"]
     )
@@ -348,7 +348,23 @@ def list_provider_models(
         or (definition["model"] if provider_changed else values.get("model"))
         or definition["model"]
     )
-    resolved_api_key = _resolved_api_key(store, next_provider, explicit=api_key)
+    explicit_key = str(api_key or "").strip()
+    # A caller-chosen base_url must never receive a stored credential implicitly.
+    # For a genuine saved profile address, an ephemeral key also takes precedence.
+    if base_url is not None and str(base_url).strip():
+        candidate_url = _validate_base_url(str(base_url))
+        resolved_base_url = candidate_url
+        effective_saved_url = str(
+            saved_base_url
+            or ("" if provider_changed else values.get("base_url"))
+            or definition["base_url"]
+        )
+        if candidate_url != _validate_base_url(effective_saved_url):
+            resolved_api_key = explicit_key
+        else:
+            resolved_api_key = _resolved_api_key(store, next_provider, explicit=explicit_key)
+    else:
+        resolved_api_key = _resolved_api_key(store, next_provider, explicit=explicit_key)
     provider_instance = OpenAICompatibleProvider(
         base_url=resolved_base_url,
         model=resolved_model,
@@ -1528,8 +1544,16 @@ def provider_for(
                 raise ProviderUnavailable(f"unsupported model provider: {provider}")
             defaults = PROVIDER_DEFAULTS[provider]
             provider_changed = provider != active_provider
-            profile = get_provider_profile(provider) if provider_changed else {}
-            if "base_url" in settings_override:
+            profile = get_provider_profile(provider)
+            candidate_base_url = str(settings_override.get("base_url") or "").strip()
+            saved_url = _validate_base_url(str(profile.get("base_url") or defaults["base_url"]))
+            if "base_url" in settings_override and _validate_base_url(candidate_base_url) != saved_url:
+                # This is a temporary destination, not the saved provider endpoint.
+                # Do not forward a stored credential to a different host.
+                api_key_override = str(settings_override.get("api_key") or "").strip()
+                values["_temporary_endpoint_no_saved_key"] = True
+                base_url = candidate_base_url
+            elif "base_url" in settings_override:
                 base_url = settings_override["base_url"]
             elif provider_changed:
                 base_url = profile.get("base_url") or defaults["base_url"]
@@ -1549,6 +1573,8 @@ def provider_for(
                 timeout_seconds = 30
             if not 1 <= float(timeout_seconds) <= 120:
                 raise ValueError("timeout_seconds must be between 1 and 120")
+            if "api_key" in settings_override:
+                api_key_override = str(settings_override.get("api_key") or "").strip()
             if "reasoning_effort" in settings_override:
                 reasoning_effort = settings_override["reasoning_effort"]
             elif provider_changed:
@@ -1610,7 +1636,11 @@ def provider_for(
                 values["context_window_source"] = profile.get("context_window_source")
             raw_key = settings_override.get("api_key")
             api_key_override = str(raw_key).strip() if raw_key is not None else None
-        api_key = _resolved_api_key(store, provider, explicit=api_key_override)
+        api_key = (
+            str(api_key_override or "").strip()
+            if values.pop("_temporary_endpoint_no_saved_key", False)
+            else _resolved_api_key(store, provider, explicit=api_key_override)
+        )
         if provider == "offline":
             return OfflineProvider()
         if provider == "fake":

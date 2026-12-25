@@ -1,9 +1,6 @@
 /* Blueprint-only HeroUI pieces. Imported with the lazy blueprint workspace. */
 @reference '../../design/globals.css';
 
-@import 'tw-animate-css';
-@import '@heroui/styles/utilities';
-@import '@heroui/styles/variants';
 @import '@heroui/styles/components/alert-dialog.css' layer(components);
 @import '@heroui/styles/components/dropdown.css' layer(components);
 @import '@heroui/styles/components/menu.css' layer(components);

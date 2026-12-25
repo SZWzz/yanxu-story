@@ -41,7 +41,7 @@ const LIST_WIDTH = 336;
 const OPTIONS_WIDTH = 264;
 const MIN_OPTIONS_WIDTH = 256;
 const PANEL_MAX_HEIGHT = 560;
-const DESKTOP_MIN_RESERVE_HEIGHT = 360;
+const DESKTOP_MIN_RESERVE_HEIGHT = 460;
 const DETAIL_RESERVE_HEIGHT = 320;
 
 type PickerPosition = {
@@ -336,7 +336,10 @@ export function ModelPickerDialog({
         ? detailOnLeft ? listRect.left - detailWidth - GAP : listRect.right + GAP
         : listRect.left;
       const desiredTop = canFitBesideList ? (rowRect?.top ?? listRect.top) : listRect.bottom + GAP;
-      const detailY = Math.max(EDGE, Math.min(desiredTop, viewportHeight - detailHeight - EDGE));
+      const surfaceBottom = canFitBesideList
+        ? Math.min(viewportHeight - EDGE, listRect.top + popoverHeight)
+        : viewportHeight - EDGE;
+      const detailY = Math.max(EDGE, Math.min(desiredTop, surfaceBottom - detailHeight));
       const rootRect = dialogRef.current?.getBoundingClientRect() ?? listRect;
       const next = {
         detailLeft: detailX - rootRect.left,

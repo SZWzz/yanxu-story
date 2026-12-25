@@ -69,3 +69,12 @@ it('较短但在窄列实际溢出的字段也能展开，不依赖固定字数'
     expect(screen.getByRole('button', { name: '展开创作前提' })).toBeTruthy();
   } finally { scroll.mockRestore(); client.mockRestore(); }
 });
+
+it('蓝图字段是文档式分隔，不再是一张张嵌套卡片', () => {
+  render(<BlueprintContentView content={content} />);
+  const field = screen.getByRole('region', { name: '立意' }).querySelector('dl > div')!;
+  expect(field.className).not.toMatch(/rounded-card|bg-field/);
+  expect(field.className).toMatch(/border-b/);
+  const label = field.querySelector('dt')!;
+  expect(label.className).toMatch(/text-meta/);
+});

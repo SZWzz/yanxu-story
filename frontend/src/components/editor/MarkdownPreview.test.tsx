@@ -120,4 +120,30 @@ describe('MarkdownPreview surface', () => {
     );
     expect(container.textContent?.trim()).toBe("第二版");
   });
+
+  it('uses a borderless paper surface and honors reading preferences in manuscript mode', () => {
+    const { container } = mount('# 第一章\n\n正文段落。', {
+      manuscript: true,
+      indentFirstLine: true,
+      paragraphGap: 'large',
+    });
+    const surface = container.querySelector('.markdown-preview')!;
+    expect(surface.className).toContain('markdown-preview--manuscript');
+    expect(surface.className).toContain('markdown-preview--indent-first-line');
+    expect(surface.className).toContain('markdown-preview--gap-large');
+    expect(surface.className).not.toContain('bg-field');
+    expect(surface.className).not.toContain('shadow-inset-field');
+    expect(surface.className).not.toContain('rounded-control');
+  });
+
+  it('does not route a spoofed non-anchor element with data-preview-link="internal"', () => {
+    const { props, container } = mount('<span data-preview-link="internal" data-preview-target="../secret.md">假链接</span>');
+    fireEvent.click(container.querySelector('span')!);
+    expect(props.onOpenDocument).not.toHaveBeenCalled();
+  });
+
+  it('renders malformed hash anchors without crashing', () => {
+    const { container } = mount('[坏锚点](#%E0%A4%A)');
+    expect(container.textContent).toContain('坏锚点');
+  });
 });

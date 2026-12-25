@@ -116,6 +116,13 @@ beforeEach(() => {
 });
 
 describe('BlueprintWorkspace', () => {
+  it('gives the blueprint view tabs a horizontal-scroll hint', async () => {
+    renderWorkspace();
+    const tabs = await screen.findByRole('tablist', { name: '蓝图视图' });
+    expect(tabs.getAttribute('aria-description')).toContain('横向滚动');
+    expect(screen.getByTestId('blueprint-tab-scroll-hint').querySelector('svg')).toBeTruthy();
+  });
+
   it('opens the book outline view and jumps from a chapter outline to its blueprint', async () => {
     vi.mocked(fetchBlueprintChapters).mockResolvedValue({
       kind: 'ok', value: { items: [chapterRow()], next_cursor: null, has_more: false },
@@ -479,6 +486,8 @@ describe('BlueprintWorkspace', () => {
 
     renderWorkspace();
 
+    const workflowTab = await screen.findByRole('tab', { name: '工作流与审稿' });
+    fireEvent.click(workflowTab);
     // 同一个 body：testid 与旧对话入口一模一样，取数也走同一个 owner。
     expect(await screen.findByTestId('chapter-review-report')).toBeTruthy();
     expect(fetchLatestNarrativeReviewReport).toHaveBeenCalledWith('alpha', 'ch_1');

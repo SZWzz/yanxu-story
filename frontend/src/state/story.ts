@@ -9,7 +9,6 @@ import {
   fetchEntityTypes,
   fetchFacts,
   fetchRelationTypes,
-  fetchRelationships,
   fetchThreads,
   patchFact as patchFactRequest,
   patchRelationship as patchRelationshipRequest,
@@ -34,7 +33,7 @@ import {
  * a setting would end up pointing at the wrong chapter.
  */
 
-export type StoryFace = 'entities' | 'relationships' | 'facts' | 'threads' | 'memory' | 'history' | 'time' | 'workflows';
+export type StoryFace = 'entities' | 'threads' | 'facts';
 const ENTITY_PAGE_SIZE = 50;
 const STORY_LIST_PAGE_SIZE = 50;
 
@@ -145,14 +144,8 @@ export const useStoryStore = create<StoryState>()((set, get) => {
     get().projectId === projectId && get().generation === generation;
 
   const faceListing = async (projectId: string, state: StoryState) => {
-    // 记忆面与历史面各有自己的所有者（`state/memory` / `state/history` + 它们的服务），
-    // 这里不代它们读，也不假装读到空的。
-    if (state.face === 'memory' || state.face === 'history' || state.face === 'time' || state.face === 'workflows') return null;
     if (state.face === 'entities') {
       return fetchEntities(projectId, { ...state.filters, limit: ENTITY_PAGE_SIZE, offset: 0 });
-    }
-    if (state.face === 'relationships') {
-      return fetchRelationships(projectId, { limit: STORY_LIST_PAGE_SIZE, offset: 0 });
     }
     if (state.face === 'facts') return fetchFacts(projectId, { limit: STORY_LIST_PAGE_SIZE, offset: 0 });
     return fetchThreads(projectId, { limit: STORY_LIST_PAGE_SIZE, offset: 0 });
@@ -225,11 +218,6 @@ export const useStoryStore = create<StoryState>()((set, get) => {
         entities: listing.entities,
         entityOffset: listing.entities.length,
         entitiesHasMore: listing.hasMore ?? listing.entities.length === ENTITY_PAGE_SIZE,
-      });
-      if ('relationships' in listing) set({
-        relationships: listing.relationships,
-        listOffset: listing.relationships.length,
-        listHasMore: listing.hasMore ?? false,
       });
       if ('facts' in listing) set({
         facts: listing.facts,
@@ -307,33 +295,20 @@ export const useStoryStore = create<StoryState>()((set, get) => {
     loadMoreList: async () => {
       const { projectId, generation, face, listOffset, listHasMore, loadingMoreList } = get();
       if (!projectId || !listHasMore || loadingMoreList
-        || !['relationships', 'facts', 'threads'].includes(face)) return false;
+        || !['facts', 'threads'].includes(face)) return false;
       const requestGeneration = generation + 1;
       set({ generation: requestGeneration, loadingMoreList: true, detail: '' });
-      const result = face === 'relationships'
-        ? await fetchRelationships(projectId, { limit: STORY_LIST_PAGE_SIZE, offset: listOffset })
-        : face === 'facts'
-          ? await fetchFacts(projectId, { limit: STORY_LIST_PAGE_SIZE, offset: listOffset })
-          : await fetchThreads(projectId, { limit: STORY_LIST_PAGE_SIZE, offset: listOffset });
+      const result = face === 'facts'
+        ? await fetchFacts(projectId, { limit: STORY_LIST_PAGE_SIZE, offset: listOffset })
+        : await fetchThreads(projectId, { limit: STORY_LIST_PAGE_SIZE, offset: listOffset });
       if (!mine(projectId, requestGeneration)) return false;
       set({ loadingMoreList: false });
       if (result.kind !== 'ok') {
         set({ detail: result.kind === 'failed' ? result.detail : '读取失败' });
         return false;
       }
-      const loadedCount = 'relationships' in result ? result.relationships.length
-        : 'facts' in result ? result.facts.length : result.threads.length;
-      if ('relationships' in result) {
-        set((state) => {
-          const existing = new Set(state.relationships.map((row) => row.id));
-          const appended = result.relationships.filter((row) => !existing.has(row.id));
-          return {
-            relationships: [...state.relationships, ...appended],
-            listOffset: listOffset + result.relationships.length,
-            listHasMore: result.hasMore ?? false,
-          };
-        });
-      } else if ('facts' in result) {
+      const loadedCount = 'facts' in result ? result.facts.length : result.threads.length;
+      if ('facts' in result) {
         set((state) => {
           const existing = new Set(state.facts.map((row) => row.id));
           const appended = result.facts.filter((row) => !existing.has(row.id));

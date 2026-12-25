@@ -1,7 +1,4 @@
 @reference '../../design/globals.css';
-@import 'tw-animate-css';
-@import '@heroui/styles/utilities';
-@import '@heroui/styles/variants';
 @import '@heroui/styles/components/popover.css' layer(components);
 @import '@heroui/styles/components/radio-group.css' layer(components);
 @import '@heroui/styles/components/radio.css' layer(components);
@@ -45,7 +42,7 @@
   @apply flex w-full min-w-0 flex-col gap-1;
 }
 .composer-progress-select > [data-slot='label'] {
-  @apply m-0 text-meta leading-5 font-medium text-ink-2;
+  @apply m-0 text-ui leading-5 font-medium text-ink-2;
 }
 .composer-progress-select [data-slot='select-trigger'] {
   @apply min-h-9 w-full min-w-0 rounded-control border-line-soft bg-field px-2.5 py-1.5 text-ui leading-5 text-ink shadow-none;

@@ -311,6 +311,7 @@ ARGS = {
     "search_agent_history": {"query": "第9幕", "session_id": "history_session"},
     "open_agent_history": {"session_id": "history_session", "turn_id": "history_turn"},
     "get_story_entity": ("id", "deng"),
+    "get_entity_resources": ("entity_id", "deng"),
     "get_material_schema": ("entity_id", "deng"),
     "get_material_detail": ("entity_id", "deng"),
     "get_story_fact": ("id", "secret"),
@@ -343,6 +344,9 @@ ARGS = {
     "get_material_extension_properties": {"entity_id": "deng"},
     "get_material_state_at_position": {"entity_id": "deng", "position_id": "early"},
     "read_blueprint": ("scope_key", "book"),
+    "compile_scene_style": ("chapter_id", "later"),
+    "check_prose_style": ("chapter_id", "later"),
+    "analyze_style_sample": ("chapter_id", "later"),
     "list_story_chapters": {},
     "list_story_commits": {},
     "list_story_deliveries": {},
@@ -384,8 +388,9 @@ ARGS = {
 # 再要求 POV 档问不到 —— 少了前一半，后一句"没漏"就只是"没问到"。
 GATED: frozenset[str] = frozenset(
     {
-        "analyze_chapter_semantics", "diff_story_commit", "find_story_semantic_references",
-        "get_agent_memory", "get_story_delivery", "get_story_entity", "get_story_fact",
+        "analyze_chapter_semantics", "analyze_style_sample", "check_prose_style", "compile_scene_style",
+        "diff_story_commit", "find_story_semantic_references",
+        "get_agent_memory", "get_entity_resources", "get_story_delivery", "get_story_entity", "get_story_fact",
         "get_material_schema", "get_material_detail",
         "get_story_graph", "get_story_narrative_run", "get_story_relationship", "get_story_thread",
         # 2026-11-27：`analyze_story_change` 的 author 档**按设计**返回记录 id

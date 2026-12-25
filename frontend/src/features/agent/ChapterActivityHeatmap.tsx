@@ -45,7 +45,7 @@ function activityLabel(day: StoryChapterActivityDay | undefined, date: string): 
 }
 
 function intensity(count: number): string {
-  if (count === 0) return 'bg-hover';
+  if (count === 0) return 'bg-hover/60';
   if (count === 1) return 'bg-accent opacity-35';
   if (count <= 3) return 'bg-accent opacity-60';
   if (count <= 6) return 'bg-accent opacity-80';
@@ -53,7 +53,7 @@ function intensity(count: number): string {
 }
 
 function cumulativeIntensity(count: number, total: number): string {
-  if (count === 0 || total === 0) return 'bg-hover';
+  if (count === 0 || total === 0) return 'bg-hover/60';
   const ratio = count / total;
   if (ratio < 0.3) return 'bg-accent opacity-35';
   if (ratio < 0.55) return 'bg-accent opacity-60';
@@ -137,7 +137,7 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
   return (
     <section
       aria-label="章节活动"
-      className="row-start-5 mx-auto min-h-[230px] w-full min-w-0 max-w-[var(--reading-max)] overflow-hidden rounded-card border border-line bg-surface p-4 sm:p-5"
+      className="row-start-5 mx-auto w-full min-w-0 max-w-[var(--reading-max)] overflow-hidden rounded-card border border-line bg-surface p-4 sm:p-5"
     >
       <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
         <div className="min-w-0 max-w-full">
@@ -221,6 +221,9 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
               </span>
             ))}
           </div>
+          {total.revision_count === 0 ? (
+            <p className="mt-2 text-meta text-ink-3">还没有已写入的章节正文改动。</p>
+          ) : null}
         </div>
       ) : view === 'daily' ? (
         <div className="mt-4 overflow-x-auto pb-1">

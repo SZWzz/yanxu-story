@@ -98,4 +98,28 @@ describe('ChapterBlueprintFields scene beats and cognition gaps', () => {
       }),
     );
   });
+
+  it('passes actors to scene beats so authors can assign active character per beat', () => {
+    const chapter = sampleChapter();
+    chapter.scene_beats = [
+      {
+        id: 'beat_1',
+        beat_kind: 'conflict',
+        title: '对峙',
+        subtext: '',
+        active_entity_id: null,
+      },
+    ];
+    render(
+      <ChapterBlueprintFields
+        projectId="alpha"
+        chapterId="ch_8"
+        content={chapter}
+        actors={[{ id: 'ent_shen', name: '沈青' }, { id: 'ent_lu', name: '陆远' }]}
+        onChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('节拍 1 主导角色')).toBeTruthy();
+  });
 });

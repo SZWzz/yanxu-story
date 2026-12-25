@@ -25,7 +25,11 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 749, 
     await expect(dock.getByRole('heading', { name: titles[1], exact: true })).toBeVisible();
     const actions = dock.getByRole('group', { name: '文稿操作', exact: true });
     await expect(actions).toBeVisible();
-    const controls = [actions.getByRole('button', { name: '预览', exact: true }), actions.getByRole('button', { name: '保存', exact: true }), actions.getByRole('button', { name: '返回任务', exact: true }), actions.getByRole('button', { name: '文稿更多选项', exact: true }), actions.getByRole('button', { name: '收起文稿工作区', exact: true })];
+    const controls = [actions.getByRole('button', { name: '预览', exact: true }), actions.getByRole('button', { name: '保存', exact: true }), actions.getByRole('button', { name: '文稿更多选项', exact: true })];
+    // Maximize and collapse now belong to the dock's own tab-strip chrome, not the manuscript toolbar.
+    const dockChrome = dock.getByTestId('document-dock-chrome');
+    await expect(dockChrome.getByRole('button', { name: '返回任务', exact: true })).toBeVisible();
+    await expect(dockChrome.getByRole('button', { name: '收起文稿工作区', exact: true })).toBeVisible();
     const boxes = await Promise.all(controls.map(control => control.boundingBox()));
     expect(boxes.every(box => box !== null)).toBe(true);
     expect(Math.max(...boxes.map(box => box!.y)) - Math.min(...boxes.map(box => box!.y))).toBeLessThanOrEqual(1);
@@ -80,10 +84,10 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 749, 
     await tree.getByRole('treeitem', { name: /^20(?:\s|$)/ }).click();
     await expect(dock.getByRole('heading', { name: titles[0], exact: true })).toBeVisible();
     await expect(editor).toContainText('她在旧船的舷窗边读完回信。');
-    const tabs = dock.getByRole('list', { name: '已打开文档' });
-    await expect(tabs.getByRole('button', { name: `${titles[1]}（章节/卷二/21.md）`, exact: true })).toContainText(titles[1]);
-    await tabs.getByRole('button', { name: `${titles[1]}（章节/卷二/21.md）`, exact: true }).click();
-    await expect(tabs.getByRole('button', { name: `${titles[1]}（章节/卷二/21.md）`, exact: true })).toHaveAttribute('aria-pressed', 'true');
+    const tabs = dock.getByRole('tablist', { name: '已打开文档' });
+    await expect(tabs.getByRole('tab', { name: `${titles[1]}（章节/卷二/21.md）`, exact: true })).toContainText(titles[1]);
+    await tabs.getByRole('tab', { name: `${titles[1]}（章节/卷二/21.md）`, exact: true }).click();
+    await expect(tabs.getByRole('tab', { name: `${titles[1]}（章节/卷二/21.md）`, exact: true })).toHaveAttribute('aria-selected', 'true');
     await expect(dock.getByRole('heading', { name: titles[1], exact: true })).toBeVisible();
     await expect(editor).toContainText('守灯人');
     if (width === 1440) await dock.getByRole('button', { name: '收起草稿树', exact: true }).click();

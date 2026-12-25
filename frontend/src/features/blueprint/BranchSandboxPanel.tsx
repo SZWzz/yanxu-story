@@ -14,11 +14,15 @@ import type { BranchContextManifest, BranchSandboxResponse } from './types';
 export function BranchSandboxPanel({
   projectId,
   chapterId,
+  defaultOpen = false,
   onAdoptedDraft,
+  onPrefillAgent,
 }: {
   projectId: string;
   chapterId: string;
+  defaultOpen?: boolean;
   onAdoptedDraft?: () => void;
+  onPrefillAgent?: (prompt: string) => void;
 }) {
   const [manifest, setManifest] = useState<BranchContextManifest | null>(null);
   const [sandbox, setSandbox] = useState<BranchSandboxResponse | null>(null);
@@ -105,6 +109,7 @@ export function BranchSandboxPanel({
 
   return (
     <details
+      open={defaultOpen || undefined}
       className="rounded-card border border-line bg-inset p-3"
       data-testid="branch-sandbox-panel"
     >
@@ -199,15 +204,30 @@ export function BranchSandboxPanel({
                       {branch.consistency_risks.map((line, i) => <li key={i}>{line}</li>)}
                     </ul>
                   </div>
-                  <Button
-                    size="xs"
-                    className="mt-auto"
-                    variant={recommended ? 'primary' : 'secondary'}
-                    disabled={adoptingId !== null}
-                    onClick={() => { void adoptBranch(branch.id); }}
-                  >
-                    {adopted ? '已生成蓝图草案' : adoptingId === branch.id ? '生成草案中…' : '选定此分支生成蓝图草案'}
-                  </Button>
+                  <div className="mt-auto flex flex-wrap gap-2">
+                    <Button
+                      size="xs"
+                      className="flex-1"
+                      variant={recommended ? 'primary' : 'secondary'}
+                      disabled={adoptingId !== null}
+                      onClick={() => { void adoptBranch(branch.id); }}
+                    >
+                      {adopted ? '已生成蓝图草案' : adoptingId === branch.id ? '生成草案中…' : '选定此分支生成蓝图草案'}
+                    </Button>
+                    {onPrefillAgent ? (
+                      <Button
+                        size="xs"
+                        variant="quiet"
+                        onClick={() => {
+                          onPrefillAgent(
+                            `围绕推演分支「${branch.title}」（${branch.suggested_direction || branch.summary}）起草本章并注意：${branch.consistency_risks.join('；') || '遵守当前人物资源与认知边界'}`,
+                          );
+                        }}
+                      >
+                        带入对话起草
+                      </Button>
+                    ) : null}
+                  </div>
                 </article>
               );
             })}

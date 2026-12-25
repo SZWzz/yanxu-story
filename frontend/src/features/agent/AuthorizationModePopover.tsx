@@ -109,7 +109,7 @@ export default function AuthorizationModePopover({
                 </p>
               ) : null}
 
-              <div className="mt-2">
+              <div className="mt-1">
                 <RadioGroup
                   aria-label="授权模式"
                   value={value}
@@ -130,10 +130,10 @@ export default function AuthorizationModePopover({
                           <Radio.Control>
                             <Radio.Indicator />
                           </Radio.Control>
-                          <OptionIcon aria-hidden className={`size-4 shrink-0 ${iconTone(option.id)}`} />
                           <span className={`min-w-0 text-ui leading-5 font-medium ${option.id === 'full' ? 'text-orange' : 'text-ink'}`}>
                             {option.label}
                           </span>
+                          <OptionIcon aria-hidden className={`ml-auto size-4 shrink-0 ${iconTone(option.id)}`} />
                         </Radio.Content>
                         <Description>
                           {option.hint}

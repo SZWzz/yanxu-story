@@ -82,11 +82,11 @@ async def delete_mcp_server(
     record = mcp_settings.get_server(server_id)
     if record is None:
         raise HTTPException(status_code=404, detail=f"unknown MCP server: {server_id}")
-    revoked = _revoke_everywhere(server_id)
     try:
         mcp_settings.delete_server(server_id, expected_revision=expected_revision)
     except mcp_settings.McpSettingsError as exc:
         raise _settings_http_error(exc) from exc
+    revoked = _revoke_everywhere(server_id)
     return {"server_id": server_id, "deleted": True, "revoked_grants": revoked}
 
 

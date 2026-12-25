@@ -107,7 +107,11 @@ def _scope_partition(
 _DIRECT_SCOPE_LOOKUP_NOT_FOUND = {
     "read_chapter": "chapter not found",
     "analyze_chapter_semantics": "chapter not found",
+    "compile_scene_style": "chapter not found",
+    "check_prose_style": "chapter not found",
+    "analyze_style_sample": "chapter not found",
     "get_story_entity": "entity not found",
+    "get_entity_resources": "entity not found",
     "get_material_schema": "entity not found",
     "get_material_detail": "entity not found",
     "get_story_fact": "fact not found",
@@ -187,6 +191,12 @@ def scope_lookup_unavailable_for_model(
     if not isinstance(withheld, list) or not withheld:
         return None
     if tool_name == "find_story_semantic_references" and result.get("references"):
+        return None
+    if tool_name == "get_entity_resources" and "entity_id" in result:
+        return None
+    if tool_name in {"compile_scene_style", "check_prose_style", "analyze_style_sample"} and (
+        "compiled_text" in result or "metrics" in result
+    ):
         return None
     return dict(_DIRECT_SCOPE_LOOKUP_UNAVAILABLE)
 

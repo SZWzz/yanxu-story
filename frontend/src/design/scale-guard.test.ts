@@ -19,12 +19,12 @@ const css = readFileSync(CSS_PATH, 'utf8');
 
 /** 规范 §2.1 的公共五档与手稿专用档。改这里之前先改规范，再改实现。 */
 const TEXT_SCALE: Record<string, { size: string; lineHeight: string }> = {
-  display: { size: '20px', lineHeight: '1.4' },
-  title: { size: '17px', lineHeight: '1.4' },
+  display: { size: '24px', lineHeight: '1.4' },
+  title: { size: '20px', lineHeight: '1.4' },
   body: { size: '15px', lineHeight: '1.75' },
   manuscript: { size: '16px', lineHeight: '1.9' },
-  ui: { size: '13px', lineHeight: '1.5' },
-  meta: { size: '11px', lineHeight: '1.5' },
+  ui: { size: '14px', lineHeight: '1.5' },
+  meta: { size: '12px', lineHeight: '1.5' },
 };
 
 /** 规范 §3.2 的四档圆角（`rounded-full` 是真圆，不在这张表里）。 */
@@ -39,10 +39,10 @@ const RADIUS_SCALE: Record<string, string> = {
  * 规范 §2.1 明确退休的散值。U02 迁移完成后**已解封**：源码里现在一个字号字面量都没有，
  * 从这条起，任何新写的 `text-[13px]` 都会当场变红，而不是等到下一次设计复盘才被数出来。
  */
-const RETIRED_SIZES = ['10px', '12px', '14px', '16px', '19px'];
+const RETIRED_SIZES = ['10px', '13px', '17px', '19px'];
 
-/** 二档共用一个数值不算重复：15 是正文档（body）与手稿（manuscript，只差行高）。 */
-const SAME_SIZE_ALLOWED = new Set(['15px']);
+/** 二档共用一个数值不算重复：当前六档字号各自独立。 */
+const SAME_SIZE_ALLOWED = new Set<string>();
 
 function declared(name: string): string | undefined {
   return css.match(new RegExp(`--${name}\\s*:\\s*([^;]+);`))?.[1].trim();
@@ -99,7 +99,6 @@ describe('元素之间的距离走 4pt 网格', () => {
     // 蓝图：20:2550 列表 2px；20:2529/2544 与字段 20:2608 均为 6px。
     'features/blueprint/BlueprintWorkspace.tsx: gap-0.5': 1,
     'features/blueprint/BlueprintWorkspace.tsx: gap-1.5': 2,
-    'features/blueprint/BlueprintContentView.tsx: gap-1.5': 1,
   };
 
   it('不存在元素之间的半格间距', () => {

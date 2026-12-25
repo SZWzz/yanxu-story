@@ -69,8 +69,8 @@ test('F07 对比度分档：两个主题，每一档都量我自己那一格', a
       ['作者气泡正文（15px 于 --inset）', page.locator('li[data-outcome="failed"] p:visible').first()],
       ['技术诊断面板（11px 等宽于 --inset）', page.getByTestId('stream-diagnostics')],
       // 正常态「已连接」只作辅助技术同步信号，不是可视文字，不纳入对比度样本。
-      ['侧栏时间读数（11px，--ink-3）', row.locator('.sidebar-copy > span:nth-child(2)')],
-      ['侧栏任务标题（13px）', row.locator('.sidebar-copy > span:nth-child(1)')],
+      ['侧栏时间读数（11px，--ink-3）', row.locator('[data-testid="sidebar-task-meta"]')],
+      ['侧栏任务标题（13px）', row.locator('span > span:first-child').first()],
     ];
 
     const perTheme: Record<string, string> = {};

@@ -445,8 +445,30 @@ def load_config_snapshot(
         if parsed_share and parsed_share.scheme in {"http", "https"} and parsed_share.netloc
         else ""
     )
+    auth_required = bool(config["authentication"].get("enabled", False)) or bool(
+        config.get("identity", {}).get("url")
+    )
+    raw_rate_env = env.get("RATE_LIMIT_ENABLED")
+    if raw_rate_env is not None and str(raw_rate_env).strip() != "":
+        norm_rate = str(raw_rate_env).strip().lower()
+        if norm_rate in {"true", "1", "yes", "on"}:
+            rate_limit_enabled = True
+        elif norm_rate in {"false", "0", "no", "off"}:
+            rate_limit_enabled = False
+        else:
+            raise ConfigError("RATE_LIMIT_ENABLED must be a boolean")
+    elif "rate_limiting_enabled" in config["server"]:
+        cfg_rate = config["server"]["rate_limiting_enabled"]
+        if not isinstance(cfg_rate, bool):
+            raise ConfigError("server.rate_limiting_enabled must be a boolean")
+        rate_limit_enabled = cfg_rate
+    else:
+        # Automatically enforce SlowAPI limits whenever a deployment is exposed
+        # (demo mode, authentication/identity enabled, or public share origin set).
+        rate_limit_enabled = bool(demo_mode or auth_required or share_origin)
     options = {
         "already_donated": str(env.get("ALREADY_DONATED", "false")).lower() in {"true", "1", "yes"},
+        "rate_limit_enabled": rate_limit_enabled,
         "upload_max_image_mb": env_int("UPLOAD_MAX_IMAGE_MB", 10),
         "upload_max_audio_mb": env_int("UPLOAD_MAX_AUDIO_MB", 50),
         "upload_max_video_mb": env_int("UPLOAD_MAX_VIDEO_MB", 100),

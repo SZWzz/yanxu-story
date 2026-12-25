@@ -67,6 +67,8 @@ class DocumentService:
             relative = target.relative_to(self.notes_root)
         except ValueError as exc:
             raise StoryStateError("invalid document path: outside the project") from exc
+        if any(part.lower() == ".storyide" for part in relative.parts):
+            raise StoryStateError("invalid document path: reserved state directory")
         normalized = relative.as_posix()
         if not normalized or normalized == ".":
             raise StoryStateError("invalid document path")

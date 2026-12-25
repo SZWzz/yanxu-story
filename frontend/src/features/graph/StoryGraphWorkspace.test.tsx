@@ -5,6 +5,7 @@ import {
   createRelationship,
   fetchRelationTypes,
   fetchStoryGraph,
+  fetchStoryTimeModel,
   fetchStoryTimeline,
   type StoryGraphProjection,
 } from '../../services/story';
@@ -14,6 +15,7 @@ vi.mock('../../services/story', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   fetchStoryGraph: vi.fn(),
   fetchStoryTimeline: vi.fn(),
+  fetchStoryTimeModel: vi.fn(),
   fetchRelationTypes: vi.fn(),
   createRelationship: vi.fn(),
 }));
@@ -128,6 +130,7 @@ describe('StoryGraphWorkspace', () => {
       .find(button => button.closest('.react-flow__node'))!.closest('.react-flow__node')!;
     await waitFor(() => expect(unrelated.classList.contains('graph-node-muted')).toBe(true));
     expect(related.classList.contains('graph-node-muted')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /筛选/ }));
     const emphasis = screen.getByRole('button', { name: '突出直接关联' });
     expect(emphasis.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(emphasis);
@@ -151,6 +154,7 @@ describe('StoryGraphWorkspace', () => {
     const base = projection();
     vi.mocked(fetchStoryGraph).mockResolvedValue({ kind: 'ok', graph: projection({ edges: Array.from({ length: 31 }, (_, index) => ({ ...base.edges[0], id: `edge_${index}` })) }) });
     renderWorkspace();
+    fireEvent.click(await screen.findByRole('button', { name: /筛选/ }));
     const toggle = await screen.findByRole('button', { name: '显示全部关系名称' });
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
     fireEvent.click(toggle);
@@ -213,6 +217,7 @@ describe('StoryGraphWorkspace', () => {
     await screen.findByText(/4 个节点 · 2 条关系 · 全项目/);
     expect(screen.getByText('决裂之后的小说 · 4 个节点 · 2 条关系 · 全项目')).toBeTruthy();
     // 数字来自响应；作者文案只陈述当前视图的显示上限，不给全量图假装一个伪造的总数。
+    fireEvent.click(screen.getByRole('button', { name: /筛选/ }));
     expect(screen.getByRole('button', { name: /资料 2/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /章节 1/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /故事线 1/ })).toBeTruthy();
@@ -525,6 +530,7 @@ describe('图谱清单的排序与筛选', () => {
   it('清单视图下能按类型筛选，与画布共用同一个状态', async () => {
     const list = await openList();
     // 清单里也要有那组「只看」筛选（HeroUI 的 ToggleButtonGroup 是 toolbar + button）。
+    fireEvent.click(screen.getByRole('button', { name: /筛选/ }));
     const filter = screen.getByRole('toolbar', { name: '图谱节点类型筛选' });
     // 筛选语义是「点亮的类型可见」：关掉「资料」就只剩章节。
     fireEvent.click(within(filter).getByRole('button', { name: /资料/ }));
@@ -634,9 +640,11 @@ describe('图谱视觉词汇', () => {
     expect(relations.textContent).not.toContain('thread');
   });
 
-  it('图例说明三类连接与虚线', async () => {
+  it('图例默认收起，展开后说明三类连接与虚线', async () => {
     renderWorkspace();
     const legend = await screen.findByTestId('graph-legend');
+    expect(within(legend).queryByText('身份未披露')).toBeNull();
+    fireEvent.click(within(legend).getByRole('button', { name: '展开图例' }));
     expect(legend.textContent).toContain('关系');
     expect(legend.textContent).toContain('事实');
     expect(legend.textContent).toContain('故事线');
@@ -646,6 +654,8 @@ describe('图谱视觉词汇', () => {
   it('图例可以收起，把高度还给画布', async () => {
     renderWorkspace();
     const legend = await screen.findByTestId('graph-legend');
+    fireEvent.click(within(legend).getByRole('button', { name: '展开图例' }));
+    expect(within(legend).getByText('身份未披露')).toBeTruthy();
     fireEvent.click(within(legend).getByRole('button', { name: '收起图例' }));
 
     expect(within(legend).queryByText('身份未披露')).toBeNull();
@@ -688,10 +698,35 @@ describe('图谱的缺口与上限', () => {
 
   it('资料类别可以单独筛，不必把八种资料当一个桶', async () => {
     renderWorkspace();
+    fireEvent.click(await screen.findByRole('button', { name: /筛选/ }));
     const group = await screen.findByRole('toolbar', { name: '资料类别' });
     fireEvent.click(within(group).getByRole('button', { name: /地点/ }));
     await waitFor(() => expect(screen.queryByRole('button', { name: '城北驿站' })).toBeNull());
     expect(screen.getByRole('button', { name: '示例人物' })).toBeTruthy();
+  });
+
+  it('筛选默认收起，展开后能看到只看、类别与关系名称', async () => {
+    renderWorkspace();
+    await screen.findByRole('button', { name: '示例人物' });
+    expect(screen.queryByRole('toolbar', { name: '图谱节点类型筛选' })).toBeNull();
+    const toggle = screen.getByRole('button', { name: /筛选/ });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('toolbar', { name: '图谱节点类型筛选' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '显示全部关系名称' })).toBeTruthy();
+  });
+
+  it('shows a filter indicator when relation names are not all shown', async () => {
+    const base = projection();
+    vi.mocked(fetchStoryGraph).mockResolvedValue({
+      kind: 'ok',
+      graph: projection({ edges: Array.from({ length: 31 }, (_, index) => ({ ...base.edges[0], id: `edge_${index}` })) }),
+    });
+    renderWorkspace();
+    const toggle = await screen.findByRole('button', { name: /筛选/ });
+    expect(toggle.querySelector('[data-testid="graph-filter-indicator"]')?.textContent).toBe('1');
+    expect(toggle.getAttribute('aria-description')).toContain('关系名称不是全部');
   });
 
   it('节点太多时只画关联最多的那一批，并说明截掉了多少', async () => {
@@ -756,5 +791,59 @@ describe('图谱搜索', () => {
     const results = await screen.findByRole('region', { name: '节点搜索结果' });
     expect(within(results).getByRole('button', { name: '定位示例人物' })).toBeTruthy();
     expect(within(results).getByText(/简介：/)).toBeTruthy();
+  });
+
+  it('embeds TimeModelPanel inside timeline mode for managing calendar and story positions', async () => {
+    vi.mocked(fetchStoryTimeline).mockResolvedValue({
+      kind: 'ok',
+      timeline: {
+        total_positions: 0,
+        total_events: 0,
+        positions: [],
+        unplaced_events: [],
+      },
+    });
+    vi.mocked(fetchStoryTimeModel).mockResolvedValue({
+      kind: 'ok',
+      timeModel: {
+        settings: {
+          project_id: 'alpha',
+          calendar_name: '大曜历',
+          era_name: '天启后',
+          smallest_unit: '时辰',
+          conventions: {},
+          revision_id: 'rev_tm_1',
+          updated_at: null,
+        },
+        positions: [],
+        position_edges: [],
+      },
+    });
+
+    renderWorkspace();
+    await screen.findByTestId('graph-summary');
+    fireEvent.click(screen.getByRole('radio', { name: '时间线' }));
+
+    const configButton = await screen.findByRole('button', { name: /时间约定与时点管理/ });
+    fireEvent.click(configButton);
+    expect(await screen.findByTestId('story-time-model-panel')).toBeTruthy();
+  });
+
+  it('allows creating a relationship directly inside list view', async () => {
+    vi.mocked(fetchRelationTypes).mockResolvedValue({
+      kind: 'ok',
+      types: [{ id: 'friend', label: '朋友', active: true } as never],
+    });
+    vi.mocked(createRelationship).mockResolvedValue({
+      kind: 'ok',
+      relationship: { id: 'rel_new', source_entity_id: 'ent_1', target_entity_id: 'ent_2', relation_type: 'friend' } as never,
+    } as never);
+
+    renderWorkspace();
+    await screen.findByTestId('graph-summary');
+    fireEvent.click(screen.getByRole('radio', { name: '清单' }));
+
+    const list = await screen.findByTestId('graph-list');
+    expect(within(list).getByRole('button', { name: '建立连接' })).toBeTruthy();
   });
 });

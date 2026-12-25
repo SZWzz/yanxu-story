@@ -44,5 +44,7 @@ test('「资料全量盘点」仍然进按批次续跑的工作流面板', async
   await page.setViewportSize({ width: 1440, height: 940 });
   await page.goto('/');
   await page.getByRole('button', { name: '启动工作流：资料全量盘点' }).click();
-  await expect(page.getByRole('region', { name: '故事资料' })).toBeVisible({ timeout: 15_000 });
+  const versionPane = page.getByTestId('version-workspace');
+  await expect(versionPane).toBeVisible({ timeout: 15_000 });
+  await expect(versionPane.getByRole('region', { name: '资料维护工作流' })).toBeVisible({ timeout: 15_000 });
 });

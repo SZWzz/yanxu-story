@@ -502,6 +502,22 @@ def restore_commit(store: Any, commit_id: str, *, message: str | None=None) -> d
         checkpoint = store.create_commit(message=f"Checkpoint before restoring {commit_id}")
         try:
             with store._connect() as connection:
+                # Legacy commit snapshots omit the 10 profile/resource tables whose FKs
+                # cascade-delete when entities are cleared; capture them before deletion
+                # so restoring an older commit never irreversibly wipes author data.
+                profile_tables = story_commit_protocol.ENTITY_PROFILE_AND_RESOURCE_TABLES
+                has_profile_snapshot = any(table in snapshot for table in profile_tables)
+                legacy_profiles_backup: dict[str, list[dict[str, Any]]] = {}
+                if not has_profile_snapshot:
+                    for table in profile_tables:
+                        if store._table_exists(connection, table):
+                            legacy_profiles_backup[table] = [
+                                dict(row)
+                                for row in connection.execute(
+                                    f'SELECT * FROM "{table}" WHERE project_id = ?',  # noqa: S608
+                                    (store.project_id,),
+                                ).fetchall()
+                            ]
                 connection.execute(
                     "UPDATE projects SET name = ?, description = ?, updated_at = ? WHERE id = ?",
                     (
@@ -692,8 +708,9 @@ def restore_commit(store: Any, commit_id: str, *, message: str | None=None) -> d
                         """
                         INSERT INTO threads
                         (id, project_id, title, summary, status, entity_ids_json,
-                         chapter_ids_json, revision_id, source_stamp, metadata_json, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         chapter_ids_json, payoff_min_chapter, payoff_max_chapter,
+                         payoff_priority, thread_kind, revision_id, source_stamp, metadata_json, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             store._required_text(thread.get("id"), "thread.id"),
@@ -703,6 +720,10 @@ def restore_commit(store: Any, commit_id: str, *, message: str | None=None) -> d
                             thread.get("status", "open"),
                             json.dumps(thread_entity_ids, ensure_ascii=False),
                             json.dumps(thread_chapter_ids, ensure_ascii=False),
+                            thread.get("payoff_min_chapter"),
+                            thread.get("payoff_max_chapter"),
+                            str(thread.get("payoff_priority") or "normal"),
+                            str(thread.get("thread_kind") or "plot"),
                             store._new_id("rev"),
                             thread.get("source_stamp", thread.get("revision_id", "initial")),
                             json.dumps(thread.get("metadata", {}), ensure_ascii=False),
@@ -729,7 +750,12 @@ def restore_commit(store: Any, commit_id: str, *, message: str | None=None) -> d
                 )
                 narrative.restore_snapshot(connection, snapshot.get("narrative"))
                 for domain in story_commit_protocol.SNAPSHOT_DOMAINS[1:]:
-                    domain.restore(store, connection, snapshot, restore_context)
+                    effective_snapshot = (
+                        legacy_profiles_backup
+                        if domain.name == "entity_profiles_and_resources" and not has_profile_snapshot
+                        else snapshot
+                    )
+                    domain.restore(store, connection, effective_snapshot, restore_context)
         except (KeyError, sqlite3.IntegrityError) as exc:
             raise StoryStateError("commit restore failed; current state was not published") from exc
 

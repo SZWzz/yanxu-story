@@ -117,7 +117,7 @@ test('手机放大文稿后的设置可点击，任务更多菜单可以用键�
   await expect(menu).toHaveCount(0);
   await expect(trigger).toBeFocused();
   await trigger.press('ArrowUp');
-  await expect(menu.getByRole('menuitem', { name: '技术诊断', exact: true })).toBeFocused();
+  await expect(menu.getByRole('menuitem', { name: 'Agent 记忆', exact: true })).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(menu).toHaveCount(0);
   await page.getByRole('textbox', { name: '创作要求' }).click();

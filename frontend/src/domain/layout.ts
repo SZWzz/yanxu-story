@@ -6,6 +6,11 @@
 export const LAYOUT = {
   sidebarExpandedPx: 240,
   sidebarCollapsedPx: 36,
+  /** Primary global icon/label rail (Palette A dual-rail chat / single-rail pages). */
+  navRailExpandedPx: 156,
+  navRailCollapsedPx: 48,
+  /** Second-column conversation panel shown only on the chat surface. */
+  conversationPanelPx: 264,
   conversationMinPx: 360,
   dockMinPx: 520,
   dockTreeMinPx: 180,

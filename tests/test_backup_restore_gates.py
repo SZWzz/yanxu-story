@@ -424,7 +424,7 @@ def test_backup_and_restore_carry_only_the_requested_projects_knowledge_database
 
     archive_path = create_story_backup(alpha, tmp_path, tmp_path / "knowledge.zip")
     manifest = _manifest(archive_path)
-    assert manifest["backup_format_version"] == 3
+    assert manifest["backup_format_version"] == 4
     assert "knowledge.sqlite3" in manifest["files"]
     with zipfile.ZipFile(archive_path) as archive:
         assert "knowledge.sqlite3" in archive.namelist()

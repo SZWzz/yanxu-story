@@ -174,6 +174,7 @@ _ROUTING_RULES: tuple[_RoutingRule, ...] = (
                  ("人物资料", "人物档案", "世界档案", "世界设定", "角色设定", "人物关系", "是什么身份", "是什么关系", "关系是什么", "故事线", "查一下设定", "正典资料",
                   "扩展属性", "扩展字段", "自定义属性", "资料字段值", "查询自定义字段", "读取扩展字段",
                   "全局时间", "故事时间设定", "故事历法", "时间约定", "故事位置", "时间线", "时点状态", "当时的修为", "某个时点",
+                  "资源账本", "道具账本", "道具清单", "资源清单", "随身物品",
                   "查询故事引擎状态", "核验故事证据", "追溯故事证据", "分析资料影响", "分析变更影响")),
     _RoutingRule("materials.propose.v1", "materials_propose",
                  ("提出资料变更", "提出人物资料提案", "提出世界设定候选", "形成地点设定候选",
@@ -241,6 +242,16 @@ _ROUTING_RULES: tuple[_RoutingRule, ...] = (
                  ("看看蓝图", "本章蓝图", "这一章的蓝图", "查看蓝图", "读取蓝图", "读取第二章蓝图", "蓝图是什么", "章节蓝图", "全书蓝图")),
     _RoutingRule("blueprint.propose.v1", "blueprint_propose",
                  ("规划本章", "提出章节目标", "提出章节蓝图候选", "章节蓝图调整提案", "蓝图调整提案", "提出一个目标", "新的目标与冲突候选", "可审阅的调整提案", "建立章节蓝图", "新建蓝图", "拟定一份完整的全书蓝图提案", "拟定一份完整的章节蓝图提案")),
+    _RoutingRule("style.read.v1", "style_analysis",
+                 ("检查文风", "检查 ai 腔", "检查ai腔", "文风检查", "文风检测", "文风节奏", "分析文风", "分析样本", "编译文风", "查看文风", "句长", "对话占比"),
+                 patterns=(
+                     r"(?:检查|检测|审视|分析|评估|提取|编译|查看)[^，,。；;！？!?\n]{0,20}(?:文风|ai\s*腔|ai味|节奏|句长|对话占比|语感|隔离词)",
+                 )),
+    _RoutingRule("style.propose.v1", "style_propose",
+                 ("暂存文风", "修改文风配置", "更新文风配置", "配文风", "配置文风", "加入禁用词", "添加禁用词", "暂存到文风配置"),
+                 patterns=(
+                     r"(?:暂存|配置|调整|修改|更新|补充|加入|添加)[^，,。；;！？!?\n]{0,24}(?:文风|禁用词|隔离词|语感样本|纠偏对照)",
+                 )),
     _RoutingRule("workspace.research.v1", "workspace_research",
                  ("python 文件", "typescript 文件", "readme", "代码实现", "搜索文件", "检索文件",
                   "读取文件", "查看文件", "阅读文件", "读一下文件", "读取文档", "查看文档", "阅读文档",
@@ -440,6 +451,9 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
                    ("list_story_facts", "get_story_fact", "list_story_threads", "get_story_thread",
                     "trace_story_evidence", "analyze_story_change"),
                    context_priority=24, requires=("materials.read",)),
+    ToolCapability("materials.read.resources", "角色资源与道具账本阅读", "按需读取指定实体在章节或当前位置的资源、道具与伤势账本。",
+                   ("get_entity_resources",),
+                   context_priority=25, requires=("materials.read",)),
     ToolCapability("materials.propose", "资料提案", "创建等待作者审阅的资料变更候选。",
                    ("stage_entity_change", "stage_relationship_change", "stage_fact_change",
                     "stage_material_change", "stage_thread_change", "stage_story_changeset",
@@ -505,6 +519,14 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
     ToolCapability("story.blueprint.propose", "蓝图提案", "创建待作者审阅的蓝图提案。",
                    ("stage_blueprint_proposal",), phases=("propose",), context_priority=29,
                    effect_tags=("reviewable_candidate", "candidate_write"), requires=("story.blueprint",),
+                   mutation_domains=("story.blueprint.proposals",),
+                   forbidden_substitutes=("workspace.command", "workspace.write")),
+    ToolCapability("story.style", "文风编译与检测", "按场景编译文风规则，检测稿件 AI 腔、专名泄漏与节奏指标，并分析样本节奏。",
+                   ("compile_scene_style", "check_prose_style", "analyze_style_sample"),
+                   context_priority=27, requires=("story.context",)),
+    ToolCapability("story.style.propose", "文风配置提案", "轻量暂存文风参数、禁用词、示范样稿与拆书隔离的修改提案（等待作者采用）。",
+                   ("stage_style_profile",), phases=("propose",), context_priority=29,
+                   effect_tags=("reviewable_candidate", "candidate_write"), requires=("story.style",),
                    mutation_domains=("story.blueprint.proposals",),
                    forbidden_substitutes=("workspace.command", "workspace.write")),
     ToolCapability("workspace.read", "工作区阅读", "列出、读取、提取或搜索当前项目工作区文件。",
@@ -592,7 +614,7 @@ ROUTING_PROFILES: tuple[WorkflowProfile, ...] = (
         ("续写第三章", "把这段扩成一个章节", "起草一段顾宁的对白"),
         ("我想討論一下第三章怎么发展", "检查第三章有哪些问题"), "generate",
         ("chapter.read", "story.context", "narrative.run", "chapter.draft"),
-        optional_capabilities=("materials.read", "story.blueprint"),
+        optional_capabilities=("materials.read", "story.blueprint", "story.style"),
         memory_subjects=("chapter", "voice", "character", "author_preference"), source_pipeline=("chapter_read", "draft_candidate"),
         context_priority=18, effect_tags=("reviewable_candidate",),
     ),
@@ -618,7 +640,7 @@ ROUTING_PROFILES: tuple[WorkflowProfile, ...] = (
         ("新增一个人物", "把两人的关系改成敌对"), "read", ("materials.read",),
         optional_capabilities=("materials.read.entities", "materials.read.relationships",
                                "materials.read.timeline", "materials.read.plot",
-                               "story.context", "story.semantics"),
+                               "materials.read.resources", "story.context", "story.semantics"),
         memory_subjects=("character", "relationship", "world"), source_pipeline=("material_search",),
         context_priority=22,
     ),
@@ -646,6 +668,14 @@ ROUTING_PROFILES: tuple[WorkflowProfile, ...] = (
         ("chapter.read", "materials.read.plot"),
         memory_subjects=("chapter", "plot", "foreshadowing"),
         source_pipeline=("chapter_read", "story_thread_list", "story_thread_detail"), context_priority=22,
+    ),
+    WorkflowProfile(
+        "materials_read_resources", "查阅角色资源与道具账本", "按需读取指定实体的资源、道具、伤势与消耗品账本。",
+        ("查看沈清当前的道具与资源账本", "查询随身物品清单"),
+        ("修改资源账本", "扣除道具"), "read",
+        ("materials.read.resources",),
+        memory_subjects=("character", "inventory"),
+        source_pipeline=("resource_ledger",), context_priority=23,
     ),
     WorkflowProfile(
         "materials_propose", "提出资料变更", "对故事资料简介、人物档案、世界档案、关系、事实或故事线提出作者可审阅的变更。",
@@ -703,7 +733,7 @@ ROUTING_PROFILES: tuple[WorkflowProfile, ...] = (
         "review", "审阅与审计", "查阅问题清单或生成审计报告，不自动应用建议。",
         ("检查全书有哪些连续性问题", "对这一章做一次审阅"),
         ("直接修改有问题的地方", "查看上一次提交的差异"), "generate", ("story.review",),
-        optional_capabilities=("chapter.read", "story.context", "story.diagnostics"),
+        optional_capabilities=("chapter.read", "story.context", "story.diagnostics", "story.style"),
         memory_subjects=("chapter", "continuity", "author_preference"), source_pipeline=("story_read", "review_report"),
         context_priority=26, effect_tags=("review_report",),
     ),
@@ -769,6 +799,22 @@ ROUTING_PROFILES: tuple[WorkflowProfile, ...] = (
         ("看看这一章的蓝图", "把蓝图直接同步进正文"), "propose", ("story.blueprint.propose",),
         optional_capabilities=("story.blueprint", "chapter.read", "chapter.edit", "story.context", "materials.read"),
         memory_subjects=("chapter", "plot"), source_pipeline=("blueprint_read", "blueprint_proposal"),
+        context_priority=29, effect_tags=("reviewable_candidate",),
+    ),
+    WorkflowProfile(
+        "style_analysis", "文风编译与检测", "按场景编译文风规则、检查草稿 AI 腔与节奏指标，或提取样本节奏参数。",
+        ("检查第1章正文的 AI 腔与文风节奏", "分析这段样本文风的句长与对话占比"),
+        ("把这段文风写进正典", "直接修改第1章正文"), "read", ("story.style",),
+        optional_capabilities=("chapter.read", "story.blueprint", "story.context"),
+        memory_subjects=("voice", "author_preference"), source_pipeline=("style_compile", "style_check"),
+        context_priority=27,
+    ),
+    WorkflowProfile(
+        "style_propose", "暂存文风配置提案", "轻量暂存全书或章节文风参数、禁用词、语感样本与隔离词表的修改提案。",
+        ("把禁用词空气凝固和短句节奏暂存到文风配置", "调整全书文风为冷峻动作写实"),
+        ("检查第1章正文", "直接改写正典"), "propose", ("story.style.propose",),
+        optional_capabilities=("story.style", "story.blueprint", "story.context"),
+        memory_subjects=("voice", "author_preference"), source_pipeline=("style_proposal",),
         context_priority=29, effect_tags=("reviewable_candidate",),
     ),
     WorkflowProfile(
@@ -882,6 +928,7 @@ _PROFILE_OBJECT_DOMAINS: dict[str, tuple[str, ...]] = {
     "materials_read_relationships": ("story.material", "story.chapter.canon"),
     "materials_read_timeline": ("story.material", "story.chapter.canon"),
     "materials_read_foreshadowing": ("story.material", "story.chapter.canon"),
+    "materials_read_resources": ("story.material",),
     "materials_propose": ("story.material",),
     "materials_write": ("story.material",),
     "materials_apply": ("story.material",),
@@ -898,6 +945,8 @@ _PROFILE_OBJECT_DOMAINS: dict[str, tuple[str, ...]] = {
     "delivery": ("story.delivery",),
     "blueprint": ("story.blueprint",),
     "blueprint_propose": ("story.blueprint",),
+    "style_analysis": ("story.style",),
+    "style_propose": ("story.style",),
     "workspace_research": ("workspace.files",),
     "workspace_change": ("workspace.files",),
     "workspace_runtime": ("workspace.runtime",),
@@ -1102,7 +1151,7 @@ _OBJECT_DOMAIN_CUES: dict[str, tuple[str, ...]] = {
     "story.material": (
         "资料", "关系", "事实", "设定", "故事线", "顾宁", "林舟", "主角",
         "世界观", "魔法规则", "地点", "档案清单", "新增人物", "新建人物", "创建人物", "童年经历", "性格", "背景", "动机",
-        "当前提案", "这份提案",
+        "当前提案", "这份提案", "资源账本", "道具", "随身物品", "伤势", "消耗品", "携带资产",
     ),
     "story.entity.references": ("引用", "称呼", "别名", "实体"),
     "story.commit": ("提交", "story commit", "版本差异", "创作历史"),
@@ -1110,6 +1159,7 @@ _OBJECT_DOMAIN_CUES: dict[str, tuple[str, ...]] = {
     "story.setting": ("设定", "世界观", "宗门", "城市"),
     "story.delivery": ("交付", "导出", "预检"),
     "story.blueprint": ("蓝图", "章节目标", "章节规划"),
+    "story.style": ("文风", "ai 腔", "ai腔", "ai味", "禁用词", "语感", "句式节奏", "对话占比", "拆书隔离", "隔离词"),
     "workspace.files": ("文件", "readme", "python", "typescript", "代码", "页面", "设置页", "函数", "工作区", "补丁", ".py", ".ts", ".md"),
     "workspace.runtime": ("运行环境", "python 环境", "当前 python", "本地命令", "agent 环境"),
     "workspace.process": ("pytest", "npm", "bash", "运行 python", "执行 python", "运行命令", "执行命令"),
@@ -1200,7 +1250,7 @@ def _relationship_proposal_phrase(text: str) -> str:
 _MANAGED_INTENT_PROFILES = frozenset({
     "chapter_read", "chapter_generate", "chapter_apply", "materials_read", "materials_propose", "materials_write",
     "materials_apply", "materials_reject", "materials_read_relationships", "materials_read_timeline",
-    "materials_read_foreshadowing",
+    "materials_read_foreshadowing", "materials_read_resources",
 })
 _MATERIAL_TOPIC = re.compile(
     r"(?:人物|角色)[^，,。；;！？!?\n]{0,20}(?:设定|资料|档案|关系|关联|联系|经历|性格|目标)|"
@@ -1210,11 +1260,13 @@ _MATERIAL_TOPIC = re.compile(
     r"(?:世界观|世界设定|世界档案|世界规则|故事资料|故事线|地点资料|地点档案|地点设定|"
     r"人物资料|人物档案|人物关系|人物设定|角色资料|角色档案|角色关系|角色设定|"
     r"童年经历|人物背景|魔法规则|人物提案|角色提案|新增人物|新建人物|创建人物|经历|性格|关系|关联|联系|事实|资料库|正典资料|当前提案|这份提案|"
-    r"时间线|时间顺序|先后顺序|事件先后|时序|时间模型|伏笔|前后照应|线索回收|故事线|线索)"
+    r"时间线|时间顺序|先后顺序|事件先后|时序|时间模型|伏笔|前后照应|线索回收|故事线|线索|"
+    r"资源账本|道具账本|道具清单|资源清单|随身物品|伤势|携带资产)"
 )
 _RELATIONSHIP_READ_CUES = ("人物关系", "角色关系", "人物之间", "角色之间", "彼此", "关联", "关系", "联系")
 _TIMELINE_READ_CUES = ("时间线", "时间顺序", "先后顺序", "事件先后", "时序", "时间模型", "时间约定")
 _FORESHADOWING_READ_CUES = ("伏笔", "前后照应", "线索回收", "故事线", "线索")
+_RESOURCE_READ_CUES = ("资源账本", "道具账本", "道具清单", "资源清单", "随身物品", "伤势", "携带资产")
 
 
 def _specialized_material_read_profile(clause: str) -> str:
@@ -1226,6 +1278,8 @@ def _specialized_material_read_profile(clause: str) -> str:
         return "materials_read_timeline"
     if any(cue in clause for cue in _FORESHADOWING_READ_CUES):
         return "materials_read_foreshadowing"
+    if any(cue in clause for cue in _RESOURCE_READ_CUES):
+        return "materials_read_resources"
     return ""
 
 
@@ -2124,7 +2178,12 @@ def route_agent_tools(
     legacy_read_alias = False
     if any(
         item in profile_ids
-        for item in ("materials_read_relationships", "materials_read_timeline", "materials_read_foreshadowing")
+        for item in (
+            "materials_read_relationships",
+            "materials_read_timeline",
+            "materials_read_foreshadowing",
+            "materials_read_resources",
+        )
     ) and "materials_read" not in profile_ids:
         reported_profile_ids = (*profile_ids, "materials_read")
         legacy_read_alias = True
@@ -2134,7 +2193,8 @@ def route_agent_tools(
             (
                 item for item in object_evidence_rows
                 if item.profile_id in {
-                    "materials_read_relationships", "materials_read_timeline", "materials_read_foreshadowing",
+                    "materials_read_relationships", "materials_read_timeline",
+                    "materials_read_foreshadowing", "materials_read_resources",
                 }
             ),
             None,
@@ -2155,7 +2215,8 @@ def route_agent_tools(
     }
     if legacy_read_alias:
         specialized_read_profiles = {
-            "materials_read_relationships", "materials_read_timeline", "materials_read_foreshadowing",
+            "materials_read_relationships", "materials_read_timeline",
+            "materials_read_foreshadowing", "materials_read_resources",
         }
         if explicit_profile_ids & specialized_read_profiles:
             explicit_profile_ids.add("materials_read")

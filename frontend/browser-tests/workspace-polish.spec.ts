@@ -21,13 +21,8 @@ for (const theme of ['light', 'dark'] as const) {
       page.on('request', (event) => {
         if (event.method() !== 'GET' && /\/api\/story\/(entities|chapters)/u.test(event.url())) writes.push(event.url());
       });
-      async function revealSidebar() {
-        const expand = page.getByRole('button', { name: '展开任务侧栏' });
-        if (width === 390 && await expand.isVisible()) await expand.click();
-      }
-      await revealSidebar();
-      const aside = page.locator('aside[aria-label="项目与创作任务"]');
-      await aside.getByRole('button', { name: '故事资料', exact: true }).click();
+      const nav = page.getByTestId('app-nav-rail');
+      await nav.getByRole('button', { name: '故事资料', exact: true }).click();
       const empty = page.getByRole('region', { name: '资料库空状态' });
       await expect(empty.getByRole('heading', { name: '从一条故事资料开始' })).toBeVisible();
       expectAccessibleContrast(await measureContrast(empty.locator('p')), `${theme} 空资料说明`);
@@ -45,33 +40,27 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(search).toHaveValue('');
       await expect(empty.getByRole('heading', { name: '从一条故事资料开始' })).toBeVisible();
 
-      await revealSidebar();
-      await aside.getByRole('button', { name: '文稿', exact: true }).click();
+      await nav.getByRole('button', { name: '文稿', exact: true }).click();
       const dock = page.getByRole('region', { name: '文稿工作区' });
-      const guide = dock.getByRole('region', { name: '文稿起步提示' });
-      await expect(guide.getByRole('heading', { name: '从一份文稿开始' })).toBeVisible();
-      const collapse = dock.getByRole('button', { name: '收起草稿树' });
-      if (await collapse.isVisible()) await collapse.click();
-      await guide.getByRole('button', { name: '浏览文稿目录' }).click();
-      await expect(dock.getByTestId('dock-tree')).toBeVisible();
-      await expect(dock.getByRole('button', { name: '收起草稿树' })).toHaveAttribute('aria-expanded', 'true');
+      // 左侧导航「文稿」打开原本文稿工作区，不是右侧顶部按钮的「开始」页。
+      await expect(dock.getByTestId('document-start-guide')).toHaveCount(0);
+      await expect(dock.getByRole('tab', { name: '开始' })).toHaveCount(0);
+      await expect(dock.getByRole('heading', { name: '文稿', exact: true })).toHaveCount(0);
+      await expect(dock.getByTestId('manuscript-paper')).toBeVisible();
       if (width === 390) {
-        const header = await dock.locator('header').boundingBox();
-        const tree = await dock.getByTestId('dock-tree').boundingBox();
-        expect(tree!.y).toBeGreaterThanOrEqual(header!.y + header!.height);
+        const browse = dock.getByRole('button', { name: '浏览文稿目录' });
+        if (await browse.isVisible()) await browse.click();
       }
-      await dock.getByRole('button', { name: '收起草稿树' }).click();
+      await expect(dock.getByTestId('dock-tree')).toBeVisible();
+      await expect(dock.getByRole('heading', { name: '从一份文稿开始' })).toBeVisible();
       await page.screenshot({ path: info.outputPath(`documents-empty-${theme}-${width}.png`) });
 
-      await revealSidebar();
-      await aside.getByRole('button', { name: '交付', exact: true }).click();
+      await nav.getByRole('button', { name: '交付', exact: true }).click();
       await expect(page.getByTestId('delivery-panel')).toBeVisible();
-      await revealSidebar();
-      await aside.getByRole('button', { name: '设置', exact: true }).click();
+      await nav.getByRole('button', { name: '设置', exact: true }).click();
       await expect(page.getByTestId('settings-page')).toBeVisible();
-      await revealSidebar();
-      await expect(aside.getByRole('button', { name: '设置', exact: true })).toHaveAttribute('aria-pressed', 'true');
-      await expect(aside.getByRole('button', { name: '交付', exact: true })).toHaveAttribute('aria-pressed', 'false');
+      await expect(nav.getByRole('button', { name: '设置', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(nav.getByRole('button', { name: '交付', exact: true })).toHaveAttribute('aria-pressed', 'false');
       expect(writes).toEqual([]);
     });
   }

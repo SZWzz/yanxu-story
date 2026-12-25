@@ -19,7 +19,7 @@ import logging
 import re
 from typing import Any, Mapping
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from .licensing import LICENSE_FEATURES, license_status
 
@@ -149,6 +149,15 @@ def require_capability(feature: str):
     return dependency
 
 
+def require_license_for_request(request: Request) -> None:
+    """Router dependency executed after authentication so anonymous callers get 401 first."""
+    if request.method.upper() == "OPTIONS":
+        return
+    feature = feature_for_path(request.url.path)
+    if feature and capability_denied(feature):
+        raise HTTPException(status_code=403, detail=denial_detail(feature))
+
+
 class LicenseGateMiddleware:
     """在能力专属路径上提前回 403；其余请求原样放行。"""
 
@@ -156,17 +165,27 @@ class LicenseGateMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):  # noqa: ANN001 - ASGI 签名
-        if scope.get("type") == "http":
-            feature = feature_for_path(str(scope.get("path") or ""))
-            if feature and capability_denied(feature):
-                from starlette.responses import JSONResponse
+        if scope.get("type") == "http" and str(scope.get("method", "")).upper() != "OPTIONS":
+            from .auth.service import auth_required_in
+            from .bootstrap.runtime import current_runtime
 
-                response = JSONResponse(
-                    status_code=403,
-                    content={"detail": denial_detail(feature)},
-                )
-                await response(scope, receive, send)
-                return
+            try:
+                auth_on = auth_required_in(current_runtime())
+            except RuntimeError:
+                auth_on = False
+            # When authentication is enabled, let matched routes run require_auth first
+            # (the api_router dependency runs require_license_for_request immediately after).
+            if not auth_on:
+                feature = feature_for_path(str(scope.get("path") or ""))
+                if feature and capability_denied(feature):
+                    from starlette.responses import JSONResponse
+
+                    response = JSONResponse(
+                        status_code=403,
+                        content={"detail": denial_detail(feature)},
+                    )
+                    await response(scope, receive, send)
+                    return
         await self.app(scope, receive, send)
 
 
@@ -181,4 +200,5 @@ __all__ = [
     "enforce_enabled",
     "feature_for_path",
     "require_capability",
+    "require_license_for_request",
 ]

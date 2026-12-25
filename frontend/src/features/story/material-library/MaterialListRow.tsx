@@ -137,8 +137,8 @@ export const MaterialListRow = memo(function MaterialListRow({
       ref={rowRef}
       role="none"
       className={cn(
-        'material-list-row group/row flex min-h-16 flex-wrap items-center gap-x-1 rounded-control border px-2',
-        selected ? 'border-accent/30 bg-accent-tint' : 'border-transparent hover:bg-hover',
+        'material-list-row group/row flex min-h-16 flex-wrap items-center gap-x-2 rounded-control border px-2 transition-colors',
+        selected ? 'border-accent-ring bg-accent-tint' : 'border-transparent hover:border-line-soft hover:bg-hover',
       )}
       data-testid="story-entity-row"
       data-story-result-card
@@ -148,12 +148,20 @@ export const MaterialListRow = memo(function MaterialListRow({
       data-material-group={groupId}
     >
       {TypeIcon ? (
-        <TypeIcon
-          className={`size-3.5 shrink-0 ${typeColorClass ?? 'text-ink-3'}`}
+        <span
           aria-hidden
-          data-material-icon={typeIcon ?? ''}
-          data-material-color={typeColorToken ?? ''}
-        />
+          className={cn(
+            'grid size-7 shrink-0 place-items-center rounded-chip transition-colors',
+            selected ? 'bg-surface/80' : 'bg-inset group-hover/row:bg-surface',
+          )}
+        >
+          <TypeIcon
+            className={`size-4 shrink-0 ${typeColorClass ?? 'text-ink-3'}`}
+            aria-hidden
+            data-material-icon={typeIcon ?? ''}
+            data-material-color={typeColorToken ?? ''}
+          />
+        </span>
       ) : null}
       <button
         type="button"
@@ -192,9 +200,16 @@ export const MaterialListRow = memo(function MaterialListRow({
         </span>
         ) : null}
         {tags.length ? (
-          <span className="mt-1 block truncate text-meta text-ink-3" data-testid="material-row-tags">
-            {tags.slice(0, 3).join(' · ')}
-            {tags.length > 3 ? ` +${tags.length - 3}` : ''}
+          <span className="mt-1 flex flex-wrap items-center gap-1 text-meta text-ink-3" data-testid="material-row-tags">
+            {tags.slice(0, 3).map((tag, idx) => (
+              <span key={tag} className="inline-flex max-w-full items-center gap-1">
+                {idx > 0 ? <span aria-hidden className="text-line-strong">{' · '}</span> : null}
+                <span className="max-w-full truncate rounded-chip bg-inset px-1.5 py-0.5 text-ink-2">
+                  {tag}
+                </span>
+              </span>
+            ))}
+            {tags.length > 3 ? <span className="numeric text-ink-3">{` +${tags.length - 3}`}</span> : null}
           </span>
         ) : null}
         {entity.aliases.length ? (
@@ -254,7 +269,7 @@ export const MaterialListRow = memo(function MaterialListRow({
               }
             }}
             style={menuPosition}
-            className="fixed z-50 max-h-[calc(100dvh-16px)] w-40 max-w-[calc(100vw-16px)] overflow-auto rounded-control border border-line bg-surface p-1 text-ink shadow-overlay"
+            className="fixed z-50 max-h-[calc(100dvh-16px)] w-40 max-w-[calc(100vw-16px)] overflow-auto rounded-card border border-line bg-surface p-1 text-ink shadow-overlay animate-[fade-up_150ms_var(--ease-out-strong)]"
           >
             <button
               type="button"

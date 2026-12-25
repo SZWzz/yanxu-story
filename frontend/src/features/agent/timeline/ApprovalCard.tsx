@@ -282,7 +282,7 @@ export function ApprovalItem({
                                 <span className={cn('size-1.5 rounded-full bg-canvas transition-transform duration-150', selected ? 'scale-100' : 'scale-0')} />
                               )}
                             </span>
-                            <span className={cn('min-w-0 break-words text-[13px] leading-5', selected ? 'font-medium text-ink' : 'text-ink-2')}>
+                            <span className={cn('min-w-0 break-words text-ui', selected ? 'font-medium text-ink' : 'text-ink-2')}>
                               {option}
                             </span>
                           </button>
@@ -304,7 +304,7 @@ export function ApprovalItem({
                           onChange={(event) => setAnswer(event.currentTarget.value)}
                           placeholder={multipleAnswers ? '补充其他要求…' : '也可以补充说明…'}
                           rows={Math.min(3, Math.max(1, answer.split('\n').length))}
-                          className="max-h-20 min-h-6 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent pl-1.5 py-1 text-[13px] leading-5 text-ink outline-none placeholder:text-ink-3"
+                          className="max-h-20 min-h-6 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent pl-1.5 py-1 text-ui text-ink outline-none placeholder:text-ink-3"
                         />
                       </label>
                     </GlideMenu>

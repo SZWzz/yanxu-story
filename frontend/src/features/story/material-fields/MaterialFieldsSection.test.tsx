@@ -611,4 +611,17 @@ describe('扩展属性 · 按钮不打架', () => {
     expect(document.getElementById('material-fields-body')!.contains(edit)).toBe(true);
     expect(collapse.parentElement!.contains(edit)).toBe(false);
   });
+
+  it('没有扩展属性时不显示收起/展开按钮，直接说明为空', async () => {
+    vi.mocked(fetchMaterialValues).mockResolvedValue({
+      kind: 'ok',
+      value: { entity_id: PLACE.id, revision_id: PLACE.revision_id, definitions: [], values: {} },
+    });
+    vi.mocked(fetchMaterialFields).mockResolvedValue({ kind: 'ok', value: [] });
+    render(<MaterialFieldsSection projectId="alpha" entity={PLACE} onEntityReloaded={vi.fn()} defaultExpanded />);
+    await screen.findByTestId('material-fields-section');
+    expect(screen.queryByRole('button', { name: '收起扩展属性' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '展开扩展属性' })).toBeNull();
+    expect(await screen.findByText('这条资料还没有扩展属性。')).toBeTruthy();
+  });
 });

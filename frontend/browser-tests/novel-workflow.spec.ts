@@ -1,5 +1,4 @@
 import { expect, test } from '@playwright/test';
-import { openStoryPanel, selectStoryFace } from './story-navigation';
 import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 
@@ -266,12 +265,12 @@ test.describe('T20 §10.1 必跑链路', () => {
     expect(await noteText(path)).toContain(STUB_TEXT);
 
     // ⑫ Story Commit：作者把此刻的结构化状态存成一版，再**刷新**证明它活在服务端而不是内存里。
-    await openStoryPanel(page);
-    await selectStoryFace(page, '历史');
+    await page.getByRole('button', { name: '版本管理', exact: true }).click();
+    await expect(page.getByTestId('version-canon')).toBeVisible();
     const commitMessage = `定稿-${stamp}`;
     await page.getByLabel('本版说明').fill(commitMessage);
     await page.getByRole('button', { name: '存为新版本' }).click();
-    const commitRow = page.locator('[data-testid="history-commit-row"]', { hasText: commitMessage });
+    const commitRow = page.getByTestId('version-commit-row').filter({ hasText: commitMessage });
     await expect(commitRow).toBeVisible();
     const listedCommits = (
       await (await backend.api.get(`/api/story/commits?project_id=${project}`)).json()
@@ -287,9 +286,6 @@ test.describe('T20 §10.1 必跑链路', () => {
     // （源码级的那道门禁在 `tests/test_story_history_gates.py`，它管的是清单本身）。
     const envelope = new Set(['project_id', 'base_commit_id', 'target_commit_id', 'project_changed']);
     const groups = Object.keys(commitDiff).filter((key) => !envelope.has(key));
-    // 原来这一格写死 `toHaveLength(19)`。那个 19 是 0.4.0 时期的数：K02 目录、K03 位置/阶段/事件/节点、
-    // K04 认知/披露、DEC-007 名单各加一族之后它就一直是红的 —— 今天才量到，因为上一轮浏览器门没跑
-    // （DEV-20260927-040 的⑤）。换成按**同一份清单**比：数字会烂，清单不会，而且少一族/多一族都红。
     expect(new Set(groups)).toEqual(new Set<string>(DIFF_COLLECTIONS));
     expect(
       groups.every(
@@ -302,14 +298,13 @@ test.describe('T20 §10.1 必跑链路', () => {
     ).toBe(true);
     // 这一版存的就是此刻，所以它该被诚实地报成"没有差异"—— 界面上也不许多造出变化来。
     expect(commitDiff.project_changed).toBe(false);
-    await commitRow.getByRole('button', { name: '看差异' }).click();
-    await expect(page.getByTestId('history-diff')).toContainText('没有差异');
+    await commitRow.click();
+    await expect(page.getByTestId('version-diff')).toContainText('没有差异');
 
     await page.reload();
-    await openStoryPanel(page);
-    await selectStoryFace(page, '历史');
+    await page.getByRole('button', { name: '版本管理', exact: true }).click();
     await expect(
-      page.locator('[data-testid="history-commit-row"]', { hasText: commitMessage }),
+      page.getByTestId('version-commit-row').filter({ hasText: commitMessage }),
       '刷新之后这一版读不回来了',
     ).toBeVisible();
     // 正文仍是被应用后的那一份：存版不改文件，恢复面也就没有理由动过它。

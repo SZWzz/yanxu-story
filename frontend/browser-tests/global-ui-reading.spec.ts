@@ -49,6 +49,7 @@ test('直接关联、交付识别和蓝图异常状态在浅深色及窄窗口�
     await expect(graph.getByRole('complementary', { name: '选中节点' })).toBeVisible();
     await page.screenshot({ path: info.outputPath(`graph-narrow-${theme}.png`) });
     await page.setViewportSize({ width: 1440, height: 1000 });
+    await graph.getByRole('button', { name: /筛选/ }).click();
     await graph.getByRole('button', { name: '突出直接关联', exact: true }).click();
     await expect(unrelated).not.toHaveClass(/graph-node-muted/);
     await graph.getByRole('button', { name: '突出直接关联', exact: true }).click();

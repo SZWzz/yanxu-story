@@ -303,7 +303,10 @@ async def login(request: Request, password: str = Form(...), email: str = Form("
     runtime = current_runtime()
     if identity_configured(runtime):
         return _identity_sign_in(runtime, request, email=email, password=password)
-    result = login_attempt(
+    from starlette.concurrency import run_in_threadpool
+
+    result = await run_in_threadpool(
+        login_attempt,
         current_runtime(),
         password,
         ip=_client_ip(request),

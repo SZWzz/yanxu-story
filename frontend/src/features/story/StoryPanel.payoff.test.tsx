@@ -144,4 +144,123 @@ describe('StoryPanel thread payoff windows', () => {
       );
     });
   });
+
+  it('supports payoff urgency filters, quick resolve, and prefill agent workflow in threads face', async () => {
+    const overdueThread = {
+      id: 'thread_overdue',
+      project_id: 'alpha',
+      title: '青铜印信',
+      summary: '半枚印信的来历',
+      status: 'open',
+      entity_ids: [],
+      chapter_ids: [],
+      payoff_min_chapter: 2,
+      payoff_max_chapter: 4,
+      payoff_priority: 'high',
+      thread_kind: 'foreshadowing',
+      revision_id: 'rev_o',
+      source_stamp: null,
+      metadata: {},
+      created_at: '2026-12-20T00:00:00Z',
+      updated_at: '2026-12-20T00:00:00Z',
+    };
+    const onTrackThread = {
+      ...overdueThread,
+      id: 'thread_ontrack',
+      title: '北境密信',
+      payoff_min_chapter: 10,
+      payoff_max_chapter: 12,
+      payoff_priority: 'normal',
+      revision_id: 'rev_t',
+    };
+    vi.mocked(fetchThreads).mockResolvedValue({
+      kind: 'ok',
+      threads: [onTrackThread, overdueThread],
+      hasMore: false,
+    });
+    vi.mocked(fetchThreadPayoffStatus).mockResolvedValue({
+      kind: 'ok',
+      status: {
+        project_id: 'alpha',
+        chapter_id: null,
+        current_chapter_order: 6,
+        overdue_count: 1,
+        approaching_count: 0,
+        on_track_count: 1,
+        settled_count: 0,
+        unscheduled_count: 0,
+        items: [
+          {
+            thread_id: 'thread_overdue',
+            title: '青铜印信',
+            status: 'open',
+            thread_kind: 'foreshadowing',
+            payoff_priority: 'high',
+            payoff_min_chapter: 2,
+            payoff_max_chapter: 4,
+            urgency_status: 'overdue',
+            overdue_by: 2,
+            payoff_nodes_occurred: 0,
+            payoff_nodes_planned: 1,
+            node_count: 1,
+          },
+          {
+            thread_id: 'thread_ontrack',
+            title: '北境密信',
+            status: 'open',
+            thread_kind: 'foreshadowing',
+            payoff_priority: 'normal',
+            payoff_min_chapter: 10,
+            payoff_max_chapter: 12,
+            urgency_status: 'on_track',
+            overdue_by: 0,
+            payoff_nodes_occurred: 0,
+            payoff_nodes_planned: 1,
+            node_count: 1,
+          },
+        ],
+      },
+    });
+    vi.mocked(patchThread).mockResolvedValue({
+      kind: 'ok',
+      row: { ...overdueThread, status: 'resolved', revision_id: 'rev_o2' },
+      storyCommit: {
+        id: 'commit_o2',
+        project_id: 'alpha',
+        message: '标记伏笔「青铜印信」已回收兑现',
+        author: 'author',
+        parent_id: null,
+        created_at: '2026-12-20T00:02:00Z',
+      },
+    });
+    const onContinueWorkflow = vi.fn();
+    await act(async () => {
+      useStoryStore.getState().setFace('threads');
+    });
+
+    render(<StoryPanel projectId="alpha" onContinueWorkflow={onContinueWorkflow} />);
+
+    await screen.findByText('青铜印信');
+    const rows = screen.getAllByTestId('story-thread-row');
+    expect(rows[0].textContent).toContain('青铜印信');
+
+    fireEvent.click(screen.getByRole('button', { name: '超期未收' }));
+    expect(screen.queryByText('北境密信')).toBeNull();
+    expect(screen.getByText('青铜印信')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '带入对话推进' }));
+    expect(onContinueWorkflow).toHaveBeenCalledWith(expect.stringContaining('青铜印信'));
+
+    fireEvent.click(screen.getByRole('button', { name: '标记已回收' }));
+    await waitFor(() => {
+      expect(patchThread).toHaveBeenCalledWith(
+        'alpha',
+        'thread_overdue',
+        expect.objectContaining({ status: 'resolved' }),
+        'rev_o',
+        '2026-12-20T00:00:00Z',
+        expect.stringContaining('青铜印信'),
+      );
+    });
+  });
 });

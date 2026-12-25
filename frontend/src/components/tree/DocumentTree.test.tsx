@@ -601,4 +601,28 @@ describe('tree refresh', () => {
     const input = await screen.findByRole('textbox', { name: '新的名称' });
     expect((input as HTMLInputElement).value).toBe('未命名文稿');
   });
+
+  it('labels the cross-project replace action clearly as 全书替换', async () => {
+    service.fetchDocumentTree.mockResolvedValue(treeResult(['章节/第一章.md']));
+    render(<DocumentTree projectId="alpha" onOpenDocument={vi.fn()} />);
+    await waitFor(() => expect(service.fetchDocumentTree).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByRole('button', { name: '全书替换' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '替换' })).toBeNull();
+  });
+
+  it('does not render the clear symbol inside an empty search box', async () => {
+    service.fetchDocumentTree.mockResolvedValue(treeResult(['章节/第一章.md']));
+    render(<DocumentTree projectId="alpha" onOpenDocument={vi.fn()} />);
+    await waitFor(() => expect(service.fetchDocumentTree).toHaveBeenCalledTimes(1));
+
+    const input = screen.getByRole('searchbox', { name: '按名称查找文件' });
+    expect(screen.queryByRole('button', { name: '清空搜索' })).toBeNull();
+
+    fireEvent.change(input, { target: { value: '第一' } });
+    expect(screen.getByRole('button', { name: '清空搜索' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '清空搜索' }));
+    expect(screen.queryByRole('button', { name: '清空搜索' })).toBeNull();
+  });
 });

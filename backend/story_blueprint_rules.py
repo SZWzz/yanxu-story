@@ -40,6 +40,9 @@ GOALS_MAX = 32
 OUTLINE_MAX = 64
 REFERENCE_COUNT_MAX = 128
 STYLE_CUSTOM_PHRASES_MAX = 64
+STYLE_EXEMPLARS_MAX = 2
+STYLE_EXEMPLAR_CHARS_MAX = 800
+STYLE_CONTRAST_PAIRS_MAX = 12
 STYLE_POV_DISTANCES = ("unspecified", "close_third", "first_person", "omniscient")
 STYLE_SENTENCE_RHYTHMS = ("unspecified", "action_short", "balanced", "atmospheric_long", "dialogue_driven")
 STYLE_SCENE_TYPES = ("auto", "confrontation", "action", "daily", "investigation", "general")
@@ -269,7 +272,7 @@ def normalize_style_profile(raw: Any) -> dict[str, Any]:
             if clean not in seen:
                 seen.add(clean)
                 phrases.append(clean)
-    return {
+    result: dict[str, Any] = {
         "pov_distance": pov,
         "sentence_rhythm": rhythm,
         "default_scene_type": scene_type,
@@ -277,6 +280,86 @@ def normalize_style_profile(raw: Any) -> dict[str, Any]:
         "dialogue_ratio_hint": ratio_hint,
         "custom_banned_phrases": phrases,
     }
+    raw_exemplars = raw.get("voice_exemplars")
+    if raw_exemplars is not None:
+        if not isinstance(raw_exemplars, list):
+            raise BlueprintValidationError("style_profile_invalid", "voice_exemplars 必须是数组。")
+        if len(raw_exemplars) > STYLE_EXEMPLARS_MAX:
+            raise BlueprintValidationError("field_too_long", f"voice_exemplars 最多 {STYLE_EXEMPLARS_MAX} 段。")
+        exemplars: list[str] = []
+        for item in raw_exemplars:
+            if not isinstance(item, str):
+                raise BlueprintValidationError("style_profile_invalid", "语感样本必须是字符串。")
+            clean_ex = item.strip()
+            if not clean_ex:
+                continue
+            if len(clean_ex) > STYLE_EXEMPLAR_CHARS_MAX:
+                raise BlueprintValidationError("field_too_long", f"单段语感样本最多 {STYLE_EXEMPLAR_CHARS_MAX} 字。")
+            exemplars.append(clean_ex)
+        if exemplars:
+            result["voice_exemplars"] = exemplars
+    raw_pairs = raw.get("contrast_pairs")
+    if raw_pairs is not None:
+        if not isinstance(raw_pairs, list):
+            raise BlueprintValidationError("style_profile_invalid", "contrast_pairs 必须是数组。")
+        if len(raw_pairs) > STYLE_CONTRAST_PAIRS_MAX:
+            raise BlueprintValidationError("field_too_long", f"contrast_pairs 最多 {STYLE_CONTRAST_PAIRS_MAX} 条。")
+        pairs: list[dict[str, Any]] = []
+        for index, item in enumerate(raw_pairs):
+            if not isinstance(item, Mapping):
+                raise BlueprintValidationError("style_profile_invalid", f"contrast_pairs[{index}] 必须是对象。")
+            ai_pattern = str(item.get("ai_pattern") or "").strip()
+            preferred = str(item.get("preferred") or "").strip()
+            note = str(item.get("note") or "").strip()
+            if not ai_pattern or not preferred:
+                raise BlueprintValidationError("style_profile_invalid", "contrast_pairs 每条都需要 ai_pattern 与 preferred。")
+            if len(ai_pattern) > 260 or len(preferred) > 260 or len(note) > 120:
+                raise BlueprintValidationError("field_too_long", "contrast_pairs 字段超出长度限制。")
+            pairs.append({
+                "ai_pattern": ai_pattern,
+                "preferred": preferred,
+                **({"note": note} if note else {}),
+            })
+        if pairs:
+            result["contrast_pairs"] = pairs
+    return result
+
+
+def normalize_chapter_style_override(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, Mapping):
+        raise BlueprintValidationError("style_profile_invalid", "章节文风覆写必须是对象。")
+    override: dict[str, Any] = {}
+    if raw.get("pov_distance") is not None:
+        pov = str(raw.get("pov_distance") or "").strip().lower()
+        if pov not in STYLE_POV_DISTANCES:
+            raise BlueprintValidationError("style_profile_invalid", "不支持的叙事视角距离选项。")
+        if pov != "unspecified":
+            override["pov_distance"] = pov
+    if raw.get("sentence_rhythm") is not None:
+        rhythm = str(raw.get("sentence_rhythm") or "").strip().lower()
+        if rhythm not in STYLE_SENTENCE_RHYTHMS:
+            raise BlueprintValidationError("style_profile_invalid", "不支持的句式节奏选项。")
+        if rhythm != "unspecified":
+            override["sentence_rhythm"] = rhythm
+    if raw.get("default_scene_type") is not None:
+        scene_type = str(raw.get("default_scene_type") or "").strip().lower()
+        if scene_type not in STYLE_SCENE_TYPES:
+            raise BlueprintValidationError("style_profile_invalid", "不支持的场景子集选项。")
+        if scene_type != "auto":
+            override["default_scene_type"] = scene_type
+    if raw.get("dialogue_ratio_hint") is not None:
+        ratio = str(raw.get("dialogue_ratio_hint") or "").strip()
+        if len(ratio) > 120:
+            raise BlueprintValidationError("field_too_long", "dialogue_ratio_hint 最多 120 字。")
+        if ratio:
+            override["dialogue_ratio_hint"] = ratio
+    if raw.get("override_note") is not None:
+        note = str(raw.get("override_note") or "").strip()
+        if len(note) > 400:
+            raise BlueprintValidationError("field_too_long", "override_note 最多 400 字。")
+        if note:
+            override["override_note"] = note
+    return override
 
 
 def normalize_reference_isolation(raw: Any) -> dict[str, Any]:
@@ -404,6 +487,10 @@ def normalize_chapter_content(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     content["thread_plans"] = _thread_plans(raw.get("thread_plans"))
     if raw.get("scene_beats") is not None:
         content["scene_beats"] = normalize_scene_beats(raw.get("scene_beats"))
+    if raw.get("style_override") is not None:
+        override = normalize_chapter_style_override(raw.get("style_override"))
+        if override:
+            content["style_override"] = override
     return _within_budget(content)
 
 

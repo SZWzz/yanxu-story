@@ -1,11 +1,6 @@
 /* Shared HeroUI styles for story material management and review overlays. */
 @reference '../../design/globals.css';
 
-@import 'tw-animate-css';
-@import '@heroui/styles/utilities';
-@import '@heroui/styles/variants';
-
 @import '@heroui/styles/components/checkbox.css' layer(components);
 @import '@heroui/styles/components/checkbox-group.css' layer(components);
-@import '@heroui/styles/components/modal.css' layer(components);
 @import '@heroui/styles/components/alert-dialog.css' layer(components);

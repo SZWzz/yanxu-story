@@ -12,6 +12,7 @@ from .agent_tool_schemas import (
     CommitListArgs,
     DeliveryDetailArgs,
     DeliveryPreviewArgs,
+    EntityResourcesArgs,
     ListAuditsArgs,
     ListCardSetsArgs,
     ListChaptersArgs,
@@ -60,6 +61,7 @@ from .agent_tool_scope import (
 )
 from .story_material_candidates import load_target as _load_model_material
 from .story_material_profile_schema import material_profile_schema, material_profile_values
+from .story_resource_repository import RESOURCE_STATUS_LABELS
 from .story_knowledge import read_story_rule_documents
 from .story_narrative import NarrativeStore
 from .story_review import ReviewService
@@ -138,6 +140,87 @@ async def _get_material_detail(ctx: AgentToolContext, args: MaterialEntityArgs) 
         "profile": material_profile_values(ctx.store, str(entity["id"]), str(entity.get("kind") or "")),
         "scope": active,
         "withheld": [],
+    }
+
+
+async def _get_entity_resources(ctx: AgentToolContext, args: EntityResourcesArgs) -> dict[str, Any]:
+    """Read an entity's dynamic resource ledger with optional chapter cutoff and POV scope filtering."""
+
+    entity = ctx.store.get_entity(args.entity_id)
+    if entity is None:
+        raise StoryStateError("entity not found")
+    active = _tool_scope(ctx)
+    blocked = _record_verdict(ctx, active, "entity", str(entity["id"]))
+    if blocked is not None:
+        return {"project_id": ctx.project_id, "scope": active, "withheld": [blocked]}
+
+    if args.up_to_chapter_id:
+        if ctx.store.get_chapter(args.up_to_chapter_id) is None:
+            raise StoryStateError("chapter not found")
+        ch_blocked = _chapter_verdict(ctx, active, str(args.up_to_chapter_id))
+        if ch_blocked is not None:
+            return {"project_id": ctx.project_id, "scope": active, "withheld": [ch_blocked]}
+
+    ledger = ctx.store.project_entity_resources(
+        entity_id=str(entity["id"]),
+        up_to_chapter_id=args.up_to_chapter_id,
+    )
+    if not active["filtered"]:
+        return {**ledger, "scope": active, "withheld": []}
+
+    withheld: list[dict[str, Any]] = []
+    filtered_items: list[dict[str, Any]] = []
+    for item in ledger.get("items") or []:
+        visible_history: list[dict[str, Any]] = []
+        for delta in item.get("history") or []:
+            cid = str(delta.get("chapter_id") or "")
+            if cid:
+                verdict = _chapter_verdict(ctx, active, cid)
+                if verdict is not None:
+                    withheld.append(verdict)
+                    continue
+            visible_history.append(delta)
+        if not visible_history:
+            continue
+        latest = visible_history[-1]
+        status_badge = str(latest.get("status_badge") or "holding")
+        filtered_items.append(
+            {
+                **item,
+                "value_after": str(latest.get("value_after") or ""),
+                "quantity_after": latest.get("quantity_after"),
+                "status_badge": status_badge,
+                "status_label": RESOURCE_STATUS_LABELS.get(status_badge, status_badge),
+                "latest_chapter_id": str(latest.get("chapter_id") or "") or None,
+                "latest_chapter_title": str(latest.get("chapter_title") or ""),
+                "latest_evidence_paragraph": latest.get("evidence_paragraph"),
+                "latest_note": str(latest.get("note") or ""),
+                "history": visible_history,
+            }
+        )
+
+    filtered_proposals: list[dict[str, Any]] = []
+    for prop in ledger.get("pending_proposals") or []:
+        visible_actions: list[dict[str, Any]] = []
+        for action in prop.get("actions") or []:
+            cid = str(action.get("chapter_id") or "")
+            if cid:
+                verdict = _chapter_verdict(ctx, active, cid)
+                if verdict is not None:
+                    withheld.append(verdict)
+                    continue
+            visible_actions.append(action)
+        if visible_actions:
+            filtered_proposals.append({**prop, "actions": visible_actions})
+
+    scoped_items, item_withheld = _scope_filter_tree(ctx, active, filtered_items)
+    scoped_proposals, proposal_withheld = _scope_filter_tree(ctx, active, filtered_proposals)
+    return {
+        **ledger,
+        "items": scoped_items,
+        "pending_proposals": scoped_proposals,
+        "scope": active,
+        "withheld": _unique_withheld([*withheld, *item_withheld, *proposal_withheld]),
     }
 
 

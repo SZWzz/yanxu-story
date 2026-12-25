@@ -227,6 +227,8 @@ def _read_project_deletion_journal(path: Path, project_id: str) -> dict[str, Any
             "prepared",
             "story_deleted",
             "agent_deleted",
+            "simulation_deleted",
+            "knowledge_deleting",
             "knowledge_deleted",
             "database_deleted",
         }
@@ -278,6 +280,29 @@ def _write_project_deletion_journal(
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
+
+
+def _delete_goal_project_rows(state_dir: Path, project_id: str) -> None:
+    """Purge one project's rows from the vault-level goal and goal-evidence databases."""
+    from .sqlite_support import open_writable
+    from .vault_storage_registry import goal_cleanup_specs
+
+    for filename, tables in goal_cleanup_specs():
+        db_path = state_dir / filename
+        if not db_path.is_file():
+            continue
+        conn = open_writable(db_path, timeout=30, isolation_level=None)
+        try:
+            existing = {
+                str(row[0])
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+            for table in tables:
+                if table in existing:
+                    conn.execute(f"DELETE FROM {table} WHERE namespace = ?", (project_id,))
+            conn.commit()
+        finally:
+            conn.close()
 
 
 def _project_deletion_storage(context: Any, project_id: str) -> tuple[dict[str, Path], dict[str, int]]:
@@ -371,11 +396,37 @@ def delete_project(runtime: Any, project_id: str, data: Mapping[str, Any] | None
         _write_project_deletion_journal(journal_dir, journal_path, journal)
     knowledge_delete_started_here = False
     if journal["state"] == "agent_deleted":
+        from .agent_environment import AgentEnvironment, DEFAULT_AGENT_ENV_ID
+
+        notes_root = context_for_runtime(runtime, project_id).notes_root
+        sim_store = getattr(getattr(runtime, "simulation_store", None), "delete_project", None)
+        if sim_store is None:
+            from .agent_simulations import simulation_store_for_runtime
+            sim_store = simulation_store_for_runtime(runtime).delete_project
+        simulation_rows = sim_store(project_id)
+        env_root = notes_root / ".storyide"
+        default_env = AgentEnvironment(notes_root, DEFAULT_AGENT_ENV_ID)
+        if project_id != "default" and default_env.root.is_dir():
+            shutil.rmtree(default_env.root)
+        custom_root = env_root / "agents"
+        if custom_root.is_dir() and not custom_root.is_symlink():
+            shutil.rmtree(custom_root)
+        deleted_rows = journal.get("deleted_rows")
+        if isinstance(deleted_rows, dict):
+            deleted_rows = {**deleted_rows, **simulation_rows}
+        journal = {
+            **journal,
+            "state": "simulation_deleted",
+            "deleted_rows": deleted_rows,
+        }
+        _write_project_deletion_journal(journal_dir, journal_path, journal)
+    if journal["state"] == "simulation_deleted":
         journal = {**journal, "state": "knowledge_deleting"}
         _write_project_deletion_journal(journal_dir, journal_path, journal)
         knowledge_delete_started_here = True
     if journal["state"] == "knowledge_deleting":
         knowledge_rows = delete_knowledge_project_rows(context.knowledge_db_path, project_id)
+        _delete_goal_project_rows(context.state_dir, project_id)
         deleted_rows = journal.get("deleted_rows")
         if not knowledge_delete_started_here:
             # A crash may have committed the Knowledge cleanup before its journal

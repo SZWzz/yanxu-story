@@ -815,12 +815,18 @@ export async function acceptAgentTaskDecision(
 
 export async function createSession(
   projectId: string,
-  args: { title?: string; chapterId?: string | null; authorizationMode?: AuthorizationMode },
+  args: {
+    title?: string;
+    chapterId?: string | null;
+    authorizationMode?: AuthorizationMode;
+    context?: Record<string, unknown>;
+  },
 ): Promise<SessionResult> {
   const result = await send('POST', `/api/agent/sessions?${query(projectId)}`, {
     body: {
       title: args.title ?? '',
       ...(args.chapterId ? { chapter_id: args.chapterId } : {}),
+      ...(args.context && Object.keys(args.context).length ? { context: args.context } : {}),
       authorization_mode: args.authorizationMode ?? 'auto',
     },
   });

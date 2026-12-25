@@ -385,13 +385,27 @@ def assert_attempt_transition(current: str, next_status: str) -> None:
     )
 
 
+_AGENT_STORE_LOCKS: dict[Path, threading.RLock] = {}
+_AGENT_STORE_LOCKS_GUARD = threading.Lock()
+
+
+def _shared_agent_lock(db_path: Path) -> threading.RLock:
+    key = db_path.resolve()
+    with _AGENT_STORE_LOCKS_GUARD:
+        lock = _AGENT_STORE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _AGENT_STORE_LOCKS[key] = lock
+        return lock
+
+
 class AgentStore:
     """Persist one agent data view while enforcing the bound project's id."""
 
     def __init__(self, story_store: StoryStateStore) -> None:
         self.story_store = story_store
         self.project_id = story_store.project_id
-        self._lock = threading.RLock()
+        self._lock = _shared_agent_lock(story_store.agent_db_path)
         ensure_agent_database(story_store)
         self._initialize()
         self.story_store._remember_agent_store(self)

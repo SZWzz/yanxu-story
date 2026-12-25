@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import signal
 import subprocess
 import sys
 import threading
@@ -20,6 +21,35 @@ DEFAULT_HOOK_TIMEOUT = 5.0
 DEFAULT_ROUTE_TIMEOUT = 15.0
 DEFAULT_TOOL_TIMEOUT = 10.0
 DEFAULT_INIT_TIMEOUT = 20.0
+MAX_STDOUT_LINE_BYTES = 16 * 1024 * 1024
+MAX_CONCURRENT_HOST_CALLS = 8
+
+
+def _apply_posix_limits() -> None:
+    try:
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        soft_nofile, hard_nofile = resource.getrlimit(resource.RLIMIT_NOFILE)
+        cap = 512
+        if soft_nofile == resource.RLIM_INFINITY or soft_nofile > cap:
+            target_hard = hard_nofile if hard_nofile != resource.RLIM_INFINITY else cap
+            resource.setrlimit(resource.RLIMIT_NOFILE, (min(cap, target_hard), hard_nofile))
+    except (ImportError, OSError, ValueError):
+        pass
+
+
+def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
+    if os.name != "nt":
+        try:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+            return
+        except (OSError, ProcessLookupError):
+            pass
+    try:
+        process.kill()
+    except OSError:
+        pass
 
 
 class PluginProcessError(RuntimeError):
@@ -50,6 +80,11 @@ class PluginProcess:
     _write_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _next_id: int = field(default=1, init=False, repr=False)
     _stderr_tail: list[str] = field(default_factory=list, init=False, repr=False)
+    _host_call_slots: threading.Semaphore = field(
+        default_factory=lambda: threading.Semaphore(MAX_CONCURRENT_HOST_CALLS),
+        init=False,
+        repr=False,
+    )
 
     def start(self) -> dict[str, Any]:
         if self._process is not None and self._process.poll() is None:
@@ -92,6 +127,7 @@ class PluginProcess:
             cwd=str(self.package_dir),
             env=env,
             start_new_session=os.name != "nt",
+            preexec_fn=_apply_posix_limits if os.name != "nt" else None,
         )
         threading.Thread(target=self._read_stdout, name=f"plugin-{self.plugin_id}-out", daemon=True).start()
         threading.Thread(target=self._read_stderr, name=f"plugin-{self.plugin_id}-err", daemon=True).start()
@@ -157,8 +193,10 @@ class PluginProcess:
                     pass
                 process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            process.kill()
+            _terminate_process_tree(process)
         finally:
+            if process.poll() is None:
+                _terminate_process_tree(process)
             self._process = None
             for stream in (process.stdin, process.stdout, process.stderr):
                 try:
@@ -216,17 +254,22 @@ class PluginProcess:
     def _kill(self) -> None:
         process = self._process
         if process is not None and process.poll() is None:
-            try:
-                process.kill()
-            except OSError:
-                pass
+            _terminate_process_tree(process)
         self._process = None
 
     def _read_stdout(self) -> None:
         process = self._process
         if process is None or process.stdout is None:
             return
-        for line in process.stdout:
+        while True:
+            line = process.stdout.readline(MAX_STDOUT_LINE_BYTES + 1)
+            if not line:
+                break
+            if len(line) > MAX_STDOUT_LINE_BYTES and not line.endswith("\n"):
+                with self._log_lock:
+                    self._stderr_tail.append("non-protocol stdout: line exceeded size cap")
+                _terminate_process_tree(process)
+                break
             stripped = line.strip()
             if not stripped:
                 continue
@@ -237,11 +280,32 @@ class PluginProcess:
                     self._stderr_tail.append(f"non-protocol stdout: {stripped[:200]}")
                 continue
             if message.get("method") == "host_call":
-                threading.Thread(
-                    target=self._answer_host_call, args=(message,), daemon=True
-                ).start()
+                if self._host_call_slots.acquire(blocking=False):
+                    threading.Thread(
+                        target=self._run_host_call_with_slot, args=(message,), daemon=True
+                    ).start()
+                else:
+                    self._send_host_error(message.get("id"), "host_busy", "too many concurrent host calls")
             else:
                 self._responses.put(message)
+
+    def _run_host_call_with_slot(self, message: dict[str, Any]) -> None:
+        try:
+            self._answer_host_call(message)
+        finally:
+            self._host_call_slots.release()
+
+    def _send_host_error(self, request_id: Any, code: str, message: str) -> None:
+        process = self._process
+        if process is None or process.stdin is None:
+            return
+        response = {"id": request_id, "ok": False, "error": {"code": code, "message": message}}
+        try:
+            with self._write_lock:
+                process.stdin.write(json.dumps(response, ensure_ascii=False) + "\n")
+                process.stdin.flush()
+        except (BrokenPipeError, OSError):
+            return
 
     def _answer_host_call(self, message: dict[str, Any]) -> None:
         request_id = message.get("id")

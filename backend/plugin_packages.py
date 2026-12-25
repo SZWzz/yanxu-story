@@ -556,6 +556,8 @@ def _read_files(archive: zipfile.ZipFile) -> tuple[dict[str, str], list[str]]:
             raise PluginPackageError("duplicate_entry", f"插件包有重复条目：{name}")
         if not (name in ROOT_FILES or name in ROOT_EXTRA or name.startswith(ROOT_PREFIXES)):
             raise PluginPackageError("unsafe_path", f"插件包里有不允许的顶层文件：{name}")
+        if name.startswith("wheels/") and not name.lower().endswith(".whl"):
+            raise PluginPackageError("unsafe_path", f"wheels/ 目录只允许 .whl 文件：{name}")
         hashes[name] = hashlib.sha256(archive.read(info)).hexdigest()
         names.append(name)
     return hashes, names

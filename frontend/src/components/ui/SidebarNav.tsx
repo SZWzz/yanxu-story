@@ -6,6 +6,7 @@ import {
   Delivery,
   GitCommit,
   GraphUp,
+  Group,
   Home,
   NavArrowDown,
   Page,
@@ -68,6 +69,10 @@ export interface SidebarTask {
   attention?: SessionAttention | null;
   /** Out of the working set but still listed — the rail must not pretend it vanished. */
   archived?: boolean;
+  /** Optional custom agent ID stored in `session.context.custom_agent_id`. */
+  customAgentId?: string | null;
+  /** Optional display name snapshot stored in `session.context.custom_agent_name`. */
+  customAgentName?: string | null;
 }
 
 export interface SidebarNavProps {
@@ -90,6 +95,7 @@ export interface SidebarNavProps {
   selectedTaskId: string | null;
   collapsed: boolean;
   workspaceSection: WorkspaceSection;
+  hasDirtyNarrativeDraft?: boolean;
   pluginPages?: readonly { section: WorkspaceSection; title: string }[];
   onWorkspaceSelect: (section: WorkspaceSection) => void;
   onCollapsedChange: (collapsed: boolean) => void;
@@ -162,6 +168,7 @@ export function SidebarNav({
   selectedTaskId,
   collapsed,
   workspaceSection,
+  hasDirtyNarrativeDraft = false,
   pluginPages = [],
   onWorkspaceSelect,
   onCollapsedChange,
@@ -269,6 +276,7 @@ export function SidebarNav({
           <nav aria-label="项目内容" className="flex flex-col items-center gap-2">
             <CollapsedAction icon={<Page className="size-[18px]" aria-hidden />} label="文稿" active={documentsOpen} onClick={onOpenDocuments} />
             <CollapsedAction icon={<BookStack className="size-[18px]" aria-hidden />} label="故事资料" active={workspaceNavVisible && workspaceSection === 'story'} onClick={() => onWorkspaceSelect('story')} />
+            <CollapsedAction icon={<Group className="size-[18px]" aria-hidden />} label="推演剧场" active={workspaceNavVisible && workspaceSection === 'stage'} onClick={() => onWorkspaceSelect('stage')} />
             <CollapsedAction icon={<GraphUp className="size-[18px]" aria-hidden />} label="图谱" active={workspaceNavVisible && workspaceSection === 'graph'} onClick={() => onWorkspaceSelect('graph')} />
             <CollapsedAction icon={<Compass className="size-[18px]" aria-hidden />} label="蓝图" active={workspaceNavVisible && workspaceSection === 'blueprint'} onClick={() => onWorkspaceSelect('blueprint')} />
             <CollapsedAction icon={<Delivery className="size-[18px]" aria-hidden />} label="交付" active={workspaceNavVisible && workspaceSection === 'delivery'} onClick={() => onWorkspaceSelect('delivery')} />
@@ -514,24 +522,27 @@ export function SidebarNav({
                 {tasks.map((task) => {
                 const selected = task.id === selectedTaskId;
                 return (
-                  <li key={task.id} data-menu-row className="relative">
+                  <li key={task.id} data-menu-row className="group/task relative">
                     <button
                       type="button"
                       data-testid="sidebar-task-select"
                       aria-current={selected ? 'true' : undefined}
                       onClick={() => onSelectTask(task.id)}
                       className={cn(
-                        'sidebar-row relative z-10 flex h-11 w-full items-center gap-2 rounded-control border-l-2 py-0 pr-9 pl-2 text-left',
+                        'sidebar-row relative z-10 flex h-11 w-full items-center gap-2 rounded-control border-l-2 py-0 pr-2.5 pl-2.5 text-left transition-[padding,background-color,color] duration-150 group-hover/task:pr-9 group-focus-within/task:pr-9 group-has-[button[aria-expanded=true]]/task:pr-9 [@media(hover:none)]:pr-9',
                         selected
                           ? 'border-accent bg-surface text-ink'
                           : 'border-transparent text-ink-2 hover:text-ink',
                       )}
                     >
-                      <span className="sidebar-copy min-w-0 flex-1">
-                        <span className={cn('block truncate text-ui', selected && 'font-medium')}>
+                      <span className="sidebar-copy flex min-w-0 flex-1 flex-col gap-1">
+                        <span
+                          title={task.title}
+                          className={cn('block truncate text-ui leading-snug', selected && 'font-medium')}
+                        >
                           {task.title}
                         </span>
-                        <span data-testid="sidebar-task-meta" className="flex min-w-0 items-center gap-1 font-mono text-meta text-ink-3">
+                        <span data-testid="sidebar-task-meta" className="flex min-w-0 items-center gap-1 text-meta leading-none text-ink-3 numeric">
                           {task.attention ? (
                             <>
                               <span
@@ -542,7 +553,7 @@ export function SidebarNav({
                               <span aria-hidden>·</span>
                             </>
                           ) : null}
-                          {task.updatedAtLabel}
+                          <span className="truncate">{task.updatedAtLabel}</span>
                         </span>
                       </span>
                       {task.archived && (
@@ -601,6 +612,12 @@ export function SidebarNav({
             onClick={() => onWorkspaceSelect('story')}
           />
           <NavItem
+            icon={<Group className="size-[18px] shrink-0" aria-hidden />}
+            label="推演剧场"
+            active={workspaceNavVisible && workspaceSection === 'stage'}
+            onClick={() => onWorkspaceSelect('stage')}
+          />
+          <NavItem
             icon={<GraphUp className="size-[18px] shrink-0" aria-hidden />}
             label="图谱"
             active={workspaceNavVisible && workspaceSection === 'graph'}
@@ -610,6 +627,7 @@ export function SidebarNav({
             icon={<Compass className="size-[18px] shrink-0" aria-hidden />}
             label="蓝图"
             active={workspaceNavVisible && workspaceSection === 'blueprint'}
+            badgeDot={hasDirtyNarrativeDraft}
             onClick={() => onWorkspaceSelect('blueprint')}
           />
           <NavItem
@@ -753,6 +771,7 @@ function NavItem({
   label,
   active,
   count,
+  badgeDot = false,
   onClick,
 }: {
   icon: ReactNode;
@@ -760,6 +779,7 @@ function NavItem({
   active: boolean;
   /** 读不到就不画（设计里只有「文稿」那一格有数）。 */
   count?: number;
+  badgeDot?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -767,8 +787,9 @@ function NavItem({
       data-menu-row
       type="button"
       aria-label={label}
+      aria-description={badgeDot ? '有未保存草稿' : undefined}
       aria-pressed={active}
-      title={label}
+      title={badgeDot ? `${label}（有未保存草稿）` : label}
       onClick={onClick}
       className={cn(
         'sidebar-row sidebar-workspace-action relative z-10 flex h-8 w-full cursor-pointer items-center gap-2 rounded-control px-2 text-left text-ui transition-colors duration-150 focus-visible:outline-none focus-visible:inset-ring-2 focus-visible:inset-ring-accent',
@@ -777,6 +798,7 @@ function NavItem({
     >
       {icon}
       <span className="sidebar-copy min-w-0 flex-1 truncate">{label}</span>
+      {badgeDot ? <span aria-hidden className="sidebar-copy size-1.5 shrink-0 rounded-full bg-orange" /> : null}
       {count !== undefined && (
         <span className="sidebar-copy text-ui text-ink-3">{count}</span>
       )}

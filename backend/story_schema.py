@@ -454,6 +454,28 @@ CREATE INDEX IF NOT EXISTS idx_story_branch_sandboxes_project_chapter
     ON story_branch_sandboxes(project_id, chapter_id, created_at DESC);
 """
 
+NOTIFICATION_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    tone TEXT NOT NULL DEFAULT 'info',
+    target_json TEXT NOT NULL DEFAULT '{}',
+    dedupe_key TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    read_at TEXT,
+    dismissed_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_project_dedupe
+    ON notifications(project_id, dedupe_key) WHERE dedupe_key <> '';
+CREATE INDEX IF NOT EXISTS idx_notifications_project_created
+    ON notifications(project_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_project_unread
+    ON notifications(project_id, read_at, dismissed_at);
+"""
+
 
 def _add_column_if_missing(connection: Any, table: str, column: str, definition: str) -> None:
     columns = {row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')}
@@ -478,6 +500,7 @@ def initialize_extension_schema(connection: Any) -> None:
     connection.executescript(OBJECT_PROFILE_SCHEMA)
     connection.executescript(ENTRY_TOMBSTONE_SCHEMA)
     connection.executescript(BRANCH_SANDBOX_SCHEMA)
+    connection.executescript(NOTIFICATION_SCHEMA)
     # AM04：重点/标签/列表字段偏好。三张表都由本初始 owner 建立，服务构造与读取都不建表。
     connection.executescript(MATERIAL_PREFERENCES_SCHEMA)
     # AM10：作者类型目录与条目绑定。

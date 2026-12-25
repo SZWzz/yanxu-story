@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Label } from 'iconoir-react';
+import { GitCommit, Label } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
+import { WorkspaceEmptyState } from '../../components/ui/WorkspaceEmptyState';
 import { localDateTime } from '../../lib/time';
 import { fetchChapters, fetchEntities } from '../../services/story';
 import {
+  createCommit,
   createCommitTag,
   deleteCommitTag,
   fetchCommitDiff,
@@ -44,6 +46,8 @@ export function CanonTab({ projectId }: { projectId: string }) {
   const [compareTarget, setCompareTarget] = useState<string | null>(null);
   const [restoring, setRestoring] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [checkpointMessage, setCheckpointMessage] = useState('');
+  const [creatingCheckpoint, setCreatingCheckpoint] = useState(false);
   const [tagging, setTagging] = useState('');
   const [tagOpen, setTagOpen] = useState(false);
   /** 快照行里全是 `ent_*` / `chapter_*`：用名字说话，别让作者对着 id 猜。 */
@@ -53,6 +57,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
   });
   const generation = useRef(0);
   const diffGeneration = useRef(0);
+  const checkpointInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     const mine = ++generation.current;
@@ -184,6 +189,22 @@ export function CanonTab({ projectId }: { projectId: string }) {
     [projectId, load],
   );
 
+  const saveCheckpoint = useCallback(async () => {
+    const submitted = checkpointMessage.trim();
+    if (!submitted || creatingCheckpoint) return;
+    setCreatingCheckpoint(true);
+    setNotice(null);
+    const result = await createCommit(projectId, submitted);
+    setCreatingCheckpoint(false);
+    if (result.kind !== 'ok') {
+      setNotice(result.kind === 'refused' ? result.message : result.kind === 'failed' ? result.detail : '存为新版本未能完成');
+      return;
+    }
+    setCheckpointMessage((current) => (current === submitted ? '' : current));
+    setNotice(`已保存正典检查点「${result.row.message}」；正文不会被改动。`);
+    await load();
+  }, [checkpointMessage, creatingCheckpoint, projectId, load]);
+
   const tagsByCommit = useMemo(() => {
     const map = new Map<string, string[]>();
     for (const tag of tags) {
@@ -198,7 +219,31 @@ export function CanonTab({ projectId }: { projectId: string }) {
   return (
     <div className={SPLIT_LAYOUT} data-testid="version-canon">
       <div className={SPLIT_LIST}>
-        <div className="shrink-0 border-b border-line-soft px-3 py-2">
+        <div className="shrink-0 space-y-2 border-b border-line-soft px-3 py-2">
+          <div className="flex items-center gap-2">
+            <input
+              ref={checkpointInputRef}
+              type="text"
+              aria-label="本版说明"
+              placeholder="记一句话：这一版为什么值得留下"
+              value={checkpointMessage}
+              onChange={(event) => setCheckpointMessage(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                event.preventDefault();
+                void saveCheckpoint();
+              }}
+              className="h-7 min-w-0 flex-1 rounded-control border border-line bg-field px-2 text-ui text-ink placeholder:text-ink-3"
+            />
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={!checkpointMessage.trim() || creatingCheckpoint}
+              onClick={() => void saveCheckpoint()}
+            >
+              {creatingCheckpoint ? '保存中…' : '存为新版本'}
+            </Button>
+          </div>
           <input
             type="search"
             aria-label="搜索提交消息"
@@ -410,8 +455,18 @@ export function CanonTab({ projectId }: { projectId: string }) {
               </div>
             ) : null}
           </>
+        ) : detail ? (
+          <p role="alert" className="text-ui text-orange">读不到正典历史：{detail}</p>
         ) : (
-          <p className="text-ui text-ink-3">还没有提交。</p>
+          <div className="flex h-full min-h-[240px] flex-col">
+            <WorkspaceEmptyState
+              label="正典检查点空态"
+              title="还没有正典检查点"
+              description="写一句这一版为什么值得留下，存为第一个版本；之后可以在这里比较和回退。"
+              icon={<GitCommit className="size-8" aria-hidden />}
+              action={{ label: '创建第一个检查点', onClick: () => checkpointInputRef.current?.focus() }}
+            />
+          </div>
         )}
       </div>
     </div>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { NavArrowDown } from 'iconoir-react';
 
 import {
   Background,
@@ -76,6 +77,7 @@ export function StoryGraphWorkspace({
   onOpenEntity,
   onOpenChapter,
   onOpenMaterials,
+  docked = false,
 }: {
   projectId: string;
   projectName: string;
@@ -83,6 +85,8 @@ export function StoryGraphWorkspace({
   /** 章节节点也能直接跳到正文：图谱上看到一章，不该再回文稿区自己找。 */
   onOpenChapter?: (chapterId: string) => void;
   onOpenMaterials?: () => void;
+  /** 停靠在右侧 Dock 时隐藏页面自己的标题，避免与 Dock 标签重复。 */
+  docked?: boolean;
 }) {
   const resolvedTheme = useThemeStore((state) => state.resolved);
   const [range, setRange] = useState<RangeMode>('full');
@@ -116,6 +120,8 @@ export function StoryGraphWorkspace({
   const [hiddenTypes, setHiddenTypes] = useState<ReadonlyArray<StoryGraphNode['type']>>([]);
   /** 资料类别（人物/地点/组织…）单独一档：八种资料塞进一个「资料」桶等于没筛。 */
   const [hiddenKinds, setHiddenKinds] = useState<string[]>([]);
+  /** 筛选默认收起，把画布高度还给关系图。 */
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [listing, setListing] = useState<ReadState<StoryGraphProjection>>({ kind: 'loading' });
   const [relationTypes, setRelationTypes] = useState<ReadState<StoryRelationTypeOption[]>>({ kind: 'loading' });
   const [connectionType, setConnectionType] = useState('');
@@ -351,6 +357,7 @@ export function StoryGraphWorkspace({
         type: 'storyGraphNode',
         position: { x: point.x - estimateNodeWidth(label) / 2, y: point.y - 14 },
         selected: selected === selectionKey,
+        zIndex: selected === selectionKey ? 10 : isFocus ? 5 : 1,
         className: highlightedNodeKeys && !highlightedNodeKeys.has(selectionKey.replace(/^withheld:/, '')) ? 'graph-node-muted' : undefined,
         draggable: true,
         connectable: !isWithheld && connectMode && isEntity,
@@ -450,7 +457,7 @@ export function StoryGraphWorkspace({
         : family === 'thread' || family === 'chapter'
           ? (isHighlighted ? edgeLabel(edge, relationLabels) : undefined)
           : edgeLabel(edge, relationLabels),
-      labelStyle: { fill: 'var(--ink-3)', fontSize: 11 },
+      labelStyle: { fill: 'var(--ink-3)', fontSize: 12 },
       labelBgStyle: { fill: 'var(--surface)', fillOpacity: 0.96 },
       labelBgPadding: [5, 3] as [number, number],
       labelBgBorderRadius: 4,
@@ -573,6 +580,15 @@ export function StoryGraphWorkspace({
   const visibleTypeKeys = GRAPH_NODE_TYPES.filter((type) =>
     (typeCounts.get(type) ?? 0) > 0 && !hiddenTypes.includes(type),
   );
+  const activeFilterCount = hiddenTypes.length + hiddenKinds.length;
+  const relationNameFiltered = !showAllLabels || Boolean(highlightedNodeKeys);
+  const emphasisActive = Boolean(selectedNode && emphasizeSelection);
+  const filterBadgeCount = activeFilterCount + (relationNameFiltered ? 1 : 0) + (emphasisActive ? 1 : 0);
+  const filterDescription = [
+    activeFilterCount > 0 ? `已隐藏 ${activeFilterCount} 个类型或类别` : '',
+    relationNameFiltered ? '关系名称不是全部' : '',
+    emphasisActive ? '突出选中节点的直接关联' : '',
+  ].filter(Boolean).join('；') || '没有启用筛选';
 
   const selectedWithheld = withheld.find(
     (row) => row.graph_kind !== 'edge' && `withheld:${row.record_type}:${row.record_id}` === selected,
@@ -604,9 +620,9 @@ export function StoryGraphWorkspace({
   }
 
   return (
-    <section aria-label="图谱工作面" data-testid="graph-workspace" data-theme-frame="theme-v2-canvas" className="@container flex h-full min-h-0 w-full min-w-0 flex-col gap-3 overflow-hidden rounded-window bg-page-v2 p-3 shadow-figma-workspace md:p-5">
-      <header className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
-        <h1 className="text-display font-semibold">图谱</h1>
+    <section aria-label="图谱工作面" data-testid="graph-workspace" data-theme-frame="theme-v2-canvas" className={cn('@container flex h-full min-h-0 w-full min-w-0 flex-col gap-3 overflow-hidden bg-surface', docked ? 'p-3' : 'p-3 @2xl:p-6')}>
+      <header className={cn('flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line-soft pb-3', docked ? 'min-h-10' : 'min-h-12')}>
+        {!docked ? <h1 className="text-display font-semibold tracking-tight">图谱</h1> : null}
         <span data-testid="graph-summary" className="font-mono text-meta text-ink-3">
           {projectName} · {graph?.nodes.length ?? 0} 个节点 · {graph?.edges.length ?? 0} 条关系 · {rangeLabel}
         </span>
@@ -626,6 +642,21 @@ export function StoryGraphWorkspace({
             <SearchField.ClearButton aria-label="清空搜索" />
           </SearchField.Group>
         </SearchField>
+        {canEditConnections ? (
+          <Button
+            size="xs"
+            variant={connectMode ? 'primary' : 'secondary'}
+            aria-pressed={connectMode}
+            disabled={relationTypes.kind !== 'ready' || relationTypeOptions.length === 0 || connectionBusy}
+            onClick={() => {
+              setConnectMode((current) => !current);
+              setConnectionSourceId(null);
+              setConnectionMessage(null);
+            }}
+          >
+            {connectMode ? '结束连线' : '连接资料'}
+          </Button>
+        ) : null}
       </header>
 
       <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-4 gap-y-2 text-ui text-ink-2">
@@ -636,7 +667,7 @@ export function StoryGraphWorkspace({
             selectionMode="single"
             disallowEmptySelection
             selectedKeys={new Set([viewMode])}
-            className="h-8 rounded-full bg-line/60 p-0.5"
+            className="h-8 rounded-full border border-line-soft bg-inset p-1"
             onSelectionChange={(keys) => {
               const value = [...keys][0];
               if (value !== 'canvas' && value !== 'list' && value !== 'timeline') return;
@@ -670,7 +701,7 @@ export function StoryGraphWorkspace({
             selectionMode="single"
             disallowEmptySelection
             selectedKeys={new Set([focus ? 'full' : range])}
-            className="h-8 rounded-full bg-line/60 p-0.5"
+            className="h-8 rounded-full border border-line-soft bg-inset p-1"
             onSelectionChange={(keys) => {
               const value = [...keys][0];
               if (value !== 'full' && value !== 'pov') return;
@@ -733,76 +764,104 @@ export function StoryGraphWorkspace({
           </>
         ) : null}
 
-        <div className="flex min-h-8 items-center gap-2">
-          <span>只看</span>
-          <ToggleButtonGroup
-            aria-label="图谱节点类型筛选"
-            selectionMode="multiple"
-            selectedKeys={new Set(visibleTypeKeys)}
-            className="flex min-h-8 flex-wrap items-center gap-1"
-            onSelectionChange={(keys) => {
-              const selectedTypes = new Set([...keys].map(String));
-              setHiddenTypes(GRAPH_NODE_TYPES.filter((type) =>
-                (typeCounts.get(type) ?? 0) > 0 && !selectedTypes.has(type),
-              ));
-            }}
-          >
-            {GRAPH_NODE_TYPES.map((type) => {
-              const count = typeCounts.get(type) ?? 0;
-              if (count === 0) return null;
-              return (
-                <ToggleButton
-                  key={type}
-                  id={type}
-                  size="sm"
-                  className="inline-flex h-6 items-center gap-1 rounded-chip px-2 text-ui transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-accent-ink data-[selected=false]:bg-inset data-[selected=false]:text-ink-3 data-[selected=false]:line-through"
-                >
-                  {TYPE_LABEL[type]} <span className="font-mono text-meta">{count}</span>
-                </ToggleButton>
-              );
-            })}
-          </ToggleButtonGroup>
-        </div>
-
-        {kindOptions.length > 1 ? (
-          <div className="flex min-h-8 items-center gap-2">
-            <span>类别</span>
-            <ToggleButtonGroup
-              aria-label="资料类别"
-              selectionMode="multiple"
-              selectedKeys={new Set(kindOptions.map((entry) => entry.kind).filter((kind) => !hiddenKinds.includes(kind)))}
-              className="flex min-h-8 flex-wrap items-center gap-1"
-              onSelectionChange={(keys) => {
-                const selected = new Set([...keys].map(String));
-                setHiddenKinds(kindOptions.map((entry) => entry.kind).filter((kind) => !selected.has(kind)));
-              }}
-            >
-              {kindOptions.map((entry) => (
-                <ToggleButton
-                  key={entry.kind}
-                  id={entry.kind}
-                  size="sm"
-                  className="inline-flex h-6 items-center gap-1 rounded-chip px-2 text-ui transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-accent-ink data-[selected=false]:bg-inset data-[selected=false]:text-ink-3 data-[selected=false]:line-through"
-                >
-                  <span aria-hidden className={cn('shrink-0', entityKindGlyphClass(entry.kind))} />
-                  {entry.label} <span className="font-mono text-meta">{entry.count}</span>
-                </ToggleButton>
-              ))}
-            </ToggleButtonGroup>
-          </div>
-        ) : null}
-
-        {selectedNode && !connectMode ? <Button size="xs" variant="quiet" aria-label="突出直接关联"
-          aria-pressed={emphasizeSelection} title="突出选中节点和直接关联，其他节点保留并淡化"
-          className={cn('min-h-11 sm:min-h-7', emphasizeSelection && 'bg-accent-tint text-accent-ink')}
-          onClick={() => setEmphasizeSelection((value) => !value)}>突出直接关联</Button> : null}
-        <Button size="xs" variant="quiet" className="min-h-11 sm:min-h-7" aria-label="显示全部关系名称" aria-pressed={!highlightedNodeKeys && showAllLabels} onClick={() => {
-          if (highlightedNodeKeys) { setEmphasizeSelection(false); setAllLabels(true); }
-          else setAllLabels(!showAllLabels);
-        }}>
-          {highlightedNodeKeys ? '关系名称：直接关联' : showAllLabels ? '关系名称：全部' : '关系名称：选中时'}
+        <Button
+          size="xs"
+          variant="quiet"
+          aria-expanded={filtersOpen}
+          aria-controls="graph-filters-panel"
+          aria-description={filterDescription}
+          className="min-h-11 sm:min-h-7"
+          onClick={() => setFiltersOpen((value) => !value)}
+        >
+          筛选
+          {filterBadgeCount > 0 ? (
+            <span data-testid="graph-filter-indicator" className="rounded-chip bg-accent-tint px-1.5 text-meta font-medium text-accent-ink">
+              {filterBadgeCount}
+            </span>
+          ) : null}
+          <NavArrowDown aria-hidden className={cn('size-3 transition-transform', filtersOpen && 'rotate-180')} />
         </Button>
       </div>
+
+      {filtersOpen ? (
+        <div
+          id="graph-filters-panel"
+          role="group"
+          aria-label="图谱筛选"
+          data-testid="graph-filters-panel"
+          className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-control border border-line bg-surface p-3 text-ui text-ink-2"
+        >
+          <div className="flex min-h-8 items-center gap-2">
+            <span>只看</span>
+            <ToggleButtonGroup
+              aria-label="图谱节点类型筛选"
+              selectionMode="multiple"
+              selectedKeys={new Set(visibleTypeKeys)}
+              className="flex min-h-8 flex-wrap items-center gap-1"
+              onSelectionChange={(keys) => {
+                const selectedTypes = new Set([...keys].map(String));
+                setHiddenTypes(GRAPH_NODE_TYPES.filter((type) =>
+                  (typeCounts.get(type) ?? 0) > 0 && !selectedTypes.has(type),
+                ));
+              }}
+            >
+              {GRAPH_NODE_TYPES.map((type) => {
+                const count = typeCounts.get(type) ?? 0;
+                if (count === 0) return null;
+                return (
+                  <ToggleButton
+                    key={type}
+                    id={type}
+                    size="sm"
+                    className="inline-flex h-6 items-center gap-1 rounded-chip px-2 text-ui transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-accent-ink data-[selected=false]:bg-inset data-[selected=false]:text-ink-3 data-[selected=false]:line-through"
+                  >
+                    {TYPE_LABEL[type]} <span className="font-mono text-meta">{count}</span>
+                  </ToggleButton>
+                );
+              })}
+            </ToggleButtonGroup>
+          </div>
+
+          {kindOptions.length > 1 ? (
+            <div className="flex min-h-8 items-center gap-2">
+              <span>类别</span>
+              <ToggleButtonGroup
+                aria-label="资料类别"
+                selectionMode="multiple"
+                selectedKeys={new Set(kindOptions.map((entry) => entry.kind).filter((kind) => !hiddenKinds.includes(kind)))}
+                className="flex min-h-8 flex-wrap items-center gap-1"
+                onSelectionChange={(keys) => {
+                  const selected = new Set([...keys].map(String));
+                  setHiddenKinds(kindOptions.map((entry) => entry.kind).filter((kind) => !selected.has(kind)));
+                }}
+              >
+                {kindOptions.map((entry) => (
+                  <ToggleButton
+                    key={entry.kind}
+                    id={entry.kind}
+                    size="sm"
+                    className="inline-flex h-6 items-center gap-1 rounded-chip px-2 text-ui transition-colors data-[selected=true]:bg-accent-tint data-[selected=true]:text-accent-ink data-[selected=false]:bg-inset data-[selected=false]:text-ink-3 data-[selected=false]:line-through"
+                  >
+                    <span aria-hidden className={cn('shrink-0', entityKindGlyphClass(entry.kind))} />
+                    {entry.label} <span className="font-mono text-meta">{entry.count}</span>
+                  </ToggleButton>
+                ))}
+              </ToggleButtonGroup>
+            </div>
+          ) : null}
+
+          {selectedNode && !connectMode ? <Button size="xs" variant="quiet" aria-label="突出直接关联"
+            aria-pressed={emphasizeSelection} title="突出选中节点和直接关联，其他节点保留并淡化"
+            className={cn('min-h-11 sm:min-h-7', emphasizeSelection && 'bg-accent-tint text-accent-ink')}
+            onClick={() => setEmphasizeSelection((value) => !value)}>突出直接关联</Button> : null}
+          <Button size="xs" variant="quiet" className="min-h-11 sm:min-h-7" aria-label="显示全部关系名称" aria-pressed={!highlightedNodeKeys && showAllLabels} onClick={() => {
+            if (highlightedNodeKeys) { setEmphasizeSelection(false); setAllLabels(true); }
+            else setAllLabels(!showAllLabels);
+          }}>
+            {highlightedNodeKeys ? '关系名称：直接关联' : showAllLabels ? '关系名称：全部' : '关系名称：选中时'}
+          </Button>
+        </div>
+      ) : null}
 
       <GraphLegend />
 
@@ -850,21 +909,8 @@ export function StoryGraphWorkspace({
         </section>
       ) : null}
 
-      {canEditConnections ? (
+      {canEditConnections && (connectMode || relationTypes.kind === 'failed' || connectionMessage) ? (
         <div className="flex shrink-0 flex-wrap items-center gap-2 text-ui">
-          <Button
-            size="xs"
-            variant={connectMode ? 'primary' : 'secondary'}
-            aria-pressed={connectMode}
-            disabled={relationTypes.kind !== 'ready' || relationTypeOptions.length === 0 || connectionBusy}
-            onClick={() => {
-              setConnectMode((current) => !current);
-              setConnectionSourceId(null);
-              setConnectionMessage(null);
-            }}
-          >
-            {connectMode ? '结束连线' : '连接资料'}
-          </Button>
           {connectMode ? (
             <>
               <div className="flex items-center gap-2 text-ink-2">
@@ -963,6 +1009,25 @@ export function StoryGraphWorkspace({
                 setSelected(key);
                 setViewMode('canvas');
               }}
+              entityOptions={canEditConnections ? viewerOptions.map(([id, label]) => ({ id, label })) : []}
+              relationTypeOptions={canEditConnections
+                ? relationTypeOptions.map((type) => ({ id: type.id, label: storyRelationTypeLabel(type.id, relationTypeOptions) }))
+                : []}
+              creatingRelationship={connectionBusy}
+              onCreateRelationship={canEditConnections
+                ? async (args) => {
+                  setConnectionBusy(true);
+                  setConnectionMessage(null);
+                  const result = await createRelationship(projectId, args);
+                  setConnectionBusy(false);
+                  if (result.kind === 'ok') {
+                    setConnectionMessage({ kind: 'status', text: '已登记资料关系，图谱已更新。' });
+                    await load();
+                  } else {
+                    setConnectionMessage({ kind: 'error', text: `关系登记失败：${failureMessage(result)}` });
+                  }
+                }
+                : undefined}
             />
             )
           ) : (

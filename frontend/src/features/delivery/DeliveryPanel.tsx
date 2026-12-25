@@ -62,6 +62,7 @@ export function DeliveryPanel({
   onOpenBlueprint,
   onOpenBlueprintBook,
   onOpenTask,
+  docked = false,
 }: {
   projectId: string;
   projectName?: string;
@@ -75,6 +76,8 @@ export function DeliveryPanel({
   onOpenBlueprintBook?: () => void;
   /** 回到任务对话查看和处理待审提案。 */
   onOpenTask?: () => void;
+  /** 停靠在右侧 Dock 时隐藏页面自己的标题，避免与 Dock 标签重复。 */
+  docked?: boolean;
 }) {
   const preview = useDeliveryStore((state) => state.preview);
   const artifacts = useDeliveryStore((state) => state.artifacts);
@@ -143,12 +146,12 @@ export function DeliveryPanel({
 
   return (
     <div
-      className="@container flex h-full min-h-0 w-full min-w-0 flex-1 flex-col gap-4 overflow-auto rounded-window bg-page-v2 p-3 shadow-figma-workspace md:p-5"
+      className={cn('@container flex h-full min-h-0 w-full min-w-0 flex-1 flex-col gap-4 overflow-auto bg-surface', docked ? 'p-3' : 'p-3 @2xl:p-6')}
       data-testid="delivery-panel"
       data-theme-frame="theme-v2-canvas"
     >
-      <header className="flex min-h-8 shrink-0 flex-wrap items-center gap-3 text-ui">
-        <h1 className="text-display font-semibold">交付</h1>
+      <header className={cn('flex shrink-0 flex-wrap items-center gap-3 border-b border-line-soft pb-3 text-ui', docked ? 'min-h-10' : 'min-h-12')}>
+        {!docked ? <h1 className="text-display font-semibold tracking-tight">交付</h1> : null}
         <ProjectSelect
           id="delivery-format"
           label="交付格式"
@@ -160,7 +163,7 @@ export function DeliveryPanel({
             setFormat(next);
             void load(projectId);
           }}
-          className="w-[91px] shrink-0"
+          className="w-[116px] shrink-0"
           labelClassName="sr-only"
           triggerClassName="h-8! rounded-control! border-0! bg-field! pl-3! pr-2! font-mono! text-meta! text-ink!"
         />
@@ -230,6 +233,7 @@ export function DeliveryPanel({
           </span>
         ) : null}
         <Button
+          data-testid="delivery-generate"
           className="ml-auto h-8 rounded-control! px-3.5"
           size="sm"
           variant="accent"
@@ -269,7 +273,7 @@ export function DeliveryPanel({
       ) : null}
 
       {blocked && preview && issueGroups.size > 0 ? (
-        <section aria-label="预检问题" data-testid="delivery-issues" className="shrink-0 rounded-card bg-surface px-4 py-3 text-ui">
+        <section aria-label="预检问题" data-testid="delivery-issues" className="shrink-0 rounded-card border border-line bg-surface px-4 py-3 text-ui">
           <div className="mb-2 flex flex-wrap items-center gap-3">
             <div className="min-w-0 flex-1">
               <h2 className="font-medium text-ink">处理以下问题后即可生成交付文件</h2>
@@ -352,14 +356,57 @@ export function DeliveryPanel({
         </section>
       ) : null}
 
-      <section aria-label="已生成的交付文件" className={cn('min-w-0 shrink-0', blocked && preview?.issues.length ? 'mt-2' : '')}>
+      <section aria-label="交付预览" data-testid="delivery-preview" className="min-w-0 shrink-0 rounded-card border border-line bg-surface p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-ui font-medium text-ink">交付预览</h2>
+          <span className="font-mono text-meta text-ink-3">
+            {format} · {preview?.chapterCount ?? 0} 章
+            {wordCount ? ` · ${wordCount.total.words.toLocaleString('zh-CN')} 字` : ''}
+          </span>
+        </div>
+        {preview?.chapters?.length ? (
+          <ol className="mt-2 flex flex-col gap-1 text-ui text-ink-2">
+            {preview.chapters.slice(0, 8).map((chapter, index) => (
+              <li key={chapter.id} className="flex items-center gap-2">
+                <span className="w-6 shrink-0 font-mono text-meta text-ink-3">{String(index + 1).padStart(2, '0')}</span>
+                <span className="min-w-0 flex-1 truncate">{chapter.title || chapter.note_path}</span>
+              </li>
+            ))}
+            {preview.chapters.length > 8 ? (
+              <li className="text-meta text-ink-3">还有 {preview.chapters.length - 8} 章…</li>
+            ) : null}
+          </ol>
+        ) : (
+          <p className="mt-2 text-ui text-ink-3">
+            {preview ? '还没有可交付的章节。' : '正在读取交付预览…'}
+          </p>
+        )}
+      </section>
+
+      <section aria-label="已生成的交付文件" className={cn('min-w-0 shrink-0 rounded-card border border-line bg-surface p-4', blocked && preview?.issues.length ? 'mt-2' : '')}>
         <h2 className="text-ui font-medium text-ink">已生成的交付文件</h2>
         <ul className="mt-2 flex flex-col gap-2">
           {artifacts.length === 0 ? (
-            <li className="flex min-h-14 items-center rounded-control bg-inset px-4 py-3 text-ui text-ink-2">
-              {preview?.status === 'ready' && !blocked
-                ? '预检已通过，可以生成。'
-                : '还没有生成过交付文件。'}
+            <li className="flex min-h-14 flex-wrap items-center gap-3 rounded-control bg-inset px-4 py-3 text-ui text-ink-2">
+              <span className="min-w-0 flex-1">
+                {blocked
+                  ? '先处理上面的问题，再生成交付文件。'
+                  : preview?.status === 'ready'
+                    ? '还没有生成过交付文件。点击右上角「生成交付文件」开始。'
+                    : '还没有生成过交付文件。'}
+              </span>
+              {preview?.status === 'ready' && !blocked ? (
+                <Button
+                  data-testid="delivery-generate-empty"
+                  className="h-8 shrink-0 rounded-control! px-3.5"
+                  size="sm"
+                  variant="accent"
+                  onClick={() => void create()}
+                  disabled={creating}
+                >
+                  生成交付文件
+                </Button>
+              ) : null}
             </li>
           ) : null}
           {artifacts.map(artifact => <DeliveryHistoryRow key={artifact.id} artifact={artifact} projectId={projectId} projectName={projectName} />)}

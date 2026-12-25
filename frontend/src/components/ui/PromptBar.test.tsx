@@ -64,8 +64,8 @@ describe('PromptBar', () => {
     const composer = screen.getByTestId('composer');
     const box = screen.getByLabelText('创作要求');
     expect(composer.className).toContain('rounded-window');
-    expect(composer.className).toContain('bg-surface');
-    expect(composer.className).toContain('shadow-card');
+    expect(composer.className).toContain('composer-pill-ring');
+    expect(composer.firstElementChild?.className).toContain('bg-surface');
     expect(box.className).toContain('bg-transparent');
   });
 
@@ -300,6 +300,20 @@ describe('PromptBar', () => {
     expect(screen.getByTestId('model-summary').textContent).toBe('未配置模型');
     fireEvent.click(screen.getByRole('button', { name: '打开模型设置' }));
     expect(props.onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a skeleton while the model summary is loading', () => {
+    renderBar({ modelSummary: { label: '模型配置读取中…', tone: 'neutral', loading: true } });
+    const summary = screen.getByTestId('model-summary');
+    expect(summary.textContent).toContain('模型配置读取中…');
+    expect(summary.querySelector('.animate-pulse')).toBeTruthy();
+  });
+
+  it('uses a short model label on narrow screens', () => {
+    renderBar({ modelSummary: { label: '未配置模型', tone: 'warn', shortLabel: '未配置' } });
+    const summary = screen.getByTestId('model-summary');
+    expect(summary.textContent).toContain('未配置');
+    expect(summary.querySelector('[class*="sm:hidden"]')?.textContent).toBe('未配置');
   });
 
   it('模型目录由锚定的非模态 Popover 打开和关闭，期间保留输入草稿', async () => {

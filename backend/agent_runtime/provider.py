@@ -712,6 +712,9 @@ class OpenAICompatStreamFn:
         text_delta_batch_chars: int = 0,
         text_delta_batch_max_wait_seconds: float = 0.05,
         context_policy_options: Mapping[str, Any] | None = None,
+        temperature: float | None = None,
+        top_p: float | None = None,
+        reasoning_effort_override: str | None = None,
     ) -> None:
         self.base_url = _validate_base_url(base_url)
         self.provider = normalize_provider_name(provider) if provider else provider
@@ -741,6 +744,13 @@ class OpenAICompatStreamFn:
         self.session_id = _valid_session_id(session_id)
         self.context_policy_options = (
             context_policy_options if isinstance(context_policy_options, Mapping) else {}
+        )
+        self.temperature = float(temperature) if isinstance(temperature, (int, float)) else None
+        self.top_p = float(top_p) if isinstance(top_p, (int, float)) else None
+        self.reasoning_effort_override = (
+            str(reasoning_effort_override).strip().lower()
+            if reasoning_effort_override not in (None, "")
+            else None
         )
         self.text_delta_batch_chars = max(0, int(text_delta_batch_chars))
         self.text_delta_batch_max_wait_seconds = max(
@@ -792,6 +802,17 @@ class OpenAICompatStreamFn:
 
         if self.endpoint_kind == OPENAI_CHAT_COMPLETIONS:
             self._apply_chat_reasoning(payload, options)
+            reasoning_val = (
+                self.reasoning_effort_override
+                if self.reasoning_effort_override is not None
+                else options.get("reasoning")
+            )
+            reasoning_active = str(reasoning_val or "none").strip().lower() not in {"", "none", "disabled"}
+            if not reasoning_active:
+                if self.temperature is not None:
+                    payload["temperature"] = max(0.0, min(2.0, self.temperature))
+                if self.top_p is not None:
+                    payload["top_p"] = max(0.05, min(1.0, self.top_p))
         report = inspect_request_budget(
             payload,
             context_window=getattr(model, "context_window", None),
@@ -802,7 +823,11 @@ class OpenAICompatStreamFn:
         return payload
 
     def _apply_chat_reasoning(self, payload: dict[str, Any], options: Mapping[str, Any]) -> None:
-        reasoning = options.get("reasoning")
+        reasoning = (
+            self.reasoning_effort_override
+            if self.reasoning_effort_override is not None
+            else options.get("reasoning")
+        )
         if supports_binary_thinking_mode(self.provider, str(payload.get("model") or "")):
             payload["thinking"] = {
                 "type": "enabled" if str(reasoning or "none").strip().lower() != "none" else "disabled"

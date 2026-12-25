@@ -1,5 +1,5 @@
 import DOMPurify from 'dompurify';
-import { Marked } from 'marked';
+import { Marked, type TokenizerExtension } from 'marked';
 
 /**
  * Safe Markdown preview rendering (T11, main plan §8: 图片、链接和附件协议有白名单).
@@ -94,7 +94,45 @@ export function mediaUrl(projectId: string, relativePath: string): string {
   return `/api/media/${encoded}?project_id=${encodeURIComponent(projectId)}`;
 }
 
+const CJK_OR_FULLWIDTH_RE = /[\u3000-\u303f\uff00-\uffef\u2018-\u201f\u3400-\u9fff]/u;
+const EMPHASIS_PUNCT_RE = /[.,!?;:'"()\[\]{}<>《》「」『』【】（）“”‘’。，、；：！？—…]/u;
+
+/**
+ * CommonMark treats `**` as non-flanking when full-width punctuation immediately precedes the
+ * closing marker and a CJK character follows without a space (e.g. `**结论。**下一步`).
+ * This inline extension steps in only for those cases and delegates inner parsing to marked.
+ */
+const cjkStrongExtension: TokenizerExtension = {
+  name: 'cjkStrong',
+  level: 'inline',
+  start(src: string) {
+    const index = src.indexOf('**');
+    return index === -1 ? undefined : index;
+  },
+  tokenizer(src: string) {
+    const match = /^\*\*([^\s*](?:(?!\n\n)[\s\S]*?[^\s*])?)\*\*/.exec(src);
+    if (!match) return undefined;
+    const raw = match[0];
+    const inner = match[1];
+    if ((inner.match(/`/g)?.length ?? 0) % 2 !== 0) return undefined;
+    const nextChar = src[raw.length] ?? '';
+    const firstChar = inner[0] ?? '';
+    const lastChar = inner[inner.length - 1] ?? '';
+    const needsFallback =
+      (EMPHASIS_PUNCT_RE.test(lastChar) && nextChar !== '' && !/\s/.test(nextChar) && !EMPHASIS_PUNCT_RE.test(nextChar)) ||
+      (EMPHASIS_PUNCT_RE.test(firstChar) && CJK_OR_FULLWIDTH_RE.test(inner));
+    if (!needsFallback) return undefined;
+    return {
+      type: 'strong',
+      raw,
+      text: inner,
+      tokens: this.lexer.inlineTokens(inner),
+    };
+  },
+};
+
 const marked = new Marked({ gfm: true, breaks: false, pedantic: false });
+marked.use({ extensions: [cjkStrongExtension] });
 
 /** `[[目标]]` / `[[目标|别名]]` become project-document links before marked sees them. */
 function expandWikiLinks(source: string): string {
@@ -169,6 +207,7 @@ const ALLOWED_ATTR = [
   'data-preview-target',
   'data-preview-src',
   'data-preview-reason',
+  'data-code-lang',
 ];
 
 function blockedElement(kind: 'link' | 'image', reason: string, label: string): HTMLElement {
@@ -220,7 +259,7 @@ function rewriteAnchors(root: DocumentFragment, context: PreviewContext) {
     }
 
     if (raw.startsWith('#')) {
-      const name = decodeURIComponent(raw.slice(1));
+      const name = decodeUrl(raw.slice(1));
       anchor.removeAttribute('href');
       const id = headings.get(name.trim().toLowerCase());
       anchor.setAttribute('data-preview-link', 'anchor');
@@ -338,6 +377,41 @@ function bodyWithoutFrontmatter(source: string): string {
   return match ? source.slice(match[0].length) : source;
 }
 
+function wrapTables(root: DocumentFragment) {
+  for (const table of [...root.querySelectorAll('table')]) {
+    const parent = table.parentElement;
+    if (parent?.classList.contains('preview-table-wrap')) continue;
+    const wrapper = document.createElement('div');
+    wrapper.className = 'preview-table-wrap';
+    table.replaceWith(wrapper);
+    wrapper.appendChild(table);
+  }
+}
+
+function wrapCodeBlocks(root: DocumentFragment) {
+  for (const pre of [...root.querySelectorAll('pre')]) {
+    const parent = pre.parentElement;
+    if (parent?.classList.contains('preview-code-wrap')) continue;
+    const wrapper = document.createElement('div');
+    wrapper.className = 'preview-code-wrap';
+    const code = pre.querySelector('code');
+    const langMatch = code ? /(?:^|\s)language-([a-z0-9_+#.-]+)/i.exec(code.className) : null;
+    if (langMatch) wrapper.setAttribute('data-code-lang', langMatch[1].toLowerCase());
+    pre.replaceWith(wrapper);
+    wrapper.appendChild(pre);
+  }
+}
+
+function stripUntrustedDataAttrs(root: DocumentFragment) {
+  for (const el of root.querySelectorAll('*')) {
+    for (const attr of [...el.attributes]) {
+      if (attr.name.toLowerCase().startsWith('data-')) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+}
+
 export function renderPreview(source: string, context: PreviewContext, options: PreviewOptions = {}): string {
   const frontmatter = options.frontmatter ? frontmatterBlock(source) : null;
   const body = options.frontmatter ? bodyWithoutFrontmatter(source) : source;
@@ -345,8 +419,14 @@ export function renderPreview(source: string, context: PreviewContext, options: 
   // A <template> parses the markup without executing or fetching anything.
   const holder = document.createElement('template');
   holder.innerHTML = (frontmatter ?? '') + parsed;
+  // Strip all data-* attributes from raw Markdown HTML before our rewriters add the
+  // trusted preview markers (DOMPurify 3.4.17 drops data-preview-reason when
+  // ALLOW_DATA_ATTR is false even if listed in ALLOWED_ATTR).
+  stripUntrustedDataAttrs(holder.content);
   rewriteImages(holder.content, context);
   rewriteAnchors(holder.content, context);
+  wrapTables(holder.content);
+  wrapCodeBlocks(holder.content);
   return DOMPurify.sanitize(holder.innerHTML, {
     ALLOWED_TAGS,
     ALLOWED_ATTR,

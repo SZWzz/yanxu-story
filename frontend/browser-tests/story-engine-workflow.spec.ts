@@ -1,5 +1,4 @@
 import { expect, test, type APIRequestContext } from '@playwright/test';
-import { openStoryPanel } from './story-navigation';
 
 type Chapter = {
   id: string;
@@ -107,9 +106,9 @@ async function seedChapterCandidate(
 }
 
 async function showWorkflowPanel(page: import('@playwright/test').Page): Promise<void> {
-  await openStoryPanel(page);
-  await page.getByRole('button', { name: '切换资料面' }).click();
-  await page.getByRole('menu', { name: '资料面' }).getByRole('menuitem', { name: '工作流', exact: true }).click();
+  await page.getByRole('button', { name: '版本管理', exact: true }).click();
+  await page.getByTestId('version-tab-proposals').click();
+  await page.getByRole('button', { name: '资料盘点工作流', exact: true }).click();
   await expect(page.getByRole('region', { name: '资料维护工作流' })).toBeVisible();
 }
 

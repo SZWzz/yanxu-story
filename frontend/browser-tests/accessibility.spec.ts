@@ -46,7 +46,7 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
       // 设计 204 的页头只有「故事资料」这一行：没有标签条。
       await expect(panel.getByRole('tablist')).toHaveCount(0);
 
-      for (const face of ['资料库', '关系', '故事线', '事实', '记忆', '历史'] as const) {
+      for (const face of ['资料库', '故事线', '事实'] as const) {
         await page.getByRole('button', { name: '切换资料面' }).click();
         const menu = page.getByRole('menu', { name: '资料面' });
         const item = menu.getByRole('menuitem', { name: face, exact: true });
@@ -56,7 +56,6 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
         expect(itemBox, `「${face}」菜单项没有几何尺寸`).not.toBeNull();
         expect(itemBox!.height, `${width}px 下「${face}」菜单项高 ${itemBox!.height}px，不止一行`).toBeLessThanOrEqual(34);
         await item.click();
-        if (face === '历史') await expect(page.getByTestId('history-panel')).toBeVisible();
         const overflow = await panel.evaluate((node) => node.scrollWidth - node.clientWidth);
         expect(overflow, `${width}px 下「${face}」面横向溢出`).toBeLessThanOrEqual(1);
       }

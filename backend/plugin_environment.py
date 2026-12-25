@@ -18,6 +18,22 @@ from email.parser import Parser
 from pathlib import Path, PurePosixPath
 
 INSTALL_TIMEOUT_SECONDS = 180
+MAX_WHEEL_UNCOMPRESSED_BYTES = 80 * 1024 * 1024
+_COPY_CHUNK_BYTES = 64 * 1024
+_ENV_ALLOWLIST = ("PATH", "SYSTEMROOT", "COMSPEC", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME")
+
+
+def _minimal_pip_env() -> dict[str, str]:
+    env = {key: os.environ[key] for key in _ENV_ALLOWLIST if key in os.environ}
+    env.update(
+        {
+            "PIP_NO_INDEX": "1",
+            "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+            "PYTHONIOENCODING": "utf-8",
+            "PYTHONNOUSERSITE": "1",
+        }
+    )
+    return env
 
 
 class PluginEnvironmentError(RuntimeError):
@@ -46,6 +62,7 @@ def _install_frozen_wheels(wheels: list[Path], target_dir: Path) -> tuple[Path, 
     staging = target_dir.with_name(f"{target_dir.name}.tmp")
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True, exist_ok=True)
+    total_written = 0
     try:
         for wheel in wheels:
             try:
@@ -66,16 +83,28 @@ def _install_frozen_wheels(wheels: list[Path], target_dir: Path) -> tuple[Path, 
                         )
                     for info in infos:
                         rel = PurePosixPath(info.filename)
-                        if rel.is_absolute() or ".." in rel.parts or info.is_dir():
-                            if rel.is_absolute() or ".." in rel.parts:
-                                raise PluginEnvironmentError(f"插件依赖轮子路径非法：{info.filename}")
+                        if rel.is_absolute() or ".." in rel.parts:
+                            raise PluginEnvironmentError(f"插件依赖轮子路径非法：{info.filename}")
+                        if info.is_dir():
                             continue
+                        mode = (info.external_attr >> 16) & 0o170000
+                        if mode == 0o120000:
+                            raise PluginEnvironmentError(f"插件依赖轮子不允许符号链接：{info.filename}")
+                        if rel.suffix.lower() == ".pth":
+                            raise PluginEnvironmentError(f"插件依赖轮子不允许 .pth 文件：{info.filename}")
                         destination = (staging / Path(*rel.parts)).resolve()
                         if staging.resolve() not in destination.parents:
                             raise PluginEnvironmentError(f"插件依赖轮子路径越界：{info.filename}")
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         with archive.open(info, "r") as src, destination.open("wb") as dst:
-                            shutil.copyfileobj(src, dst)
+                            while True:
+                                chunk = src.read(_COPY_CHUNK_BYTES)
+                                if not chunk:
+                                    break
+                                total_written += len(chunk)
+                                if total_written > MAX_WHEEL_UNCOMPRESSED_BYTES:
+                                    raise PluginEnvironmentError(f"插件依赖轮子解压总体积超过上限：{wheel.name}")
+                                dst.write(chunk)
             except PluginEnvironmentError:
                 raise
             except (OSError, zipfile.BadZipFile, UnicodeError) as exc:
@@ -112,6 +141,8 @@ def ensure_plugin_environment(package_dir: Path, data_dir: Path) -> tuple[Path, 
             str(_venv_python(venv_dir)),
             "-m", "pip", "install",
             "--no-index",
+            "--only-binary=:all:",
+            "--no-build-isolation",
             "--find-links", str(wheels_dir),
             "--disable-pip-version-check",
             "--no-input",
@@ -121,7 +152,7 @@ def ensure_plugin_environment(package_dir: Path, data_dir: Path) -> tuple[Path, 
             completed = subprocess.run(
                 command,
                 cwd=str(package_dir),
-                env={**os.environ, "PIP_NO_INDEX": "1", "PYTHONIOENCODING": "utf-8"},
+                env=_minimal_pip_env(),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

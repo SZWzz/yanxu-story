@@ -314,14 +314,11 @@ async def upload_media(
         # Get file extension
         file_ext = Path(file.filename).suffix.lower() if file.filename else ''
 
-        if file.content_type not in allowed_types and file_ext not in ALL_MEDIA_EXTENSIONS:
+        if file_ext not in ALL_MEDIA_EXTENSIONS or (file.content_type and file.content_type not in allowed_types):
             raise HTTPException(
                 status_code=400,
                 detail=f"Invalid file type. Allowed: images, audio (mp3), video (mp4), PDF. Got: {file.content_type}"
             )
-
-        # Read file data
-        file_data = await file.read()
 
         # Validate file size - different limits for different types
         media_type = get_media_type(file.filename) if file.filename else None
@@ -335,11 +332,21 @@ async def upload_media(
         }
         max_size = size_limits_mb.get(media_type, size_limits_mb['image']) * 1024 * 1024
 
-        if len(file_data) > max_size:
-            raise HTTPException(
-                status_code=400,
-                detail=f"File too large. Maximum size for {media_type or 'this type'}: {max_size // (1024*1024)}MB. Uploaded: {len(file_data) / 1024 / 1024:.2f}MB"
-            )
+        # Stream-read with a hard cap so oversized uploads cannot exhaust memory.
+        chunks: list[bytes] = []
+        total_bytes = 0
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > max_size:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"File too large. Maximum size for {media_type or 'this type'}: {max_size // (1024*1024)}MB."
+                )
+            chunks.append(chunk)
+        file_data = b"".join(chunks)
 
         if (next_to_notes or "").strip() == "1":
             is_png = file.content_type in ("image/png",) or (file.filename and file.filename.lower().endswith(".png"))
@@ -417,9 +424,11 @@ async def move_media_endpoint(request: Request, data: dict, project_id: str | No
         if not validate_path_security(notes_dir, new_full_path):
             raise HTTPException(status_code=403, detail="Invalid destination path")
 
-        # Validate it's a media file
+        # Validate both source and destination are media files
         if old_full_path.suffix.lower() not in ALL_MEDIA_EXTENSIONS:
             raise HTTPException(status_code=400, detail="Not a valid media file")
+        if new_full_path.suffix.lower() not in ALL_MEDIA_EXTENSIONS:
+            raise HTTPException(status_code=400, detail="Destination must use a valid media extension")
 
         # Check source exists
         if not old_full_path.exists():

@@ -127,7 +127,8 @@ describe('EntityDetailPanel 简介与档案互不拼接', () => {
     renderPanel();
     expect(await screen.findByText('灯塔')).toBeTruthy();
     const extensions = screen.getByRole('region', { name: '扩展属性' });
-    expect(within(extensions).getByRole('button', { name: '收起扩展属性' }).getAttribute('aria-expanded')).toBe('true');
+    expect(within(extensions).getByText('这条资料还没有扩展属性。')).toBeTruthy();
+    expect(within(extensions).queryByRole('button', { name: '收起扩展属性' })).toBeNull();
     const profile = screen.getByRole('region', { name: '地点档案' });
     expect(extensions.compareDocumentPosition(profile) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole('button', { name: '设定', pressed: true })).toBeTruthy();

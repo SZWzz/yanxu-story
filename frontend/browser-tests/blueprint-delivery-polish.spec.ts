@@ -101,7 +101,9 @@ test('交付列表按各自历史标题识别，详情和下载保留原文件�
     await page.screenshot({ path: info.outputPath('delivery-history-' + theme + '-' + width + '.png'), animations: 'disabled' });
     await old.locator('summary').click();
     await expect(old.getByRole('list', { name: '本次交付包含的章节' })).toContainText('第二章 夜潮');
-    await expect(old.getByText(firstId + '.md', { exact: true })).toBeVisible();
+    const detailFilename = old.locator('dd[title="' + firstId + '.md"]');
+    await expect(detailFilename).toBeVisible();
+    await expect(detailFilename).toContainText(/\.md$/);
     const href = await old.getByRole('link').getAttribute('href');
     const download = await backend.api.get(href!);
     expect(download.ok()).toBe(true);

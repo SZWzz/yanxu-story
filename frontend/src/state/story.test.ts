@@ -197,9 +197,9 @@ describe('story store', () => {
     await useStoryStore.getState().addEntity({ kind: 'character', name: '林九' });
     expect(useStoryStore.getState().notice).toContain('人物.md');
 
-    useStoryStore.getState().setFace('history');
+    useStoryStore.getState().setFace('threads');
     expect(useStoryStore.getState().notice).toBeNull();
-    expect(useStoryStore.getState().face).toBe('history');
+    expect(useStoryStore.getState().face).toBe('threads');
   });
 
   it('keeps a refused create out of the list and tells the author why', async () => {

@@ -114,9 +114,18 @@ def _client(module):
 
 
 @pytest.mark.parametrize("installed", ["0.5.99a2", None])
-def test_config_reports_installed_harness_metadata_not_the_required_pin(main_module, monkeypatch, installed):
+def test_config_reports_installed_harness_metadata_not_the_required_pin(
+    main_module, monkeypatch, tmp_path, installed
+):
     import importlib.metadata
+    from backend.project_context import ProjectContextRegistry
 
+    monkeypatch.setitem(main_module.config["storage"], "notes_dir", str(tmp_path))
+    monkeypatch.setattr(
+        main_module.app.state.runtime,
+        "project_contexts",
+        ProjectContextRegistry(default_project_id=main_module._story_project_id),
+    )
     original = importlib.metadata.version
 
     def version(distribution):

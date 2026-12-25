@@ -15,15 +15,15 @@
 
 export const GRAPH_NODE_MAX_WIDTH = 320;
 const NODE_HEIGHT = 28;
-const NODE_GAP = 14;
+const NODE_GAP = 16;
 
-/** 胶囊宽度估算：中文按 14px、西文按 7px，加内衬后再截到上限。 */
+/** 胶囊宽度估算：中文按 14.5px、西文按 7.5px，加内衬后再截到上限。 */
 export function estimateNodeWidth(label: string): number {
   const textWidth = [...label].reduce(
-    (width, character) => width + (character <= '\u00ff' ? 7 : 14),
+    (width, character) => width + (character <= '\u00ff' ? 7.5 : 14.5),
     0,
   );
-  return Math.min(GRAPH_NODE_MAX_WIDTH, Math.ceil(textWidth + 32));
+  return Math.min(GRAPH_NODE_MAX_WIDTH, Math.ceil(textWidth + 36));
 }
 
 export interface LayoutNode {

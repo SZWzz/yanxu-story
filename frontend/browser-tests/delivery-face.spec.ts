@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 /**
  * T18 第 4 步：交付入口打的是真后端与真构建产物。
@@ -14,6 +15,7 @@ let stamp = '';
 test.use({ viewport: { width: 1600, height: 900 } });
 
 test.beforeEach(async ({ request }, testInfo) => {
+  await ensureExistingStoryWorkspace(request);
   project = (await (await request.get('/api/config')).json()).story.projectId;
   stamp = testInfo.title.replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 8);
 });
@@ -41,7 +43,7 @@ test('面板说的状态与服务器自己的预检一致，ready 时才给生�
   };
   await openDeliveryFace(page);
   const preflight = page.getByTestId('delivery-preflight');
-  const generate = page.getByRole('button', { name: '生成交付文件' });
+  const generate = page.getByTestId('delivery-generate');
 
   if (serverPreview.status !== 'ready') {
     await expect(preflight).toContainText('预检未通过');
@@ -87,7 +89,7 @@ test('预检没过时按钮是死的，并列出服务器的原因', async ({ pa
   await openDeliveryFace(page);
   await expect(page.getByTestId('delivery-preflight')).toContainText('预检未通过');
   await expect(page.getByTestId('delivery-issues')).toContainText('有章节还没标成已完成');
-  await expect(page.getByRole('button', { name: '生成交付文件' })).toBeDisabled();
+  await expect(page.getByTestId('delivery-generate')).toBeDisabled();
   expect(created.status()).toBe(400);
 
   await page.getByRole('button', { name: '打开对应文稿 未完成的章' }).click();

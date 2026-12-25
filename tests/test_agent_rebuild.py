@@ -1411,8 +1411,19 @@ def test_service_maps_provider_and_model_failures_to_explicit_states():
     code, message = AgentService._safe_failure(
         AgentConflict("这一回合没有 checkpoint，谈不上恢复")
     )
-    assert code == "agent_failed"
-    assert message == "Agent 运行失败，未生成可确认的回答。"
+    assert code == "agent_state_conflict"
+    assert message == "任务恢复或执行时发现记录冲突：这一回合没有 checkpoint，谈不上恢复"
+
+    diag_code, diag_message = AgentService._safe_failure_with_context(
+        AgentConflict("checkpoint 的指令指纹为空或已变化，不能按旧快照恢复"),
+        provider="command-code",
+        model="deepseek/deepseek-v4.1-flash",
+    )
+    assert diag_code == "agent_state_conflict"
+    assert "checkpoint 的指令指纹为空或已变化" in diag_message
+    assert "HTTP 409" not in diag_message
+    assert "provider=" not in diag_message
+    assert "诊断：" not in diag_message
 
 
 def test_service_surfaces_the_last_failed_tool_reason_without_provider_payloads():

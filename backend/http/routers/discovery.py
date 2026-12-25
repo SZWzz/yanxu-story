@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import base64
+import posixpath
 import shutil
 from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Body, File, Form, HTTPException, Request, Response, UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from ... import note_index
 from ...bootstrap.runtime import current_runtime
@@ -229,7 +231,9 @@ async def install_plugin(
     except PluginPackageError as exc:
         raise _package_error(exc) from exc
     try:
-        ensure_plugin_environment(target, manager.data_dir / verified.manifest.id)
+        await run_in_threadpool(
+            ensure_plugin_environment, target, manager.data_dir / verified.manifest.id
+        )
     except PluginEnvironmentError as exc:
         shutil.rmtree(target, ignore_errors=True)
         raise HTTPException(
@@ -379,7 +383,33 @@ async def toggle_plugin(request: Request, plugin_name: str, enabled: dict):
 @rate_limit("120/minute")
 async def plugin_http(plugin_name: str, path: str, request: Request):
     """Proxy a request to the plugin's own HTTP routes inside its sandboxed process."""
-    body = await request.body()
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_PACKAGE_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail={"code": "too_large", "message": "请求体过大"},
+                )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"code": "invalid_length", "message": "Invalid Content-Length"}) from exc
+    chunks: list[bytes] = []
+    received = 0
+    async for chunk in request.stream():
+        received += len(chunk)
+        if received > MAX_PACKAGE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail={"code": "too_large", "message": "请求体过大"},
+            )
+        chunks.append(chunk)
+    body = b"".join(chunks)
+
+    raw_path = path.lstrip("/")
+    normalized_path = posixpath.normpath("/" + raw_path).lstrip("/") if raw_path else ""
+    if normalized_path == "." or normalized_path == ".." or normalized_path.startswith("../"):
+        raise HTTPException(status_code=400, detail={"code": "invalid_path", "message": "Invalid plugin path"})
+
     headers = {
         key.lower(): value
         for key, value in request.headers.items()
@@ -387,33 +417,50 @@ async def plugin_http(plugin_name: str, path: str, request: Request):
     }
     project_id = request.query_params.get("project_id")
     try:
-        result = get_plugin_manager().route(
-            plugin_name,
-            method=request.method,
-            path="/" + path if path else "/",
-            query=request.url.query,
-            headers=headers,
-            body=body,
-            notes_dir=get_project_notes_dir(project_id) if project_id else None,
-            project_id=project_id,
+        result = await run_in_threadpool(
+            lambda: get_plugin_manager().route(
+                plugin_name,
+                method=request.method,
+                path="/" + normalized_path if normalized_path else "/",
+                query=request.url.query,
+                headers=headers,
+                body=body,
+                notes_dir=get_project_notes_dir(project_id) if project_id else None,
+                project_id=project_id,
+            )
         )
     except PluginRouteError as exc:
         raise HTTPException(
             status_code=exc.status, detail={"code": exc.code, "message": str(exc)}
         ) from exc
+    # Strict allowlist: never let plugins inject Set-Cookie, Location, CORS, or CSP overrides.
     response_headers = {
-        key: value
+        key.lower(): value
         for key, value in (result.get("headers") or {}).items()
-        if key.lower() not in {"content-length", "transfer-encoding", "connection"}
+        if key.lower() in {"content-type", "etag", "vary"}
     }
-    if path.startswith("pages/"):
-        # Sandboxed iframe documents may run inline script, but no network, no external
-        # assets, and they may not escape the host's frame ancestry.
+    response_headers["x-content-type-options"] = "nosniff"
+    content_type = response_headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if normalized_path.startswith("pages/"):
+        # Sandboxed opaque-origin iframe: inline script allowed, no same-origin access,
+        # no network, no external assets, and no escaping host frame ancestry.
         response_headers["content-security-policy"] = (
-            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-            "img-src data:; connect-src 'none'; frame-ancestors 'self'"
+            "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; "
+            "style-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-ancestors 'self'"
         )
         response_headers["cache-control"] = "no-store"
+    else:
+        response_headers["content-security-policy"] = "default-src 'none'; sandbox"
+        if content_type in {
+            "text/html",
+            "application/xhtml+xml",
+            "image/svg+xml",
+            "text/xml",
+            "application/xml",
+        }:
+            response_headers["content-disposition"] = "attachment"
+            response_headers["content-type"] = "application/octet-stream"
+            response_headers["cache-control"] = "no-store"
     return Response(
         content=base64.b64decode(result.get("body") or ""),
         status_code=int(result.get("status", 502)),

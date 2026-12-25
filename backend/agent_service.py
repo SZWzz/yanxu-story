@@ -6162,6 +6162,7 @@ class AgentService:
     def _validate_context(context: Mapping[str, Any] | None) -> dict[str, Any]:
         value = dict(context or {})
         value.pop("_creation_guidance", None)  # only the host may freeze creative facts
+        value.pop("_frozen_instruction_prompts", None)  # host-only per-turn instruction snapshot
         try:
             serialized = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         except (TypeError, ValueError) as exc:
@@ -7976,60 +7977,109 @@ class AgentService:
             "agent_session_summary": str((session_summary or {}).get("summary") or ""),
             "agent_session_summary_scope_fingerprint": task_policy.policy_fingerprint,
         }
-        compiled_style_rules: dict[str, Any] | None = None
-        if str(turn_context.get("workflow") or "") in {"", "continue_chapter", "rewrite_selection", "continuity_check"}:
-            try:
-                from .story_style_compiler import compile_style_rules, infer_scene_type_from_text
-
-                book_current = store.story_store.blueprint_service().current("book")
-                book_content = book_current.get("content") if isinstance(book_current, Mapping) else {}
-                style_profile = book_content.get("style_profile") if isinstance(book_content, Mapping) else None
-                if isinstance(style_profile, Mapping) or (
-                    isinstance(book_content, Mapping) and str(book_content.get("style_requirements") or "").strip()
-                ):
-                    default_scene = str((style_profile or {}).get("default_scene_type") or "auto")
-                    turn_prompt = str(turn.get("prompt") or "")
-                    resolved_scene = (
-                        default_scene
-                        if default_scene not in {"", "auto"}
-                        else infer_scene_type_from_text(turn_prompt, default_scene="general")
-                    )
-                    viewer_entity_id = str(
-                        turn_context.get("viewer_entity_id")
-                        or prepared_context_bundle.get("viewer_entity_id")
-                        or ""
-                    )
-                    viewer_entity = store.story_store.get_entity(viewer_entity_id) if viewer_entity_id else None
-                    viewer_name = str(viewer_entity.get("name") or "") if viewer_entity else ""
-                    compiled_style_rules = compile_style_rules(
-                        book_content,
-                        scene_type=resolved_scene,
-                        viewer_name=viewer_name,
-                    )
-            except Exception:
-                compiled_style_rules = None
-
-        onstage_cognition_hints = ""
-        chapter_scene_beats_prompt = ""
         target_chapter_id = str(turn.get("chapter_id") or (turn.get("context") or {}).get("chapter_id") or "").strip()
+        chapter_bp_content: Mapping[str, Any] = {}
         if target_chapter_id and str(turn_context.get("workflow") or "") in {
             "", "continue_chapter", "rewrite_selection", "continuity_check"
         }:
             try:
-                from .story_cognition_hints import (
-                    compute_onstage_cognition_gaps,
-                    format_scene_beats_prompt,
-                )
-
                 ch_bp = store.story_store.blueprint_service().current(f"chapter:{target_chapter_id}")
-                ch_content = ch_bp.get("content") if isinstance(ch_bp, Mapping) else {}
-                chapter_scene_beats_prompt = format_scene_beats_prompt(ch_content)
-                if str(turn_context.get("scope") or "author") != "pov":
-                    gaps = compute_onstage_cognition_gaps(store.story_store, chapter_id=target_chapter_id)
-                    onstage_cognition_hints = str(gaps.get("prompt_block") or "")
+                if isinstance(ch_bp.get("content"), Mapping):
+                    chapter_bp_content = ch_bp["content"]
             except Exception:
-                onstage_cognition_hints = ""
-                chapter_scene_beats_prompt = ""
+                chapter_bp_content = {}
+
+        frozen_instruction_prompts: dict[str, str]
+        stored_frozen_prompts = turn_context.get("_frozen_instruction_prompts")
+        compiled_style_rules: dict[str, Any] | None = None
+        onstage_cognition_hints = ""
+        chapter_scene_beats_prompt = ""
+        if (
+            isinstance(stored_frozen_prompts, Mapping)
+            and "compiled_style_text" in stored_frozen_prompts
+            and "onstage_cognition_hints" in stored_frozen_prompts
+            and "chapter_scene_beats_prompt" in stored_frozen_prompts
+        ):
+            frozen_style_text = str(stored_frozen_prompts.get("compiled_style_text") or "").strip()
+            if frozen_style_text:
+                compiled_style_rules = {"compiled_text": frozen_style_text}
+            onstage_cognition_hints = str(stored_frozen_prompts.get("onstage_cognition_hints") or "").strip()
+            chapter_scene_beats_prompt = str(stored_frozen_prompts.get("chapter_scene_beats_prompt") or "").strip()
+            frozen_instruction_prompts = {
+                "compiled_style_text": frozen_style_text,
+                "onstage_cognition_hints": onstage_cognition_hints,
+                "chapter_scene_beats_prompt": chapter_scene_beats_prompt,
+            }
+        else:
+            if str(turn_context.get("workflow") or "") in {"", "continue_chapter", "rewrite_selection", "continuity_check"}:
+                try:
+                    from .story_style_compiler import compile_style_rules, infer_scene_type_for_chapter
+
+                    book_current = store.story_store.blueprint_service().current("book")
+                    book_content = book_current.get("content") if isinstance(book_current, Mapping) else {}
+                    style_profile = book_content.get("style_profile") if isinstance(book_content, Mapping) else None
+                    ch_override = chapter_bp_content.get("style_override") if isinstance(chapter_bp_content, Mapping) else None
+                    if isinstance(style_profile, Mapping) or isinstance(ch_override, Mapping) or (
+                        isinstance(book_content, Mapping) and str(book_content.get("style_requirements") or "").strip()
+                    ):
+                        default_scene = str(
+                            (ch_override if isinstance(ch_override, Mapping) else {}).get("default_scene_type")
+                            or (style_profile or {}).get("default_scene_type")
+                            or "auto"
+                        )
+                        turn_prompt = str(turn.get("prompt") or "")
+                        resolved_scene = (
+                            default_scene
+                            if default_scene not in {"", "auto"}
+                            else infer_scene_type_for_chapter(
+                                turn_prompt,
+                                chapter_content=chapter_bp_content,
+                                default_scene="general",
+                            )
+                        )
+                        viewer_entity_id = str(
+                            turn_context.get("viewer_entity_id")
+                            or prepared_context_bundle.get("viewer_entity_id")
+                            or ""
+                        )
+                        viewer_entity = store.story_store.get_entity(viewer_entity_id) if viewer_entity_id else None
+                        viewer_name = str(viewer_entity.get("name") or "") if viewer_entity else ""
+                        compiled_style_rules = compile_style_rules(
+                            book_content,
+                            chapter_content=chapter_bp_content,
+                            scene_type=resolved_scene,
+                            viewer_name=viewer_name,
+                        )
+                except Exception:
+                    compiled_style_rules = None
+
+            if target_chapter_id and str(turn_context.get("workflow") or "") in {
+                "", "continue_chapter", "rewrite_selection", "continuity_check"
+            }:
+                try:
+                    from .story_cognition_hints import (
+                        compute_onstage_cognition_gaps,
+                        format_scene_beats_prompt,
+                    )
+
+                    chapter_scene_beats_prompt = format_scene_beats_prompt(chapter_bp_content)
+                    if str(turn_context.get("scope") or "author") != "pov":
+                        gaps = compute_onstage_cognition_gaps(store.story_store, chapter_id=target_chapter_id)
+                        onstage_cognition_hints = str(gaps.get("prompt_block") or "")
+                except Exception:
+                    onstage_cognition_hints = ""
+                    chapter_scene_beats_prompt = ""
+
+            compiled_style_text = (
+                str(compiled_style_rules.get("compiled_text") or "").strip()
+                if isinstance(compiled_style_rules, Mapping)
+                else ""
+            )
+            frozen_instruction_prompts = {
+                "compiled_style_text": compiled_style_text,
+                "onstage_cognition_hints": onstage_cognition_hints.strip(),
+                "chapter_scene_beats_prompt": chapter_scene_beats_prompt.strip(),
+            }
 
         context = AgentToolContext(
             project_id=project_id,
@@ -8049,6 +8099,7 @@ class AgentService:
                 **({"compiled_style_rules": compiled_style_rules} if compiled_style_rules else {}),
                 **({"onstage_cognition_hints": onstage_cognition_hints} if onstage_cognition_hints else {}),
                 **({"chapter_scene_beats_prompt": chapter_scene_beats_prompt} if chapter_scene_beats_prompt else {}),
+                "_frozen_instruction_prompts": frozen_instruction_prompts,
                 "context_window": context_window,
                 "context_window_source": str(config.get("context_window_source") or "unknown"),
                 "max_output_tokens": max_output_tokens,
@@ -8121,6 +8172,56 @@ class AgentService:
             operation_journal=store,
             loop_guard=ToolLoopGuard(),
         )
+        from .agent_environment import (
+            DEFAULT_AGENT_ENV_ID,
+            AgentEnvironment,
+            build_agent_runtime_overlay,
+            resolve_endpoint_for_agent,
+        )
+        session_ctx = session.get("context") if isinstance(session, Mapping) else None
+        custom_agent_id = (
+            str(session_ctx.get("custom_agent_id") or "").strip()
+            if isinstance(session_ctx, Mapping)
+            else ""
+        )
+        ext_policy: dict[str, Any] | None = None
+        active_env: Any = None
+        active_agent_record: dict[str, Any] | None = None
+        if custom_agent_id:
+            from .agent_simulations import simulation_store_for_runtime
+
+            sim_store = simulation_store_for_runtime()
+            custom_agent = sim_store.get_agent(project_id, custom_agent_id)
+            if custom_agent is not None:
+                if custom_agent.get("enabled") is False:
+                    raise StoryStateError(f"custom agent is disabled: {custom_agent_id}")
+                raw_notes_root = getattr(context, "notes_root", None)
+                active_env = AgentEnvironment(
+                    Path(raw_notes_root) if raw_notes_root else sim_store.path.parent,
+                    custom_agent_id,
+                )
+                active_env.ensure_initialized(custom_agent)
+                active_agent_record = dict(custom_agent)
+                ext_policy = active_env.read_extensions()
+        else:
+            raw_notes_root = getattr(context, "notes_root", None)
+            if raw_notes_root:
+                default_env = AgentEnvironment(Path(raw_notes_root), DEFAULT_AGENT_ENV_ID)
+                if (
+                    default_env.extensions_path.is_file()
+                    or default_env.profile_path.is_file()
+                    or default_env.soul_path.is_file()
+                    or default_env.facts_path.is_file()
+                ):
+                    active_env = default_env
+                    if default_env.extensions_path.is_file():
+                        ext_policy = default_env.read_extensions()
+                    active_agent_record = default_env.read_profile()
+        # Apply custom-agent authorization mode BEFORE computing visible tools or child_delegator.
+        if active_env is not None and active_agent_record is not None:
+            agent_approval = str(active_agent_record.get("approval_mode") or "inherit").strip().lower()
+            if agent_approval in {"ask", "auto", "full"}:
+                context = replace(context, authorization_mode=agent_approval)
         registry = self.registry_factory()
         visible_tool_names = frozenset(
             definition.name
@@ -8184,41 +8285,186 @@ class AgentService:
                 parent_remaining_budget=parent_remaining_budget,
             ),
         )
+        effective_instructions_for = instructions_for
+        effective_stream_settings = dict(attempt.get("config") or {})
+        effective_provider = provider
+        effective_model = model
+        effective_context_window = context_window
+        effective_output_tokens = request_output_tokens
+        effective_max_turns = DEFAULT_REQUEST_LIMIT
+        effective_deadline_seconds = self.agent_run_deadline_seconds
+        custom_endpoint_override: dict[str, Any] | None = None
+        if active_env is not None and active_agent_record is not None:
+            is_default_record = bool(active_agent_record.get("is_default")) or not custom_agent_id
+            overlay = build_agent_runtime_overlay(
+                active_env,
+                agent_record=active_agent_record,
+                skip_working_memory=is_default_record,
+            )
+            if overlay:
+                _base_instructions_for = instructions_for
+
+                def _custom_agent_instructions_for(ctx: Any, plan: Any = None, _overlay: str = overlay) -> str:
+                    return _base_instructions_for(ctx, plan, agent_overlay=_overlay)
+
+                effective_instructions_for = _custom_agent_instructions_for
+
+            agent_max_tokens = active_agent_record.get("max_output_tokens")
+            agent_model_profile = (
+                active_agent_record.get("model_profile")
+                if isinstance(active_agent_record.get("model_profile"), Mapping)
+                else {}
+            )
+            profile_max_tokens = agent_model_profile.get("max_output_tokens") or agent_max_tokens
+            if isinstance(profile_max_tokens, int) and profile_max_tokens > 0:
+                effective_output_tokens = (
+                    min(request_output_tokens, profile_max_tokens)
+                    if request_output_tokens is not None
+                    else profile_max_tokens
+                )
+            agent_deadline = active_agent_record.get("run_deadline_seconds")
+            if isinstance(agent_deadline, int) and agent_deadline > 0:
+                effective_deadline_seconds = min(
+                    float(effective_deadline_seconds) if effective_deadline_seconds else float(agent_deadline),
+                    float(agent_deadline),
+                )
+            agent_max_req = active_agent_record.get("max_requests")
+            if not is_default_record and isinstance(agent_max_req, int) and agent_max_req > 0:
+                effective_max_turns = min(DEFAULT_REQUEST_LIMIT, agent_max_req)
+
+            agent_provider_route = str(active_agent_record.get("provider_route") or "").strip()
+            agent_model_override = str(active_agent_record.get("model") or "").strip()
+            has_model_profile_override = any(
+                agent_model_profile.get(k) not in (None, "", [])
+                for k in ("reasoning_effort", "context_window_override", "max_output_tokens", "temperature", "top_p", "timeout_seconds")
+            )
+            if (agent_provider_route or agent_model_override or has_model_profile_override) and self.stream_fn_factory is None:
+                resolved_ep = resolve_endpoint_for_agent(
+                    store.story_store,
+                    provider_route=agent_provider_route,
+                    model=agent_model_override,
+                    model_profile=agent_model_profile,
+                )
+                effective_provider = resolved_ep["provider"]
+                effective_model = resolved_ep["model"]
+                if resolved_ep.get("context_window"):
+                    effective_context_window = int(resolved_ep["context_window"])
+                if resolved_ep.get("max_output_tokens"):
+                    ep_out = int(resolved_ep["max_output_tokens"])
+                    effective_output_tokens = (
+                        min(effective_output_tokens, ep_out)
+                        if effective_output_tokens is not None
+                        else ep_out
+                    )
+                if resolved_ep.get("reasoning_effort"):
+                    effective_stream_settings["reasoning_effort"] = resolved_ep["reasoning_effort"]
+                custom_endpoint_override = resolved_ep
+
+        if ext_policy is not None and active_env is not None:
+            next_snapshot = dict(context.context_snapshot) if isinstance(context.context_snapshot, Mapping) else {}
+            next_snapshot["_agent_skills_mode"] = ext_policy["skills_mode"]
+            next_snapshot["_agent_enabled_skills"] = list(ext_policy["enabled_skills"])
+            next_snapshot["_agent_disabled_skills"] = list(ext_policy["disabled_skills"])
+            kept_defs = []
+            dropped_plugin_tool = False
+            for definition in registry.definitions():
+                binding = getattr(definition, "binding_metadata", None)
+                plugin_id = str(binding.get("plugin_id") or "").strip() if isinstance(binding, Mapping) else ""
+                if (
+                    definition.category == "plugin"
+                    and plugin_id
+                    and not active_env.is_plugin_enabled(
+                        plugin_id,
+                        global_enabled=True,
+                        policy=ext_policy,
+                    )
+                ):
+                    dropped_plugin_tool = True
+                    continue
+                kept_defs.append(definition)
+            if dropped_plugin_tool:
+                registry = AgentToolRegistry(kept_defs)
+                filtered_visible = frozenset(
+                    definition.name
+                    for definition in registry.definitions()
+                    if definition.model_visible
+                    or (
+                        definition.name == "run_bash"
+                        and decide_tool_authorization(definition, context.authorization_mode).allowed
+                        and normalize_authorization_mode(context.authorization_mode) == "full"
+                    )
+                )
+                context = replace(
+                    context,
+                    context_snapshot=next_snapshot,
+                    available_tool_names=filtered_visible,
+                )
+            else:
+                context = replace(context, context_snapshot=next_snapshot)
+
+        if custom_endpoint_override is not None:
+            resolved_stream_fn = OpenAICompatStreamFn(
+                base_url=custom_endpoint_override["base_url"],
+                provider=custom_endpoint_override["provider"],
+                endpoint_kind=custom_endpoint_override["endpoint_kind"],
+                model_name=custom_endpoint_override["model"],
+                api_key=custom_endpoint_override["api_key"],
+                timeout_seconds=float(custom_endpoint_override["timeout_seconds"] or 30.0),
+                header_builder=lambda _payload: agent_wire_headers(
+                    custom_endpoint_override["provider"],
+                    session_id,
+                    project_id,
+                ),
+                session_id=session_id,
+                text_delta_batch_chars=ASSISTANT_DELTA_BATCH_CHARS,
+                text_delta_batch_max_wait_seconds=ASSISTANT_DELTA_BATCH_MAX_WAIT_SECONDS,
+                context_policy_options=effective_stream_settings.get("context_policy_options"),
+                temperature=custom_endpoint_override.get("temperature"),
+                top_p=custom_endpoint_override.get("top_p"),
+                reasoning_effort_override=(
+                    str(custom_endpoint_override.get("reasoning_effort"))
+                    if custom_endpoint_override.get("reasoning_effort")
+                    else None
+                ),
+            )
+        else:
+            resolved_stream_fn = self._core_stream_fn(
+                store.story_store,
+                effective_stream_settings,
+                provider=effective_provider,
+                model=effective_model,
+                session_id=session_id,
+                project_id=project_id,
+            )
+
         harness: Any = CoreHarness(
             registry,
             stream_fn=self._budgeted_stream_fn(
-                self._core_stream_fn(
-                    store.story_store,
-                    dict(attempt.get("config") or {}),
-                    provider=provider,
-                    model=model,
-                    session_id=session_id,
-                    project_id=project_id,
-                ),
+                resolved_stream_fn,
                 # 父自身（含重试/恢复）的每一次真实请求都从根余额里预留；额度用尽时明确失败，
                 # 而不是刷一次免费收尾调用。
                 budget_guard,
             ),
             # 授权措辞、记忆块、Skill 索引只有 `agent_harness.instructions_for` 这一份实现，
             # core 引擎用它而不是再写一套 —— 换引擎不许换指令。
-            instructions_for=instructions_for,
+            instructions_for=effective_instructions_for,
             # 适配器使用上下文预算算出的输出额度，而不是把整个窗口剩余量当作生成目标。
             model=Model(
-                id=str((attempt.get("config") or {}).get("model") or model or ""),
-                provider=str((attempt.get("config") or {}).get("provider") or ""),
-                context_window=context_window,
-                max_output_tokens=request_output_tokens,
+                id=str(effective_model or effective_stream_settings.get("model") or ""),
+                provider=str(effective_provider or effective_stream_settings.get("provider") or ""),
+                context_window=effective_context_window,
+                max_output_tokens=effective_output_tokens,
             ),
             # 轮数上限跟着引擎换了个落点，但没消失：旧引擎是 `UsageLimits(request=48)`，
             # core 是 `AgentLoopConfig.max_turns`。不递进去就是无界循环（`max_turns` 默认 None）。
-            max_turns=DEFAULT_REQUEST_LIMIT,
+            max_turns=effective_max_turns,
             routing_mode=routing_mode,
             routing_strategy=routing_strategy,
             semantic_router=semantic_router,
             semantic_priority=semantic_priority,
             on_tool_batch_complete=persist_runtime_tool_batch,
             context_projector=runtime_context_projector,
-            run_deadline_seconds=self.agent_run_deadline_seconds,
+            run_deadline_seconds=effective_deadline_seconds,
         )
         return session, attempt, history, context, registry, harness, resume_prompt, compression_restore_history
 
@@ -9027,7 +9273,11 @@ class AgentService:
                 payload={
                     "code": code,
                     "message": message,
-                    "retryable": False if terminal_status == "outcome_unknown" else code not in {"invalid_model_output"},
+                    "retryable": (
+                        False
+                        if terminal_status == "outcome_unknown"
+                        else code not in {"invalid_model_output", "agent_state_conflict"}
+                    ),
                     "partial_text": partial_text[:MAX_ASSISTANT_OUTPUT_CHARS] if has_partial_text else None,
                     "degraded": code in degraded_codes,
                 },
@@ -9318,6 +9568,13 @@ class AgentService:
                 durable_context["mcp_attachment"] = external_report
             durable_context["recovery_source_snapshot"] = recovery_source_snapshot
             durable_context["recovery_artifact_spec"] = frozen_artifact_spec
+            if (
+                "_frozen_instruction_prompts" not in durable_context
+                and isinstance(context.context_snapshot.get("_frozen_instruction_prompts"), Mapping)
+            ):
+                durable_context["_frozen_instruction_prompts"] = dict(
+                    context.context_snapshot["_frozen_instruction_prompts"]
+                )
             turn = store.update_turn(
                 turn_id,
                 context=durable_context,
@@ -9571,6 +9828,13 @@ class AgentService:
             return "invalid_model_output", "模型返回格式无效，未生成可确认的回答。"
         if isinstance(exc, (ConnectionError, TimeoutError)):
             return "provider_unavailable", "模型服务连接失败，请检查模型配置。"
+        if isinstance(exc, AgentConflict):
+            # Durable-state/checkpoint conflicts are local control-flow failures,
+            # not upstream HTTP 409 responses from the model provider.
+            return (
+                "agent_state_conflict",
+                "任务恢复或执行时发现记录冲突：" + redact_secrets(str(exc))[:600],
+            )
         if isinstance(exc, HarnessRuntimeMismatch):
             # 2026-11-24 harness 连接层审计 P1：这是**部署错误**，不是「模型说胡话」。
             # 诊断消息写了装了什么、要求什么、缺哪项、怎么修 —— 原样落库，
@@ -9594,6 +9858,8 @@ class AgentService:
         """
 
         code, message = AgentService._safe_failure(exc)
+        if isinstance(exc, AgentConflict):
+            return code, message
         safe_parts: list[str] = []
 
         def safe_identifier(value: Any) -> str:

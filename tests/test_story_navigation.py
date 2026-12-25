@@ -302,12 +302,14 @@ def test_a_lazily_created_project_table_cannot_stay_off_the_backup_inventory():
 
     counted = set(story_backup.counted_table_names())
     excluded = set(story_backup.BACKUP_EXCLUSIONS)
-    # Agent rows have their own agent.sqlite3 backup contract, while knowledge
-    # index/migration rows live in the rebuildable knowledge.sqlite3 domain.
+    # Agent rows have their own agent.sqlite3 backup contract, knowledge
+    # index/migration rows live in the rebuildable knowledge.sqlite3 domain,
+    # and experimental multi-agent rows live in simulations.sqlite3.
     separate_database_tables = {
         table
         for table in project_scoped
-        if table.startswith(("agent_", "agent_v2_", "knowledge_"))
+        if table.startswith(("agent_", "agent_v2_", "knowledge_", "story_simulation_"))
+        or table == "story_custom_agents"
     }
     unregistered = sorted(project_scoped - counted - excluded - separate_database_tables)
     assert not unregistered, (

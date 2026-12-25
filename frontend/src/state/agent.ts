@@ -221,7 +221,12 @@ interface AgentState {
   ) => Promise<ActionOutcome>;
 
   createAndOpen: (projectId: string, title: string, chapterId?: string | null) => Promise<string | null>;
-  createSession: (projectId: string, title: string, chapterId?: string | null) => Promise<string | null>;
+  createSession: (
+    projectId: string,
+    title: string,
+    chapterId?: string | null,
+    context?: Record<string, unknown>,
+  ) => Promise<string | null>;
   renameSession: (projectId: string, sessionId: string, title: string) => Promise<'ok' | 'conflict' | 'failed'>;
   setArchived: (projectId: string, sessionId: string, archived: boolean) => Promise<'ok' | 'running' | 'conflict' | 'failed'>;
   deleteSession: (projectId: string, sessionId: string) => Promise<'ok' | 'not-found' | 'not-archived' | 'running' | 'conflict' | 'failed'>;
@@ -271,9 +276,18 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     set({ sessions: next });
   }
 
-  async function createSessionRow(projectId: string, title: string, chapterId?: string | null) {
+  async function createSessionRow(
+    projectId: string,
+    title: string,
+    chapterId?: string | null,
+    context?: Record<string, unknown>,
+  ) {
     const generation = get().generation;
-    const result = await createAgentSession(projectId, { title, ...(chapterId ? { chapterId } : {}) });
+    const result = await createAgentSession(projectId, {
+      title,
+      ...(chapterId ? { chapterId } : {}),
+      ...(context && Object.keys(context).length ? { context } : {}),
+    });
     const activeProjectId = get().projectId;
     if (get().generation !== generation || (activeProjectId !== null && activeProjectId !== projectId)) return null;
     if (result.kind !== 'ok') {
@@ -967,7 +981,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       return 'ok';
     },
 
-    createSession: (projectId, title, chapterId) => createSessionRow(projectId, title, chapterId),
+    createSession: (projectId, title, chapterId, context) => createSessionRow(projectId, title, chapterId, context),
 
     createAndOpen: async (projectId, title, chapterId) => {
       const generation = get().generation;

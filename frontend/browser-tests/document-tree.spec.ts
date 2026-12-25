@@ -112,7 +112,7 @@ test('creating a folder, importing a file and opening it all reach the server', 
   await row.click();
   // T11 replaced the textarea with CodeMirror: the draft is text content now.
   await expect(page.getByRole('textbox', { name: '文档正文' })).toHaveText(new RegExp(`导入-${stamp}`));
-  await expect(page.getByRole('list', { name: '已打开文档' }).getByRole('button', { name: `导入-${stamp}（导入-${stamp}.md）`, exact: true })).toBeVisible();
+  await expect(page.getByRole('tablist', { name: '已打开文档' }).getByRole('tab', { name: `导入-${stamp}（导入-${stamp}.md）`, exact: true })).toBeVisible();
 
   // Move it into the folder through the same call the menu's item makes, then prove the
   // tree reads the new path back instead of keeping the row it had.
