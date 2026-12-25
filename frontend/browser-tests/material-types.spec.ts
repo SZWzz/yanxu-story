@@ -214,6 +214,8 @@ test('D 阶段全链路：建类型→条目→数字0与文本→改名→模�
       revision_id: string;
     };
 
+  const expandExt = page.getByRole('button', { name: '展开扩展属性' });
+  if (await expandExt.isVisible()) await expandExt.click();
   await expect(page.getByRole('button', { name: '收起扩展属性' })).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('button', { name: '编辑扩展属性' }).click();
   await page.getByRole('button', { name: '新建属性' }).click();
@@ -343,6 +345,8 @@ test('D 阶段全链路：建类型→条目→数字0与文本→改名→模�
   await expect(search).toBeVisible();
   await search.fill(entryName);
   await page.getByRole('treeitem', { name: entryName, exact: true }).click();
+  const expandExtAgain = page.getByRole('button', { name: '展开扩展属性' });
+  if (await expandExtAgain.isVisible()) await expandExtAgain.click();
   await expect(page.getByRole('button', { name: '收起扩展属性' })).toHaveAttribute('aria-expanded', 'true');
   await expect(page.getByTestId(`material-field-value-${numberField?.id}`)).toContainText('0');
 

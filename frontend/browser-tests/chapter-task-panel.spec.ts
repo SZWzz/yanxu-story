@@ -63,7 +63,8 @@ test('章节任务按需显示当前目标，模型未配置时仍可打开文�
   await page.getByRole('button', { name: '收起文稿工作区' }).click();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  // 面板开着就一直在（菜单点完自己收起，所以这里不再去点那颗入口）。
+  // 从全屏文稿返回会重新挂载 AgentWorkspace/Composer（本地 chapterOpen 复位），重新打开面板验证 390px 布局与键盘焦点。
+  await chooseComposerCommand(page, '本章任务详情');
   await expect(panel).toBeVisible();
   const dimensions = await page.evaluate(() => ({
     viewport: window.innerWidth,
@@ -73,9 +74,10 @@ test('章节任务按需显示当前目标，模型未配置时仍可打开文�
   expect(dimensions.document).toBeLessThanOrEqual(dimensions.viewport);
   expect(dimensions.panel).toBeLessThanOrEqual(dimensions.viewport);
 
-  // 键盘够得着面板里的第一个控件：从面板自己开始 Tab，不写死步数。
+  // 键盘够得着面板里的第一个控件：等章节清单就绪后再从面板自己开始 Tab，不写死步数。
   const chapterSelect = page.getByRole('combobox', { name: '选择章节' });
-  await panel.focus().catch(() => {});
+  await expect(chapterSelect).toBeEnabled();
+  await panel.focus();
   let reached = false;
   for (let step = 0; step < 4 && !reached; step += 1) {
     await page.keyboard.press('Tab');

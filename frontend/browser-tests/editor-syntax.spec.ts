@@ -33,7 +33,7 @@ test('语法主题记号：标记退淡、正文唯一主角、accent 只给链�
 
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto('/');
-  await page.getByRole('button', { name: '打开文稿' }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
   await page.getByRole('button', { name: '刷新', exact: true }).click();
   await page.getByRole('treeitem', { name: new RegExp(path.slice(0, 6)) }).click();
   const content = page.locator('.cm-content');

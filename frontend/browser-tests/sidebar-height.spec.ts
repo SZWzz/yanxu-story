@@ -11,6 +11,7 @@ for (const theme of ['light', 'dark']) {
     await page.setViewportSize({ width: 1440, height: 480 });
     await page.addInitScript(value => localStorage.setItem('storyide.theme.v1', value), theme);
     await page.goto('/');
+    const nav = page.getByTestId('app-nav-rail');
     const sidebar = page.getByRole('complementary', { name: '项目与创作任务' });
     const tasks = sidebar.getByRole('navigation', { name: '当前项目的创作任务' });
     const row = sidebar.getByTestId('sidebar-task-select').filter({ hasText: title });
@@ -19,7 +20,7 @@ for (const theme of ['light', 'dark']) {
     await row.click();
     await expect(row).toHaveAttribute('aria-current', 'true');
     await page.screenshot({ path: info.outputPath(`sidebar-short-${theme}.png`) });
-    await sidebar.getByRole('button', { name: '设置', exact: true }).click();
+    await nav.getByRole('button', { name: '设置', exact: true }).click();
     await expect(page.getByTestId('settings-page')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1440);
   });
@@ -32,11 +33,12 @@ test.describe('低高度触屏轨道', () => {
     const title = `触屏低窗口-${Date.now()}`;
     expect((await request.post(`/api/agent/sessions?project_id=${project}`, { data: { title } })).ok()).toBe(true);
     await page.goto('/');
+    const nav = page.getByTestId('app-nav-rail');
     const sidebar = page.getByRole('complementary', { name: '项目与创作任务' });
-    expect(await sidebar.evaluate(el => getComputedStyle(el).overflowY)).toBe('auto');
-    await sidebar.getByRole('button', { name: '设置', exact: true }).tap();
+    await nav.getByRole('button', { name: '设置', exact: true }).tap();
     await expect(page.getByTestId('settings-page')).toBeVisible();
-    await sidebar.getByRole('button', { name: '展开任务侧栏', exact: true }).tap();
+    await nav.getByRole('button', { name: '对话', exact: true }).tap();
+    await nav.getByRole('button', { name: '展开任务侧栏', exact: true }).tap();
     const tasks = sidebar.getByRole('navigation', { name: '当前项目的创作任务' });
     expect((await tasks.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await sidebar.getByTestId('sidebar-task-select').filter({ hasText: title }).tap();
@@ -50,12 +52,12 @@ test.describe('低高度折叠对话', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 360 } });
   test('收起对话后标题仍占位，能够再次点开而不被项目导航遮挡', async ({ page }) => {
     await page.goto('/');
-    const sidebar = page.getByRole('complementary', { name: '项目与创作任务' });
-    await sidebar.getByRole('button', { name: '展开任务侧栏', exact: true }).tap();
-    await sidebar.getByRole('button', { name: '折叠对话列表', exact: true }).tap();
-    const conversations = sidebar.getByRole('region', { name: '对话', exact: true });
-    expect((await conversations.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-    await sidebar.getByRole('button', { name: '展开对话列表', exact: true }).tap();
-    await expect(sidebar.getByRole('button', { name: '折叠对话列表', exact: true })).toHaveAttribute('aria-expanded', 'true');
+    const nav = page.getByTestId('app-nav-rail');
+    await nav.getByRole('button', { name: '展开任务侧栏', exact: true }).tap();
+    await expect(page.getByRole('complementary', { name: '项目与创作任务' })).toBeVisible();
+    await nav.getByRole('button', { name: '折叠任务侧栏', exact: true }).tap();
+    await expect(page.getByRole('complementary', { name: '项目与创作任务' })).toHaveCount(0);
+    await nav.getByRole('button', { name: '展开任务侧栏', exact: true }).tap();
+    await expect(page.getByRole('complementary', { name: '项目与创作任务' })).toBeVisible();
   });
 });

@@ -180,9 +180,10 @@ export function AppNavRail({
     <aside
       data-testid="app-nav-rail"
       data-rail-compact={compact ? 'true' : 'false'}
+      data-theme-frame="theme-v2-canvas"
       aria-label="全局导航"
       className={cn(
-        'flex h-full shrink-0 flex-col border-r border-line bg-canvas text-ink select-none',
+        'relative z-30 flex h-full shrink-0 flex-col border-r border-line bg-canvas text-ink select-none',
         compact ? 'w-12 items-center px-1 py-3' : 'w-[156px] px-2 py-3',
       )}
     >

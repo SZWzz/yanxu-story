@@ -1,8 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 
 async function palette(page: Page) {
-  return page.locator('aside[aria-label="项目与创作任务"]').evaluate((aside) => {
-    const rail = aside.parentElement!;
+  return page.getByTestId('app-nav-rail').evaluate((aside) => {
+    const rail = aside;
     const style = getComputedStyle(aside);
     return {
       background: style.backgroundColor,
@@ -23,15 +23,9 @@ for (const theme of ['light', 'dark'] as const) {
         ? { width: 390, height: 844 } : { width: 1440, height: 900 });
       await page.addInitScript((value) => localStorage.setItem('storyide.theme.v1', value), theme);
       await page.goto('/');
-      const aside = page.locator('aside[aria-label="项目与创作任务"]');
-      await expect(aside).toBeVisible();
-      async function revealRail() {
-        if (layout === 'drawer' && await page.getByRole('button', { name: '展开任务侧栏' }).isVisible()) {
-          await page.getByRole('button', { name: '展开任务侧栏' }).click();
-        }
-      }
-      await revealRail();
-      if (layout === 'collapsed') await aside.getByRole('button', { name: '折叠任务侧栏' }).click();
+      const nav = page.getByTestId('app-nav-rail');
+      await expect(nav).toBeVisible();
+      if (layout === 'collapsed') await nav.getByRole('button', { name: '折叠任务侧栏' }).click();
       // Let the width/shadow transition finish before collecting the baseline.
       await page.waitForTimeout(300);
       const baseline = await palette(page);
@@ -46,10 +40,8 @@ for (const theme of ['light', 'dark'] as const) {
         ['设置', '[data-testid="settings-page"]'],
         ['首页', '[data-testid="agent-workspace"]'],
       ]) {
-        await revealRail();
-        await aside.getByRole('button', { name: label, exact: true }).click();
+        await nav.getByRole('button', { name: label, exact: true }).click();
         if (label !== '首页') await expect(page.locator(target)).toBeVisible();
-        await revealRail();
         await expect.poll(() => palette(page), { message: `${label} 改变了侧栏颜色` }).toEqual(baseline);
         if (label === '交付') await page.screenshot({ path: testInfo.outputPath('sidebar-delivery.png') });
       }

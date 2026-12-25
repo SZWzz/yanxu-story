@@ -49,6 +49,7 @@ export default function ModelPickerPopover({
           isNonModal
           placement="top end"
           offset={8}
+          containerPadding={8}
           className="z-[70] w-fit max-w-[calc(100vw-16px)] max-h-[calc(100dvh-16px)] overflow-visible rounded-none bg-transparent p-0 text-ink shadow-none"
         >
           <Popover.Dialog className="max-h-[calc(100dvh-16px)] p-0 outline-none">

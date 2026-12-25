@@ -116,7 +116,7 @@ async function revealManuscriptTree(page: import('@playwright/test').Page) {
 }
 
 async function openManuscriptTree(page: import('@playwright/test').Page) {
-  await page.getByRole('button', { name: '打开文稿' }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
   await revealManuscriptTree(page);
 }
 
@@ -131,7 +131,7 @@ test.describe('T20 性能门禁（§10.3）', () => {
     await page.setViewportSize({ width: 1600, height: 900 });
     const loadStart = Date.now();
     await page.goto(`${ORIGIN}/`);
-    await page.getByRole('button', { name: '打开文稿' }).click();
+    await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
     const tree = page.getByRole('tree', { name: '项目文件' });
     await expect(tree).toBeVisible();
     await expect(page.getByRole('treeitem').first()).toBeVisible();

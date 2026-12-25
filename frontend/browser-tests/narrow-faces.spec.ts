@@ -71,9 +71,9 @@ test('390px 的长任务名：名字收着，输入区与发送键仍然点得�
 
   // 名字本身收着而不是撑破：标题那一行不许把视口撑宽（上面那条横溢判据已证），
   // 也不许把发送键顶出视野 —— 量的就是上面那三行几何数字。
-  // 390px 那一档轨道已经折成 36px 图标条（Figma 201/202），长名字这一屏出现在**中栏标题**上，
+  // 390px 下轨道已折成图标条，长名字这一屏出现在**中栏当前标签**上，
   // 所以量的是它；轨道里的截断由桌面宽度的用例覆盖。
-  const heading = page.getByRole('heading', { name: new RegExp(title.slice(0, 12)) });
+  const heading = page.getByRole('tab', { name: new RegExp(title.slice(0, 12)), selected: true });
   const headingWidth = await heading.evaluate((node) => Math.round(node.getBoundingClientRect().width));
   expect(headingWidth).toBeLessThanOrEqual(390);
 });
@@ -139,7 +139,7 @@ test('长文件名收在树里，不遮挡工具栏的主要动作', async ({ pa
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
-  await page.getByRole('button', { name: '打开文稿' }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
   // UI-05：390px 默认正文优先，文件树改按需覆盖；仍然可达，只是不再并排挤占正文。
   const dock = page.getByRole('region', { name: '文稿工作区' });
   await dock.getByRole('button', { name: '展开草稿树' }).click();
@@ -176,7 +176,7 @@ test('危险操作说出的是话而不是颜色，目录那一笔还要先算�
   }
 
   await page.goto('/');
-  await page.getByRole('button', { name: '打开文稿' }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
   await expect(page.getByRole('tree', { name: '项目文件' })).toBeVisible();
   await page.getByRole('button', { name: '刷新', exact: true }).click();
 

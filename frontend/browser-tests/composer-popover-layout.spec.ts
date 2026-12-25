@@ -38,15 +38,15 @@ for (const [width, theme] of [[732, 'light'], [732, 'dark'], [390, 'light'], [39
         expect(Math.abs(title.x - desc.x)).toBeLessThanOrEqual(1);
         expect(desc.y - title.y - title.height).toBeGreaterThanOrEqual(2);
         expect(desc.y - title.y - title.height).toBeLessThanOrEqual(8);
-        expect(await hint.evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(13);
+        expect(await hint.evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(14);
         await expect(dialog.getByRole('searchbox', { name: '搜索人物视角' })).toBeFocused();
       } else {
         const intro = dialog.getByText('这些资料会和消息一起发给 Agent，帮助它了解故事背景。', { exact: true });
-        expect(await intro.evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(13);
+        expect(await intro.evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(14);
         const control = dialog.getByTestId('reference-progress-story');
-        expect(await control.locator('[data-slot="select-value"]').evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(13);
+        expect(await control.locator('[data-slot="select-value"]').evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(14);
         const label = dialog.locator('[data-slot="label"]').filter({ hasText: '故事进度' });
-        expect(await label.evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(13);
+        expect(await label.evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(14);
         const a = (await label.boundingBox())!, b = (await control.boundingBox())!;
         expect(Math.abs(a.x - b.x)).toBeLessThanOrEqual(1);
         expect(b.y - a.y - a.height).toBeGreaterThanOrEqual(2);
@@ -55,7 +55,7 @@ for (const [width, theme] of [[732, 'light'], [732, 'dark'], [390, 'light'], [39
         await expect(list.getByRole('option', { name: '不限定故事进度' })).toBeVisible();
         const optionsBox = (await list.boundingBox())!;
         expect(optionsBox.x).toBeGreaterThanOrEqual(0); expect(optionsBox.x + optionsBox.width).toBeLessThanOrEqual(width);
-        expect(await list.getByRole('option', { name: '不限定故事进度' }).evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(13);
+        expect(await list.getByRole('option', { name: '不限定故事进度' }).evaluate(e => parseFloat(getComputedStyle(e).fontSize))).toBe(14);
         await page.keyboard.press('Escape'); await expect(list).toBeHidden();
         await expect(dialog).toBeVisible();
       }

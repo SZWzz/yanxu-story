@@ -119,7 +119,10 @@ test('Agent 模型选择器在窄视口使用 Popover 列表并保留草稿、�
       viewportHeight - listBounds!.height - 8,
     ),
   );
-  expect(Math.abs(listBounds!.y - expectedListTop)).toBeLessThanOrEqual(12);
+  expect(
+    Math.abs(listBounds!.y - expectedListTop),
+    `list=${JSON.stringify(listBounds)} trigger=${JSON.stringify(triggerBounds)} expectedTop=${expectedListTop} vh=${viewportHeight}`,
+  ).toBeLessThanOrEqual(12);
   await detailPane.hover();
   // Cross the leave delay to verify the pointer can stay in the flyout itself.
   await page.waitForTimeout(240);
@@ -140,8 +143,8 @@ test('Agent 模型选择器在窄视口使用 Popover 列表并保留草稿、�
   await expect(currentModel).toBeVisible();
   await expect.poll(async () => {
     const bounds = await pickerSurface.boundingBox();
-    return bounds ? bounds.x + bounds.width : Number.POSITIVE_INFINITY;
-  }).toBeLessThanOrEqual(390);
+    return Boolean(bounds && bounds.x + bounds.width <= 390 && bounds.y >= 0 && bounds.y + bounds.height <= 844);
+  }).toBe(true);
   const narrowBounds = await pickerSurface.boundingBox();
   const narrowDetailBounds = await detailPane.boundingBox();
   expect(narrowBounds).not.toBeNull();
@@ -220,6 +223,9 @@ test('模型选择器的推理强度单选有明确的选中指示', async ({ pa
   const dialog = page.getByRole('dialog', { name: '选择模型' });
   await expect(dialog).toBeVisible();
   const row = dialog.getByRole('option', { name: 'stub-writer' });
+  await expect(row).toBeVisible();
+  await expect(dialog.getByRole('status')).not.toHaveText('正在读取…');
+  await page.mouse.move(0, 0);
   await row.hover();
   const detail = dialog.getByRole('region', { name: 'stub-writer 的思考设置' });
   await expect(detail).toBeVisible();
@@ -339,6 +345,7 @@ test('Agent 参考进度在窄视口保留空值语义、草稿并关闭后回�
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto(`${backend.origin}/`);
+  await expect(page.getByTestId('workspace-status')).toBeVisible();
   const prompt = page.getByRole('textbox', { name: '创作要求' });
   await page.getByRole('complementary', { name: '项目与创作任务' })
     .getByRole('button', { name: /新建(对话|创作任务|任务)/ }).click();
@@ -406,11 +413,15 @@ async function startRewrite(page: import('@playwright/test').Page, stamp: string
 
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto(`${backend.origin}/`);
-  await page.getByRole('button', { name: '打开文稿', exact: true }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
   const row = page.locator(`[role="treeitem"][data-path=${JSON.stringify(path)}]`);
   await page.getByRole('button', { name: '刷新', exact: true }).click();
   await expect(row).toBeVisible();
   await row.click();
+  const returnToTask = page.getByRole('button', { name: '返回任务', exact: true });
+  if (await returnToTask.isVisible().catch(() => false)) {
+    await returnToTask.click();
+  }
   const editor = page.getByRole('textbox', { name: '文档正文' });
   await expect(editor).toBeVisible();
 

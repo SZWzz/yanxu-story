@@ -23,7 +23,7 @@ test('深色首页Logo在冷启动、异步工作面返回和主题切换后保�
   await expectLoadedLogo(dark);
   await expect(light).toBeHidden();
   await page.screenshot({ path: info.outputPath('dark-logo-cold-start.png') });
-  const aside = page.locator('aside[aria-label="项目与创作任务"]');
+  const nav = page.getByTestId('app-nav-rail');
   for (const [label, ready] of [
     ['故事资料', '[data-testid="story-panel"]'],
     ['蓝图', '[data-testid="blueprint-workspace"]'],
@@ -31,9 +31,9 @@ test('深色首页Logo在冷启动、异步工作面返回和主题切换后保�
     ['设置', '[data-testid="settings-page"]'],
     ['文稿', '[aria-label="文稿工作区"]'],
   ]) {
-    await aside.getByRole('button', { name: label, exact: true }).click();
+    await nav.getByRole('button', { name: label, exact: true }).click();
     await expect(page.locator(ready)).toBeVisible();
-    await aside.getByRole('button', { name: '首页', exact: true }).click();
+    await nav.getByRole('button', { name: '首页', exact: true }).click();
     await expectLoadedLogo(dark);
     await expect(light).toBeHidden();
   }

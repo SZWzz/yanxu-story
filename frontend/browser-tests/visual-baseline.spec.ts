@@ -12,10 +12,14 @@ async function openWorkspace(page: Page, theme: 'light' | 'dark') {
 async function appearance(control: Locator) {
   return control.evaluate((node) => {
     const css = getComputedStyle(node);
+    const shadow = css.boxShadow;
+    const normalizedShadow = shadow === 'none' || shadow.split(/,(?![^(]*\))/).every((part) => /rgba\(\s*\d+,\s*\d+,\s*\d+,\s*0(?:\.0+)?\s*\)/.test(part))
+      ? 'none'
+      : shadow;
     return {
       background: css.backgroundColor, border: css.borderTopColor,
       width: css.borderTopWidth, radius: css.borderTopLeftRadius,
-      font: css.fontSize, shadow: css.boxShadow,
+      font: css.fontSize, shadow: normalizedShadow,
     };
   });
 }
@@ -31,12 +35,11 @@ for (const theme of ['light', 'dark'] as const) {
       ctx.fillRect(0, 0, 1, 1);
       return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3);
     });
-    // Ink teal is restrained and close to the logo, rather than saturated blue.
-    expect(accent[1] - accent[0]).toBeGreaterThan(15);
-    expect(Math.abs(accent[1] - accent[2])).toBeLessThan(40);
+    // 当前主题是 Palette A（紫蓝 #5757C3），强调色不是中性灰，主按钮对比度仍须达标。
+    expect(Math.max(...accent) - Math.min(...accent)).toBeGreaterThan(20);
     await page.screenshot({ path: info.outputPath(`home-${theme}.png`) });
 
-    const aside = page.locator('aside[aria-label="项目与创作任务"]');
+    const aside = page.getByTestId('app-nav-rail');
     for (const [label, target] of [
       ['故事资料', '[data-testid="story-panel"]'],
       ['图谱', '[aria-label="图谱工作面"]'],
@@ -51,7 +54,9 @@ for (const theme of ['light', 'dark'] as const) {
     await aside.getByRole('button', { name: '设置', exact: true }).click();
     const settings = page.getByTestId('settings-page');
     await expect(settings).toBeVisible();
-    const save = settings.getByRole('button', { name: '保存', exact: true });
+    await settings.getByRole('button', { name: /配置更多供应商/ }).click();
+    await settings.getByTestId('shared-provider-pool').getByRole('button', { name: /OpenAI/i }).first().click();
+    const save = settings.getByRole('button', { name: '保存供应商配置', exact: true });
     expectAccessibleContrast(await measureContrast(save), `${theme} 保存主动作`);
     await expect(save).toHaveCSS('border-radius', '8px');
     await page.screenshot({ path: info.outputPath(`settings-${theme}.png`) });
@@ -72,9 +77,9 @@ for (const theme of ['light', 'dark'] as const) {
     const baseline = await appearance(input);
     expect(baseline.width).toBe('1px');
     expect(baseline.radius).toBe('8px');
-    expect(baseline.font).toBe('13px');
+    expect(baseline.font).toBe('14px');
     for (const control of [textarea, select]) expect(await appearance(control)).toEqual(baseline);
-    await expect(select.locator('[data-slot="select-value"]')).toHaveCSS('font-size', '13px');
+    await expect(select.locator('[data-slot="select-value"]')).toHaveCSS('font-size', '14px');
     await input.focus();
     expect((await appearance(input)).shadow).not.toBe(baseline.shadow);
     expectAccessibleContrast(await measureContrast(form.locator('label').first()), `${theme} 字段标签`);
@@ -82,7 +87,7 @@ for (const theme of ['light', 'dark'] as const) {
     await select.click();
     const option = page.getByRole('listbox').getByRole('option').first();
     await expect(option).toBeVisible();
-    await expect(option).toHaveCSS('font-size', '13px');
+    await expect(option).toHaveCSS('font-size', '14px');
     expectAccessibleContrast(await measureContrast(option), `${theme} 资料类型选项`);
     await page.keyboard.press('Escape');
     await expect(select).toBeFocused();
@@ -93,13 +98,10 @@ for (const theme of ['light', 'dark'] as const) {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.getByRole('button', { name: '设置', exact: true }).click();
     const settings = page.getByTestId('settings-page');
-    await settings.locator('details').filter({ has: page.getByText('高级连接参数', { exact: true }) }).locator('summary').click();
-    const baseUrl = settings.getByRole('textbox', { name: '服务地址（Base URL）', exact: true });
-    await expect(baseUrl).toBeVisible();
-    await settings.getByRole('heading', { name: '设置', exact: true }).click();
+    await settings.getByRole('navigation', { name: '设置分组' }).getByRole('button', { name: '项目与工作区', exact: true }).click();
+    await expect(settings.getByTestId('workspace-panel')).toBeVisible();
     await page.mouse.move(1420, 10);
     await page.waitForTimeout(250);
-    expect(await appearance(baseUrl)).toEqual(baseline);
-    expect(await appearance(settings.locator('[data-slot="select-trigger"]').first())).toEqual(baseline);
+    expect(await appearance(settings.locator('input:not([type="hidden"])').first())).toEqual(baseline);
   });
 }

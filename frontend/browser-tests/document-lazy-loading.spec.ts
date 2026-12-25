@@ -37,7 +37,7 @@ async function holdNextFeatureScript(page: Page) {
 test('文稿首次打开等待编辑器 chunk，加载期间返回不会让迟到结果重开工作区', async ({ page }) => {
   await openDefaultWorkspace(page);
   const held = await holdNextFeatureScript(page);
-  await page.getByRole('button', { name: '打开文稿', exact: true }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
   await held.requestSeen;
 
   await expect(page.getByTestId('文稿-loading')).toBeVisible();
@@ -46,7 +46,7 @@ test('文稿首次打开等待编辑器 chunk，加载期间返回不会让迟�
   await expect(page.getByTestId('文稿-loading')).toHaveCount(0);
 
   held.release();
-  await page.getByRole('button', { name: '打开文稿', exact: true }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
   await expect(page.getByRole('tree', { name: '项目文件' })).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole('region', { name: '文稿工作区' })).toBeVisible();
 });
@@ -60,7 +60,7 @@ test('编辑器模块等作者选中文稿后再加载，且加载完成后恢�
   expect(seeded.status()).toBe(200);
 
   await openDefaultWorkspace(page);
-  await page.getByRole('button', { name: '打开文稿', exact: true }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
   await expect(page.getByRole('tree', { name: '项目文件' })).toBeVisible();
   const editorRequest = page.waitForRequest((requestEvent) =>
     /\/static\/assets\/MarkdownEditor-[^/]+\.js(?:\?|$)/u.test(requestEvent.url()),
@@ -82,7 +82,7 @@ test('文稿 chunk 未完成时切项目，旧项目的迟到加载不挂到新�
   await expect(page.getByTestId('project-switcher')).toBeVisible();
   await page.getByTestId('project-switcher').getByRole('button', { name: '关闭' }).click();
   const held = await holdNextFeatureScript(page);
-  await page.getByRole('button', { name: '打开文稿', exact: true }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
   await held.requestSeen;
   await expect(page.getByTestId('文稿-loading')).toBeVisible();
 
@@ -122,7 +122,7 @@ test('文稿 chunk 失败时提供局部返回，手动刷新后可恢复', asyn
     await route.continue();
   });
 
-  await page.getByRole('button', { name: '打开文稿', exact: true }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
   await expect(page.getByTestId('文稿-load-error')).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole('alert')).toContainText('需要更新页面');
   await page.getByRole('button', { name: '返回工作区' }).click();
@@ -130,7 +130,7 @@ test('文稿 chunk 失败时提供局部返回，手动刷新后可恢复', asyn
 
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId('workspace-status')).toContainText('项目', { timeout: 10_000 });
-  await page.getByRole('button', { name: '打开文稿', exact: true }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
   await expect(page.getByRole('tree', { name: '项目文件' })).toBeVisible({ timeout: 10_000 });
   expect(featureRequests).toBeGreaterThanOrEqual(2);
   expect(retriedFailedFeature).toBe(true);

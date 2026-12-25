@@ -68,7 +68,7 @@ async function openSettingsGroup(page: Page, group: string) {
 
 test('未授权 + 闸门开启：知识检索入口被锁住并说明数据不受影响', async ({ page }) => {
   await mockLicense(page, FREE);
-  await openSettingsGroup(page, '知识检索');
+  await openSettingsGroup(page, '知识检索与路由');
 
   const locked = page.getByTestId('capability-locked-retrieval.local_rag');
   await expect(locked).toBeVisible();
@@ -79,7 +79,7 @@ test('未授权 + 闸门开启：知识检索入口被锁住并说明数据不�
 
 test('授权有效：知识检索按授权解锁；关于页显示持有人', async ({ page }) => {
   await mockLicense(page, ACTIVE);
-  await openSettingsGroup(page, '知识检索');
+  await openSettingsGroup(page, '知识检索与路由');
   await expect(page.getByTestId('knowledge-settings')).toBeVisible();
   await expect(page.getByTestId('capability-locked-retrieval.local_rag')).toHaveCount(0);
 

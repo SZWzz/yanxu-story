@@ -13,7 +13,7 @@ import {
   updateProviderPoolEntry,
   type ProviderPoolItem,
 } from '../../services/simulations';
-import { useSettingsStore } from '../../state/settings';
+import { TEST_LABEL, useSettingsStore } from '../../state/settings';
 
 export interface SharedProviderPoolProps {
   projectId: string;
@@ -243,7 +243,10 @@ export function SharedProviderPool({
     if (res.value.status === 'succeeded') {
       setTestVerdict(`连接正常：${res.value.provider}/${res.value.model}`);
     } else {
-      setTestVerdict(`不可用：${res.value.message || res.value.code || '请检查密钥与地址'}`);
+      const code = res.value.code || '';
+      const label = code === 'provider_unavailable' ? TEST_LABEL.unreachable : '不可用';
+      const detail = res.value.message || code || '请检查密钥与地址';
+      setTestVerdict(code ? `${label}（${code}）：${detail}` : `${label}：${detail}`);
     }
   };
 

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 /**
  * T12: the save path against the real backend and the built bundle.
@@ -13,6 +14,7 @@ let project = '';
 let stamp = '';
 
 test.beforeEach(async ({ request }, testInfo) => {
+  await ensureExistingStoryWorkspace(request);
   project = (await (await request.get('/api/config')).json()).story.projectId;
   stamp = testInfo.title.replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 12);
 });
@@ -33,7 +35,7 @@ async function seed(
 
 async function openDocument(page: import('@playwright/test').Page, name: string) {
   await page.goto('/');
-  await page.getByRole('button', { name: '打开文稿' }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
   await expect(page.getByRole('tree', { name: '项目文件' })).toBeVisible();
   await page.getByRole('treeitem', { name: new RegExp(name) }).click();
   const editor = page.getByRole('textbox', { name: '文档正文' });

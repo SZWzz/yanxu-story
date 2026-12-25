@@ -53,6 +53,8 @@ test('应用模板逐项取消：只补勾中的字段绑定，一个值都不�
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await openStoryPanel(page);
   await page.getByRole('treeitem', { name: entryName, exact: true }).click();
+  const expandExt = page.getByRole('button', { name: '展开扩展属性' });
+  if (await expandExt.isVisible()) await expandExt.click();
   await expect(page.getByRole('button', { name: '收起扩展属性' })).toHaveAttribute('aria-expanded', 'true');
 
   const block = page.getByTestId('material-template-preview');

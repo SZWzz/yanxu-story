@@ -12,13 +12,18 @@ const project = 'creation-guide';
 let session = '';
 test.use({ actionTimeout: 12000 });
 async function selectSession(page: Page) {
+  const navRail = page.getByTestId('app-nav-rail');
+  const sidebar = page.locator('aside[aria-label="项目与创作任务"]');
+  if (!await sidebar.isVisible().catch(() => false)) {
+    const chatTab = navRail.getByRole('button', { name: '对话', exact: true });
+    if (await chatTab.isVisible().catch(() => false)) await chatTab.click();
+  }
   const rail = page.getByRole('button', { name: '展开任务侧栏', exact: true });
   if (await rail.first().isVisible().catch(() => false)) await rail.first().click();
   const expand = page.getByRole('button', { name: '展开对话列表' });
   if (await expand.isVisible().catch(() => false)) await expand.click();
   // 侧栏的搜索框要**限定在侧栏里**：蓝图工作区也有一个「搜索章节」的 searchbox，
   // 不限定范围时 `getByRole('searchbox')` 命中两个，strict 模式直接抛错。
-  const sidebar = page.locator('aside[aria-label="项目与创作任务"]');
   const search = sidebar.getByRole('searchbox');
   if (!await search.isVisible().catch(() => false)) {
     await sidebar.getByRole('button', { name: '搜索对话', exact: true }).click();
@@ -84,7 +89,7 @@ test('起步预填→真实草案审阅与采用→资料→首章交接；没�
     const ready = page.waitForResponse(response => response.url().includes('/projects/' + project + '/creation-guide?') && response.url().includes(session));
     await page.reload();
     await ready;
-    await expect(page.getByRole('heading', { name: '起步验证', exact: true })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '起步验证', selected: true })).toBeVisible();
     await expect(guide).toHaveCount(0);
     await expect(page.getByText('有一个故事想法？可以先梳理蓝图，再整理人物与设定。')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

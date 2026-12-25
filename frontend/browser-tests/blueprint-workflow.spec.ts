@@ -93,7 +93,17 @@ async function freePort(): Promise<number> {
 }
 
 async function selectAgentSession(page: Page, title: string) {
-  await page.getByPlaceholder('搜索对话').fill(title);
+  const sidebar = page.locator('aside[aria-label="项目与创作任务"]');
+  if (!await sidebar.isVisible().catch(() => false)) {
+    await page.getByTestId('app-nav-rail').getByRole('button', { name: '对话', exact: true }).click();
+  }
+  const expand = page.getByRole('button', { name: '展开任务侧栏', exact: true });
+  if (await expand.isVisible().catch(() => false)) await expand.click();
+  const search = sidebar.getByRole('searchbox');
+  if (!await search.isVisible().catch(() => false)) {
+    await sidebar.getByRole('button', { name: '搜索对话', exact: true }).click();
+  }
+  await search.fill(title);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();
@@ -848,6 +858,7 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
 
     context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const page = await context.newPage();
+    page.setDefaultTimeout(15_000);
     await page.goto(`http://127.0.0.1:${backendPort}/`);
     await expect(page.getByTestId('workspace-status')).toBeVisible();
 
@@ -893,6 +904,7 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
       await openBlueprintSection(page);
       const workspace = page.getByTestId('blueprint-workspace');
       await workspace.getByRole('button', { name: title, exact: true }).click();
+      await workspace.getByRole('tab', { name: '工作流与审稿', exact: true }).click();
       const selection = workspace.getByRole('region', { name: '起草来源' });
       if (sourceKind === 'blueprint_draft') {
         await selection.getByRole('button', { name: '按采用蓝图起草', exact: true }).click();
@@ -1016,6 +1028,7 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     await openBlueprintSection(page);
     const candidateWorkspace = page.getByTestId('blueprint-workspace');
     await candidateWorkspace.getByRole('button', { name: title, exact: true }).click();
+    await candidateWorkspace.getByRole('tab', { name: '工作流与审稿', exact: true }).click();
     const candidateSourcePicker = candidateWorkspace.getByRole('region', { name: '起草来源' });
     const reviewCandidateButton = candidateSourcePicker.getByRole('button', {
       name: `审阅这个候选：${candidateTitle}`,
@@ -1140,6 +1153,7 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     await openBlueprintSection(page);
     const confirmedWorkspace = page.getByTestId('blueprint-workspace');
     await confirmedWorkspace.getByRole('button', { name: title, exact: true }).click();
+    await confirmedWorkspace.getByRole('tab', { name: '工作流与审稿', exact: true }).click();
     const confirmedSourcePicker = confirmedWorkspace.getByRole('region', { name: '起草来源' });
     await confirmedSourcePicker.getByRole('button', {
       name: `审阅这个候选：${candidateTitle}`,

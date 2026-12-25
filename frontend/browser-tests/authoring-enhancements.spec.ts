@@ -64,7 +64,7 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 749, 
     await expect(dock).toHaveAttribute('data-focus-mode', 'true');
     await editor.press('Escape');
     await expect(dock).toHaveAttribute('data-focus-mode', 'false');
-    await expect(page.getByRole('complementary', { name: '项目与创作任务' })).toBeVisible();
+    await expect(page.getByTestId('app-nav-rail')).toBeVisible();
     await page.keyboard.press(width === 749 ? 'Control+k' : `${mod}+k`);
     const search = page.getByRole('dialog', { name: '搜索与跳转' });
     const input = search.getByRole('combobox', { name: '搜索当前项目' });

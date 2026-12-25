@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 /**
  * T18 第 3 步：配置面与记忆面打的是真后端与真构建产物。
@@ -18,6 +19,7 @@ let keyTag = '';
 test.use({ viewport: { width: 1600, height: 900 } });
 
 test.beforeEach(async ({ request }, testInfo) => {
+  await ensureExistingStoryWorkspace(request);
   project = (await (await request.get('/api/config')).json()).story.projectId;
   stamp = testInfo.title.replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 10);
   keyTag = testInfo.testId.replace(/[^A-Za-z0-9]/g, '').slice(0, 12) || 'fallback';
@@ -52,10 +54,11 @@ test('密钥只进不出，连不上就说连不上', async ({ page, request }) 
   expect(keys.filter((name) => name === 'api_key')).toEqual([]);
 
   await openSettings(page);
-  const key = page.getByLabel(/API 密钥/);
+  await page.getByTestId('shared-provider-pool').getByRole('button', { name: /^OpenAI\b/ }).first().click();
+  const key = page.getByLabel('供应商 API 密钥');
   await expect(key).toHaveValue('');
   await expect(key).toHaveAttribute('type', 'password');
-  await expect(page.getByText('API 密钥（已配置')).toBeVisible();
+  await expect(page.getByText(/API 密钥（已加密保存/)).toBeVisible();
   expect(await page.locator('[data-testid="settings-panel"]').innerText()).not.toContain(`sk-${keyTag}`);
 
   await page.getByRole('button', { name: '测试连接' }).click();
@@ -64,19 +67,19 @@ test('密钥只进不出，连不上就说连不上', async ({ page, request }) 
   await expect(verdict).toContainText('provider_unavailable');
   await expect(verdict).not.toContainText('连接成功');
 
-  await page.getByRole('button', { name: '清除已存的密钥' }).click();
-  await expect(page.getByText('API 密钥（未配置')).toBeVisible();
+  await page.getByRole('button', { name: /清除.*密钥/ }).click();
+  await expect(page.getByText(/API 密钥（未配置/)).toBeVisible();
   const after = (await (await request.get(`/api/story/model-settings?project_id=${project}`)).json()) as {
     has_api_key: boolean;
   };
   expect(after.has_api_key).toBe(false);
 
   // 不能发出去的密钥在保存这一笔就被拒：界面要说得清为什么，且不留"已配置"的假象。
-  await page.getByLabel(/API 密钥/).fill('sk-密钥发不出去');
-  await page.getByTestId('settings-panel').getByRole('button', { name: '保存', exact: true }).click();
-  await expect(page.getByTestId('settings-notice')).toContainText('api_key');
+  await key.fill('sk-密钥发不出去');
+  await page.getByTestId('settings-panel').getByRole('button', { name: '保存供应商配置', exact: true }).click();
+  await expect(page.getByTestId('shared-provider-pool')).toContainText(/api_key|密钥/);
   // 被拒的写不留痕：这一份设置仍然写着"未配置"。
-  await expect(page.getByText('API 密钥（未配置')).toBeVisible();
+  await expect(page.getByText(/API 密钥（未配置/)).toBeVisible();
 
   // 全局设置是共享的：本用例把它留在"离线"，别给后面的用例换一个 provider。
   const reset = await request.put(`/api/story/model-settings?project_id=${project}`, {

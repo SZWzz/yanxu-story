@@ -31,7 +31,7 @@ test('点「按蓝图写章节」直接建对话并开出第一轮，不回落�
   }, { timeout: 15_000 }).toBe(sessionsBefore.length + 1);
 
   // 工作面切到那条会话，而不是错误边界。
-  await expect(page.getByRole('heading', { name: '按蓝图写章节' })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('tab', { name: '按蓝图写章节', selected: true })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText('工作区遇到了一个错误')).toHaveCount(0);
   // 关键是否定断言：**不能**是"准备未完成"——那说明上下文预览那一步被跳过了
   // （服务端报 waiting_user）。隔离 vault 没配模型，回合会在模型那一步失败，

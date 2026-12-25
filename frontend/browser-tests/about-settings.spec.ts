@@ -54,8 +54,8 @@ test('插件位于外观与关于之间，版本来自后端，更新只在点�
     return Math.abs(versionLeft - harnessLeft);
   }).toBeLessThanOrEqual(1);
   await page.getByRole('button', { name: /设置分组/ }).click();
-  await expect(page.getByRole('option', { name: '关于', exact: true })).toBeVisible();
-  await page.getByRole('option', { name: '关于', exact: true }).click();
+  await expect(page.getByRole('option', { name: /关于$/ })).toBeVisible();
+  await page.getByRole('option', { name: /关于$/ }).click();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('listbox')).not.toBeVisible();
   await expect(about).toBeVisible();
@@ -106,6 +106,6 @@ test('设置里有插件组：空目录说明怎么安装', async ({ page, reque
   const panel = page.getByTestId('plugins-settings');
   await expect(panel).toBeVisible();
   await expect(panel.getByRole('button', { name: '安装插件' })).toBeVisible();
-  await expect(panel.getByText('还没有安装插件。')).toBeVisible();
+  await expect(panel.getByText('还没有安装插件')).toBeVisible();
   await expect(panel.getByText('.yxplugin').first()).toBeVisible();
 });

@@ -116,10 +116,9 @@ test.describe('全屏文稿打开设置（UI-03）', () => {
       { path: '设置切面.md', content: `# 设置切面\n\n${stamp} 的草稿。` },
     ]);
     await page.goto('/');
-    await page.getByRole('button', { name: '打开文稿' }).click();
+    await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
     const dock = page.getByRole('region', { name: '文稿工作区' });
     await expect(dock).toBeVisible();
-    await page.getByRole('button', { name: '放大', exact: true }).click();
     await page.getByRole('treeitem', { name: /设置切面/ }).click();
     const editor = dock.locator('.cm-content').first();
     await expect(editor).toBeVisible();
@@ -153,7 +152,7 @@ test.describe('窄屏文稿（UI-05 + UI-06 冷启动样式）', () => {
       { path: '窄屏正文.md', content: `# 窄屏正文\n\n${'这是一段用来检查正文宽度的长中文。'.repeat(20)}` },
     ]);
     await page.goto('/');
-    await page.getByRole('button', { name: '打开文稿' }).click();
+    await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
     const dock = page.getByRole('region', { name: '文稿工作区' });
     await expect(dock).toBeVisible();
 

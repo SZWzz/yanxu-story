@@ -34,7 +34,7 @@ async function settingsGroup(page: Page, label: string) {
   if (await nav.isVisible()) await nav.getByRole('button', { name: label, exact: true }).click();
   else {
     await page.getByRole('button', { name: /设置分组/ }).click();
-    await page.getByRole('option', { name: label, exact: true }).click();
+    await page.getByRole('option', { name: new RegExp(`${label}$`) }).click();
     await page.getByRole('listbox').waitFor({ state: 'hidden' });
   }
 }
@@ -75,7 +75,8 @@ test('390px 路由模式四项都在控件边界内，切分组保留项目草�
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await settingsGroup(page, '项目与工作区');
   await page.getByLabel('项目名字', { exact: true }).fill('未保存书名');
-  await settingsGroup(page, 'Agent 与技能');
+  await settingsGroup(page, '知识检索与路由');
+  await page.getByRole('button', { name: '高级检索设置', exact: true }).click();
   const group = page.getByRole('tablist', { name: '工具路由模式' });
   await expect(group).toBeVisible();
   const rect = await group.boundingBox();
@@ -160,9 +161,9 @@ test('纯手工章节可明确确认完成后生成交付文件，刷新仍保�
     await expect(dialog.getByText(chapters[i].title, { exact: true })).toBeVisible();
     await dialog.getByRole('button', { name: '确认完成', exact: true }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.getByRole('button', { name: '生成交付文件', exact: true })).toHaveJSProperty('disabled', i + 1 !== chapters.length);
+    await expect(page.getByTestId('delivery-panel').getByRole('button', { name: '生成交付文件', exact: true }).first()).toHaveJSProperty('disabled', i + 1 !== chapters.length);
   }
-  await page.getByRole('button', { name: '生成交付文件', exact: true }).click();
+  await page.getByTestId('delivery-panel').getByRole('button', { name: '生成交付文件', exact: true }).first().click();
   await expect(page.getByTestId('delivery-artifact-row')).toHaveCount(1);
   await page.reload(); await expect(page.getByTestId('delivery-artifact-row')).toHaveCount(1);
 });

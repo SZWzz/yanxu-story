@@ -163,7 +163,7 @@ test.describe('一次成功的回答之后的那张成果卡', () => {
 
     await page.setViewportSize({ width: 1600, height: 900 });
     await page.goto(`${backend.origin}/`);
-    await page.getByRole('button', { name: '打开文稿', exact: true }).click();
+    await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
     const row = page.locator(`[role="treeitem"][data-path=${JSON.stringify(path)}]`);
     await page.getByRole('button', { name: '刷新', exact: true }).click();
     await expect(row).toBeVisible();

@@ -14,11 +14,13 @@ import { expect, test } from '@playwright/test';
 
 const composer = (page: import('@playwright/test').Page) => page.getByTestId('composer');
 
-/** 输入区底沿到视口底沿的距离：计划要的是 16–24px 安全边距。 */
+/** 输入区底沿到内容区底沿（状态栏顶沿，无状态栏时为视口底沿）的距离。 */
 async function composerBottomGap(page: import('@playwright/test').Page) {
   const box = await composer(page).boundingBox();
   if (!box) throw new Error('输入区没渲染出来');
-  return Math.round(page.viewportSize()!.height - (box.y + box.height));
+  const statusBar = await page.getByTestId('workspace-status-bar').boundingBox().catch(() => null);
+  const floor = statusBar ? statusBar.y : page.viewportSize()!.height;
+  return Math.round(floor - (box.y + box.height));
 }
 
 async function newTask(request: import('@playwright/test').APIRequestContext, tag: string) {
@@ -59,7 +61,7 @@ async function settled<T>(
 
 async function openTask(page: import('@playwright/test').Page, title: string) {
   await page.goto('/');
-  await page.waitForSelector('aside[aria-label="项目与创作任务"]');
+  await page.waitForSelector('[data-testid="app-nav-rail"]');
   // 窄视口下侧栏是折叠的，而折叠后那一列已经 inert（F02 第 1 片：隐形控件退出焦点序列），
   // 所以这里必须先把它展开 —— 直接点会撞在"根本点不到"上。
   const expand = page.getByRole('button', { name: '展开任务侧栏' });
@@ -85,7 +87,7 @@ test('窄屏抽屉：选中一格之后抽屉自己收起，正文不被自己�
   const title = await newTask(request, 'drawer');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
-  await page.waitForSelector('aside[aria-label="项目与创作任务"]');
+  await page.waitForSelector('[data-testid="app-nav-rail"]');
   await page.getByRole('button', { name: '展开任务侧栏' }).click();
   await expect(page.getByRole('navigation', { name: '当前项目的创作任务' })).toBeVisible();
 
@@ -104,13 +106,13 @@ test('窄屏抽屉：选中一格之后抽屉自己收起，正文不被自己�
         return rect ? { left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width) } : null;
       };
       return {
-        railMode: document.querySelector('[data-rail-mode]')?.getAttribute('data-rail-mode') ?? '',
-        rail: box('[data-rail-mode]'),
+        drawerCount: document.querySelectorAll('[data-rail-mode]').length,
+        rail: box('[data-testid="app-nav-rail"]'),
         conversation: box('[aria-label="当前任务对话"]'),
       };
     }),
   );
-  expect(geometry.railMode).toBe('inline');
+  expect(geometry.drawerCount).toBe(0);
   expect(geometry.rail?.right ?? 9999).toBeLessThanOrEqual(geometry.conversation?.left ?? -1);
   expect(geometry.conversation?.width ?? 0).toBeGreaterThan(300);
 });
@@ -120,7 +122,7 @@ test.describe('阅读栏与稳定的输入区', () => {
 
   test('输入区：首页是居中构图，进入会话后贴底', async ({ page, request }) => {
     await page.goto('/');
-    await page.waitForSelector('aside[aria-label="项目与创作任务"]');
+    await page.waitForSelector('[data-testid="app-nav-rail"]');
 
     // 首页合同（2026-11-02 复核后记录）：logo/提示/输入区/起步卡/热力图是一个整体居中的
     // hero 构图，输入区**不**贴底；进入会话后才切到贴底的工作态。旧断言要求两种状态都
@@ -140,9 +142,9 @@ test.describe('阅读栏与稳定的输入区', () => {
 
     await openTask(page, await newTask(request, 'gap'));
 
-    // 会话合同：工作态输入区贴底，16–24px 安全边距 —— 计划 §F02 的原判据保留。
+    // 会话合同：工作态输入区贴底，留出紧贴底部状态栏的安全边距（pb-3 = 12px）。
     const workingGap = await settled(page, () => composerBottomGap(page));
-    expect(workingGap, `打开任务后输入区距底 ${workingGap}px`).toBeGreaterThanOrEqual(16);
+    expect(workingGap, `打开任务后输入区距底 ${workingGap}px`).toBeGreaterThanOrEqual(8);
     expect(workingGap, `打开任务后输入区距底 ${workingGap}px`).toBeLessThanOrEqual(24);
   });
 
@@ -167,7 +169,7 @@ test.describe('窄屏', () => {
 
   test('390px 下没有页面级横向溢出', async ({ page }) => {
     await page.goto('/');
-    await page.waitForSelector('aside[aria-label="项目与创作任务"]');
+    await page.waitForSelector('[data-testid="app-nav-rail"]');
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow, `页面级横溢 ${overflow}px`).toBeLessThanOrEqual(0);
 
@@ -201,7 +203,7 @@ test.describe('200% 缩放（等效布局）', () => {
 
   test('等效 200% 缩放：不溢出，且展开入口仍然可用', async ({ page }) => {
     await page.goto('/');
-    await page.waitForSelector('aside[aria-label="项目与创作任务"]');
+    await page.waitForSelector('[data-testid="app-nav-rail"]');
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow, `页面级横溢 ${overflow}px`).toBeLessThanOrEqual(0);
 

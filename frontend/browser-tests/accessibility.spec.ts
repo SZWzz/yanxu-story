@@ -22,7 +22,7 @@ test.beforeEach(async ({ request }) => {
 
 async function openWorkspace(page: Page): Promise<Locator> {
   await page.goto('/');
-  await page.getByRole('button', { name: '打开文稿' }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
   const tree = page.getByRole('tree', { name: '项目文件' });
   await expect(tree).toBeVisible();
   return tree;
@@ -98,8 +98,8 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
 
       const checked = ['slash 命令菜单', '授权模式', '添加附件'];
       if (width === 1600) {
-        // 首屏 101 把归档筛选从三个并排档位收成 62px 的下拉：它自己只占一行，
-        // 选项不再铺在页面上，所以这里量的是「控件可见、只有一行、点击区域够高」。
+        // 归档筛选默认收在「筛选对话状态」按钮后面，展开后再量控件可见性与行高。
+        await page.getByRole('button', { name: '筛选对话状态' }).click();
         const name = '任务归档筛选';
         const control = page.getByRole('combobox', { name });
         await expect(control, `${width}px 下找不到「${name}」控件`).toBeVisible();
@@ -199,9 +199,15 @@ test('reduced-motion：动效时长归零，展开后的几何与不减弱时一
   await importDocs(page.request, [{ path: '动效样张.md', content: '# 动效\n\n正文。\n' }], 'a11y-motion');
 
   const openDockGeometry = async () => {
-    const tree = await openWorkspace(page);
-    const box = await tree.boundingBox();
+    await page.goto('/');
+    await page.evaluate(() => localStorage.clear());
+    await page.goto('/');
+    await expect(page.getByTestId('workspace-status')).toBeVisible();
     const status = await page.getByTestId('workspace-status').isVisible();
+    await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
+    const tree = page.getByRole('tree', { name: '项目文件' });
+    await expect(tree).toBeVisible();
+    const box = await tree.boundingBox();
     return { ...(box ?? { x: 0, y: 0, width: 0, height: 0 }), status };
   };
 

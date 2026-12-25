@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -27,13 +28,14 @@ let project = '';
 let stamp = '';
 
 test.beforeEach(async ({ request }, testInfo) => {
+  await ensureExistingStoryWorkspace(request);
   project = (await (await request.get('/api/config')).json()).story.projectId;
   stamp = testInfo.title.replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 12);
 });
 
 async function openWorkspace(page: import('@playwright/test').Page) {
   await page.goto('/');
-  await page.getByRole('button', { name: '打开文稿' }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
   await expect(page.getByRole('tree', { name: '项目文件' })).toBeVisible();
 }
 
@@ -222,6 +224,11 @@ test('放大文稿再返回：撤销、未保存、滚动位置与选区都不�
   // `exact: true` 是必需的：不加它时「放大」还顺带匹配到界面上另外几处更长的标签
   // （Playwright 的名字匹配默认是子串），5 个命中会让这一刀砍在错的按钮上。
   const dock = page.getByRole('region', { name: '文稿工作区' });
+  const initialReturn = dock.getByRole('button', { name: '返回任务', exact: true });
+  if (await initialReturn.isVisible().catch(() => false)) {
+    await initialReturn.click();
+    await expect(page.getByRole('region', { name: '当前任务对话' })).toBeVisible();
+  }
   await dock.getByRole('button', { name: '放大', exact: true }).click();
   await expect(page.getByRole('region', { name: '文稿工作区' })).toBeVisible();
   await expect(page.getByRole('region', { name: '当前任务对话' })).toHaveCount(0);
@@ -419,7 +426,7 @@ test('预览不会执行文档里的东西，内部链接回到应用内', async
   await preview.getByRole('link', { name: target }).click();
   await expect(page.getByRole('textbox', { name: '文档正文' })).toBeVisible();
   const tabs = page.getByRole('tablist', { name: '已打开文档' });
-  await expect(tabs.getByRole('button', { name: `${target}（${target}.md）`, exact: true })).toBeVisible();
+  await expect(tabs.getByRole('tab', { name: `${target}（${target}.md）`, exact: true })).toBeVisible();
 });
 
 test('关闭带草稿的标签会被拦住，保存才写入服务器', async ({ page, request }) => {

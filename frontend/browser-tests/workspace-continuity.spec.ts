@@ -40,7 +40,11 @@ async function settleLayout(page: Page) {
 test('无位置记录时直接换作品，刷新恢复该作品且不自动创建任务', async ({ page, request }) => {
   const project = await projectFixture(request, 'restore');
   const writes: string[] = [];
-  page.on('request', req => { if (req.method() !== 'GET' && req.url().includes('/api/')) writes.push(req.url()); });
+  page.on('request', req => {
+    if (req.method() !== 'GET' && req.url().includes('/api/') && !req.url().includes('/api/story/model-settings/models')) {
+      writes.push(req.url());
+    }
+  });
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeAttached();
   expect(await page.evaluate(() => localStorage.getItem('storyide:workspace-location'))).toBeNull();

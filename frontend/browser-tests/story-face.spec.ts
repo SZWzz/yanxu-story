@@ -438,7 +438,7 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   ).toContainText('人物.md');
 
   // ② 存为一版：列表里那一行必须是服务端答回来的，不是界面自己添的。
-  await page.getByRole('button', { name: '版本管理', exact: true }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: /^版本管理/ }).click();
   await expect(page.getByTestId('version-canon')).toBeVisible();
   await page.getByLabel('本版说明').fill(commitMessage);
   await page.getByRole('button', { name: '存为新版本' }).click();
@@ -463,7 +463,7 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   expect(await serverNote(request, '人物.md')).toContain(added);
 
   // ④ 差异是服务端算的（`diff_commit`），界面只报它答回来的那几组。
-  await page.getByRole('button', { name: '版本管理', exact: true }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: /^版本管理/ }).click();
   await row.click();
   await expect(page.getByTestId('version-collection-entities')).toContainText('1 新增');
 
@@ -494,7 +494,7 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
 test('读不到故事历史时说"读不到"，不说"还没有提交"', async ({ page }) => {
   await page.route('**/api/story/commits?**', (route) => route.abort());
   await page.goto('/');
-  await page.getByRole('button', { name: '版本管理', exact: true }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: /^版本管理/ }).click();
 
   await expect(page.getByText(/读不到正典历史/)).toBeVisible();
   await expect(page.getByText(/还没有提交/)).toBeHidden();

@@ -1,11 +1,14 @@
 import { expect, test, type Page } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
+
+test.beforeEach(async ({ request }) => {
+  await ensureExistingStoryWorkspace(request);
+});
 import { selectAndSwitchProject } from './project-switcher';
 import { expectAccessibleContrast, measureContrast } from './contrast';
 
 async function navigate(page: Page, name: string) {
-  const expand = page.getByRole('button', { name: '展开任务侧栏' });
-  if (await expand.isVisible()) await expand.click();
-  await page.locator('aside[aria-label="项目与创作任务"]').getByRole('button', { name, exact: true }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name, exact: true }).click();
 }
 
 test('读取失败可就地恢复，空图谱能进入资料库，重试不写项目数据', async ({ page, request }) => {
@@ -101,9 +104,10 @@ test('手机放大文稿后的设置可点击，任务更多菜单可以用键�
   await navigate(page, '设置');
   const group = page.getByTestId('settings-page').getByRole('button', { name: /设置分组/ });
   await group.click();
-  await page.getByRole('option', { name: '关于', exact: true }).click();
+  await page.getByRole('option', { name: /关于$/ }).click();
   await expect(page.getByTestId('about-panel')).toBeVisible();
   await page.getByRole('button', { name: '返回工作区', exact: true }).click();
+  await navigate(page, '对话');
   await page.getByRole('button', { name: '展开任务侧栏' }).click();
   await page.locator('aside[aria-label="项目与创作任务"]').getByRole('button', { name: new RegExp(title) }).click();
   const trigger = page.getByRole('button', { name: '更多', exact: true });

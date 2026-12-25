@@ -69,9 +69,12 @@ test('设置未打开时不拉取设置样式，首开等样式完成后才显�
   const overlayTheme = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--overlay').trim());
   expect(overlayTheme).toBe(overlayThemeBefore);
 
+  const nav = page.getByTestId('settings-page').getByRole('navigation', { name: '设置分组' });
+  await nav.getByRole('button', { name: '项目与工作区', exact: true }).click();
   const input = page.locator('[data-slot="input"]').first();
   await expect(input).toBeVisible();
   await expect(input).toHaveCSS('height', '36px');
+  await nav.getByRole('button', { name: '知识检索与路由', exact: true }).click();
   const trigger = page.locator('[data-slot="select-trigger"]:visible').first();
   await expect(trigger).toHaveCSS('cursor', 'pointer');
   await trigger.click();
@@ -94,7 +97,7 @@ test('设置 HeroUI 样式在暗色和窄屏下可用', async ({ page }) => {
   await expect(page.getByRole('button', { name: /设置分组/ })).toBeVisible();
   const expectedBackground = await page.getByTestId('settings-page').evaluate((element) => {
     const probe = document.createElement('span');
-    probe.style.backgroundColor = 'var(--figma-v2-page)';
+    probe.style.backgroundColor = 'var(--surface)';
     element.append(probe);
     const color = getComputedStyle(probe).backgroundColor;
     probe.remove();

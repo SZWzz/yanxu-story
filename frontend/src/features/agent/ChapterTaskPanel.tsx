@@ -236,6 +236,7 @@ function ChapterTaskPanelView({
       {expanded ? (
         <section
           id="chapter-task-panel"
+          tabIndex={-1}
           aria-label="本章任务详情"
           data-testid="chapter-task-panel"
           className="mt-1 flex max-h-64 min-w-0 flex-col gap-2 overflow-y-auto rounded-control border border-line bg-surface p-3 text-ui"

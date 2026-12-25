@@ -322,11 +322,15 @@ export function ModelPickerDialog({
       // Keep the popover's box stable while the detail pane opens without forcing
       // an oversized empty void below short lists on desktop.
       const measuredListHeight = Math.min(maxHeight, Math.max(listRect.height, listPanel.offsetHeight));
+      const anchorRect = anchor.getBoundingClientRect();
+      const spaceAboveAnchor = Math.max(0, anchorRect.top - EDGE - GAP);
+      const spaceBelowAnchor = Math.max(0, viewportHeight - anchorRect.bottom - EDGE - GAP);
+      const sideAvailableHeight = Math.max(160, Math.min(maxHeight, Math.max(spaceAboveAnchor, spaceBelowAnchor)));
       const popoverHeight = Math.min(
         viewportHeight - EDGE * 2,
         canFitBesideList
-          ? Math.max(measuredListHeight, Math.min(maxHeight, DESKTOP_MIN_RESERVE_HEIGHT))
-          : measuredListHeight + GAP + DETAIL_RESERVE_HEIGHT,
+          ? Math.max(Math.min(measuredListHeight, sideAvailableHeight), Math.min(sideAvailableHeight, DESKTOP_MIN_RESERVE_HEIGHT))
+          : Math.min(sideAvailableHeight, measuredListHeight + GAP + DETAIL_RESERVE_HEIGHT),
       );
       const detailWidth = canFitBesideList
         ? Math.min(OPTIONS_WIDTH, sideRoom)
@@ -348,7 +352,9 @@ export function ModelPickerDialog({
         detailInline,
         popoverHeight,
         maxHeight,
-        detailMaxHeight: detailInline ? Math.min(320, Math.max(160, maxHeight - 160)) : maxHeight,
+        detailMaxHeight: detailInline
+          ? Math.min(320, Math.max(140, viewportHeight - EDGE * 2 - Math.min(200, measuredListHeight)))
+          : maxHeight,
       };
       setPosition((current) => Object.keys(next).every((key) => (
         current[key as keyof PickerPosition] === next[key as keyof PickerPosition]
@@ -405,7 +411,7 @@ export function ModelPickerDialog({
         width: `min(${LIST_WIDTH}px, calc(100vw - ${EDGE * 2}px))`,
         minHeight: `${position.popoverHeight}px`,
       }}
-      className="relative inline-block text-ink"
+      className="relative block text-ink"
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

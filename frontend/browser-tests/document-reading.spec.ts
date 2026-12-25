@@ -37,7 +37,7 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 749, 
       expect(box!.height).toBe(width === 390 ? 44 : 32);
       if (width === 390) expect(box!.width).toBeGreaterThanOrEqual(44);
     }
-    expect(await controls[0].evaluate(node => getComputedStyle(node).fontSize)).toBe('13px');
+    expect(await controls[0].evaluate(node => getComputedStyle(node).fontSize)).toBe('14px');
     await expect(page.getByRole('heading', { name: '今天，想把故事推进到哪一步？' })).toHaveCount(0);
     await expect(dock.getByText('未选中', { exact: true })).toHaveCount(0);
     await expect(dock.locator('.cm-lineNumbers')).toHaveCount(0);
