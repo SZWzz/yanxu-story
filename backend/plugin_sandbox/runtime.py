@@ -41,8 +41,14 @@ def _apply_posix_limits() -> None:
 
 def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
     if os.name != "nt":
+        # Worker runs with start_new_session=True, so its pgid equals process.pid
+        # even after the leader exits and a grandchild is still alive.
         try:
-            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+            pgid = os.getpgid(process.pid)
+        except (OSError, ProcessLookupError):
+            pgid = process.pid
+        try:
+            os.killpg(pgid, signal.SIGKILL)
             return
         except (OSError, ProcessLookupError):
             pass
@@ -195,8 +201,7 @@ class PluginProcess:
         except subprocess.TimeoutExpired:
             _terminate_process_tree(process)
         finally:
-            if process.poll() is None:
-                _terminate_process_tree(process)
+            _terminate_process_tree(process)
             self._process = None
             for stream in (process.stdin, process.stdout, process.stderr):
                 try:

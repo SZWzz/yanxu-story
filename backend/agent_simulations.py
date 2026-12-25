@@ -435,12 +435,35 @@ class SimulationStore:
                                 tuple(params),
                             )
                     if "leases" in tables_all:
-                        # Scope lease cleanup strictly to this room's group/run/task IDs.
+                        # Scope lease cleanup strictly to this room's exact IDs or
+                        # delimiter-bounded prefixes, escaping SQL LIKE wildcards.
                         lease_ids = {group_id, *run_ids, *tasks}
                         for lid in sorted(x for x in lease_ids if x):
+                            esc = lid.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
                             connection.execute(
-                                'DELETE FROM "leases" WHERE resource LIKE ?',
-                                (f"%{lid}%",),
+                                'DELETE FROM "leases" '
+                                "WHERE resource = ? "
+                                "OR resource LIKE ? ESCAPE '\\' "
+                                "OR resource LIKE ? ESCAPE '\\' "
+                                "OR resource LIKE ? ESCAPE '\\' "
+                                "OR resource LIKE ? ESCAPE '\\' "
+                                "OR resource LIKE ? ESCAPE '\\' "
+                                "OR resource LIKE ? ESCAPE '\\' "
+                                "OR resource LIKE ? ESCAPE '\\' "
+                                "OR resource LIKE ? ESCAPE '\\' "
+                                "OR resource LIKE ? ESCAPE '\\'",
+                                (
+                                    lid,
+                                    f"{esc}:%",
+                                    f"{esc}/%",
+                                    f"group:{esc}",
+                                    f"group:{esc}:%",
+                                    f"run:{esc}",
+                                    f"run:{esc}:%",
+                                    f"task:{esc}",
+                                    f"task:{esc}:%",
+                                    f"actor:{esc}:%",
+                                ),
                             )
                     if "story_simulation_run_reservations" in tables_all:
                         connection.execute(
@@ -454,15 +477,34 @@ class SimulationStore:
         return deleted
 
     def claim_run(self, project_id: str, group_id: str, *, ttl_seconds: float = 300.0) -> bool:
-        """Cross-process room reservation with TTL lease recovery."""
+        """Cross-process room reservation with TTL and dead-owner recovery."""
         now = time.time()
         with self._lock:
-            # Reclaim expired reservations left behind by crashed processes.
+            # Reclaim expired or legacy (expires_at <= 0) reservations.
             self._meta_conn.execute(
                 "DELETE FROM story_simulation_run_reservations "
-                "WHERE project_id = ? AND group_id = ? AND expires_at > 0 AND expires_at < ?",
+                "WHERE project_id = ? AND group_id = ? AND (expires_at <= 0 OR expires_at < ?)",
                 (project_id, group_id, now),
             )
+            # Also reclaim reservations whose owner PID on this host is demonstrably dead.
+            existing = self._meta_conn.execute(
+                "SELECT owner_boot_id FROM story_simulation_run_reservations "
+                "WHERE project_id = ? AND group_id = ?",
+                (project_id, group_id),
+            ).fetchone()
+            if existing is not None:
+                owner = str(existing[0] or "")
+                if owner.isdigit():
+                    try:
+                        os.kill(int(owner), 0)
+                    except ProcessLookupError:
+                        self._meta_conn.execute(
+                            "DELETE FROM story_simulation_run_reservations "
+                            "WHERE project_id = ? AND group_id = ? AND owner_boot_id = ?",
+                            (project_id, group_id, owner),
+                        )
+                    except OSError:
+                        pass
             try:
                 self._meta_conn.execute(
                     "INSERT INTO story_simulation_run_reservations "

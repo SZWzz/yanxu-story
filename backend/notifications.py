@@ -196,13 +196,14 @@ class NotificationService:
         keep_dedupe_key: str | None,
         now: str,
     ) -> None:
-        prefix = f"task:{session_id}:%"
+        escaped_session = session_id.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        prefix = f"task:{escaped_session}:%"
         if keep_dedupe_key:
             connection.execute(
                 """
                 UPDATE notifications
                 SET read_at = COALESCE(read_at, ?)
-                WHERE project_id = ? AND dedupe_key LIKE ? AND dedupe_key <> ?
+                WHERE project_id = ? AND dedupe_key LIKE ? ESCAPE '\\' AND dedupe_key <> ?
                   AND read_at IS NULL
                 """,
                 (now, self.store.project_id, prefix, keep_dedupe_key),
@@ -212,7 +213,7 @@ class NotificationService:
                 """
                 UPDATE notifications
                 SET read_at = COALESCE(read_at, ?)
-                WHERE project_id = ? AND dedupe_key LIKE ? AND read_at IS NULL
+                WHERE project_id = ? AND dedupe_key LIKE ? ESCAPE '\\' AND read_at IS NULL
                 """,
                 (now, self.store.project_id, prefix),
             )

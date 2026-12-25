@@ -17,6 +17,7 @@ import mimetypes
 
 # Import shared media type definitions and scanner from utils to avoid duplication
 from backend.utils import MEDIA_EXTENSIONS, get_media_type, scan_notes_fast_walk
+from backend.vault_paths import validate_path_security
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -156,12 +157,9 @@ def find_media_in_attachments(media_name: str, note_folder: Path, notes_dir: Pat
     for path in search_paths:
         resolved = path.resolve()
         if resolved.exists() and resolved.is_file():
-            # Security: ensure path is within notes_dir
-            try:
-                resolved.relative_to(notes_dir.resolve())
+            # Security: ensure path is within notes_dir and outside .storyide
+            if validate_path_security(str(notes_dir), resolved):
                 return resolved
-            except ValueError:
-                continue
     
     # Fallback: search all _attachments folders recursively (slower but thorough)
     # This handles cross-folder media references like in Obsidian
@@ -172,11 +170,9 @@ def find_media_in_attachments(media_name: str, note_folder: Path, notes_dir: Pat
                 attachment_folder = notes_dir / folder
                 candidate = attachment_folder / media_name
                 if candidate.exists() and candidate.is_file():
-                    try:
-                        candidate.resolve().relative_to(notes_dir.resolve())
-                        return candidate.resolve()
-                    except ValueError:
-                        continue
+                    resolved_candidate = candidate.resolve()
+                    if validate_path_security(str(notes_dir), resolved_candidate):
+                        return resolved_candidate
     except Exception:
         pass  # Ignore errors in recursive search
     
@@ -190,7 +186,7 @@ def find_image_in_attachments(image_name: str, note_folder: Path, notes_dir: Pat
 
 def generate_media_placeholder(media_type: str, alt_text: str) -> str:
     """Generate a placeholder for non-embeddable media (audio, video, PDF)."""
-    safe_alt = alt_text.replace('"', '&quot;').replace('<', '&lt;').replace('>', '&gt;')
+    safe_alt = escape(alt_text, quote=True)
     
     icons = {'audio': '🎵', 'video': '🎬', 'document': '📄'}
     labels = {'audio': 'Audio file', 'video': 'Video file', 'document': 'PDF document'}
@@ -271,7 +267,7 @@ def process_media_for_export(markdown_content: str, note_folder: Path, notes_dir
                 return f'![{alt_text}]({base64_url})'
         
         # Image not found
-        return f'<span style="color:var(--text-tertiary,#999);opacity:0.7;" title="Image not found">🖼️ {alt_text}</span>'
+        return f'<span style="color:var(--text-tertiary,#999);opacity:0.7;" title="Image not found">🖼️ {escape(alt_text, quote=True)}</span>'
     
     markdown_content = re.sub(wikilink_pattern, replace_wikilink_media, markdown_content)
     
@@ -334,11 +330,8 @@ def process_media_for_export(markdown_content: str, note_folder: Path, notes_dir
             if not resolved_path:
                 return match.group(0)  # Keep original if not found
         
-        # Security: ensure path is within notes_dir
-        try:
-            resolved_path.relative_to(notes_dir.resolve())
-        except ValueError:
-            # Path is outside notes_dir, skip
+        # Security: ensure path is within notes_dir and outside .storyide
+        if not validate_path_security(str(notes_dir), resolved_path):
             return match.group(0)
         
         # Get base64 data for image

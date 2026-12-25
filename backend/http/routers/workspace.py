@@ -255,14 +255,17 @@ async def put_media(media_path: str, request: Request, project_id: str | None = 
         if not full_path.exists() or not full_path.is_file():
             raise HTTPException(status_code=404, detail="File not found")
 
-        body = await request.body()
         max_image_mb = int(_runtime_option('upload_max_image_mb'))
         max_size = max_image_mb * 1024 * 1024
-        if len(body) > max_size:
-            raise HTTPException(
-                status_code=400,
-                detail=f"File too large. Maximum size: {max_image_mb}MB",
-            )
+        chunks = bytearray()
+        async for chunk in request.stream():
+            chunks.extend(chunk)
+            if len(chunks) > max_size:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"File too large. Maximum size: {max_image_mb}MB",
+                )
+        body = bytes(chunks)
 
         # Reject non-PNG payloads (defense in depth; path already restricts to .png)
         if len(body) < 8 or body[:8] != b"\x89PNG\r\n\x1a\n":

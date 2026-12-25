@@ -35,6 +35,37 @@ def test_macos_profile_denies_user_data_and_gates_network(tmp_path):
     assert '(deny file-read* (subpath "/Users")' in profile
     assert "(allow network-outbound)" not in profile
     assert "(allow network-outbound)" in with_network[2]
+    assert '127.0.0.1' not in with_network[2]
+    assert '::1' not in with_network[2]
+    assert '169.254' not in with_network[2]
+
+
+def test_macos_sandbox_exec_accepts_network_profile_and_resolves_notes_dir(tmp_path):
+    if sys.platform != "darwin":
+        pytest.skip("macOS only")
+    import subprocess
+
+    args = _paths(tmp_path)
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    notes_link = tmp_path / "notes-link"
+    notes_link.symlink_to(notes)
+    command = confinement.build_launch(
+        permissions=("notes:read", "network"),
+        notes_read_dir=notes_link,
+        **args,
+    )
+    profile = command[2]
+    assert str(notes.resolve()) in profile
+    check = subprocess.run(
+        [command[0], "-p", profile, "--", args["python"], "-c", "print('ok')"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=10,
+    )
+    assert check.returncode == 0, check.stderr
+    assert check.stdout.strip() == "ok"
 
 
 def test_linux_without_bwrap_refuses_to_run_instead_of_running_unsandboxed(monkeypatch, tmp_path):

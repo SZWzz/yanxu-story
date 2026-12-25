@@ -406,7 +406,7 @@ def delete_project(runtime: Any, project_id: str, data: Mapping[str, Any] | None
         simulation_rows = sim_store(project_id)
         env_root = notes_root / ".storyide"
         default_env = AgentEnvironment(notes_root, DEFAULT_AGENT_ENV_ID)
-        if project_id != "default" and default_env.root.is_dir():
+        if project_id != "default" and default_env.root.is_dir() and not default_env.root.is_symlink():
             shutil.rmtree(default_env.root)
         custom_root = env_root / "agents"
         if custom_root.is_dir() and not custom_root.is_symlink():
