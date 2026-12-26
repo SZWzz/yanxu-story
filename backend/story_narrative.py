@@ -2718,12 +2718,60 @@ class NarrativeStore:
         }
 
     @staticmethod
-    def _render_epub(title: str, chapters: list[tuple[str, str]]) -> bytes:
-        """最小 EPUB 3（2026-11-24 创作者缺失功能 1）。
+    def _load_validated_cover(notes_root: Path | None, cover_path: str | None) -> tuple[bytes, str, str] | None:
+        raw = str(cover_path or "").strip()
+        if not raw:
+            return None
+        if notes_root is None:
+            raise NarrativeError("无法定位项目目录以读取封面图。")
+        if "\x00" in raw or raw.startswith("/") or raw.startswith("\\") or (len(raw) >= 2 and raw[1] == ":"):
+            raise NarrativeError("封面路径必须是项目内的相对路径。", code="invalid_cover_path")
+        normalized = raw.replace("\\", "/")
+        parts = [p for p in normalized.split("/") if p]
+        if any(p == ".." for p in parts):
+            raise NarrativeError("封面路径不允许包含上级目录跳转。", code="invalid_cover_path")
+        root_resolved = Path(notes_root).expanduser().resolve()
+        candidate = root_resolved.joinpath(*parts)
+        # Refuse symlinks anywhere along the relative cover path.
+        cursor = root_resolved
+        for part in parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise NarrativeError("封面路径不允许使用符号链接。", code="invalid_cover_path")
+        resolved = candidate.resolve()
+        if root_resolved not in resolved.parents or not resolved.is_file():
+            raise NarrativeError("封面图片不存在或越界。", code="invalid_cover_path")
+        size = resolved.stat().st_size
+        if size > 5 * 1024 * 1024:
+            raise NarrativeError("封面图片不能超过 5 MiB。", code="cover_too_large")
+        data = resolved.read_bytes()
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return data, "png", "image/png"
+        if data.startswith(b"\xff\xd8\xff"):
+            return data, "jpg", "image/jpeg"
+        if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return data, "webp", "image/webp"
+        raise NarrativeError("封面图片仅支持有效的 PNG、JPEG 或 WebP 文件。", code="invalid_cover_format")
+
+    @staticmethod
+    def _render_epub(
+        title: str,
+        chapters: list[tuple[str, str]],
+        *,
+        author: str = "",
+        description: str = "",
+        language: str = "zh-CN",
+        cover: tuple[bytes, str, str] | None = None,
+    ) -> bytes:
+        """最小 EPUB 3（含出版元数据、CSS、导航与可选封面图）。
 
         **`mimetype` 必须是第一个条目且不压缩** —— 这是 EPUB 规范的硬要求，
         写错则所有阅读器拒收。所以它单独 `writestr` 且 `ZIP_STORED`。
         """
+        from datetime import datetime, timezone
+
+        modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        lang = (language or "zh-CN").strip() or "zh-CN"
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr(
@@ -2738,9 +2786,40 @@ class NarrativeStore:
                 '<rootfiles><rootfile full-path="OEBPS/content.opf" '
                 'media-type="application/oebps-package+xml"/></rootfiles></container>',
             )
-            items: list[str] = []
+            archive.writestr(
+                "OEBPS/style.css",
+                "body { font-family: serif; line-height: 1.8; margin: 1.2em; }\n"
+                "h1, h2 { text-align: center; margin: 1.4em 0 1em; }\n"
+                "p { text-indent: 2em; margin: 0.45em 0; }\n"
+                ".cover { text-align: center; margin: 0; padding: 0; }\n"
+                ".cover img { max-width: 100%; height: auto; }\n",
+            )
+            items: list[str] = [
+                '<item id="style" href="style.css" media-type="text/css"/>',
+            ]
             spine: list[str] = []
             nav_entries: list[str] = []
+
+            if cover is not None:
+                cover_bytes, cover_ext, cover_mime = cover
+                cover_name = f"cover.{cover_ext}"
+                archive.writestr(f"OEBPS/{cover_name}", cover_bytes)
+                archive.writestr(
+                    "OEBPS/cover.xhtml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    f'<html xmlns="http://www.w3.org/1999/xhtml" lang="{html_escape(lang)}">'
+                    f'<head><title>{html_escape(title)}</title>'
+                    '<link rel="stylesheet" type="text/css" href="style.css"/></head>'
+                    f'<body class="cover"><img src="{cover_name}" alt="{html_escape(title)}"/></body></html>',
+                )
+                items.append(
+                    f'<item id="cover-image" href="{cover_name}" media-type="{cover_mime}" properties="cover-image"/>'
+                )
+                items.append(
+                    '<item id="cover-page" href="cover.xhtml" media-type="application/xhtml+xml"/>'
+                )
+                spine.append('<itemref idref="cover-page"/>')
+
             for index, (chapter_title, content) in enumerate(chapters, start=1):
                 name = f"chapter-{index}.xhtml"
                 body = "".join(
@@ -2751,8 +2830,9 @@ class NarrativeStore:
                 archive.writestr(
                     f"OEBPS/{name}",
                     '<?xml version="1.0" encoding="UTF-8"?>'
-                    '<html xmlns="http://www.w3.org/1999/xhtml" lang="zh-CN">'
-                    f"<head><title>{html_escape(chapter_title)}</title></head>"
+                    f'<html xmlns="http://www.w3.org/1999/xhtml" lang="{html_escape(lang)}">'
+                    f"<head><title>{html_escape(chapter_title)}</title>"
+                    '<link rel="stylesheet" type="text/css" href="style.css"/></head>'
                     f"<body><h2>{html_escape(chapter_title)}</h2>{body}</body></html>",
                 )
                 items.append(
@@ -2762,13 +2842,11 @@ class NarrativeStore:
                 nav_entries.append(
                     f'<li><a href="{name}">{html_escape(chapter_title)}</a></li>'
                 )
-            # EPUB 3 要求有导航文档，并在 OPF 里声明 `properties="nav"`。缺了它，
-            # 部分阅读器不给目录，有的直接报错（2026-12-08 实测：此前完全没有 nav.xhtml）。
             archive.writestr(
                 "OEBPS/nav.xhtml",
                 '<?xml version="1.0" encoding="UTF-8"?>'
                 '<html xmlns="http://www.w3.org/1999/xhtml" '
-                'xmlns:epub="http://www.idpf.org/2007/ops" lang="zh-CN">'
+                f'xmlns:epub="http://www.idpf.org/2007/ops" lang="{html_escape(lang)}">'
                 f"<head><title>{html_escape(title)}</title></head>"
                 '<body><nav epub:type="toc" id="toc">'
                 f"<h1>{html_escape(title)}</h1><ol>{''.join(nav_entries)}</ol>"
@@ -2777,6 +2855,11 @@ class NarrativeStore:
             items.append(
                 '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
             )
+            meta_extras = ""
+            if author.strip():
+                meta_extras += f"<dc:creator>{html_escape(author.strip())}</dc:creator>"
+            if description.strip():
+                meta_extras += f"<dc:description>{html_escape(description.strip())}</dc:description>"
             archive.writestr(
                 "OEBPS/content.opf",
                 '<?xml version="1.0" encoding="UTF-8"?>'
@@ -2784,18 +2867,30 @@ class NarrativeStore:
                 '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
                 f'<dc:identifier id="bookid">urn:uuid:{uuid.uuid4()}</dc:identifier>'
                 f"<dc:title>{html_escape(title)}</dc:title>"
-                "<dc:language>zh-CN</dc:language></metadata>"
+                f"<dc:language>{html_escape(lang)}</dc:language>"
+                f"{meta_extras}"
+                f'<meta property="dcterms:modified">{modified}</meta>'
+                "</metadata>"
                 f'<manifest>{"".join(items)}</manifest>'
                 f'<spine>{"".join(spine)}</spine></package>',
             )
         return buffer.getvalue()
 
     @staticmethod
-    def _render_docx(title: str, chapters: list[tuple[str, str]]) -> bytes:
-        """最小 OOXML（2026-11-24 创作者缺失功能 1）。
+    def _render_docx(
+        title: str,
+        chapters: list[tuple[str, str]],
+        *,
+        author: str = "",
+        description: str = "",
+        language: str = "zh-CN",
+        cover: tuple[bytes, str, str] | None = None,
+    ) -> bytes:
+        """最小 OOXML（含 core.xml、扉页、Heading1、分页与可选封面图）。"""
+        from datetime import datetime, timezone
 
-        命名空间写错会让 Word 报「文件损坏」，所以四个部件都按 ECMA-376 的最小形状写。
-        """
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
         def paragraph(
             text: str,
             *,
@@ -2818,9 +2913,44 @@ class NarrativeStore:
                 + f'<w:t xml:space="preserve">{html_escape(text)}</w:t></w:r></w:p>'
             )
 
-        # 书名用 Title 样式；每章标题用 Heading1 并另起一页 —— 否则十章连成一片连续文字，
-        # Word 的导航窗格和自动目录也认不出章节（2026-12-08 实测：此前 pageBreakBefore 出现 0 次）。
-        body: list[str] = [paragraph(title, bold=True, size=36, style="Title")]
+        body: list[str] = []
+        extra_doc_rels = ""
+        extra_content_types = ""
+        if cover is not None:
+            _cover_bytes, cover_ext, cover_mime = cover
+            cover_file = f"cover.{cover_ext}"
+            extra_content_types += f'<Default Extension="{cover_ext}" ContentType="{cover_mime}"/>'
+            extra_doc_rels += (
+                '<Relationship Id="rId2" '
+                'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
+                f'Target="media/{cover_file}"/>'
+            )
+            body.append(
+                "<w:p><w:r><w:drawing>"
+                '<wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+                'distT="0" distB="0" distL="0" distR="0">'
+                '<wp:extent cx="4572000" cy="6096000"/>'
+                '<wp:docPr id="1" name="Cover"/>'
+                '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+                '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+                '<pic:nvPicPr><pic:cNvPr id="0" name="cover"/><pic:cNvPicPr/></pic:nvPicPr>'
+                '<pic:blipFill>'
+                '<a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rId2"/>'
+                '<a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+                '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="4572000" cy="6096000"/></a:xfrm>'
+                '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
+                "</pic:pic></a:graphicData></a:graphic></wp:inline>"
+                "</w:drawing></w:r></w:p>"
+            )
+
+        # 扉页：书名 + 可选作者 + 可选简介
+        body.append(paragraph(title, bold=True, size=36, style="Title"))
+        if author.strip():
+            body.append(paragraph(f"作者：{author.strip()}", size=24))
+        if description.strip():
+            body.append(paragraph(description.strip(), size=22))
+
         for index, (chapter_title, content) in enumerate(chapters):
             body.append(
                 paragraph(
@@ -2828,19 +2958,18 @@ class NarrativeStore:
                     bold=True,
                     size=28,
                     style="Heading1",
-                    page_break_before=index > 0,
+                    page_break_before=True if (index > 0 or author.strip() or description.strip() or cover is not None) else False,
                 )
             )
             for line in content.split("\n"):
                 if line.strip():
                     body.append(paragraph(line))
+
         document = (
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
             f'<w:body>{"".join(body)}</w:body></w:document>'
         )
-        # 章节标题用 Heading1、书名用 Title：没有 styles.xml 时 Word 会把它们当普通段落，
-        # 导航窗格与自动目录都认不出来（2026-12-08 实测：此前完全没有 styles.xml）。
         styles = (
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
@@ -2856,34 +2985,55 @@ class NarrativeStore:
             '<w:rPr><w:b/><w:sz w:val="28"/></w:rPr></w:style>'
             "</w:styles>"
         )
+        core_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+            'xmlns:dcterms="http://purl.org/dc/terms/" '
+            'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+            f"<dc:title>{html_escape(title)}</dc:title>"
+            f"<dc:creator>{html_escape(author.strip())}</dc:creator>"
+            f"<dc:description>{html_escape(description.strip())}</dc:description>"
+            f"<dc:language>{html_escape((language or 'zh-CN').strip() or 'zh-CN')}</dc:language>"
+            f'<dcterms:created xsi:type="dcterms:W3CDTF">{now_iso}</dcterms:created>'
+            f'<dcterms:modified xsi:type="dcterms:W3CDTF">{now_iso}</dcterms:modified>'
+            "</cp:coreProperties>"
+        )
         content_types = (
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
             '<Default Extension="xml" ContentType="application/xml"/>'
+            f"{extra_content_types}"
             '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
             '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+            '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
             "</Types>"
         )
         rels = (
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
             '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
             "</Relationships>"
         )
         document_rels = (
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
             '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+            f"{extra_doc_rels}"
             "</Relationships>"
         )
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("[Content_Types].xml", content_types)
             archive.writestr("_rels/.rels", rels)
+            archive.writestr("docProps/core.xml", core_xml)
             archive.writestr("word/document.xml", document)
             archive.writestr("word/styles.xml", styles)
             archive.writestr("word/_rels/document.xml.rels", document_rels)
+            if cover is not None:
+                archive.writestr(f"word/media/cover.{cover[1]}", cover[0])
         return buffer.getvalue()
 
     def _render_delivery(
@@ -2892,6 +3042,10 @@ class NarrativeStore:
         *,
         title: str,
         chapter_contents: Mapping[str, str] | None = None,
+        author: str = "",
+        description: str = "",
+        language: str = "zh-CN",
+        cover: tuple[bytes, str, str] | None = None,
     ) -> tuple[str | bytes, str]:
         """渲染交付产物。文本格式返回 `str`，二进制格式（epub/docx）返回 `bytes`。"""
         resolved: list[tuple[str, str]] = []
@@ -2903,10 +3057,27 @@ class NarrativeStore:
             resolved.append((str(chapter["title"]), content))
 
         if preview["format"] == "epub":
-            return self._render_epub(title, resolved), "application/epub+zip"
+            return (
+                self._render_epub(
+                    title,
+                    resolved,
+                    author=author,
+                    description=description,
+                    language=language,
+                    cover=cover,
+                ),
+                "application/epub+zip",
+            )
         if preview["format"] == "docx":
             return (
-                self._render_docx(title, resolved),
+                self._render_docx(
+                    title,
+                    resolved,
+                    author=author,
+                    description=description,
+                    language=language,
+                    cover=cover,
+                ),
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             )
 
@@ -2934,7 +3105,19 @@ class NarrativeStore:
         title: str | None = None,
         source_story_commit_id: str | None = None,
         chapter_ids: Iterable[str] | None = None,
+        author: str = "",
+        description: str = "",
+        language: str = "zh-CN",
+        cover_path: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        meta = dict(metadata or {})
+        resolved_author = str(author or meta.get("author") or "").strip()[:200]
+        resolved_description = str(description or meta.get("description") or "").strip()[:2000]
+        resolved_language = str(language or meta.get("language") or "zh-CN").strip()[:32] or "zh-CN"
+        resolved_cover_path = str(cover_path if cover_path is not None else (meta.get("cover_path") or "")).strip() or None
+        cover = self._load_validated_cover(self.notes_root, resolved_cover_path)
+
         preview = self.preview_delivery(format=format, chapter_ids=chapter_ids)
         if preview["status"] != "ready":
             raise NarrativeError("delivery preflight blocked")
@@ -2962,11 +3145,15 @@ class NarrativeStore:
             chapter_contents[chapter_id] = content
             content_fingerprints[chapter_id] = content_fingerprint(content)
         project = self.store.get_project()
-        resolved_title = str(title or project.get("name") or "未命名小说").strip()
+        resolved_title = str(title or meta.get("title") or project.get("name") or "未命名小说").strip()
         content, mime = self._render_delivery(
             preview,
             title=resolved_title,
             chapter_contents=chapter_contents,
+            author=resolved_author,
+            description=resolved_description,
+            language=resolved_language,
+            cover=cover,
         )
         extension = DELIVERY_EXTENSIONS[preview["format"]]
         destination_root = delivery_root(self.store.vault_root, self.store.project_id)
@@ -2981,6 +3168,10 @@ class NarrativeStore:
         manifest = {
             "project_id": self.store.project_id,
             "title": resolved_title,
+            "author": resolved_author,
+            "description": resolved_description,
+            "language": resolved_language,
+            "cover_path": resolved_cover_path,
             "format": preview["format"],
             "mime": mime,
             "chapters": [chapter["id"] for chapter in preview["chapters"]],
@@ -3012,7 +3203,13 @@ class NarrativeStore:
                     source_story_commit_id,
                     _json([chapter["note_path"] for chapter in preview["chapters"]]),
                     _json([chapter["id"] for chapter in preview["chapters"]]),
-                    _json({"title": resolved_title}),
+                    _json({
+                        "title": resolved_title,
+                        "author": resolved_author,
+                        "description": resolved_description,
+                        "language": resolved_language,
+                        "cover_path": resolved_cover_path,
+                    }),
                     preview["format"],
                     _json(preview),
                     _json(manifest),

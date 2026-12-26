@@ -138,3 +138,41 @@ test('appearance accepts only one theme enum from the trusted workspace frame', 
   await assert.rejects(ipcMain.invoke(CHANNELS.setTheme, entryEvent({ parent: {} }), 'light'), UntrustedSenderError);
   assert.deepEqual(calls, ['dark']);
 });
+
+test('updater IPC validates narrow arguments and forbids renderer paths or URLs', async () => {
+  const ipcMain = fakeIpcMain();
+  const calls = [];
+  registerIpcHandlers({
+    ipcMain,
+    handlers: {
+      getUpdateState: () => ({ phase: 'idle' }),
+      checkForUpdates: (opts) => { calls.push(['check', opts]); return { phase: 'current' }; },
+      downloadUpdate: () => { calls.push(['download']); return { phase: 'downloaded' }; },
+      cancelUpdateDownload: () => { calls.push(['cancel']); return { kind: 'canceled' }; },
+      openDownloadedUpdate: () => { calls.push(['open']); return { kind: 'opened' }; },
+      setUpdatePreferences: (prefs) => { calls.push(['prefs', prefs]); return { kind: 'saved' }; },
+    },
+    expectedSenderId: 1,
+    allowedOrigins: () => ['http://127.0.0.1:45123'],
+  });
+
+  assert.deepEqual(await ipcMain.invoke(CHANNELS.getUpdateState, entryEvent()), { phase: 'idle' });
+  await ipcMain.invoke(CHANNELS.checkForUpdates, entryEvent());
+  await ipcMain.invoke(CHANNELS.checkForUpdates, entryEvent(), { channel: 'prerelease' });
+  await ipcMain.invoke(CHANNELS.downloadUpdate, entryEvent());
+  await ipcMain.invoke(CHANNELS.cancelUpdateDownload, entryEvent());
+  await ipcMain.invoke(CHANNELS.openDownloadedUpdate, entryEvent());
+  await ipcMain.invoke(CHANNELS.setUpdatePreferences, entryEvent(), { autoCheck: false, channel: 'stable' });
+
+  for (const bad of [
+    [CHANNELS.downloadUpdate, 'https://evil.example/a.exe'],
+    [CHANNELS.openDownloadedUpdate, '/etc/passwd'],
+    [CHANNELS.checkForUpdates, { channel: 'nightly' }],
+    [CHANNELS.checkForUpdates, { url: 'https://evil.example' }],
+    [CHANNELS.setUpdatePreferences, { autoCheck: 'yes' }],
+    [CHANNELS.setUpdatePreferences, { path: '/tmp' }],
+  ]) {
+    await assert.rejects(ipcMain.invoke(bad[0], entryEvent(), bad[1]), UntrustedSenderError);
+  }
+  assert.equal(calls.length, 6);
+});

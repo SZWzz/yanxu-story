@@ -70,13 +70,20 @@ export interface LocalRagModelStatus {
   status: 'not_downloaded' | 'partial' | 'downloading' | 'downloaded' | 'failed' | 'invalid';
   downloaded: boolean;
   running: boolean;
+  port?: number | null;
+  idleStopped?: boolean;
   error: string;
   runtimeError: string;
   serviceBaseUrl: string;
 }
 
 export interface LocalRagModelsStatus {
-  engine: { available: boolean; message: string };
+  engine: {
+    available: boolean;
+    message: string;
+    binarySource?: 'bundled' | 'env' | 'path' | 'missing';
+    idleTimeoutSeconds?: number;
+  };
   models: Record<LocalRagModelKind, LocalRagModelStatus>;
 }
 
@@ -518,6 +525,8 @@ function localRagModelsOf(payload: unknown): LocalRagModelsStatus | null {
       status,
       downloaded: value.downloaded === true,
       running: value.running === true,
+      port: typeof value.port === 'number' ? value.port : null,
+      idleStopped: value.idle_stopped === true,
       error: stringOr(value.error),
       runtimeError: stringOr(value.runtime_error),
       serviceBaseUrl: stringOr(value.service_base_url),
@@ -526,8 +535,18 @@ function localRagModelsOf(payload: unknown): LocalRagModelsStatus | null {
   const embedding = readModel('embedding');
   const reranker = readModel('reranker');
   if (!embedding || !reranker) return null;
+  const rawSource = stringOr(engine.binary_source);
+  const binarySource =
+    rawSource === 'bundled' || rawSource === 'env' || rawSource === 'path' || rawSource === 'missing'
+      ? rawSource
+      : undefined;
   return {
-    engine: { available: engine.available, message: stringOr(engine.message) },
+    engine: {
+      available: engine.available,
+      message: stringOr(engine.message),
+      binarySource,
+      idleTimeoutSeconds: typeof engine.idle_timeout_seconds === 'number' ? engine.idle_timeout_seconds : undefined,
+    },
     models: { embedding, reranker },
   };
 }
@@ -569,6 +588,33 @@ export async function stopLocalRagModelService(kind: LocalRagModelKind): Promise
   if (isTransport(result)) return result;
   if (!result.response.ok) return { kind: 'failed', detail: reason(result.payload) };
   const status = localRagModelsOf(result.payload);
+  return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
+}
+
+export async function importLocalRagModelFile(kind: LocalRagModelKind, file: File): Promise<
+  { kind: 'ok'; status: LocalRagModelsStatus } | Unauthorized | Failure
+> {
+  const form = new FormData();
+  form.append('file', file);
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}/local-rag-models/${kind}/import`, {
+      method: 'POST',
+      body: form,
+      credentials: 'same-origin',
+    });
+  } catch (err) {
+    return { kind: 'failed', detail: err instanceof Error ? err.message : String(err) };
+  }
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (response.status === 401) return { kind: 'unauthorized' };
+  if (!response.ok) return { kind: 'failed', detail: reason(payload) };
+  const status = localRagModelsOf(payload);
   return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
 }
 

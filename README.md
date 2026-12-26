@@ -40,7 +40,7 @@
 
 ## 当前状态
 
-当前仓库版本为 **`0.6.3`**（首个公开正式版，仍处于 pre-1.0 迭代期，升级前请备份 vault）。桌面端提供 macOS（`arm64` / `x64`）、Windows（`x64`）与 Linux（`x64` 便携 ZIP）的安装包：macOS `.dmg` / `.zip`、Windows NSIS 安装包 + `.zip`、Linux 便携 `.zip`；当前产物为未签名 / ad-hoc 签名构建，请从 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases) 下载并核对 SHA-256。源码运行与 Docker Compose 也是可复现的入口。
+当前仓库版本为 **`0.6.4a1`**（开源公开开发版本，仍处于 pre-1.0 迭代期，升级前请备份 vault）。最新公开正式版为 **`0.6.3`**，可从 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases) 下载并核对 SHA-256。桌面端提供 macOS（`arm64` / `x64`）、Windows（`x64`）与 Linux（`x64` 便携 ZIP）的安装包：macOS `.dmg` / `.zip`、Windows NSIS 安装包 + `.zip`、Linux 便携 `.zip`；当前产物为未签名 / ad-hoc 签名构建，源码运行与 Docker Compose 也是可复现的入口。
 
 近期进展：
 
@@ -350,7 +350,7 @@ npm --prefix desktop test
 
 ## 已知限制
 
-- 当前是 pre-1.0 版本（`0.6.3`），接口、数据形状与界面仍可能变化；升级前请备份 vault。
+- 当前是 pre-1.0 版本（`0.6.4a1`），接口、数据形状与界面仍可能变化；升级前请备份 vault。
 - 桌面安装包未做正式代码签名与公证（macOS 为 ad-hoc 签名，尚未接入正式证书）；macOS / Windows 会提示未验证开发者。请从 GitHub Releases 下载并核对 SHA-256。
 - Windows 下插件子进程 AppContainer 沙箱尚未完成，目前 Windows 上插件拒绝运行。
 - Linux 当前仅提供便携 `.zip` 发行格式（尚未提供 `.deb` / AppImage）。

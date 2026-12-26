@@ -10,13 +10,16 @@ from __future__ import annotations
 
 import json
 import uuid
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .story_blueprint_service import BlueprintNotFound
 from .story_cognition_hints import compute_onstage_cognition_gaps
+from .story_model_call import ModelCallError, call_configured_model_text
 from .story_resource_repository import previous_chapter_id_for, project_entity_resources
 from .story_state_base import StoryStateError, _now
 from .story_style_compiler import compile_style_rules, infer_scene_type_from_text
+
+BRANCH_SANDBOX_MODES = frozenset({"auto", "model", "template"})
 
 
 def build_branch_context_manifest(
@@ -95,7 +98,7 @@ def _evaluate_scenario_consistency(
     manifest: Mapping[str, Any],
 ) -> tuple[str, list[str]]:
     risks: list[str] = []
-    avoid_markers = ("避开", "不消耗", "不用", "放弃使用", "避免硬拼")
+    avoid_markers = ("避开", "绕开", "不消耗", "不用", "放弃使用", "避免硬拼")
     text = str(scenario_text or "")
 
     for dep in manifest.get("depleted_resources") or ():
@@ -126,20 +129,110 @@ def _evaluate_scenario_consistency(
     ]
 
 
-def generate_read_only_branches(
-    store: Any,
+def _strip_code_fence(text: str) -> str:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        return "\n".join(lines).strip()
+    return cleaned
+
+
+def _parse_model_branches(
+    raw_text: str,
     *,
-    chapter_id: str,
-    prompt_hint: str = "",
-    custom_scenarios: Sequence[str] | None = None,
-) -> dict[str, Any]:
-    """Generate 2-3 comparative What-If branches strictly in the read-only sandbox table."""
+    manifest: Mapping[str, Any],
+    chapter: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    try:
+        parsed = json.loads(_strip_code_fence(raw_text))
+    except json.JSONDecodeError as exc:
+        raise ModelCallError("provider_invalid_output", f"模型返回的分支推演不是合法 JSON：{exc.msg}", 502) from exc
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("branches"), list):
+        raise ModelCallError("provider_invalid_output", "模型返回缺少 branches 数组。", 502)
+    raw_branches = [item for item in parsed["branches"] if isinstance(item, Mapping)][:3]
+    if len(raw_branches) < 2:
+        raise ModelCallError("provider_invalid_output", "模型返回的有效分支少于 2 条。", 502)
 
-    chapter = store.get_chapter(chapter_id)
-    if chapter is None:
-        raise StoryStateError("chapter not found")
+    valid_beat_kinds = {"opening", "escalation", "turn", "reveal", "hook", "aftermath"}
+    branches: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_branches, start=1):
+        title = str(item.get("title") or "").strip()[:120]
+        summary = str(item.get("summary") or "").strip()[:600]
+        if not title or not summary:
+            raise ModelCallError("provider_invalid_output", f"第 {idx} 条分支缺少 title 或 summary。", 502)
+        impacts_raw = item.get("downstream_impact")
+        impacts = (
+            [str(x).strip()[:200] for x in impacts_raw if str(x).strip()][:5]
+            if isinstance(impacts_raw, list)
+            else []
+        )
+        direction = str(item.get("suggested_direction") or "").strip()[:600] or f"{title}\n{summary}"
+        status_tag, consistency_notes = _evaluate_scenario_consistency(f"{title} {summary}", manifest)
+        beats_out: list[dict[str, Any]] = []
+        raw_beats = item.get("suggested_beats")
+        if isinstance(raw_beats, list):
+            for b_idx, beat in enumerate(raw_beats[:6], start=1):
+                if not isinstance(beat, Mapping):
+                    continue
+                b_title = str(beat.get("title") or "").strip()[:120]
+                if not b_title:
+                    continue
+                b_kind = str(beat.get("beat_kind") or "opening").strip()
+                if b_kind not in valid_beat_kinds:
+                    b_kind = "opening"
+                beats_out.append({
+                    "id": f"sb_sandbox_{idx}_{b_idx}",
+                    "title": b_title,
+                    "beat_kind": b_kind,
+                    "active_entity_id": chapter.get("pov_entity_id"),
+                    "subtext": str(beat.get("subtext") or "").strip()[:240],
+                    "thread_node_id": None,
+                    "hook_label": str(beat.get("hook_label") or "").strip()[:80],
+                })
+        if not beats_out:
+            beats_out = [
+                {
+                    "id": f"sb_sandbox_{idx}_1",
+                    "title": f"{title} · 切入与试探",
+                    "beat_kind": "opening",
+                    "active_entity_id": chapter.get("pov_entity_id"),
+                    "subtext": impacts[0] if impacts else summary[:160],
+                    "thread_node_id": None,
+                    "hook_label": "",
+                },
+                {
+                    "id": f"sb_sandbox_{idx}_2",
+                    "title": f"{title} · 关键余波与收尾",
+                    "beat_kind": "hook",
+                    "active_entity_id": chapter.get("pov_entity_id"),
+                    "subtext": consistency_notes[0] if consistency_notes else "",
+                    "thread_node_id": None,
+                    "hook_label": "待定局势",
+                },
+            ]
+        branches.append({
+            "id": f"branch_{idx}",
+            "title": title,
+            "summary": summary,
+            "status_tag": status_tag,
+            "downstream_impact": impacts or ["保持当前叙事节奏与人物动机连贯"],
+            "consistency_risks": consistency_notes,
+            "suggested_direction": direction,
+            "suggested_beats": beats_out,
+        })
+    return branches
 
-    manifest = build_branch_context_manifest(store, chapter_id=chapter_id, prompt_hint=prompt_hint)
+
+def _build_template_branches(
+    *,
+    chapter: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    custom_scenarios: Sequence[str] | None,
+) -> list[dict[str, Any]]:
     unsettled = manifest.get("unsettled_threads") or []
     lead_thread = unsettled[0]["title"] if unsettled else "当前悬念主线"
     depleted_names = [item["name"] for item in (manifest.get("depleted_resources") or [])]
@@ -147,7 +240,7 @@ def generate_read_only_branches(
 
     scenarios: list[tuple[str, str, list[str]]] = []
     if custom_scenarios:
-        for idx, raw in enumerate(list(custom_scenarios)[:3], start=1):
+        for raw in list(custom_scenarios)[:3]:
             clean = str(raw or "").strip()
             if not clean:
                 continue
@@ -215,6 +308,126 @@ def generate_read_only_branches(
                 },
             ],
         })
+    return branches
+
+
+def _build_branch_prompt(
+    manifest: Mapping[str, Any],
+    *,
+    prompt_hint: str,
+    custom_scenarios: Sequence[str] | None,
+) -> tuple[str, str]:
+    system_prompt = (
+        "你是小说剧情推演助手。请基于提供的章节约束，输出 2 到 3 条差异明显的平行剧情分支。"
+        "必须严格输出单个 JSON 对象，格式为："
+        '{"branches":[{"title":"分支标题","summary":"80-200字剧情梗概",'
+        '"downstream_impact":["连锁影响1","连锁影响2"],'
+        '"suggested_direction":"写作走向说明",'
+        '"suggested_beats":[{"title":"节拍名","beat_kind":"opening|escalation|turn|reveal|hook|aftermath","subtext":"潜台词"}]}]}。'
+        "不要输出 Markdown 代码块或任何额外解释。"
+    )
+    thread_lines = [str(t.get("title") or "") for t in (manifest.get("unsettled_threads") or []) if t.get("title")]
+    depleted_lines = [
+        f"{r.get('name')}（{r.get('value_after') or '已耗尽'}）"
+        for r in (manifest.get("depleted_resources") or [])
+        if r.get("name")
+    ]
+    limited_lines = [
+        f"{r.get('name')}（{r.get('value_after') or '受限'}）"
+        for r in (manifest.get("limited_resources") or [])
+        if r.get("name")
+    ]
+    custom_clean = [str(s).strip() for s in (custom_scenarios or ()) if str(s).strip()][:3]
+    user_prompt = (
+        f"当前章节：{manifest.get('chapter_title') or manifest.get('chapter_id')}\n"
+        f"文风场景：{manifest.get('style_scene_label')}（约 {manifest.get('style_estimated_tokens')} tokens）\n"
+        f"未兑现伏笔：{'、'.join(thread_lines) or '无'}\n"
+        f"已耗尽资源：{'、'.join(depleted_lines) or '无'}\n"
+        f"受限状态：{'、'.join(limited_lines) or '无'}\n"
+        f"在场认知差数量：{manifest.get('cognition_gap_count', 0)}\n"
+        + (f"作者焦点提示：{prompt_hint.strip()[:500]}\n" if prompt_hint.strip() else "")
+        + (f"作者指定候选方向：{' / '.join(custom_clean)}\n" if custom_clean else "")
+        + "请给出一条稳妥推进方向与至少一条高风险/强冲突方向供作者对比。"
+    )
+    return system_prompt, user_prompt
+
+
+def generate_read_only_branches(
+    store: Any,
+    *,
+    chapter_id: str,
+    prompt_hint: str = "",
+    custom_scenarios: Sequence[str] | None = None,
+    mode: str = "auto",
+    provider_caller: Callable[..., dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Generate 2-3 comparative What-If branches strictly in the read-only sandbox table."""
+
+    normalized_mode = str(mode or "auto").strip().lower()
+    if normalized_mode not in BRANCH_SANDBOX_MODES:
+        raise StoryStateError(f"unsupported sandbox mode: {mode!r}")
+
+    chapter = store.get_chapter(chapter_id)
+    if chapter is None:
+        raise StoryStateError("chapter not found")
+
+    manifest = build_branch_context_manifest(store, chapter_id=chapter_id, prompt_hint=prompt_hint)
+    generation_source = "template"
+    model_name = ""
+    provider_name = ""
+    fallback_reason = ""
+    branches: list[dict[str, Any]] = []
+
+    if normalized_mode == "template":
+        branches = _build_template_branches(
+            chapter=chapter,
+            manifest=manifest,
+            custom_scenarios=custom_scenarios,
+        )
+        fallback_reason = "author_selected_template"
+    else:
+        caller = provider_caller or call_configured_model_text
+        system_prompt, user_prompt = _build_branch_prompt(
+            manifest,
+            prompt_hint=prompt_hint,
+            custom_scenarios=custom_scenarios,
+        )
+        try:
+            response = caller(
+                store,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                temperature=0.5,
+                max_tokens=1600,
+                json_mode=True,
+            )
+            branches = _parse_model_branches(
+                str(response.get("text") or ""),
+                manifest=manifest,
+                chapter=chapter,
+            )
+            generation_source = "model"
+            model_name = str(response.get("model") or "")
+            provider_name = str(response.get("provider") or "")
+            fallback_reason = ""
+        except ModelCallError as exc:
+            if normalized_mode == "model":
+                raise
+            generation_source = "template_fallback"
+            fallback_reason = exc.code if exc.code == "provider_unavailable" else f"{exc.code}: {exc.message[:160]}"
+            branches = _build_template_branches(
+                chapter=chapter,
+                manifest=manifest,
+                custom_scenarios=custom_scenarios,
+            )
+
+    persisted_manifest = {
+        **manifest,
+        "generation_source": generation_source,
+        "model": model_name,
+        "provider": provider_name,
+        "fallback_reason": fallback_reason,
+    }
 
     sandbox_id = f"sbx_{uuid.uuid4().hex[:16]}"
     created_at = _now()
@@ -231,7 +444,7 @@ def generate_read_only_branches(
                 store.project_id,
                 chapter_id,
                 str(prompt_hint or "").strip()[:500],
-                json.dumps(manifest, ensure_ascii=False),
+                json.dumps(persisted_manifest, ensure_ascii=False),
                 json.dumps(branches, ensure_ascii=False),
                 created_at,
             ),
@@ -242,6 +455,10 @@ def generate_read_only_branches(
         "project_id": store.project_id,
         "chapter_id": chapter_id,
         "read_only": True,
+        "generation_source": generation_source,
+        "model": model_name,
+        "provider": provider_name,
+        "fallback_reason": fallback_reason,
         "context_manifest": manifest,
         "branches": branches,
         "adopted_branch_id": None,

@@ -23,6 +23,7 @@ test('packaged macOS runs the frozen sidecar next to app.asar and reads resource
   assert.equal(layout.resourceRoot, path.join(RESOURCES, 'sidecar', '_internal'));
   assert.equal(layout.configFile, path.join(RESOURCES, 'sidecar', '_internal', 'config.yaml'));
   assert.equal(layout.pluginsDir, path.join(USER_DATA, 'plugins'));
+  assert.equal(layout.llamaServerPath, path.join(RESOURCES, 'llama', 'llama-server'));
 });
 
 test('packaged Windows uses the .exe suffix', () => {
@@ -36,6 +37,10 @@ test('packaged Windows uses the .exe suffix', () => {
   assert.equal(
     layout.sidecar.command,
     path.join('C:\\Program Files\\Yanxu Story\\resources', 'sidecar', 'yanxu-sidecar.exe'),
+  );
+  assert.equal(
+    layout.llamaServerPath,
+    path.join('C:\\Program Files\\Yanxu Story\\resources', 'llama', 'llama-server.exe'),
   );
 });
 
@@ -54,6 +59,7 @@ test('development runs the checkout with the project virtualenv and never the in
   assert.equal(layout.resourceRoot, repoRoot);
   assert.equal(layout.configFile, path.join(repoRoot, 'config.yaml'));
   assert.equal(layout.pluginsDir, path.join(USER_DATA, 'plugins'));
+  assert.equal(layout.llamaServerPath, null);
 });
 
 test('development on Windows uses Scripts/python.exe', () => {

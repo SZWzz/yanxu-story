@@ -9,6 +9,7 @@ import {
   fetchEmbeddingSettings,
   fetchLocalRagModels,
   fetchRerankerSettings,
+  importLocalRagModelFile,
   saveEmbeddingSettings,
   saveRerankerSettings,
   startLocalRagModelDownload,
@@ -49,6 +50,7 @@ export function ProviderGroup({
   const [startingDownload, setStartingDownload] = useState(false);
   const [startingModel, setStartingModel] = useState(false);
   const [stoppingModel, setStoppingModel] = useState(false);
+  const [importingModel, setImportingModel] = useState(false);
   const shouldPollLocalModels = active && state.kind === 'ready';
   const refreshLocalModels = useCallback(async () => {
     const result = await fetchLocalRagModels();
@@ -112,6 +114,18 @@ export function ProviderGroup({
       setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法停止本机模型：${result.detail}`);
     }
     setStoppingModel(false);
+  };
+  const importModel = async (modelKind: LocalRagModelKind, file: File) => {
+    setImportingModel(true);
+    setLocalModelNotice(null);
+    const result = await importLocalRagModelFile(modelKind, file);
+    if (result.kind === 'ok') {
+      setLocalModels(result.status);
+      setLocalModelNotice(null);
+    } else {
+      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `导入失败：${result.detail}`);
+    }
+    setImportingModel(false);
   };
   // 输入框里打了字但还没保存出去，就是「有未保存的改动」——它决定切项目时会不会被拦。
   const typedKey = apiKey.trim() !== '';
@@ -284,10 +298,12 @@ export function ProviderGroup({
           startingDownload={startingDownload}
           startingModel={startingModel}
           stoppingModel={stoppingModel}
+          importingModel={importingModel}
           notice={localModelNotice}
           onDownload={(modelKind) => void downloadModel(modelKind)}
           onStart={(modelKind) => void startModel(modelKind)}
           onStop={(modelKind) => void stopModel(modelKind)}
+          onImport={(modelKind, file) => void importModel(modelKind, file)}
         />
       ) : localModels?.models[kind].running ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-card bg-inset p-3">

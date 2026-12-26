@@ -55,29 +55,23 @@ def _short(value: Any, limit: int = 1400) -> str:
 
 #: How many earlier chapters get a summary in the `recent_summary` bucket.
 #: The bucket holds 10% of the budget (5k chars at the 50k ceiling); at ~300 chars a
-#: summary that is ~16 chapters, so 8 leaves room for the author's own notes.
-CHAPTER_SUMMARY_WINDOW = 8
+#: summary that is ~16 chapters, so 12 keeps richer long-form continuity.
+CHAPTER_SUMMARY_WINDOW = 12
 #: A summary is a *bounded* statement of what happened, not a second copy of the prose.
 CHAPTER_SUMMARY_MAX_CHARS = 320
 
 
-def _chapter_summary_text(chapter: Mapping[str, Any], body: str) -> tuple[str, str]:
-    """Return ``(text, reason)`` for one earlier chapter.
-
-    An author- or Agent-written ``contract.summary`` wins. Without one we fall back to a
-    bounded digest of the chapter's opening and closing paragraphs — labelled as a digest,
-    because calling an excerpt a summary would let the model believe it read the chapter.
-
-    The digest is deliberately crude: it is the difference between "the model has never
-    seen this chapter" and "the model knows how it opened and how it ended". A real
-    summary is the author's call (or a staged Agent proposal), not something this
-    function should invent.
-    """
+def _chapter_summary_entry(chapter: Mapping[str, Any], body: str) -> tuple[str, str, str]:
+    """Return ``(text, reason, summary_source)`` for one earlier chapter."""
 
     contract = chapter.get("contract") if isinstance(chapter.get("contract"), Mapping) else {}
     written = _text(contract.get("summary")).strip()
     if written:
-        return _short(written, CHAPTER_SUMMARY_MAX_CHARS), "作者或 Agent 写下的章节摘要"
+        return (
+            _short(written, CHAPTER_SUMMARY_MAX_CHARS),
+            "作者或 Agent 写下的章节摘要",
+            "author_confirmed",
+        )
 
     # 跳过 Markdown 标题：它和 label 重复，占掉摘要额度却不带信息。
     paragraphs = [
@@ -86,14 +80,24 @@ def _chapter_summary_text(chapter: Mapping[str, Any], body: str) -> tuple[str, s
         if line.strip() and not line.lstrip().startswith("#")
     ]
     if not paragraphs:
-        return "", ""
+        return "", "", ""
     head = paragraphs[0]
     tail = paragraphs[-1] if len(paragraphs) > 1 else ""
     budget = CHAPTER_SUMMARY_MAX_CHARS - (len(tail) + 1 if tail else 0)
     digest = head[: max(0, budget)]
     if tail and tail != head:
         digest = f"{digest}…{tail}" if digest else tail
-    return _short(digest, CHAPTER_SUMMARY_MAX_CHARS), "自动摘录（本章开头与结尾；作者可写 contract.summary 替换）"
+    return (
+        _short(digest, CHAPTER_SUMMARY_MAX_CHARS),
+        "自动摘录（本章开头与结尾；作者可写 contract.summary 替换）",
+        "auto_excerpt",
+    )
+
+
+def _chapter_summary_text(chapter: Mapping[str, Any], body: str) -> tuple[str, str]:
+    """Return ``(text, reason)`` for one earlier chapter."""
+    text, reason, _source_kind = _chapter_summary_entry(chapter, body)
+    return text, reason
 
 
 def estimate_context_tokens(value: Any) -> int:
@@ -152,8 +156,9 @@ def _source(
     locator: str = "",
     status: str = "",
     revision_id: str = "",
+    summary_source: str = "",
 ) -> dict[str, Any]:
-    return {
+    item = {
         "source_id": source_id,
         "type": source_type,
         "label": _text(label) or source_id,
@@ -172,6 +177,9 @@ def _source(
         "included_chars": 0,
         "included_tokens": 0,
     }
+    if summary_source:
+        item["summary_source"] = summary_source
+    return item
 
 
 def _entity_source(store: StoryStateStore, entity_id: str, *, priority: int, reason: str) -> dict[str, Any] | None:
@@ -632,7 +640,7 @@ def _note_sources(
             if note_path not in note_map:
                 continue
             content = get_note_content(str(root), note_path) or ""
-            summary, summary_reason = _chapter_summary_text(previous, content)
+            summary, summary_reason, summary_source = _chapter_summary_entry(previous, content)
             if not summary:
                 continue
             sources.append(
@@ -647,6 +655,7 @@ def _note_sources(
                     path=note_path,
                     status=previous.get("status", ""),
                     revision_id=str(previous.get("current_revision_id") or ""),
+                    summary_source=summary_source,
                 )
             )
 
@@ -1355,6 +1364,7 @@ def build_context(
             # 这一行里嵌着的、被同一判定裁掉的别条记录数：不发出去的那几块也要能从清单上看见
             "embedded_withheld": int(row.get("embedded_withheld") or 0),
             "merged_source_ids": list(row.get("merged_source_ids") or []),
+            **({"summary_source": str(row["summary_source"])} if row.get("summary_source") else {}),
         }
 
     manifest = [_legacy_row(row, kept=True) for row in artifact["included"]] + [

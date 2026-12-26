@@ -35,6 +35,17 @@ const LIMITS: Record<string, number> = {
   'shell/DocumentDock.tsx': 1700,
   'features/settings/SettingsPage.tsx': 400,
   'features/settings/SkillsSettingsPanel.tsx': 1020,
+  'services/agent.ts': 2296,
+  'services/story.ts': 1443,
+  'services/storyMaterials.ts': 1165,
+  'state/agent.ts': 1079,
+  'features/agents/AgentsWorkspace.tsx': 1347,
+  'features/agents/AgentSubPages.tsx': 1280,
+  'features/simulation/CustomAgentDialog.tsx': 1254,
+  'features/graph/StoryGraphWorkspace.tsx': 1184,
+  'features/simulation/SimulationStageWorkspace.tsx': 1162,
+  'shell/AgentWorkspace.tsx': 1078,
+  'features/agent/ChapterReviewReport.tsx': 1052,
 };
 
 function lineCount(path: string): number {

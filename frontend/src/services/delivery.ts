@@ -301,15 +301,30 @@ export async function listDeliveries(projectId: string): Promise<ListResult> {
  * preflight and answers 400 `delivery preflight blocked` otherwise, and that answer is
  * surfaced as a refusal rather than being swallowed by a client-side guess.
  */
+export interface DeliveryPublicationMetadata {
+  title?: string;
+  author?: string;
+  description?: string;
+  language?: string;
+  coverPath?: string;
+}
+
 export async function createDelivery(
   projectId: string,
   format = 'markdown',
   chapterIds?: string[],
+  metadata?: DeliveryPublicationMetadata,
 ): Promise<CreateResult> {
-  const result = await send('POST', `${BASE}?${projectParam(projectId)}`, {
+  const payload: Record<string, unknown> = {
     format,
     ...(chapterIds?.length ? { chapter_ids: chapterIds } : {}),
-  });
+  };
+  if (metadata?.title?.trim()) payload.title = metadata.title.trim();
+  if (metadata?.author?.trim()) payload.author = metadata.author.trim();
+  if (metadata?.description?.trim()) payload.description = metadata.description.trim();
+  if (metadata?.language?.trim()) payload.language = metadata.language.trim();
+  if (metadata?.coverPath?.trim()) payload.cover_path = metadata.coverPath.trim();
+  const result = await send('POST', `${BASE}?${projectParam(projectId)}`, payload);
   if (isTransport(result)) return result;
   if (result.response.status === 404) return { kind: 'not-found' };
   if (result.response.status >= 400) return { kind: 'refused', message: reason(result.payload) };

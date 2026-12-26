@@ -86,18 +86,21 @@ test('every NSIS option is one electron-builder actually accepts', () => {
   assert.match(nsis.config.guid, /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/);
 });
 
-test('the sidecar travels as an extra resource, never inside app.asar', () => {
-  assert.match(forgeConfig, /extraResource:\s*\[\s*path\.resolve\(__dirname,\s*'resources',\s*'sidecar'\)\s*\]/);
+test('the sidecar and llama-server travel as extra resources, never inside app.asar', () => {
+  assert.match(forgeConfig, /path\.resolve\(__dirname,\s*'resources',\s*'sidecar'\)/);
+  assert.match(forgeConfig, /path\.resolve\(__dirname,\s*'resources',\s*'llama'\)/);
   assert.match(forgeConfig, /\^\\\/resources\(\$\|\\\/\)/);
   assert.match(forgeConfig, /asar:\s*true/);
 });
 
-test('packaging refuses a sidecar built for another CPU', () => {
+test('packaging refuses a sidecar or llama-server built for another CPU', () => {
   assert.match(forgeConfig, /readBinaryArch/);
   assert.match(forgeConfig, /architecture mismatch/);
   assert.match(forgeConfig, /packageAfterCopy/);
   assert.match(forgeConfig, /readBinaryPlatform/);
   assert.match(forgeConfig, /sidecar platform mismatch/);
+  assert.match(forgeConfig, /llama-server platform mismatch/);
+  assert.match(forgeConfig, /llama-server architecture mismatch/);
 });
 
 test('the CI matrix really builds both macOS architectures and Windows x64', () => {
@@ -115,8 +118,11 @@ test('the CI matrix really builds both macOS architectures and Windows x64', () 
 });
 
 test('the CI jobs build and smoke-test the frozen sidecar before making installers', () => {
+  assert.match(workflow, /prepare-llama-server\.py --platform darwin --arch \$\{\{\s*matrix\.arch\s*\}\}/);
+  assert.match(workflow, /prepare-llama-server\.py --platform win32 --arch x64/);
+  assert.match(workflow, /prepare-llama-server\.py --platform linux --arch x64/);
   assert.match(workflow, /build-sidecar\.py --clean/);
-  assert.match(workflow, /smoke-sidecar\.py/);
+  assert.match(workflow, /smoke-sidecar\.py .*--require-llama/);
   assert.match(workflow, /verify-artifacts\.py --platform darwin --arch \$\{\{\s*matrix\.arch\s*\}\}/);
   assert.match(workflow, /verify-artifacts\.py --platform win32 --arch x64/);
   assert.match(workflow, /write-artifact-manifest\.py/);
@@ -212,14 +218,16 @@ test('verify-artifacts accepts versioned NSIS installers instead of a hardcoded 
   assert.match(verifyScript, /Yanxu-Story-.*-win32-.*-Setup\.exe/);
 });
 
-test('VERSION, package manifests, and CI default version stay aligned', () => {
+test('VERSION, package manifests, and CI dynamic version resolution stay aligned', () => {
   const rawVersion = fs.readFileSync(path.join(REPO_ROOT, 'VERSION'), 'utf8').trim();
   const semverVersion = rawVersion.replace(/([0-9])(a|b|rc)([0-9]+)$/, '$1-$2$3');
   assert.equal(desktopPackage.version, semverVersion);
   assert.equal(frontendPackage.version, semverVersion);
-  const versionDefault = workflow.match(/version:[\s\S]*?default:\s*"([^"]+)"/);
+  const versionDefault = workflow.match(/version:[\s\S]*?default:\s*"([^"]*)"/);
   assert.ok(versionDefault, 'workflow inputs.version.default missing');
-  assert.equal(versionDefault[1], rawVersion);
+  assert.equal(versionDefault[1], '', 'workflow inputs.version.default should be empty so VERSION is read dynamically');
+  assert.match(workflow, /DESKTOP_VERSION=.*>>\s*"\$GITHUB_ENV"/);
+  assert.match(workflow, /tr -d '\[:space:\]' < VERSION/);
 });
 
 test('smoke-first-run checks packaged application menu and macOS Info.plist localization', () => {

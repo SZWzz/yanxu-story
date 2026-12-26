@@ -1,6 +1,7 @@
 import { Button } from '../../components/ui/Button';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
+import { ChapterSummaryCard } from '../chapters/ChapterSummaryCard';
 import {
   ChapterCognitionGapsSection,
   ChapterSceneBeatsSection,
@@ -88,6 +89,14 @@ export function ChapterBlueprintFields({
         actors={actors}
         disabled={disabled}
         onChange={onChange}
+      />
+
+      <ChapterSummaryCard
+        projectId={projectId}
+        chapterId={chapterId}
+        value={String(content.summary ?? '')}
+        disabled={disabled}
+        onChange={(next) => changeText('summary', next)}
       />
 
       <section aria-label="本章目标" className="rounded-control border border-line p-2">

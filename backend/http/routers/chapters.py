@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -23,6 +24,9 @@ from ...story_chapter_workflow import BUDGET_BYTES, ChapterWorkflowService, Chap
 from ...utils import get_note_content
 from ...author_chapter_status import change_author_chapter_status
 from ...story_material_operations import get_operation
+from ...story_model_call import ModelCallError, call_configured_model_text
+
+CHAPTER_SUMMARY_MAX_CHARS = 500
 
 api_router = APIRouter()
 
@@ -254,6 +258,24 @@ async def update_story_chapter(
             )
             if field in data
         }
+        if "contract" in changes and isinstance(changes["contract"], dict) and "summary" in changes["contract"]:
+            raw_summary = changes["contract"]["summary"]
+            if raw_summary is not None:
+                if not isinstance(raw_summary, str):
+                    raise HTTPException(
+                        status_code=422,
+                        detail={"code": "summary_invalid", "message": "章节摘要必须是字符串。"},
+                    )
+                trimmed = raw_summary.strip()
+                if len(trimmed) > CHAPTER_SUMMARY_MAX_CHARS:
+                    raise HTTPException(
+                        status_code=422,
+                        detail={
+                            "code": "summary_too_long",
+                            "message": f"章节摘要不能超过 {CHAPTER_SUMMARY_MAX_CHARS} 字（当前 {len(trimmed)} 字）。",
+                        },
+                    )
+                changes["contract"] = {**changes["contract"], "summary": trimmed}
         chapter = get_chapter_adapter(project_id).update(
             chapter_id,
             expected_revision_id=data.get("expected_revision_id"),
@@ -267,6 +289,79 @@ async def update_story_chapter(
         if chapter is None:
             raise HTTPException(status_code=404, detail="chapter not found")
         return chapter
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/chapters/{chapter_id}/summary/propose", tags=["Story"])
+async def propose_story_chapter_summary(
+    chapter_id: str,
+    data: dict | None = None,
+    project_id: str | None = None,
+):
+    """Generate a staged, read-only chapter summary draft via the configured model."""
+    try:
+        context = get_project_context(project_id)
+        chapter = get_chapter_adapter(project_id).get(chapter_id, include_content=True)
+        if chapter is None:
+            raise HTTPException(status_code=404, detail="chapter not found")
+        body = str(chapter.get("content") or "").strip()
+        if not body:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "chapter_content_empty", "message": "本章正文为空，无法起草摘要。"},
+            )
+        contract = chapter.get("contract") if isinstance(chapter.get("contract"), dict) else {}
+        goals_text = "；".join(
+            str(g.get("text") or "").strip()
+            for g in (contract.get("goals") or [])
+            if isinstance(g, dict) and str(g.get("text") or "").strip()
+        )
+        pov_id = chapter.get("pov_entity_id")
+        pov_name = ""
+        if pov_id:
+            entity = context.story_store.get_entity(str(pov_id))
+            pov_name = str(entity.get("name") or pov_id) if entity else str(pov_id)
+        events = [
+            str(ev.get("title") or "").strip()
+            for ev in context.story_store.list_events()
+            if str(ev.get("chapter_id") or "") == chapter_id and str(ev.get("title") or "").strip()
+        ][:12]
+        user_prompt = (
+            f"章节标题：{chapter.get('title') or chapter_id}\n"
+            + (f"视角人物：{pov_name}\n" if pov_name else "")
+            + (f"章节目标：{goals_text}\n" if goals_text else "")
+            + (f"关联事件：{'、'.join(events)}\n" if events else "")
+            + f"\n正文内容：\n{body[:12000]}"
+        )
+        system_prompt = (
+            "你是小说编辑助手。请根据提供的章节正文，用简洁客观的第三人称中文写出 150-320 字的事实摘要，"
+            "涵盖：本章发生了什么、主要人物状态或关系变化、推进或遗留的伏笔。"
+            "只输出摘要正文，不要添加标题、引号或多余说明，也不要编造原文未出现的剧情。"
+        )
+        result = await asyncio.to_thread(
+            call_configured_model_text,
+            context.story_store,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            temperature=0.2,
+            max_tokens=600,
+        )
+        draft = result["text"].strip()
+        return {
+            "chapter_id": chapter_id,
+            "revision_id": chapter.get("current_revision_id"),
+            "summary_draft": draft,
+            "model": result["model"],
+            "provider": result["provider"],
+            "char_count": len(draft),
+            "staged": True,
+        }
+    except ModelCallError as exc:
+        raise HTTPException(
+            status_code=exc.http_status,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 

@@ -17,7 +17,7 @@ const path = require('node:path');
 const SETTINGS_VERSION = 1;
 const SETTINGS_FILENAME = 'desktop-settings.json';
 
-const PREFERENCE_KEYS = Object.freeze(['theme']);
+const PREFERENCE_KEYS = Object.freeze(['theme', 'autoCheckUpdates', 'updateChannel']);
 
 function settingsPath(userDataDir) {
   return path.join(String(userDataDir), SETTINGS_FILENAME);
@@ -30,9 +30,9 @@ function isPlainObject(value) {
 function normalizePreferences(raw) {
   if (!isPlainObject(raw)) return {};
   const preferences = {};
-  for (const key of PREFERENCE_KEYS) {
-    if (typeof raw[key] === 'string' && raw[key].trim()) preferences[key] = raw[key];
-  }
+  if (typeof raw.theme === 'string' && raw.theme.trim()) preferences.theme = raw.theme;
+  if (typeof raw.autoCheckUpdates === 'boolean') preferences.autoCheckUpdates = raw.autoCheckUpdates;
+  if (['auto', 'stable', 'prerelease'].includes(raw.updateChannel)) preferences.updateChannel = raw.updateChannel;
   return preferences;
 }
 

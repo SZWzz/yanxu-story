@@ -1,7 +1,7 @@
 {
   "name": "yanxu-story-desktop",
   "productName": "Yanxu Story",
-  "version": "0.6.3",
+  "version": "0.6.4-a1",
   "description": "Yanxu Story desktop shell: workspace picker + Python sidecar lifecycle for the existing React/Vite and FastAPI workspace.",
   "private": true,
   "main": "src/main.js",

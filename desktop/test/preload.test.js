@@ -22,21 +22,28 @@ test('every shell channel appears verbatim in the preload bridge', () => {
   }
 });
 
-test('the bridge exposes only workspace commands and the theme preference', () => {
+test('the bridge exposes only workspace, appearance, and update commands', () => {
   const exposed = [...SOURCE.matchAll(/^\s{2}(\w+):/gm)].map((match) => match[1]).sort();
   assert.deepEqual(exposed, [
+    'cancelUpdateDownload',
+    'checkForUpdates',
     'chooseWorkspace',
     'confirmDefaultWorkspace',
+    'downloadUpdate',
     'getStatus',
+    'getUpdateState',
     'initialTheme',
     'isDesktop',
     'onStatus',
+    'onUpdate',
+    'openDownloadedUpdate',
     'platform',
     'quit',
     'restartServer',
     'retryBoot',
     'revealWorkspace',
     'setTheme',
+    'setUpdatePreferences',
     'switchWorkspace',
   ]);
 });

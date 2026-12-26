@@ -37,7 +37,7 @@
 
 - 项目数据、Markdown 文稿、`.storyide` 留在作者选择的工作区。
 - Provider 密钥、身份 token 保存在用户配置目录，不进入安装目录或项目数据库。
-- 安装目录只放应用与 sidecar；`desktop/resources/` 与 `desktop/out/` 是构建产物，不提交。
+- 安装目录只放应用与运行时（`sidecar/` 与内置 `llama/` 推理引擎）；`desktop/resources/` 与 `desktop/out/` 是构建产物，不提交。
 - 卸载不会删除工作区；需要清理数据时请显式备份后再处理。
 
 ## 安装包与签名
@@ -56,8 +56,9 @@ npm --prefix desktop start         # 开发模式（使用 .venv/bin/python）
 
 python scripts/vendor_assets.py && npm --prefix frontend run build
 python -m pip install -r desktop/requirements-sidecar.txt
+python desktop/scripts/prepare-llama-server.py --clean
 python desktop/scripts/build-sidecar.py --clean
-python desktop/scripts/smoke-sidecar.py
+python desktop/scripts/smoke-sidecar.py --require-llama
 npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS Yanxu-Story-<version>-win32-<arch>-Setup.exe
 ```
 
@@ -69,7 +70,7 @@ npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS Yanxu-Story-
 - 桌面壳不复制第二套前端或后端；窗口加载本机 FastAPI 提供的构建产物。
 - 首次启动必须先确认工作区；取消不会回退到 `./data`。
 - 当前安装包未签名 / ad-hoc 签名；macOS / Windows 会提示未验证开发者。
-- 当前正式版本为 `0.6.3`（pre-1.0）；接口、数据形状与界面仍可能变化，升级前请备份 vault。
+- 当前仓库版本为开发中版本（`0.6.4a1`，最新公开正式版为 `0.6.3`）；接口、数据形状与界面仍可能变化，升级前请备份 vault。
 
 ## 常见问题
 

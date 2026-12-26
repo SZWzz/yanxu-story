@@ -410,4 +410,46 @@ describe('交付面板 · 全书字数', () => {
     expect(error.textContent).toContain('http_400');
     expect(screen.queryByTestId('delivery-word-count')).toBeNull();
   });
+
+  it('填写的出版信息与封面路径透传给 createDelivery', async () => {
+    vi.mocked(previewDelivery).mockResolvedValue({
+      kind: 'ok',
+      preview: { status: 'ready', format: 'epub', chapterCount: 1, chapterOrder: ['ch1.md'], chapters: [], issues: [] },
+    });
+    vi.mocked(createDelivery).mockResolvedValue({
+      kind: 'ok',
+      artifact: {
+        id: 'del_meta_1',
+        artifactId: 'del_meta_1',
+        projectId: 'alpha',
+        format: 'epub',
+        status: 'generated',
+        hasFile: true,
+        chapterCount: 1,
+        createdAt: '2026-12-26T00:00:00Z',
+        fileName: 'del_meta_1.epub',
+        byteSize: 2048,
+      },
+    });
+
+    render(<DeliveryPanel projectId="alpha" />);
+    await screen.findByTestId('delivery-publication-metadata');
+    fireEvent.change(screen.getByLabelText('出版作者'), { target: { value: '林青' } });
+    fireEvent.change(screen.getByLabelText('出版简介'), { target: { value: '一部长篇小说。' } });
+    fireEvent.change(screen.getByLabelText('出版封面路径'), { target: { value: 'assets/cover.png' } });
+    fireEvent.click(await screen.findByTestId('delivery-generate'));
+
+    await waitFor(() =>
+      expect(createDelivery).toHaveBeenCalledWith(
+        'alpha',
+        'markdown',
+        undefined,
+        expect.objectContaining({
+          author: '林青',
+          description: '一部长篇小说。',
+          coverPath: 'assets/cover.png',
+        }),
+      ),
+    );
+  });
 });

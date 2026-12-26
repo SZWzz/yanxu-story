@@ -55,7 +55,11 @@ module.exports = {
     },
     asar: true,
     // `desktop/resources/sidecar` is produced by `desktop/scripts/build-sidecar.py`.
-    extraResource: [path.resolve(__dirname, 'resources', 'sidecar')],
+    // `desktop/resources/llama` is produced by `desktop/scripts/prepare-llama-server.py`.
+    extraResource: [
+      path.resolve(__dirname, 'resources', 'sidecar'),
+      path.resolve(__dirname, 'resources', 'llama'),
+    ],
     ignore: [
       /^\/out($|\/)/,
       /^\/build($|\/)/,
@@ -93,6 +97,10 @@ module.exports = {
       for (const outputPath of options.outputPaths || []) {
         if (options.platform !== 'darwin') {
           relocateResourceSymlinks(path.resolve(__dirname, 'resources', 'sidecar'), path.join(outputPath, 'resources', 'sidecar'));
+          const llamaSource = path.resolve(__dirname, 'resources', 'llama');
+          if (fs.existsSync(llamaSource)) {
+            relocateResourceSymlinks(llamaSource, path.join(outputPath, 'resources', 'llama'));
+          }
           continue;
         }
         // `outputPaths` is the per-platform output directory (it contains the
@@ -107,6 +115,10 @@ module.exports = {
         }
         for (const bundle of bundles) {
           relocateResourceSymlinks(path.resolve(__dirname, 'resources', 'sidecar'), path.join(bundle, 'Contents', 'Resources', 'sidecar'));
+          const llamaSource = path.resolve(__dirname, 'resources', 'llama');
+          if (fs.existsSync(llamaSource)) {
+            relocateResourceSymlinks(llamaSource, path.join(bundle, 'Contents', 'Resources', 'llama'));
+          }
           const signing = resolveMacSigningConfig(process.env);
           if (signing.mode === 'developer-id') {
             const { signAsync } = await import('@electron/osx-sign');
@@ -154,6 +166,33 @@ module.exports = {
         throw new Error(
           `sidecar architecture mismatch: ${executable} is ${actual}, packaging target is ${expected}. ` +
             'Rebuild it with desktop/scripts/build-sidecar.py using an interpreter of the target architecture.',
+        );
+      }
+
+      const llamaExecutable = path.resolve(
+        __dirname,
+        'resources',
+        'llama',
+        platform === 'win32' ? 'llama-server.exe' : 'llama-server',
+      );
+      const fs = require('node:fs');
+      if (!fs.existsSync(llamaExecutable)) {
+        throw new Error(
+          `bundled llama-server missing: ${llamaExecutable}. ` +
+            `Run python desktop/scripts/prepare-llama-server.py --platform ${platform} --arch ${arch} --clean before packaging.`,
+        );
+      }
+      const llamaPlatform = readBinaryPlatform(llamaExecutable);
+      if (llamaPlatform !== platform) {
+        throw new Error(
+          `llama-server platform mismatch: ${llamaExecutable} is ${llamaPlatform}, packaging target is ${platform}`,
+        );
+      }
+      const llamaArch = readBinaryArch(llamaExecutable);
+      if (llamaArch !== expected) {
+        throw new Error(
+          `llama-server architecture mismatch: ${llamaExecutable} is ${llamaArch}, packaging target is ${expected}. ` +
+            `Re-run python desktop/scripts/prepare-llama-server.py --platform ${platform} --arch ${arch} --clean.`,
         );
       }
     },

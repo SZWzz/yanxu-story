@@ -252,3 +252,20 @@ test('a failing taskkill falls back to signalling the child directly', async () 
   await waitFor(() => !isAlive(pid));
   assert.equal(isAlive(pid), false);
 });
+
+test('sidecarEnvironment injects bundled llama-server path only when not overridden', () => {
+  const cfg = {
+    workspaceRoot: '/tmp/ws',
+    pluginsDir: '/tmp/plugins',
+    configFile: '/tmp/config.yaml',
+    resourceRoot: '/tmp/res',
+    llamaServerPath: '/tmp/app/Contents/Resources/llama/llama-server',
+  };
+  const env = sidecarEnvironment({}, cfg);
+  assert.equal(env.STORYIDE_LLAMA_SERVER, path.resolve(cfg.llamaServerPath));
+  assert.equal(env.STORYIDE_LLAMA_BUNDLED, '1');
+
+  const overridden = sidecarEnvironment({ STORYIDE_LLAMA_SERVER: '/custom/llama-server' }, cfg);
+  assert.equal(overridden.STORYIDE_LLAMA_SERVER, '/custom/llama-server');
+  assert.equal(overridden.STORYIDE_LLAMA_BUNDLED, undefined);
+});

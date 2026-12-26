@@ -25,6 +25,7 @@ import { useOpenPathRequest } from './useOpenRequest';
 import { useTreeStore } from '../state/tree';
 import { ChapterStatusAction } from '../features/chapters/ChapterStatusAction';
 import { ChapterPrewriteChecklistDrawer } from '../features/writing/ChapterPrewriteChecklistDrawer';
+import { ChapterContractSummarySection } from '../features/chapters/ChapterSummaryCard';
 import type { DockSection, DockView } from './DockedSectionPanel';
 
 type ChapterContractGoal = { id: string; text: string };
@@ -41,8 +42,9 @@ type ChapterContractGoal = { id: string; text: string };
 function chapterContractOf(contract: Record<string, unknown> | undefined): {
   goals: ChapterContractGoal[];
   notes: string;
+  summary: string;
 } {
-  if (!contract) return { goals: [], notes: '' };
+  if (!contract) return { goals: [], notes: '', summary: '' };
   const rawGoals = contract.goals;
   const goals = Array.isArray(rawGoals)
     ? rawGoals.flatMap((item) => {
@@ -53,8 +55,11 @@ function chapterContractOf(contract: Record<string, unknown> | undefined): {
           : [];
       })
     : [];
-  const notes = typeof contract.author_notes === 'string' ? contract.author_notes.trim() : '';
-  return { goals, notes };
+  return {
+    goals,
+    notes: typeof contract.author_notes === 'string' ? contract.author_notes.trim() : '',
+    summary: typeof contract.summary === 'string' ? contract.summary.trim() : '',
+  };
 }
 
 function createLazyMarkdownEditor() {
@@ -347,7 +352,7 @@ export function DocumentDock({
     () => chapterContractOf(chapterForActive?.contract),
     [chapterForActive?.contract],
   );
-  const hasContract = activeContract.goals.length > 0 || Boolean(activeContract.notes);
+  const hasContract = activeContract.goals.length > 0 || Boolean(activeContract.notes) || Boolean(activeContract.summary);
   /**
    * 上一章/下一章（2026-12-08）：写完第三章想接着写第四章，此前得回文件树点。
    * 顺序用服务端章节表的 `note_path` 自然序（`fetchChapters` 返回的就是那个顺序），
@@ -1038,35 +1043,32 @@ export function DocumentDock({
                               : `目标 ${chapterTarget.toLocaleString('zh-CN')} 字（${Math.min(100, Math.round((stats.words / chapterTarget) * 100))}%）`}
                           </button>
                         )}
-                        {hasContract ? (
-                          <details
-                            className="group open:order-last open:mt-2 open:basis-full open:rounded-control open:border open:border-line-soft open:bg-inset open:px-3 open:py-2.5"
-                            data-testid="chapter-contract"
-                          >
-                            <summary className="inline-flex min-h-6 pointer-coarse:min-h-11 cursor-pointer list-none items-center gap-1 rounded-control px-1.5 py-0.5 text-meta text-ink-2 transition-colors hover:bg-hover hover:text-ink [&::-webkit-details-marker]:hidden">
-                              <span>本章契约</span>
+                        <details key="chapter-meta-drawer" className="group open:order-last open:mt-2 open:basis-full open:rounded-control open:border open:border-line-soft open:bg-inset open:px-3 open:py-2.5" data-testid={hasContract ? 'chapter-contract' : 'chapter-summary-drawer'}>
+                          <summary className="inline-flex min-h-6 pointer-coarse:min-h-11 cursor-pointer list-none items-center gap-1 rounded-control px-1.5 py-0.5 text-meta text-ink-2 transition-colors hover:bg-hover hover:text-ink [&::-webkit-details-marker]:hidden">
+                            <span>{hasContract ? '本章契约' : chapterForActive.status === 'completed' ? '章节摘要 · 缺摘要' : '章节摘要'}</span>
+                            {hasContract ? (
                               <span className="text-ink-3">
                                 {[
                                   activeContract.goals.length > 0 ? `${activeContract.goals.length} 条目标` : '',
                                   activeContract.notes ? '有备注' : '',
+                                  activeContract.summary ? '有摘要' : chapterForActive.status === 'completed' ? '缺摘要' : '',
                                 ].filter(Boolean).join(' · ')}
                               </span>
-                              <NavArrowDown className="size-3.5 shrink-0 text-ink-3 transition-transform group-open:rotate-180" aria-hidden />
-                            </summary>
-                            <div className="mt-2 border-t border-line-soft pt-2">
-                              {activeContract.goals.length > 0 ? (
-                                <ul className="list-disc space-y-1 pl-4 text-meta text-ink-2">
-                                  {activeContract.goals.map((goal) => (
-                                    <li key={goal.id}>{goal.text}</li>
-                                  ))}
-                                </ul>
-                              ) : null}
-                              {activeContract.notes ? (
-                                <p className={cn('whitespace-pre-wrap text-meta text-ink-3', activeContract.goals.length > 0 && 'mt-2')}>{activeContract.notes}</p>
-                              ) : null}
-                            </div>
-                          </details>
-                        ) : null}
+                            ) : null}
+                            <NavArrowDown className="size-3.5 shrink-0 text-ink-3 transition-transform group-open:rotate-180" aria-hidden />
+                          </summary>
+                          <div className="mt-2 space-y-2 border-t border-line-soft pt-2">
+                            {activeContract.goals.length > 0 ? (
+                              <ul className="list-disc space-y-1 pl-4 text-meta text-ink-2">
+                                {activeContract.goals.map((goal) => (
+                                  <li key={goal.id}>{goal.text}</li>
+                                ))}
+                              </ul>
+                            ) : null}
+                            {activeContract.notes ? <p className="whitespace-pre-wrap text-meta text-ink-3">{activeContract.notes}</p> : null}
+                            <ChapterContractSummarySection projectId={projectId} chapterId={chapterForActive.id} status={chapterForActive.status} summary={activeContract.summary} contract={chapterForActive.contract ?? {}} savedRevisionId={chapterForActive.savedRevisionId} onSaved={(_s, c, r) => setChapterByPath((p) => (p[chapterForActive.path] ? { ...p, [chapterForActive.path]: { ...p[chapterForActive.path], contract: c, savedRevisionId: r ?? p[chapterForActive.path].savedRevisionId } } : p))} />
+                          </div>
+                        </details>
                         <ChapterPrewriteChecklistDrawer
                           inline
                           projectId={projectId}

@@ -228,3 +228,136 @@ def test_delivery_without_chapter_ids_still_exports_everything(tmp_path):
     with open(artifact["artifact_path"], encoding="utf-8") as handle:
         text = handle.read()
     assert "雾从河面升起" in text and "雾散了" in text
+
+
+def _minimal_png_bytes() -> bytes:
+    """Valid 1x1 PNG magic header + minimal IHDR/IDAT/IEND."""
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+        b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0"
+        b"\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+
+
+def test_epub_publication_metadata_style_and_cover(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    adapter = ChapterDocumentAdapter(tmp_path, store)
+    adapter.create(note_path="第一章.md", title="第一章", content="雾从河面升起。", status="completed")
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "cover.png").write_bytes(_minimal_png_bytes())
+
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    artifact = narrative.create_delivery(
+        format="epub",
+        title="夜航船",
+        author="林青",
+        description="一部关于雾夜旧河的短篇集。",
+        language="zh-CN",
+        cover_path="assets/cover.png",
+    )
+    assert artifact["manifest"]["author"] == "林青"
+    assert artifact["manifest"]["description"] == "一部关于雾夜旧河的短篇集。"
+    assert artifact["manifest"]["language"] == "zh-CN"
+    assert artifact["manifest"]["cover_path"] == "assets/cover.png"
+
+    with zipfile.ZipFile(artifact["artifact_path"]) as archive:
+        names = archive.namelist()
+        assert names[0] == "mimetype"
+        assert archive.getinfo("mimetype").compress_type == zipfile.ZIP_STORED
+        assert "OEBPS/style.css" in names
+        assert "OEBPS/cover.png" in names
+        assert "OEBPS/cover.xhtml" in names
+        opf_raw = archive.read("OEBPS/content.opf").decode("utf-8")
+        opf = ElementTree.fromstring(opf_raw)
+
+    assert 'property="dcterms:modified"' in opf_raw
+    assert "<dc:creator>林青</dc:creator>" in opf_raw
+    assert "<dc:description>一部关于雾夜旧河的短篇集。</dc:description>" in opf_raw
+    assert "<dc:language>zh-CN</dc:language>" in opf_raw
+    assert 'properties="cover-image"' in opf_raw
+
+    ns = {"opf": "http://www.idpf.org/2007/opf"}
+    spine = opf.findall(".//opf:spine/opf:itemref", ns)
+    assert spine[0].attrib["idref"] == "cover-page"
+
+
+def test_docx_core_props_title_page_and_cover(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    adapter = ChapterDocumentAdapter(tmp_path, store)
+    adapter.create(note_path="第一章.md", title="第一章", content="雾从河面升起。", status="completed")
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "cover.png").write_bytes(_minimal_png_bytes())
+
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    artifact = narrative.create_delivery(
+        format="docx",
+        title="夜航船",
+        author="林青",
+        description="雾夜旧河故事。",
+        language="zh-CN",
+        cover_path="assets/cover.png",
+    )
+    with zipfile.ZipFile(artifact["artifact_path"]) as archive:
+        names = archive.namelist()
+        assert "docProps/core.xml" in names
+        assert "word/media/cover.png" in names
+        core = archive.read("docProps/core.xml").decode("utf-8")
+        doc = archive.read("word/document.xml").decode("utf-8")
+        rels = archive.read("_rels/.rels").decode("utf-8")
+        doc_rels = archive.read("word/_rels/document.xml.rels").decode("utf-8")
+        ctypes = archive.read("[Content_Types].xml").decode("utf-8")
+        for xml_name in (
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "docProps/core.xml",
+            "word/document.xml",
+            "word/styles.xml",
+            "word/_rels/document.xml.rels",
+        ):
+            ElementTree.fromstring(archive.read(xml_name))
+
+    assert "林青" in core
+    assert "雾夜旧河故事" in core
+    assert "dcterms:modified" in core
+    assert "docProps/core.xml" in rels
+    assert "docProps/core.xml" in ctypes
+    assert "media/cover.png" in doc_rels
+    assert "<w:drawing>" in doc
+    assert doc.count("<w:pageBreakBefore/>") >= 1
+
+
+def test_cover_path_security_rejects_traversal_symlink_oversize_and_fake_image(tmp_path):
+    import os
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    adapter = ChapterDocumentAdapter(tmp_path, store)
+    adapter.create(note_path="第一章.md", title="第一章", content="正文。", status="completed")
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+
+    # 1. Path traversal
+    with pytest.raises(Exception):
+        narrative.create_delivery(format="epub", cover_path="../outside.png")
+
+    # 2. Absolute path
+    with pytest.raises(Exception):
+        narrative.create_delivery(format="epub", cover_path="/etc/passwd")
+
+    # 3. Symlink escaping notes_root
+    outside = tmp_path.parent / "secret_cover.png"
+    outside.write_bytes(_minimal_png_bytes())
+    os.symlink(outside, tmp_path / "sym_cover.png")
+    with pytest.raises(Exception):
+        narrative.create_delivery(format="epub", cover_path="sym_cover.png")
+
+    # 4. Forged extension / non-image bytes
+    (tmp_path / "fake.png").write_bytes(b"NOT A REAL PNG FILE")
+    with pytest.raises(Exception):
+        narrative.create_delivery(format="epub", cover_path="fake.png")
+
+    # 5. Oversized file (> 5 MiB)
+    (tmp_path / "huge.png").write_bytes(_minimal_png_bytes() + b"\x00" * (5 * 1024 * 1024 + 10))
+    with pytest.raises(Exception):
+        narrative.create_delivery(format="epub", cover_path="huge.png")

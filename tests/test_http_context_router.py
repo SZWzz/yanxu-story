@@ -23,6 +23,7 @@ def test_context_routes_live_in_a_main_independent_router():
         ("/story/local-rag-models/{kind}/download", ["POST"]),
         ("/story/local-rag-models/{kind}/start", ["POST"]),
         ("/story/local-rag-models/{kind}/stop", ["POST"]),
+        ("/story/local-rag-models/{kind}/import", ["POST"]),
         ("/story/rag/index/status", ["GET"]),
         ("/story/rag/index/refresh", ["POST"]),
         ("/story/reranker-settings", ["GET"]),

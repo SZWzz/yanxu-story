@@ -131,6 +131,7 @@ export interface ChapterBlueprintContent {
   scene_beats?: BlueprintSceneBeat[];
   conflict_and_emotion: string;
   author_notes: string;
+  summary?: string;
   pov_entity_id: string | null;
   participant_entity_ids: string[];
   references: BlueprintReference[];
@@ -407,11 +408,17 @@ export interface BranchSandboxOption {
   suggested_direction: string;
 }
 
+export type BranchSandboxMode = 'auto' | 'model' | 'template';
+
 export interface BranchSandboxResponse {
   sandbox_id: string;
   project_id: string;
   chapter_id: string;
   read_only: boolean;
+  generation_source?: 'model' | 'template' | 'template_fallback' | string;
+  model?: string;
+  provider?: string;
+  fallback_reason?: string;
   context_manifest: BranchContextManifest;
   branches: BranchSandboxOption[];
   adopted_branch_id: string | null;

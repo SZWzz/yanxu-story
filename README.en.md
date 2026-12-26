@@ -40,7 +40,7 @@ Yanxu Story is built for authors working on long-form fiction. Markdown manuscri
 
 ## Status
 
-The current repository version is **`0.6.3`** (the first public stable release; still pre-1.0, so back up your vault before upgrading). Desktop packages cover macOS (`arm64` / `x64`, `.dmg` + `.zip`), Windows (`x64` NSIS installer + `.zip`) and Linux (`x64` portable `.zip`); they are unsigned / ad-hoc signed. Download them from [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases) and verify the published SHA-256. Running from source and Docker Compose remain reproducible entry points.
+The current repository version is **`0.6.4a1`** (open-source development build; still pre-1.0, so back up your vault before upgrading). The latest public stable release is **`0.6.3`**, available on [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases) (verify the published SHA-256). Desktop packages cover macOS (`arm64` / `x64`, `.dmg` + `.zip`), Windows (`x64` NSIS installer + `.zip`) and Linux (`x64` portable `.zip`); they are unsigned / ad-hoc signed. Running from source and Docker Compose remain reproducible entry points.
 
 Recent progress:
 
@@ -352,7 +352,7 @@ Third-party components keep their own licenses — see [docs/licenses/](docs/lic
 
 ## Known limitations
 
-- This is a pre-1.0 release (`0.6.3`); APIs, data shapes and UI may still change. Back up the vault before upgrading.
+- This is a pre-1.0 release (`0.6.4a1`); APIs, data shapes and UI may still change. Back up the vault before upgrading.
 - Desktop builds are not formally code-signed or notarized (macOS uses ad-hoc signing until Developer ID credentials are supplied); macOS and Windows will warn about an unidentified developer. Download from GitHub Releases and verify the SHA-256.
 - Windows AppContainer sandboxing for plugin subprocesses is not complete yet, so plugins currently refuse to run on Windows.
 - Linux currently ships as a portable `.zip` only (`.deb` / AppImage are not configured yet).

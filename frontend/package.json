@@ -2,7 +2,7 @@
   "name": "yanxu-story-frontend",
   "private": true,
   "license": "AGPL-3.0-or-later",
-  "version": "0.6.3",
+  "version": "0.6.4-a1",
   "type": "module",
   "engines": {
     "node": ">=22"
