@@ -191,6 +191,46 @@ describe('PromptBar', () => {
     vi.unstubAllGlobals();
   });
 
+  it('does not collapse a select-all range selection before a delayed autocomplete caret restore runs', () => {
+    const scheduled: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      scheduled.push(callback);
+      return scheduled.length;
+    });
+    function Harness() {
+      const [value, setValue] = useState('@节');
+      return (
+        <PromptBar
+          value={value}
+          onChange={setValue}
+          onSubmit={vi.fn()}
+          contexts={[]}
+          onRemoveContext={vi.fn()}
+          modelSummary={{ label: '测试模型', tone: 'ok' }}
+          onOpenSettings={vi.fn()}
+          autocompleteItems={[{ id: 'member:pacing', label: '节奏编辑', displayToken: '@节奏编辑' }]}
+          mentionAutocompleteItems={[{ id: 'member:pacing', label: '节奏编辑', displayToken: '@节奏编辑' }]}
+          onAutocompleteSelect={vi.fn()}
+        />
+      );
+    }
+    try {
+      render(<Harness />);
+      fireEvent.click(screen.getByRole('option', { name: '节奏编辑' }));
+      const input = screen.getByLabelText('创作要求') as HTMLTextAreaElement;
+      expect(input.value).toBe('@节奏编辑 ');
+      input.focus();
+      input.setSelectionRange(0, input.value.length);
+
+      scheduled.forEach((callback) => callback(0));
+
+      expect(input.selectionStart).toBe(0);
+      expect(input.selectionEnd).toBe(input.value.length);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps focus in the dialog opened by an autocomplete command', () => {
     const scheduled: FrameRequestCallback[] = [];
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {

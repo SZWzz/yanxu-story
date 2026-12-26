@@ -229,6 +229,14 @@ export function PromptBar({
   const composingRef = useRef(false);
   const cursorRef = useRef(value.length);
   const inputRevisionRef = useRef(0);
+  const caretFrameRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (caretFrameRef.current !== null) {
+      cancelAnimationFrame(caretFrameRef.current);
+      caretFrameRef.current = null;
+    }
+  }, []);
   const [triggerMatch, setTriggerMatch] = useState<ComposerTriggerMatch | null>(() =>
     matchComposerTrigger(value, value.length, false, slashAutocompleteItems),
   );
@@ -287,12 +295,17 @@ export function PromptBar({
     setTriggerMatch(null);
     onChange(nextValue);
     onAutocompleteSelect?.(triggerMatch.trigger, item);
-    requestAnimationFrame(() => {
+    if (caretFrameRef.current !== null) cancelAnimationFrame(caretFrameRef.current);
+    caretFrameRef.current = requestAnimationFrame(() => {
+      caretFrameRef.current = null;
       const input = boxRef.current;
       // A new edit can arrive before this caret restoration runs (for example,
       // selecting a slash command and immediately typing an @ reference).
       // Do not let the old selection move the author's newer cursor.
       if (!input || inputRevisionRef.current !== inputRevision || input.value !== nextValue) return;
+      // Never collapse an active range selection (such as select-all before
+      // replacing the draft): inserting text afterward would duplicate the token.
+      if (input.selectionStart !== input.selectionEnd) return;
       const composer = input.closest('[data-testid="composer"]');
       const active = document.activeElement;
       // Commands may open an authoring dialog. Its focus now belongs to the
@@ -411,6 +424,10 @@ export function PromptBar({
         ref={boxRef}
         value={value}
         onChange={(event) => {
+          if (caretFrameRef.current !== null) {
+            cancelAnimationFrame(caretFrameRef.current);
+            caretFrameRef.current = null;
+          }
           resizePromptTextarea(event.currentTarget);
           cursorRef.current = event.target.selectionStart;
           inputRevisionRef.current += 1;
