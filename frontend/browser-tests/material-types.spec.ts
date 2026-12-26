@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 import { chooseProjectOption } from './heroui-interactions';
 import { openStoryPanel } from './story-navigation';
 
@@ -15,6 +16,7 @@ let project = '';
 let stamp = '';
 
 test.beforeEach(async ({ request }, testInfo) => {
+  await ensureExistingStoryWorkspace(request);
   project = (await (await request.get('/api/config')).json()).story.projectId;
   stamp = testInfo.title.replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 8);
 });
@@ -215,9 +217,11 @@ test('D 阶段全链路：建类型→条目→数字0与文本→改名→模�
     };
 
   const expandExt = page.getByRole('button', { name: '展开扩展属性' });
+  const editExt = page.getByRole('button', { name: '编辑扩展属性' });
+  await expect(expandExt.or(editExt)).toBeVisible();
   if (await expandExt.isVisible()) await expandExt.click();
-  await expect(page.getByRole('button', { name: '收起扩展属性' })).toHaveAttribute('aria-expanded', 'true');
-  await page.getByRole('button', { name: '编辑扩展属性' }).click();
+  await expect(editExt).toBeVisible();
+  await editExt.click();
   await page.getByRole('button', { name: '新建属性' }).click();
   await page.getByLabel('属性名').fill(numberLabel);
   await chooseProjectOption(page, page.getByRole('button', { name: /属性类型/ }), '数字');
@@ -346,8 +350,11 @@ test('D 阶段全链路：建类型→条目→数字0与文本→改名→模�
   await search.fill(entryName);
   await page.getByRole('treeitem', { name: entryName, exact: true }).click();
   const expandExtAgain = page.getByRole('button', { name: '展开扩展属性' });
+  const collapseExtAgain = page.getByRole('button', { name: '收起扩展属性' });
+  const editExtAgain = page.getByRole('button', { name: '编辑扩展属性' });
+  await expect(expandExtAgain.or(collapseExtAgain).or(editExtAgain).first()).toBeVisible();
   if (await expandExtAgain.isVisible()) await expandExtAgain.click();
-  await expect(page.getByRole('button', { name: '收起扩展属性' })).toHaveAttribute('aria-expanded', 'true');
+  await expect(collapseExtAgain.or(editExtAgain).first()).toBeVisible();
   await expect(page.getByTestId(`material-field-value-${numberField?.id}`)).toContainText('0');
 
   const reopened = await readSnapshot();

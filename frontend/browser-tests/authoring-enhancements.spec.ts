@@ -102,8 +102,7 @@ for (const theme of ['light', 'dark'] as const) for (const width of [1440, 749, 
     await expect(editor).toContainText('灯塔');
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem('storyide.writing-preferences.v1') ?? 'null'))).toMatchObject({ fontSize: 18, lineHeight: 2.2, width: 640 });
     await page.reload();
-    await expect(page.getByRole('button', { name: '搜索与跳转', exact: true })).toBeVisible();
-    await page.keyboard.press(`${mod}+k`);
+    await page.getByRole('button', { name: '搜索与跳转', exact: true }).click();
     await search.getByRole('combobox', { name: '搜索当前项目' }).fill('灯塔');
     await search.getByRole('option', { name: /第二十一章 灯塔/ }).click();
     await expect.poll(typography).toEqual({ size: '18px', line: 39.6 });

@@ -136,7 +136,7 @@ test('home return paths stay inside the selected project, including identical fi
   await page.getByRole('button', { name: '切换项目', exact: true }).click();
   await selectAndSwitchProject(page, `写作归属-a-${stamp}`);
   await page.getByRole('region', { name: '返回任务' }).getByRole('button', { name: '返回任务：继续构思归航' }).click();
-  await expect(page.getByRole('heading', { name: '继续构思归航', exact: true })).toBeVisible();
+  await expect(page.getByRole('tab', { name: '继续构思归航', selected: true })).toBeVisible();
   await page.getByTestId('app-nav-rail').getByRole('button', { name: '首页', exact: true }).click();
   await page.getByRole('button', { name: '继续写作：项目a的手记' }).click();
   await expect(page.locator('.cm-content')).toContainText('仅属于项目a的正文');

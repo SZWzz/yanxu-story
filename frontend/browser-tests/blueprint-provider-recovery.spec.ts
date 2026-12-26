@@ -56,7 +56,8 @@ async function openBlueprintChapter(page: Page, title: string) {
   await expect(page.getByTestId('blueprint-workspace')).toBeVisible();
   await page.getByRole('button', { name: title, exact: true }).click();
   await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
-  // 2026-12-11：工作流面板不再藏在「版本与提案」里，进来就在内容面。
+  // 工作流面板现位于「工作流与审稿」标签页内。
+  await page.getByTestId('blueprint-workspace').getByRole('tab', { name: '工作流与审稿', exact: true }).click();
   await expect(page.getByTestId('chapter-workflow-latest')).toBeVisible();
 }
 

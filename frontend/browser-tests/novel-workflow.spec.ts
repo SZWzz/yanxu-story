@@ -93,7 +93,7 @@ test.describe('T20 §10.1 必跑链路', () => {
 
     await page.setViewportSize({ width: 1600, height: 900 });
     await page.goto(`${backend.origin}/`);
-    await page.getByRole('button', { name: '打开文稿', exact: true }).click();
+    await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
     const tree = page.getByRole('tree', { name: '项目文件' });
     await expect(tree).toBeVisible();
 
@@ -154,6 +154,10 @@ test.describe('T20 §10.1 必跑链路', () => {
     // "局部重写"看起来像替换了整篇，缺陷其实是夹具。
     const start = ORIGINAL.indexOf(PASSAGE);
     const end = start + PASSAGE.length;
+    const returnToTask = page.getByRole('button', { name: '返回任务', exact: true });
+    if (await returnToTask.isVisible().catch(() => false)) {
+      await returnToTask.click();
+    }
     await editor.click();
     const passageLine = page.locator('.cm-line', { hasText: PASSAGE });
     await passageLine.click();
@@ -217,7 +221,7 @@ test.describe('T20 §10.1 必跑链路', () => {
 
     // ⑩ 刷新恢复：重载之后，服务端的记录仍然说这一回合成功、这份成果已应用、磁盘仍是应用后的版本。
     await page.reload();
-    await page.getByRole('button', { name: '打开文稿', exact: true }).click();
+    await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
     await expect(tree).toBeVisible();
     const reopened = await (
       await backend.api.get(`/api/agent/sessions/${session}?project_id=${project}`)
@@ -239,7 +243,7 @@ test.describe('T20 §10.1 必跑链路', () => {
     await expect(target).toBeVisible();
     await target.click();
     await page.getByRole('button', { name: '收起文稿工作区', exact: true }).click();
-    await page.getByRole('button', { name: '打开文稿', exact: true }).click();
+    await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
     await ensureFolderOpen();
     await expect(target).toBeVisible();
     // 走行菜单而不是 Delete 键：点过一行也会把文档打开，Delete 落在编辑器焦点上就变成

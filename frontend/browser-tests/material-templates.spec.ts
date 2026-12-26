@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 import { chooseProjectOption } from './heroui-interactions';
 import { openStoryPanel } from './story-navigation';
 
@@ -14,6 +15,7 @@ let project = '';
 let stamp = '';
 
 test.beforeEach(async ({ request }, testInfo) => {
+  await ensureExistingStoryWorkspace(request);
   project = (await (await request.get('/api/config')).json()).story.projectId;
   stamp = testInfo.title.replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 8);
 });

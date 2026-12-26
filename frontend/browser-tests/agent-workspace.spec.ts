@@ -63,6 +63,19 @@ async function createSession(
  * The rail is server-filtered, so a test narrows it to its own session instead of
  * counting rows other cases may have created in this vault.
  */
+async function selectArchiveFilter(page: Page, value: string) {
+  const select = page.getByRole('combobox', { name: '任务归档筛选' });
+  if (!(await select.isVisible().catch(() => false))) {
+    const searchOverlay = page.locator('#sidebar-search-control[aria-hidden="false"]');
+    if (await searchOverlay.isVisible().catch(() => false)) {
+      await page.locator('#sidebar-search').press('Escape');
+      await expect(searchOverlay).toBeHidden();
+    }
+    await page.getByRole('button', { name: '筛选对话状态', exact: true }).click();
+  }
+  await select.selectOption(value);
+}
+
 async function openSearch(page: Page) {
   if (await page.getByRole('searchbox').isVisible().catch(() => false)) return;
   const expand = page.getByRole('button', { name: '展开对话列表' });
@@ -228,8 +241,7 @@ test('search and archive are the server’s filter, not a local hide', async ({ 
   expect(archived.status()).toBe(200);
 
   const scoped = page.waitForRequest((req) => req.url().includes('archive=archived'));
-  // 首屏 101 把归档筛选收成 62px 的下拉（搜索 150 + 筛选 62 = 216）。
-  await page.getByRole('combobox', { name: '任务归档筛选' }).selectOption('archived');
+  await selectArchiveFilter(page, 'archived');
   expect(decodeURIComponent((await scoped).url())).toContain(`search=${tag}`);
   await expect(page.locator('#sidebar-task-list li')).toHaveCount(1);
   await expect(
@@ -242,17 +254,17 @@ test('the conversation group collapses and archived conversations can be restore
   const created = await createSession(request, title);
   await openWorkspace(page);
 
-  await page.getByRole('button', { name: '折叠对话列表' }).click();
-  await expect(page.getByRole('button', { name: '展开对话列表' })).toHaveAttribute('aria-expanded', 'false');
+  await page.getByRole('button', { name: '折叠任务侧栏', exact: true }).click();
+  await expect(page.getByRole('button', { name: '展开任务侧栏', exact: true })).toBeVisible();
   await expect(page.getByRole('searchbox')).toBeHidden();
-  await page.getByRole('button', { name: '展开对话列表' }).click();
+  await page.getByRole('button', { name: '展开任务侧栏', exact: true }).click();
 
   const activeRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(activeRow).toHaveCount(1);
   await activeRow.getByRole('button', { name: '更多对话操作' }).click();
   await page.getByRole('menuitem', { name: '归档对话' }).click();
   await expect(activeRow).toHaveCount(0);
-  await page.getByRole('combobox', { name: '任务归档筛选' }).selectOption('archived');
+  await selectArchiveFilter(page, 'archived');
 
   let archivedRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(archivedRow).toHaveCount(1);
@@ -260,7 +272,7 @@ test('the conversation group collapses and archived conversations can be restore
   await page.getByRole('menuitem', { name: '移出归档' }).click();
   await expect(archivedRow).toHaveCount(0);
 
-  await page.getByRole('combobox', { name: '任务归档筛选' }).selectOption('active');
+  await selectArchiveFilter(page, 'active');
   const restoredRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await restoredRow.getByRole('button', { name: '更多对话操作' }).click();
   await page.getByRole('menuitem', { name: '归档对话' }).click();

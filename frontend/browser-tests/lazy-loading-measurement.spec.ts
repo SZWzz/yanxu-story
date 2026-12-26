@@ -137,14 +137,14 @@ test('FL00/FL08 production cold-start, first-open and repeat-open measurements',
 
     const documentFirst = await openMeasure(
       requests,
-      async () => { await page.getByRole('button', { name: '打开文稿' }).click(); },
+      async () => { await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click(); },
       async () => { await expect(page.getByRole('tree', { name: '项目文件' })).toBeVisible({ timeout: 10_000 }); },
     );
     await page.getByRole('button', { name: '收起文稿工作区' }).click();
     await expect(page.getByRole('region', { name: '文稿工作区' })).toBeHidden();
     const documentRepeat = await openMeasure(
       requests,
-      async () => { await page.getByRole('button', { name: '打开文稿' }).click(); },
+      async () => { await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click(); },
       async () => { await expect(page.getByRole('tree', { name: '项目文件' })).toBeVisible({ timeout: 10_000 }); },
     );
     expect(documentFirst.assets.some((asset) => asset.url.endsWith('.js'))).toBe(true);
