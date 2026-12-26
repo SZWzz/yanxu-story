@@ -61,7 +61,7 @@ unpacked intermediate. electron-builder downloads its own `makensis`, so the ins
 and structurally checked on macOS/Linux; the install/uninstall interaction still needs a Windows machine
 (`.github/workflows/desktop-installers.yml`).
 
-By default every artifact is a **test build**. On macOS, when `MAC_CODESIGN_IDENTITY` is unset, the `postPackage` hook
+By default every artifact is an **unsigned build**. On macOS, when `MAC_CODESIGN_IDENTITY` is unset, the `postPackage` hook
 ad-hoc signs the bundle (`codesign --force --deep --sign -`) so its own seal is
 consistent — without that, macOS reports "code has no resources but signature
 indicates they must be present", which reads like a damaged download. There is no
@@ -71,7 +71,7 @@ copy needs the usual right-click → Open. When `MAC_CODESIGN_IDENTITY` is set,
 using `desktop/signing/entitlements.*.plist`, and notarizes with `@electron/notarize` when
 complete notarization credentials (`APPLE_API_KEY`/`APPLE_API_KEY_ID`, Apple ID, or
 `APPLE_KEYCHAIN_PROFILE`) are present. Windows builds are unsigned and
-SmartScreen will warn. Do not describe unsigned artifacts as a public release.
+SmartScreen will warn. Do not describe these artifacts as code-signed or notarized; stable release notes must state the unsigned / ad-hoc status.
 
 ## Tests that matter
 

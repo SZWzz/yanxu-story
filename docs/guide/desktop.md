@@ -1,6 +1,6 @@
 # 桌面端
 
-桌面端是 Electron 壳，运行同一工作区与同一 `backend.main:app`，增加工作区选择、Python sidecar 生命周期与安装器。当前安装包是**未签名内测构建**，没有公开下载；源码运行与 Docker 部署是当前可复现的入口。
+桌面端是 Electron 壳，运行同一工作区与同一 `backend.main:app`，增加工作区选择、Python sidecar 生命周期与安装器。`0.6.3` 正式版安装包发布在 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3)，当前为**未签名 / ad-hoc 签名构建**；源码运行与 Docker 部署同样是可复现的入口。
 
 ## 适合什么时候打开
 
@@ -42,10 +42,10 @@
 
 ## 安装包与签名
 
-- 当前产物是 **unsigned test build**：macOS Gatekeeper 与 Windows SmartScreen 会提示。
-- 公开分发前需要补 Windows 代码签名与 macOS Developer ID 签名 + 公证。
-- 当前没有公开下载；不要从非官方来源获取安装包。
-- 自动更新、Linux 桌面安装器与公开发行签名后置；以实际构建记录为准。
+- 当前产物是**未签名 / ad-hoc 签名构建**：macOS Gatekeeper 与 Windows SmartScreen 会提示。
+- 正式代码签名与公证尚未接入：Windows 代码签名与 macOS Developer ID 签名 + 公证仍需后续补齐。
+- 请从 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3) 下载并核对发布说明中的 SHA-256；不要从非官方来源获取安装包。
+- 自动更新、Linux 桌面安装器（当前 Linux 只提供便携 ZIP）与代码签名后置；以实际构建记录为准。
 
 ## 构建与验证
 
@@ -69,14 +69,14 @@ npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS Yanxu-Story-
 - 桌面版与浏览器版共用同一份 API 契约、`project_id` 隔离与作者确认边界。
 - 桌面壳不复制第二套前端或后端；窗口加载本机 FastAPI 提供的构建产物。
 - 首次启动必须先确认工作区；取消不会回退到 `./data`。
-- 当前安装包未签名、无公开下载；macOS / Windows 会提示未验证开发者。
-- 当前是开发中版本（`0.6.4a1`）；升级前请备份 vault。
+- 当前安装包未签名 / ad-hoc 签名；macOS / Windows 会提示未验证开发者。
+- 当前仓库版本为开发中版本（`0.6.4a1`，最新公开正式版为 `0.6.3`）；接口、数据形状与界面仍可能变化，升级前请备份 vault。
 
 ## 常见问题
 
 ### 为什么 macOS / Windows 提示未验证开发者
 
-当前安装包是未签名内测构建。公开分发前需要补签名 / 公证；不要关闭系统安全策略来绕过。
+当前安装包是未签名 / ad-hoc 签名构建，正式代码签名与公证尚未接入。请从 GitHub Releases 下载并核对 SHA-256；不要关闭系统安全策略来绕过。
 
 ### 桌面版数据在哪里
 
@@ -88,7 +88,7 @@ npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS Yanxu-Story-
 
 ### 桌面版能直接下载吗
 
-当前没有公开下载；源码运行与 Docker 部署是当前可复现的入口。
+`0.6.3` 桌面安装包见 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3)，当前为未签名 / ad-hoc 签名构建；源码运行与 Docker 部署同样是可复现的入口。
 
 ## 相关文档
 

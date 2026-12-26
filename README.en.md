@@ -34,13 +34,13 @@
 
 Yanxu Story is built for authors working on long-form fiction. Markdown manuscripts stay readable and editable as the source of truth, while characters, places, world rules, relationships, facts, story threads and events live in inspectable, recoverable structured story state. The Agent can research, plan, draft, review and revise with you, but generated text stays in the conversation or in reviewable candidates until you explicitly authorize a write to the manuscript or canon.
 
-**Running from source and Docker Compose are the out-of-the-box entry points today. The desktop app provides a cross-platform Electron shell and GitHub Actions build workflow (unsigned / ad-hoc signed internal builds by default; formal release signing and notarization credentials are not wired yet).** The default configuration is local-first and sign-in free, with no account service or plugin market required; models use your own configuration, and retrieval and local models are optional.
+**Running from source and Docker Compose are the most direct out-of-the-box entry points; the desktop app provides a cross-platform Electron shell and installers for macOS, Windows and Linux. The `0.6.3` stable release is available from [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases); desktop builds remain unsigned / ad-hoc signed (code signing and notarization are not enabled yet).** The default configuration is local-first and sign-in free, with no account service or plugin market required; models use your own configuration, and retrieval and local models are optional.
 
 [Status](#status) · [What it can do](#what-it-can-do) · [The author stays in control](#the-author-stays-in-control) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Feature preview](#feature-preview) · [Documentation](#documentation) · [Contributing](#contributing)
 
 ## Status
 
-The current repository version is **`0.6.4a1`** (open-source development build; still pre-1.0, so back up your vault before upgrading). Desktop packaging configs and CI workflows cover macOS (`arm64` / `x64`), Windows (`x64`) and Linux (`x64` portable ZIP) as unsigned / ad-hoc signed internal builds; running from source and Docker Compose are the most direct reproducible entry points.
+The current repository version is **`0.6.4a1`** (open-source development build; still pre-1.0, so back up your vault before upgrading). The latest public stable release is **`0.6.3`**, available on [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases) (verify the published SHA-256). Desktop packages cover macOS (`arm64` / `x64`, `.dmg` + `.zip`), Windows (`x64` NSIS installer + `.zip`) and Linux (`x64` portable `.zip`); they are unsigned / ad-hoc signed. Running from source and Docker Compose remain reproducible entry points.
 
 Recent progress:
 
@@ -227,6 +227,7 @@ Without the extra — or with `STORYIDE_RAG_BACKEND=python` — the same plain t
 
 The desktop shell runs the same workspace and the same `backend.main:app`, adding a workspace picker, Python sidecar lifecycle and installers. Electron dependencies live in `desktop/` and never enter `frontend/package.json`.
 
+- The `0.6.3` stable desktop builds are published on [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3); they are currently unsigned / ad-hoc signed.
 - On first launch it asks for **one global workspace root** (default `~/Documents/Yanxu Story`) before creating any directory or starting the backend. Cancelling leaves the app on the boot page and does not fall back to `./data`. Choosing an existing folder with `.storyide` opens that vault as-is; changing the location later only switches workspaces and never moves, copies or deletes old data.
 - The cross-platform CI matrix lives in [.github/workflows/desktop-installers.yml](.github/workflows/desktop-installers.yml) (manual `workflow_dispatch`, supporting `artifact` and `draft_release` pre-release upload modes): macOS `arm64` / `x64` (`.dmg` + `.zip`), Windows `x64` (assisted NSIS installer + `.zip`), and Linux `x64` (portable `.zip`).
 
@@ -246,7 +247,7 @@ Default builds are not formally signed (macOS uses `ad-hoc` signing for bundle i
 
 ## Feature preview
 
-The screenshots below come from the repository's UI verification records and use synthetic sample data; the interface may differ slightly from the current development build.
+The screenshots below come from the repository's UI verification records and use synthetic sample data; the interface may differ slightly from the current release build.
 
 | Home and creation entry | Manuscript editing |
 | --- | --- |
@@ -352,7 +353,7 @@ Third-party components keep their own licenses — see [docs/licenses/](docs/lic
 ## Known limitations
 
 - This is a pre-1.0 release (`0.6.4a1`); APIs, data shapes and UI may still change. Back up the vault before upgrading.
-- Default desktop builds are not formally signed or notarized (macOS uses ad-hoc signing until Developer ID credentials are supplied); macOS and Windows will warn about an unidentified developer.
+- Desktop builds are not formally code-signed or notarized (macOS uses ad-hoc signing until Developer ID credentials are supplied); macOS and Windows will warn about an unidentified developer. Download from GitHub Releases and verify the SHA-256.
 - Windows AppContainer sandboxing for plugin subprocesses is not complete yet, so plugins currently refuse to run on Windows.
 - Linux currently ships as a portable `.zip` only (`.deb` / AppImage are not configured yet).
 - Agent output quality depends on the configured model and service. Without a model you can still edit, organize materials and deliver, but no model-generated content is produced.

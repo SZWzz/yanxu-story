@@ -10,7 +10,7 @@
  *
  * Makers cover exactly the platforms the plan ships first: an assisted NSIS
  * installer on Windows runners, DMG + ZIP on macOS runners, portable ZIP on
- * Linux. Auto-update remains outside this internal test build.
+ * Linux. Auto-update remains outside this build.
  *
  * Windows used to ship Squirrel.Windows. Squirrel is a *one-click* installer: it
  * copies the app into `%LOCALAPPDATA%` with no wizard, no directory choice and

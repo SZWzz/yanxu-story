@@ -8,7 +8,7 @@ vi.mock('./services/config', () => ({
     kind: 'ok',
     config: {
       name: 'Yanxu Story',
-      version: '0.6.3-a2',
+      version: '0.6.3',
       authentication: { enabled: false },
       story: { projectId: 'default' },
       defaultTheme: 'light',

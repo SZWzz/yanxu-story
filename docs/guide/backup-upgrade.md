@@ -58,7 +58,7 @@ yanxu-story restore /path/to/project-backup.zip --target /path/to/restored-vault
 - 升级要求维护窗口，因为数据库 / WAL 指纹无法冻结正在服务的 Markdown 文件。
 - `restore` 写入新或空目录；不会覆盖已有项目。
 - 升级前停止服务；不要让旧引擎打开已迁移的新目标数据库。
-- 当前是开发中版本（`0.6.3a2`）；升级前请备份 vault。
+- 当前正式版本为 `0.6.3`（pre-1.0）；接口、数据形状与界面仍可能变化，升级前请备份 vault。
 
 ## 常见问题
 

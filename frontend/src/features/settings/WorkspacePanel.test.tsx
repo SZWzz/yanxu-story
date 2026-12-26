@@ -11,7 +11,7 @@ vi.mock('../../services/projects', () => ({ fetchProjectCatalog: vi.fn() }));
 
 const config: AppConfig = {
   name: 'Yanxu Story',
-  version: '0.6.3a2',
+  version: '0.6.3',
   workspaceRoot: '/Users/author/Documents/Yanxu Story',
   searchEnabled: true,
   demoMode: false,
@@ -63,7 +63,7 @@ beforeEach(() => {
     kind: 'ok',
     health: {
       status: 'healthy',
-      version: '0.6.3a2',
+      version: '0.6.3',
       harness: { ok: true, installed: '0.6.0a1' },
       code: { stale: false },
       backup: { age_seconds: 3600, stale: false },
@@ -97,7 +97,7 @@ describe('WorkspacePanel', () => {
     expect(screen.getByTestId('workspace-document-count').textContent).toContain('9');
     expect(screen.getByTestId('workspace-conversation-count').textContent).toContain('4');
     expect((await screen.findByTestId('workspace-health-status')).textContent).toContain('正常');
-    expect(screen.getByText('0.6.3a2')).toBeTruthy();
+    expect(screen.getByText('0.6.3')).toBeTruthy();
     expect(screen.getByText('0.6.0a1')).toBeTruthy();
   });
 
@@ -106,7 +106,7 @@ describe('WorkspacePanel', () => {
       kind: 'ok',
       health: {
         status: 'degraded',
-        version: '0.6.3a2',
+        version: '0.6.3',
         code: { stale: true },
         backup: { age_seconds: 90000, stale: true },
       },

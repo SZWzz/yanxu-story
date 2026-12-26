@@ -34,13 +34,13 @@
 
 砚叙故事台面向写长篇的作者：Markdown 文稿是可直接阅读和编辑的源文件，人物、地点、世界规则、关系、事实、故事线与事件则保存在可检查、可恢复的结构化故事状态里。Agent 可以帮你查资料、列计划、起草、审阅和修订，但生成内容先留在对话或候选中，只有作者明确授权后才会写入正文或正典。
 
-**源码运行与 Docker Compose 是当前开箱即用的运行入口；桌面端提供跨平台 Electron 壳与 GitHub Actions 构建流程（默认未签名 / ad-hoc 签名内测包，尚未启用正式签名与公证发布）。** 默认配置本地优先、免登录，不依赖账号服务或插件市场；模型使用你自己的配置，检索与本地模型均可按需启用。
+**源码运行与 Docker Compose 是最直接的开箱即用入口；桌面端提供 macOS、Windows 与 Linux 的跨平台 Electron 壳与安装包。`0.6.3` 起正式发布版可从 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases) 下载；当前桌面构建为未签名 / ad-hoc 签名（尚未启用正式代码签名与公证）。** 默认配置本地优先、免登录，不依赖账号服务或插件市场；模型使用你自己的配置，检索与本地模型均可按需启用。
 
 [当前状态](#当前状态) · [能做什么](#能做什么) · [作者始终掌控](#作者始终掌控) · [工作方式](#工作方式) · [快速开始](#快速开始) · [功能预览](#功能预览) · [文档导航](#文档导航) · [参与项目](#参与项目)
 
 ## 当前状态
 
-当前仓库版本为 **`0.6.4a1`**（开源公开开发版本，仍处于 pre-1.0 迭代期，升级前请备份 vault）。桌面端提供 macOS（`arm64` / `x64`）、Windows（`x64`）与 Linux（`x64` 便携 ZIP）的打包配置与 CI 流程，默认产物为未签名 / ad-hoc 签名内测构建；源码运行与 Docker Compose 是当前最直接的可复现入口。
+当前仓库版本为 **`0.6.4a1`**（开源公开开发版本，仍处于 pre-1.0 迭代期，升级前请备份 vault）。最新公开正式版为 **`0.6.3`**，可从 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases) 下载并核对 SHA-256。桌面端提供 macOS（`arm64` / `x64`）、Windows（`x64`）与 Linux（`x64` 便携 ZIP）的安装包：macOS `.dmg` / `.zip`、Windows NSIS 安装包 + `.zip`、Linux 便携 `.zip`；当前产物为未签名 / ad-hoc 签名构建，源码运行与 Docker Compose 也是可复现的入口。
 
 近期进展：
 
@@ -227,6 +227,7 @@ Docker Compose 把宿主机 `${STORYIDE_PORT:-8765}` 映射到容器内 `8000`�
 
 桌面壳运行同一工作区与同一 `backend.main:app`，增加工作区选择、Python sidecar 生命周期与安装器。Electron 依赖在 `desktop/`，不进入 `frontend/package.json`。
 
+- `0.6.3` 正式版的桌面安装包发布在 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3)，当前为未签名 / ad-hoc 签名构建。
 - 首次启动会先要求确认一个全局工作区根目录（默认 `~/Documents/Yanxu Story`），确认前不创建目录、不启动后端；取消则停留在启动页，不回退到 `./data`。选择已有 `.storyide` 的文件夹会按原样打开；之后换位置只切换工作区，不搬迁、不复制、不删除旧数据。
 - 跨平台构建矩阵在 [.github/workflows/desktop-installers.yml](.github/workflows/desktop-installers.yml)（`workflow_dispatch` 手动触发，支持 `artifact` 与草稿预发布 `draft_release` 两种上传模式）：macOS `arm64` / `x64`（`.dmg` + `.zip`）、Windows `x64`（NSIS 向导式安装包 + `.zip`）、Linux `x64`（便携 `.zip`）。
 
@@ -246,7 +247,7 @@ npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS Yanxu-Story-
 
 ## 功能预览
 
-以下截图来自仓库内的界面验证记录，使用合成示例数据；界面与当前开发版可能略有差异。
+以下截图来自仓库内的界面验证记录，使用合成示例数据；界面与当前发布版可能略有差异。
 
 | 首页与创作入口 | 文稿编辑 |
 | --- | --- |
@@ -350,7 +351,7 @@ npm --prefix desktop test
 ## 已知限制
 
 - 当前是 pre-1.0 版本（`0.6.4a1`），接口、数据形状与界面仍可能变化；升级前请备份 vault。
-- 默认构建的桌面安装包未做正式签名与公证（macOS 为 ad-hoc 签名，尚未接入正式证书）；macOS/Windows 会提示未验证开发者。
+- 桌面安装包未做正式代码签名与公证（macOS 为 ad-hoc 签名，尚未接入正式证书）；macOS / Windows 会提示未验证开发者。请从 GitHub Releases 下载并核对 SHA-256。
 - Windows 下插件子进程 AppContainer 沙箱尚未完成，目前 Windows 上插件拒绝运行。
 - Linux 当前仅提供便携 `.zip` 发行格式（尚未提供 `.deb` / AppImage）。
 - Agent 生成质量取决于所配置的模型与服务；未配置模型时仍可编辑、整理资料与交付，但不会产生模型生成内容。

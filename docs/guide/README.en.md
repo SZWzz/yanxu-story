@@ -68,7 +68,7 @@ Detailed module guides are currently in Chinese: [docs/guide/README.md](README.m
 - The Electron shell runs the same workspace and the same `backend.main:app`, adding a workspace picker, Python sidecar lifecycle and installers.
 - On first launch it asks for one global workspace root (default `~/Documents/Yanxu Story`); it does not create directories or start the backend before confirmation.
 - Choosing an existing folder with `.storyide` opens that vault as-is; changing the location only switches workspaces and never moves, copies or deletes old data.
-- Current installers are unsigned internal test builds with no public download; macOS Gatekeeper and Windows SmartScreen will warn.
+- The `0.6.3` installers are published on [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3) as unsigned / ad-hoc signed builds; macOS Gatekeeper and Windows SmartScreen will warn. Verify the published SHA-256 after downloading.
 
 ## Backup, upgrade and restore
 
@@ -95,8 +95,8 @@ yanxu-story restore /path/to/project-backup.zip --target /path/to/restored-vault
 
 ## Known limitations
 
-- This is a development version (`0.6.3a2`); APIs, data shapes and UI may still change. Back up the vault before upgrading.
-- Desktop installers are unsigned internal test builds with no public download.
+- This is the `0.6.3` stable release (pre-1.0); APIs, data shapes and UI may still change. Back up the vault before upgrading.
+- Desktop installers are unsigned / ad-hoc signed builds; download them from GitHub Releases and verify the SHA-256.
 - Agent output quality depends on the configured model and service; without a model you can still edit, organize materials and deliver, but no model-generated content is produced.
 - The local runtime is designed for a single Uvicorn worker; queue limits are 200 globally, 50 per project and 32 per Agent session, and execution payloads are capped at 512 KiB. Full queues return `429 capacity_exceeded`; oversized payloads return `413 payload_too_large`.
 - The account service, plugin market, authentication and remote retrieval are optional deployment choices; the default configuration does not enable them.

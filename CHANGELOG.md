@@ -1,6 +1,6 @@
 # 更新记录
 
-本文件记录用户可见的变化。当前仓库处于开发阶段，版本号来自根目录 `VERSION`；日期是开发记录日期，不代表正式发布日期。正式发布前，条目可能继续调整。
+本文件记录用户可见的变化。版本号来自根目录 `VERSION`；标题中的状态与日期为发布记录，尚未发布的功能条目可能继续调整。
 
 ## 0.6.4a1（开发中，未发布）
 
@@ -13,6 +13,7 @@
 - 真实章节摘要闭环：`contract.summary` 规范化与 500 字上限校验、只读 AI 摘要草案提案接口 `POST /api/story/chapters/{chapter_id}/summary/propose`（共享标准库调用器 `backend/story_model_call.py`）、长篇上下文摘要窗口从 8 提升至 12 并标明 `summary_source`（`author_confirmed` / `auto_excerpt`）、独立组件 `ChapterSummaryCard`（接入蓝图与文稿写作面）。
 - 分支沙箱（What-If）接入真实模型推演：`POST /api/story/blueprints/chapters/{chapter_id}/branch-sandbox` 支持 `mode: "auto" | "model" | "template"`，复用确定性一致性校验 `_evaluate_scenario_consistency`，并在前端显式展示来源徽标与回退原因。
 - 出版级 EPUB 3 / DOCX 导出：支持 `author`、`description`、`language` 与安全校验封面图 `cover_path`（限定项目相对路径、禁符号链接、≤5 MiB、魔数校验 PNG/JPEG/WebP）；EPUB 补齐 `dcterms:modified`、`OEBPS/style.css` 与封面页；DOCX 补齐 `docProps/core.xml`、扉页分页与可选内嵌封面图；交付面板新增可折叠「出版信息与封面（EPUB / DOCX）」区域。
+- 零证书桌面更新闭环（`desktop/src/updater.js` + `frontend/src/features/settings/AboutPanel.tsx` + `DesktopUpdateBanner.tsx`）：支持 `auto` / `stable` / `prerelease` 双通道检查（兼容 PEP 440 与 npm SemVer 等价比较）、启动静默检查开关、GitHub 白名单域名 HTTPS 下载与强制 SHA-256 校验、Windows 先停引擎再拉起 NSIS 安装包、macOS 打开 DMG 与 Linux 定位压缩包。
 
 ### 变更
 
@@ -28,7 +29,9 @@
 - 内置 `llama-server` 托管本地对话大模型（Phase 1B）与 Windows 插件 AppContainer helper 不在本轮范围。
 - 本轮未调用任何外部付费 API；所有模型链路均通过本机 loopback stub（`tests/stub_openai_server.py`）与单测验证。
 
-## 0.6.3a2（开发中，未发布）
+## 0.6.3（正式版，2026-12-26）
+
+本版本汇总 0.6.3a2 预发布（2026-12-26）的全部内容，是首个公开正式版本。桌面安装包请从 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3) 下载；预发布 a2 仅用于发布前验证。
 
 ### 新增
 
@@ -69,7 +72,7 @@
 
 ### 已知限制
 
-- 桌面安装包是未签名内测构建，尚无公开下载；macOS/Windows 会提示未验证开发者。
+- 桌面安装包是未签名 / ad-hoc 签名构建；macOS/Windows 会提示未验证开发者，正式代码签名与公证尚未接入。
 - 本地运行时按单 Uvicorn worker 设计；队列上限为全局 200、每项目 50、每 Agent 会话 32，执行 payload 上限 512 KiB。
 - Agent 生成质量取决于所配置的模型与服务；真实 Provider 调用需要作者授权，不在默认测试范围内。
-- 当前版本为开发中版本，接口、数据形状与界面仍可能变化；升级前请备份 vault。
+- 当前为 pre-1.0 正式版，接口、数据形状与界面仍可能变化；升级前请备份 vault。

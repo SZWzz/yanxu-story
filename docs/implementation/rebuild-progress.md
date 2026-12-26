@@ -1,3 +1,11 @@
+## 2026-12-26 0.6.3 正式版发布准备
+
+- 版本号从预发布 `0.6.3a2` / npm `0.6.3-a2` 收口到正式版 `0.6.3`：同步根 `VERSION`、桌面/前端 `package.json` 与两份 lock；`.github/workflows/desktop-installers.yml` 的默认 `version` 保持 `0.6.3`，默认草稿标签仍为 `internal-0.6.3`（内测构建通道）；正式版用 `release_kind=stable` + `release_tag=v0.6.3` 生成草稿 Release（不带 `--prerelease`）。
+- 正式版不改变签名状态：桌面安装包仍是未签名 / macOS ad-hoc 签名，发布草稿与 release notes 明示；清单 `note` 从 "unsigned internal test build" 改为 "unsigned build"，测试 `desktop/test/packaging-contract.test.js` 同步守卫（不再把默认说明写死为内测构建，并验证 stable 草稿通道不带 `--prerelease`）。
+- 用户文档把「开发中版本 / 无公开下载 / 无正式发布」改为指向 `0.6.3` GitHub Releases（核对 SHA-256、未签名 / ad-hoc 签名提示、pre-1.0 接口仍可能变化）：`README.md`、`README.en.md`、`SECURITY.md`、`docs/README.md`、`docs/guide/*`、`docs/brand-guidelines.md`、`.github/ISSUE_TEMPLATE/bug_report.yml`；`CHANGELOG.md` 新增 `## 0.6.3（正式版，2026-12-26）` 并汇总 a2 条目。历史实现记录与计划正文保持原状。
+- 版本号相关测试夹具同步：`tests/test_032_branding.py`、`tests/test_delivery.py`、`tests/test_desktop_artifacts.py`、frontend `App.test.tsx` / `AboutPanel.test.tsx` / `WorkspacePanel.test.tsx`、`desktop/test/main-lifecycle.test.js`。
+- 验证（在独立 checkout `/Volumes/etx/coding/yanxu-story-release`、未提交前实跑）：版本一致性脚本自检通过（`VERSION` / 桌面与前端 `package.json` / 两份 lock 的顶层与 `packages[""]` 均为 `0.6.3`）；聚焦后端 `tests/test_032_branding.py tests/test_release_paths.py tests/test_desktop_artifacts.py tests/test_readme_docs.py tests/test_delivery.py` **53 passed**；全量 Python 套件 **6317 passed / 33 skipped / 1 xfailed**（927s）；`npm --prefix desktop test` **114 passed**；前端 typecheck / lint（0 error，37 既有 warning）/ `vitest` **2362 passed / 238 files** / `build`（含 `finalize-dist` 与 `.src-digest.json`）通过；`ruff check backend` 通过；`scripts/docs_anchor_check.py` exit 0（3078 格：OK 949 / 无从判断 440 / 上游不可核对 1689）；`git diff --check` 干净；workflow YAML 可解析、27 段 shell `bash -n` 零错；用 mock `gh` 实跑 stable 分支确认 `gh release create v0.6.3 --draft`（不带 `--prerelease`）与 internal 分支保留 `--prerelease`。
+
 ## 2026-12-21 蓝图 Agent 提案可读化
 
 - `VersionWorkspace` 的提案差异不再直接铺字段名和 `JSON.stringify`：新增 `BlueprintProposalDiff`，按中文字段名（本章目的、本章目标、分场提纲、冲突与情绪要求、作者备注、视角人物、故事线安排等）分卡片展示。
