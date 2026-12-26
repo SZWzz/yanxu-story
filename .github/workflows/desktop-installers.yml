@@ -150,19 +150,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_tag || 'internal-0.6.3a2' }}
+          VER: ${{ inputs.version || '0.6.3a2' }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          cp desktop/out/make/artifact-manifest.json "desktop/out/make/artifact-manifest-darwin-${ARCH}.json"
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          cp desktop/out/make/artifact-manifest.json "$stage/artifact-manifest-darwin-${ARCH}.json"
           files=()
           while IFS= read -r -d '' f; do
-            files+=("$f")
+            case "$f" in
+              *.dmg)
+                dest="$stage/Yanxu-Story-${VER}-darwin-${ARCH}.dmg"
+                cp "$f" "$dest"
+                files+=("$dest")
+                ;;
+              *.zip)
+                dest="$stage/$(basename "$f")"
+                cp "$f" "$dest"
+                files+=("$dest")
+                ;;
+            esac
           done < <(find desktop/out/make -type f \( -name '*.dmg' -o -name '*.zip' \) -print0)
           if [ ${#files[@]} -eq 0 ]; then
             echo "No installer/archive files found under desktop/out/make" >&2
             exit 1
           fi
-          files+=("desktop/out/make/artifact-manifest-darwin-${ARCH}.json")
+          files+=("$stage/artifact-manifest-darwin-${ARCH}.json")
           echo "Uploading ${#files[@]} file(s) to draft release $TAG"
           gh release upload "$TAG" "${files[@]}" --clobber -R "${{ github.repository }}"
 
