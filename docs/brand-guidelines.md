@@ -1,4 +1,4 @@
-# Yanxu Story Brand Guidelines v0.6.3a2
+# Yanxu Story Brand Guidelines v0.6.3
 
 > Status: current baseline (2026-12-17)
 > Scope: the current local-first writing workspace, its PWA assets, release metadata and user-facing documentation

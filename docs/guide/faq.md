@@ -16,7 +16,7 @@
 
 ## 桌面版能直接下载吗
 
-当前没有公开下载。桌面安装包是未签名内测构建；源码运行与 Docker 部署是当前可复现的入口。macOS Gatekeeper 与 Windows SmartScreen 会提示未验证开发者。
+`0.6.3` 桌面安装包发布在 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3)，当前为未签名 / ad-hoc 签名构建；请核对发布说明中的 SHA-256。macOS Gatekeeper 与 Windows SmartScreen 会提示未验证开发者；源码运行与 Docker 部署同样是可复现的入口。
 
 ## 账号服务、插件市场、认证是必须的吗
 

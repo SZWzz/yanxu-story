@@ -69,7 +69,7 @@ def test_windows_verifier_rejects_a_renamed_portable_exe(tmp_path, monkeypatch):
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "ROOT", tmp_path)
     monkeypatch.setattr(module, "MAKE_ROOT", tmp_path / "make")
-    setup = module.MAKE_ROOT / "nsis/x64/Yanxu-Story-0.6.3a2-win32-x64-Setup.exe"
+    setup = module.MAKE_ROOT / "nsis/x64/Yanxu-Story-0.6.3-win32-x64-Setup.exe"
     setup.parent.mkdir(parents=True)
     # A PE header with no NSIS marker: this is what the unpacked app looks like.
     setup.write_bytes(b"MZ" + b"\0" * 4096)

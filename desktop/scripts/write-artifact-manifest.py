@@ -57,7 +57,7 @@ def main() -> int:
         "platform": args.platform_name or platform.system().lower(),
         "arch": args.arch or platform.machine(),
         "signed": bool(args.signed),
-        "note": args.note or ("signed build" if args.signed else "unsigned internal test build"),
+        "note": args.note or ("signed build" if args.signed else "unsigned build"),
         "artifacts": artifacts,
     }
     target = root / "artifact-manifest.json"

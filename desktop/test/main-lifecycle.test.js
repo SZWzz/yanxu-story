@@ -92,7 +92,7 @@ function loadMainHarness(options = {}) {
     app: {
       isPackaged: Boolean(options.isPackaged),
       getName: () => options.appName || 'Yanxu Story',
-      getVersion: () => '0.6.3-a2',
+      getVersion: () => '0.6.3',
       setAppUserModelId: (id) => appUserModelIds.push(id),
       setAboutPanelOptions: (opts) => aboutPanelCalls.push(opts),
       requestSingleInstanceLock: () => (options.singleInstanceLock !== undefined ? options.singleInstanceLock : false),

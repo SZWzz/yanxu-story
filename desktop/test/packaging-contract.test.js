@@ -127,19 +127,24 @@ test('the CI jobs build and smoke-test the frozen sidecar before making installe
   assert.equal(/\.venv\/bin\/python/.test(workflow), false);
 });
 
-test('CI artifacts are described as test builds and never publish public releases automatically', () => {
+test('CI artifacts are described as unsigned builds and never publish releases automatically', () => {
   // The manifest is written by the script, so that is where "not signed" is
   // declared; the workflow must stay manual-only and restrict any GitHub
-  // release write to a draft pre-release behind `upload_mode == 'draft_release'`.
+  // release write to a draft behind `upload_mode == 'draft_release'`.
   assert.match(manifestScript, /"signed": bool\(args\.signed\)/);
-  assert.match(manifestScript, /unsigned internal test build/);
-  assert.match(workflow, /--note "[^"]*(internal test build|ad-hoc)/);
+  assert.match(manifestScript, /unsigned build/);
+  assert.doesNotMatch(manifestScript, /unsigned internal test build/, 'default note must not call stable artifacts internal test builds');
+  assert.match(workflow, /--note "[^"]*(unsigned|ad-hoc)/);
   assert.equal(/^\s*(push|pull_request|schedule):/m.test(workflow), false);
   assert.equal(/action-gh-release/.test(workflow), false);
   const prepareJob = workflow.match(/prepare-release:[\s\S]*?(?=\n  [a-z]+:)/);
   assert.ok(prepareJob, 'prepare-release job missing');
   assert.match(prepareJob[0], /if:\s*\$\{\{\s*inputs\.upload_mode\s*==\s*'draft_release'\s*\}\}/);
-  assert.match(prepareJob[0], /gh release create[\s\S]*--draft[\s\S]*--prerelease/);
+  // Stable releases use the same reviewed draft flow, without the prerelease flag.
+  assert.match(workflow, /release_kind:/);
+  assert.match(prepareJob[0], /\[ "\$RELEASE_KIND" = "stable" \]/);
+  assert.match(prepareJob[0], /--draft[\s\S]*--title "Yanxu Story v\$\{VER\}"[\s\S]*?else\s+gh release create[\s\S]*--draft[\s\S]*--prerelease/);
+  assert.match(prepareJob[0], /Draft stable release\. Desktop artifacts are unsigned/);
 });
 
 test('all CI draft_release upload steps use portable find and fail on empty file lists', () => {

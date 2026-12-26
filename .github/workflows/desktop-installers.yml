@@ -1,8 +1,8 @@
 name: Desktop installers
 
-# Internal test builds for the Electron shell. Auto-update is out of
-# scope; signing credentials are not wired in, so every artifact produced here is
-# an **unsigned test build** and must be described as one.
+# Desktop builds for the Electron shell. Auto-update is out of scope; signing
+# credentials are not wired in, so every artifact produced here is unsigned
+# (ad-hoc signed on macOS) and must be described that way, including stable releases.
 #
 # The sidecar is architecture-specific and PyInstaller cannot cross-compile, so
 # each job builds on a runner of its own architecture:
@@ -12,7 +12,8 @@ name: Desktop installers
 #
 #   - ubuntu-22.04    → x64   (portable .zip)
 #
-# Nothing here publishes a release; artifacts are uploaded per run.
+# Nothing here publishes a release by itself; `draft_release` stages artifacts
+# into a draft release that a maintainer reviews before publishing.
 
 on:
   workflow_dispatch:
@@ -20,7 +21,7 @@ on:
       version:
         description: "Version label recorded in the artifact manifest"
         required: false
-        default: "0.6.3a2"
+        default: "0.6.3"
       upload_mode:
         description: "Where to upload installers (artifact or draft_release)"
         required: false
@@ -29,10 +30,18 @@ on:
           - artifact
           - draft_release
         default: artifact
-      release_tag:
-        description: "Draft pre-release tag when upload_mode=draft_release"
+      release_kind:
+        description: "Draft release channel: internal (pre-release) or stable"
         required: false
-        default: "internal-0.6.3a2"
+        type: choice
+        options:
+          - internal
+          - stable
+        default: internal
+      release_tag:
+        description: "Draft release tag when upload_mode=draft_release (stable releases use v<VERSION>)"
+        required: false
+        default: "internal-0.6.3"
 
 permissions:
   contents: write
@@ -43,19 +52,27 @@ env:
 
 jobs:
   prepare-release:
-    name: Prepare draft pre-release
+    name: Prepare draft release
     if: ${{ inputs.upload_mode == 'draft_release' }}
     runs-on: ubuntu-latest
     steps:
-      - name: Create draft pre-release if missing
+      - name: Create draft release if missing
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          TAG: ${{ inputs.release_tag || 'internal-0.6.3a2' }}
-          VER: ${{ inputs.version || '0.6.3a2' }}
+          TAG: ${{ inputs.release_tag || 'internal-0.6.3' }}
+          VER: ${{ inputs.version || '0.6.3' }}
+          RELEASE_KIND: ${{ inputs.release_kind || 'internal' }}
         run: |
           if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
             echo "Draft release $TAG already exists"
+          elif [ "$RELEASE_KIND" = "stable" ]; then
+            gh release create "$TAG" \
+              -R "$REPO" \
+              --draft \
+              --target "${{ github.sha }}" \
+              --title "Yanxu Story v${VER}" \
+              --notes "Draft stable release. Desktop artifacts are unsigned (macOS ad-hoc signed, not notarized); Windows SmartScreen and macOS Gatekeeper will warn. Checksums and verification records are added before publishing."
           else
             gh release create "$TAG" \
               -R "$REPO" \
@@ -131,9 +148,9 @@ jobs:
         run: python desktop/scripts/verify-artifacts.py --platform darwin --arch ${{ matrix.arch }}
 
       - name: Record artifacts
-        run: python desktop/scripts/write-artifact-manifest.py --arch ${{ matrix.arch }} --platform-name darwin --note "ad-hoc signed internal test build; no Developer ID, not notarized"
+        run: python desktop/scripts/write-artifact-manifest.py --arch ${{ matrix.arch }} --platform-name darwin --note "ad-hoc signed build; no Developer ID, not notarized"
         env:
-          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.3a2' }}
+          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.3' }}
 
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.upload_mode != 'draft_release' }}
@@ -149,8 +166,8 @@ jobs:
         if: ${{ inputs.upload_mode == 'draft_release' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag || 'internal-0.6.3a2' }}
-          VER: ${{ inputs.version || '0.6.3a2' }}
+          TAG: ${{ inputs.release_tag || 'internal-0.6.3' }}
+          VER: ${{ inputs.version || '0.6.3' }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
@@ -232,9 +249,9 @@ jobs:
         run: python desktop/scripts/verify-artifacts.py --platform win32 --arch x64
 
       - name: Record artifacts
-        run: python desktop/scripts/write-artifact-manifest.py --arch x64 --platform-name win32 --note "unsigned internal test build; SmartScreen will warn"
+        run: python desktop/scripts/write-artifact-manifest.py --arch x64 --platform-name win32 --note "unsigned build; SmartScreen will warn"
         env:
-          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.3a2' }}
+          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.3' }}
 
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.upload_mode != 'draft_release' }}
@@ -251,7 +268,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag || 'internal-0.6.3a2' }}
+          TAG: ${{ inputs.release_tag || 'internal-0.6.3' }}
         run: |
           set -euo pipefail
           cp desktop/out/make/artifact-manifest.json "desktop/out/make/artifact-manifest-win32-x64.json"
@@ -304,9 +321,9 @@ jobs:
       - name: Verify packaged Agent task list and message round trip
         run: python desktop/scripts/smoke-agent-turn.py --command "desktop/out/Yanxu Story-linux-x64/resources/sidecar/yanxu-sidecar"
       - name: Record artifacts
-        run: python desktop/scripts/write-artifact-manifest.py --arch x64 --platform-name linux --note "unsigned internal test build; portable ZIP; Ubuntu 22.04 or compatible runtime"
+        run: python desktop/scripts/write-artifact-manifest.py --arch x64 --platform-name linux --note "unsigned build; portable ZIP; Ubuntu 22.04 or compatible runtime"
         env:
-          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.3a2' }}
+          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.3' }}
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.upload_mode != 'draft_release' }}
         with:
@@ -320,7 +337,7 @@ jobs:
         if: ${{ inputs.upload_mode == 'draft_release' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag || 'internal-0.6.3a2' }}
+          TAG: ${{ inputs.release_tag || 'internal-0.6.3' }}
         run: |
           set -euo pipefail
           cp desktop/out/make/artifact-manifest.json "desktop/out/make/artifact-manifest-linux-x64.json"

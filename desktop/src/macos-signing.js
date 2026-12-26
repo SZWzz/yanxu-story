@@ -4,7 +4,7 @@
  * Pure configuration builders for macOS Developer ID signing and notarization.
  *
  * Without `MAC_CODESIGN_IDENTITY`, packaging continues to use ad-hoc signing
- * for local/CI internal test builds. With a Developer ID identity, `forge.config.js`
+ * for local/CI builds (including unsigned releases). With a Developer ID identity, `forge.config.js`
  * runs `@electron/osx-sign` (inside-out, hardened runtime, no `--deep`) after
  * `relocateResourceSymlinks`, and optionally submits the signed bundle to Apple
  * notarization when a complete credential strategy is present.

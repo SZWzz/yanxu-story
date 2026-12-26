@@ -1,6 +1,6 @@
 # 安装与启动
 
-这篇文档帮助你把砚叙故事台跑起来，并确认模型、存储和检索能力是否可用。普通写作优先使用桌面版；当前桌面版是未签名内测构建，没有公开下载，源码运行与 Docker 部署是当前可复现的入口。
+这篇文档帮助你把砚叙故事台跑起来，并确认模型、存储和检索能力是否可用。普通写作优先使用桌面版；`0.6.3` 桌面安装包发布在 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3)，当前为未签名 / ad-hoc 签名构建；源码运行与 Docker 部署同样是可复现的入口。
 
 ## 环境要求
 
@@ -54,7 +54,7 @@ Docker Compose 把宿主机 `${STORYIDE_PORT:-8765}` 发布到容器内 `8000`�
 
 没有该 extra，或设置 `STORYIDE_RAG_BACKEND=python` 时，同一批普通表由 Python 回退打分；设置页会显示基础模式与原因，不会声称已启用原生加速。`sqlite-vec` 固定为 `0.1.9`。
 
-## 桌面内测构建
+## 桌面安装包与构建
 
 桌面壳运行同一工作区与同一 `backend.main:app`，增加工作区选择、Python sidecar 生命周期与安装器。Electron 依赖在 `desktop/`，不进入 `frontend/package.json`。
 
@@ -70,7 +70,7 @@ python desktop/scripts/smoke-sidecar.py
 npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS Yanxu-Story-<version>-win32-<arch>-Setup.exe
 ```
 
-当前产物是 **unsigned test build**：macOS Gatekeeper 与 Windows SmartScreen 会提示；公开分发前需要补签名/公证。状态、产物哈希与未验证项见 [桌面进度](../implementation/electron-desktop-progress.md)。
+当前产物是**未签名 / ad-hoc 签名构建**：macOS Gatekeeper 与 Windows SmartScreen 会提示；正式代码签名与公证尚未接入。安装包见 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3)，下载后请核对发布说明中的 SHA-256。状态、产物哈希与未验证项见 [桌面进度](../implementation/electron-desktop-progress.md)。
 
 ## 第一次启动后先做什么
 
@@ -99,7 +99,7 @@ npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS Yanxu-Story-
 
 ### 桌面版能直接下载吗
 
-当前没有公开下载。桌面安装包是未签名内测构建；源码运行与 Docker 部署是当前可复现的入口。
+`0.6.3` 桌面安装包见 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3)，当前为未签名 / ad-hoc 签名构建；下载后请核对 SHA-256。源码运行与 Docker 部署同样是可复现的入口。
 
 ### 升级会改原 vault 吗
 

@@ -223,13 +223,13 @@ def test_032_raster_assets_actually_draw_the_mark():
 
 
 def test_032_release_identity_matches_the_version_file():
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "0.6.3a2"
+    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "0.6.3"
 
     package = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
     lock = json.loads((ROOT / "frontend" / "package-lock.json").read_text(encoding="utf-8"))
-    assert package["version"] == "0.6.3-a2"
-    assert lock["version"] == "0.6.3-a2"
-    assert lock["packages"][""]["version"] == "0.6.3-a2"
+    assert package["version"] == "0.6.3"
+    assert lock["version"] == "0.6.3"
+    assert lock["packages"][""]["version"] == "0.6.3"
 
     for relative_path in (
         "frontend/index.html",
