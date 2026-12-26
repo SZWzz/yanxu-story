@@ -4,6 +4,11 @@ import { measureContrast } from './contrast';
 import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 const latestApi = 'https://api.github.com/repos/SZWzz/yanxu-story/releases/latest';
+const releasesListApi = 'https://api.github.com/repos/SZWzz/yanxu-story/releases?per_page=20';
+
+function isPrereleaseVersion(version: unknown): boolean {
+  return /(?:^|[^a-zA-Z])(?:a|b|rc)\d+/i.test(String(version || '')) || String(version || '').includes('-');
+}
 
 async function openAbout(page: Page) {
   await page.goto('/');
@@ -16,10 +21,12 @@ async function openAbout(page: Page) {
 test('插件位于外观与关于之间，版本来自后端，更新只在点击后查询', async ({ page, request }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   const config = await (await request.get('/api/config')).json();
+  const prerelease = isPrereleaseVersion(config.version);
   let checks = 0;
-  await page.route(latestApi, async (route) => {
+  await page.route(prerelease ? releasesListApi : latestApi, async (route) => {
     checks += 1;
-    await route.fulfill({ json: { tag_name: 'v999.0.0', draft: false, prerelease: false } });
+    const item = { tag_name: 'v999.0.0', draft: false, prerelease };
+    await route.fulfill({ json: prerelease ? [item] : item });
   });
   await openAbout(page);
   const nav = page.getByRole('navigation', { name: '设置分组' });
@@ -67,22 +74,27 @@ test('没有可查询的版本或网络失败时如实说明，并允许重试',
   await page.setViewportSize({ width: 1280, height: 900 });
   let state: 'missing' | 'offline' | 'current' = 'missing';
   const config = await (await page.request.get('/api/config')).json();
-  await page.route(latestApi, async (route) => {
+  const prerelease = isPrereleaseVersion(config.version);
+  const channelLabel = prerelease ? '内测预览版本' : '正式版本';
+  await page.route(prerelease ? releasesListApi : latestApi, async (route) => {
     if (state === 'missing') await route.fulfill({ status: 404, json: { message: 'Not Found' } });
     else if (state === 'offline') await route.abort('failed');
-    else await route.fulfill({ json: { tag_name: `v${config.version}`, draft: false, prerelease: false } });
+    else {
+      const item = { tag_name: `v${config.version}`, draft: false, prerelease };
+      await route.fulfill({ json: prerelease ? [item] : item });
+    }
   });
   await openAbout(page);
   const about = page.getByTestId('about-panel');
   await expect(about.getByTestId('about-version')).toContainText(String(config.version));
   await about.getByRole('button', { name: '检查更新' }).click();
-  await expect(about.getByRole('status')).toContainText('未找到可公开查询的正式版本');
+  await expect(about.getByRole('status')).toContainText(`未找到可公开查询的${channelLabel}`);
   state = 'offline';
   await about.getByRole('button', { name: '检查更新' }).click();
   await expect(about.getByRole('status')).toContainText('无法连接 GitHub');
   state = 'current';
   await about.getByRole('button', { name: '检查更新' }).click();
-  await expect(about.getByRole('status')).toHaveText('当前已是最新正式版本。');
+  await expect(about.getByRole('status')).toHaveText(`当前已是最新${channelLabel}。`);
 });
 
 // These are existing-workspace settings tests; fresh initialization owns a
