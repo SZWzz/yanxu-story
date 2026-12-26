@@ -552,6 +552,9 @@ test('服务端不收的登记不进列表，原因写在屏幕上', async ({ pa
   await openNewEntityCard(page);
   await page.getByRole('textbox', { name: '名称' }).fill(subject);
   await page.getByRole('button', { name: '创建资料' }).click();
+  await expect(
+    page.getByTestId('story-notice').filter({ hasText: '人物.md' }),
+  ).toContainText('人物.md');
   await selectStoryFace(page, '事实');
   await chooseProjectOption(page, '事实主体', subject);
   await page.getByLabel('事实谓语').fill(predicate);
