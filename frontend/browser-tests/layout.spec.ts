@@ -78,10 +78,17 @@ test.describe('narrow window', () => {
     // 而且每一格的点击区域都在 36px 轨道里、高度不超过一行。
     const rail = page.locator('[data-testid="app-nav-rail"][data-rail-compact="true"]');
     await expect(rail).toBeVisible();
-    const visibleText = (await rail.innerText()).trim();
-    // 唯一允许出现的是项目标记那一个字（以及未读徽章数字）；任何更长的文案
+    const lines = (await rail.innerText())
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    // 唯一允许出现的是项目标记那一个字（以及未读/待审批徽章数字）；任何更长的文案
     // 都会在 48px 轨道里竖排，那正是这条量具要拦的。
-    expect(visibleText.length, `折叠轨道里出现了文案：${visibleText}`).toBeLessThanOrEqual(2);
+    const nonNumeric = lines.filter((line) => !/^\d+\+?$/.test(line));
+    expect(
+      nonNumeric.every((line) => [...line].length <= 1) && nonNumeric.length <= 1,
+      `折叠轨道里出现了文案：${lines.join(' / ')}`,
+    ).toBe(true);
 
     const buttons = rail.getByRole('button');
     const heights: number[] = [];
