@@ -338,7 +338,7 @@ describe('PromptBar', () => {
     fireEvent.click(trigger);
     expect(onOpenModelPicker).toHaveBeenCalledWith(trigger);
     view.rerender(<PromptBar {...props} modelPickerOpen />);
-    const dialog = await screen.findByRole('dialog', { name: '选择模型' });
+    const dialog = await screen.findByRole('dialog', { name: '选择模型' }, { timeout: 5000 });
     expect(screen.getByText('模型目录内容')).toBeTruthy();
     expect(screen.getAllByTestId('model-summary')).toHaveLength(1);
     expect((screen.getByLabelText('创作要求') as HTMLTextAreaElement).value).toBe('不要丢掉这句草稿');

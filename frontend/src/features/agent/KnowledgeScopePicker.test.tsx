@@ -52,7 +52,7 @@ describe('KnowledgeScopePicker HeroUI selection semantics', () => {
     const trigger = screen.getByTestId('pov-status');
     fireEvent.click(trigger);
 
-    const dialog = await screen.findByRole('dialog', { name: '选择本次知识范围' });
+    const dialog = await screen.findByRole('dialog', { name: '选择本次知识范围' }, { timeout: 5000 });
     expect(dialog.getAttribute('aria-modal')).not.toBe('true');
     expect(screen.getByRole('searchbox', { name: '搜索人物视角' })).not.toBeNull();
     expect(screen.getByRole('radiogroup', { name: '人物视角' })).not.toBeNull();

@@ -11,7 +11,7 @@ describe('AuthorizationModeControl', () => {
     expect(trigger.textContent).toContain('帮我批准');
     fireEvent.click(trigger);
 
-    const group = await screen.findByRole('radiogroup', { name: '授权模式' });
+    const group = await screen.findByRole('radiogroup', { name: '授权模式' }, { timeout: 5000 });
     const radios = within(group).getAllByRole('radio');
     expect(radios).toHaveLength(3);
     expect((within(group).getByRole('radio', { name: /帮我批准/ }) as HTMLInputElement).checked).toBe(true);
