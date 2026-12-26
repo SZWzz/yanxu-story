@@ -40,7 +40,7 @@
 
 ## 当前状态
 
-当前仓库版本为 **`0.6.3a2`**（开源初始公开版本，仍处于 pre-1.0 迭代期，升级前请备份 vault）。桌面端提供 macOS（`arm64` / `x64`）、Windows（`x64`）与 Linux（`x64` 便携 ZIP）的打包配置与 CI 流程，默认产物为未签名 / ad-hoc 签名内测构建；源码运行与 Docker Compose 是当前最直接的可复现入口。
+当前仓库版本为 **`0.6.4a1`**（开源公开开发版本，仍处于 pre-1.0 迭代期，升级前请备份 vault）。桌面端提供 macOS（`arm64` / `x64`）、Windows（`x64`）与 Linux（`x64` 便携 ZIP）的打包配置与 CI 流程，默认产物为未签名 / ad-hoc 签名内测构建；源码运行与 Docker Compose 是当前最直接的可复现入口。
 
 近期进展：
 
@@ -349,7 +349,7 @@ npm --prefix desktop test
 
 ## 已知限制
 
-- 当前是 pre-1.0 版本（`0.6.3a2`），接口、数据形状与界面仍可能变化；升级前请备份 vault。
+- 当前是 pre-1.0 版本（`0.6.4a1`），接口、数据形状与界面仍可能变化；升级前请备份 vault。
 - 默认构建的桌面安装包未做正式签名与公证（macOS 为 ad-hoc 签名，尚未接入正式证书）；macOS/Windows 会提示未验证开发者。
 - Windows 下插件子进程 AppContainer 沙箱尚未完成，目前 Windows 上插件拒绝运行。
 - Linux 当前仅提供便携 `.zip` 发行格式（尚未提供 `.deb` / AppImage）。

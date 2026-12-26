@@ -296,7 +296,7 @@ class SidecarSupervisor {
  * from its working directory is passed explicitly.
  */
 function sidecarEnvironment(base, config) {
-  return {
+  const env = {
     ...base,
     NOTES_DIR: path.resolve(config.workspaceRoot),
     PLUGINS_DIR: path.resolve(config.pluginsDir),
@@ -308,6 +308,11 @@ function sidecarEnvironment(base, config) {
     PYTHONUNBUFFERED: '1',
     PYTHONIOENCODING: 'utf-8',
   };
+  if (config.llamaServerPath && !base.STORYIDE_LLAMA_SERVER) {
+    env.STORYIDE_LLAMA_SERVER = path.resolve(config.llamaServerPath);
+    env.STORYIDE_LLAMA_BUNDLED = '1';
+  }
+  return env;
 }
 
 module.exports = {

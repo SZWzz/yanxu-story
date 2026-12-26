@@ -24,6 +24,7 @@ const { buildApplicationMenuTemplate, buildContextMenuTemplate } = require('./me
 const { desktopLayout } = require('./paths');
 const { SettingsStore, settingsPath } = require('./settings-store');
 const { SidecarSupervisor, sidecarEnvironment } = require('./sidecar');
+const { DesktopUpdater } = require('./updater');
 const { defaultWorkspaceRoot, inspectWorkspace } = require('./workspace');
 
 const BOOT_PAGE = path.join(__dirname, '..', 'ui', 'boot.html');
@@ -34,6 +35,8 @@ let supervisor = null;
 let layout = null;
 let settingsStore = null;
 let settings = null;
+let updater = null;
+let autoUpdateTimer = null;
 let quitting = false;
 
 /**
@@ -325,6 +328,7 @@ async function startEngineUnlocked() {
         pluginsDir: layout.pluginsDir,
         configFile: layout.configFile,
         resourceRoot: layout.resourceRoot,
+        llamaServerPath: layout.llamaServerPath,
       }),
       healthTimeoutMs: 90000,
       portAttempts: 3,
@@ -347,6 +351,7 @@ async function startEngineUnlocked() {
     if (status.theme) entry.searchParams.set('desktopTheme', status.theme);
     await mainWindow.loadURL(entry.href);
     if (IS_SMOKE) await finishSmoke(started);
+    else scheduleSilentUpdateCheck();
     return true;
   } catch (error) {
     if (supervisor === activeSupervisor) supervisor = null;
@@ -511,6 +516,62 @@ async function revealWorkspace() {
   return error ? { kind: 'failed', detail: error } : { kind: 'opened' };
 }
 
+function broadcastUpdate(updateState) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    mainWindow.webContents.send(CHANNELS.updateChanged, updateState);
+  } catch {
+    /* window closing */
+  }
+}
+
+function setUpdatePreferences(prefs) {
+  const nextPrefs = { ...(settings?.preferences || {}) };
+  if (typeof prefs.autoCheck === 'boolean') nextPrefs.autoCheckUpdates = prefs.autoCheck;
+  if (['auto', 'stable', 'prerelease'].includes(prefs.channel)) nextPrefs.updateChannel = prefs.channel;
+  const next = { ...settings, preferences: nextPrefs };
+  try {
+    settingsStore.save(next);
+    settings = next;
+  } catch (error) {
+    log('updater.prefs-save-failed', { code: error && error.code });
+    return { kind: 'failed', state: updater ? updater.snapshot() : null };
+  }
+  const state = updater ? updater.setPreferences(prefs) : null;
+  return { kind: 'saved', state };
+}
+
+function scheduleSilentUpdateCheck() {
+  if (IS_SMOKE || !updater || autoUpdateTimer) return;
+  if (settings?.preferences?.autoCheckUpdates === false) return;
+  autoUpdateTimer = setTimeout(() => {
+    autoUpdateTimer = null;
+    if (quitting || !updater) return;
+    updater.checkForUpdates({ silent: true }).catch(() => {});
+  }, 5000);
+  if (typeof autoUpdateTimer.unref === 'function') autoUpdateTimer.unref();
+}
+
+function initUpdater() {
+  if (updater) return updater;
+  const version = typeof app.getVersion === 'function' ? app.getVersion() : '0.0.0';
+  updater = new DesktopUpdater({
+    currentVersion: version,
+    platform: process.platform,
+    arch: process.arch,
+    downloadDir: path.join(app.getPath('userData'), 'updates'),
+    autoCheck: settings?.preferences?.autoCheckUpdates !== false,
+    channel: settings?.preferences?.updateChannel || 'auto',
+    logger: log,
+    onChange: (state) => broadcastUpdate(state),
+    openPath: (filePath) => shell.openPath(filePath),
+    showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
+    stopEngine: () => stopEngine(),
+    quitApp: () => app.quit(),
+  });
+  return updater;
+}
+
 function registerHandlers() {
   registerIpcHandlers({
     ipcMain,
@@ -521,6 +582,12 @@ function registerHandlers() {
     handlers: {
       getStatus: () => snapshot(),
       setTheme,
+      getUpdateState: () => (updater ? updater.snapshot() : null),
+      checkForUpdates: (opts) => initUpdater().checkForUpdates(opts || {}),
+      downloadUpdate: () => initUpdater().downloadUpdate(),
+      cancelUpdateDownload: () => initUpdater().cancelDownload(),
+      openDownloadedUpdate: () => initUpdater().openDownloadedUpdate(),
+      setUpdatePreferences,
       confirmDefaultWorkspace,
       chooseWorkspace,
       switchWorkspace,
@@ -549,6 +616,7 @@ async function boot() {
     : loadSettings();
   status.theme = ['light', 'dark', 'system'].includes(settings.preferences?.theme) ? settings.preferences.theme : null;
   status.defaultWorkspaceRoot = defaultWorkspaceRoot(app.getPath('home'));
+  initUpdater();
   registerHandlers();
 
   const plan = planBoot({ settings, smokeWorkspace: IS_SMOKE ? SMOKE_WORKSPACE : '' });
@@ -604,6 +672,11 @@ if (!gotLock) {
     if (quitting) return;
     event.preventDefault();
     quitting = true;
+    if (autoUpdateTimer) {
+      clearTimeout(autoUpdateTimer);
+      autoUpdateTimer = null;
+    }
+    if (updater) updater.cancelDownload();
     stopEngine()
       .catch(() => {})
       .finally(() => app.quit());

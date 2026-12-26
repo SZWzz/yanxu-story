@@ -9,6 +9,7 @@ import { useLicensingStore } from './state/licensing';
 import { useArtifactsStore } from './state/artifacts';
 import { ProjectShell } from './shell/ProjectShell';
 import { ErrorBoundary } from './shell/ErrorBoundary';
+import { DesktopUpdateBanner } from './features/settings/DesktopUpdateBanner';
 import { useLayoutStore } from './state/layout';
 import { useThemeStore } from './state/theme';
 import { useBlueprintStore } from './features/blueprint/state';
@@ -496,6 +497,7 @@ export function App() {
       onDeleteTask={handleDeleteTask}
     />
     </ErrorBoundary>
+    <DesktopUpdateBanner />
     </div>
     </div>
   );

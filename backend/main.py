@@ -1368,6 +1368,11 @@ async def create_story_delivery(data: dict, project_id: str | None = None):
             title=data.get("title"),
             source_story_commit_id=data.get("source_story_commit_id"),
             chapter_ids=_delivery_chapter_ids(data.get("chapter_ids")),
+            author=data.get("author", ""),
+            description=data.get("description", ""),
+            language=data.get("language", "zh-CN"),
+            cover_path=data.get("cover_path"),
+            metadata=data.get("metadata") if isinstance(data.get("metadata"), dict) else None,
         )
     except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
         raise workflow_http_error(exc) from exc

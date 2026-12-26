@@ -40,8 +40,9 @@
 
 ## 本地高级模型
 
-- 本地高级模型需要 `llama-server`（源码模式）或 Docker 镜像提供的运行时；没有运行时仍可下载权重，但设置页会说明本地服务不可用。
-- 模型文件保存在当前 vault 的 `.storyide/models/qwen3-q4_k_m/`；下载中断后可续传，完整下载通过 SHA-256 校验后原子安装。
+- 桌面安装包（`Contents/Resources/llama/` / `resources/llama/`）与官方 Docker 镜像均已内置 `llama-server` 运行时；源码模式可通过 `STORYIDE_LLAMA_SERVER` 或系统 `PATH` 提供，没有运行时仍可下载权重，但设置页会说明本地服务不可用。
+- 模型文件保存在当前 vault 的 `.storyide/models/qwen3-q4_k_m/`；支持配置 HTTPS 镜像源（`STORYIDE_HF_ENDPOINT`），下载中断后可续传，也支持在设置页「导入本地 GGUF…」手动导入，严格通过大小与 SHA-256 校验后原子安装。
+- 本地模型服务自动分配空闲回环端口（避免 8080/8000 端口冲突；需要固定端口时可显式设置 `STORYIDE_LLAMA_EMBEDDING_PORT` / `STORYIDE_LLAMA_RERANKER_PORT`），并在空闲超时后自动卸载释放内存（默认 15 分钟，`STORYIDE_LLAMA_IDLE_TIMEOUT_SECONDS=0` 关闭）。
 - 服务启动前会再次验证文件哈希；模型服务只监听回环地址，不开放给局域网或浏览器直接访问。
 - 切换向量模型或服务端点会影响索引指纹；使用新向量前，仍需在知识检索设置中手动刷新索引。
 - 切回内置 / 远程来源不会删除已下载的模型。
@@ -76,7 +77,7 @@
 - 远程向量 / 重排会把查询与候选片段发送到远程 API；本地高级模型在本机处理。
 - 本地高级模型权重不随安装包发送；没有运行时仍可下载，但不能推理。
 - `sqlite-vec` 是可选加速；没有它检索仍可用，只是走 Python 回退。
-- 当前是开发中版本（`0.6.3a2`）；升级前请备份 vault。
+- 当前是开发中版本（`0.6.4a1`）；升级前请备份 vault。
 
 ## 常见问题
 

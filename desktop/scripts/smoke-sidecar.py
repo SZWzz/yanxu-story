@@ -229,6 +229,16 @@ def main() -> int:
         action="store_true",
         help="also run a two-step Plan through the frozen sidecar with a local stub provider",
     )
+    parser.add_argument(
+        "--llama-server",
+        default=None,
+        help="optional llama-server binary path to pass via STORYIDE_LLAMA_SERVER",
+    )
+    parser.add_argument(
+        "--require-llama",
+        action="store_true",
+        help="require /api/story/local-rag-models to report engine.available == True and llama-server --version to exit 0",
+    )
     args = parser.parse_args()
 
     if args.python:
@@ -248,6 +258,25 @@ def main() -> int:
 
     if not (resource_root / "frontend" / "dist" / "index.html").is_file():
         raise SystemExit(f"frontend build missing under {resource_root / 'frontend' / 'dist'}")
+
+    default_llama = REPO_ROOT / "desktop" / "resources" / "llama" / (
+        "llama-server.exe" if os.name == "nt" else "llama-server"
+    )
+    llama_bin = Path(args.llama_server) if args.llama_server else (default_llama if default_llama.is_file() else None)
+    if args.require_llama and (llama_bin is None or not llama_bin.is_file()):
+        raise SystemExit(f"required llama-server binary missing: {args.llama_server or default_llama}")
+    if args.require_llama and llama_bin is not None:
+        version_run = subprocess.run(
+            [str(llama_bin), "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+            check=False,
+        )
+        if version_run.returncode != 0:
+            raise SystemExit(f"llama-server --version failed ({version_run.returncode}): {version_run.stderr or version_run.stdout}")
+        print(f"smoke: llama-server --version ok ({llama_bin})")
 
     workspace = Path(tempfile.mkdtemp(prefix="yanxu-sidecar-smoke-"))
     vault = workspace / "vault"
@@ -269,6 +298,7 @@ def main() -> int:
         # 开发模式（--python）从任意 cwd 启动时，源码树要能 import。
         **({"PYTHONPATH": str(REPO_ROOT)} if args.python else {}),
         **({"AGENT_PLANS_ENABLED": "1"} if args.plan_loop else {}),
+        **({"STORYIDE_LLAMA_SERVER": str(llama_bin.resolve()), "STORYIDE_LLAMA_BUNDLED": "1"} if llama_bin else {}),
     }
     # Prove the resource root wins even when the process starts somewhere else.
     cwd = workspace / "cwd"
@@ -338,6 +368,16 @@ def main() -> int:
         if (cwd / ".storyide").exists() or (workspace / ".storyide").exists():
             raise SystemExit("state leaked outside the chosen workspace root")
         print(f"smoke: vault state -> {state}")
+
+        if args.require_llama:
+            status, body = _get(f"{base}/api/story/local-rag-models")
+            if status != 200:
+                raise SystemExit(f"/api/story/local-rag-models returned {status}")
+            models_payload = json.loads(body)
+            engine = models_payload.get("engine") or {}
+            if not engine.get("available"):
+                raise SystemExit(f"local llama-server engine not available: {engine!r}")
+            print(f"smoke: local-rag-models engine ok source={engine.get('binary_source')}")
 
         if args.plan_loop:
             _plan_loop(base, workspace)

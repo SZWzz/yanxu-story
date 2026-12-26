@@ -6,6 +6,7 @@ import {
   previewDelivery,
   type DeliveryArtifact,
   type DeliveryPreview,
+  type DeliveryPublicationMetadata,
 } from '../services/delivery';
 
 /**
@@ -25,6 +26,7 @@ interface DeliveryState {
   format: string;
   /** 空数组 = 整本；非空 = 只导这几章（2026-12-08 选章导出）。 */
   selectedChapterIds: string[];
+  publicationMetadata: DeliveryPublicationMetadata;
   preview: DeliveryPreview | null;
   artifacts: DeliveryArtifact[];
   loading: boolean;
@@ -34,6 +36,7 @@ interface DeliveryState {
   setNotice: (notice: string | null) => void;
   setFormat: (format: string) => void;
   setSelectedChapterIds: (chapterIds: string[]) => void;
+  setPublicationMetadata: (patch: Partial<DeliveryPublicationMetadata>) => void;
   load: (projectId: string) => Promise<void>;
   create: () => Promise<DeliveryOutcome>;
   forgetProject: (projectId: string) => void;
@@ -49,6 +52,7 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
     generation: 0,
     format: 'markdown',
     selectedChapterIds: [],
+    publicationMetadata: {},
     preview: null,
     artifacts: [],
     loading: false,
@@ -61,6 +65,11 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
     setFormat: (format) => set({ format }),
 
     setSelectedChapterIds: (chapterIds) => set({ selectedChapterIds: chapterIds }),
+
+    setPublicationMetadata: (patch) =>
+      set((state) => ({
+        publicationMetadata: { ...state.publicationMetadata, ...patch },
+      })),
 
     load: async (projectId) => {
       const generation = get().generation + 1;
@@ -84,7 +93,7 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
     },
 
     create: async () => {
-      const { projectId, format, preview, selectedChapterIds } = get();
+      const { projectId, format, preview, selectedChapterIds, publicationMetadata } = get();
       if (!projectId || !preview) return 'failed';
       if (preview.status !== 'ready') {
         // 服务器会自己再算一次 preflight；界面不替它猜"这次也许可以"。
@@ -93,8 +102,18 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
       }
       const generation = get().generation;
       set({ creating: true });
-      const scope = selectedChapterIds.length ? [selectedChapterIds] as const : [] as const;
-      const result = await createDelivery(projectId, format, ...scope);
+      const hasMeta = Boolean(
+        publicationMetadata.title?.trim() ||
+        publicationMetadata.author?.trim() ||
+        publicationMetadata.description?.trim() ||
+        publicationMetadata.coverPath?.trim(),
+      );
+      const result = await createDelivery(
+        projectId,
+        format,
+        selectedChapterIds.length ? selectedChapterIds : undefined,
+        hasMeta ? publicationMetadata : undefined,
+      );
       if (!mine(projectId, generation)) return 'failed';
       set({ creating: false });
       if (result.kind === 'refused') {

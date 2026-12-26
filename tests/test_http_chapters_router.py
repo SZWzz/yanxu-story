@@ -22,6 +22,7 @@ def test_chapter_and_semantic_routes_live_in_a_main_independent_router():
         ("/story/chapters/{chapter_id}/author-status", ["POST"]),
         ("/story/chapters/{chapter_id}/author-status/{operation_id}", ["GET"]),
         ("/story/chapters/{chapter_id}", ["PATCH"]),
+        ("/story/chapters/{chapter_id}/summary/propose", ["POST"]),
         ("/story/chapters/{chapter_id}/semantic", ["GET"]),
         ("/story/semantic/refactor/preview", ["POST"]),
         ("/story/semantic/refactor/apply", ["POST"]),

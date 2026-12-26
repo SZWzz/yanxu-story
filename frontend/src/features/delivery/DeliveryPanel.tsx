@@ -90,6 +90,8 @@ export function DeliveryPanel({
   const setFormat = useDeliveryStore((state) => state.setFormat);
   const selectedChapterIds = useDeliveryStore((state) => state.selectedChapterIds);
   const setSelectedChapterIds = useDeliveryStore((state) => state.setSelectedChapterIds);
+  const publicationMetadata = useDeliveryStore((state) => state.publicationMetadata);
+  const setPublicationMetadata = useDeliveryStore((state) => state.setPublicationMetadata);
   const create = useDeliveryStore((state) => state.create);
   const forgetProject = useDeliveryStore((state) => state.forgetProject);
 
@@ -249,6 +251,62 @@ export function DeliveryPanel({
         <Button size="sm" variant="quiet" disabled={loading} onClick={() => void load(projectId)}>重新读取交付面</Button>
       </div> : null}
       {notice ? <p role="status" data-testid="delivery-notice" className="shrink-0 text-ui text-ink-2">{notice}</p> : null}
+
+      <details
+        className={cn(
+          'shrink-0 rounded-card border bg-inset px-3 py-2 text-meta',
+          format === 'epub' || format === 'docx' ? 'border-accent' : 'border-line',
+        )}
+        data-testid="delivery-publication-metadata"
+      >
+        <summary className="cursor-pointer font-medium text-ink-2">
+          出版信息与封面（EPUB / DOCX）
+          {format === 'epub' || format === 'docx' ? <span className="ml-2 text-accent">当前格式生效</span> : null}
+        </summary>
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          <label className="grid gap-1 text-meta text-ink-2">
+            <span>书名（留空用项目名）</span>
+            <input
+              aria-label="出版书名"
+              className="min-h-8 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink"
+              value={publicationMetadata.title ?? ''}
+              placeholder={projectName || '未命名小说'}
+              onChange={(event) => setPublicationMetadata({ title: event.target.value })}
+            />
+          </label>
+          <label className="grid gap-1 text-meta text-ink-2">
+            <span>作者</span>
+            <input
+              aria-label="出版作者"
+              className="min-h-8 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink"
+              value={publicationMetadata.author ?? ''}
+              placeholder="作者署名"
+              onChange={(event) => setPublicationMetadata({ author: event.target.value })}
+            />
+          </label>
+          <label className="grid gap-1 text-meta text-ink-2 sm:col-span-2">
+            <span>简介</span>
+            <textarea
+              aria-label="出版简介"
+              rows={2}
+              className="w-full resize-y rounded-control border border-line-strong bg-surface px-2 py-1.5 text-ui text-ink"
+              value={publicationMetadata.description ?? ''}
+              placeholder="用于 EPUB 元数据与 DOCX 扉页简介…"
+              onChange={(event) => setPublicationMetadata({ description: event.target.value })}
+            />
+          </label>
+          <label className="grid gap-1 text-meta text-ink-2 sm:col-span-2">
+            <span>封面图路径（项目内相对路径，PNG / JPEG / WebP，≤ 5 MiB）</span>
+            <input
+              aria-label="出版封面路径"
+              className="min-h-8 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink"
+              value={publicationMetadata.coverPath ?? ''}
+              placeholder="例如：assets/cover.png"
+              onChange={(event) => setPublicationMetadata({ coverPath: event.target.value })}
+            />
+          </label>
+        </div>
+      </details>
 
       {pendingProposalWarning ? (
         <section

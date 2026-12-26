@@ -18,3 +18,5 @@ remain under their own licenses and are distributed with their own notices:
 - vendor/harness/THIRD_PARTY_NOTICES.md contains notices for the bundled
   Agent Harness distribution.
 - packages/agent-harness is a separate project licensed under the MIT License.
+- Desktop installers and Docker images bundle llama.cpp (`llama-server`), licensed
+  under the MIT License (see docs/licenses/llama-cpp-MIT.txt).

@@ -20,9 +20,9 @@ Design notes that matter for the contract:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
 from ...bootstrap.runtime import current_runtime
@@ -137,6 +137,7 @@ class ImportAnalysisBody(_Body):
 class BranchSandboxBody(_Body):
     prompt_hint: str = ""
     custom_scenarios: list[str] | None = None
+    mode: Literal["auto", "model", "template"] = "auto"
 
 
 class BranchAdoptBody(_Body):
@@ -513,15 +514,24 @@ async def blueprint_branch_sandbox(
     """Generate 2-3 comparative What-If branches strictly in a read-only sandbox."""
 
     try:
+        import asyncio
         from ...story_branch_sandbox import generate_read_only_branches
+        from ...story_model_call import ModelCallError
 
         store = get_project_context(project_id).story_store
-        return generate_read_only_branches(
+        return await asyncio.to_thread(
+            generate_read_only_branches,
             store,
             chapter_id=chapter_id,
             prompt_hint=body.prompt_hint,
             custom_scenarios=body.custom_scenarios,
+            mode=body.mode,
         )
+    except ModelCallError as exc:
+        raise HTTPException(
+            status_code=exc.http_status,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
     except (BlueprintValidationError, BlueprintNotFound, StoryStateError) as exc:
         raise blueprint_http_error(exc) from exc
 

@@ -2,6 +2,32 @@
 
 本文件记录用户可见的变化。当前仓库处于开发阶段，版本号来自根目录 `VERSION`；日期是开发记录日期，不代表正式发布日期。正式发布前，条目可能继续调整。
 
+## 0.6.4a1（开发中，未发布）
+
+### 新增
+
+- 版本号单一事实源脚本 `scripts/bump_version.py`（`--check` / `--set`）与 `tests/test_version_ssot.py`；桌面构建工作流改为动态读取 `VERSION`；常规 CI `.github/workflows/quality.yml` 补跑 `desktop` 单测。
+- 前端模块体积守卫 `frontend/src/design/module-size-guard.test.ts` 补齐 11 个千行级生产模块上限（实测 +20 行）。
+- 桌面三平台内置 `llama-server`（锁定 `ggml-org/llama.cpp` `b12977` 与 SHA-256，MIT 许可随包分发）：新增 `desktop/scripts/llama_server_lock.json`、`desktop/scripts/prepare-llama-server.py`、`docs/licenses/llama-cpp-MIT.txt`；接入 `desktop/forge.config.js`、`desktop/src/paths.js`、`desktop/src/sidecar.js`、`desktop/src/macos-signing.js`、`.github/workflows/desktop-installers.yml` 与 `desktop/scripts/smoke-sidecar.py --require-llama`。
+- 本地检索模型运行时加固（`backend/local_rag_models.py`）：动态空闲 loopback 端口（消除 8080/8000 硬编码冲突）、Windows `CREATE_NO_WINDOW`、空闲自动卸载（`STORYIDE_LLAMA_IDLE_TIMEOUT_SECONDS`）、HTTPS 镜像源配置（`STORYIDE_HF_ENDPOINT`）与本地 `.gguf` 文件严格 SHA-256 校验导入接口（`POST /api/story/local-rag-models/{kind}/import`）及设置页入口。
+- 真实章节摘要闭环：`contract.summary` 规范化与 500 字上限校验、只读 AI 摘要草案提案接口 `POST /api/story/chapters/{chapter_id}/summary/propose`（共享标准库调用器 `backend/story_model_call.py`）、长篇上下文摘要窗口从 8 提升至 12 并标明 `summary_source`（`author_confirmed` / `auto_excerpt`）、独立组件 `ChapterSummaryCard`（接入蓝图与文稿写作面）。
+- 分支沙箱（What-If）接入真实模型推演：`POST /api/story/blueprints/chapters/{chapter_id}/branch-sandbox` 支持 `mode: "auto" | "model" | "template"`，复用确定性一致性校验 `_evaluate_scenario_consistency`，并在前端显式展示来源徽标与回退原因。
+- 出版级 EPUB 3 / DOCX 导出：支持 `author`、`description`、`language` 与安全校验封面图 `cover_path`（限定项目相对路径、禁符号链接、≤5 MiB、魔数校验 PNG/JPEG/WebP）；EPUB 补齐 `dcterms:modified`、`OEBPS/style.css` 与封面页；DOCX 补齐 `docProps/core.xml`、扉页分页与可选内嵌封面图；交付面板新增可折叠「出版信息与封面（EPUB / DOCX）」区域。
+
+### 变更
+
+- `README.md`、`README.en.md`、`docs/guide/desktop.md` 与 `docs/guide/retrieval.md` 同步更新至 `0.6.4a1` 与内置 `llama-server` / 本地 GGUF 导入说明。
+
+### 修复
+
+- 修复写作面中无初始契约章节首次保存摘要时，因容器条件切换导致抽屉重建关闭并丢失「已保存章节摘要。」提示的问题（改为单一持久 `<details>` 容器）。
+
+### 已知限制
+
+- 本轮仅在 macOS arm64 完成真实 `llama-server b12977` 下载、冻结 sidecar 构建与 `--require-llama` 冒烟；Windows/Linux 原生安装包冒烟需在对应平台 CI runner 验证。
+- 内置 `llama-server` 托管本地对话大模型（Phase 1B）与 Windows 插件 AppContainer helper 不在本轮范围。
+- 本轮未调用任何外部付费 API；所有模型链路均通过本机 loopback stub（`tests/stub_openai_server.py`）与单测验证。
+
 ## 0.6.3a2（开发中，未发布）
 
 ### 新增

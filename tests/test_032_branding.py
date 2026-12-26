@@ -223,13 +223,17 @@ def test_032_raster_assets_actually_draw_the_mark():
 
 
 def test_032_release_identity_matches_the_version_file():
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "0.6.3a2"
+    import re
+
+    pep_version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    match = re.fullmatch(r"(\d+\.\d+\.\d+)([ab]|rc)(\d+)", pep_version)
+    npm_version = f"{match.group(1)}-{match.group(2)}{match.group(3)}" if match else pep_version
 
     package = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
     lock = json.loads((ROOT / "frontend" / "package-lock.json").read_text(encoding="utf-8"))
-    assert package["version"] == "0.6.3-a2"
-    assert lock["version"] == "0.6.3-a2"
-    assert lock["packages"][""]["version"] == "0.6.3-a2"
+    assert package["version"] == npm_version
+    assert lock["version"] == npm_version
+    assert lock["packages"][""]["version"] == npm_version
 
     for relative_path in (
         "frontend/index.html",

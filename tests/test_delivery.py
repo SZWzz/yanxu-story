@@ -16,7 +16,8 @@ def test_current_base_has_rebuild_delivery_contract():
       frontend/host-adapter.js（Tauri 桥）     → 本版明确后置，改为负向守卫：
                                                 发布链里不得再引用它
     """
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "0.6.3a2"
+    version_text = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    assert re.fullmatch(r"\d+\.\d+\.\d+(?:[ab]\d+|rc\d+)?", version_text), version_text
     package_path = ROOT / "frontend" / "package.json"
     assert package_path.is_file()
     package = json.loads(package_path.read_text(encoding="utf-8"))

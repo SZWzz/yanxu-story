@@ -25,6 +25,12 @@ Yanxu Story 本身采用 **AGPL-3.0-or-later** 许可。以下为后端主要运
 | `yanxu-plugin-sdk` | `0.2.0` | MIT |
 | `mcp`（可选） | `2.3.0` | MIT |
 
+## 随包原生推理运行时
+
+| 组件 | 版本 | 许可 |
+| --- | --- | --- |
+| `llama.cpp` (`llama-server`) | `b12977` | MIT |
+
 ## 随包离线浏览器库
 
 | 库 | 版本 | 许可 |

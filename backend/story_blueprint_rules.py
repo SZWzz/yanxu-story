@@ -485,6 +485,17 @@ def normalize_chapter_content(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     ]
     content["references"] = _references(raw.get("references"))
     content["thread_plans"] = _thread_plans(raw.get("thread_plans"))
+    if "summary" in raw and raw.get("summary") is not None:
+        raw_summary = raw.get("summary")
+        if not isinstance(raw_summary, str):
+            raise BlueprintValidationError("summary_invalid", "章节摘要必须是字符串。")
+        summary = raw_summary.strip()
+        if len(summary) > 500:
+            raise BlueprintValidationError(
+                "summary_too_long",
+                f"章节摘要不能超过 500 字（当前 {len(summary)} 字）。",
+            )
+        content["summary"] = summary
     if raw.get("scene_beats") is not None:
         content["scene_beats"] = normalize_scene_beats(raw.get("scene_beats"))
     if raw.get("style_override") is not None:
@@ -652,10 +663,19 @@ def chapter_contract_patch(content: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "scene_beats" in content:
         blueprint_block["scene_beats"] = [dict(beat) for beat in content.get("scene_beats", [])]
-    return {
+    patch: dict[str, Any] = {
         "goals": [dict(goal) for goal in content.get("goals", [])],
         "blueprint": blueprint_block,
     }
+    if "summary" in content and content.get("summary") is not None:
+        summary = str(content.get("summary") or "").strip()
+        if len(summary) > 500:
+            raise BlueprintValidationError(
+                "summary_too_long",
+                f"章节摘要不能超过 500 字（当前 {len(summary)} 字）。",
+            )
+        patch["summary"] = summary
+    return patch
 
 
 def chapter_metadata_fields(content: Mapping[str, Any]) -> dict[str, Any]:

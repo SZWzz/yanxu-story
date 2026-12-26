@@ -390,17 +390,40 @@ export async function fetchChapterContextManifest(
 export async function generateBranchSandbox(
   projectId: string,
   chapterId: string,
-  payload: { promptHint?: string; customScenarios?: string[] } = {},
+  payload: { promptHint?: string; customScenarios?: string[]; mode?: 'auto' | 'model' | 'template' } = {},
 ): Promise<BlueprintWriteResult<BranchSandboxResponse>> {
-  return sendWrite<BranchSandboxResponse>(
-    'POST',
-    `/chapters/${encodeURIComponent(chapterId)}/branch-sandbox`,
-    projectId,
-    {
-      prompt_hint: payload.promptHint ?? '',
-      ...(payload.customScenarios ? { custom_scenarios: payload.customScenarios } : {}),
-    },
-  );
+  let result: Transport;
+  try {
+    result = await send(
+      'POST',
+      endpoint(`/chapters/${encodeURIComponent(chapterId)}/branch-sandbox`, projectId),
+      {
+        prompt_hint: payload.promptHint ?? '',
+        mode: payload.mode ?? 'auto',
+        ...(payload.customScenarios ? { custom_scenarios: payload.customScenarios } : {}),
+      },
+    );
+  } catch {
+    return { kind: 'refused', message: '网络请求失败，请检查服务是否在线。' };
+  }
+  if ('kind' in result) {
+    return result.kind === 'unauthorized'
+      ? result
+      : { kind: 'refused', message: result.detail || '网络请求失败，请检查服务是否在线。' };
+  }
+  if (result.response.ok) return { kind: 'ok', value: result.payload as BranchSandboxResponse };
+  const detail = (result.payload as { detail?: unknown } | null)?.detail;
+  if (detail && typeof detail === 'object') {
+    const d = detail as { message?: unknown };
+    return {
+      kind: 'refused',
+      message: typeof d.message === 'string' ? d.message : `请求失败（HTTP ${result.response.status}）`,
+    };
+  }
+  return {
+    kind: 'refused',
+    message: typeof detail === 'string' && detail ? detail : `请求失败（HTTP ${result.response.status}）`,
+  };
 }
 
 export async function adoptBranchSandbox(

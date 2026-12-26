@@ -16,6 +16,13 @@ const CHANNELS = Object.freeze({
   getStatus: 'yanxu:get-status',
   setTheme: 'yanxu:set-theme',
   statusChanged: 'yanxu:status-changed',
+  updateChanged: 'yanxu:update-changed',
+  getUpdateState: 'yanxu:get-update-state',
+  checkForUpdates: 'yanxu:check-for-updates',
+  downloadUpdate: 'yanxu:download-update',
+  cancelUpdateDownload: 'yanxu:cancel-update-download',
+  openDownloadedUpdate: 'yanxu:open-downloaded-update',
+  setUpdatePreferences: 'yanxu:set-update-preferences',
   confirmDefaultWorkspace: 'yanxu:confirm-default-workspace',
   chooseWorkspace: 'yanxu:choose-workspace',
   switchWorkspace: 'yanxu:switch-workspace',
@@ -90,7 +97,7 @@ function registerIpcHandlers(options) {
   const registered = [];
   for (const [name, channel] of Object.entries(CHANNELS)) {
     const handler = handlers[name];
-    if (channel === CHANNELS.statusChanged) continue;
+    if (channel === CHANNELS.statusChanged || channel === CHANNELS.updateChanged) continue;
     if (typeof handler !== 'function') continue;
     ipcMain.handle(channel, async (event, ...args) => {
       const info = senderInfo(event);
@@ -110,8 +117,41 @@ function registerIpcHandlers(options) {
         }
         return handler(args[0]);
       }
+      if (name === 'checkForUpdates') {
+        if (args.length === 0) return handler({});
+        const opt = args[0];
+        if (
+          args.length !== 1
+          || !opt
+          || typeof opt !== 'object'
+          || Array.isArray(opt)
+          || Object.keys(opt).some((k) => k !== 'channel')
+          || (opt.channel !== undefined && !['auto', 'stable', 'prerelease'].includes(opt.channel))
+        ) {
+          throw new UntrustedSenderError(`${channel} accepts only an optional update channel enum`);
+        }
+        return handler(opt.channel === undefined ? {} : { channel: opt.channel });
+      }
+      if (name === 'setUpdatePreferences') {
+        const prefs = args[0];
+        if (
+          args.length !== 1
+          || !prefs
+          || typeof prefs !== 'object'
+          || Array.isArray(prefs)
+          || Object.keys(prefs).some((k) => k !== 'autoCheck' && k !== 'channel')
+          || (prefs.autoCheck !== undefined && typeof prefs.autoCheck !== 'boolean')
+          || (prefs.channel !== undefined && !['auto', 'stable', 'prerelease'].includes(prefs.channel))
+        ) {
+          throw new UntrustedSenderError(`${channel} accepts only autoCheck boolean and channel enum`);
+        }
+        return handler({
+          ...(prefs.autoCheck !== undefined ? { autoCheck: prefs.autoCheck } : {}),
+          ...(prefs.channel !== undefined ? { channel: prefs.channel } : {}),
+        });
+      }
       if (args.length > 0) {
-        // Workspace commands remain parameterless: the main process owns paths.
+        // Workspace and updater commands remain parameterless: the main process owns paths and URLs.
         throw new UntrustedSenderError(`${channel} does not accept arguments`);
       }
       return handler();

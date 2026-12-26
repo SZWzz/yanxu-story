@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { fetchAppConfig, type AppConfig } from '../../services/config';
+import type { DesktopBridge, DesktopUpdateState } from '../../services/desktop';
 import { checkForAppUpdates, PROJECT_GITHUB_URL, PROJECT_RELEASES_URL, type AppUpdateResult } from '../../services/appUpdates';
 import { AboutPanel } from './AboutPanel';
 
@@ -17,8 +18,13 @@ const config: AppConfig = {
 };
 
 beforeEach(() => {
+  delete window.yanxuDesktop;
   vi.mocked(fetchAppConfig).mockReset().mockResolvedValue({ kind: 'ok', config });
   vi.mocked(checkForAppUpdates).mockReset();
+});
+
+afterEach(() => {
+  delete window.yanxuDesktop;
 });
 
 it('shows the runtime version and project links without checking for updates on open', async () => {
@@ -61,7 +67,7 @@ it.each([
   await screen.findByText('v0.6.3a2');
   fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
   expect(await screen.findByText((content) => content.includes(message))).toBeTruthy();
-  expect(checkForAppUpdates).toHaveBeenCalledWith('0.6.3a2', expect.any(AbortSignal));
+  expect(checkForAppUpdates).toHaveBeenCalledWith('0.6.3a2', expect.any(AbortSignal), { channel: 'auto' });
 });
 
 it('keeps the check disabled while a request is in flight and aborts it on leaving', async () => {
@@ -80,4 +86,52 @@ it('can retry reading the version without inventing a default version', async ()
   render(<AboutPanel />);
   fireEvent.click(await screen.findByRole('button', { name: '重新读取版本' }));
   expect(await screen.findByText('v0.6.3a2')).toBeTruthy();
+});
+
+it('uses the desktop updater bridge for channel selection, auto-check toggle, and verified download', async () => {
+  const baseState: DesktopUpdateState = {
+    phase: 'available',
+    currentVersion: '0.6.4-a1',
+    platform: 'darwin',
+    arch: 'arm64',
+    channel: 'auto',
+    effectiveChannel: 'prerelease',
+    autoCheck: true,
+    latestVersion: 'v0.6.5a1',
+    releaseUrl: `${PROJECT_RELEASES_URL}/tag/v0.6.5a1`,
+    assetName: 'Yanxu-Story-0.6.5-a1-darwin-arm64.dmg',
+    assetSize: 1024 * 1024 * 50,
+    hasChecksum: true,
+    sha256: 'a'.repeat(64),
+    downloadedBytes: 0,
+    totalBytes: 1024 * 1024 * 50,
+    progress: 0,
+    verified: false,
+    errorCode: null,
+    message: '发现新版本 v0.6.5a1',
+    checkedAt: Date.now(),
+  };
+  const setUpdatePreferences = vi.fn(async (prefs: { autoCheck?: boolean; channel?: 'auto' | 'stable' | 'prerelease' }) => ({
+    kind: 'saved',
+    state: { ...baseState, ...prefs },
+  }));
+  const downloadUpdate = vi.fn(async () => ({ ...baseState, phase: 'downloaded' as const, verified: true, progress: 1 }));
+  window.yanxuDesktop = {
+    isDesktop: true,
+    platform: 'darwin',
+    getUpdateState: async () => baseState,
+    checkForUpdates: async () => baseState,
+    downloadUpdate,
+    setUpdatePreferences,
+    onUpdate: () => () => {},
+  } as unknown as DesktopBridge;
+
+  render(<AboutPanel />);
+  expect(await screen.findByText(/发现新版本 v0.6.5a1/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('checkbox', { name: '启动时静默检查更新' }));
+  expect(setUpdatePreferences).toHaveBeenCalledWith({ autoCheck: false });
+  fireEvent.change(screen.getByRole('combobox', { name: '更新通道' }), { target: { value: 'stable' } });
+  expect(setUpdatePreferences).toHaveBeenCalledWith({ channel: 'stable' });
+  fireEvent.click(screen.getByRole('button', { name: /下载并校验/ }));
+  expect(downloadUpdate).toHaveBeenCalledTimes(1);
 });

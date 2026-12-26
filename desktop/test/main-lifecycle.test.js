@@ -9,6 +9,7 @@ const { createRequire } = require('node:module');
 
 const MAIN_PATH = path.resolve(__dirname, '../src/main.js');
 const MAIN_SOURCE = fs.readFileSync(MAIN_PATH, 'utf8');
+const DESKTOP_VERSION = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')).version;
 
 function loadMainHarness(options = {}) {
   const nativeRequire = createRequire(MAIN_PATH);
@@ -92,7 +93,7 @@ function loadMainHarness(options = {}) {
     app: {
       isPackaged: Boolean(options.isPackaged),
       getName: () => options.appName || 'Yanxu Story',
-      getVersion: () => '0.6.3-a2',
+      getVersion: () => DESKTOP_VERSION,
       setAppUserModelId: (id) => appUserModelIds.push(id),
       setAboutPanelOptions: (opts) => aboutPanelCalls.push(opts),
       requestSingleInstanceLock: () => (options.singleInstanceLock !== undefined ? options.singleInstanceLock : false),

@@ -33,12 +33,53 @@ export interface DesktopCommandResult {
   status: DesktopStatus;
 }
 
+export type DesktopUpdateChannel = 'auto' | 'stable' | 'prerelease';
+export type DesktopUpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'current'
+  | 'ahead'
+  | 'not-found'
+  | 'downloading'
+  | 'downloaded'
+  | 'error';
+
+export interface DesktopUpdateState {
+  phase: DesktopUpdatePhase;
+  currentVersion: string;
+  platform: string;
+  arch: string;
+  channel: DesktopUpdateChannel;
+  effectiveChannel: 'stable' | 'prerelease';
+  autoCheck: boolean;
+  latestVersion: string | null;
+  releaseUrl: string | null;
+  assetName: string | null;
+  assetSize: number | null;
+  hasChecksum: boolean;
+  sha256: string | null;
+  downloadedBytes: number;
+  totalBytes: number;
+  progress: number;
+  verified: boolean;
+  errorCode: string | null;
+  message: string;
+  checkedAt: number | null;
+}
+
 export interface DesktopBridge {
   isDesktop: true;
   platform: string;
   getStatus(): Promise<DesktopStatus>;
   initialTheme?: 'light' | 'dark' | 'system' | null;
   setTheme?(theme: 'light' | 'dark' | 'system'): Promise<{ kind: string }>;
+  getUpdateState?(): Promise<DesktopUpdateState | null>;
+  checkForUpdates?(options?: { channel?: DesktopUpdateChannel }): Promise<DesktopUpdateState>;
+  downloadUpdate?(): Promise<DesktopUpdateState>;
+  cancelUpdateDownload?(): Promise<{ kind: string }>;
+  openDownloadedUpdate?(): Promise<{ kind: string; message?: string }>;
+  setUpdatePreferences?(prefs: { autoCheck?: boolean; channel?: DesktopUpdateChannel }): Promise<{ kind: string; state: DesktopUpdateState | null }>;
   confirmDefaultWorkspace(): Promise<DesktopCommandResult>;
   chooseWorkspace(): Promise<DesktopCommandResult>;
   switchWorkspace(): Promise<DesktopCommandResult>;
@@ -47,6 +88,7 @@ export interface DesktopBridge {
   revealWorkspace(): Promise<{ kind: string; detail?: string }>;
   quit(): Promise<{ kind: string }>;
   onStatus(callback: (status: DesktopStatus) => void): () => void;
+  onUpdate?(callback: (state: DesktopUpdateState) => void): () => void;
 }
 
 declare global {

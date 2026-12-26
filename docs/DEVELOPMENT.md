@@ -23,6 +23,37 @@ Composer 的模型选择弹窗按参考图调整为可搜索的模型清单和�
 
 Agent 消息受理和上下文预览中的同步上下文构建已移入工作线程，避免慢速上下文准备阻塞事件循环；前端预览/受理请求有 30 秒期限，超时后以原幂等请求 ID 保留结果未知态。后端相关回归 **136 passed**，Agent 前端服务/状态/Composer **132 passed**，typecheck 通过。本机服务已重启并通过健康探针。vaultguard 在旧服务仍运行时标记到 `data/.storyide/story.sqlite3-shm`，该轮不能记为 clean。详见 DEV-20261008-006。
 
+### DEV-20261226-001 — 0.6.4a1 Wave 0–5 实施与全量验收
+
+日期 / 实施者：2026-12-26 / Gemini Helium。
+
+依据 / 决策：严格按 `docs/superpowers/plans/2026-12-26-v0.6.4a1-implementation-plan.md` 与 `AGENTS.md` 边界执行，保留 `.composer-pill-ring` / `--composer-ring-gradient` 未动，未调用任何外部付费 API（均走 `tests/stub_openai_server.py`），未污染真实 `data/.storyide/`。
+
+改动范围：
+
+- **Wave 0（工程防漂移）**：新增 `scripts/bump_version.py`（`--check` / `--set`）并推进至 `0.6.4a1` / npm `0.6.4-a1`；移除 `.github/workflows/desktop-installers.yml` 与 `desktop/test/main-lifecycle.test.js` 硬编码版本；`.github/workflows/quality.yml` 补 `desktop` job；`frontend/src/design/module-size-guard.test.ts` 补齐 11 个千行模块上限；更新 `tests/test_032_branding.py`、`tests/test_delivery.py`、`desktop/test/packaging-contract.test.js`、`README.md`、`README.en.md`。
+- **Wave 1（桌面内置 `llama-server`）**：改造 `backend/local_rag_models.py#LocalRagModelManager` 支持动态空闲 loopback 端口（可由 `STORYIDE_LLAMA_EMBEDDING_PORT` / `STORYIDE_LLAMA_RERANKER_PORT` 固定覆盖）、Windows `CREATE_NO_WINDOW`、空闲自动卸载（`STORYIDE_LLAMA_IDLE_TIMEOUT_SECONDS`）、HTTPS 镜像源（`STORYIDE_HF_ENDPOINT`）与 `import_local_file` 严格 SHA-256 流式导入；新增 `backend/http/routers/context.py#import_local_rag_model` 与 `frontend/src/features/settings/SettingsRetrievalSection.tsx#LocalRagModelManagerCard` 本地 GGUF 导入 UI；新增 `desktop/scripts/llama_server_lock.json`（锁定 `b12977` 真实 URL 与 SHA-256）、`desktop/scripts/prepare-llama-server.py`、`docs/licenses/llama-cpp-MIT.txt` 并登记 `NOTICE` 与 `docs/licenses/yanxu-story-backend-third-party-notices.md`；打通 `desktop/src/paths.js`、`desktop/src/sidecar.js#sidecarEnvironment`、`desktop/src/main.js`、`desktop/src/macos-signing.js#entitlementsForFile`、`desktop/forge.config.js`、`.github/workflows/desktop-installers.yml`、`desktop/scripts/smoke-sidecar.py`。
+- **Wave 2（章节摘要闭环）**：新增 `backend/story_model_call.py#call_configured_model_text`；`backend/story_blueprint_rules.py#normalize_chapter_content` 与 `backend/story_blueprint_rules.py#chapter_contract_patch` 规范化 `summary`（≤500 字不静默截断）；`backend/http/routers/chapters.py#propose_story_chapter_summary` 只读生成待审草案并显式返回 `provider_unavailable` / `provider_timeout` / `provider_failed` / `provider_invalid_output`；`backend/context_builder.py#CHAPTER_SUMMARY_WINDOW` 提至 12 并经 `backend/context_prep.py` 透传 `summary_source`；新增 `frontend/src/services/chapterSummary.ts` 与 `frontend/src/features/chapters/ChapterSummaryCard.tsx`，接入 `frontend/src/features/blueprint/ChapterBlueprintFields.tsx` 与 `frontend/src/shell/DocumentDock.tsx`（并修复保存后抽屉切换重建关闭的 UI 缺陷）。
+- **Wave 3（分支沙箱真模型）**：改造 `backend/story_branch_sandbox.py#generate_read_only_branches` 与 `backend/http/routers/blueprints.py#blueprint_branch_sandbox` 支持 `mode: "auto" | "model" | "template"`，对模型产出同样执行 `_evaluate_scenario_consistency`，失败时 `model` 显式报错、`auto` 显式标注 `template_fallback` 与 `fallback_reason`；更新 `frontend/src/features/blueprint/BranchSandboxPanel.tsx` 与 `services.ts` 展示来源徽标和回退原因。
+- **Wave 4（出版级 EPUB 3 / DOCX）**：改造 `backend/story_narrative.py#_render_epub`、`backend/story_narrative.py#_render_docx`、`backend/story_narrative.py#create_delivery` 与 `backend/main.py#create_story_delivery`，新增 `_load_validated_cover`（相对路径/防符号链接/≤5 MiB/魔数校验）；EPUB 补 `dcterms:modified`、`dc:creator`、`dc:description`、`OEBPS/style.css` 与封面；DOCX 补 `docProps/core.xml`、扉页分页与可选封面嵌入；`frontend/src/features/delivery/DeliveryPanel.tsx` 增加出版信息折叠区。
+
+验证结果（实测）：
+
+- `scripts/bump_version.py --check` exit 0（`0.6.4a1` / npm `0.6.4-a1`）
+- `.venv/bin/python -m ruff check backend` exit 0（`All checks passed!`）
+- `docker compose config --quiet` exit 0
+- `.venv/bin/python scripts/docs_anchor_check.py` exit 0（收口前 3078 项：OK 949 / 无从判断 440 / 上游不可核对 1689）
+- `.venv/bin/python scripts/p02_mutation_proof.py --check-anchors` exit 0（301 条：0 问题）
+- `npm --prefix desktop test` exit 0（`115 passed, 0 failed`）
+- `.venv/bin/python desktop/scripts/prepare-llama-server.py --clean` + `desktop/scripts/build-sidecar.py --clean` + `desktop/scripts/smoke-sidecar.py --require-llama` exit 0（macOS arm64，PyInstaller `6.22.3`，`llama-server b12977`，`local-rag-models engine ok source=bundled`）
+- `npm --prefix frontend run typecheck` exit 0；`npm --prefix frontend run lint` exit 0（0 errors, 37 existing warnings）；`scripts/vendor_assets.py`（5 libraries, 11.8 MB）与 `npm --prefix frontend run build` exit 0（367 dist files）
+- `npm --prefix frontend test` 首次 `2380/2381`（唯一 `scale-guard` `mt-1.5`），修复为 `mt-2` 后 `scale-guard.test.ts` `15/15`、Wave 0–4 聚焦 `68/68`
+- `npm --prefix frontend run test:browser` 全量 `392/393`（含新增 `chapter-summary.spec.ts` `2.1s` 通过；唯一 `right-workspace.spec.ts` 单独复跑 `6/6` 通过）
+- `.venv/bin/python -m pytest -q` 全量 `6333 passed, 33 skipped, 1 xfailed, 7 failed`：其中 4 条 `code.stale` 与 1 条 `test_hup_recheck_2026_11_03.py` 为运行中重建 `frontend/dist` 所致，复跑 `5/5` 通过；`test_readme_docs.py` 同步 `README*.md` 版本后 `10/10` 通过；`test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has` 指出 7 个新增未跟踪文件，待提交阶段纳入 Git 索引后转绿
+- `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard`：Wave 0–4 全集 `38 passed`、`clean`（未触碰 `data/.storyide`）；联合 `test_backend_bootstrap.py` 时 `68 passed` 但记录 1 次 `data/.storyide/story.sqlite3-shm` 触碰（本机已有服务运行 WAL shm）
+
+环境边界：本机为 macOS arm64，Windows/Linux 原生 `llama-server` 与安装器冒烟需在 GitHub Actions 对应平台 runner 验证；7 个新增文件尚未执行 `git add` / `git commit`。
+
 ### DEV-20261009-012 — Composer 模型弹窗按需展开思考设置
 
 日期 / 实施者：2026-10-09 / Codex。

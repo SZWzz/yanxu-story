@@ -320,23 +320,40 @@ export function LocalRagModelManagerCard({
   startingDownload,
   startingModel,
   stoppingModel,
+  importingModel = false,
   notice,
   onDownload,
   onStart,
   onStop,
+  onImport,
 }: {
   kind: LocalRagModelKind;
   status: LocalRagModelsStatus | null;
   startingDownload: boolean;
   startingModel: boolean;
   stoppingModel: boolean;
+  importingModel?: boolean;
   notice: string | null;
   onDownload: (kind: LocalRagModelKind) => void;
   onStart: (kind: LocalRagModelKind) => void;
   onStop: (kind: LocalRagModelKind) => void;
+  onImport?: (kind: LocalRagModelKind, file: File) => void;
 }) {
   const model = status?.models[kind];
   const downloading = model?.status === 'downloading';
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const idleMinutes =
+    status?.engine.idleTimeoutSeconds && status.engine.idleTimeoutSeconds > 0
+      ? Math.max(1, Math.round(status.engine.idleTimeoutSeconds / 60))
+      : null;
+  const sourceLabel =
+    status?.engine.binarySource === 'bundled'
+      ? '内置运行时'
+      : status?.engine.binarySource === 'env'
+        ? '自定义路径'
+        : status?.engine.binarySource === 'path'
+          ? '系统 PATH'
+          : null;
   return (
     <section
       aria-label={kind === 'embedding' ? '本地向量模型控制' : '本地重排模型控制'}
@@ -345,9 +362,37 @@ export function LocalRagModelManagerCard({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-ui font-medium">{kind === 'embedding' ? 'Qwen3 向量模型' : 'Qwen3 重排模型'}</p>
-          <p className="mt-1 text-meta text-ink-3">仅“高级”来源使用；不会自动下载。</p>
+          <p className="mt-1 text-meta text-ink-3">
+            仅“高级”来源使用；不会自动下载。
+            {sourceLabel ? ` · ${sourceLabel}` : ''}
+            {idleMinutes ? ` · 空闲 ${idleMinutes} 分钟自动卸载` : ''}
+          </p>
         </div>
-        <div className="flex shrink-0 gap-2">
+        <div className="flex shrink-0 flex-wrap gap-2">
+          {onImport ? (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".gguf"
+                className="sr-only"
+                aria-label={kind === 'embedding' ? '选择本地向量 GGUF 文件' : '选择本地重排 GGUF 文件'}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (file) onImport(kind, file);
+                }}
+              />
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={importingModel || downloading || startingDownload}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {importingModel ? '正在校验导入…' : '导入本地 GGUF…'}
+              </Button>
+            </>
+          ) : null}
           {model?.running ? (
             <Button
               size="sm"
@@ -361,7 +406,7 @@ export function LocalRagModelManagerCard({
             <Button
               size="sm"
               variant="primary"
-              disabled={startingModel || startingDownload || !status?.engine.available}
+              disabled={startingModel || startingDownload || importingModel || !status?.engine.available}
               onClick={() => onStart(kind)}
             >
               {startingModel ? '正在启动…' : model.runtimeError ? '重试启动' : '启动模型'}
@@ -370,7 +415,7 @@ export function LocalRagModelManagerCard({
             <Button
               size="sm"
               variant="primary"
-              disabled={startingDownload || downloading}
+              disabled={startingDownload || downloading || importingModel}
               onClick={() => onDownload(kind)}
             >
               {startingDownload || downloading
@@ -408,8 +453,10 @@ export function LocalRagModelManagerCard({
           ) : model.downloaded ? (
             <p role="status" className="text-meta text-ink-3">
               {model.running
-                ? '已下载并校验；推理服务运行中。'
-                : '已下载；首次使用时自动启动。'}
+                ? `已下载并校验；推理服务运行中${model.port ? `（127.0.0.1:${model.port}）` : ''}。`
+                : model.idleStopped
+                  ? '已下载；上次因空闲已自动卸载，下次使用时自动启动。'
+                  : '已下载；首次使用时自动启动。'}
             </p>
           ) : model.status === 'partial' ? (
             <p role="status" className="text-meta text-ink-3">
@@ -420,7 +467,7 @@ export function LocalRagModelManagerCard({
               尚未下载（约 {(model.sizeBytes / (1024 * 1024)).toFixed(0)} MiB）。
             </p>
           ) : model.status === 'invalid' ? (
-            <p role="alert" className="text-meta text-red">文件与清单不符；重新下载会替换它。</p>
+            <p role="alert" className="text-meta text-red">文件与清单不符；重新下载或导入有效 GGUF 会替换它。</p>
           ) : model.error ? (
             <p role="alert" className="text-meta text-red">{model.error}</p>
           ) : null}

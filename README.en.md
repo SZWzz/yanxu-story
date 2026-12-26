@@ -40,7 +40,7 @@ Yanxu Story is built for authors working on long-form fiction. Markdown manuscri
 
 ## Status
 
-The current repository version is **`0.6.3a2`** (initial public open-source baseline; still pre-1.0, so back up your vault before upgrading). Desktop packaging configs and CI workflows cover macOS (`arm64` / `x64`), Windows (`x64`) and Linux (`x64` portable ZIP) as unsigned / ad-hoc signed internal builds; running from source and Docker Compose are the most direct reproducible entry points.
+The current repository version is **`0.6.4a1`** (open-source development build; still pre-1.0, so back up your vault before upgrading). Desktop packaging configs and CI workflows cover macOS (`arm64` / `x64`), Windows (`x64`) and Linux (`x64` portable ZIP) as unsigned / ad-hoc signed internal builds; running from source and Docker Compose are the most direct reproducible entry points.
 
 Recent progress:
 
@@ -351,7 +351,7 @@ Third-party components keep their own licenses — see [docs/licenses/](docs/lic
 
 ## Known limitations
 
-- This is a pre-1.0 release (`0.6.3a2`); APIs, data shapes and UI may still change. Back up the vault before upgrading.
+- This is a pre-1.0 release (`0.6.4a1`); APIs, data shapes and UI may still change. Back up the vault before upgrading.
 - Default desktop builds are not formally signed or notarized (macOS uses ad-hoc signing until Developer ID credentials are supplied); macOS and Windows will warn about an unidentified developer.
 - Windows AppContainer sandboxing for plugin subprocesses is not complete yet, so plugins currently refuse to run on Windows.
 - Linux currently ships as a portable `.zip` only (`.deb` / AppImage are not configured yet).

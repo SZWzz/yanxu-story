@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import subprocess
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, HTTPException, UploadFile
 
 from ...bootstrap.runtime import current_runtime
 from ...context_builder import build_context
@@ -307,6 +307,25 @@ async def stop_local_rag_model(kind: str, project_id: str | None = None):
     try:
         return await asyncio.to_thread(manager.stop_server, kind)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@api_router.post("/story/local-rag-models/{kind}/import", tags=["Search", "Story"])
+async def import_local_rag_model(
+    kind: str,
+    file: UploadFile = File(...),
+    project_id: str | None = None,
+):
+    """Stream a local GGUF file into managed storage with strict SHA-256 verification."""
+
+    if kind not in MODEL_KINDS:
+        raise HTTPException(status_code=404, detail="未知的本地检索模型。")
+    manager = manager_for_runtime()
+    try:
+        return await asyncio.to_thread(manager.import_local_file, kind, file.file)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 

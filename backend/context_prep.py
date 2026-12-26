@@ -151,6 +151,7 @@ def _candidate(
     atomic: bool = False,
     document_span_text: str = "",
     record_scoped_document_entry: bool = False,
+    summary_source: str = "",
 ) -> dict[str, Any]:
     body = str(text or "")
     row = {
@@ -185,6 +186,8 @@ def _candidate(
     }
     if record_scoped_document_entry:
         row["record_scoped_document_entry"] = True
+    if summary_source:
+        row["summary_source"] = summary_source
     return row
 
 
@@ -332,6 +335,7 @@ def _from_discovered(
         atomic=bool(row.get("context_window_atomic", False)),
         document_span_text=str(row.get("document_span_text") or ""),
         record_scoped_document_entry=bool(row.get("record_scoped_document_entry")),
+        summary_source=str(row.get("summary_source") or ""),
     )
 
 
@@ -1169,6 +1173,7 @@ def _pack(
             # 这一行里嵌着的、被同一判定裁掉的别条记录数（裁过的字节与指纹要自证）
             "embedded_withheld": int(row.get("embedded_withheld") or 0),
             "merged_source_ids": sorted(set(str(item) for item in row.get("merged_source_ids") or [] if item)),
+            **({"summary_source": str(row["summary_source"])} if row.get("summary_source") else {}),
             # 适配层重建旧 manifest 要用的溯源（不参与本次选择）
             "priority": row.get("priority"),
         "status": str(row.get("status") or ""),

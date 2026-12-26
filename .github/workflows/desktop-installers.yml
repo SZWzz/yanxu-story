@@ -18,9 +18,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version label recorded in the artifact manifest"
+        description: "Version label recorded in the artifact manifest (defaults to VERSION file)"
         required: false
-        default: "0.6.3a2"
+        default: ""
       upload_mode:
         description: "Where to upload installers (artifact or draft_release)"
         required: false
@@ -30,9 +30,9 @@ on:
           - draft_release
         default: artifact
       release_tag:
-        description: "Draft pre-release tag when upload_mode=draft_release"
+        description: "Draft pre-release tag when upload_mode=draft_release (defaults to internal-<VERSION>)"
         required: false
-        default: "internal-0.6.3a2"
+        default: ""
 
 permissions:
   contents: write
@@ -47,13 +47,23 @@ jobs:
     if: ${{ inputs.upload_mode == 'draft_release' }}
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - name: Resolve version and tag
+        env:
+          INPUT_VER: ${{ inputs.version }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          VER="${INPUT_VER:-$(tr -d '[:space:]' < VERSION)}"
+          TAG="${INPUT_TAG:-internal-${VER}}"
+          echo "DESKTOP_VERSION=${VER}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
       - name: Create draft pre-release if missing
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          TAG: ${{ inputs.release_tag || 'internal-0.6.3a2' }}
-          VER: ${{ inputs.version || '0.6.3a2' }}
         run: |
+          TAG="$RELEASE_TAG"
+          VER="$DESKTOP_VERSION"
           if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
             echo "Draft release $TAG already exists"
           else
@@ -82,6 +92,15 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve version and tag
+        env:
+          INPUT_VER: ${{ inputs.version }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          VER="${INPUT_VER:-$(tr -d '[:space:]' < VERSION)}"
+          TAG="${INPUT_TAG:-internal-${VER}}"
+          echo "DESKTOP_VERSION=${VER}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -103,6 +122,9 @@ jobs:
           npm ci --prefix frontend --no-audit --no-fund
           npm --prefix frontend run build
 
+      - name: Stage bundled llama-server
+        run: python desktop/scripts/prepare-llama-server.py --platform darwin --arch ${{ matrix.arch }} --clean
+
       - name: Build the frozen sidecar
         run: |
           python desktop/scripts/build-sidecar.py --clean
@@ -114,7 +136,7 @@ jobs:
           assert info["machine"] == expected_machine, info
           assert pathlib.Path("desktop/resources/sidecar/_internal/frontend/dist/index.html").is_file()
           PY
-          python desktop/scripts/smoke-sidecar.py
+          python desktop/scripts/smoke-sidecar.py --llama-server desktop/resources/llama/llama-server --require-llama
 
       - name: Package and make
         run: |
@@ -132,8 +154,6 @@ jobs:
 
       - name: Record artifacts
         run: python desktop/scripts/write-artifact-manifest.py --arch ${{ matrix.arch }} --platform-name darwin --note "ad-hoc signed internal test build; no Developer ID, not notarized"
-        env:
-          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.3a2' }}
 
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.upload_mode != 'draft_release' }}
@@ -149,11 +169,11 @@ jobs:
         if: ${{ inputs.upload_mode == 'draft_release' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag || 'internal-0.6.3a2' }}
-          VER: ${{ inputs.version || '0.6.3a2' }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
+          TAG="$RELEASE_TAG"
+          VER="$DESKTOP_VERSION"
           stage="$(mktemp -d)"
           trap 'rm -rf "$stage"' EXIT
           cp desktop/out/make/artifact-manifest.json "$stage/artifact-manifest-darwin-${ARCH}.json"
@@ -187,6 +207,16 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve version and tag
+        shell: bash
+        env:
+          INPUT_VER: ${{ inputs.version }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          VER="${INPUT_VER:-$(tr -d '[:space:]' < VERSION)}"
+          TAG="${INPUT_TAG:-internal-${VER}}"
+          echo "DESKTOP_VERSION=${VER}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -211,11 +241,14 @@ jobs:
           npm ci --prefix frontend --no-audit --no-fund
           npm --prefix frontend run build
 
+      - name: Stage bundled llama-server
+        run: python desktop/scripts/prepare-llama-server.py --platform win32 --arch x64 --clean
+
       - name: Build the frozen sidecar
         run: python desktop/scripts/build-sidecar.py --clean
 
       - name: Smoke-test the packaged sidecar
-        run: python desktop/scripts/smoke-sidecar.py
+        run: python desktop/scripts/smoke-sidecar.py --llama-server desktop/resources/llama/llama-server.exe --require-llama
 
       - name: Package and make
         run: |
@@ -233,8 +266,6 @@ jobs:
 
       - name: Record artifacts
         run: python desktop/scripts/write-artifact-manifest.py --arch x64 --platform-name win32 --note "unsigned internal test build; SmartScreen will warn"
-        env:
-          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.3a2' }}
 
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.upload_mode != 'draft_release' }}
@@ -251,9 +282,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag || 'internal-0.6.3a2' }}
         run: |
           set -euo pipefail
+          TAG="$RELEASE_TAG"
           cp desktop/out/make/artifact-manifest.json "desktop/out/make/artifact-manifest-win32-x64.json"
           files=()
           while IFS= read -r -d '' f; do
@@ -274,6 +305,15 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve version and tag
+        env:
+          INPUT_VER: ${{ inputs.version }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          VER="${INPUT_VER:-$(tr -d '[:space:]' < VERSION)}"
+          TAG="${INPUT_TAG:-internal-${VER}}"
+          echo "DESKTOP_VERSION=${VER}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -287,13 +327,15 @@ jobs:
           python scripts/build_plugin_sdk_wheel.py --dest build/harness-wheelhouse
           python -m pip install --find-links build/harness-wheelhouse -r requirements.txt
           python -m pip install -r desktop/requirements-sidecar.txt
+      - name: Stage bundled llama-server
+        run: python desktop/scripts/prepare-llama-server.py --platform linux --arch x64 --clean
       - name: Build browser and frozen sidecar
         run: |
           python scripts/vendor_assets.py
           npm ci --prefix frontend --no-audit --no-fund
           npm --prefix frontend run build
           python desktop/scripts/build-sidecar.py --clean
-          python desktop/scripts/smoke-sidecar.py
+          python desktop/scripts/smoke-sidecar.py --llama-server desktop/resources/llama/llama-server --require-llama
       - name: Package portable archive
         run: |
           npm ci --prefix desktop --no-audit --no-fund
@@ -305,8 +347,6 @@ jobs:
         run: python desktop/scripts/smoke-agent-turn.py --command "desktop/out/Yanxu Story-linux-x64/resources/sidecar/yanxu-sidecar"
       - name: Record artifacts
         run: python desktop/scripts/write-artifact-manifest.py --arch x64 --platform-name linux --note "unsigned internal test build; portable ZIP; Ubuntu 22.04 or compatible runtime"
-        env:
-          DESKTOP_VERSION: ${{ github.event.inputs.version || '0.6.3a2' }}
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.upload_mode != 'draft_release' }}
         with:
@@ -320,9 +360,9 @@ jobs:
         if: ${{ inputs.upload_mode == 'draft_release' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag || 'internal-0.6.3a2' }}
         run: |
           set -euo pipefail
+          TAG="$RELEASE_TAG"
           cp desktop/out/make/artifact-manifest.json "desktop/out/make/artifact-manifest-linux-x64.json"
           files=()
           while IFS= read -r -d '' f; do

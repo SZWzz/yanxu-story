@@ -62,7 +62,10 @@ function resolveMacSigningConfig(env = {}) {
 
 function entitlementsForFile(filePath, { appPlist, sidecarPlist }) {
   const normalized = String(filePath || '').split(path.sep).join('/');
-  if (normalized.includes('/Contents/Resources/sidecar/')) {
+  if (
+    normalized.includes('/Contents/Resources/sidecar/') ||
+    normalized.includes('/Contents/Resources/llama/')
+  ) {
     return sidecarPlist;
   }
   return appPlist;

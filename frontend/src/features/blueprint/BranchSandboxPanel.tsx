@@ -9,7 +9,14 @@ import {
   fetchChapterContextManifest,
   generateBranchSandbox,
 } from './services';
-import type { BranchContextManifest, BranchSandboxResponse } from './types';
+import type { BranchContextManifest, BranchSandboxMode, BranchSandboxResponse } from './types';
+
+function formatFallbackReason(reason: string): string {
+  if (!reason) return '';
+  if (reason === 'provider_unavailable') return '未配置可用模型，已回退至本地结构模板';
+  if (reason === 'author_selected_template') return '作者主动选择本地结构模板';
+  return `模型调用未完成（${reason}），已回退至本地结构模板`;
+}
 
 export function BranchSandboxPanel({
   projectId,
@@ -27,6 +34,7 @@ export function BranchSandboxPanel({
   const [manifest, setManifest] = useState<BranchContextManifest | null>(null);
   const [sandbox, setSandbox] = useState<BranchSandboxResponse | null>(null);
   const [promptHint, setPromptHint] = useState('');
+  const [mode, setMode] = useState<BranchSandboxMode>('auto');
   const [generating, setGenerating] = useState(false);
   const [adoptingId, setAdoptingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -68,13 +76,20 @@ export function BranchSandboxPanel({
     setNotice(null);
     const res = await fn(projectId, chapterId, {
       promptHint: promptHint.trim(),
+      mode,
     });
     setGenerating(false);
     if (res.kind === 'ok') {
       setSandbox(res.value);
       setManifest(res.value.context_manifest);
     } else {
-      setNotice(res.kind === 'refused' ? `平行推演失败：${res.message}` : '平行推演暂不可用。');
+      setNotice(
+        res.kind === 'refused'
+          ? `平行推演失败：${res.message}`
+          : res.kind === 'unauthorized'
+            ? '需要登录后才能进行平行推演。'
+            : '平行推演暂不可用。',
+      );
     }
   };
 
@@ -155,6 +170,20 @@ export function BranchSandboxPanel({
             placeholder="例如：茶棚试探后是否亮出印信"
             onChange={setPromptHint}
           />
+          <label className="grid gap-1 text-meta text-ink-2">
+            <span>推演来源</span>
+            <select
+              aria-label="推演来源"
+              className="min-h-9 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink"
+              value={mode}
+              disabled={generating}
+              onChange={(event) => setMode(event.target.value as BranchSandboxMode)}
+            >
+              <option value="auto">自动（优先模型）</option>
+              <option value="model">仅模型推演</option>
+              <option value="template">本地结构模板</option>
+            </select>
+          </label>
           <Button
             size="sm"
             variant="secondary"
@@ -166,6 +195,26 @@ export function BranchSandboxPanel({
         </div>
 
         {notice ? <p role="status" className="text-meta text-ink-2">{notice}</p> : null}
+
+        {sandbox ? (
+          <div className="flex flex-wrap items-center gap-2 text-meta" data-testid="branch-sandbox-source-badge">
+            <span
+              className={cn(
+                'rounded-full border border-line px-2 py-0.5 font-medium',
+                sandbox.generation_source === 'model' ? 'bg-accent-tint text-accent' : 'bg-surface text-ink-2',
+              )}
+            >
+              {sandbox.generation_source === 'model'
+                ? `模型推演${sandbox.model ? ` · ${sandbox.model}` : ''}`
+                : '离线结构模板'}
+            </span>
+            {sandbox.generation_source !== 'model' && sandbox.fallback_reason ? (
+              <span className="text-ink-3" data-testid="branch-sandbox-fallback-reason">
+                {formatFallbackReason(sandbox.fallback_reason)}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
 
         {sandbox && sandbox.branches.length > 0 ? (
           <div className="grid gap-2 md:grid-cols-2" data-testid="branch-sandbox-options">
