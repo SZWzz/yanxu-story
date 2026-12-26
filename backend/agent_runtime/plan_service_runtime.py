@@ -400,6 +400,43 @@ def build_plan_step_executor(
     def artifact_writer(**kwargs: Any) -> Mapping[str, Any]:
         return store.stage_plan_step_output(**kwargs)
 
+    def notify_plan(
+        session_id: str,
+        plan_id: str,
+        revision: int,
+        control_version: int,
+        event_type: str,
+    ) -> None:
+        store.append_plan_control_event(
+            session_id=session_id,
+            plan_id=plan_id,
+            revision=revision,
+            control_version=control_version,
+            event_type=event_type,
+        )
+        publish = getattr(service, "_publish", None)
+        if callable(publish):
+            try:
+                publish(
+                    str(getattr(store.story_store, "project_id", project_id)),
+                    str(session_id),
+                    {
+                        "sequence": None,
+                        "type": "plan_control_wake",
+                        "status": "succeeded",
+                        "turn_id": "",
+                        "run_id": "",
+                        "attempt_id": "",
+                        "payload": {
+                            "plan_id": str(plan_id),
+                            "control_version": int(control_version),
+                            "event_type": str(event_type),
+                        },
+                    },
+                )
+            except Exception:  # noqa: BLE001 - 唤醒失败就退回 heartbeat
+                return
+
     return ApprovedPlanExecutor(
         store=control_port,
         namespace=wiring.namespace,
@@ -438,13 +475,7 @@ def build_plan_step_executor(
         max_steps=max_steps,
         cancellation_token=cancellation_token,
         planstep=service,
-        notify=lambda session_id, plan_id, revision, control_version, event_type: store.append_plan_control_event(
-            session_id=session_id,
-            plan_id=plan_id,
-            revision=revision,
-            control_version=control_version,
-            event_type=event_type,
-        ),
+        notify=notify_plan,
     )
 
 

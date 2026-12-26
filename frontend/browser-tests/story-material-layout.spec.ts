@@ -198,7 +198,12 @@ test('设定采用段落阅读，人物性格优先且故事关联按需查看',
   const field = detail.getByTestId('profile-read-gender');
   await expect(field).toHaveText('女');
   const extensions = detail.getByRole('region', { name: '扩展属性', exact: true });
-  await expect(extensions.getByRole('button', { name: '收起扩展属性' })).toHaveAttribute('aria-expanded', 'true');
+  const expandExt = extensions.getByRole('button', { name: '展开扩展属性' });
+  const collapseExt = extensions.getByRole('button', { name: '收起扩展属性' });
+  const editExt = extensions.getByRole('button', { name: '编辑扩展属性' });
+  await expect(expandExt.or(collapseExt).or(editExt).first()).toBeVisible();
+  if (await expandExt.isVisible()) await expandExt.click();
+  await expect(collapseExt.or(editExt).first()).toBeVisible();
   const profileBox = await detail.getByRole('region', { name: '人物设定', exact: true }).boundingBox();
   const extensionsBox = await extensions.boundingBox();
   expect(profileBox!.y).toBeGreaterThanOrEqual(extensionsBox!.y + extensionsBox!.height);

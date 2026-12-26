@@ -363,6 +363,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(true);
+  const refreshSeqRef = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
@@ -373,25 +374,33 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
 
   const refresh = useCallback(async () => {
     if (!sessionId) return;
+    const seq = ++refreshSeqRef.current;
     try {
       const capabilityBody = await getPlanCapability(projectId);
-      if (!mounted.current) return;
+      if (!mounted.current || seq !== refreshSeqRef.current) return;
       setCapability(capabilityBody);
       if (!capabilityBody.available) {
         setPlans([]);
         return;
       }
       const summaries = await listPlans(projectId, sessionId);
-      const views = await Promise.all(summaries.map((summary) => readPlan(projectId, summary.plan_id)));
-      const stepRows = await Promise.all(views.map((view) => readPlanSteps(projectId, view.plan_id)));
-      const budgetRows = await Promise.all(views.map((view) => readPlanBudget(projectId, view.plan_id)));
-      if (!mounted.current) return;
-      setPlans(views);
-      setSteps(Object.fromEntries(views.map((view, index) => [view.plan_id, stepRows[index]])));
-      setBudget(Object.fromEntries(views.map((view, index) => [view.plan_id, budgetRows[index]])));
+      const snapshots = await Promise.all(
+        summaries.map(async (summary) => {
+          const [view, planSteps, planBudget] = await Promise.all([
+            readPlan(projectId, summary.plan_id),
+            readPlanSteps(projectId, summary.plan_id),
+            readPlanBudget(projectId, summary.plan_id),
+          ]);
+          return { view, planSteps, planBudget };
+        }),
+      );
+      if (!mounted.current || seq !== refreshSeqRef.current) return;
+      setPlans(snapshots.map((item) => item.view));
+      setSteps(Object.fromEntries(snapshots.map((item) => [item.view.plan_id, item.planSteps])));
+      setBudget(Object.fromEntries(snapshots.map((item) => [item.view.plan_id, item.planBudget])));
       setError(null);
     } catch (failure) {
-      if (mounted.current) {
+      if (mounted.current && seq === refreshSeqRef.current) {
         setError(failure instanceof Error ? failure.message : '计划读取失败');
       }
     }

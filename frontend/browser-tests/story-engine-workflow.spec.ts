@@ -106,7 +106,7 @@ async function seedChapterCandidate(
 }
 
 async function showWorkflowPanel(page: import('@playwright/test').Page): Promise<void> {
-  await page.getByRole('button', { name: '版本管理', exact: true }).click();
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: /^版本管理/ }).click();
   await page.getByTestId('version-tab-proposals').click();
   await page.getByRole('button', { name: '资料盘点工作流', exact: true }).click();
   await expect(page.getByRole('region', { name: '资料维护工作流' })).toBeVisible();

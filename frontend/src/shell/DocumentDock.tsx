@@ -1100,8 +1100,8 @@ export function DocumentDock({
                     onBlocked={(reason) => setFeedback({ tone: 'warn', text: `该链接已被拦截：${reason}` })}
                   />
                 </div>
-              ) : (
-                <div className="flex min-h-0 flex-1">
+              ) : null}
+              <div className={preview ? 'hidden' : 'flex min-h-0 flex-1'}>
                   {outlineOpen && outlineEntries.length > 0 ? (
                     <nav
                       aria-label="文档大纲"
@@ -1175,7 +1175,6 @@ export function DocumentDock({
                   </Suspense>
                   </div>
                 </div>
-              )}
               {!focused ? (
               <p className="mx-4 flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-line py-2 font-mono text-meta text-ink-3" role="status">
                 <span>{savePhaseText(active.dirty, saveState)}</span>
