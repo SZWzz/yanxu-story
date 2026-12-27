@@ -55,6 +55,7 @@ export function EntityResourceLedger({
   const [ledger, setLedger] = useState<StoryEntityResourcesResponse | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -74,16 +75,24 @@ export function EntityResourceLedger({
     if (typeof fetchEntityResources !== 'function') return;
     const req = ++reqRef.current;
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await fetchEntityResources(projectId, entityId, chapterFilter || undefined);
       if (req !== reqRef.current) return;
       setLoading(false);
       if (res.kind === 'ok') {
         setLedger(res.ledger);
+      } else {
+        setLoadError(
+          res.kind === 'unauthorized'
+            ? '登录状态已失效，无法读取资源账本。'
+            : res.detail,
+        );
       }
-    } catch {
+    } catch (error) {
       if (req !== reqRef.current) return;
       setLoading(false);
+      setLoadError(error instanceof Error ? error.message : '读取资源账本失败，请稍后重试。');
     }
   }, [projectId, entityId]);
 
@@ -183,8 +192,16 @@ export function EntityResourceLedger({
 
         {notice ? <p role="status" className="text-meta text-ink-2">{notice}</p> : null}
         {loading ? <p role="status" className="text-meta text-ink-3">读取动态资源账本中…</p> : null}
+        {loadError ? (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-red/25 bg-red-tint/40 px-2.5 py-2 text-meta text-red">
+            <span>资源账本读取失败：{loadError}</span>
+            <Button size="xs" variant="quiet" onClick={() => void loadLedger(upToChapterId)}>
+              重新读取
+            </Button>
+          </div>
+        ) : null}
 
-        {ledger && ledger.items.length === 0 ? (
+        {!loadError && ledger && ledger.items.length === 0 ? (
           <p className="text-meta text-ink-3">尚未登记随身物品、伤病或消耗品状态。</p>
         ) : null}
 
@@ -345,7 +362,7 @@ export function EntityResourceLedger({
             {ledger.pending_proposals.map((prop) => (
               <div key={prop.proposal_id} className="grid gap-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <strong className="text-ink">待确认入账提案（story_changeset）</strong>
+                  <strong className="text-ink">待确认正典变更提案</strong>
                   <span className="rounded-full bg-inset px-2 py-0.5 text-accent">需作者确认才改写正典</span>
                 </div>
                 <ul className="space-y-1 text-ink-2">

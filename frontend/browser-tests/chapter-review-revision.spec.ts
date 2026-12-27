@@ -118,17 +118,18 @@ test('作者确认章节报告后可逐段接受、保存恢复并显式写入�
   await expect(report).toContainText('修稿候选已暂存', { timeout: 60_000 });
   await report.getByRole('button', { name: '打开修稿候选' }).click();
   let candidateReview = report.getByRole('region', { name: '修稿候选审阅' });
-  let mixedEditor = candidateReview.getByRole('textbox', { name: '混合修订正文' });
   await expect(candidateReview).toContainText('修稿候选（尚未应用）');
+  await candidateReview.getByRole('tab', { name: '合并后全文预览与微调' }).click();
+  let mixedEditor = candidateReview.getByRole('textbox', { name: '混合修订正文' });
   await expect(mixedEditor).toHaveValue(SOURCE);
+  await candidateReview.getByRole('tab', { name: '逐段审阅' }).click();
   const paragraphChoice = candidateReview.getByRole('checkbox', { name: /接受修稿/ });
   await paragraphChoice.click();
   await expect(paragraphChoice).toBeChecked();
+  await candidateReview.getByRole('tab', { name: '合并后全文预览与微调' }).click();
   await expect(mixedEditor).toHaveValue(REVISION);
   await candidateReview.getByRole('button', { name: '保存混合稿' }).click();
-  await expect(candidateReview.getByRole('region', { name: '改动预览' })).toContainText(
-    '目标章节版本',
-  );
+  await expect(candidateReview).toContainText(/修改(?:草)?稿已保存，可点击「确认并写入正文」。/);
 
   const revisionStateResponse = await backend.api.get(
     `/api/story/narrative-runs/${reviewRun.id}/revision?project_id=${project}`,
@@ -163,10 +164,12 @@ test('作者确认章节报告后可逐段接受、保存恢复并显式写入�
   await expect(resumedReport).toContainText('修稿候选已暂存');
   await resumedReport.getByRole('button', { name: '打开修稿候选' }).click();
   candidateReview = resumedReport.getByRole('region', { name: '修稿候选审阅' });
+  await candidateReview.getByRole('tab', { name: '合并后全文预览与微调' }).click();
   mixedEditor = candidateReview.getByRole('textbox', { name: '混合修订正文' });
   await expect(mixedEditor).toHaveValue(REVISION);
+  await candidateReview.getByRole('tab', { name: '逐段审阅' }).click();
   await expect(candidateReview.getByRole('checkbox', { name: /接受修稿/ })).toBeChecked();
-  await expect(candidateReview.getByRole('region', { name: '改动预览' })).toContainText('目标章节版本');
+  await expect(candidateReview).toContainText(/修改(?:草)?稿已保存，可点击「确认并写入正文」。/);
   await candidateReview.getByRole('button', { name: '确认并写入正文' }).click();
   await expect(candidateReview).toContainText('修订已写入章节。');
   const appliedCandidate = await (await backend.api.get(savedCandidatePath)).json() as { status: string };

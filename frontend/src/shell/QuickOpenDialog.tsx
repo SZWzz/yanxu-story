@@ -5,6 +5,9 @@ import { Button } from '../components/ui/Button';
 import { fetchChapters } from '../services/story';
 import { fetchMaterialLibrary } from '../services/storyMaterials';
 import { searchNotes } from '../services/documents';
+import { flattenTree } from '../domain/tree';
+import { plainSearchSnippet } from '../domain/searchSnippet';
+import { useTreeStore } from '../state/tree';
 import { cn } from '../lib/utils';
 
 export type QuickOpenTarget =
@@ -63,6 +66,25 @@ export function QuickOpenDialog({ projectId, projectName, onClose, onChoose }: {
           more ||= materials.page.has_more;
           next.push(...materials.page.items.map(item => ({ kind: 'material' as const, id: item.id, label: item.name, type: item.type_label, detail: item.summary })));
         } else warnings.push('资料检索暂不可用');
+        const treeState = useTreeStore.getState();
+        if (treeState.projectId === projectId && treeState.tree) {
+          const seenPaths = new Set(next.filter(row => row.kind !== 'material').map(row => row.path));
+          const needleLower = needle.toLocaleLowerCase();
+          const matchedDocs = flattenTree(treeState.tree.root)
+            .filter(entry => entry.kind === 'document' && entry.documentId && !seenPaths.has(entry.path))
+            .filter(entry => !needleLower || `${entry.name}\n${entry.path}`.toLocaleLowerCase().includes(needleLower));
+          more ||= matchedDocs.length > 12;
+          for (const doc of matchedDocs.slice(0, 12)) {
+            next.push({
+              kind: 'document',
+              id: doc.path,
+              path: doc.path,
+              label: doc.name.replace(/\.md$/i, ''),
+              type: '文稿',
+              detail: doc.path,
+            });
+          }
+        }
         if (documents?.kind === 'ok') {
           more ||= documents.hasMore;
           const chapterTitles = new Map(chapters?.kind === 'ok' ? chapters.chapters.filter(chapter => chapter.project_id === projectId).map(chapter => [chapter.note_path, chapter.title]) : []);
@@ -70,7 +92,11 @@ export function QuickOpenDialog({ projectId, projectName, onClose, onChoose }: {
           for (const hit of documents.hits) {
             if (seen.has(hit.path)) continue;
             seen.add(hit.path);
-            next.push({ kind: 'document', id: hit.path, path: hit.path, label: chapterTitles.get(hit.path) || hit.name.replace(/\.md$/i, ''), type: chapterTitles.has(hit.path) ? '章节正文' : '文稿', detail: hit.matches[0]?.context?.replace(/<\/?mark\b[^>]*>/gi, '').slice(0, 180) || hit.path });
+            const firstMatch = hit.matches[0];
+            const detail = firstMatch
+              ? plainSearchSnippet(firstMatch.context, firstMatch.plain_snippet, firstMatch.highlights).slice(0, 180)
+              : hit.path;
+            next.push({ kind: 'document', id: hit.path, path: hit.path, label: chapterTitles.get(hit.path) || hit.name.replace(/\.md$/i, ''), type: chapterTitles.has(hit.path) ? '章节正文' : '文稿', detail: detail || hit.path });
           }
         } else if (needle.length >= 2) warnings.push('文稿检索暂不可用');
         setState({ key, rows: next, warnings, more });

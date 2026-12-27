@@ -104,9 +104,11 @@ async def get_story_project(project_id: str | None = None):
 @api_router.put("/story/project", tags=["Story"])
 async def update_story_project(data: dict, project_id: str | None = None):
     try:
+        publication = data.get("publication")
         get_story_store(project_id).update_project(
             name=data.get("name"),
             description=data.get("description"),
+            publication=publication if isinstance(publication, dict) else None,
         )
         return project_overview(current_runtime(), project_id)
     except StoryStateError as exc:

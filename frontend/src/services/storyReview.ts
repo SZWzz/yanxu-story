@@ -459,3 +459,24 @@ export async function applyDraftCandidate(
   ) return { kind: 'unknown-outcome', detail: 'malformed_success_response' };
   return { kind: 'ok', receipt };
 }
+
+export async function rejectDraftCandidate(
+  projectId: string,
+  candidateId: string,
+): Promise<DraftCandidateResult> {
+  const result = await send(
+    'POST',
+    `${ENDPOINT}/draft-candidates/${encodeURIComponent(candidateId)}/reject?${query(projectId, {})}`,
+    {},
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const candidate = result.payload as DraftCandidateView | null;
+  if (!candidate || typeof candidate.id !== 'string' || typeof candidate.status !== 'string') {
+    return { kind: 'failed', detail: 'malformed_candidate' };
+  }
+  return { kind: 'ok', candidate };
+}

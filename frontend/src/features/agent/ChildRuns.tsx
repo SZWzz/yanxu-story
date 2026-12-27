@@ -134,6 +134,11 @@ function ChildRunItem({
   }
 
   async function readFull() {
+    if (fullText !== null) {
+      setFullText(null);
+      setReadingFailure(null);
+      return;
+    }
     setReading(true);
     setReadingFailure(null);
     const result = await readChildResult(projectId, sessionId, turnId, child.child_run_id);

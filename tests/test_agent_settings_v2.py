@@ -517,4 +517,61 @@ def test_actor_invoker_uses_live_agent_name_after_rename(monkeypatch, tmp_path: 
     assert "旧名称" not in captured["prompt"]
 
 
+def test_filter_visible_tools_for_agent_narrows_without_escalating() -> None:
+    from backend.agent_environment import filter_visible_tools_for_agent
 
+    visible = frozenset({
+        "get_current_context",
+        "read_chapter",
+        "list_story_chapters",
+        "list_story_entities",
+        "get_story_entity",
+        "read_blueprint",
+        "stage_blueprint_proposal",
+        "write_chapter",
+        "write_file",
+        "run_bash",
+    })
+    narrowed = filter_visible_tools_for_agent(
+        visible,
+        ["read_chapters", "run_bash", "stage_blueprint_proposal"],
+        is_default=False,
+    )
+    assert "read_chapter" in narrowed
+    assert "list_story_chapters" in narrowed
+    assert "get_current_context" in narrowed
+    assert "write_chapter" not in narrowed
+    assert "write_file" not in narrowed
+    assert "list_story_entities" not in narrowed
+    # Never escalate beyond session's visible set
+    session_without_bash = visible - {"run_bash"}
+    no_escalation = filter_visible_tools_for_agent(
+        session_without_bash,
+        ["read_chapters", "run_bash"],
+        is_default=False,
+    )
+    assert "run_bash" not in no_escalation
+    # Default agent is not narrowed
+    assert filter_visible_tools_for_agent(visible, ["read_chapters"], is_default=True) == visible
+
+
+def test_apply_history_window_keeps_recent_messages_on_safe_boundary() -> None:
+    from backend.agent_environment import apply_history_window
+
+    history = [
+        {"role": "user", "content": "msg-0"},
+        {"role": "assistant", "content": "ans-0"},
+        {"role": "user", "content": "msg-1"},
+        {"role": "assistant", "content": "ans-1", "tool_calls": [{"id": "c1"}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "tool-1"},
+        {"role": "assistant", "content": "ans-1-final"},
+        {"role": "user", "content": "msg-2"},
+        {"role": "assistant", "content": "ans-2"},
+    ]
+    trimmed = apply_history_window(history, 4)
+    # Must never start with an orphaned tool result
+    assert trimmed[0]["role"] != "tool"
+    assert trimmed[-1]["content"] == "ans-2"
+    assert len(trimmed) <= 4
+    # Full window leaves history untouched
+    assert len(apply_history_window(history, 24)) == len(history)

@@ -198,4 +198,29 @@ describe('ProjectSwitcher', () => {
 
     await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toContain('cannot be deleted'));
   });
+
+  it('auto-generates a valid ASCII project_id when creating with only a Chinese name', async () => {
+    vi.mocked(createProject).mockResolvedValue({
+      kind: 'ok',
+      project: {
+        id: 'proj-auto-1',
+        name: '雾夜长河',
+        description: '',
+        isImplicit: false,
+        conversations: 0,
+        documents: 0,
+      },
+    });
+    mount();
+    await screen.findByText('雨夜的三封信');
+    fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
+    const form = await screen.findByTestId('new-project');
+    fireEvent.change(within(form).getByLabelText('项目名称'), { target: { value: '雾夜长河' } });
+    fireEvent.click(within(form).getByRole('button', { name: '创建项目' }));
+
+    await waitFor(() => expect(createProject).toHaveBeenCalled());
+    const arg = vi.mocked(createProject).mock.calls[0][0];
+    expect(arg.name).toBe('雾夜长河');
+    expect(arg.projectId).toMatch(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
+  });
 });

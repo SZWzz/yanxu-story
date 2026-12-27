@@ -140,12 +140,19 @@ describe('autosave result handling', () => {
   });
 
   it('a fingerprint conflict stops the loop and asks the author', () => {
-    const result = planWriteResult(running(), {
-      draft: '第二版',
-      baseFingerprint: 'fp_1',
-      outcome: { kind: 'conflict', message: '服务器上已有新版本' },
-    });
+    const result = planWriteResult(
+      { ...running(), queued: pending({ content: '排队稿', operationId: 'op_3' }), attempts: 2, nextAttemptAt: 5_000 },
+      {
+        draft: '第二版',
+        baseFingerprint: 'fp_1',
+        outcome: { kind: 'conflict', message: '服务器上已有新版本' },
+      },
+    );
     expect(result.next.status).toBe('conflict');
+    expect(result.next.inFlight).toBeNull();
+    expect(result.next.queued).toBeNull();
+    expect(result.next.attempts).toBe(0);
+    expect(result.next.nextAttemptAt).toBeNull();
     expect(result.stop).toBe(true);
     expect(result.dispatch).toBeNull();
   });
@@ -218,6 +225,22 @@ describe('autosave result handling', () => {
     });
     expect(result.markSaved).toEqual({ fingerprint: 'fp_2', content: '第二版' });
     expect(result.next.awaitingReconcile).toBeNull();
+  });
+
+  it('the journal answering “applied” rebases fingerprint when the draft moved on', () => {
+    const held = planWriteResult(running(), {
+      draft: '第二版',
+      baseFingerprint: 'fp_1',
+      outcome: { kind: 'outcome-unknown', operationId: 'op_2', message: '结果未知' },
+    }).next;
+
+    const result = planWriteResult(held, {
+      draft: '第二版后又继续写',
+      baseFingerprint: 'fp_1',
+      outcome: { kind: 'reconciled', status: 'applied', fingerprint: 'fp_2' },
+    });
+    expect(result.markSaved).toBeNull();
+    expect(result.rebasedFingerprint).toBe('fp_2');
   });
 
   it('the journal answering “failed” releases the hold so the next edit can write', () => {

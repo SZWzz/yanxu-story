@@ -1664,46 +1664,59 @@ class DocumentService:
         replace: str,
         dry_run: bool = True,
         paths: list[str] | None = None,
+        case_sensitive: bool = False,
+        use_regex: bool = False,
+        include_paths: list[str] | None = None,
     ) -> dict[str, Any]:
-        """跨全书替换（2026-11-24 创作者缺失功能 3）。
+        """跨全书替换（2026-11-24 创作者缺失功能 3；2026-12 增强正则/大小写/勾选排除）。
 
         `dry_run=True` 只报命中与上下文，不写盘、不动 revision。
         真写时逐篇走 `save`（带 CAS 指纹），**任一篇失败就停**并如实报告
         「已替换 N 篇、第 N+1 篇失败」—— 不能报「全部成功」也不能报「全部失败」。
         """
+        import re
+
         needle = str(find or "")
+        replacement = str(replace or "")
         if not needle:
             raise ValueError("find must not be empty")
-        if needle == str(replace or ""):
+        if not use_regex and needle == replacement:
             raise ValueError("find and replace are identical")
 
-        wanted = [self.normalize_path(path) for path in (paths or [])] if paths else None
+        flags = 0 if case_sensitive else re.IGNORECASE
+        pattern_text = needle if use_regex else re.escape(needle)
+        try:
+            compiled = re.compile(pattern_text, flags)
+        except re.error as exc:
+            raise ValueError(f"invalid regex: {exc}") from exc
+
         candidates = self.list_documents()
-        if wanted is not None:
-            allowed = set(wanted)
+        if paths is not None:
+            allowed = {self.normalize_path(path) for path in paths}
             candidates = [row for row in candidates if str(row["path"]) in allowed]
+        if include_paths is not None:
+            included = {self.normalize_path(path) for path in include_paths}
+            candidates = [row for row in candidates if str(row["path"]) in included]
 
         files: list[dict[str, Any]] = []
         total_hits = 0
         for document in candidates:
             document_id = str(document["document_id"])
             content = self.read_text(document_id)
-            if content is None or needle not in content:
+            if content is None:
                 continue
             hits: list[dict[str, Any]] = []
-            start = 0
-            while True:
-                index = content.find(needle, start)
-                if index < 0:
-                    break
+            for match in compiled.finditer(content):
+                start, end = match.start(), match.end()
                 hits.append(
                     {
-                        "offset": index,
-                        "line": content.count("\n", 0, index) + 1,
-                        "context": content[max(0, index - 40): index + len(needle) + 40],
+                        "offset": start,
+                        "line": content.count("\n", 0, start) + 1,
+                        "context": content[max(0, start - 40): end + 40],
                     }
                 )
-                start = index + len(needle)
+            if not hits:
+                continue
             total_hits += len(hits)
             files.append(
                 {
@@ -1718,7 +1731,9 @@ class DocumentService:
             return {
                 "dry_run": True,
                 "find": needle,
-                "replace": str(replace or ""),
+                "replace": replacement,
+                "case_sensitive": bool(case_sensitive),
+                "use_regex": bool(use_regex),
                 "total_hits": total_hits,
                 "files": files,
                 "replaced_files": 0,
@@ -1737,9 +1752,17 @@ class DocumentService:
                 failure = {"path": row["path"], "detail": "document became unreadable"}
                 break
             try:
+                updated = (
+                    compiled.sub(replacement, content)
+                    if use_regex
+                    else compiled.sub(lambda _match: replacement, content)
+                )
+            except re.error as exc:
+                raise ValueError(f"invalid replacement: {exc}") from exc
+            try:
                 self.save(
                     document_id,
-                    content.replace(needle, str(replace or "")),
+                    updated,
                     expected_fingerprint=self.current_fingerprint(document_id),
                     operation_id=f"replace-{uuid.uuid4().hex}",
                 )
@@ -1752,7 +1775,9 @@ class DocumentService:
         return {
             "dry_run": False,
             "find": needle,
-            "replace": str(replace or ""),
+            "replace": replacement,
+            "case_sensitive": bool(case_sensitive),
+            "use_regex": bool(use_regex),
             "total_hits": total_hits,
             "files": files,
             "replaced_files": replaced,

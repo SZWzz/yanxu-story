@@ -863,10 +863,12 @@ export function AgentTestSandboxSubPage({
 export function AgentMemorySubPage({
   projectId,
   agentId,
+  isDefault = false,
   onNotice,
 }: {
   projectId: string;
   agentId: string;
+  isDefault?: boolean;
   onNotice: (text: string) => void;
 }) {
   const [memory, setMemory] = useState<AgentMemoryResponse | null>(null);
@@ -945,6 +947,14 @@ export function AgentMemorySubPage({
 
   return (
     <div className="flex flex-col gap-4">
+      {isDefault ? (
+        <div className="rounded-card border border-line bg-surface p-4">
+          <h2 className="text-ui font-semibold text-ink">使用项目故事记忆</h2>
+          <p className="mt-1 text-meta text-ink-3">
+            主执笔 Agent 在日常写作与对话中直接使用「项目故事记忆」，不读取独立的 working.md。请在对话工作区右上角打开「项目故事记忆」管理全书通用偏好、设定与约定。
+          </p>
+        </div>
+      ) : (
       <div className="rounded-card border border-line bg-surface p-4">
         <div className="mb-2 flex items-center justify-between gap-2">
           <div>
@@ -976,6 +986,7 @@ export function AgentMemorySubPage({
           </Button>
         </div>
       </div>
+      )}
 
       <div className="rounded-card border border-line bg-surface p-4">
         <h2 className="mb-2 text-ui font-semibold text-ink">

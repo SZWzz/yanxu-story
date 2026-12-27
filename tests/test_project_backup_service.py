@@ -96,3 +96,90 @@ def test_list_backups_empty_sorted_skips_symlinks_and_flags_cross_project(monkey
     assert rows[1]["project_match"] is False
     assert rows[2]["project_match"] is True
     assert all(row["size_bytes"] > 0 and row["created_at"] for row in rows)
+
+
+def test_restore_deleted_project_backup_from_another_project_registers_readable_project(monkeypatch, tmp_path):
+    from backend.story_state import StoryStateStore
+
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+
+    assert client.post("/api/story/projects", json={"project_id": "alpha", "name": "原书甲"}).status_code == 200
+    assert client.post("/api/story/projects", json={"project_id": "beta", "name": "书乙"}).status_code == 200
+
+    note_res = client.post(
+        "/api/notes/ch1.md?project_id=alpha",
+        json={"content": "# 第一章\n原书甲正文", "if_absent": True, "operation_id": "op-a1"},
+    )
+    assert note_res.status_code == 200
+    alpha_store = StoryStateStore(tmp_path, project_id="alpha")
+    alpha_store.create_entity(kind="character", name="主角甲", summary="原书甲主角")
+
+    backups_dir = tmp_path / ".storyide" / "backups"
+    backup_path = backups_dir / "alpha-save.zip"
+    backup = client.post("/api/story/backups?project_id=alpha", json={"path": str(backup_path)})
+    assert backup.status_code == 200
+
+    deleted = client.request(
+        "DELETE",
+        "/api/story/projects/alpha",
+        json={"confirm": True},
+    )
+    assert deleted.status_code == 200
+
+    restored = client.post(
+        "/api/story/backups/restore?project_id=beta",
+        json={"path": str(backup_path), "target_name": "alpha-recovered"},
+    )
+    assert restored.status_code == 200, restored.text
+    payload = restored.json()
+    new_id = payload["restored_project_id"]
+    assert new_id
+    assert payload["name"]
+    assert payload["path"]
+
+    catalog = client.get("/api/story/projects")
+    assert catalog.status_code == 200
+    ids = {row["id"] for row in catalog.json()["projects"]}
+    assert new_id in ids
+
+    notes = client.get(f"/api/notes?project_id={new_id}")
+    assert notes.status_code == 200
+    assert any(row["path"] == "ch1.md" for row in notes.json()["notes"])
+
+    entities = client.get(f"/api/story/entities?project_id={new_id}")
+    assert entities.status_code == 200
+    assert any(row["name"] == "主角甲" for row in entities.json()["entities"])
+
+
+def test_backup_download_and_import_routes(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+
+    assert client.post("/api/story/projects", json={"project_id": "alpha", "name": "导出书"}).status_code == 200
+    assert client.post(
+        "/api/notes/c1.md?project_id=alpha",
+        json={"content": "导入测试正文", "if_absent": True, "operation_id": "op-imp-1"},
+    ).status_code == 200
+
+    backups_dir = tmp_path / ".storyide" / "backups"
+    backup_path = backups_dir / "alpha-export.zip"
+    assert client.post("/api/story/backups?project_id=alpha", json={"path": str(backup_path)}).status_code == 200
+
+    bad = client.get("/api/projects/backups/download?filename=../secret.zip&project_id=alpha")
+    assert bad.status_code >= 400
+
+    dl = client.get("/api/projects/backups/download?filename=alpha-export.zip&project_id=alpha")
+    assert dl.status_code == 200
+    assert dl.content[:2] == b"PK"
+
+    imported = client.post(
+        "/api/projects/backups/import?project_id=alpha",
+        files={"file": ("external-alpha.zip", dl.content, "application/zip")},
+        data={"target_name": "imported-book"},
+    )
+    assert imported.status_code == 200, imported.text
+    new_id = imported.json()["restored_project_id"]
+    notes = client.get(f"/api/notes?project_id={new_id}")
+    assert notes.status_code == 200
+    assert any(row["path"] == "c1.md" for row in notes.json()["notes"])

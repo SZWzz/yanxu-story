@@ -90,7 +90,6 @@ export function SkillInstallReviewPanel({
       </p>
       <div className="grid gap-3 @3xl:grid-cols-2">
         <div className="space-y-2">
-          <label htmlFor="skill-install-category" className="block text-meta font-medium text-ink-2">技能分类</label>
           <ProjectSelect
             id="skill-install-category"
             label="技能分类"

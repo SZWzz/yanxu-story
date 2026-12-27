@@ -1342,9 +1342,16 @@ def _delivery_chapter_ids(value: Any) -> list[str] | None:
 
 
 @api_router.get("/story/deliveries/preview", tags=["Story Delivery"])
-async def preview_story_delivery(format: str = "markdown", project_id: str | None = None):
+async def preview_story_delivery(
+    format: str = "markdown",
+    allow_drafts: bool = False,
+    project_id: str | None = None,
+):
     try:
-        return get_story_narrative(project_id).preview_delivery(format=format)
+        return get_story_narrative(project_id).preview_delivery(
+            format=format,
+            allow_drafts=allow_drafts,
+        )
     except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
         raise workflow_http_error(exc) from exc
 
@@ -1355,6 +1362,7 @@ async def preview_story_delivery_post(data: dict, project_id: str | None = None)
         return get_story_narrative(project_id).preview_delivery(
             format=data.get("format", "markdown"),
             chapter_ids=_delivery_chapter_ids(data.get("chapter_ids")),
+            allow_drafts=bool(data.get("allow_drafts", False)),
         )
     except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
         raise workflow_http_error(exc) from exc
@@ -1372,6 +1380,7 @@ async def create_story_delivery(data: dict, project_id: str | None = None):
             description=data.get("description", ""),
             language=data.get("language", "zh-CN"),
             cover_path=data.get("cover_path"),
+            allow_drafts=bool(data.get("allow_drafts", False)),
             metadata=data.get("metadata") if isinstance(data.get("metadata"), dict) else None,
         )
     except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
@@ -1433,6 +1442,105 @@ async def list_story_deliveries(limit: int = 50, project_id: str | None = None):
         raise workflow_http_error(exc) from exc
 
 
+@api_router.get("/story/deliveries/covers", tags=["Story Delivery"])
+async def list_story_delivery_covers(project_id: str | None = None):
+    """List valid PNG/JPEG/WebP cover images inside the project's notes directory."""
+    try:
+        notes_root = Path(get_story_narrative(project_id).notes_root).expanduser().resolve()
+        if not notes_root.is_dir():
+            return {"covers": []}
+        allowed_suffixes = {".png", ".jpg", ".jpeg", ".webp"}
+        covers: list[dict[str, object]] = []
+        for dirpath, dirnames, filenames in os.walk(notes_root):
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if not d.startswith(".") and not (Path(dirpath) / d).is_symlink()
+            )
+            for name in sorted(filenames):
+                if name.startswith(".") or len(covers) >= 100:
+                    continue
+                candidate = Path(dirpath) / name
+                if candidate.suffix.lower() not in allowed_suffixes or candidate.is_symlink():
+                    continue
+                rel = candidate.relative_to(notes_root).as_posix()
+                try:
+                    loaded = NarrativeStore._load_validated_cover(notes_root, rel)
+                except NarrativeError:
+                    continue
+                if loaded is None:
+                    continue
+                data, _ext, mime = loaded
+                covers.append({"path": rel, "name": name, "size_bytes": len(data), "media_type": mime})
+        return {"covers": covers}
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/deliveries/covers/upload", tags=["Story Delivery"])
+async def upload_story_delivery_cover(
+    file: UploadFile = File(...),
+    project_id: str | None = None,
+):
+    """Validate and save an uploaded PNG/JPEG/WebP cover under the project's <notes_root>/covers/."""
+    try:
+        max_bytes = 5 * 1024 * 1024
+        data = await file.read(max_bytes + 1)
+        if not data:
+            raise NarrativeError("封面图片不能为空。", code="invalid_cover_format")
+        if len(data) > max_bytes:
+            raise HTTPException(status_code=413, detail={"code": "cover_too_large", "message": "封面图片不能超过 5 MiB。"})
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            ext, mime = "png", "image/png"
+        elif data.startswith(b"\xff\xd8\xff"):
+            ext, mime = "jpg", "image/jpeg"
+        elif len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            ext, mime = "webp", "image/webp"
+        else:
+            raise NarrativeError("封面图片仅支持有效的 PNG、JPEG 或 WebP 文件。", code="invalid_cover_format")
+
+        notes_root = Path(get_story_narrative(project_id).notes_root).expanduser().resolve()
+        covers_dir = notes_root / "covers"
+        if covers_dir.is_symlink():
+            raise NarrativeError("封面目录不允许使用符号链接。", code="invalid_cover_path")
+        covers_dir.mkdir(parents=True, exist_ok=True)
+        resolved_covers = covers_dir.resolve()
+        if notes_root not in resolved_covers.parents:
+            raise NarrativeError("封面目录越界。", code="invalid_cover_path")
+
+        raw_name = Path(str(file.filename or "cover").replace("\\", "/")).name
+        stem = re.sub(r"[^A-Za-z0-9\u4e00-\u9fff_-]+", "-", Path(raw_name).stem).strip("-_")[:60] or "cover"
+        target_name = f"{stem}.{ext}"
+        target = resolved_covers / target_name
+        if target.exists() or target.is_symlink():
+            target_name = f"{stem}-{uuid.uuid4().hex[:8]}.{ext}"
+            target = resolved_covers / target_name
+        if target.is_symlink() or notes_root not in target.resolve().parents:
+            raise NarrativeError("封面路径无效或越界。", code="invalid_cover_path")
+        target.write_bytes(data)
+        rel = target.resolve().relative_to(notes_root).as_posix()
+        return {"path": rel, "name": target_name, "size_bytes": len(data), "media_type": mime}
+    except HTTPException:
+        raise
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/deliveries/cover-preview", tags=["Story Delivery"])
+async def preview_story_delivery_cover(path: str, project_id: str | None = None):
+    """Serve one validated project-relative cover image for delivery preview."""
+    try:
+        notes_root = Path(get_story_narrative(project_id).notes_root).expanduser().resolve()
+        loaded = NarrativeStore._load_validated_cover(notes_root, path)
+        if loaded is None:
+            raise HTTPException(status_code=404, detail="cover image not specified")
+        data, _ext, mime = loaded
+        return Response(content=data, media_type=mime, headers={"Cache-Control": "no-store"})
+    except HTTPException:
+        raise
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
 @api_router.get("/story/deliveries/{artifact_id}", tags=["Story Delivery"])
 async def get_story_delivery(artifact_id: str, project_id: str | None = None):
     try:
@@ -1457,6 +1565,7 @@ async def download_story_delivery(artifact_id: str, project_id: str | None = Non
         media_type = {
             "html": "text/html",
             "markdown": "text/markdown",
+            "txt": "text/plain; charset=utf-8",
             "epub": "application/epub+zip",
             "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         }.get(str(artifact["format"]), "application/octet-stream")
@@ -1495,10 +1604,9 @@ api_router.include_router(presentation_api_router)
 app.include_router(public_presentation_router)
 
 
-api_router.include_router(workspace_api_router)
-
-
 api_router.include_router(documents_api_router)
+
+api_router.include_router(workspace_api_router)
 
 api_router.include_router(exports_api_router)
 

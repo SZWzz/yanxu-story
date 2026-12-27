@@ -45,17 +45,34 @@ export function nextListLine(lineText: string): ListContinuation | null {
 }
 
 const WORD = /[\p{Script=Han}]|[\p{L}\p{N}_]+/gu;
+const FRONTMATTER = /^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+const SYNC_COMMENT = /<!--\s*storyide:[\s\S]*?-->/gi;
+const MARKDOWN_LINK = /!?\[([^\]]*)\]\([^)]*\)/g;
+const MARKDOWN_MARKERS = /[#*_>`~]/g;
 
 /**
- * `characters` counts code points the author typed, ignoring whitespace;
- * `words` counts Han characters individually and every other letter/digit run
- * once, which is the 字数 an author expects from a Chinese writing tool.
+ * Strip non-prose markup (YAML frontmatter, `<!-- storyide:... -->` sync comments,
+ * Markdown link URLs, and inline formatting markers) before counting prose words.
+ */
+export function stripMarkdownForWordCount(text: string): string {
+  return text
+    .replace(FRONTMATTER, '')
+    .replace(SYNC_COMMENT, '')
+    .replace(MARKDOWN_LINK, '$1')
+    .replace(MARKDOWN_MARKERS, '');
+}
+
+/**
+ * `characters` counts prose code points the author typed, ignoring whitespace
+ * and Markdown syntax; `words` counts Han characters individually and every other
+ * letter/digit run once, which is the 字数 an author expects from a Chinese writing tool.
  */
 export function textStats(text: string): { characters: number; words: number } {
+  const prose = stripMarkdownForWordCount(text);
   let characters = 0;
-  for (const point of text) if (!/\s/u.test(point)) characters += 1;
+  for (const point of prose) if (!/\s/u.test(point)) characters += 1;
   let words = 0;
   // `matchAll` on a /g regex; the loop is the whole document scan.
-  for (const _match of text.matchAll(WORD)) words += 1;
+  for (const _match of prose.matchAll(WORD)) words += 1;
   return { characters, words };
 }

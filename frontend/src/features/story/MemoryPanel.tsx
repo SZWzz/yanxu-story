@@ -4,6 +4,7 @@ import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { Button } from '../../components/ui/Button';
+import { memoryKindLabel } from '../../lib/authorLabels';
 import { useMemoryStore } from '../../state/memory';
 import type { LayerName, MemoryLayer } from '../../services/memory';
 
@@ -186,7 +187,7 @@ export function MemoryPanel({ projectId }: { projectId: string }) {
           <div className="min-w-0 flex-1">
             <p className="truncate text-ui">{row.content || row.title}</p>
             <p className="text-meta text-ink-3">
-              {row.kind} · 第 {row.revision} 版
+              {memoryKindLabel(row.kind)} · 第 {row.revision} 版
             </p>
           </div>
           {pile === 'candidate' ? (
@@ -217,7 +218,7 @@ export function MemoryPanel({ projectId }: { projectId: string }) {
       <LayerSection
         layer={layerOf('author')}
         title="作者偏好"
-        hint="跨书跟随你；每轮都在，所有视角的生成都会读到。只写语气与偏好，不写剧情。"
+        hint="项目故事记忆 · 跨书跟随你；每轮都在，所有视角的生成都会读到。只写语气与偏好，不写剧情。"
         placeholder="记一条：短句优先，少用形容词"
         testId="memory-layer-author"
         onAdd={(text) => addLayer('author', text)}
@@ -254,7 +255,7 @@ export function MemoryPanel({ projectId }: { projectId: string }) {
           className="w-auto shrink-0"
           triggerClassName="rounded-chip bg-inset px-2 py-1"
           value={kind}
-          options={KINDS.map((item) => ({ id: item, label: item }))}
+          options={KINDS.map((item) => ({ id: item, label: memoryKindLabel(item) }))}
           onChange={(next) => { if (next) setKind(next); }}
         />
         <ProjectTextField

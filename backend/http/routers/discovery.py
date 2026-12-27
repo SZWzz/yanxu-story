@@ -141,7 +141,12 @@ async def get_graph(
 @api_router.get("/plugins", tags=["Plugins"])
 async def list_plugins():
     """List installed signed plugins with status, permissions and publisher fingerprint."""
-    return {"plugins": get_plugin_manager().list_plugins()}
+    from ...plugin_sandbox.confinement import sandbox_availability
+
+    return {
+        "plugins": get_plugin_manager().list_plugins(),
+        **sandbox_availability(),
+    }
 
 
 async def _read_plugin_upload(file: UploadFile) -> bytes:

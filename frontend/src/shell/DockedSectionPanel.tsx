@@ -124,6 +124,7 @@ export function DockedSectionPanel({
         docked
         onOpenDocument={(path: string) => { useDocumentsStore.getState().requestOpenPath(path); onOpenDocument(path); }}
         onOpenStory={(next: WorkspaceSection) => { if (isDockable(next)) onSelectSection(next); else onOpenChat(); }}
+        onOpenVersion={onOpenVersion}
       />
     );
   } else {

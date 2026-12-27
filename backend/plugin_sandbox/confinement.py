@@ -147,6 +147,33 @@ def _bwrap(python: str, args: list[str], *, package_dir: Path, storage_dir: Path
     return command
 
 
+def sandbox_availability() -> dict[str, object]:
+    """Return whether OS-level plugin confinement is available on this host."""
+    if sys.platform == "darwin":
+        if shutil.which("sandbox-exec"):
+            return {"sandbox_available": True, "sandbox_unavailable_reason": None}
+        return {
+            "sandbox_available": False,
+            "sandbox_unavailable_reason": "macOS sandbox-exec 不可用，拒绝运行插件",
+        }
+    if sys.platform.startswith("linux"):
+        if shutil.which("bwrap"):
+            return {"sandbox_available": True, "sandbox_unavailable_reason": None}
+        return {
+            "sandbox_available": False,
+            "sandbox_unavailable_reason": "没有找到 bubblewrap（bwrap），无法在 Linux 上隔离插件；请安装 bwrap 后再试",
+        }
+    if sys.platform == "win32" or os.name == "nt":
+        return {
+            "sandbox_available": False,
+            "sandbox_unavailable_reason": "Windows 的 AppContainer 隔离尚未实现；为避免无隔离运行，插件在 Windows 上暂不可用",
+        }
+    return {
+        "sandbox_available": False,
+        "sandbox_unavailable_reason": f"当前平台 {sys.platform} 没有可用的插件隔离机制",
+    }
+
+
 def build_launch(
     *,
     python: str,

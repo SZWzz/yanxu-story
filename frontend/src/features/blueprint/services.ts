@@ -426,11 +426,28 @@ export async function generateBranchSandbox(
   };
 }
 
+export async function fetchLatestBranchSandbox(
+  projectId: string,
+  chapterId: string,
+  signal?: AbortSignal,
+): Promise<BlueprintResult<{ sandbox: BranchSandboxResponse | null }>> {
+  const url = endpoint(
+    `/chapters/${encodeURIComponent(chapterId)}/branch-sandbox/latest`,
+    projectId,
+  );
+  const result = await send('GET', url, undefined, signal);
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed', detail: result.detail };
+  }
+  if (!result.response.ok) return { kind: 'refused', message: detailOf(result.payload) };
+  return { kind: 'ok', value: (result.payload ?? { sandbox: null }) as { sandbox: BranchSandboxResponse | null } };
+}
+
 export async function adoptBranchSandbox(
   projectId: string,
   chapterId: string,
   sandboxId: string,
-  payload: { branchId: string; operationId: string },
+  payload: { branchId: string; operationId: string; beatsMode?: 'append' | 'replace' },
 ): Promise<BlueprintWriteResult<BranchAdoptResponse>> {
   return sendWrite<BranchAdoptResponse>(
     'POST',
@@ -439,6 +456,7 @@ export async function adoptBranchSandbox(
     {
       branch_id: payload.branchId,
       operation_id: payload.operationId,
+      beats_mode: payload.beatsMode ?? 'append',
     },
   );
 }

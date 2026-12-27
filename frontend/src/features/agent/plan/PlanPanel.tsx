@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../../components/ui/Button';
+import { reasonCodeLabel, runStatusLabel } from '../../../lib/authorLabels';
 import { handleFocusTrapKey } from '../../../lib/focusTrap';
+import { sendJson } from '../../../services/httpClient';
 import { useAgentStore } from '../../../state/agent';
 import { planControlFailure, planRefreshCursor } from './planRefresh';
 import { usePlanDraftRequest } from './planDraftRequest';
@@ -58,6 +60,7 @@ const STEP_STATE_TEXT: Record<string, string> = {
 };
 
 const ACTIVE_STATUSES = new Set(['approved', 'executing', 'cancelling', 'replanning']);
+const TERMINAL_STATUSES = new Set(['completed', 'cancelled', 'failed']);
 
 function statusText(status: string): string {
   return PLAN_STATUS_TEXT[status] ?? `未知状态（${status || 'unknown'}）`;
@@ -306,15 +309,24 @@ function ArtifactViewer({
     kind: 'idle',
   });
 
-  const load = async () => {
+  const toggle = async () => {
+    if (state.kind === 'ready') {
+      setState({ kind: 'idle' });
+      return;
+    }
     setState({ kind: 'loading' });
     try {
       const query = new URLSearchParams({ project_id: projectId });
-      const response = await fetch(
+      const result = await sendJson(
+        'GET',
         `/api/agent/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}?${query}`,
       );
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const body = await response.json();
+      if ('kind' in result) {
+        setState({ kind: 'failed', error: result.kind === 'unauthorized' ? '登录状态已失效' : result.detail });
+        return;
+      }
+      if (!result.response.ok) throw new Error(`HTTP ${result.response.status}`);
+      const body = result.payload as { content?: unknown; artifact?: { content?: unknown } } | null;
       const content = String(body?.content ?? body?.artifact?.content ?? '');
       setState({ kind: 'ready', content });
     } catch (error) {
@@ -324,7 +336,7 @@ function ArtifactViewer({
 
   return (
     <div className="mt-1">
-      <Button size="xs" variant="quiet" onClick={load}>
+      <Button size="xs" variant="quiet" onClick={() => void toggle()}>
         {state.kind === 'ready' ? '收起产物' : '查看待审产物'}
       </Button>
       {state.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取产物…</p> : null}
@@ -362,6 +374,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
   const [dialogKey, setDialogKey] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [expandedHistory, setExpandedHistory] = useState<Record<string, boolean>>({});
   const mounted = useRef(true);
   const refreshSeqRef = useRef(0);
 
@@ -634,7 +647,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
         </p>
       ) : null}
 
-      {plans.map((plan) => {
+      {plans.map((plan, planIndex) => {
         const planSteps = steps[plan.plan_id] ?? [];
         const units = budget[plan.plan_id] ?? [];
         const approval = plan.approvals.find(
@@ -642,6 +655,9 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
         );
         const approved = plan.status === 'approved' || plan.status === 'executing';
         const rejectedStep = planSteps.find((step) => step.state === 'rejected');
+        const isTerminal = TERMINAL_STATUSES.has(plan.status);
+        const defaultExpanded = !isTerminal || planIndex === 0;
+        const isExpanded = expandedHistory[plan.plan_id] ?? defaultExpanded;
         return (
           <article
             key={plan.plan_id}
@@ -649,12 +665,32 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
             data-testid={`plan-card-${plan.plan_id}`}
             className="rounded-card border border-line bg-surface p-3 text-ui text-ink"
           >
-            <header className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="text-ui font-semibold">{plan.title}</h3>
-              <span className="text-meta text-ink-3">
-                第 {plan.revision} 版 · {statusText(plan.status)}
-              </span>
+            <header className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-baseline gap-2">
+                <h3 className="text-ui font-semibold">{plan.title}</h3>
+                <span className="text-meta text-ink-3">
+                  第 {plan.revision} 版 · {statusText(plan.status)}
+                </span>
+              </div>
+              {isTerminal ? (
+                <Button
+                  size="xs"
+                  variant="quiet"
+                  aria-expanded={isExpanded}
+                  aria-label={`${isExpanded ? '收起' : '展开'}历史计划 ${plan.title}`}
+                  onClick={() =>
+                    setExpandedHistory((prev) => ({
+                      ...prev,
+                      [plan.plan_id]: !isExpanded,
+                    }))
+                  }
+                >
+                  {isExpanded ? '收起' : '展开'}
+                </Button>
+              ) : null}
             </header>
+            {!isExpanded ? null : (
+            <>
             <p className="mt-1 text-meta text-ink-2">{plan.goal}</p>
             <ol className="mt-2 flex flex-col gap-1" aria-label="计划步骤">
               {planSteps.map((step, index) => (
@@ -668,7 +704,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                     </span>
                     <span className="text-meta text-ink-2">
                       {stepText(step.state)}
-                      {step.run_status && step.state === 'claimed' ? ` · ${step.run_status}` : ''}
+                      {step.run_status && step.state === 'claimed' ? ` · ${runStatusLabel(step.run_status)}` : ''}
                     </span>
                   </div>
                   <details className="mt-2 text-ui text-ink-2">
@@ -704,7 +740,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                             {material.required ? '（必需）' : ''}：
                             {material.disposition === 'kept'
                               ? '已使用'
-                              : `未使用（${material.reason_code || '原因未知'}）`}
+                              : `未使用（${reasonCodeLabel(material.reason_code)}）`}
                             {material.source_digest
                               ? ` · 版本 ${material.source_digest.slice(0, 18)}…`
                               : ''}
@@ -964,6 +1000,8 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                 </Button>
               ) : null}
             </div>
+            </>
+            )}
           </article>
         );
       })}

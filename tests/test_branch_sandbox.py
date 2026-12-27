@@ -146,4 +146,136 @@ def test_branch_sandbox_http_adopt_creates_blueprint_draft_only(monkeypatch, tmp
     assert adopt_resp.status_code == 200
     adopted_draft = adopt_resp.json()
     assert adopted_draft["draft"]["draft_id"]
+    assert adopted_draft["draft"]["status"] == "proposed"
     assert len(store.list_commits()) == commits_before
+
+    # Visible in pending proposals inbox immediately
+    pending = store.blueprint_service().pending_proposals(limit=20)
+    assert any(item["id"] == adopted_draft["draft"]["draft_id"] for item in pending["items"])
+
+    # Latest endpoint returns the persisted sandbox with adopted_branch_id
+    latest_resp = client.get(f"/api/story/blueprints/chapters/{ch8['id']}/branch-sandbox/latest")
+    assert latest_resp.status_code == 200
+    assert latest_resp.json()["sandbox"]["sandbox_id"] == sb["sandbox_id"]
+    assert latest_resp.json()["sandbox"]["adopted_branch_id"] == chosen["id"]
+
+
+def test_branch_sandbox_preserves_beats_by_default_and_fixes_beat_kinds_and_prompt(monkeypatch, tmp_path):
+    from backend.story_branch_sandbox import _build_branch_prompt, _parse_model_branches
+
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    store = main.get_story_store(None)
+    _, _, _, ch8, _ = _seed_story_fixture(store, tmp_path)
+
+    # Seed existing chapter blueprint with purpose, direction, outline, and scene_beats
+    svc = store.blueprint_service()
+    scope_key = f"chapter:{ch8['id']}"
+    current = svc.current(scope_key)
+    seeded = dict(current["content"])
+    seeded["purpose"] = "验证茶棚暗线的真正目的"
+    seeded["direction"] = "低烈度试探开场"
+    seeded["outline"] = [{"id": "o1", "text": "顾遥落座试探口风"}]
+    seeded["scene_beats"] = [
+        {"id": "sb_existing_1", "title": "旧节拍一", "beat_kind": "opening", "subtext": "保留不丢"},
+    ]
+    draft = svc.save_draft(
+        scope_key=scope_key,
+        content=seeded,
+        base_content_hash=current["content_hash"],
+        base_adopted_revision_id=current["adopted_revision_id"],
+        base_book_revision_id=current.get("target_ref", {}).get("book_revision_id"),
+        operation_id="op_seed_ch8",
+    )
+    svc.adopt(
+        draft_id=draft["draft_id"],
+        expected_draft_revision=draft["revision"],
+        expected_current_hash=current["content_hash"],
+        expected_adopted_revision_id=current["adopted_revision_id"],
+        operation_id="op_adopt_seed_ch8",
+    )
+    # Seed book synopsis
+    book_cur = svc.current("book")
+    book_content = dict(book_cur["content"])
+    book_content["synopsis"] = "全书核心梗概：雨夜青铜印信迷案"
+    book_draft = svc.save_draft(
+        scope_key="book",
+        content=book_content,
+        base_content_hash=book_cur["content_hash"],
+        base_adopted_revision_id=book_cur["adopted_revision_id"],
+        base_book_revision_id=None,
+        operation_id="op_seed_book",
+    )
+    svc.adopt(
+        draft_id=book_draft["draft_id"],
+        expected_draft_revision=book_draft["revision"],
+        expected_current_hash=book_cur["content_hash"],
+        expected_adopted_revision_id=book_cur["adopted_revision_id"],
+        operation_id="op_adopt_seed_book",
+    )
+
+    # 1. Prompt includes purpose, direction, outline, synopsis, and cognition gap details
+    manifest = build_branch_context_manifest(store, chapter_id=ch8["id"], prompt_hint="测试焦点")
+    sys_prompt, user_prompt = _build_branch_prompt(manifest, prompt_hint="测试焦点", custom_scenarios=None)
+    assert "conflict" in sys_prompt
+    assert "验证茶棚暗线的真正目的" in user_prompt
+    assert "低烈度试探开场" in user_prompt
+    assert "顾遥落座试探口风" in user_prompt
+    assert "雨夜青铜印信迷案" in user_prompt
+    assert "顾遥" in user_prompt and "青铜印信" in user_prompt
+
+    # 2. Beat kind normalization strictly emits opening/conflict/reveal/hook
+    import json
+    raw = json.dumps({
+        "branches": [
+            {
+                "title": "B1",
+                "summary": "S1",
+                "suggested_beats": [
+                    {"title": "升级", "beat_kind": "escalation"},
+                    {"title": "转折", "beat_kind": "turn"},
+                    {"title": "余波", "beat_kind": "aftermath"},
+                    {"title": "揭示", "beat_kind": "reveal"},
+                ],
+            },
+            {"title": "B2", "summary": "S2"},
+        ]
+    }, ensure_ascii=False)
+    parsed = _parse_model_branches(raw, manifest=manifest, chapter=store.get_chapter(ch8["id"]))
+    kinds = [b["beat_kind"] for b in parsed[0]["suggested_beats"]]
+    assert set(kinds).issubset({"opening", "conflict", "reveal", "hook"})
+    assert kinds == ["conflict", "conflict", "hook", "reveal"]
+
+    # 3. Default adopt uses beats_mode=append (keeps sb_existing_1)
+    sb = generate_read_only_branches(store, chapter_id=ch8["id"], mode="template")
+    appended = adopt_sandbox_branch(
+        store,
+        chapter_id=ch8["id"],
+        sandbox_id=sb["sandbox_id"],
+        branch_id=sb["branches"][0]["id"],
+        operation_id="op_adopt_append",
+    )
+    appended_detail = svc.draft(appended["draft"]["draft_id"])
+    assert appended_detail["status"] == "proposed"
+    appended_titles = [b["title"] for b in appended_detail["content"]["scene_beats"]]
+    assert "旧节拍一" in appended_titles
+    assert len(appended_titles) > 1
+
+    # 4. beats_mode=replace drops sb_existing_1
+    replaced = adopt_sandbox_branch(
+        store,
+        chapter_id=ch8["id"],
+        sandbox_id=sb["sandbox_id"],
+        branch_id=sb["branches"][0]["id"],
+        operation_id="op_adopt_replace",
+        beats_mode="replace",
+    )
+    replaced_detail = svc.draft(replaced["draft"]["draft_id"])
+    replaced_titles = [b["title"] for b in replaced_detail["content"]["scene_beats"]]
+    assert "旧节拍一" not in replaced_titles
+
+    # 5. Latest returns null when no sandbox exists for a new chapter
+    ch_empty = store.create_chapter(note_path="chapters/empty.md", title="空章", status="planned")
+    empty_latest = client.get(f"/api/story/blueprints/chapters/{ch_empty['id']}/branch-sandbox/latest")
+    assert empty_latest.status_code == 200
+    assert empty_latest.json()["sandbox"] is None

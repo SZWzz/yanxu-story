@@ -1324,6 +1324,23 @@ async def create_story_position(data: dict, project_id: str | None = None):
         raise story_http_error(exc) from exc
 
 
+@api_router.patch("/story/positions/{position_id}", tags=["Story"])
+async def update_story_position(position_id: str, data: dict, project_id: str | None = None):
+    try:
+        kwargs: dict = {}
+        if "label" in data:
+            kwargs["label"] = data["label"]
+        if "chapter_id" in data:
+            kwargs["chapter_id"] = data["chapter_id"]
+        if "ordinal" in data:
+            kwargs["ordinal"] = data["ordinal"]
+        if "calendar_label" in data:
+            kwargs["calendar_label"] = data["calendar_label"]
+        return get_story_store(project_id).update_position(position_id, **kwargs)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
 @api_router.post("/story/positions/precedence", tags=["Story"])
 async def add_story_position_precedence(data: dict, project_id: str | None = None):
     """"A 早于 B"。成环是 400，不是悄悄收下之后让顺序问不出来。"""

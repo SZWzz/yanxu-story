@@ -68,4 +68,12 @@ describe('BlueprintAgentActions', () => {
     expect(mergeBlueprintRequest('', '请求')).toBe('请求');
     expect(mergeBlueprintRequest('已有\n', '请求')).toBe('已有\n\n请求');
   });
+
+  it('prefills natural Chinese when asking assistant to configure writing style', () => {
+    const onPrefill = renderActions({ scopeKey: 'book' });
+    fireEvent.click(screen.getByRole('button', { name: '让助手配文风' }));
+    const text = onPrefill.mock.calls[0]![0] as string;
+    expect(text).toContain('全书蓝图');
+    expect(text).not.toMatch(/read_blueprint\(|stage_blueprint_proposal|pov_distance|sentence_rhythm|anti_ai_strictness/i);
+  });
 });

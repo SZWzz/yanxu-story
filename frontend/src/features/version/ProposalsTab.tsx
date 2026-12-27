@@ -19,21 +19,39 @@ import {
 } from '../blueprint/services';
 import { useBlueprintStore } from '../blueprint/state';
 import type { BlueprintContent, BlueprintCurrent } from '../blueprint/types';
+import { useAgentStore } from '../../state/agent';
 import { BlueprintProposalDiff } from './BlueprintProposalDiff';
 import { StoryMaterialWorkflowPanel } from '../story/StoryMaterialWorkflowPanel';
 import { SPLIT_LAYOUT, SPLIT_LIST, blueprintWriteErrorText } from './versionShared';
 
+function sessionIdOfCanonProposal(row: CanonProposal): string | null {
+  const payload = row.payload ?? {};
+  for (const key of ['session_id', 'source_session_id']) {
+    const val = payload[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  const source = payload.source;
+  if (source && typeof source === 'object' && !Array.isArray(source)) {
+    const nested = (source as Record<string, unknown>).session_id;
+    if (typeof nested === 'string' && nested.trim()) return nested.trim();
+  }
+  return null;
+}
+
 export function ProposalsTab({
   projectId,
   onOpenBlueprint,
+  onSelectTask,
   initialView = 'proposals',
   onContinueWorkflow,
 }: {
   projectId: string;
   onOpenBlueprint?: (scopeKey: string) => void;
+  onSelectTask?: (sessionId: string) => void;
   initialView?: 'proposals' | 'workflows';
   onContinueWorkflow?: (prompt: string) => void;
 }) {
+  const sessions = useAgentStore((state) => state.sessions);
   const [view, setView] = useState<'proposals' | 'workflows'>(initialView);
   const [proposals, setProposals] = useState<PendingProposal[]>([]);
   const [canon, setCanon] = useState<CanonProposal[]>([]);
@@ -252,21 +270,40 @@ export function ProposalsTab({
               </span>
             </button>
           ))}
-          {canon.map((row) => (
-            <div
-              key={row.id}
-              data-testid="version-canon-proposal-row"
-              className="flex flex-col gap-1 px-3 py-2"
-            >
-              <span className="flex items-center gap-1">
-                <GitCommit width={12} height={12} aria-hidden="true" className="shrink-0 text-ink-3" />
-                <span className="truncate text-ui text-ink">{row.kind}</span>
-              </span>
-              <span className="text-meta text-ink-3">
-                正典提案 · {localDateTime(row.created_at)} · 在对话里确认
-              </span>
-            </div>
-          ))}
+          {canon.map((row) => {
+            const ownerSessionId = sessionIdOfCanonProposal(row);
+            const ownerTitle = ownerSessionId
+              ? sessions.find((s) => s.id === ownerSessionId)?.title
+              : undefined;
+            return (
+              <div
+                key={row.id}
+                data-testid="version-canon-proposal-row"
+                className="flex flex-col gap-1 px-3 py-2"
+              >
+                <span className="flex items-center gap-1">
+                  <GitCommit width={12} height={12} aria-hidden="true" className="shrink-0 text-ink-3" />
+                  <span className="truncate text-ui text-ink">{row.kind}</span>
+                </span>
+                <span className="text-meta text-ink-3">
+                  正典提案 · {localDateTime(row.created_at)}
+                  {ownerTitle ? ` · ${ownerTitle}` : ''}
+                </span>
+                {ownerSessionId && onSelectTask ? (
+                  <Button
+                    size="xs"
+                    variant="quiet"
+                    className="self-start"
+                    onClick={() => onSelectTask(ownerSessionId)}
+                  >
+                    前往对应对话确认 →
+                  </Button>
+                ) : (
+                  <span className="text-meta text-ink-3">在对话里确认</span>
+                )}
+              </div>
+            );
+          })}
           {!loading && total === 0 ? (
             <p className="px-3 py-2 text-ui text-ink-3">没有待确认的提案。</p>
           ) : null}

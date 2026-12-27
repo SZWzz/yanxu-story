@@ -5,6 +5,7 @@ vi.mock('./services', () => ({
   saveBlueprintDraft: vi.fn(),
   adoptBlueprintDraft: vi.fn(),
   fetchBlueprintOperation: vi.fn(),
+  fetchChapterCognitionGaps: vi.fn(async () => ({ kind: 'failed', detail: 'skip' })),
 }));
 
 import { adoptBlueprintDraft, fetchBlueprintOperation, saveBlueprintDraft } from './services';
@@ -196,5 +197,138 @@ describe('BlueprintEditor', () => {
     expect((screen.getByLabelText('创作前提') as HTMLTextAreaElement).value).toBe('冲突时的本地文字');
     // 冲突不是未知结果：可以再次保存（inFlight 已清）。
     expect(screen.queryByText(/不会重复提交/)).toBeNull();
+  });
+
+  it('allows searching characters beyond 60-item cap to edit POV/participants and editing thread plans in chapter blueprint', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/entities')) {
+        if (url.includes('q=%E9%99%86')) {
+          return new Response(JSON.stringify({
+            entities: [{ id: 'ent_lu_61', name: '陆远（第61人）', kind: 'character', status: 'active' }],
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({
+          entities: [{ id: 'ent_shen', name: '沈青', kind: 'character', status: 'active' }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/threads')) {
+        return new Response(JSON.stringify({
+          threads: [{ id: 'thread_1', title: '青铜印信', status: 'open' }],
+          has_more: false,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    vi.mocked(saveBlueprintDraft).mockResolvedValue(savedReceipt);
+
+    try {
+      const chapterCurrent: BlueprintCurrent = {
+        ...bookCurrent(),
+        scope: { kind: 'chapter', chapter_id: 'ch_8' },
+        content: {
+          kind: 'chapter',
+          title: '第8章',
+          purpose: '',
+          goals: [],
+          direction: '',
+          outline: [],
+          conflict_and_emotion: '',
+          author_notes: '',
+          pov_entity_id: null,
+          participant_entity_ids: [],
+          references: [],
+          thread_plans: [],
+        },
+        target_ref: {
+          scope_key: 'chapter:ch_8',
+          current_content_hash: 'hash_1',
+          adopted_revision_id: 'rev_1',
+          book_revision_id: null,
+          book_hash: null,
+        },
+      };
+      render(
+        <BlueprintEditor
+          projectId="alpha"
+          current={chapterCurrent}
+          actors={[{ id: 'ent_shen', name: '沈青' }]}
+          onRefresh={vi.fn()}
+        />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: '编辑蓝图' }));
+
+      // Add initial actor as participant before searching beyond the 60-item cap
+      fireEvent.click(await screen.findByRole('button', { name: '加入出场人物：沈青' }));
+
+      // Search server-side for character #61
+      const searchInput = await screen.findByLabelText('搜索人物');
+      fireEvent.change(searchInput, { target: { value: '陆' } });
+      fireEvent.click(screen.getByRole('button', { name: '搜索人物' }));
+      expect(await screen.findByText('陆远（第61人）')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: '设为视角人物：陆远（第61人）' }));
+
+      // Add thread plan
+      fireEvent.change(await screen.findByLabelText('选择故事线'), { target: { value: 'thread_1' } });
+      fireEvent.change(screen.getByLabelText('故事线推进要点'), { target: { value: '茶棚中暗示印信去向' } });
+      fireEvent.click(screen.getByRole('button', { name: '添加故事线计划' }));
+
+      // Save and verify payload
+      fireEvent.click(screen.getByRole('button', { name: '保存工作副本' }));
+      await waitFor(() => expect(saveBlueprintDraft).toHaveBeenCalledTimes(1));
+      const savedContent = vi.mocked(saveBlueprintDraft).mock.calls[0]![1].content as {
+        pov_entity_id: string | null;
+        participant_entity_ids: string[];
+        thread_plans: Array<{ thread_id: string; note: string }>;
+      };
+      expect(savedContent.pov_entity_id).toBe('ent_lu_61');
+      expect(savedContent.participant_entity_ids).toEqual(['ent_shen']);
+      expect(savedContent.thread_plans).toEqual([{ thread_id: 'thread_1', note: '茶棚中暗示印信去向' }]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('offers a 1-step primary 保存并采用 button and renders DraftDiffViewer on conflict compare', async () => {
+    vi.mocked(saveBlueprintDraft).mockResolvedValue(savedReceipt);
+    vi.mocked(adoptBlueprintDraft).mockResolvedValue({
+      kind: 'ok',
+      value: {
+        project_id: 'alpha', operation_id: 'op_2', scope_key: 'book', revision_id: 'rev_2',
+        content_hash: 'hash_2', adopted_from_draft_id: 'draft_1',
+      },
+    });
+    const onRefresh = renderEditor();
+    fireEvent.click(screen.getByRole('button', { name: '编辑蓝图' }));
+    fireEvent.change(await screen.findByLabelText('创作前提'), { target: { value: '一步保存并采用的新前提' } });
+
+    fireEvent.click(screen.getByRole('button', { name: '保存并采用' }));
+
+    await waitFor(() => expect(saveBlueprintDraft).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(adoptBlueprintDraft).toHaveBeenCalledTimes(1));
+    expect(onRefresh).toHaveBeenCalled();
+  });
+
+  it('uses DraftDiffViewer instead of raw JSON.stringify when comparing base-moved blueprints', async () => {
+    const view = render(<BlueprintEditor projectId="alpha" current={bookCurrent()} onRefresh={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '编辑蓝图' }));
+    fireEvent.change(await screen.findByLabelText('创作前提'), { target: { value: '本地改动前提' } });
+
+    view.rerender(
+      <BlueprintEditor
+        projectId="alpha"
+        current={bookCurrent({
+          content_hash: 'hash_remote',
+          adopted_revision_id: 'rev_remote',
+          content: { ...(bookCurrent().content as { kind: 'book' }), premise: '服务端更新前提' } as BlueprintCurrent['content'],
+        })}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: '比较当前版本' }));
+    expect(screen.getByTestId('draft-diff-viewer')).toBeTruthy();
+    expect(screen.getByTestId('blueprint-base-compare').textContent).not.toContain('"premise":');
   });
 });

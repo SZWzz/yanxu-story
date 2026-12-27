@@ -361,3 +361,67 @@ def test_cover_path_security_rejects_traversal_symlink_oversize_and_fake_image(t
     (tmp_path / "huge.png").write_bytes(_minimal_png_bytes() + b"\x00" * (5 * 1024 * 1024 + 10))
     with pytest.raises(Exception):
         narrative.create_delivery(format="epub", cover_path="huge.png")
+
+
+def test_delivery_txt_format_and_allow_drafts(tmp_path):
+    assert "txt" in DELIVERY_FORMATS
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    adapter = ChapterDocumentAdapter(tmp_path, store)
+    adapter.create(note_path="第一章.md", title="第一章", content="雾从河面升起。", status="drafting")
+    adapter.create(note_path="第二章.md", title="第二章", content="天亮之前，雾散了。", status="completed")
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+
+    blocked = narrative.preview_delivery(format="txt")
+    assert blocked["status"] == "blocked"
+    assert any(item["code"] == "chapter_not_completed" for item in blocked["issues"])
+
+    wip = narrative.preview_delivery(format="txt", allow_drafts=True)
+    assert wip["status"] == "ready"
+    assert not any(item["code"] == "chapter_not_completed" for item in wip["issues"])
+    assert any(item["code"] == "chapter_not_completed" for item in wip["preflight"]["warnings"])
+
+    artifact = narrative.create_delivery(format="txt", title="夜航船", allow_drafts=True)
+    assert artifact["manifest"]["mime"] == "text/plain; charset=utf-8"
+    with open(artifact["artifact_path"], encoding="utf-8") as handle:
+        text = handle.read()
+    assert "夜航船" in text
+    assert "第一章" in text and "雾从河面升起。" in text
+    assert "第二章" in text and "天亮之前，雾散了。" in text
+
+
+def test_project_publication_metadata_persists_in_story_sqlite(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from backend import main
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(vault))
+    monkeypatch.setitem(main.config["authentication"], "enabled", False)
+    if "identity" in main.config:
+        monkeypatch.setitem(main.config["identity"], "url", "")
+    client = TestClient(main.app)
+    res = client.post("/api/story/projects", json={"project_id": "pub-a", "name": "出版测试"})
+    assert res.status_code in (200, 201), res.text
+
+    put_res = client.put(
+        "/api/story/project",
+        params={"project_id": "pub-a"},
+        json={
+            "publication": {
+                "title": "雾夜旧河",
+                "author": "林青",
+                "description": "一条河的百年秘密。",
+                "language": "zh-CN",
+                "cover_path": "covers/main.png",
+            }
+        },
+    )
+    assert put_res.status_code == 200, put_res.text
+    pub = put_res.json()["publication"]
+    assert pub["title"] == "雾夜旧河"
+    assert pub["author"] == "林青"
+    assert pub["cover_path"] == "covers/main.png"
+
+    get_res = client.get("/api/story/project", params={"project_id": "pub-a"})
+    assert get_res.status_code == 200, get_res.text
+    assert get_res.json()["publication"] == pub

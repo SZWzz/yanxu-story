@@ -50,6 +50,7 @@ export function SettingsPage({
   projectId,
   onClose,
   onNavigateSection,
+  onSwitchProject,
   visible = true,
   onDirtyChange,
   discardToken,
@@ -59,6 +60,7 @@ export function SettingsPage({
   projectName: string;
   onClose: () => void;
   onNavigateSection?: (section: WorkspaceSection) => void;
+  onSwitchProject?: (projectId: string) => void;
   /** 外壳把设置藏起来时显式传 false：藏着的面板不吃焦点、不吃快捷键（B06 步骤 3）。 */
   visible?: boolean;
   /** 这一页里还有没有未保存的改动（切项目要拿它拦一下）。 */
@@ -288,9 +290,10 @@ export function SettingsPage({
         projectId={projectId}
         onDirtyChange={(dirty) => reportDirty('project', dirty)}
         discardToken={discardToken}
+        onProjectDeleted={() => { if (onSwitchProject) onSwitchProject('default'); else onClose(); }}
       />
       <div className="border-t border-line pt-6">
-        <WorkspacePanel projectId={projectId} />
+        <WorkspacePanel projectId={projectId} onSwitchProject={onSwitchProject} />
       </div>
     </div>
   ) : selectedGroup === 'plugins' ? (

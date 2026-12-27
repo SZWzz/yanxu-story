@@ -375,7 +375,7 @@ describe('Timeline', () => {
                 waiting: {
                   id: 'int_1',
                   kind: 'approval',
-                  expires_at: '2026-09-20T10:05:00+00:00',
+                  expires_at: new Date(Date.now() + 300_000).toISOString(),
                   items: [
                     {
                       interaction_id: 'int_1',
@@ -1324,10 +1324,10 @@ describe('unknown 的出口是服务端对账（F04 第 2 片 / U11）', () => {
     render(<Timeline projectId="alpha" sessionId="s1" />);
     fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
 
-    expect(await screen.findByText('write_chapter')).toBeTruthy();
+    expect(await screen.findByText('写入章节正文')).toBeTruthy();
     expect(screen.getByText('notes/ch08.md')).toBeTruthy();
     expect(screen.getByText('替换第八章结尾')).toBeTruthy();
-    expect(screen.getByText('read_file')).toBeTruthy();
+    expect(screen.getByText('读取文件')).toBeTruthy();
     expect(screen.getAllByText(/结果未知|已落地|未落地/).length).toBeGreaterThan(0);
   });
 
@@ -1343,7 +1343,7 @@ describe('unknown 的出口是服务端对账（F04 第 2 片 / U11）', () => {
     });
     render(<Timeline projectId="alpha" sessionId="s1" />);
     fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
-    await screen.findByText('read_file');
+    await screen.findByText('读取文件');
 
     expect(screen.getAllByRole('button', { name: '已经落地' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: '没有落地' })).toHaveLength(1);
@@ -1953,6 +1953,25 @@ describe('外部（MCP）未知操作：核对由服务端证据决定', () => {
     const verdict = await screen.findByText(/未核对：insufficient_evidence/);
     expect(verdict.textContent).toContain('仍是结果未知');
   });
+
+  it('非自动核对范围内的写工具在结果未知时给出中文指引，不留空白操作区', async () => {
+    seedUnknownTurn();
+    vi.mocked(fetchTurnOperations).mockResolvedValueOnce({
+      kind: 'ok',
+      operations: [{
+        operation_id: 'op_mat_1',
+        tool_name: 'write_material_change',
+        status: 'outcome_unknown',
+        preview: { target: '人物/沈青', summary: '更新简介' },
+      } as unknown as AgentOperationRow],
+    });
+
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+
+    expect(await screen.findByText('修改故事资料')).toBeTruthy();
+    expect(screen.getByText(/暂不支持自动核对/)).toBeTruthy();
+  });
 });
 
 /**
@@ -2095,9 +2114,27 @@ describe('Agent 交互体验增强（Timeline 与待审队列）', () => {
       }],
     });
     useAgentStore.setState({ streams: { s1: { sessionId: 's1', status: 'live', detail: null, projection } } });
-    render(<Timeline projectId="alpha" sessionId="s1" />);
+    const r2 = render(<Timeline projectId="alpha" sessionId="s1" />);
     expect(screen.getByTestId('approval-queue-overview').textContent).toContain('2 项');
     expect(screen.getByTestId('approval-queue-overview').textContent).toContain('ch1.md');
+    r2.unmount();
+
+    seed([]);
+    const fallbackProjection = reduceTimeline({
+      turns: [{
+        id: 't-multi-fb', status: 'waiting_user', prompt: '队列中文工具名',
+        pending_interaction: {
+          kind: 'approval',
+          items: [
+            { kind: 'approval', interaction_id: 'i1', tool_name: 'write_file', tool_call_id: 'c1', args: { path: 'a.md' } },
+            { kind: 'approval', interaction_id: 'i2', tool_name: 'read_story_custom_note', tool_call_id: 'c2', args: {} },
+          ],
+        },
+      }],
+    });
+    useAgentStore.setState({ streams: { s1: { sessionId: 's1', status: 'live', detail: null, projection: fallbackProjection } } });
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    expect(screen.getByTestId('approval-queue-overview').textContent).not.toContain('read_story_custom_note');
   });
 
   it('带工具调用的已完成回答提供「填入输入框重问」方便微调重发', () => {
@@ -2113,5 +2150,65 @@ describe('Agent 交互体验增强（Timeline 与待审队列）', () => {
     const reuse = screen.getByRole('button', { name: '将本轮要求填入输入框重问' });
     fireEvent.click(reuse);
     expect(useAgentStore.getState().composerRequest?.text).toBe('把第一章改得更紧凑');
+  });
+
+  it('W2D-T4: 区分上下文超长、服务繁忙超时与模型未配置，并给出对应主按钮', () => {
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '长文续写' } },
+      { sequence: 2, type: 'run_failed', turn_id: 't1', payload: { code: 'provider_context_overflow', message: 'context too long provider=openai' } },
+    ]);
+    const { unmount } = render(<Timeline projectId="alpha" sessionId="s1" onOpenSettings={() => {}} />);
+    expect(screen.getByText(/本轮对话上下文已超出模型上限/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '压缩上下文' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '配置模型' })).toBeNull();
+    unmount();
+
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't2', payload: { prompt: '重试请求' } },
+      { sequence: 2, type: 'run_failed', turn_id: 't2', payload: { code: 'provider_rate_limited', message: '429 rate limited provider=openai' } },
+    ]);
+    const { unmount: unmount2 } = render(<Timeline projectId="alpha" sessionId="s1" onOpenSettings={() => {}} />);
+    expect(screen.getByText(/模型服务繁忙/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '配置模型' })).toBeNull();
+    unmount2();
+
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't3', payload: { prompt: '未配置' } },
+      { sequence: 2, type: 'run_failed', turn_id: 't3', payload: { code: 'provider_timeout', message: 'request timed out' } },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" onOpenSettings={() => {}} />);
+    expect(screen.getByText(/模型服务超时/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '配置模型' })).toBeNull();
+  });
+
+  it('W2D-T2: AnswerFooter 提供「插入到文稿」把回复写入当前可写文档草稿', async () => {
+    const { useDocumentsStore } = await import('../../state/documents');
+    useDocumentsStore.getState().reset();
+    useDocumentsStore.getState().openDocument({ documentId: 'doc-w2d', path: '第一章.md', content: '已有正文。', fingerprint: 'fp-1' });
+    seed([
+      { sequence: 1, type: 'run_started', turn_id: 't1', payload: { prompt: '续写一段' } },
+      { sequence: 2, type: 'assistant_message_completed', turn_id: 't1', payload: { text: '夜色沉入檐角。' } },
+      { sequence: 3, type: 'run_finished', turn_id: 't1', status: 'succeeded' },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    const btn = screen.getByRole('button', { name: '插入到当前文稿' });
+    fireEvent.click(btn);
+    expect(useDocumentsStore.getDraft('doc-w2d')?.draft).toBe('已有正文。\n\n夜色沉入檐角。');
+    expect(useDocumentsStore.getDraft('doc-w2d')?.dirty).toBe(true);
+    expect(await screen.findByText('已插入到当前文稿草稿')).toBeTruthy();
+    useDocumentsStore.getState().reset();
+  });
+
+  it('W2D-T5: 断线重试状态条提供「立即重连」按钮', () => {
+    seed([]);
+    useAgentStore.setState((state) => ({
+      streams: {
+        ...state.streams,
+        s1: { ...state.streams.s1, status: 'retry', detail: 'network' },
+      },
+    }));
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    expect(screen.getByRole('button', { name: '立即重连' })).toBeTruthy();
   });
 });

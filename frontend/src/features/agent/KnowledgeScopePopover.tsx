@@ -14,7 +14,7 @@ import { COMPOSER_TOOL_CONTROL, COMPOSER_TOOL_ICON } from './composerToolStyles'
 import './composer-popovers.css';
 
 type KnowledgeMode = 'author' | 'character' | 'inherit';
-type KnowledgeScopeChoice = 'author' | AgentContextSuggestion;
+type KnowledgeScopeChoice = 'author' | 'inherit' | AgentContextSuggestion;
 type SuggestionStatus = 'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized';
 
 export default function KnowledgeScopePopover({
@@ -47,9 +47,11 @@ export default function KnowledgeScopePopover({
   const searchRef = useRef<HTMLInputElement>(null);
   const selectedValue = mode === 'author'
     ? 'author'
-    : mode === 'character' && selectedViewer
-      ? selectedViewer.sourceId
-      : '';
+    : mode === 'inherit'
+      ? 'inherit'
+      : mode === 'character' && selectedViewer
+        ? selectedViewer.sourceId
+        : '';
 
   useLayoutEffect(() => {
     searchRef.current?.focus({ preventScroll: true });
@@ -60,8 +62,36 @@ export default function KnowledgeScopePopover({
       onSelect('author');
       return;
     }
+    if (value === 'inherit') {
+      onSelect('inherit');
+      return;
+    }
     const character = characters.find((item) => item.sourceId === value && item.selectable);
     if (character) onSelect(character);
+  }
+
+  function handleRadioKeyDownCapture(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      const radios = Array.from(
+        event.currentTarget.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)'),
+      );
+      if (radios.length === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const activeIndex = radios.indexOf(document.activeElement as HTMLInputElement);
+      const delta = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1;
+      const nextIndex = activeIndex < 0 ? 0 : (activeIndex + delta + radios.length) % radios.length;
+      radios[nextIndex]?.focus();
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      const target = document.activeElement as HTMLInputElement | null;
+      if (target?.type === 'radio' && !target.disabled && event.currentTarget.contains(target)) {
+        event.preventDefault();
+        event.stopPropagation();
+        selectValue(target.value);
+      }
+    }
   }
 
   return (
@@ -141,13 +171,29 @@ export default function KnowledgeScopePopover({
                   </SearchField.Group>
                 </SearchField>
 
-                <div className="mt-2 max-h-48 overflow-y-auto" aria-live="polite">
+                <div className="mt-2 max-h-48 overflow-y-auto" aria-live="polite" onKeyDownCapture={handleRadioKeyDownCapture}>
                   <RadioGroup
                     aria-label="人物视角"
                     value={selectedValue}
                     onChange={selectValue}
                     className="gap-1"
                   >
+                    <div onClick={(event) => {
+                      if (!(event.target as Element).closest('[data-slot="radio-content"]')) onSelect('inherit');
+                    }}>
+                    <Radio value="inherit" className="composer-scope-option">
+                      <Radio.Content className="w-full text-left">
+                        <Radio.Control>
+                          <Radio.Indicator />
+                        </Radio.Control>
+                        <span className="min-w-0 font-medium">跟随任务默认</span>
+                      </Radio.Content>
+                      <Description>
+                        按当前任务或章节默认规则自动判断
+                      </Description>
+                    </Radio>
+                    </div>
+
                     <div onClick={(event) => {
                       if (!(event.target as Element).closest('[data-slot="radio-content"]')) onSelect('author');
                     }}>

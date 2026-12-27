@@ -96,6 +96,44 @@ def test_successful_mutation_breaks_repeated_read_state_sequence():
     guard.observe_result(current, tool_name="read_blueprint", read_only=True)
 
 
+def test_blueprint_stale_rejection_allows_one_refresh_read_without_tripping_circuit(tmp_path):
+    from backend.agent_tool_outcomes import ToolRejected
+
+    registry = AgentToolRegistry()
+
+    class _ReadArgs(BaseModel):
+        scope_key: str
+
+    class _StageArgs(BaseModel):
+        scope_key: str
+
+    async def read_bp(_context, args):
+        return {"scope_key": args.scope_key, "content_hash": "same-hash"}
+
+    async def stage_bp(_context, _args):
+        raise ToolRejected("blueprint_stale: 缺少 expected_book_revision_id")
+
+    registry.register(ToolDefinition(
+        name="read_blueprint", description="Read bp", args_model=_ReadArgs,
+        category="test", access="read", handler=read_bp,
+    ))
+    registry.register(ToolDefinition(
+        name="stage_blueprint_proposal", description="Stage bp", args_model=_StageArgs,
+        category="test", access="write", handler=stage_bp,
+    ))
+    context = _context(tmp_path, loop_guard=ToolLoopGuard())
+
+    async def run():
+        first = await registry.invoke_tool_neutral("read_blueprint", context, "c1", {"scope_key": "book"})
+        with pytest.raises(ToolRejected, match="blueprint_stale"):
+            await registry.invoke_tool_neutral("stage_blueprint_proposal", context, "c2", {"scope_key": "book"})
+        second = await registry.invoke_tool_neutral("read_blueprint", context, "c3", {"scope_key": "book"})
+        return first, second
+
+    first, second = asyncio.run(run())
+    assert first == second
+
+
 def test_repeated_error_payloads_do_not_count_as_converged_read_state():
     guard = ToolLoopGuard(max_identical_state_consecutive=2)
     error_result = {"error": "payload_too_large", "limit": 20_000}

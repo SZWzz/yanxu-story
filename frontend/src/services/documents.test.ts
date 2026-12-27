@@ -715,3 +715,16 @@ describe('fetchStoryReceipt', () => {
     expect(await fetchStoryReceipt('alpha', 'doc_1', 'op_1')).toEqual({ kind: 'failed', detail: 'network' });
   });
 });
+
+describe('saveDocument conflict classification', () => {
+  it('maps HTTP 409 conflict_revision to conflict outcome', async () => {
+    respond(409, { detail: { code: 'conflict_revision', message: '版本已变化' } });
+    const result = await saveDocument('alpha', {
+      documentId: 'doc_1',
+      content: '正文',
+      expectedFingerprint: 'fp_1',
+      operationId: 'op_1',
+    });
+    expect(result).toEqual({ kind: 'conflict', message: '版本已变化' });
+  });
+});

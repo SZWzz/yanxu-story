@@ -20,6 +20,8 @@ def test_context_routes_live_in_a_main_independent_router():
         ("/story/embedding-settings", ["GET"]),
         ("/story/embedding-settings", ["PUT"]),
         ("/story/local-rag-models", ["GET"]),
+        ("/story/local-rag-models/runtime", ["PATCH"]),
+        ("/story/local-rag-models/stop-all", ["POST"]),
         ("/story/local-rag-models/{kind}/download", ["POST"]),
         ("/story/local-rag-models/{kind}/start", ["POST"]),
         ("/story/local-rag-models/{kind}/stop", ["POST"]),

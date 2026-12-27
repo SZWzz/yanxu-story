@@ -183,6 +183,7 @@ export interface SimulationRoom {
   group_status?: string;
   breaker_tripped_reason?: string;
   live_progress?: GroupChatLiveProgress | null;
+  paused_actors?: string[];
 }
 
 export interface WorkspaceSummary {
@@ -934,6 +935,109 @@ export function runSimulationRoom(projectId: string, groupId: string, maxSteps?:
     method: 'POST',
     body: JSON.stringify(maxSteps ? { max_steps: maxSteps } : {}),
   });
+}
+
+export function proposeBlueprintFromConvergence(
+  projectId: string,
+  groupId: string,
+  args: { chapter_id?: string; operation_id?: string } = {},
+) {
+  return requestJson<{
+    group_id: string;
+    chapter_id: string;
+    scene_beats_added: number;
+    proposal: { id: string; scope_key: string; status: string };
+  }>(`${base(projectId)}/${encodeURIComponent(groupId)}/converge/propose-blueprint`, {
+    method: 'POST',
+    body: JSON.stringify(args),
+  });
+}
+
+export async function runSimulationRoomStream(
+  projectId: string,
+  groupId: string,
+  options: {
+    maxSteps?: number;
+    onStep?: (step: {
+      step: number;
+      limit: number;
+      status: string;
+      turn_seq?: number;
+      breaker_tripped?: boolean;
+      resource_warnings?: string[];
+      error?: string;
+    }) => void;
+    signal?: AbortSignal;
+  } = {},
+): Promise<
+  | {
+      kind: 'ok';
+      value: {
+        status: string;
+        error?: string;
+        group_id: string;
+        steps_executed: number;
+        turn_seq: number;
+        breaker_tripped?: boolean;
+      };
+    }
+  | { kind: 'failed'; detail: string }
+> {
+  try {
+    const response = await fetch(`${base(projectId)}/${encodeURIComponent(groupId)}/run/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(options.maxSteps ? { max_steps: options.maxSteps } : {}),
+      signal: options.signal,
+    });
+    if (!response.ok || !response.body) {
+      return { kind: 'failed', detail: `HTTP ${response.status}` };
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let finalResult: {
+      status: string;
+      error?: string;
+      group_id: string;
+      steps_executed: number;
+      turn_seq: number;
+      breaker_tripped?: boolean;
+    } | null = null;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split('\n\n');
+      buffer = frames.pop() ?? '';
+      for (const frame of frames) {
+        let eventName = 'message';
+        let dataLine = '';
+        for (const line of frame.split('\n')) {
+          if (line.startsWith('event:')) eventName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLine += line.slice(5).trim();
+        }
+        if (!dataLine) continue;
+        try {
+          const parsed = JSON.parse(dataLine) as Record<string, unknown>;
+          if (eventName === 'step') {
+            options.onStep?.(parsed as never);
+          } else if (eventName === 'done') {
+            finalResult = parsed as never;
+          }
+        } catch {
+          // Ignore malformed keepalive frames
+        }
+      }
+    }
+    if (finalResult) return { kind: 'ok', value: finalResult };
+    return {
+      kind: 'ok',
+      value: { status: 'completed', group_id: groupId, steps_executed: 0, turn_seq: 0 },
+    };
+  } catch (reason) {
+    return { kind: 'failed', detail: reason instanceof Error ? reason.message : '流式推演连接中断' };
+  }
 }
 
 export function cancelSimulationRoom(projectId: string, groupId: string) {

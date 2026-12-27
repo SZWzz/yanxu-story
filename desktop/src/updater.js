@@ -312,6 +312,7 @@ class DesktopUpdater {
     this.openPath = typeof options.openPath === 'function' ? options.openPath : async () => 'unavailable';
     this.showItemInFolder = typeof options.showItemInFolder === 'function' ? options.showItemInFolder : () => {};
     this.stopEngine = typeof options.stopEngine === 'function' ? options.stopEngine : async () => {};
+    this.startEngine = typeof options.startEngine === 'function' ? options.startEngine : async () => {};
     this.quitApp = typeof options.quitApp === 'function' ? options.quitApp : () => {};
     this.logger = typeof options.logger === 'function' ? options.logger : () => {};
 
@@ -661,6 +662,7 @@ class DesktopUpdater {
       }
 
       fs.renameSync(partPath, targetPath);
+      this._cleanupStaleDownloads(safeName);
       this._verifiedFilePath = targetPath;
       return this._emit({
         phase: 'downloaded',
@@ -705,6 +707,22 @@ class DesktopUpdater {
     }
   }
 
+  _cleanupStaleDownloads(keepFileName) {
+    if (!this.downloadDir) return;
+    const installerSuffixes = ['.dmg', '.exe', '.zip', '.part'];
+    try {
+      for (const entry of fs.readdirSync(this.downloadDir)) {
+        if (entry === keepFileName) continue;
+        const lower = entry.toLowerCase();
+        if (!installerSuffixes.some((ext) => lower.endsWith(ext))) continue;
+        if (!lower.includes('yanxu') && !lower.endsWith('.part')) continue;
+        safeUnlink(path.join(this.downloadDir, entry));
+      }
+    } catch {
+      /* best-effort cleanup */
+    }
+  }
+
   cancelDownload() {
     if (this._activeAbort) {
       this._activeAbort.abort();
@@ -724,7 +742,11 @@ class DesktopUpdater {
       await this.stopEngine();
       const err = await this.openPath(filePath);
       if (err) {
-        return { kind: 'failed', message: `无法启动安装程序：${err}` };
+        await this.startEngine();
+        return {
+          kind: 'failed',
+          message: `无法启动安装程序：${err}。已尝试重启本地引擎，请稍后手动运行安装包。`,
+        };
       }
       this.quitApp();
       return { kind: 'launched' };

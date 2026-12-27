@@ -4,8 +4,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
+  PREFERRED_PORTS,
   classifyHealth,
   findFreePort,
+  findPreferredFreePort,
   originFor,
   waitForHealthy,
 } = require('../src/ports');
@@ -39,6 +41,29 @@ test('findFreePort returns a usable loopback port', async () => {
   const port = await findFreePort();
   assert.equal(typeof port, 'number');
   assert.ok(port > 0 && port < 65536);
+});
+
+test('findPreferredFreePort picks the first available preferred port and falls back to ephemeral port 0', async () => {
+  assert.deepEqual(PREFERRED_PORTS, [47865, 47866, 47867, 47868, 47869]);
+  const net = require('node:net');
+  const blocker = net.createServer();
+  await new Promise((resolve) => blocker.listen({ port: 0, host: '127.0.0.1' }, resolve));
+  const blockedPort = blocker.address().port;
+  const fallbackProbe = net.createServer();
+  await new Promise((resolve) => fallbackProbe.listen({ port: 0, host: '127.0.0.1' }, resolve));
+  const openPort = fallbackProbe.address().port;
+  await new Promise((resolve) => fallbackProbe.close(resolve));
+
+  try {
+    const chosen = await findPreferredFreePort({ preferredPorts: [blockedPort, openPort] });
+    assert.equal(chosen, openPort);
+
+    const ephemeral = await findPreferredFreePort({ preferredPorts: [blockedPort] });
+    assert.equal(typeof ephemeral, 'number');
+    assert.ok(ephemeral > 0 && ephemeral !== blockedPort);
+  } finally {
+    await new Promise((resolve) => blocker.close(resolve));
+  }
 });
 
 test('healthy is only reported after the server answers', async () => {

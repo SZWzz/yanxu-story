@@ -155,9 +155,9 @@ describe('AgentsWorkspace L1/L2/L3 drill-down', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存模型设置' }));
     await waitFor(() => expect(screen.getByText('已更新模型供应商与模型。')).toBeTruthy());
 
-    // Back to L2 -> L3 记忆
+    // Back to L2 -> L3 智能体私人笔记
     fireEvent.click(screen.getByRole('button', { name: '连续性审校员' }));
-    fireEvent.click(screen.getByRole('button', { name: /记忆/ }));
+    fireEvent.click(screen.getByRole('button', { name: /智能体私人笔记/ }));
     expect(await screen.findByDisplayValue('私有笔记')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('新增长期记忆'), { target: { value: '时间线必须按时辰核对' } });
     fireEvent.click(screen.getByRole('button', { name: '添加' }));
@@ -410,5 +410,62 @@ describe('AgentsWorkspace L1/L2/L3 drill-down', () => {
     expect(mdBox.value).toContain('写好长篇正文');
     fireEvent.click(screen.getByRole('button', { name: '保存 SOUL.md' }));
     await waitFor(() => expect(screen.getByText('已保存指令并同步 SOUL.md。')).toBeTruthy());
+  });
+
+  it('aligns approval mode labels and copy with AuthorizationModeControl and states narrowing ceiling', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/simulations/agents')) {
+          return jsonResponse({
+            project_id: 'proj-1',
+            agents: [{
+              project_id: 'proj-1',
+              agent_id: 'ag_1',
+              name: '保守审校员',
+              role_kind: 'analyst',
+              avatar_color: 'green',
+              response_style: 'default',
+              entity_id: '',
+              persona_prompt: '',
+              model: '',
+              provider_route: '',
+              approval_mode: 'ask',
+              allowed_tools: [],
+              max_requests: 8,
+              max_output_tokens: null,
+              max_consecutive_turns: 3,
+              verifier_id: '',
+              created_at: 1,
+              updated_at: 1,
+            }],
+          });
+        }
+        if (url.endsWith('/simulations/providers')) {
+          return jsonResponse({ project_id: 'proj-1', default_provider: '', default_model: '', providers: [] });
+        }
+        if (url.endsWith('/simulations/capabilities')) {
+          return jsonResponse({ project_id: 'proj-1', tools: [], styles: [], approval_modes: [], avatar_colors: [] });
+        }
+        if (url.includes('/entities')) return jsonResponse({ entities: [] });
+        if (url.includes('/settings/skills')) return jsonResponse({ catalog: { skills: [] } });
+        if (url.endsWith('/plugins')) return jsonResponse({ plugins: [] });
+        if (url.includes('/model-settings')) return jsonResponse({ settings: { provider: '', model: '' } });
+        return jsonResponse({});
+      }),
+    );
+
+    render(<AgentsWorkspace projectId="proj-1" projectName="长安夜雪" onChatWithAgent={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: /保守审校员/ }));
+    expect(screen.getAllByText('请求批准').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: /行动前询问|授权模式/ }));
+
+    expect(await screen.findByText('智能体授权只收窄、不突破当前会话上限。')).toBeTruthy();
+    expect(screen.getByText('普通写入前先请求你批准；高风险操作始终单独确认。')).toBeTruthy();
+    expect(screen.getByText('帮我批准')).toBeTruthy();
+    expect(screen.getByText('新任务默认使用此模式：普通故事资料修改直接写入，高风险操作仍会请求批准。')).toBeTruthy();
+    expect(screen.getByText('完全访问权限')).toBeTruthy();
+    expect(screen.getByText('允许直接使用全部已注册工具，仍受 Yanxu Story 安全边界约束。')).toBeTruthy();
   });
 });

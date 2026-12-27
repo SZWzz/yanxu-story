@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../services/story', async () => {
@@ -91,6 +91,8 @@ describe('EntityResourceLedger', () => {
     expect(screen.getByText('已耗尽')).toBeTruthy();
     const proposalBox = screen.getByTestId('resource-pending-proposals');
     expect(proposalBox.textContent).toContain('半枚青铜印信');
+    expect(proposalBox.textContent).not.toContain('story_changeset');
+    expect(proposalBox.textContent).toContain('正典变更提案');
 
     fireEvent.click(screen.getByRole('button', { name: '确认入账并生成 Commit' }));
 
@@ -98,5 +100,29 @@ describe('EntityResourceLedger', () => {
       expect(acceptStoryChangesetProposal).toHaveBeenCalledWith('alpha', 'prop_res_1');
     });
     expect(recordEntityResourceDelta).not.toHaveBeenCalled();
+  });
+
+  it('surfaces fetch errors visibly with a retry button instead of swallowing them', async () => {
+    vi.mocked(fetchEntityResources)
+      .mockResolvedValueOnce({ kind: 'failed', detail: '数据库连接中断' })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        ledger: {
+          project_id: 'alpha',
+          entity_id: 'ent_shen',
+          up_to_chapter_id: null,
+          cutoff_chapter_order: 1,
+          items: [],
+          pending_proposals: [],
+        },
+      });
+
+    render(<EntityResourceLedger projectId="alpha" entityId="ent_shen" entityName="沈青" />);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('数据库连接中断');
+    fireEvent.click(within(alert).getByRole('button', { name: '重新读取' }));
+    await waitFor(() => expect(fetchEntityResources).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('尚未登记随身物品、伤病或消耗品状态。')).toBeTruthy();
   });
 });

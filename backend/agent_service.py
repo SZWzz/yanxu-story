@@ -5059,6 +5059,8 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 if value is not None and key != "_authorization_mode_guidance"
             )
             instruction_text = "\n\n".join(part for part in instruction_parts if part)
+        from .agent_harness import canonical_instructions_for_fingerprint
+
         return as_record(
             checkpoint_from_pause(
                 run_id=run_id,
@@ -5070,8 +5072,12 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 registry=registry,
                 instructions_fingerprint=(
                     str(context.context_snapshot.get("instructions_fingerprint") or "")
-                    or (fingerprint_value(instruction_text) if instruction_text else "")
-                    or fingerprint_value(instructions_for(stable_context))
+                    or (
+                        fingerprint_value(canonical_instructions_for_fingerprint(instruction_text))
+                        if instruction_text
+                        else ""
+                    )
+                    or fingerprint_value(canonical_instructions_for_fingerprint(instructions_for(stable_context)))
                 ),
                 exposure_manifest=exposure_manifest,
                 outcome_status=outcome_status,
@@ -6313,7 +6319,9 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         from .agent_environment import (
             DEFAULT_AGENT_ENV_ID,
             AgentEnvironment,
+            apply_history_window,
             build_agent_runtime_overlay,
+            filter_visible_tools_for_agent,
             resolve_endpoint_for_agent,
         )
         session_ctx = session.get("context") if isinstance(session, Mapping) else None
@@ -6363,8 +6371,21 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             if agent_approval in {"ask", "auto", "full"}:
                 mode_rank = {"ask": 0, "auto": 1, "full": 2}
                 session_mode = normalize_authorization_mode(context.authorization_mode)
-                if mode_rank[agent_approval] <= mode_rank.get(session_mode, 0):
-                    context = replace(context, authorization_mode=agent_approval)
+                effective_mode = (
+                    agent_approval
+                    if mode_rank[agent_approval] <= mode_rank.get(session_mode, 0)
+                    else session_mode
+                )
+                context = replace(
+                    context,
+                    authorization_mode=effective_mode,
+                    authorization_mode_ceiling=agent_approval,
+                )
+        is_default_active_agent = bool(
+            active_agent_record is None
+            or active_agent_record.get("is_default")
+            or not custom_agent_id
+        )
         registry = self.registry_factory()
         visible_tool_names = frozenset(
             definition.name
@@ -6376,6 +6397,22 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 and normalize_authorization_mode(context.authorization_mode) == "full"
             )
         )
+        if active_agent_record is not None and not is_default_active_agent:
+            raw_allowed_tools = active_agent_record.get("allowed_tools")
+            if isinstance(raw_allowed_tools, Sequence) and not isinstance(raw_allowed_tools, (str, bytes)):
+                visible_tool_names = filter_visible_tools_for_agent(
+                    visible_tool_names,
+                    raw_allowed_tools,
+                    is_default=False,
+                )
+            raw_ctx_policy = active_agent_record.get("context_policy")
+            if isinstance(raw_ctx_policy, Mapping) and raw_ctx_policy.get("history_window") is not None:
+                try:
+                    window_limit = max(4, min(80, int(raw_ctx_policy.get("history_window") or 0)))
+                except (TypeError, ValueError):
+                    window_limit = 0
+                if window_limit > 0:
+                    history = apply_history_window(history, window_limit)
         context = replace(
             context,
             available_tool_names=visible_tool_names,

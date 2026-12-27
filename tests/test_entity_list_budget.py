@@ -85,3 +85,20 @@ def test_a_truncated_summary_is_still_a_prefix(tmp_path):
     listed = str(row.get("summary") or "")
     full = str(detail.get("summary") or "")
     assert full.startswith(listed), "列表的摘要不是全文的前缀"
+
+
+def test_list_entities_escapes_sql_like_wildcards(tmp_path):
+    """查询里的 %、_ 与 \\ 必须按字面量匹配，不能变成 SQL LIKE 通配符。"""
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    store.create_project(project_id="alpha", name="通配符转义")
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    store.create_entity(kind="character", name="100%纯度", summary="字面百分号")
+    store.create_entity(kind="character", name="1000纯度", summary="不是百分号")
+    store.create_entity(kind="character", name="a_b", summary="字面下划线")
+    store.create_entity(kind="character", name="axb", summary="不是下划线")
+    store.create_entity(kind="character", name=r"c\d", summary="字面反斜杠")
+
+    assert [row["name"] for row in store.list_entities(query="100%")] == ["100%纯度"]
+    assert [row["name"] for row in store.list_entities(query="a_b")] == ["a_b"]
+    assert [row["name"] for row in store.list_entities(query=r"c\d")] == [r"c\d"]

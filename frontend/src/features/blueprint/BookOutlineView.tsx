@@ -141,9 +141,28 @@ export function BookOutlineView({
                     <p className="mt-2 text-ui text-ink-2">本章目的：{chapter.purpose}</p>
                   ) : null}
                   {chapter.outline.length > 0 ? (
-                    <ol className="mt-2 list-decimal space-y-1 pl-5 text-ui text-ink">
-                      {chapter.outline.map((beat) => <li key={beat.id}>{beat.text}</li>)}
-                    </ol>
+                    <>
+                      <ol className="mt-2 list-decimal space-y-1 pl-5 text-ui text-ink">
+                        {chapter.outline.map((beat) => <li key={beat.id}>{beat.text}</li>)}
+                      </ol>
+                      {chapter.scene_beats?.length ? (
+                        <p className="mt-2 text-meta text-ink-3">
+                          另含 {chapter.scene_beats.length} 个场景节拍：{chapter.scene_beats.map((b) => b.title || b.beat_kind).join('、')}
+                        </p>
+                      ) : null}
+                    </>
+                  ) : chapter.scene_beats?.length ? (
+                    <div className="mt-2 space-y-1">
+                      <p className="text-meta text-ink-3">共 {chapter.scene_beats.length} 个场景节拍（提纲未填，已展示节拍预览）：</p>
+                      <ol className="list-decimal space-y-1 pl-5 text-ui text-ink">
+                        {chapter.scene_beats.map((beat) => (
+                          <li key={beat.id}>
+                            {beat.title || beat.beat_kind}
+                            {beat.subtext ? ` — ${beat.subtext}` : ''}
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
                   ) : (
                     <p className="mt-2 text-ui text-ink-3">本章大纲未填写。</p>
                   )}

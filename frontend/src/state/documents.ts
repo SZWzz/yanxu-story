@@ -19,6 +19,8 @@ export interface DocumentDescriptor {
   path: string;
   content: string;
   fingerprint: string;
+  /** True when the backend truncated content at the 2MB safety cap. */
+  truncated?: boolean;
 }
 
 export interface EvidenceSelection {
@@ -33,12 +35,15 @@ export interface OpenPathRequest {
   path: string;
   token: number;
   selection?: EvidenceSelection;
+  /** Target 1-based line number when jumping from search results. */
+  line?: number;
 }
 
 export interface EditorSelectionRequest {
   documentId: string;
   start: number;
   end: number;
+  line?: number;
   token: number;
 }
 
@@ -105,6 +110,12 @@ export interface RemoteVersion {
   fingerprint: string;
 }
 
+export interface RemoteConflict {
+  documentId: string;
+  path: string;
+  remote: RemoteVersion;
+}
+
 /**
  * The minimal change the editor should apply for a settled promotion. The component only
  * applies it when the document still equals `beforeText`, confirms silently when it
@@ -159,6 +170,9 @@ interface DocumentsState {
   saveStates: Record<string, SaveState>;
   /** A server version parked for comparison; null once the author decides. */
   remoteVersions: Record<string, RemoteVersion | null>;
+  /** Per-document conflicts so switching tabs never leaks another tab's alert. */
+  conflictsById: Record<string, RemoteConflict>;
+  /** Derived backward-compatible selector for single-conflict consumers. */
   conflictFor: string | null;
   /** A pending "show me this path" ask from another panel; the token makes a repeat fire again. */
   openRequest: OpenPathRequest | null;
@@ -185,9 +199,9 @@ interface DocumentsState {
    * "open the document that holds this setting"). Only the dock consumes it — opening a
    * document has one owner, so a request cannot grow a second load/recovery path.
    */
-  requestOpenPath: (path: string, selection?: EvidenceSelection) => void;
+  requestOpenPath: (path: string, target?: EvidenceSelection | { line: number }) => void;
   clearOpenRequest: (token: number) => void;
-  requestEditorSelection: (documentId: string, range: { start: number; end: number }, token: number) => void;
+  requestEditorSelection: (documentId: string, range: { start: number; end: number; line?: number }, token: number) => void;
   clearEditorSelectionRequest: (documentId: string, token: number) => void;
   setActive: (documentId: string) => void;
   /**
@@ -230,14 +244,20 @@ interface DocumentsState {
     documentId: string,
     remote: RemoteVersion,
   ) => 'applied' | 'conflict';
-  acceptRemoteVersion: () => void;
-  keepLocalVersion: () => void;
+  acceptRemoteVersion: (documentId?: string) => void;
+  keepLocalVersion: (documentId?: string) => void;
+  /** Syncs a renamed/moved file or folder prefix into already-open tabs. */
+  syncPathChange: (oldPath: string, newPath: string) => void;
+  /** Marks any open tab matching a trashed file or folder prefix as blocked. */
+  markRemoteDeleted: (path: string) => void;
   setSaveState: (documentId: string, patch: SaveStatePatch) => void;
   /** Our own write moved the file: re-point the fork without touching the buffer. */
   rebaseVersion: (documentId: string, fingerprint: string) => void;
   proposeRecovery: (documentId: string, draft: string, savedAt: string) => void;
   acceptRecovery: () => void;
   dismissRecovery: () => void;
+  /** Inserts text into the active writable document's draft buffer (never auto-saves). */
+  insertTextIntoActiveDocument: (text: string) => { kind: 'inserted'; path: string } | { kind: 'no-document' | 'read-only' };
 }
 
 function isDirty(draft: string, baseContent: string): boolean {
@@ -285,12 +305,32 @@ function withDraftChange(document: DocumentDraft, draft: string, edit?: Document
   };
 }
 
+function nextConflictFor(
+  conflictsById: Record<string, RemoteConflict>,
+  activeDocumentId: string | null,
+): string | null {
+  if (activeDocumentId && conflictsById[activeDocumentId]) return activeDocumentId;
+  const ids = Object.keys(conflictsById);
+  return ids.length ? ids[0] : null;
+}
+
+function rewritePathPrefix(path: string, oldPath: string, newPath: string): string | null {
+  if (path === oldPath) return newPath;
+  const prefix = oldPath.endsWith('/') ? oldPath : `${oldPath}/`;
+  if (path.startsWith(prefix)) {
+    const base = newPath.endsWith('/') ? newPath : `${newPath}/`;
+    return `${base}${path.slice(prefix.length)}`;
+  }
+  return null;
+}
+
 const base = create<DocumentsState>()((set, get) => ({
   openDocuments: [],
   activeDocumentId: null,
   recoveryPrompt: null,
   saveStates: {},
   remoteVersions: {},
+  conflictsById: {},
   conflictFor: null,
   openRequest: null,
   openRequestSequence: 0,
@@ -307,6 +347,7 @@ const base = create<DocumentsState>()((set, get) => ({
       recoveryPrompt: null,
       saveStates: {},
       remoteVersions: {},
+      conflictsById: {},
       conflictFor: null,
       openRequest: null,
       openRequestSequence: 0,
@@ -317,12 +358,19 @@ const base = create<DocumentsState>()((set, get) => ({
       syncHolds: {},
     }),
 
-  requestOpenPath: (path, selection) =>
+  requestOpenPath: (path, target) =>
     set((state) => {
       const token = state.openRequestSequence + 1;
+      const line = target && 'line' in target ? target.line : undefined;
+      const selection = target && !('line' in target) ? target : undefined;
       return {
         openRequestSequence: token,
-        openRequest: { path, token, ...(selection ? { selection } : {}) },
+        openRequest: {
+          path,
+          token,
+          ...(selection ? { selection } : {}),
+          ...(line !== undefined ? { line } : {}),
+        },
       };
     }),
 
@@ -355,6 +403,7 @@ const base = create<DocumentsState>()((set, get) => ({
       baseContent: descriptor.content,
       baseFingerprint: descriptor.fingerprint,
       dirty: false,
+      truncated: descriptor.truncated === true,
       selection: null,
       scrollTop: 0,
       revision: 0,
@@ -368,7 +417,10 @@ const base = create<DocumentsState>()((set, get) => ({
 
   setActive: (documentId) => {
     if (!get().openDocuments.some((document) => document.documentId === documentId)) return;
-    set({ activeDocumentId: documentId });
+    set({
+      activeDocumentId: documentId,
+      conflictFor: nextConflictFor(get().conflictsById, documentId),
+    });
   },
 
   updateDraft: (documentId, draft, edit) =>
@@ -510,14 +562,7 @@ const base = create<DocumentsState>()((set, get) => ({
     delete saveStates[documentId];
     const remoteVersions = { ...get().remoteVersions };
     delete remoteVersions[documentId];
-    set({
-      saveStates,
-      remoteVersions,
-      editorEditRequests: withoutKey(get().editorEditRequests, documentId),
-      appliedPromotionIds: withoutKey(get().appliedPromotionIds, documentId),
-      syncHolds: withoutKey(get().syncHolds, documentId),
-      conflictFor: get().conflictFor === documentId ? null : get().conflictFor,
-    });
+    const conflictsById = withoutKey(get().conflictsById, documentId);
     const remaining = get().openDocuments.filter(
       (document) => document.documentId !== documentId,
     );
@@ -525,7 +570,17 @@ const base = create<DocumentsState>()((set, get) => ({
       get().activeDocumentId === documentId
         ? (remaining[remaining.length - 1]?.documentId ?? null)
         : get().activeDocumentId;
-    set({ openDocuments: remaining, activeDocumentId });
+    set({
+      saveStates,
+      remoteVersions,
+      conflictsById,
+      editorEditRequests: withoutKey(get().editorEditRequests, documentId),
+      appliedPromotionIds: withoutKey(get().appliedPromotionIds, documentId),
+      syncHolds: withoutKey(get().syncHolds, documentId),
+      conflictFor: nextConflictFor(conflictsById, activeDocumentId),
+      openDocuments: remaining,
+      activeDocumentId,
+    });
     if (get().recoveryPrompt?.documentId === documentId) set({ recoveryPrompt: null });
     return 'closed';
   },
@@ -583,27 +638,68 @@ const base = create<DocumentsState>()((set, get) => ({
 
   dismissRecovery: () => set({ recoveryPrompt: null }),
 
+  insertTextIntoActiveDocument: (text) => {
+    const activeId = get().activeDocumentId;
+    const doc = activeId ? get().openDocuments.find((item) => item.documentId === activeId) : undefined;
+    if (!doc) return { kind: 'no-document' };
+    if (doc.truncated) return { kind: 'read-only' };
+    const selection = doc.selection;
+    let nextDraft: string;
+    let nextCursor: number;
+    if (selection && selection.end >= selection.start && selection.end <= doc.draft.length) {
+      nextDraft = doc.draft.slice(0, selection.start) + text + doc.draft.slice(selection.end);
+      nextCursor = selection.start + text.length;
+    } else {
+      const separator = doc.draft.length === 0 || doc.draft.endsWith('\n\n') ? '' : doc.draft.endsWith('\n') ? '\n' : '\n\n';
+      nextDraft = `${doc.draft}${separator}${text}`;
+      nextCursor = nextDraft.length;
+    }
+    set({
+      openDocuments: get().openDocuments.map((item) =>
+        item.documentId === doc.documentId
+          ? { ...withDraftChange(item, nextDraft), selection: { start: nextCursor, end: nextCursor } }
+          : item,
+      ),
+    });
+    return { kind: 'inserted', path: doc.path };
+  },
+
   noteRemoteVersion: (documentId, remote) => {
     const outcome = get().applyServerVersion(documentId, remote.content, remote.fingerprint);
     if (outcome === 'applied') {
+      const conflictsById = withoutKey(get().conflictsById, documentId);
       set({
         remoteVersions: { ...get().remoteVersions, [documentId]: null },
-        conflictFor: get().conflictFor === documentId ? null : get().conflictFor,
+        conflictsById,
+        conflictFor: nextConflictFor(conflictsById, get().activeDocumentId),
       });
       return 'applied';
     }
+    const target = get().openDocuments.find((document) => document.documentId === documentId);
+    const conflictsById: Record<string, RemoteConflict> = {
+      ...get().conflictsById,
+      [documentId]: {
+        documentId,
+        path: target?.path ?? documentId,
+        remote,
+      },
+    };
     // Dirty: the author's text wins until they say otherwise (§5.1).
     set({
       remoteVersions: { ...get().remoteVersions, [documentId]: remote },
+      conflictsById,
       conflictFor: documentId,
     });
     return 'conflict';
   },
 
-  acceptRemoteVersion: () => {
-    const documentId = get().conflictFor;
-    const remote = documentId ? get().remoteVersions[documentId] : null;
+  acceptRemoteVersion: (targetDocumentId) => {
+    const documentId = targetDocumentId ?? get().conflictFor;
+    const remote = documentId
+      ? get().conflictsById[documentId]?.remote ?? get().remoteVersions[documentId]
+      : null;
     if (!documentId || !remote) return;
+    const conflictsById = withoutKey(get().conflictsById, documentId);
     set({
       openDocuments: get().openDocuments.map((document) =>
         document.documentId === documentId
@@ -620,13 +716,15 @@ const base = create<DocumentsState>()((set, get) => ({
           : document,
       ),
       remoteVersions: { ...get().remoteVersions, [documentId]: null },
-      conflictFor: null,
+      conflictsById,
+      conflictFor: nextConflictFor(conflictsById, get().activeDocumentId),
     });
   },
 
-  keepLocalVersion: () => {
-    const documentId = get().conflictFor;
+  keepLocalVersion: (targetDocumentId) => {
+    const documentId = targetDocumentId ?? get().conflictFor;
     if (!documentId) return;
+    const conflictsById = withoutKey(get().conflictsById, documentId);
     set({
       // The local text stays, and the version it may be written against is now
       // unknown on purpose: the next save has to be preceded by a fresh read.
@@ -634,8 +732,44 @@ const base = create<DocumentsState>()((set, get) => ({
         document.documentId === documentId ? { ...document, baseFingerprint: null } : document,
       ),
       remoteVersions: { ...get().remoteVersions, [documentId]: null },
-      conflictFor: null,
+      conflictsById,
+      conflictFor: nextConflictFor(conflictsById, get().activeDocumentId),
     });
+  },
+
+  syncPathChange: (oldPath, newPath) => {
+    if (!oldPath || oldPath === newPath) return;
+    let changed = false;
+    const openDocuments = get().openDocuments.map((document) => {
+      const nextPath = rewritePathPrefix(document.path, oldPath, newPath);
+      if (nextPath === null) return document;
+      changed = true;
+      return { ...document, path: nextPath };
+    });
+    if (!changed) return;
+    const conflictsById: Record<string, RemoteConflict> = {};
+    for (const [id, entry] of Object.entries(get().conflictsById)) {
+      const nextPath = rewritePathPrefix(entry.path, oldPath, newPath);
+      conflictsById[id] = nextPath !== null ? { ...entry, path: nextPath } : entry;
+    }
+    set({ openDocuments, conflictsById });
+  },
+
+  markRemoteDeleted: (targetPath) => {
+    if (!targetPath) return;
+    const nextSaveStates = { ...get().saveStates };
+    let changed = false;
+    for (const document of get().openDocuments) {
+      if (rewritePathPrefix(document.path, targetPath, targetPath) === null) continue;
+      nextSaveStates[document.documentId] = {
+        phase: 'blocked',
+        detail: 'remote-trashed',
+        attempt: 0,
+        savedAt: null,
+      };
+      changed = true;
+    }
+    if (changed) set({ saveStates: nextSaveStates });
   },
 
   rebaseVersion: (documentId, fingerprint) => {

@@ -91,4 +91,53 @@ describe('draft recovery mirror', () => {
     const record = await recoveryStore.load('alpha', 'd1');
     expect(record?.draft).toBe('已改动文本');
   });
+
+  it('clears cached IndexedDB open promise after failure so a later call retries (W2A-T6)', async () => {
+    vi.useRealTimers();
+    const originalIndexedDB = globalThis.indexedDB;
+    let calls = 0;
+    const fakeOpen = () => {
+      calls += 1;
+      const req = {
+        result: {
+          objectStoreNames: { contains: () => true },
+          transaction: () => ({
+            objectStore: () => ({
+              index: () => ({
+                getAll: () => {
+                  const r = { result: [], onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
+                  queueMicrotask(() => r.onsuccess?.());
+                  return r;
+                },
+              }),
+            }),
+          }),
+        },
+        error: new Error('blocked'),
+        onsuccess: null as null | (() => void),
+        onerror: null as null | (() => void),
+        onupgradeneeded: null as null | (() => void),
+        onblocked: null as null | (() => void),
+      };
+      queueMicrotask(() => {
+        if (calls === 1) req.onerror?.();
+        else req.onsuccess?.();
+      });
+      return req;
+    };
+    Object.defineProperty(globalThis, 'indexedDB', {
+      configurable: true,
+      value: { open: fakeOpen },
+    });
+    try {
+      vi.resetModules();
+      const mod = await import('../services/recovery');
+      await expect(mod.recoveryStore.list('alpha')).rejects.toThrow('blocked');
+      const retryResult = await mod.recoveryStore.list('alpha');
+      expect(retryResult).toEqual([]);
+      expect(calls).toBe(2);
+    } finally {
+      Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: originalIndexedDB });
+    }
+  });
 });

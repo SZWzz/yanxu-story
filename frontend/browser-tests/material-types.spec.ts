@@ -74,9 +74,7 @@ test('建自定义类型、用它建条目、再按它筛选：服务端读回 t
   await expect(search).toBeVisible();
   await search.fill(name);
 
-  await page.getByRole('button', { name: '筛选', exact: true }).click();
-  const filter = page.getByRole('button', { name: /按资料类型筛选/ });
-  await chooseProjectOption(page, filter, label);
+  await page.getByRole('navigation', { name: '资料类型' }).getByRole('button', { name: label, exact: true }).click();
 
   await expect(page.locator('[data-material-row]')).toHaveCount(1);
   await expect(page.locator('[data-material-row]').first()).toContainText(name);
@@ -133,9 +131,7 @@ test('给类型挑图标与颜色：列表行画出来，服务端投影也带�
   await search.fill(name);
   // 按类型筛一下：行改由服务端筛过的投影来画（也就是作者真正会走的路径）。
   await page.getByRole('button', { name: '返回资料库', exact: true }).click();
-  await page.getByRole('button', { name: '筛选', exact: true }).click();
-  const filter = page.getByRole('button', { name: /按资料类型筛选/ });
-  await chooseProjectOption(page, filter, label);
+  await page.getByRole('navigation', { name: '资料类型' }).getByRole('button', { name: label, exact: true }).click();
 
   const row = page.locator('[data-material-row]').filter({ hasText: name }).first();
   await expect(row).toBeVisible();

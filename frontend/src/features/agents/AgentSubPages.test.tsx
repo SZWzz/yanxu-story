@@ -87,4 +87,15 @@ describe('AgentSubPages error and race guards', () => {
       expect(onNotice).toHaveBeenCalledWith(expect.stringContaining('清空失败'));
     });
   });
+
+  it('hides the no-op working.md editor for the default writer agent and explains project story memory (W2D-T6)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json({ project_id: 'proj-1', agent_id: 'default', working_md: '', facts: [] })),
+    );
+    render(<AgentMemorySubPage projectId="proj-1" agentId="default" isDefault onNotice={vi.fn()} />);
+
+    expect(await screen.findByRole('heading', { name: '使用项目故事记忆' })).toBeTruthy();
+    expect(screen.queryByLabelText('独立工作记忆')).toBeNull();
+  });
 });

@@ -217,10 +217,14 @@ test('M02-A 左侧故事/交付入口在折叠轨道和窄屏抽屉中可达且�
 
   await page.setViewportSize({ width: 1024, height: 768 });
   const expandBefore = navRail.getByRole('button', { name: '展开任务侧栏' });
+  const collapseBefore = navRail.getByRole('button', { name: '折叠任务侧栏' });
+  // The responsive layout store updates after the resize event; wait for either
+  // rail state before branching so the click never races the re-render.
+  await expect.poll(async () => (await expandBefore.isVisible()) || (await collapseBefore.isVisible())).toBe(true);
   if (await expandBefore.isVisible()) {
     await expect(navRail).toHaveAttribute('data-rail-compact', 'true');
   } else {
-    await navRail.getByRole('button', { name: '折叠任务侧栏' }).click();
+    await collapseBefore.click();
   }
   await page.waitForTimeout(250);
   const collapsedRail = await navRail.boundingBox();

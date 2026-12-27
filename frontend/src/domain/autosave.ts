@@ -204,6 +204,7 @@ export function planWriteResult(
   if (outcome.kind === 'reconciled') {
     if (outcome.status === 'applied') {
       const snapshot = state.inFlight ?? state.queued;
+      const cleanMatch = Boolean(snapshot && view.draft === snapshot.content);
       return {
         ...base,
         next: {
@@ -214,10 +215,10 @@ export function planWriteResult(
           attempts: 0,
           nextAttemptAt: null,
         },
-        markSaved:
-          snapshot && view.draft === snapshot.content
-            ? { fingerprint: outcome.fingerprint ?? '', content: snapshot.content }
-            : null,
+        markSaved: cleanMatch
+          ? { fingerprint: outcome.fingerprint ?? '', content: snapshot!.content }
+          : null,
+        rebasedFingerprint: !cleanMatch ? (outcome.fingerprint ?? null) : null,
         note: 'reconciled-applied',
       };
     }
@@ -270,7 +271,14 @@ export function planWriteResult(
     // they compare and decide, so the loop stops with the draft intact.
     return {
       ...base,
-      next: { ...state, status: 'conflict' },
+      next: {
+        ...state,
+        inFlight: null,
+        queued: null,
+        status: 'conflict',
+        attempts: 0,
+        nextAttemptAt: null,
+      },
       stop: true,
       note: 'conflict',
     };

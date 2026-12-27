@@ -1,7 +1,11 @@
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ApprovalItem, approvalPreviewText } from './ApprovalCard';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe('approval preview text', () => {
   it('shows why a skill is being proposed', () => {
@@ -65,5 +69,79 @@ describe('approval preview text', () => {
     );
 
     expect(screen.getByRole('heading', { name: '允许 Agent 安装 Agent 技能「demo-skill」吗？' })).toBeTruthy();
+  });
+
+  it('ticks expiration countdown every second and disables approve/reject once expired', () => {
+    vi.useFakeTimers();
+    const base = Date.parse('2026-12-27T12:00:00Z');
+    vi.setSystemTime(base);
+    const expiresAt = new Date(base + 2_000).toISOString();
+    const onAction = vi.fn();
+
+    render(
+      <ApprovalItem
+        item={{
+          interaction_id: 'int-exp',
+          tool_name: 'write_file',
+          args: { path: 'chapters/ch1.md', content: 'abc' },
+        }}
+        waitingKind="approval"
+        queueIndex={1}
+        queueTotal={1}
+        expiresAt={expiresAt}
+        onAction={onAction}
+        resolvingInteractionId={null}
+        interactionErrors={{}}
+        interactionResults={{}}
+      />,
+    );
+
+    expect(screen.getByTestId('interaction-expires').textContent).toBe('2 秒后过期');
+    expect((screen.getByRole('button', { name: '批准' }) as HTMLButtonElement).disabled).toBe(false);
+
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(screen.getByTestId('interaction-expires').textContent).toBe('1 秒后过期');
+
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(screen.getByText('此审批已过期')).toBeTruthy();
+    expect((screen.getByRole('button', { name: '批准' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '拒绝' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '批准' }));
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it('formats nested object and array restArgs without [object Object] or raw JSON', () => {
+    render(
+      <ApprovalItem
+        item={{
+          interaction_id: 'int-args',
+          tool_name: 'write_material_change',
+          args: {
+            tags: ['悬疑', '港口'],
+            meta: { priority: 'high', confirmed: true },
+          },
+        }}
+        waitingKind="approval"
+        queueIndex={1}
+        queueTotal={1}
+        expiresAt={null}
+        onAction={vi.fn()}
+        resolvingInteractionId={null}
+        interactionErrors={{}}
+        interactionResults={{}}
+      />,
+    );
+
+    const details = screen.getByText('技术详情').closest('details')!;
+    const text = details.textContent ?? '';
+    expect(text).not.toContain('[object Object]');
+    expect(text).not.toContain('{"priority"');
+    expect(text).toContain('悬疑');
+    expect(text).toContain('港口');
+    expect(text).toContain('是');
   });
 });

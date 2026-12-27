@@ -18,25 +18,75 @@ export function ReplaceDialog({
 }: {
   projectId: string;
   onClose: () => void;
-  onReplaced?: () => void;
+  onReplaced?: (report: ReplaceReport) => void;
 }) {
   const [find, setFind] = useState('');
   const [replace, setReplace] = useState('');
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [useRegex, setUseRegex] = useState(false);
+  const [excludedPaths, setExcludedPaths] = useState<Set<string>>(() => new Set());
+  const [expandedFiles, setExpandedFiles] = useState<Set<string>>(() => new Set());
   const [report, setReport] = useState<ReplaceReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
-  const canPreview = find.trim() !== '' && find !== replace && !busy;
+  const canPreview = find.trim() !== '' && (useRegex || find !== replace) && !busy;
+  const selectedPaths = report
+    ? report.files.map((file) => file.path).filter((path) => !excludedPaths.has(path))
+    : [];
+
+  const resetPreview = () => {
+    setReport(null);
+    setExcludedPaths(new Set());
+    setExpandedFiles(new Set());
+    setMessage(null);
+  };
+
+  const updateFind = (next: string) => {
+    setFind(next);
+    resetPreview();
+  };
+
+  const updateReplace = (next: string) => {
+    setReplace(next);
+    resetPreview();
+  };
+
+  const toggleFileIncluded = (path: string) => {
+    setExcludedPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  };
+
+  const toggleFileExpanded = (path: string) => {
+    setExpandedFiles((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  };
 
   const preview = async () => {
     setBusy(true);
     setMessage(null);
-    const result = await replaceInDocuments(projectId, { find, replace, dryRun: true });
+    const result = await replaceInDocuments(projectId, {
+      find,
+      replace,
+      dryRun: true,
+      ...(caseSensitive ? { caseSensitive: true } : {}),
+      ...(useRegex ? { useRegex: true } : {}),
+    });
     setBusy(false);
     if (result.kind !== 'ok') {
       setMessage(result.kind === 'failed' ? `预览失败：${result.detail}` : '需要登录。');
       return;
     }
+    setExcludedPaths(new Set());
+    setExpandedFiles(new Set());
     setReport(result.report);
     if (result.report.total_hits === 0) setMessage('没有找到匹配内容。');
   };
@@ -44,22 +94,33 @@ export function ReplaceDialog({
   const apply = async () => {
     setBusy(true);
     setMessage(null);
-    const result = await replaceInDocuments(projectId, { find, replace, dryRun: false });
+    const result = await replaceInDocuments(projectId, {
+      find,
+      replace,
+      dryRun: false,
+      ...(caseSensitive ? { caseSensitive: true } : {}),
+      ...(useRegex ? { useRegex: true } : {}),
+      ...(excludedPaths.size > 0 ? { includePaths: selectedPaths } : {}),
+    });
     setBusy(false);
     if (result.kind !== 'ok') {
       setMessage(result.kind === 'failed' ? `替换失败：${result.detail}` : '需要登录。');
       return;
     }
     setReport(result.report);
+    if (result.report.replaced_files > 0) {
+      window.dispatchEvent(new Event('storyide:word-count-changed'));
+    }
     if (result.report.status === 'partial') {
       const failure = result.report.failure;
       setMessage(
         `已替换 ${result.report.replaced_files} 篇，${failure?.path ?? '下一篇'} 失败：${failure?.detail ?? '未知原因'}。`
-        + '已写入的部分可以在文稿回收区撤销。',
+        + '已写入的部分无法通过回收区撤销，请结合项目备份核对。',
       );
+      if (result.report.replaced_files > 0) onReplaced?.(result.report);
     } else {
       setMessage(`已替换 ${result.report.replaced_files} 篇。`);
-      onReplaced?.();
+      onReplaced?.(result.report);
     }
   };
 
@@ -68,10 +129,37 @@ export function ReplaceDialog({
       <Modal.Container scroll="inside" size="md" className="max-h-[85vh] w-[92vw] max-w-xl">
         <Modal.Dialog aria-label="跨全书替换" data-testid="replace-dialog" className="flex flex-col gap-3 rounded-window bg-surface p-4 shadow-overlay">
           <h2 className="text-title font-semibold">跨全书替换</h2>
-          <p className="text-ui text-ink-2">先预览命中，再决定是否写入。写入走既有保存路径，可在回收区撤销。</p>
+          <p className="text-ui text-ink-2">先预览命中，再决定是否写入。替换将直接覆写命中文件，无法通过回收区撤销，建议先在工作区备份项目。</p>
 
-          <ProjectTextField label="查找" value={find} onChange={setFind} />
-          <ProjectTextField label="替换为" value={replace} onChange={setReplace} />
+          <ProjectTextField label="查找" value={find} onChange={updateFind} />
+          <ProjectTextField label="替换为" value={replace} onChange={updateReplace} />
+
+          <div className="flex flex-wrap items-center gap-4 text-ui text-ink-2">
+            <label className="inline-flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={caseSensitive}
+                onChange={(event) => {
+                  setCaseSensitive(event.target.checked);
+                  resetPreview();
+                }}
+                className="size-4 accent-accent"
+              />
+              <span>区分大小写</span>
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={useRegex}
+                onChange={(event) => {
+                  setUseRegex(event.target.checked);
+                  resetPreview();
+                }}
+                className="size-4 accent-accent"
+              />
+              <span>正则模式</span>
+            </label>
+          </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="quiet" disabled={!canPreview} onClick={() => void preview()}>
@@ -79,7 +167,7 @@ export function ReplaceDialog({
             </Button>
             <Button
               size="sm"
-              disabled={!canPreview || !report || report.total_hits === 0}
+              disabled={!canPreview || !report || report.total_hits === 0 || selectedPaths.length === 0}
               onClick={() => void apply()}
             >
               全部替换
@@ -91,16 +179,40 @@ export function ReplaceDialog({
 
           {report && report.files.length > 0 ? (
             <ul aria-label="命中列表" className="max-h-64 overflow-auto text-ui">
-              {report.files.map((file) => (
-                <li key={file.path} className="border-t border-line-soft py-1">
-                  <p className="font-medium">{file.path} · {file.hit_count} 处</p>
-                  <ul className="mt-1 space-y-1 text-meta text-ink-3">
-                    {file.hits.slice(0, 3).map((hit) => (
-                      <li key={hit.offset} className="break-words">第 {hit.line} 行：{hit.context}</li>
-                    ))}
-                  </ul>
-                </li>
-              ))}
+              {report.files.map((file) => {
+                const included = !excludedPaths.has(file.path);
+                const isExpanded = expandedFiles.has(file.path);
+                const visibleHits = isExpanded ? file.hits : file.hits.slice(0, 3);
+                return (
+                  <li key={file.path} className="border-t border-line-soft py-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="inline-flex min-w-0 cursor-pointer items-center gap-2 font-medium">
+                        <input
+                          type="checkbox"
+                          checked={included}
+                          onChange={() => toggleFileIncluded(file.path)}
+                          className="size-4 shrink-0 accent-accent"
+                        />
+                        <span className="truncate">{file.path} · {file.hit_count} 处</span>
+                      </label>
+                      {file.hits.length > 3 ? (
+                        <button
+                          type="button"
+                          onClick={() => toggleFileExpanded(file.path)}
+                          className="shrink-0 rounded-control px-2 py-0.5 text-meta text-accent-ink hover:bg-hover"
+                        >
+                          {isExpanded ? '收起' : `展开全部 ${file.hits.length} 处`}
+                        </button>
+                      ) : null}
+                    </div>
+                    <ul className="mt-1 space-y-1 text-meta text-ink-3">
+                      {visibleHits.map((hit) => (
+                        <li key={hit.offset} className="break-words">第 {hit.line} 行：{hit.context}</li>
+                      ))}
+                    </ul>
+                  </li>
+                );
+              })}
             </ul>
           ) : null}
         </Modal.Dialog>

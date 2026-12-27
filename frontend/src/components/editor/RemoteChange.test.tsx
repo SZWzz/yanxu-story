@@ -35,6 +35,22 @@ describe('RemoteChange', () => {
     expect(screen.getByText('你的草稿')).toBeTruthy();
     const columns = screen.getAllByText(/我写到一半|Agent 改过的正文/);
     expect(columns).toHaveLength(2);
+    expect(screen.getByTestId('draft-diff-viewer')).toBeTruthy();
+  });
+
+  it('only shows the conflict on the conflicted tab and names the document (W2A-T6)', () => {
+    conflict();
+    useDocumentsStore.getState().openDocument({
+      documentId: 'd2',
+      path: 'b.md',
+      content: '另一篇正文',
+      fingerprint: 'f9',
+    });
+    const { container, rerender } = render(<RemoteChange documentId="d2" />);
+    expect(container.textContent).toBe('');
+
+    rerender(<RemoteChange documentId="d1" />);
+    expect(screen.getByRole('alert').textContent).toContain('a.md');
   });
 
   it('accepting the server version rewrites the buffer and clears the decision', () => {

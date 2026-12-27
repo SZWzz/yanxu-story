@@ -17,7 +17,13 @@ export type ListBackupsResult =
   | { kind: 'failed'; detail: string };
 
 export type RestoreBackupResult =
-  | { kind: 'ok'; targetPath: string }
+  | {
+      kind: 'ok';
+      targetPath: string;
+      restoredProjectId: string;
+      name: string;
+      path: string;
+    }
   | { kind: 'unauthorized' }
   | { kind: 'failed'; detail: string };
 
@@ -124,13 +130,76 @@ export async function restoreProjectBackup(
   if (!response.ok) {
     return { kind: 'failed', detail: detailFrom(payload, '恢复备份失败。') };
   }
-  const body = payload as { target?: unknown; path?: unknown; restored_path?: unknown } | null;
+  const body = payload as {
+    target?: unknown;
+    path?: unknown;
+    restored_path?: unknown;
+    restored_project_id?: unknown;
+    project_id?: unknown;
+    name?: unknown;
+  } | null;
   const targetPath = typeof body?.restored_path === 'string'
     ? body.restored_path
-    : typeof body?.target === 'string'
-      ? body.target
-      : typeof body?.path === 'string'
-        ? body.path
+    : typeof body?.path === 'string'
+      ? body.path
+      : typeof body?.target === 'string'
+        ? body.target
         : targetName;
-  return { kind: 'ok', targetPath };
+  const restoredProjectId = typeof body?.restored_project_id === 'string'
+    ? body.restored_project_id
+    : typeof body?.project_id === 'string'
+      ? body.project_id
+      : '';
+  const name = typeof body?.name === 'string' && body.name.trim() ? body.name.trim() : targetName;
+  return { kind: 'ok', targetPath, restoredProjectId, name, path: targetPath };
+}
+
+export function backupDownloadUrl(projectId: string, filename: string): string {
+  const params = new URLSearchParams({ project_id: projectId, filename });
+  return `/api/projects/backups/download?${params.toString()}`;
+}
+
+export async function importProjectBackup(
+  projectId: string,
+  file: File,
+  targetName?: string,
+): Promise<RestoreBackupResult> {
+  const params = new URLSearchParams({ project_id: projectId });
+  const form = new FormData();
+  form.append('file', file);
+  if (targetName && targetName.trim()) form.append('target_name', targetName.trim());
+  let response: Response;
+  try {
+    response = await fetch(`/api/projects/backups/import?${params.toString()}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      body: form,
+    });
+  } catch {
+    return { kind: 'failed', detail: '网络不可用，无法导入备份。' };
+  }
+  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    return { kind: 'failed', detail: detailFrom(payload, '导入备份失败。') };
+  }
+  const body = payload as {
+    path?: unknown;
+    target_path?: unknown;
+    restored_project_id?: unknown;
+    project_id?: unknown;
+    name?: unknown;
+  } | null;
+  const path = typeof body?.path === 'string'
+    ? body.path
+    : typeof body?.target_path === 'string'
+      ? body.target_path
+      : '';
+  const restoredProjectId = typeof body?.restored_project_id === 'string'
+    ? body.restored_project_id
+    : typeof body?.project_id === 'string'
+      ? body.project_id
+      : '';
+  const name = typeof body?.name === 'string' && body.name.trim() ? body.name.trim() : file.name.replace(/\.zip$/i, '');
+  return { kind: 'ok', targetPath: path, restoredProjectId, name, path };
 }

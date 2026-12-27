@@ -112,4 +112,69 @@ describe('BranchSandboxPanel transparency', () => {
     fireEvent.click(screen.getByRole('button', { name: '生成平行分支对比' }));
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('没有配置可用的 Agent 模型服务'));
   });
+
+  it('restores the latest sandbox on mount and sends beats_mode (default append)', async () => {
+    const adoptPayloads: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('context-manifest')) {
+        return new Response(JSON.stringify(manifest), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('branch-sandbox/latest')) {
+        return new Response(
+          JSON.stringify({
+            sandbox: {
+              sandbox_id: 'sbx_latest',
+              project_id: 'default',
+              chapter_id: 'ch_8',
+              read_only: true,
+              generation_source: 'template',
+              model: '',
+              provider: '',
+              fallback_reason: 'author_selected_template',
+              context_manifest: manifest,
+              branches: [
+                {
+                  id: 'branch_1',
+                  title: '已保存的分支',
+                  summary: '挂载后自动恢复',
+                  status_tag: 'recommended',
+                  downstream_impact: ['保留原节拍'],
+                  consistency_risks: ['边界安全'],
+                  suggested_direction: '稳妥推进',
+                },
+              ],
+              adopted_branch_id: null,
+              created_at: '2026-12-26T00:00:00Z',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/adopt')) {
+        adoptPayloads.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            sandbox_id: 'sbx_latest',
+            branch_id: 'branch_1',
+            draft: { draft_id: 'draft_9', scope_key: 'chapter:ch_8', revision: 1, status: 'proposed' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    render(<BranchSandboxPanel projectId="default" chapterId="ch_8" defaultOpen />);
+    expect(await screen.findByText('已保存的分支')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '选定此分支生成蓝图草案' }));
+    await waitFor(() => expect(adoptPayloads).toHaveLength(1));
+    expect(adoptPayloads[0]?.beats_mode).toBe('append');
+
+    fireEvent.change(screen.getByLabelText('节拍合并方式'), { target: { value: 'replace' } });
+    fireEvent.click(screen.getByRole('button', { name: '已生成蓝图草案' }));
+    await waitFor(() => expect(adoptPayloads).toHaveLength(2));
+    expect(adoptPayloads[1]?.beats_mode).toBe('replace');
+  });
 });

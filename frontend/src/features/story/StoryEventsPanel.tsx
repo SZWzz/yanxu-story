@@ -204,12 +204,14 @@ export function StoryEventsPanel({
   };
 
   const saveEvent = async () => {
-    if (!eventForm.title.trim() || !eventForm.message.trim() || saving || events.kind !== 'ok' || needsReconcile) return;
+    if (!eventForm.title.trim() || saving || events.kind !== 'ok' || needsReconcile) return;
     const existing = editingEventId ? eventsById.get(editingEventId) : undefined;
     if (editingEventId && !existing) {
       setNotice('这条事件不在当前列表；请重新读取后再编辑。');
       return;
     }
+    const commitMessage = eventForm.message.trim()
+      || (existing ? `更新事件「${eventForm.title.trim()}」` : `新增事件「${eventForm.title.trim()}」`);
     setSaving(true);
     setNotice(null);
     const result = existing
@@ -218,13 +220,13 @@ export function StoryEventsPanel({
         summary: eventForm.summary.trim(),
         position_id: eventForm.positionId || null,
         occurrence: eventForm.occurrence,
-      }, existing.revision_id, existing.updated_at, eventForm.message.trim())
+      }, existing.revision_id, existing.updated_at, commitMessage)
       : await createStoryEvent(projectId, {
         title: eventForm.title.trim(),
         summary: eventForm.summary.trim(),
         ...(eventForm.positionId ? { positionId: eventForm.positionId } : {}),
         occurrence: eventForm.occurrence,
-      }, eventForm.message.trim());
+      }, commitMessage);
     setSaving(false);
     if (result.kind !== 'ok') {
       if (result.kind === 'unknown-outcome') setNeedsReconcile(true);
@@ -363,33 +365,44 @@ export function StoryEventsPanel({
             onChange={(summary) => setEventForm((current) => ({ ...current, summary }))}
             rows={2}
           />
-          <ProjectSelect
-            label="故事时点（故事内顺序，可选）"
-            ariaLabel="事件故事位置"
-            value={eventForm.positionId}
-            disabled={positions.kind !== 'ok'}
-            placeholder="暂不标注"
-            options={[
-              { id: '', label: '暂不标注' },
-              ...(positions.kind === 'ok' ? positions.rows.map((position) => ({ id: position.id, label: position.label })) : []),
-            ]}
-            onChange={(positionId) => setEventForm((current) => ({ ...current, positionId: positionId ?? '' }))}
-          />
-          <ProjectTextAreaField
-            label={editingEventId ? '本次事件修改说明（Story Commit）' : '本次事件提交说明（Story Commit）'}
-            ariaLabel="事件提交说明"
-            className="sm:col-span-2"
-            value={eventForm.message}
-            onChange={(message) => setEventForm((current) => ({ ...current, message }))}
-            rows={2}
-          />
+          <div className="space-y-1">
+            <ProjectSelect
+              label="故事时点（故事内顺序，可选）"
+              ariaLabel="事件故事位置"
+              value={eventForm.positionId}
+              disabled={positions.kind !== 'ok'}
+              placeholder="暂不标注"
+              options={[
+                { id: '', label: '暂不标注' },
+                ...(positions.kind === 'ok' ? positions.rows.map((position) => ({ id: position.id, label: position.label })) : []),
+              ]}
+              onChange={(positionId) => setEventForm((current) => ({ ...current, positionId: positionId ?? '' }))}
+            />
+            {positions.kind === 'ok' && positions.hasMore ? (
+              <Button size="xs" variant="ghost" disabled={loadingMorePositions} onClick={() => void loadMorePositions()}>
+                {loadingMorePositions ? '正在读取…' : '加载更多故事时点选项'}
+              </Button>
+            ) : null}
+          </div>
+          <details className="sm:col-span-2">
+            <summary className="cursor-pointer text-meta text-ink-3">自定义变更说明（可选，留空自动生成）</summary>
+            <ProjectTextAreaField
+              label={editingEventId ? '本次事件修改说明（Story Commit）' : '本次事件提交说明（Story Commit）'}
+              ariaLabel="事件提交说明"
+              className="mt-2"
+              value={eventForm.message}
+              onChange={(message) => setEventForm((current) => ({ ...current, message }))}
+              placeholder={`默认：${editingEventId ? '更新' : '新增'}事件「${eventForm.title.trim() || '未命名'}」`}
+              rows={2}
+            />
+          </details>
           {events.kind !== 'ok' ? (
             <p className="text-meta text-ink-3 sm:col-span-2">先读取同项目事件，再登记。</p>
           ) : null}
           <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
             <Button
               size="sm"
-              disabled={saving || needsReconcile || events.kind !== 'ok' || !eventForm.title.trim() || !eventForm.message.trim()}
+              disabled={saving || needsReconcile || events.kind !== 'ok' || !eventForm.title.trim()}
               onClick={() => void saveEvent()}
             >
               {saving ? '正在保存事件…' : editingEventId ? '保存事件' : '登记事件'}
@@ -495,11 +508,6 @@ export function StoryEventsPanel({
         onPageStartChange={setEventPageStart}
         onLoadMore={loadMoreEvents}
       /> : null}
-      {positions.kind === 'ok' && positions.hasMore ? (
-        <Button size="xs" variant="ghost" className="mt-2 self-start" disabled={loadingMorePositions} onClick={() => void loadMorePositions()}>
-          {loadingMorePositions ? '正在读取…' : '加载更多故事时点选项'}
-        </Button>
-      ) : null}
       {selectedEventId && !selectedEvent && events.kind === 'ok' && events.rows.length > 0 ? (
         <p role="status" className="mt-2 text-meta text-ink-3">正在读取所选事件；如果它不在已读列表，将按事件 ID 精确读取。</p>
       ) : null}

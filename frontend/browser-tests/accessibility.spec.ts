@@ -46,23 +46,22 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
       // 设计 204 的页头只有「故事资料」这一行：没有标签条。
       await expect(panel.getByRole('tablist')).toHaveCount(0);
 
+      const faceBar = panel.getByTestId('story-face-bar');
+      await expect(faceBar).toBeVisible();
       for (const face of ['资料库', '故事线', '事实'] as const) {
-        await page.getByRole('button', { name: '切换资料面' }).click();
-        const menu = page.getByRole('menu', { name: '资料面' });
-        const item = menu.getByRole('menuitem', { name: face, exact: true });
-        await expect(item).toBeVisible();
-        // 菜单项是"一行一个"：被挤成两行（高度涨上去）就算竖排。
-        const itemBox = await item.boundingBox();
-        expect(itemBox, `「${face}」菜单项没有几何尺寸`).not.toBeNull();
-        expect(itemBox!.height, `${width}px 下「${face}」菜单项高 ${itemBox!.height}px，不止一行`).toBeLessThanOrEqual(34);
-        await item.click();
+        const button = faceBar.getByRole('button', { name: face, exact: true });
+        await expect(button).toBeVisible();
+        // 按钮文字保持单行：被挤成两行（高度涨上去）就算竖排。
+        const box = await button.boundingBox();
+        expect(box, `「${face}」切换按钮没有几何尺寸`).not.toBeNull();
+        expect(box!.height, `${width}px 下「${face}」切换按钮高 ${box!.height}px，不止一行`).toBeLessThanOrEqual(44);
+        await button.click();
         const overflow = await panel.evaluate((node) => node.scrollWidth - node.clientWidth);
         expect(overflow, `${width}px 下「${face}」面横向溢出`).toBeLessThanOrEqual(1);
       }
 
       // 回到资料面：标题旁不显示类别/条数，统计仍留在列表分组与分页。
-      await page.getByRole('button', { name: '切换资料面' }).click();
-      await page.getByRole('menu', { name: '资料面' }).getByRole('menuitem', { name: '资料库' }).click();
+      await faceBar.getByRole('button', { name: '资料库', exact: true }).click();
       await expect(panel.getByRole('heading', { name: '故事资料', exact: true })).toBeVisible();
       await expect(page.getByTestId('story-entity-tally')).toHaveCount(0);
     }

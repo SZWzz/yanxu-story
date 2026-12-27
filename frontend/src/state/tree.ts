@@ -29,6 +29,8 @@ import {
   type ImportResult,
   type TrashEntry,
 } from '../services/documents';
+import { invalidateChapters } from '../services/story';
+import { useDocumentsStore } from './documents';
 
 export type TreeStatus = 'idle' | 'loading' | 'ready' | 'unauthorized' | 'failed';
 
@@ -38,6 +40,8 @@ export interface SearchHit {
   /** A line of context from the server. Rendered as text: the backend marks the hit
    * with `<mark>` HTML, and injecting it would hand a note an XSS vector. */
   context: string;
+  plainSnippet?: string;
+  highlights?: Array<[number, number]>;
   line: number;
 }
 
@@ -68,6 +72,8 @@ interface TreeState {
   imported: ImportItemResult[];
   exported: ExportItem[];
   search: SearchState;
+  /** Incremented whenever rename/move/trash alters paths so chapter metadata refreshes. */
+  mutationEpoch: number;
 
   load: (projectId: string) => Promise<void>;
   setFilter: (needle: string) => void;
@@ -132,6 +138,7 @@ export const useTreeStore = create<TreeState>()((set, get) => {
   imported: [],
   exported: [],
   search: { status: 'idle', query: '', hits: [], detail: '' },
+  mutationEpoch: 0,
 
   load: async (projectId) => {
     const mine = ++loadGeneration;
@@ -207,7 +214,9 @@ export const useTreeStore = create<TreeState>()((set, get) => {
       return 'needs-confirmation';
     }
     if (result.kind === 'applied') {
-      set({ lastError: '' });
+      useDocumentsStore.getState().markRemoteDeleted(path);
+      invalidateChapters();
+      set((state) => ({ lastError: '', mutationEpoch: state.mutationEpoch + 1 }));
       await get().load(projectId);
       return 'applied';
     }
@@ -225,6 +234,9 @@ export const useTreeStore = create<TreeState>()((set, get) => {
       set({ lastError: reason(result) });
       return 'failed';
     }
+    useDocumentsStore.getState().markRemoteDeleted(pending.path);
+    invalidateChapters();
+    set((state) => ({ mutationEpoch: state.mutationEpoch + 1 }));
     await get().load(projectId);
     return 'applied';
   },
@@ -261,7 +273,9 @@ export const useTreeStore = create<TreeState>()((set, get) => {
       return false;
     }
     // Keep the caret on the thing that moved, not on the name that no longer exists.
-    set({ selectedPath: null });
+    useDocumentsStore.getState().syncPathChange(from, result.path);
+    invalidateChapters();
+    set((state) => ({ selectedPath: null, mutationEpoch: state.mutationEpoch + 1 }));
     await get().load(projectId);
     set({ selectedPath: result.path });
     return true;
@@ -366,6 +380,8 @@ export const useTreeStore = create<TreeState>()((set, get) => {
             path: hit.path,
             name: hit.name,
             context: match.context,
+            plainSnippet: match.plain_snippet,
+            highlights: match.highlights,
             line: match.line_number,
           })),
         ),

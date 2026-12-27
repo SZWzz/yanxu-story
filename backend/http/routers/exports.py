@@ -70,7 +70,7 @@ def _attachment_headers(filename: str) -> dict[str, str]:
 # it in a worker thread and the app stays responsive while it works.
 @api_router.get("/archive", tags=["Export"])
 @rate_limit("10/minute")
-def download_folder_archive(request: Request, folder: str = ""):
+def download_folder_archive(request: Request, folder: str = "", project_id: str | None = None):
     """
     Download a folder and everything under it as a zip file.
 
@@ -97,7 +97,7 @@ def download_folder_archive(request: Request, folder: str = ""):
     if _runtime_demo_mode():
         raise HTTPException(status_code=403, detail="Archiving is disabled in demo mode")
 
-    notes_dir = current_runtime().config['storage']['notes_dir']
+    notes_dir = get_project_notes_dir(project_id)
     folder_path = (folder or '').strip().strip('/')
 
     folder_dir = resolve_vault_folder(notes_dir, folder_path)

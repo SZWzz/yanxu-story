@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createDelivery, fetchWordCount, previewDelivery } from '../../services/delivery';
+import { createDelivery, fetchWordCount, previewDelivery, uploadDeliveryCover } from '../../services/delivery';
 import { useDeliveryStore } from '../../state/delivery';
 import { DeliveryPanel } from './DeliveryPanel';
 
@@ -11,6 +11,16 @@ vi.mock('../../services/delivery', () => ({
   createDelivery: vi.fn(),
   deliveryDownloadHref: (projectId: string, id: string) => `/api/story/deliveries/${id}/download?project_id=${projectId}`,
   downloadDelivery: vi.fn(async () => ({ kind: 'ok' as const })),
+  listDeliveryCovers: vi.fn(async () => ({
+    kind: 'ok' as const,
+    covers: [{ path: 'assets/cover.png', name: 'cover.png', sizeBytes: 1234, mediaType: 'image/png' }],
+  })),
+  uploadDeliveryCover: vi.fn(async () => ({
+    kind: 'ok' as const,
+    cover: { path: 'covers/uploaded.png', name: 'uploaded.png', sizeBytes: 68, mediaType: 'image/png' },
+  })),
+  deliveryCoverPreviewUrl: (projectId: string, coverPath: string) =>
+    `/api/story/deliveries/cover-preview?project_id=${projectId}&path=${encodeURIComponent(coverPath)}`,
   // 2026-11-24 创作者缺失功能 2：交付面板读全书字数。
   fetchWordCount: vi.fn(async () => ({
     kind: 'ok' as const,
@@ -38,6 +48,48 @@ beforeEach(() => {
 });
 
 describe('delivery panel', () => {
+  it('selects a project cover with preview and remembers publication metadata per project', async () => {
+    window.localStorage.clear();
+    const { unmount } = render(<DeliveryPanel projectId="alpha" />);
+    const details = await screen.findByTestId('delivery-publication-metadata');
+    details.setAttribute('open', '');
+
+    fireEvent.change(screen.getByLabelText('出版作者'), { target: { value: '林砚' } });
+    const select = await screen.findByLabelText('选择项目封面图片');
+    await waitFor(() => expect(within(select).getByRole('option', { name: 'assets/cover.png' })).toBeTruthy());
+    fireEvent.change(select, { target: { value: 'assets/cover.png' } });
+
+    const previewImg = await screen.findByAltText('导出封面预览');
+    expect(previewImg.getAttribute('src')).toContain('assets%2Fcover.png');
+    unmount();
+
+    // Re-mounting the same project restores author and coverPath from localStorage.
+    useDeliveryStore.getState().reset();
+    render(<DeliveryPanel projectId="alpha" />);
+    await waitFor(() => {
+      expect((screen.getByLabelText('出版作者') as HTMLInputElement).value).toBe('林砚');
+      expect((screen.getByLabelText('出版封面路径') as HTMLInputElement).value).toBe('assets/cover.png');
+    });
+  });
+
+  it('uploads a cover image, refreshes the list, selects it, and shows preview', async () => {
+    window.localStorage.clear();
+    render(<DeliveryPanel projectId="alpha" />);
+    const details = await screen.findByTestId('delivery-publication-metadata');
+    details.setAttribute('open', '');
+
+    const input = await screen.findByLabelText('上传封面图片文件') as HTMLInputElement;
+    const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'cover.png', { type: 'image/png' });
+    fireEvent.change(input, { target: { files: [file] } });
+
+    await waitFor(() => expect(uploadDeliveryCover).toHaveBeenCalledWith('alpha', file));
+    await waitFor(() => {
+      expect((screen.getByLabelText('出版封面路径') as HTMLInputElement).value).toBe('covers/uploaded.png');
+    });
+    const previewImg = await screen.findByAltText('导出封面预览');
+    expect(previewImg.getAttribute('src')).toContain('covers%2Fuploaded.png');
+  });
+
   it('points to the generate button when preflight is ready and no file exists yet', async () => {
     render(<DeliveryPanel projectId="alpha" />);
     expect(await screen.findByText('还没有生成过交付文件。点击右上角「生成交付文件」开始。')).toBeTruthy();
@@ -450,6 +502,26 @@ describe('交付面板 · 全书字数', () => {
           coverPath: 'assets/cover.png',
         }),
       ),
+    );
+  });
+
+  it('forwards allowDrafts when the author checks 包含未完结草稿', async () => {
+    vi.mocked(previewDelivery).mockResolvedValue({
+      kind: 'ok',
+      preview: {
+        status: 'ready',
+        format: 'markdown',
+        chapterCount: 1,
+        chapterOrder: ['chapters/c1.md'],
+        chapters: [{ id: 'ch_1', title: '第一章', note_path: 'chapters/c1.md', status: 'drafting' }],
+        issues: [],
+      },
+    });
+    render(<DeliveryPanel projectId="alpha" />);
+    const checkbox = await screen.findByLabelText('包含未完结草稿');
+    fireEvent.click(checkbox);
+    await waitFor(() =>
+      expect(previewDelivery).toHaveBeenCalledWith('alpha', 'markdown', undefined, true),
     );
   });
 });

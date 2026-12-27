@@ -253,6 +253,104 @@ def _mark_unanswered_tool_results(history: Any, unanswered: set[str]) -> Any:
     return rewritten
 
 
+def _strip_suspend_detail(details: Any) -> Any:
+    if not isinstance(details, Mapping) or "storyide_suspend" not in details:
+        return details
+    cleaned = dict(details)
+    cleaned.pop("storyide_suspend", None)
+    return cleaned
+
+
+def _sanitize_failed_turn_history(
+    connection: sqlite3.Connection,
+    *,
+    project_id: str,
+    turn_id: str,
+    history: Any,
+) -> list[Any]:
+    """Prepare a failed/unknown turn's durable history for a subsequent submit turn.
+
+    - Reconciles any suspended ``toolResult`` placeholders against ``agent_v2_interactions``
+      so answered questions carry the author's real answer and unanswered/unexecuted calls
+      are explicitly marked as not executed (without ``storyide_suspend``).
+    - Strips trailing provider ``error``/``aborted`` assistant frames so the next turn
+      starts cleanly from the last valid tool/message boundary.
+    """
+    if not isinstance(history, list):
+        return []
+    interactions = connection.execute(
+        "SELECT tool_call_id, kind, status, decision_json FROM agent_v2_interactions"
+        " WHERE turn_id = ? AND project_id = ?",
+        (turn_id, project_id),
+    ).fetchall()
+    interaction_by_call: dict[str, sqlite3.Row] = {
+        str(row["tool_call_id"] or ""): row
+        for row in interactions
+        if str(row["tool_call_id"] or "")
+    }
+    rewritten: list[Any] = []
+    for item in history:
+        if isinstance(item, Mapping) and str(item.get("role") or "") == "toolResult":
+            call_id = str(item.get("tool_call_id") or "")
+            details = item.get("details")
+            is_suspended = isinstance(details, Mapping) and bool(details.get("storyide_suspend"))
+            row = interaction_by_call.get(call_id)
+            if row is not None and (is_suspended or str(row["status"]) in {"expired", "canceled", "pending"}):
+                status = str(row["status"] or "")
+                kind = str(row["kind"] or "")
+                decision = _json(row["decision_json"], {})
+                if not isinstance(decision, Mapping):
+                    decision = {}
+                entry = dict(item)
+                cleaned_details = _strip_suspend_detail(details)
+                if cleaned_details is not None:
+                    entry["details"] = cleaned_details
+                if status == "resolved" and kind == "question" and "answer" in decision:
+                    answer_payload = json.dumps(
+                        {"status": "answered", "answer": decision["answer"]},
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                    content = entry.get("content")
+                    if isinstance(content, str) or content is None:
+                        entry["content"] = answer_payload
+                    else:
+                        entry["content"] = [{"type": "text", "text": answer_payload}]
+                    entry["is_error"] = False
+                elif status == "resolved" and is_suspended:
+                    interrupted_text = "作者已处理确认，但该回合随后中断，此工具未执行。"
+                    content = entry.get("content")
+                    if isinstance(content, str) or content is None:
+                        entry["content"] = interrupted_text
+                    else:
+                        entry["content"] = [{"type": "text", "text": interrupted_text}]
+                    entry["is_error"] = True
+                else:
+                    content = entry.get("content")
+                    if isinstance(content, str) or content is None:
+                        entry["content"] = UNANSWERED_TOOL_RESULT_TEXT
+                    else:
+                        entry["content"] = [{"type": "text", "text": UNANSWERED_TOOL_RESULT_TEXT}]
+                    entry["is_error"] = True
+                rewritten.append(entry)
+                continue
+        rewritten.append(item)
+    while rewritten:
+        tail = rewritten[-1]
+        if (
+            isinstance(tail, Mapping)
+            and str(tail.get("role") or "") == "assistant"
+            and str(tail.get("stop_reason") or "").lower() in {"error", "aborted"}
+        ):
+            rewritten.pop()
+            continue
+        if isinstance(tail, Mapping) and str(tail.get("role") or "") == "user":
+            rewritten.pop()
+            continue
+        break
+    return rewritten
+
+
 def _child_run_id_of(interaction: Mapping[str, Any]) -> str:
     """交互记录里指向哪个孩子：优先 decision，其次原样的 pending 载荷。
 
@@ -2304,6 +2402,67 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                 story_connection=story_connection,
                 exclude_submission_id=str(submission_id) if submission is not None else None,
             )
+            last_turn = connection.execute(
+                """SELECT id, status, message_history_json
+                FROM agent_v2_turns
+                WHERE project_id = ? AND session_id = ? AND id != ?
+                ORDER BY rowid DESC LIMIT 1""",
+                (self.project_id, session_id, turn_id),
+            ).fetchone()
+            session_history = list(session.get("message_history") or [])
+            base_history_value = list(session_history)
+            if last_turn is not None and str(last_turn["status"] or "") in {"failed", "outcome_unknown"}:
+                last_attempt = connection.execute(
+                    """SELECT result_history_json, base_history_json
+                    FROM agent_v2_attempts
+                    WHERE project_id = ? AND turn_id = ?
+                    ORDER BY attempt_no DESC LIMIT 1""",
+                    (self.project_id, str(last_turn["id"])),
+                ).fetchone()
+                candidate: Any = None
+                for raw_candidate in (
+                    last_attempt["result_history_json"] if last_attempt is not None else None,
+                    last_turn["message_history_json"],
+                    last_attempt["base_history_json"] if last_attempt is not None else None,
+                ):
+                    parsed = _json(raw_candidate, []) if raw_candidate else []
+                    if isinstance(parsed, list) and parsed:
+                        candidate = parsed
+                        break
+                if candidate:
+                    sanitized = _sanitize_failed_turn_history(
+                        connection,
+                        project_id=self.project_id,
+                        turn_id=str(last_turn["id"]),
+                        history=candidate,
+                    )
+                    # Preserve confirmed context compression checkpoint prefixes: if the
+                    # session holds a confirmed compression matching session.message_history_json,
+                    # only adopt the failed turn's sanitized history when it keeps session_history
+                    # intact as its prefix; otherwise keep session_history so covered_history_fingerprint
+                    # never mismatches on the next submit turn.
+                    ckpt_row = connection.execute(
+                        """SELECT source_history_fingerprint FROM agent_v2_context_checkpoints
+                        WHERE project_id = ? AND session_id = ?""",
+                        (self.project_id, session_id),
+                    ).fetchone()
+                    session_raw_row = connection.execute(
+                        "SELECT message_history_json FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                        (session_id, self.project_id),
+                    ).fetchone()
+                    raw_session_json = str(session_raw_row["message_history_json"] or "[]") if session_raw_row else "[]"
+                    session_fp = hashlib.sha256(raw_session_json.encode("utf-8")).hexdigest()
+                    has_matching_checkpoint = (
+                        ckpt_row is not None
+                        and str(ckpt_row["source_history_fingerprint"] or "") == session_fp
+                    )
+                    if has_matching_checkpoint and (
+                        len(sanitized) < len(session_history)
+                        or sanitized[: len(session_history)] != session_history
+                    ):
+                        base_history_value = list(session_history)
+                    else:
+                        base_history_value = sanitized
             connection.execute(
                 """
                 INSERT INTO agent_v2_attempts
@@ -2317,7 +2476,7 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                     session_id,
                     turn_id,
                     run_id,
-                    json.dumps(session.get("message_history") or [], ensure_ascii=False),
+                    json.dumps(base_history_value, ensure_ascii=False),
                     json.dumps(dict(config or {}), ensure_ascii=False, separators=(",", ":")),
                     now,
                 ),

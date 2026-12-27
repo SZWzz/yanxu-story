@@ -1,6 +1,7 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 import { cn } from '../../../lib/utils';
+import { approvalFieldLabel, formatHumanValue } from '../../../lib/authorLabels';
 import { Button } from '../../../components/ui/Button';
 import { GlideMenu } from '../../../components/ui/GlideMenu';
 import { useDocumentsStore } from '../../../state/documents';
@@ -35,14 +36,7 @@ const APPROVAL_PREVIEW_FIELD_LABELS: Record<string, string> = {
 };
 
 export function approvalPreviewValue(value: unknown): string {
-  if (typeof value === 'string') return value || '（空）';
-  if (value === null || value === undefined) return '（空）';
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  try {
-    return JSON.stringify(value) ?? String(value);
-  } catch {
-    return String(value);
-  }
+  return formatHumanValue(value);
 }
 
 /**
@@ -142,7 +136,16 @@ export function ApprovalItem({
   const [answer, setAnswer] = useState('');
   const [multipleAnswers, setMultipleAnswers] = useState(false);
   const [selectedOptions, setSelectedOptions] = useState<number[]>([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const answerInputId = useId();
+  useEffect(() => {
+    if (!expiresAt) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [expiresAt]);
+  const expiresMs = expiresAt ? Date.parse(expiresAt) : Number.NaN;
+  const expired = Boolean(expiresAt && !Number.isNaN(expiresMs) && expiresMs <= nowMs);
   const args = item.args && typeof item.args === 'object' ? (item.args as Record<string, unknown>) : {};
   const toolName = String(item.tool_name ?? '');
   const itemKind = String(item.kind ?? waitingKind);
@@ -356,7 +359,7 @@ export function ApprovalItem({
         ) : null}
         {!isQuestion && restArgs.length > 0 ? (
           <span className="break-words text-ui text-ink-2">
-            {restArgs.map(([key, value]) => `${key}: ${String(value)}`).join(' · ')}
+            {restArgs.map(([key, value]) => `${approvalFieldLabel(key)}：${formatHumanValue(value)}`).join(' · ')}
           </span>
         ) : null}
         </details> : null}
@@ -398,7 +401,9 @@ export function ApprovalItem({
             {expiresAt ? (
               <>
                 <span aria-hidden="true">·</span>
-                <span data-testid="interaction-expires" className="truncate">{relativeFromNow(expiresAt)}</span>
+                <span data-testid="interaction-expires" className={cn('truncate', expired && 'text-red')}>
+                  {expired ? '此审批已过期' : relativeFromNow(expiresAt, nowMs)}
+                </span>
                 <span data-testid="interaction-expires-raw" className="sr-only">{expiresAt}</span>
               </>
             ) : null}
@@ -407,7 +412,7 @@ export function ApprovalItem({
             <Button
               size="sm"
               variant="primary"
-              disabled={blocked || !submissionAnswer}
+              disabled={blocked || expired || !submissionAnswer}
               onClick={() => onAction(item, { answer: submissionAnswer })}
             >
               {busy ? '正在提交…' : '提交回答'}
@@ -417,7 +422,7 @@ export function ApprovalItem({
               <Button
                 size="sm"
                 variant="quiet"
-                disabled={blocked}
+                disabled={blocked || expired}
                 onClick={() => onAction(item, { decision: 'reject' })}
               >
                 拒绝
@@ -425,7 +430,7 @@ export function ApprovalItem({
               <Button
                 size="sm"
                 variant="accent"
-                disabled={blocked}
+                disabled={blocked || expired}
                 onClick={() => onAction(item, { decision: 'approve' })}
               >
                 {busy ? '正在提交…' : '批准'}

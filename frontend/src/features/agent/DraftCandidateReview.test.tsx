@@ -5,6 +5,7 @@ import {
   applyDraftCandidate,
   fetchDraftCandidate,
   fetchStoryChapter,
+  rejectDraftCandidate,
   saveDraftCandidate,
 } from '../../services/story';
 import { useDocumentsStore } from '../../state/documents';
@@ -17,6 +18,7 @@ vi.mock('../../services/story', () => ({
   applyDraftCandidate: vi.fn(),
   fetchDraftCandidate: vi.fn(),
   fetchStoryChapter: vi.fn(),
+  rejectDraftCandidate: vi.fn(),
   saveDraftCandidate: vi.fn(),
 }));
 
@@ -90,13 +92,13 @@ describe('DraftCandidateReview', () => {
       expected_content_hash: 'generated_hash',
       expected_revision_id: 'rev_1',
     }));
-    expect(await screen.findByText(/预览版本 mixed_hash/)).toBeTruthy();
+    expect(await screen.findByText(/修改草稿已保存/)).toBeTruthy();
 
     fireEvent.change(editor, { target: { value: `${manual}\n尚未保存的新句子。` } });
-    expect(screen.queryByText(/预览版本 mixed_hash/)).toBeNull();
+    expect(screen.queryByText(/修改草稿已保存/)).toBeNull();
     expect((screen.getByRole('button', { name: '确认并写入正文' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '撤销上一步' }));
-    expect(await screen.findByText(/预览版本 mixed_hash/)).toBeTruthy();
+    expect(await screen.findByText(/修改草稿已保存/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '确认并写入正文' }));
     await waitFor(() => expect(applyDraftCandidate).toHaveBeenCalledWith('alpha', 'candidate_1', {
@@ -147,14 +149,14 @@ describe('DraftCandidateReview', () => {
     expect(editor.value).toBe(generated);
     const choice = screen.getByRole('checkbox', { name: /接受修稿/ }) as HTMLInputElement;
     expect(choice.checked).toBe(true);
-    expect((await screen.findByText(/预览版本 generated_hash/)).textContent).toContain('目标章节版本 rev_1');
+    expect(await screen.findByText(/修改草稿已保存/)).toBeTruthy();
 
     fireEvent.click(choice);
     expect((screen.getByRole('button', { name: '确认并写入正文' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.queryByRole('region', { name: '改动预览' })).toBeNull();
+    expect(screen.queryByText(/修改草稿已保存/)).toBeNull();
     fireEvent.click(choice);
     expect(choice.checked).toBe(true);
-    expect(screen.getByRole('region', { name: '改动预览' })).toBeTruthy();
+    expect(screen.getByText(/修改草稿已保存/)).toBeTruthy();
     expect((screen.getByRole('button', { name: '确认并写入正文' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
@@ -282,5 +284,37 @@ describe('DraftCandidateReview', () => {
       expect(row?.draft).toBe('要持久化的本地稿。');
       expect(row?.kind).toBe('candidate');
     }, { timeout: 3000 });
+  });
+
+  it('supports Accept All, Clear All, Discard Candidate confirmation, 2-tab layout, and removes dev jargon (W2D-T3)', async () => {
+    vi.mocked(rejectDraftCandidate).mockResolvedValue({
+      kind: 'ok',
+      candidate: { ...candidate, status: 'rejected' },
+    });
+    renderReview();
+
+    // Default tab is 逐段审阅
+    expect(await screen.findByRole('tab', { name: '逐段审阅' })).toBeTruthy();
+    const previewTab = screen.getByRole('tab', { name: /合并后全文预览/ });
+    expect(previewTab).toBeTruthy();
+
+    // Developer jargon must not leak to authors
+    expect(screen.queryByText(/rev_1/)).toBeNull();
+    expect(screen.queryByText(/512 KiB/)).toBeNull();
+    expect(screen.queryByText(/hash/i)).toBeNull();
+
+    // Accept All / Clear All
+    fireEvent.click(screen.getByRole('button', { name: '全部接受' }));
+    const checkbox = screen.getByRole('checkbox', { name: /接受修稿/ }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '全部取消' }));
+    expect(checkbox.checked).toBe(false);
+
+    // Discard candidate requires inline confirmation
+    fireEvent.click(screen.getByRole('button', { name: '放弃此候选' }));
+    expect(rejectDraftCandidate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '确认放弃' }));
+    await waitFor(() => expect(rejectDraftCandidate).toHaveBeenCalledWith('alpha', 'candidate_1'));
+    expect(await screen.findByText('候选已放弃，未改动章节正文。')).toBeTruthy();
   });
 });

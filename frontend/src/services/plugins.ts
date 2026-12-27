@@ -57,7 +57,12 @@ export interface PluginSummary {
 }
 
 export type PluginListResult =
-  | { kind: 'ok'; plugins: PluginSummary[] }
+  | {
+      kind: 'ok';
+      plugins: PluginSummary[];
+      sandboxAvailable?: boolean;
+      sandboxUnavailableReason?: string | null;
+    }
   | { kind: 'unauthorized' }
   | { kind: 'failed'; detail: string };
 
@@ -163,13 +168,21 @@ export async function fetchPlugins(signal?: AbortSignal): Promise<PluginListResu
   if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
   if (!response.ok) return { kind: 'failed', detail: `http_${response.status}` };
   const payload: unknown = await response.json().catch(() => null);
-  const rows = (payload as { plugins?: unknown } | null)?.plugins;
+  const body = (payload ?? {}) as Record<string, unknown>;
+  const rows = body.plugins;
   if (!Array.isArray(rows)) return { kind: 'failed', detail: '插件列表格式无法识别' };
   const plugins = rows.map(pluginOf);
   if (plugins.some((row) => row === null)) {
     return { kind: 'failed', detail: '插件列表里有无法识别的条目' };
   }
-  return { kind: 'ok', plugins: plugins as PluginSummary[] };
+  return {
+    kind: 'ok',
+    plugins: plugins as PluginSummary[],
+    ...(typeof body.sandbox_available === 'boolean' ? { sandboxAvailable: body.sandbox_available } : {}),
+    ...(body.sandbox_unavailable_reason !== undefined
+      ? { sandboxUnavailableReason: typeof body.sandbox_unavailable_reason === 'string' ? body.sandbox_unavailable_reason : null }
+      : {}),
+  };
 }
 
 export async function togglePlugin(id: string, enabled: boolean): Promise<PluginToggleResult> {

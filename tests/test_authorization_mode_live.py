@@ -145,21 +145,11 @@ def test_the_mode_is_re_read_for_each_tool_call_not_once_per_turn():
     )
 
 
-@pytest.mark.xfail(
-    reason="卡挂着时改模式，批准后恢复会因「指令指纹已变化」失败。"
-           "根因是 checkpoint 存的是**发给模型的那份** system message（13068 字符），"
-           "而恢复时 `_instructions` 重新生成（11805 字符）—— 两边来源不同，"
-           "不只是授权措辞的差异。修它要统一「指令指纹算哪一份」，属单独一轮。",
-    strict=False,
-)
 def test_changing_the_mode_while_a_card_is_pending_still_resumes(tmp_path):
     """卡挂着时改模式，批准后必须能恢复 —— 而不是 `指令指纹已变化`。
 
-    2026-11-28 实测：`ask` 会话提交 → 卡挂起 → 改成 `full` → 批准 →
+    2026-11-28 / 2026-12-26 实测：`ask`/`auto` 会话提交 → 卡挂起 → 改成 `full` → 批准/回答 →
     `AgentConflict: checkpoint 的指令指纹为空或已变化，不能按旧快照恢复`。
-
-    这是**真缺陷**：作者在审批卡上停几分钟、期间改了模式，那一笔就废了。
-    记在这里是为了让它可见，不是假装通过。
     """
 
     import asyncio
@@ -198,3 +188,265 @@ def test_changing_the_mode_while_a_card_is_pending_still_resumes(tmp_path):
         turn = asyncio.run(exercise())
 
     assert turn["status"] == "succeeded", turn
+
+
+def test_instructions_fingerprint_strips_only_authorization_mode_clauses():
+    """授权模式与派生指引（含 full 专属 workspace.command 目录行）不进指令指纹，但其它指令变化必须被检出。"""
+
+    from backend.agent_harness import canonical_instructions_for_fingerprint
+
+    ask_text = (
+        "Core rule.\n"
+        "Authorization mode: ask. The author must approve registered mutating tools.\n"
+        "Authorization guidance derived from 110 deployed tool definitions and the server policy for mode 'ask':\n"
+        "- Read-only tools (30) do not need a write approval.\n"
+        "- This mode asks the author before ordinary registered mutations: write_file.\n"
+        "Instruction precedence: active workflow contract.\n"
+        "Deployable tool capabilities:\n"
+        "- chapter.read [read, available] 读章节。\n"
+    )
+    full_text = (
+        "Core rule.\n"
+        "Authorization mode: full. The author has enabled full access.\n"
+        "Authorization guidance derived from 110 deployed tool definitions and the server policy for mode 'full':\n"
+        "- Read-only tools (30) do not need a write approval.\n"
+        "- Full mode grants the registered tools allowed by policy (33 ordinary tools).\n"
+        "Instruction precedence: active workflow contract.\n"
+        "Deployable tool capabilities:\n"
+        "- chapter.read [read, available] 读章节。\n"
+        "- workspace.command [write, available] 运行本地命令。\n"
+    )
+    changed_rule = full_text.replace("Core rule.", "Different core rule.")
+
+    assert canonical_instructions_for_fingerprint(ask_text) == canonical_instructions_for_fingerprint(full_text)
+    assert canonical_instructions_for_fingerprint(changed_rule) != canonical_instructions_for_fingerprint(full_text)
+
+
+def test_switching_full_to_ask_while_non_bash_card_is_pending_resumes(tmp_path):
+    """full -> ask 让 run_bash 退出可见集合时：
+    (a) 若待审批项本身为 run_bash，给出明确可操作冲突提示；
+    (b) 若待审批项是其他可见工具，安全剔除 run_bash 后不抛 AgentConflict，可正常续跑。
+    """
+    import asyncio
+    from dataclasses import replace
+
+    import pytest
+
+    from backend.agent_core.types import ToolCall, UserMessage
+    from backend.agent_harness import build_execution_plan, canonical_instructions_for_fingerprint
+    from backend.agent_tool_provenance import policy_fingerprint as compute_policy_fingerprint, policy_for_context
+    from backend.agent_runtime.checkpoint import as_record, checkpoint_from_pause, fingerprint_value
+    from backend.agent_runtime.runner import CoreHarness
+    from backend.agent_runtime.tool_exposure import build_tool_exposure_manifest
+    from backend.agent_runtime.extensions import core_tools_for
+    from backend.agent_runtime.tools import core_tools
+    from backend.agent_store import AgentConflict, AgentStore
+    from backend.agent_tool_routing import route_agent_tools
+    from backend.agent_tools import AgentToolContext, build_story_tool_registry
+    from backend.story_state import StoryStateStore
+    from tests.core_script import core_script
+
+    def _run_case(pending_tool_name: str, pending_args: dict):
+        story = StoryStateStore(tmp_path / f"case_{pending_tool_name}", project_id="alpha")
+        astore = AgentStore(story)
+        sess = astore.create_session(authorization_mode="full")
+        tr = astore.create_turn(sess["id"], request_id=f"req-{pending_tool_name}", prompt="测试")
+        cl = astore.claim_attempt(tr["current_attempt_id"], worker_id="w1")
+        assert cl is not None
+        reg = build_story_tool_registry()
+        full_ctx = AgentToolContext(
+            project_id="alpha",
+            session_id=sess["id"],
+            turn_id=tr["id"],
+            run_id=cl["run_id"],
+            attempt_id=cl["id"],
+            store=story,
+            notes_root=tmp_path / f"notes_{pending_tool_name}",
+            workspace_root=tmp_path / f"ws_{pending_tool_name}",
+            authorization_mode="full",
+            operation_journal=astore,
+        )
+        full_ctx.notes_root.mkdir(parents=True, exist_ok=True)
+        full_ctx.workspace_root.mkdir(parents=True, exist_ok=True)
+        full_candidates = core_tools_for(reg, full_ctx)
+        selected = sorted({
+            name for name in ("propose_agent_memory", "run_bash")
+            if name in {t.name for t in full_candidates}
+        })
+        assert "run_bash" in selected and "propose_agent_memory" in selected
+        tools = core_tools(reg, full_ctx, definitions=selected)
+        defs = [d for d in reg.visible_definitions(full_ctx) if d.name in set(selected)]
+        decision = route_agent_tools(
+            "测试",
+            reg.visible_definitions(full_ctx),
+            authorization_mode="full",
+            mode="routed",
+        )
+        exposure = build_tool_exposure_manifest(
+            decision=decision,
+            definitions=defs,
+            tool_specs=tools,
+            routing_mode="routed",
+            project_id="alpha",
+            session_id=sess["id"],
+            turn_id=tr["id"],
+            run_id=cl["run_id"],
+            selected_tool_names=selected,
+        )
+        runner = CoreHarness(
+            registry=reg,
+            stream_fn=core_script(output_text="已继续。"),
+            instructions_for=lambda _ctx, _plan: "Core rule.",
+        )
+        call = ToolCall(id="call-p1", name=pending_tool_name, arguments=pending_args)
+        from backend.agent_authorization import authorization_mode_guidance
+
+        full_defs = [d for d in reg.visible_definitions(full_ctx) if d.name in set(selected)]
+        full_snap_ctx = replace(
+            full_ctx,
+            available_tool_names=frozenset(selected),
+            deployable_tool_names=frozenset(t.name for t in full_candidates),
+            context_snapshot={
+                **dict(full_ctx.context_snapshot),
+                "tool_exposure_manifest": exposure.to_record(),
+                "_authorization_mode_guidance": authorization_mode_guidance(
+                    [d for d in reg.visible_definitions(full_ctx) if d.name in {t.name for t in full_candidates}],
+                    "full",
+                ),
+            },
+        )
+        exec_plan = build_execution_plan(None, full_snap_ctx.context_snapshot, max_mutations=None)
+        full_snap_ctx = replace(
+            full_snap_ctx,
+            context_snapshot={
+                **dict(full_snap_ctx.context_snapshot),
+                "execution_mode": exec_plan.mode,
+                "mutation_budget": exec_plan.max_mutations,
+                "completed_mutations": 0,
+            },
+        )
+        inst_fp = fingerprint_value(
+            canonical_instructions_for_fingerprint(runner._instructions(full_snap_ctx, exec_plan))
+        )
+        pol_fp = compute_policy_fingerprint(policy_for_context(full_snap_ctx))
+        cp = checkpoint_from_pause(
+            run_id=cl["run_id"],
+            tool_calls=[call],
+            executed_tool_call_ids=[],
+            pending_tool_call_ids=[call.id],
+            transcript=[UserMessage(content="hi")],
+            context=full_ctx,
+            registry=reg,
+            instructions_fingerprint=inst_fp,
+            policy_fingerprint=pol_fp,
+            exposure_manifest=exposure.to_record(),
+        )
+        if pending_tool_name != "run_bash":
+            from backend.agent_tools import _tool_args_hash
+
+            astore.persist_deferred_interaction(
+                turn_id=tr["id"],
+                attempt_id=cl["id"],
+                pending={"items": [{
+                    "interaction_id": "int-p1",
+                    "tool_call_id": call.id,
+                    "tool_name": pending_tool_name,
+                    "kind": "approval",
+                    "args": pending_args,
+                    "args_hash": _tool_args_hash(pending_args),
+                }]},
+                result_history=[],
+                worker_id="w1",
+                lease_token=cl["lease_token"],
+            )
+            astore.resolve_interaction(
+                turn_id=tr["id"],
+                interaction_id="int-p1",
+                version=1,
+                decision={"approved": True},
+            )
+        astore.save_checkpoint(
+            as_record(cp),
+            session_id=sess["id"],
+            turn_id=tr["id"],
+            attempt_id=cl["id"],
+            run_id=cl["run_id"],
+        )
+        ask_ctx = replace(full_ctx, authorization_mode="ask")
+
+        async def _noop_event(*_a, **_k):
+            return None
+
+        async def _try_resume():
+            return await runner.resume(context=ask_ctx, on_event=_noop_event, turn_id=tr["id"])
+
+        return asyncio.run(_try_resume())
+
+    # (a) Pending run_bash must raise clear actionable conflict mentioning run_bash and full access
+    with pytest.raises(AgentConflict) as exc_info:
+        _run_case("run_bash", {"command": "echo hi"})
+    msg = str(exc_info.value)
+    assert "run_bash" in msg
+    assert "完全访问" in msg or "full" in msg.lower()
+
+    # (b) Pending propose_agent_memory must safely prune run_bash without crashing on visibility/fingerprint
+    outcome = _run_case("propose_agent_memory", {"kind": "preference", "content": "留白"})
+    assert outcome.status in {"suspended", "succeeded"}
+    if outcome.status == "suspended":
+        pending_names = [item.get("tool_name") for item in (outcome.pending or {}).get("items", [])]
+        assert pending_names == ["propose_agent_memory"]
+    else:
+        assert outcome.exposure_manifest is not None
+        assert "run_bash" not in outcome.exposure_manifest.get("selected_tool_names", [])
+        assert "propose_agent_memory" in outcome.exposure_manifest.get("selected_tool_names", [])
+
+
+def test_custom_agent_approval_ceiling_never_escalates_and_enforces_ask_in_auto_session(tmp_path):
+    """自定义智能体设为 ask 时，即便会话是 auto/full，live_authorization_mode 也必须收窄为 ask，写工具须审批。"""
+    from dataclasses import replace
+
+    from backend.agent_authorization import decide_tool_authorization, live_authorization_mode
+    from backend.agent_tools import AgentToolContext
+
+    story, astore = _store(tmp_path)
+    auto_session = astore.create_session(authorization_mode="auto")
+    full_session = astore.create_session(authorization_mode="full")
+
+    class MutateTool:
+        name = "create_entity"
+        access = "mutate"
+        risk_level = "low"
+        category = "story.materials"
+        side_effects = ("project_write",)
+        requires_approval = True
+
+    ctx_auto = AgentToolContext(
+        project_id="alpha",
+        session_id=auto_session["id"],
+        turn_id="t1",
+        run_id="r1",
+        attempt_id="a1",
+        store=story,
+        notes_root=tmp_path,
+        authorization_mode="auto",
+        authorization_mode_ceiling="ask",
+        agent_store=astore,
+    )
+    effective_auto = live_authorization_mode(ctx_auto)
+    assert effective_auto == "ask"
+    assert decide_tool_authorization(MutateTool(), effective_auto).requires_user_approval is True
+
+    # 会话切到 full，ask 上限依然收窄为 ask
+    ctx_full = replace(ctx_auto, session_id=full_session["id"], authorization_mode="full")
+    assert live_authorization_mode(ctx_full) == "ask"
+
+    # 上限为 auto 时：在 full 会话里收窄为 auto，在 ask 会话里保持 ask（绝不提权）
+    ask_session = astore.create_session(authorization_mode="ask")
+    ctx_auto_ceiling_in_full = replace(ctx_full, authorization_mode_ceiling="auto")
+    assert live_authorization_mode(ctx_auto_ceiling_in_full) == "auto"
+    ctx_auto_ceiling_in_ask = replace(ctx_auto, session_id=ask_session["id"], authorization_mode="ask", authorization_mode_ceiling="auto")
+    assert live_authorization_mode(ctx_auto_ceiling_in_ask) == "ask"
+
+    # 没有会话对象（夹具/离线路径）也必须应用 ceiling
+    ctx_no_store = replace(ctx_auto, agent_store=None, authorization_mode="full", authorization_mode_ceiling="ask")
+    assert live_authorization_mode(ctx_no_store) == "ask"

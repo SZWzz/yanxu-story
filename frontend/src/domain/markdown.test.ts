@@ -69,8 +69,21 @@ describe('textStats', () => {
     expect(textStats('one, two; three')).toEqual({ characters: 13, words: 3 });
   });
 
-  it('ignores markdown syntax only where it is punctuation, not where it is prose', () => {
+  it('ignores markdown syntax markers so prose count stays accurate', () => {
     expect(textStats('- 列表项')).toEqual({ characters: 4, words: 3 });
-    expect(textStats('**加粗**')).toEqual({ characters: 6, words: 2 });
+    expect(textStats('**加粗**')).toEqual({ characters: 2, words: 2 });
+    expect(textStats('# 标题\n\n> 引用 `代码` ~~删除~~ *斜体* _强调_')).toEqual({ characters: 12, words: 12 });
+  });
+
+  it('strips YAML frontmatter, HTML sync comments, and markdown link URLs before counting', () => {
+    const doc = [
+      '---',
+      'title: 测试章节',
+      'tags: [a, b]',
+      '---',
+      '<!-- storyide:chapter id="ch_1" rev="3" -->',
+      '她走到[渡口](https://example.com/very/long/path)停下来。',
+    ].join('\n');
+    expect(textStats(doc)).toEqual({ characters: 9, words: 8 });
   });
 });

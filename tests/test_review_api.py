@@ -46,7 +46,10 @@ def test_review_and_backup_routes_use_the_same_story_project_boundary(monkeypatc
         json={"path": str(backup_path), "target_name": "copy"},
     )
     assert restored.status_code == 200
-    assert restored.json()["project_id"] == "alpha"
+    # Restoring always registers a new project id derived from target_name; the
+    # source project (alpha) is left untouched.
+    assert restored.json()["project_id"] == "copy"
+    assert restored.json()["restored_project_id"] == "copy"
 
     assert client.get("/api/story/audits/unknown?project_id=default").status_code == 404
 

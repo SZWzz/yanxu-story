@@ -29,7 +29,9 @@ def test_bump_version_check_passes_and_matches_all_manifests():
 
     pep_version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     npm_version = _pep440_to_npm_prerelease(pep_version)
-    assert pep_version == "0.6.4a1", f"Expected VERSION to be 0.6.4a1, got {pep_version!r}"
+    assert re.fullmatch(r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?", pep_version), (
+        f"VERSION must follow PEP 440 release/prerelease format, got {pep_version!r}"
+    )
 
     for rel in (
         "desktop/package.json",

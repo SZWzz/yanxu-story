@@ -31,7 +31,7 @@ it('shows the runtime version and project links without checking for updates on 
   vi.mocked(fetchAppConfig).mockResolvedValue({ kind: 'ok', config: { ...config, harnessVersion: '0.5.0a1' } });
   render(<AboutPanel />);
   expect(await screen.findByText('v0.6.3a2')).toBeTruthy();
-  expect(screen.getByText('Harness 版本')).toBeTruthy();
+  expect(screen.getByText('引擎内核版本')).toBeTruthy();
   expect(screen.getByTestId('about-harness-version').textContent).toBe('v0.5.0a1');
   expect(screen.getByText('关于 Yanxu Story')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'GitHub · SZWzz/yanxu-story' }).getAttribute('href')).toBe(PROJECT_GITHUB_URL);

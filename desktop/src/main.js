@@ -435,6 +435,23 @@ async function switchWorkspace() {
   const candidate = selection.filePaths[0];
   const inspected = inspectWorkspace(candidate);
   if (inspected.kind !== 'ok') {
+    // Keep the live workspace and IPC intact when the user picks an invalid folder.
+    if (status.phase === 'ready' && status.serverOrigin) {
+      await dialog.showMessageBox(window, {
+        type: 'error',
+        buttons: ['确定'],
+        defaultId: 0,
+        title: '无法使用该工作区位置',
+        message: inspected.detail || '所选文件夹不能用作工作区。',
+        detail: candidate,
+      });
+      return {
+        kind: 'refused',
+        reason: `workspace-${inspected.reason}`,
+        detail: inspected.detail,
+        status: snapshot(),
+      };
+    }
     fail(`workspace-${inspected.reason}`, inspected.detail, candidate);
     return { kind: 'refused', status: snapshot() };
   }
@@ -567,6 +584,7 @@ function initUpdater() {
     openPath: (filePath) => shell.openPath(filePath),
     showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
     stopEngine: () => stopEngine(),
+    startEngine: () => startEngine(),
     quitApp: () => app.quit(),
   });
   return updater;

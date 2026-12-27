@@ -77,4 +77,19 @@ describe('枚举中文的唯一真相', () => {
     expect(delivery).not.toMatch(/const\s+CHAPTER_STATUS_TEXT\b/);
     expect(delivery).toContain('storyChapterStatusLabel');
   });
+
+  it('作者面向的常见内部枚举统一经由 lib/authorLabels.ts 翻译', () => {
+    const labels = readFileSync(join(SRC, 'lib', 'authorLabels.ts'), 'utf8');
+    for (const key of ['close_third', 'action_short', 'strict', 'preference', 'workflow', 'lesson', 'constraint', 'summary']) {
+      expect(labels).toContain(key);
+    }
+    for (const rel of [
+      'features/story/MemoryPanel.tsx',
+      'features/blueprint/BlueprintContentView.tsx',
+      'features/blueprint/ChapterWorkflowPanel.tsx',
+      'features/agent/plan/PlanPanel.tsx',
+    ]) {
+      expect(readFileSync(join(SRC, rel), 'utf8')).toContain('authorLabels');
+    }
+  });
 });

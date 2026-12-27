@@ -77,4 +77,24 @@ describe('KnowledgeScopePicker HeroUI selection semantics', () => {
     expect(onSelect).toHaveBeenCalledWith('author');
     expect(screen.queryByRole('dialog', { name: '选择本次知识范围' })).toBeNull();
   });
+
+  it('提供「跟随任务默认」选项且方向键浏览不会误提交关闭', async () => {
+    vi.mocked(fetchAgentContextSuggestions).mockResolvedValue({ kind: 'ok', items: [selectableCharacter], hasMore: false });
+    const onSelect = vi.fn();
+    render(<KnowledgeScopePicker projectId="project-1" mode="character" compactLabel="林晚视角" fullLabel="林晚视角" selectedViewer={selectableCharacter} onSelect={onSelect} />);
+    fireEvent.click(screen.getByTestId('pov-status'));
+
+    const dialog = await screen.findByRole('dialog', { name: '选择本次知识范围' });
+    const inheritRadio = await screen.findByRole('radio', { name: /跟随任务默认/ });
+    inheritRadio.focus();
+    fireEvent.keyDown(inheritRadio, { key: 'ArrowDown' });
+
+    expect(screen.getByRole('dialog', { name: '选择本次知识范围' })).toBeTruthy();
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.click(inheritRadio);
+    expect(onSelect).toHaveBeenCalledWith('inherit');
+    expect(screen.queryByRole('dialog', { name: '选择本次知识范围' })).toBeNull();
+    expect(dialog).toBeTruthy();
+  });
 });

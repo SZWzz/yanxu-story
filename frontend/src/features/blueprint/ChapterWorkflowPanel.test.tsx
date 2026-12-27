@@ -84,8 +84,8 @@ describe('ChapterWorkflowPanel', () => {
     renderPanel();
 
     const latest = await screen.findByTestId('chapter-workflow-latest');
-    expect(latest.textContent).toContain('failed');
-    expect(latest.textContent).toContain('provider_unavailable');
+    expect(latest.textContent).toContain('失败');
+    expect(latest.textContent).toContain('模型服务暂不可用');
     expect(screen.getByText('旧提纲')).toBeTruthy();
     expect(screen.getByText('失败的重试')).toBeTruthy();
     expect(screen.getByText('已加载 2 项')).toBeTruthy();
@@ -115,7 +115,7 @@ describe('ChapterWorkflowPanel', () => {
 
     expect(retryAndRunNarrativeRun).toHaveBeenCalledWith('alpha', 'run_1', expect.any(String));
     expect(await screen.findByText('重试已完成，已刷新本章成果。')).toBeTruthy();
-    expect(screen.getByTestId('chapter-workflow-latest').textContent).toContain('succeeded');
+    expect(screen.getByTestId('chapter-workflow-latest').textContent).toContain('已完成');
   });
 
   it('names stale and unverifiable results instead of presenting them as current', async () => {

@@ -7,6 +7,7 @@ import { cn } from '../../lib/utils';
 import {
   adoptBranchSandbox,
   fetchChapterContextManifest,
+  fetchLatestBranchSandbox,
   generateBranchSandbox,
 } from './services';
 import type { BranchContextManifest, BranchSandboxMode, BranchSandboxResponse } from './types';
@@ -35,6 +36,7 @@ export function BranchSandboxPanel({
   const [sandbox, setSandbox] = useState<BranchSandboxResponse | null>(null);
   const [promptHint, setPromptHint] = useState('');
   const [mode, setMode] = useState<BranchSandboxMode>('auto');
+  const [beatsMode, setBeatsMode] = useState<'append' | 'replace'>('append');
   const [generating, setGenerating] = useState(false);
   const [adoptingId, setAdoptingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -61,6 +63,18 @@ export function BranchSandboxPanel({
         if (!controller.signal.aborted && res.kind === 'ok') setManifest(res.value);
       })
       .catch(() => {});
+    if (typeof fetchLatestBranchSandbox === 'function') {
+      void fetchLatestBranchSandbox(projectId, chapterId, controller.signal)
+        .then((res) => {
+          if (!controller.signal.aborted && res.kind === 'ok' && res.value.sandbox) {
+            setSandbox(res.value.sandbox);
+            if (res.value.sandbox.context_manifest) {
+              setManifest(res.value.sandbox.context_manifest);
+            }
+          }
+        })
+        .catch(() => {});
+    }
     return () => controller.abort();
   }, [projectId, chapterId]);
 
@@ -106,11 +120,12 @@ export function BranchSandboxPanel({
     const res = await fn(projectId, chapterId, sandbox.sandbox_id, {
       branchId,
       operationId: newOperationId(),
+      beatsMode,
     });
     setAdoptingId(null);
     if (res.kind === 'ok') {
       setSandbox((prev) => (prev ? { ...prev, adopted_branch_id: branchId } : prev));
-      setNotice(`已选定分支生成章节蓝图草案（draft ${res.value.draft.draft_id}）；请在上方审阅并采用，正典未直接改写。`);
+      setNotice(`已选定分支生成待审蓝图提案（${res.value.draft.draft_id}）；可前往「版本管理 → 提案收件箱」审阅并采用，正典未直接改写。`);
       onAdoptedDraft?.();
     } else {
       setNotice(res.kind === 'refused' ? `生成蓝图草案失败：${res.message}` : '生成蓝图草案未完成，请核对后重试。');
@@ -129,9 +144,9 @@ export function BranchSandboxPanel({
       data-testid="branch-sandbox-panel"
     >
       <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-ui font-semibold text-ink">
-        <span>平行分支推演对比（What-If Sandbox）</span>
+        <span>剧情分支沙盒（What-If 推演）</span>
         <span className="rounded-full border border-line bg-surface px-2 py-0.5 text-meta font-normal text-accent">
-          只读推演态
+          基于本章蓝图生成提案
         </span>
         {activeManifest ? (
           <span className="ml-auto text-meta font-normal text-ink-3">
@@ -182,6 +197,19 @@ export function BranchSandboxPanel({
               <option value="auto">自动（优先模型）</option>
               <option value="model">仅模型推演</option>
               <option value="template">本地结构模板</option>
+            </select>
+          </label>
+          <label className="grid gap-1 text-meta text-ink-2">
+            <span>节拍合并方式</span>
+            <select
+              aria-label="节拍合并方式"
+              className="min-h-9 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink"
+              value={beatsMode}
+              disabled={generating || adoptingId !== null}
+              onChange={(event) => setBeatsMode(event.target.value === 'replace' ? 'replace' : 'append')}
+            >
+              <option value="append">追加到已有节拍</option>
+              <option value="replace">替换已有节拍</option>
             </select>
           </label>
           <Button

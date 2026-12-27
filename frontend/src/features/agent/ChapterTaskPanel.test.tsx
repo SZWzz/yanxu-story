@@ -346,4 +346,39 @@ describe('ChapterTaskPanel', () => {
     expect(screen.getByText(/不能当作本章有效来源/)).toBeTruthy();
     expect(screen.queryByText('本次参考资料预览当前有效。')).toBeNull();
   });
+
+  it('reuses the most recent unarchived session for the selected chapter before creating a duplicate (W2D-T5)', async () => {
+    const first = chapter('ch-1', { title: '第一章' });
+    const second = chapter('ch-2', { title: '第二章' });
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [first, second] });
+    vi.mocked(fetchStoryChapter).mockImplementation(async (_projectId, id) => detailFor(id === 'ch-1' ? first : second, '正文'));
+    vi.mocked(createSession).mockClear();
+    vi.mocked(fetchTimeline).mockResolvedValue({
+      kind: 'ok', timeline: { session: session('existing-ch-2', 'ch-2'), turns: [], events: [], last_sequence: 0, has_more: false },
+    });
+    useAgentStore.setState({
+      sessions: [
+        session('task-ch-1', 'ch-1'),
+        { ...session('existing-ch-2', 'ch-2'), updated_at: '2026-12-20T12:00:00Z' },
+        { ...session('archived-ch-2', 'ch-2'), archived: true, updated_at: '2026-12-21T12:00:00Z' },
+      ],
+    });
+
+    render(<ChapterTaskPanel {...baseProps} sessionId="task-ch-1" chapterId="ch-1" />);
+    fireEvent.click(screen.getByRole('button', { name: '本章任务' }));
+    await screen.findByRole('heading', { name: '第一章' });
+    fireEvent.change(screen.getByRole('combobox', { name: '选择章节' }), { target: { value: 'ch-2' } });
+    await screen.findByRole('heading', { name: '第二章' });
+    fireEvent.click(screen.getByRole('button', { name: '切换到此章任务' }));
+
+    await waitFor(() => expect(baseProps.onSessionCreated).toHaveBeenCalledWith('existing-ch-2'));
+    expect(createSession).not.toHaveBeenCalled();
+
+    // Secondary action explicitly creates a new session
+    vi.mocked(createSession).mockResolvedValue({ kind: 'ok', session: session('fresh-ch-2', 'ch-2') });
+    fireEvent.click(screen.getByRole('button', { name: '新建本章对话' }));
+    await waitFor(() => expect(createSession).toHaveBeenCalledWith('alpha', {
+      title: '写作：第二章', chapterId: 'ch-2', authorizationMode: 'auto',
+    }));
+  });
 });

@@ -274,6 +274,7 @@ test('Agent 授权方式使用非模态单选 Popover，保留说明、草稿并
   await expect(page.locator('ol[aria-label="任务记录"]').getByText(ANSWER).first()).toBeVisible({
     timeout: 60_000,
   });
+  await expect(prompt).toBeEditable({ timeout: 60_000 });
   await page.setViewportSize({ width: 390, height: 844 });
   await prompt.fill('授权选择期间保留的草稿');
 
@@ -313,6 +314,7 @@ test('Agent 知识范围在窄视口使用非模态单选 Popover，保留草稿
   await expect(page.locator('ol[aria-label="任务记录"]').getByText(ANSWER).first()).toBeVisible({
     timeout: 60_000,
   });
+  await expect(prompt).toBeEditable({ timeout: 60_000 });
 
   await page.setViewportSize({ width: 390, height: 844 });
   await prompt.fill('知识范围选择期间保留的草稿');
@@ -323,8 +325,9 @@ test('Agent 知识范围在窄视口使用非模态单选 Popover，保留草稿
   const dialog = page.getByRole('dialog', { name: '选择本次知识范围' });
   await expect(dialog).toBeVisible();
   const group = dialog.getByRole('radiogroup', { name: '人物视角' });
-  await expect(group.getByRole('radio')).toHaveCount(1);
-  await expect(group.getByRole('radio').first()).toBeChecked();
+  await expect(group.getByRole('radio')).toHaveCount(2);
+  await expect(group.getByRole('radio', { checked: true })).toHaveCount(1);
+  await expect(group).toContainText('跟随任务默认');
   await expect(group).toContainText('按作者可用资料回答');
   await expect(dialog.getByRole('searchbox', { name: '搜索人物视角' })).toBeVisible();
 
@@ -355,6 +358,7 @@ test('Agent 参考进度在窄视口保留空值语义、草稿并关闭后回�
   await expect(page.locator('ol[aria-label="任务记录"]').getByText(ANSWER).first()).toBeVisible({
     timeout: 60_000,
   });
+  await expect(prompt).toBeEditable({ timeout: 60_000 });
 
   await page.setViewportSize({ width: 390, height: 844 });
   await prompt.fill('参考进度选择期间保留的草稿');
@@ -436,6 +440,11 @@ async function startRewrite(page: import('@playwright/test').Page, stamp: string
   ).toBeVisible();
 
   await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(对话|创作任务|任务)/ }).click();
+  // Wait for the new conversation to become the active session before typing the
+  // slash command; filling the unbound composer while creation is still pending
+  // lets the session switch replace the draft with an empty one.
+  await expect(page.getByRole('button', { name: '正在创建对话' })).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: '创作要求' })).toBeEditable({ timeout: 30_000 });
   await chooseWorkflow(page, '局部重写');
   await page.getByLabel('创作要求').fill('把这一句收紧。');
   const sent = page.waitForRequest(

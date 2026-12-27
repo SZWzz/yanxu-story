@@ -8,6 +8,7 @@ import {
   type DeliveryPreview,
   type DeliveryPublicationMetadata,
 } from '../services/delivery';
+import { fetchStoryProject, saveStoryProject } from '../services/retrieval';
 
 /**
  * The delivery face (T18 第 4 步).
@@ -20,10 +21,68 @@ import {
 
 export type DeliveryOutcome = 'ok' | 'refused' | 'not-found' | 'unauthorized' | 'failed';
 
+const PUB_META_STORAGE_PREFIX = 'yanxu.delivery.pubmeta.v1:';
+
+function readStoredPublicationMetadata(projectId: string): DeliveryPublicationMetadata {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(`${PUB_META_STORAGE_PREFIX}${projectId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const next: DeliveryPublicationMetadata = {};
+    if (typeof parsed.title === 'string') next.title = parsed.title;
+    if (typeof parsed.author === 'string') next.author = parsed.author;
+    if (typeof parsed.description === 'string') next.description = parsed.description;
+    if (typeof parsed.language === 'string') next.language = parsed.language;
+    if (typeof parsed.coverPath === 'string') next.coverPath = parsed.coverPath;
+    return next;
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredPublicationMetadata(projectId: string | null, metadata: DeliveryPublicationMetadata): void {
+  if (!projectId || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(`${PUB_META_STORAGE_PREFIX}${projectId}`, JSON.stringify(metadata));
+  } catch {
+    /* ignore storage quota / private mode failures */
+  }
+}
+
+function hasAnyPublicationMeta(meta: DeliveryPublicationMetadata): boolean {
+  return Boolean(
+    meta.title?.trim()
+    || meta.author?.trim()
+    || meta.description?.trim()
+    || meta.coverPath?.trim(),
+  );
+}
+
+let pubMetaSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleSavePublicationMetadata(projectId: string | null, metadata: DeliveryPublicationMetadata): void {
+  if (!projectId) return;
+  if (pubMetaSaveTimer) clearTimeout(pubMetaSaveTimer);
+  pubMetaSaveTimer = setTimeout(() => {
+    void saveStoryProject(projectId, {
+      publication: {
+        title: metadata.title ?? '',
+        author: metadata.author ?? '',
+        description: metadata.description ?? '',
+        language: metadata.language || 'zh-CN',
+        cover_path: metadata.coverPath ?? '',
+      },
+    }).catch(() => {});
+  }, 250);
+}
+
 interface DeliveryState {
   projectId: string | null;
   generation: number;
   format: string;
+  allowDrafts: boolean;
   /** 空数组 = 整本；非空 = 只导这几章（2026-12-08 选章导出）。 */
   selectedChapterIds: string[];
   publicationMetadata: DeliveryPublicationMetadata;
@@ -35,6 +94,7 @@ interface DeliveryState {
   notice: string | null;
   setNotice: (notice: string | null) => void;
   setFormat: (format: string) => void;
+  setAllowDrafts: (allowDrafts: boolean) => void;
   setSelectedChapterIds: (chapterIds: string[]) => void;
   setPublicationMetadata: (patch: Partial<DeliveryPublicationMetadata>) => void;
   load: (projectId: string) => Promise<void>;
@@ -51,6 +111,7 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
     projectId: null,
     generation: 0,
     format: 'markdown',
+    allowDrafts: false,
     selectedChapterIds: [],
     publicationMetadata: {},
     preview: null,
@@ -64,22 +125,35 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
 
     setFormat: (format) => set({ format }),
 
+    setAllowDrafts: (allowDrafts) => set({ allowDrafts }),
+
     setSelectedChapterIds: (chapterIds) => set({ selectedChapterIds: chapterIds }),
 
     setPublicationMetadata: (patch) =>
-      set((state) => ({
-        publicationMetadata: { ...state.publicationMetadata, ...patch },
-      })),
+      set((state) => {
+        const next = { ...state.publicationMetadata, ...patch };
+        writeStoredPublicationMetadata(state.projectId, next);
+        scheduleSavePublicationMetadata(state.projectId, next);
+        return { publicationMetadata: next };
+      }),
 
     load: async (projectId) => {
       const generation = get().generation + 1;
       const format = get().format;
+      const allowDrafts = get().allowDrafts;
       const selectedChapterIds = get().selectedChapterIds;
-      set({ projectId, generation, loading: true, detail: '' });
+      const isNewProject = get().projectId !== projectId;
+      const localMeta = isNewProject
+        ? readStoredPublicationMetadata(projectId)
+        : get().publicationMetadata;
+      set({ projectId, generation, publicationMetadata: localMeta, loading: true, detail: '' });
       // 空选择 = 整本：**不传**第三个参数（不是传 undefined），调用形状与没有选章功能时一致。
-      const scope = selectedChapterIds.length ? [selectedChapterIds] as const : [] as const;
       const [preview, list] = await Promise.all([
-        previewDelivery(projectId, format, ...scope),
+        allowDrafts
+          ? previewDelivery(projectId, format, selectedChapterIds.length ? selectedChapterIds : undefined, true)
+          : selectedChapterIds.length
+            ? previewDelivery(projectId, format, selectedChapterIds)
+            : previewDelivery(projectId, format),
         listDeliveries(projectId),
       ]);
       if (!mine(projectId, generation)) return;
@@ -90,10 +164,32 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
         return;
       }
       set({ preview: preview.preview, artifacts: list.artifacts });
+
+      if (isNewProject) {
+        void fetchStoryProject(projectId).then((res) => {
+          if (!mine(projectId, generation) || res.kind !== 'ok') return;
+          const serverPub = res.project.publication;
+          if (!serverPub) return;
+          const serverMeta: DeliveryPublicationMetadata = {
+            title: serverPub.title,
+            author: serverPub.author,
+            description: serverPub.description,
+            language: serverPub.language || 'zh-CN',
+            coverPath: serverPub.cover_path,
+          };
+          if (hasAnyPublicationMeta(serverMeta)) {
+            writeStoredPublicationMetadata(projectId, serverMeta);
+            set({ publicationMetadata: serverMeta });
+          } else if (hasAnyPublicationMeta(localMeta)) {
+            // One-time automatic migration from localStorage -> story.sqlite3
+            scheduleSavePublicationMetadata(projectId, localMeta);
+          }
+        }).catch(() => {});
+      }
     },
 
     create: async () => {
-      const { projectId, format, preview, selectedChapterIds, publicationMetadata } = get();
+      const { projectId, format, allowDrafts, preview, selectedChapterIds, publicationMetadata } = get();
       if (!projectId || !preview) return 'failed';
       if (preview.status !== 'ready') {
         // 服务器会自己再算一次 preflight；界面不替它猜"这次也许可以"。
@@ -102,18 +198,21 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
       }
       const generation = get().generation;
       set({ creating: true });
-      const hasMeta = Boolean(
-        publicationMetadata.title?.trim() ||
-        publicationMetadata.author?.trim() ||
-        publicationMetadata.description?.trim() ||
-        publicationMetadata.coverPath?.trim(),
-      );
-      const result = await createDelivery(
-        projectId,
-        format,
-        selectedChapterIds.length ? selectedChapterIds : undefined,
-        hasMeta ? publicationMetadata : undefined,
-      );
+      const hasMeta = hasAnyPublicationMeta(publicationMetadata);
+      const result = allowDrafts
+        ? await createDelivery(
+            projectId,
+            format,
+            selectedChapterIds.length ? selectedChapterIds : undefined,
+            hasMeta ? publicationMetadata : undefined,
+            true,
+          )
+        : await createDelivery(
+            projectId,
+            format,
+            selectedChapterIds.length ? selectedChapterIds : undefined,
+            hasMeta ? publicationMetadata : undefined,
+          );
       if (!mine(projectId, generation)) return 'failed';
       set({ creating: false });
       if (result.kind === 'refused') {

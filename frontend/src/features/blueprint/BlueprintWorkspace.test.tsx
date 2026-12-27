@@ -42,6 +42,7 @@ import {
 import { fetchDocumentOperation } from '../../services/documents';
 import { BlueprintWorkspace } from './BlueprintWorkspace';
 import { useBlueprintStore } from './state';
+import { useAgentStore } from '../../state/agent';
 import { chapterNotePath } from './chapterPreparation';
 import type { BlueprintAlignment, BlueprintChapterSummary, BlueprintCurrent, BookBlueprintContent } from './types';
 
@@ -533,5 +534,176 @@ describe('提案复制成工作副本', () => {
         (screen.getByRole('textbox', { name: '创作前提' }) as HTMLTextAreaElement).value,
       ).toContain('提案里的前提'),
     );
+  });
+});
+
+describe('BlueprintWorkspace prefill feedback & workflow locators (W2C-T3)', () => {
+  it('prefills draft and navigates to task when not docked', async () => {
+    const onOpenStory = vi.fn();
+    vi.mocked(fetchBlueprintCurrent).mockResolvedValue({
+      kind: 'ok',
+      value: bookCurrent('alpha', 'hash_1', 'adopted'),
+    });
+    useAgentStore.setState({ drafts: { sess_1: '' } });
+
+    render(
+      <BlueprintWorkspace
+        projectId="alpha"
+        sessionId="sess_1"
+        onOpenDocument={() => {}}
+        onOpenStory={onOpenStory}
+      />,
+    );
+
+    const btn = await screen.findByRole('button', { name: '拟定全书蓝图提案' });
+    fireEvent.click(btn);
+
+    expect(useAgentStore.getState().drafts.sess_1).toContain('全书蓝图提案');
+    expect(onOpenStory).toHaveBeenCalledWith('task');
+  });
+
+  it('keeps docked view open with an explicit toast when prefilling', async () => {
+    const onOpenStory = vi.fn();
+    vi.mocked(fetchBlueprintCurrent).mockResolvedValue({
+      kind: 'ok',
+      value: bookCurrent('alpha', 'hash_1', 'adopted'),
+    });
+    useAgentStore.setState({ drafts: { sess_1: '' } });
+
+    render(
+      <BlueprintWorkspace
+        projectId="alpha"
+        sessionId="sess_1"
+        docked
+        onOpenDocument={() => {}}
+        onOpenStory={onOpenStory}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: '让助手配文风' }));
+
+    expect(onOpenStory).not.toHaveBeenCalled();
+    expect(await screen.findByText(/已带入对话输入框/)).toBeTruthy();
+  });
+
+  it('wires onOpenLocator into ChapterWorkflowPanel so workflow items navigate', async () => {
+    const onOpenDocument = vi.fn();
+    const onOpenStory = vi.fn();
+    vi.mocked(fetchBlueprintChapters).mockResolvedValue({
+      kind: 'ok',
+      value: {
+        items: [
+          {
+            chapter_id: 'ch_1',
+            scope_key: 'chapter:ch_1',
+            title: '第一章 起雾',
+            note_path: 'chapters/01.md',
+            status: 'draft',
+            alignment: 'adopted',
+            adopted_revision_id: 'rev_1',
+            current_revision_id: 'rev_1',
+            updated_at: '2026-12-20T00:00:00Z',
+            content_hash: 'hash_ch',
+            diagnostics: [],
+          },
+        ],
+        next_cursor: null,
+        has_more: false,
+      },
+    });
+    vi.mocked(fetchBlueprintCurrent).mockResolvedValue({
+      kind: 'ok',
+      value: {
+        ...bookCurrent('alpha', 'hash_ch', 'adopted'),
+        scope_key: 'chapter:ch_1',
+        chapter_id: 'ch_1',
+        content: {
+          kind: 'chapter',
+          title: '第一章 起雾',
+          purpose: '开场',
+          goals: [],
+          direction: '',
+          outline: [],
+          scene_beats: [],
+          pov_entity_id: null,
+          participant_entity_ids: [],
+          thread_plans: [],
+          references: [],
+          author_notes: '',
+        },
+      } as unknown as BlueprintCurrent,
+    });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/workflow')) {
+        return new Response(
+          JSON.stringify({
+            project_id: 'alpha',
+            chapter_id: 'ch_1',
+            latest_attempt: null,
+            next_cursor: null,
+            items: [
+              {
+                key: 'item_draft_1',
+                kind: 'draft',
+                title: '第一章初稿',
+                status: 'completed',
+                updated_at: '2026-12-20T00:00:00Z',
+                freshness: { state: 'fresh' },
+                base_revision_id: 'rev_1',
+                source_hash: 'h1',
+                source_kind: 'draft_candidate',
+                source_id: 'cand_1',
+                selection_source: null,
+                locator: { kind: 'draft_candidate', candidate_id: 'cand_1', run_id: 'run_1' },
+                error_code: null,
+              },
+              {
+                key: 'item_art_1',
+                kind: 'outline',
+                title: '对话提纲',
+                status: 'completed',
+                updated_at: '2026-12-20T00:00:00Z',
+                freshness: { state: 'fresh' },
+                base_revision_id: 'rev_1',
+                source_hash: 'h2',
+                source_kind: 'agent_artifact',
+                source_id: 'art_1',
+                selection_source: null,
+                locator: { kind: 'agent_artifact', session_id: 'sess_9', turn_id: 't1', artifact_id: 'art_1' },
+                error_code: null,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ items: [], next_cursor: null, has_more: false }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    try {
+      useBlueprintStore.setState({ projectId: 'alpha', scopeKey: 'chapter:ch_1' });
+      render(
+        <BlueprintWorkspace
+          projectId="alpha"
+          sessionId="sess_1"
+          onOpenDocument={onOpenDocument}
+          onOpenStory={onOpenStory}
+        />,
+      );
+      fireEvent.click(await screen.findByRole('tab', { name: '工作流与审稿' }));
+
+      const openButtons = await screen.findAllByRole('button', { name: '打开' });
+      expect(openButtons.length).toBeGreaterThanOrEqual(2);
+      fireEvent.click(openButtons[0]);
+      expect(onOpenDocument).toHaveBeenCalledWith('chapters/01.md');
+      fireEvent.click(openButtons[1]);
+      expect(onOpenStory).toHaveBeenCalledWith('task');
+    } finally {
+      fetchMock.mockRestore();
+    }
   });
 });

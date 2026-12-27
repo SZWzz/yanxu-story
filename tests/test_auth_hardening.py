@@ -306,6 +306,49 @@ def test_cookie_post_without_any_origin_signal_needs_the_csrf_header(tmp_path):
     assert allowed.status_code == 200
 
 
+def test_new_share_and_import_writes_accept_same_origin_and_reject_cross_site(tmp_path):
+    """The new direct-fetch dialogs (share link, manuscript import) must keep the
+    same CSRF boundary as the rest of the cookie-authenticated UI."""
+
+    client = _logged_in(tmp_path)
+    try:
+        vault = tmp_path / "vault"
+        (vault / "note.md").write_text("# 标题\n\n正文\n", encoding="utf-8")
+        allowed = client.post(
+            "/api/share/note.md?project_id=default",
+            json={"theme": "light"},
+            headers={"Origin": "http://127.0.0.1:8000"},
+        )
+        blocked = client.post(
+            "/api/share/note.md?project_id=default",
+            json={"theme": "light"},
+            headers={"Origin": "https://evil.example"},
+        )
+        allowed_import = client.post(
+            "/api/notes/import/preview?project_id=default",
+            files={"file": ("novel.txt", "第一章 雨夜\n正文\n".encode("utf-8"), "text/plain")},
+            data={"split_mode": "auto"},
+            headers={"Origin": "http://127.0.0.1:8000"},
+        )
+        blocked_import = client.post(
+            "/api/notes/import/preview?project_id=default",
+            files={"file": ("novel.txt", "第一章 雨夜\n正文\n".encode("utf-8"), "text/plain")},
+            data={"split_mode": "auto"},
+            headers={"Origin": "https://evil.example"},
+        )
+    finally:
+        client.__exit__(None, None, None)
+
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["success"] is True
+    assert blocked.status_code == 403
+    assert blocked.json()["code"] == "csrf_origin_rejected"
+    assert allowed_import.status_code == 200, allowed_import.text
+    assert allowed_import.json()["items"], allowed_import.text
+    assert blocked_import.status_code == 403
+    assert blocked_import.json()["code"] == "csrf_origin_rejected"
+
+
 def test_api_key_writes_are_not_treated_as_browser_sessions(tmp_path):
     """MCP 之类的非浏览器客户端不带 Origin，也不该被 CSRF 规则误伤。"""
 

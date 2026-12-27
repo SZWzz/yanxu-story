@@ -4,6 +4,7 @@ import { Button } from '../../../components/ui/Button';
 import { fetchTurnOperations, reconcileOperation } from '../../../services/agent';
 import type { AgentOperationRow, ReconcileDecision } from '../../../services/agent';
 import type { TurnView } from '../../../domain/agentStream';
+import { toolDisplayLabel } from './toolLabels';
 
 /**
  * 未知结果的恢复面（2026-11-23 审计 P3-1）。
@@ -200,7 +201,7 @@ export function UnknownRecovery({
           ) : null}
           {operations.map((row) => (
             <li key={row.operation_id} className="flex flex-col gap-1">
-              <span className="font-mono">{row.tool_name}</span>
+              <span className="font-medium text-ink" title={row.tool_name}>{toolDisplayLabel(row.tool_name)}</span>
               {row.preview?.target ? <span className="break-all">{row.preview.target}</span> : null}
               {row.preview?.summary ? <span className="text-ink-2">{row.preview.summary}</span> : null}
               <span>
@@ -240,6 +241,10 @@ export function UnknownRecovery({
                     >
                       没有落地
                     </Button>
+                  </span>
+                ) : row.preview?.mcp_binding?.kind !== 'mcp' && row.status === 'outcome_unknown' ? (
+                  <span className="ml-1 text-ink-3">
+                    暂不支持自动核对，请先前往对应正文或资料页面确认当前状态后再决定是否重新操作。
                   </span>
                 ) : null}
               </span>

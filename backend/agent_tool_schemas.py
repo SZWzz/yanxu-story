@@ -1151,8 +1151,16 @@ class StageBlueprintProposalArgs(StrictToolArgs):
         max_length=64,
         description="read_blueprint 返回的 content_hash，原样回传",
     )
-    expected_adopted_revision_id: str | None = Field(default=None, max_length=200)
-    expected_book_revision_id: str | None = Field(default=None, max_length=200)
+    expected_adopted_revision_id: str | None = Field(
+        default=None,
+        max_length=200,
+        description="read_blueprint 返回的 target.adopted_revision_id，原样回传（没有采用版本时传 null）",
+    )
+    expected_book_revision_id: str | None = Field(
+        default=None,
+        max_length=200,
+        description="read_blueprint 返回的 target.book_revision_id，原样回传（没有已采用全书版本时传 null）",
+    )
 
 
 class CompileSceneStyleArgs(StrictToolArgs):

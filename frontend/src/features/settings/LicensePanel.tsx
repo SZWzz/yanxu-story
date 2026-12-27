@@ -1,5 +1,7 @@
+import { useRef, useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { capabilityLabel } from '../../components/licensing/CapabilityNotice';
+import { importLicenseFile } from '../../services/license';
 import { useLicensingStore } from '../../state/licensing';
 
 const STATE_LABEL = {
@@ -34,8 +36,26 @@ export function LicensePanel() {
   const status = useLicensingStore((state) => state.status);
   const error = useLicensingStore((state) => state.error);
   const reload = useLicensingStore((state) => state.reload);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [importing, setImporting] = useState(false);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
 
   if (!enforced) return null;
+
+  const handleImport = async (file: File | undefined) => {
+    if (!file || importing) return;
+    setImporting(true);
+    setImportNotice(null);
+    try {
+      const next = await importLicenseFile(file);
+      useLicensingStore.setState({ status: next, loaded: true, error: '' });
+      setImportNotice(next.state === 'active' ? '已导入并验证授权文件。' : '已导入文件，但授权校验未通过，请查看上方原因。');
+    } catch (err) {
+      setImportNotice(`导入失败：${err instanceof Error ? err.message : '无法读取文件'}`);
+    } finally {
+      setImporting(false);
+    }
+  };
 
   const state = status?.state;
   const label = !loaded
@@ -52,10 +72,28 @@ export function LicensePanel() {
     <section aria-labelledby="license-title" className="space-y-2 border-t border-line pt-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h3 id="license-title" className="text-ui font-semibold text-ink">授权</h3>
-        <Button size="sm" variant="quiet" disabled={!loaded} onClick={() => void reload()}>
-          重新读取
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            aria-label="选择授权文件"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              void handleImport(file);
+            }}
+          />
+          <Button size="sm" variant="secondary" disabled={importing} onClick={() => fileInputRef.current?.click()}>
+            {importing ? '正在导入…' : '导入授权文件…'}
+          </Button>
+          <Button size="sm" variant="quiet" disabled={!loaded} onClick={() => void reload()}>
+            重新读取
+          </Button>
+        </div>
       </div>
+      {importNotice ? <p role="status" className="text-meta text-ink-2">{importNotice}</p> : null}
 
       <div className={`${row} text-ui`}>
         <span className="text-ink-2">状态</span>

@@ -15,23 +15,46 @@
 const net = require('node:net');
 
 const LOOPBACK_HOST = '127.0.0.1';
+const PREFERRED_PORTS = [47865, 47866, 47867, 47868, 47869];
 
-function findFreePort(options = {}) {
+function tryListenPort(port, options = {}) {
   const host = options.host || LOOPBACK_HOST;
   const netImpl = options.net || net;
   return new Promise((resolve, reject) => {
     const server = netImpl.createServer();
     server.unref();
     server.once('error', reject);
-    server.listen({ port: 0, host, exclusive: true }, () => {
+    server.listen({ port, host, exclusive: true }, () => {
       const address = server.address();
-      const port = address && typeof address === 'object' ? address.port : null;
+      const boundPort = address && typeof address === 'object' ? address.port : null;
       server.close(() => {
-        if (!port) reject(new Error('could not determine a free loopback port'));
-        else resolve(port);
+        if (!boundPort) reject(new Error('could not determine a free loopback port'));
+        else resolve(boundPort);
       });
     });
   });
+}
+
+function findFreePort(options = {}) {
+  return tryListenPort(0, options);
+}
+
+/**
+ * Prefer a small stable loopback port pool so restarts keep the same origin
+ * (and therefore keep browser localStorage preferences). Falls back to OS
+ * ephemeral port 0 when all preferred ports are occupied.
+ */
+async function findPreferredFreePort(options = {}) {
+  const preferred = Array.isArray(options.preferredPorts) ? options.preferredPorts : PREFERRED_PORTS;
+  for (const port of preferred) {
+    if (!Number.isInteger(port) || port <= 0 || port >= 65536) continue;
+    try {
+      return await tryListenPort(port, options);
+    } catch {
+      // Occupied or disallowed on this machine; try the next preferred port.
+    }
+  }
+  return findFreePort(options);
 }
 
 function originFor(port, host = LOOPBACK_HOST) {
@@ -111,8 +134,10 @@ async function waitForHealthy(options = {}) {
 
 module.exports = {
   LOOPBACK_HOST,
+  PREFERRED_PORTS,
   classifyHealth,
   findFreePort,
+  findPreferredFreePort,
   originFor,
   waitForHealthy,
 };

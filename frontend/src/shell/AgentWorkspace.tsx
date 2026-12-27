@@ -703,8 +703,8 @@ export function AgentWorkspace({
                   variant="quiet"
                   size="xs"
                   className={cn('size-7 shrink-0 rounded-control p-0', goalOpen && 'bg-accent-tint text-accent-ink')}
-                  aria-label={goalOpen ? '收起目标模式' : '目标模式'}
-                  title={goalOpen ? '收起目标模式' : '目标模式'}
+                  aria-label={goalOpen ? '收起长目标模式' : '长目标模式'}
+                  title={goalOpen ? '收起长目标模式' : '长目标模式：为跨轮次创作设定可追踪的完成目标'}
                   aria-pressed={goalOpen}
                   onClick={() => setGoalOpen((open) => !open)}
                 >
@@ -770,45 +770,44 @@ export function AgentWorkspace({
                         items[next]?.focus();
                       }
                     }}
-                    className="absolute top-8 right-0 z-30 w-40 rounded-control border border-line bg-surface p-1 shadow-overlay"
+                    className="absolute top-8 right-0 z-30 w-56 rounded-control border border-line bg-surface p-1 shadow-overlay"
                   >
+                    <p className="px-2 pt-1 pb-0.5 text-meta font-medium text-ink-3">进阶任务编排</p>
                     <button
                       type="button"
                       role="menuitem"
+                      aria-label={taskContextOpen ? '收起多目标任务' : '多目标任务'}
                       aria-pressed={taskContextOpen}
-                      onClick={() => {
-                        openInspectorFromMore('taskContext');
-                        closeMore();
-                      }}
-                      className="flex w-full items-center gap-2 rounded-control px-2 py-1 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+                      onClick={() => { openInspectorFromMore('taskContext'); closeMore(); }}
+                      className="flex w-full flex-col rounded-control px-2 py-1 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
                     >
-                      {taskContextOpen ? '收起多目标任务' : '多目标任务'}
+                      <span>{taskContextOpen ? '收起多目标任务' : '多目标任务'}</span>
+                      <span className="text-meta text-ink-3">拆分并追踪跨章节批次任务</span>
                     </button>
                     {sessionId ? (
                       <button
                         type="button"
                         role="menuitem"
+                        aria-label={diagnosticsOpen ? '收起技术诊断' : '技术诊断'}
                         aria-pressed={diagnosticsOpen}
-                        onClick={() => {
-                          openInspectorFromMore('diagnostics');
-                          closeMore();
-                        }}
-                        className="flex w-full items-center gap-2 rounded-control px-2 py-1 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+                        onClick={() => { openInspectorFromMore('diagnostics'); closeMore(); }}
+                        className="flex w-full flex-col rounded-control px-2 py-1 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
                       >
-                        {diagnosticsOpen ? '收起技术诊断' : '技术诊断'}
+                        <span>{diagnosticsOpen ? '收起技术诊断' : '技术诊断'}</span>
+                        <span className="text-meta text-ink-3">查看当前会话运行状态与错误</span>
                       </button>
                     ) : null}
+                    <div role="separator" className="my-1 border-t border-line-soft" />
                     <button
                       type="button"
                       role="menuitem"
+                      aria-label={memoryOpen ? '收起项目故事记忆' : '项目故事记忆'}
                       aria-pressed={memoryOpen}
-                      onClick={() => {
-                        openInspectorFromMore('memory');
-                        closeMore();
-                      }}
-                      className="flex w-full items-center gap-2 rounded-control px-2 py-1 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+                      onClick={() => { openInspectorFromMore('memory'); closeMore(); }}
+                      className="flex w-full flex-col rounded-control px-2 py-1 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
                     >
-                      {memoryOpen ? '收起 Agent 记忆' : 'Agent 记忆'}
+                      <span>{memoryOpen ? '收起项目故事记忆' : '项目故事记忆'}</span>
+                      <span className="text-meta text-ink-3">全书通用偏好、约定与设定记忆</span>
                     </button>
                   </div>
                 ) : null}
@@ -1026,7 +1025,10 @@ export function AgentWorkspace({
           {memoryMounted && memoryOpen ? (
             <div className="rounded-card border border-line bg-surface p-3">
               <div className="mb-2 flex items-center justify-between border-b border-line-soft pb-2">
-                <h2 className="text-ui font-semibold text-ink">Agent 记忆</h2>
+                <div className="min-w-0">
+                  <h2 className="text-ui font-semibold text-ink">项目故事记忆</h2>
+                  <p className="text-meta text-ink-3">全书通用偏好、约定与设定记忆</p>
+                </div>
                 <Button size="xs" variant="quiet" onClick={() => setMemoryOpen(false)}>收起</Button>
               </div>
               <LazyFeatureRegion area="记忆" onReturn={() => setMemoryOpen(false)}>

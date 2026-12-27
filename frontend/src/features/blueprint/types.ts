@@ -202,6 +202,7 @@ export interface BlueprintOutlineChapter {
   content_hash: string;
   purpose: string;
   outline: BlueprintBeat[];
+  scene_beats?: BlueprintSceneBeat[];
   diagnostics: BlueprintDiagnostic[];
 }
 
@@ -428,7 +429,8 @@ export interface BranchSandboxResponse {
 export interface BranchAdoptResponse {
   sandbox_id: string;
   branch_id: string;
-  draft: { draft_id: string; scope_key: string; revision: number };
+  beats_mode?: 'append' | 'replace';
+  draft: { draft_id: string; scope_key: string; revision: number; status?: string };
 }
 
 export function isBookScope(scopeKey: string): boolean {

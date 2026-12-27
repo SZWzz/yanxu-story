@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 
 import {
   ComposerAutocomplete,
+  cursorAfterComposerInput,
   filterComposerAutocompleteItems,
   matchComposerTrigger,
   type ComposerAutocompleteItem,
@@ -23,6 +24,15 @@ describe('ComposerAutocomplete', () => {
     expect(matchComposerTrigger('/tmp', 4, false, items)).toBeNull();
     expect(matchComposerTrigger('name@example.com', 16)).toBeNull();
     expect(matchComposerTrigger('/续写', 3, true)).toBeNull();
+  });
+
+  it('derives the caret after input when the browser reports a stale selectionStart of 0', () => {
+    expect(cursorAfterComposerInput('', '/', 0)).toBe(1);
+    expect(cursorAfterComposerInput('abc', 'abc/', 0)).toBe(4);
+    expect(cursorAfterComposerInput('abc', 'ab', 0)).toBe(2);
+    expect(cursorAfterComposerInput('abc', 'abc', 0)).toBe(0);
+    expect(cursorAfterComposerInput('abc', 'aXbc', 2)).toBe(2);
+    expect(cursorAfterComposerInput('abc', 'abc', 3)).toBe(3);
   });
 
   it('keeps the slash trigger open for a searchable character POV query', () => {
@@ -112,5 +122,50 @@ describe('ComposerAutocomplete', () => {
       />,
     );
     expect(screen.getByRole('alert').textContent).toContain('读取失败');
+  });
+
+  it('recognizes triggers after Chinese punctuation boundaries', () => {
+    expect(matchComposerTrigger('看下@张三', 5)).toEqual({ trigger: '@', start: 2, end: 5, query: '张三' });
+    expect(matchComposerTrigger('（@人物', 4)).toEqual({ trigger: '@', start: 1, end: 4, query: '人物' });
+    expect(matchComposerTrigger('「@蓝图', 4)).toEqual({ trigger: '@', start: 1, end: 4, query: '蓝图' });
+    expect(matchComposerTrigger('请：/续', 4, false, items)).toEqual({ trigger: '/', start: 2, end: 4, query: '续' });
+    expect(matchComposerTrigger('好了。/续', 5, false, items)).toEqual({ trigger: '/', start: 3, end: 5, query: '续' });
+  });
+
+  it('matches English keywords and keeps server-matched items without leaking keywords into label', () => {
+    const slashItems: ComposerAutocompleteItem[] = [
+      { id: 'agent:compress-context', label: '压缩上下文', description: '生成摘要', group: 'Agent', keywords: ['compact', 'compress', 'summarize'], commandHint: '/compact' },
+      { id: 'agent:skill:helper', label: '技能 · helper', description: '辅助工具', group: 'Agent 技能', serverMatched: true },
+    ];
+    expect(matchComposerTrigger('/compact', 8, false, slashItems)).toEqual({ trigger: '/', start: 0, end: 8, query: 'compact' });
+    expect(matchComposerTrigger('/compac', 7, false, slashItems)).toEqual({ trigger: '/', start: 0, end: 7, query: 'compac' });
+    expect(filterComposerAutocompleteItems(slashItems, 'compac', '/').map((item) => item.id)).toEqual([
+      'agent:compress-context',
+      'agent:skill:helper',
+    ]);
+    expect(filterComposerAutocompleteItems(slashItems, 'compact', '/')[0].id).toBe('agent:compress-context');
+  });
+
+  it('supports a space after known slash namespace prefixes', () => {
+    const slashItems: ComposerAutocompleteItem[] = [
+      { id: 'agent:pov:author', label: '知识范围 · 作者', group: '叙事视角', keywords: ['pov', 'author'] },
+      { id: 'agent:pov:ent_1', label: '知识范围 · 人物 · 张三', group: '叙事视角', keywords: ['pov', 'character'] },
+      { id: 'agent:skill:story-review', label: '技能 · story-review', group: 'Agent 技能', keywords: ['skill'] },
+      { id: 'target:chapter:1', label: '本章', group: '目标', keywords: ['target', 'chapter'] },
+    ];
+    expect(matchComposerTrigger('/视角 张三', 6, false, slashItems)).toEqual({ trigger: '/', start: 0, end: 6, query: '视角 张三' });
+    expect(matchComposerTrigger('/skill story-review', 19, false, slashItems)).toEqual({ trigger: '/', start: 0, end: 19, query: 'skill story-review' });
+    expect(matchComposerTrigger('/目标 本章', 6, false, slashItems)).toEqual({ trigger: '/', start: 0, end: 6, query: '目标 本章' });
+    expect(filterComposerAutocompleteItems(slashItems, 'skill story', '/').map((item) => item.id)).toEqual([
+      'agent:skill:story-review',
+    ]);
+    expect(filterComposerAutocompleteItems(slashItems, '视角 张三', '/').map((item) => item.id)).toEqual([
+      'agent:pov:ent_1',
+    ]);
+  });
+
+  it('suppresses slash trigger when slashItems is explicitly empty', () => {
+    expect(matchComposerTrigger('/', 1, false, [])).toBeNull();
+    expect(matchComposerTrigger('hi /', 4, false, [])).toBeNull();
   });
 });

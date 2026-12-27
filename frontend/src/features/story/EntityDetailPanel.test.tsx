@@ -2,7 +2,16 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchPlaceProfile, patchPlaceProfile } from '../../services/storyPlaceProfile';
-import { fetchEntity, fetchEntityAppearances, fetchFacts, fetchRelationships, type StoryEntityRow, type StoryFactRow } from '../../services/story';
+import {
+  fetchCognitions,
+  fetchEntity,
+  fetchEntityAppearances,
+  fetchFacts,
+  fetchRelationships,
+  fetchStoryGraph,
+  type StoryEntityRow,
+  type StoryFactRow,
+} from '../../services/story';
 import { EntityDetailPanel } from './EntityDetailPanel';
 
 vi.mock('../../services/story', async (importOriginal) => ({
@@ -187,6 +196,7 @@ describe('EntityDetailPanel 简介与档案互不拼接', () => {
   it('卡头使用真实版本，依据读取失败时不显示零条成功摘要', async () => {
     vi.mocked(fetchRelationships).mockResolvedValueOnce({ kind: 'failed', detail: '离线' });
     renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: '故事关联' }));
     const meta = await screen.findByTestId('entity-header-meta');
     await waitFor(() => expect(meta.textContent).toContain('关联读取失败'));
     expect(meta.textContent).toContain(PLACE.revision_id);
@@ -198,6 +208,7 @@ describe('EntityDetailPanel 简介与档案互不拼接', () => {
   it('关联有后续页时卡头只报告已读数量', async () => {
     vi.mocked(fetchRelationships).mockResolvedValueOnce({ kind: 'ok', relationships: [], hasMore: true });
     renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: '故事关联' }));
     const meta = await screen.findByTestId('entity-header-meta');
     await waitFor(() => expect(meta.textContent).toContain('已读 0 条关联'));
     expect(meta.textContent).toContain('已读 0 条证据');
@@ -276,6 +287,7 @@ describe('资料详情 · 出场章节', () => {
       },
     });
     renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: '故事关联' }));
 
     const section = await screen.findByTestId('entity-appearances');
     expect(section.textContent).toContain('2 章');
@@ -292,5 +304,70 @@ describe('资料详情 · 出场章节', () => {
     renderPanel();
     await screen.findByRole('heading', { name: '雾港' });
     expect(screen.queryByTestId('entity-appearances')).toBeNull();
+  });
+
+  it('opens a character lazily without firing story/advanced/resource requests or rendering 未读取 stub', async () => {
+    const character: StoryEntityRow = {
+      ...PLACE,
+      id: 'ent_char',
+      kind: 'character',
+      name: '林九',
+      summary: '灯塔调查员',
+    };
+    renderPanel(character);
+    await screen.findByRole('heading', { name: '林九' });
+    expect(screen.queryByText(/读者揭示/)).toBeNull();
+    expect(fetchRelationships).not.toHaveBeenCalled();
+    expect(fetchFacts).not.toHaveBeenCalled();
+    expect(fetchCognitions).not.toHaveBeenCalled();
+    expect(fetchStoryGraph).not.toHaveBeenCalled();
+    expect(fetchEntityAppearances).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '故事关联' }));
+    await waitFor(() => {
+      expect(fetchRelationships).toHaveBeenCalledTimes(1);
+      expect(fetchFacts).toHaveBeenCalledTimes(1);
+      expect(fetchStoryGraph).toHaveBeenCalledTimes(1);
+      expect(fetchEntityAppearances).toHaveBeenCalledTimes(1);
+    });
+    expect(fetchCognitions).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText('时点、知情与可见范围', { selector: 'summary' }));
+    await waitFor(() => expect(fetchCognitions).toHaveBeenCalledTimes(1));
+  });
+
+  it('places save and cancel inline next to the summary editor and keeps conflict banner visible across tabs', async () => {
+    const onUpdate = vi.fn(async () => 'failed' as const);
+    render(
+      <EntityDetailPanel
+        projectId="alpha"
+        entity={PLACE}
+        namesById={new Map()}
+        relationTypes={[]}
+        sourcePath={null}
+        refreshToken={0}
+        onOpenSource={vi.fn()}
+        onOpenEntity={vi.fn()}
+        onEditStoryline={vi.fn()}
+        onOpenLegacyManager={vi.fn()}
+        onUpdate={onUpdate}
+        onUpdateRelationship={vi.fn()}
+        onEntityReloaded={vi.fn()}
+        onDeleteEntity={vi.fn()}
+        onCreateRelationship={vi.fn()}
+        onRelationshipCreated={vi.fn()}
+      />,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '编辑资料' }));
+    const header = screen.getByRole('banner');
+    expect(within(header).getByRole('button', { name: '保存资料' })).toBeTruthy();
+    expect(within(header).getByRole('button', { name: '取消编辑' })).toBeTruthy();
+
+    fireEvent.change(screen.getByRole('textbox', { name: '简介' }), { target: { value: '改动后的简介' } });
+    fireEvent.click(within(header).getByRole('button', { name: '保存资料' }));
+    await screen.findByRole('region', { name: '资料版本冲突处理' });
+
+    fireEvent.click(screen.getByRole('button', { name: '故事关联' }));
+    expect(screen.getByRole('region', { name: '资料版本冲突处理' })).toBeTruthy();
   });
 });

@@ -324,3 +324,18 @@ describe('plugins settings panel', () => {
     expect(await screen.findByText(/手动安装 \.yxplugin/)).toBeTruthy();
     expect(screen.queryByText('登录账号后可见')).toBeNull();
   });
+
+  it('shows upfront banner and disables install and enable when sandbox is unavailable', async () => {
+    vi.mocked(fetchPlugins).mockResolvedValueOnce({
+      kind: 'ok',
+      plugins: [{ ...PLUGINS[0], enabled: false }],
+      sandboxAvailable: false,
+      sandboxUnavailableReason: 'Windows 的 AppContainer 隔离尚未实现；插件暂不可用',
+    });
+    render(<PluginsSettingsPanel />);
+    const banner = await screen.findByTestId('plugin-sandbox-unavailable-banner');
+    expect(banner.textContent).toContain('Windows');
+    expect((screen.getByRole('button', { name: '安装插件' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '启用 Note Statistics' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '卸载 Note Statistics' }) as HTMLButtonElement).disabled).toBe(false);
+  });

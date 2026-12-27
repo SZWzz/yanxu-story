@@ -43,6 +43,7 @@ def test_macos_profile_denies_user_data_and_gates_network(tmp_path):
 def test_macos_sandbox_exec_accepts_network_profile_and_resolves_notes_dir(tmp_path):
     if sys.platform != "darwin":
         pytest.skip("macOS only")
+    import os
     import subprocess
 
     args = _paths(tmp_path)
@@ -57,12 +58,16 @@ def test_macos_sandbox_exec_accepts_network_profile_and_resolves_notes_dir(tmp_p
     )
     profile = command[2]
     assert str(notes.resolve()) in profile
+    # The guard suite runs the parent with PYTHONPATH=tests; the confined child
+    # must not inherit that test-only path (the sandbox intentionally denies it).
+    child_env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
     check = subprocess.run(
         [command[0], "-p", profile, "--", args["python"], "-c", "print('ok')"],
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=10,
+        env=child_env,
     )
     assert check.returncode == 0, check.stderr
     assert check.stdout.strip() == "ok"

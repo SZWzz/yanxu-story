@@ -87,6 +87,13 @@ function ChapterTaskPanelView({
   const [createFailed, setCreateFailed] = useState(false);
   const listRequest = useRef(0);
   const createAndOpen = useAgentStore((state) => state.createAndOpen);
+  const sessions = useAgentStore((state) => state.sessions);
+  const existingChapterSession = useMemo(() => {
+    if (!selectedChapterId) return null;
+    const matches = sessions.filter((row) => row.chapter_id === selectedChapterId && !row.archived);
+    if (matches.length === 0) return null;
+    return matches.sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))[0];
+  }, [sessions, selectedChapterId]);
   // 正文保存/候选采用结算后本节失效，面板据此重读正文与 revision。
   const readEpoch = useChapterReadVersions((state) =>
     state.epochFor(selectedChapterId ? { projectId, chapterId: selectedChapterId } : null),
@@ -181,8 +188,20 @@ function ChapterTaskPanelView({
     ? '本次参考资料属于当前任务绑定的章节，不是正在查看的章节；不能当作本章有效来源。'
     : referenceMessage(referenceState);
 
-  async function createChapterSession() {
-    if (!selectedChapterId || !chapterRow || alreadyBound || creating) return;
+  async function openOrCreateChapterSession(forceNew = false) {
+    if (!selectedChapterId || !chapterRow || creating) return;
+    if (!forceNew && alreadyBound) return;
+    if (!forceNew && existingChapterSession && existingChapterSession.id !== sessionId) {
+      setCreating(true);
+      setCreateFailed(false);
+      try {
+        await useAgentStore.getState().openSession(projectId, existingChapterSession.id);
+        onSessionCreated(existingChapterSession.id);
+      } finally {
+        setCreating(false);
+      }
+      return;
+    }
     setCreating(true);
     setCreateFailed(false);
     const sessionTitle = `写作：${chapterRow.title}`;
@@ -262,11 +281,21 @@ function ChapterTaskPanelView({
               <button
                 type="button"
                 disabled={!chapterRow || alreadyBound || creating}
-                onClick={() => void createChapterSession()}
+                onClick={() => void openOrCreateChapterSession(false)}
                 className="min-h-11 min-w-0 max-w-full flex-1 rounded-control border border-line px-3 py-1.5 text-ink hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
               >
                 {creating ? '正在打开任务…' : alreadyBound ? '当前任务已绑定此章' : sessionId ? '切换到此章任务' : '为此章新建任务'}
               </button>
+              {chapterRow && existingChapterSession ? (
+                <button
+                  type="button"
+                  disabled={creating}
+                  onClick={() => void openOrCreateChapterSession(true)}
+                  className="min-h-11 min-w-0 max-w-full flex-1 rounded-control border border-line px-3 py-1.5 text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
+                >
+                  新建本章对话
+                </button>
+              ) : null}
               <button
                 type="button"
                 disabled={!canOpenDocument}

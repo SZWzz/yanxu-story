@@ -204,4 +204,37 @@ describe('WorkspacePanel', () => {
     expect(fetchHealth).toHaveBeenCalledTimes(2);
     spy.mockRestore();
   });
+
+  it('offers switch button after restoring a backup and supports backup download/import', async () => {
+    const backups = await import('../../services/backups');
+    const onSwitchProject = vi.fn();
+    vi.spyOn(backups, 'fetchProjectBackups').mockResolvedValue({
+      kind: 'ok',
+      backups: [{
+        filename: 'alpha-old.zip',
+        path: '/vault/.storyide/backups/alpha-old.zip',
+        sizeBytes: 2048,
+        createdAt: '2026-12-25T10:00:00Z',
+        projectMatch: false,
+      }],
+    });
+    vi.spyOn(backups, 'restoreProjectBackup').mockResolvedValue({
+      kind: 'ok',
+      targetPath: '/vault/.storyide/projects/alpha-restored/notes',
+      restoredProjectId: 'alpha-restored',
+      name: '恢复的甲书',
+      path: '/vault/.storyide/projects/alpha-restored/notes',
+    });
+
+    render(<WorkspacePanel projectId="beta" onSwitchProject={onSwitchProject} />);
+    expect(await screen.findByRole('link', { name: '下载' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '导入外部备份…' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '恢复为新副本…' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认恢复' }));
+
+    const switchBtn = await screen.findByRole('button', { name: '立即切换到恢复的项目' });
+    fireEvent.click(switchBtn);
+    expect(onSwitchProject).toHaveBeenCalledWith('alpha-restored');
+  });
 });

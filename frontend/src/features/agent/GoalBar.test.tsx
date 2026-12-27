@@ -40,7 +40,7 @@ describe('GoalBar (DSH-style composer dock)', () => {
     }));
   });
 
-  it('opens the detail panel and clears via cancel', async () => {
+  it('opens the detail panel and requires inline confirmation before clearing via cancel', async () => {
     vi.spyOn(goals, 'fetchAgentGoal').mockResolvedValue({ kind: 'ok', goal: snapshot });
     const update = vi.spyOn(goals, 'updateAgentGoal').mockResolvedValue({ kind: 'ok', goal: null });
     const open = vi.fn();
@@ -48,6 +48,14 @@ describe('GoalBar (DSH-style composer dock)', () => {
     fireEvent.click(await screen.findByRole('button', { name: '目标详情' }));
     expect(open).toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '清除目标' }));
+    expect(update).not.toHaveBeenCalled();
+    expect(screen.getByText(/确定永久取消当前目标吗/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '保留目标' }));
+    expect(update).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '清除目标' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认取消' }));
     await waitFor(() => expect(update).toHaveBeenCalledWith('p', 's', 'cancel', { expected_version: 2 }));
   });
 });

@@ -99,12 +99,17 @@ export interface ExportItem {
 export type ExportResult = { kind: 'ok'; items: ExportItem[]; totalBytes: number; truncated: boolean } | Unauthorized | Failure;
 
 /** One hit from `GET /api/search`. `context` is server-marked text, so it is rendered
- * as a string and never as HTML. */
+ * as a string and never as HTML. `plain_snippet` + `highlights` avoid HTML entirely. */
 export interface SearchHitPayload {
   name: string;
   path: string;
   folder: string;
-  matches: Array<{ line_number: number; context: string }>;
+  matches: Array<{
+    line_number: number;
+    context: string;
+    plain_snippet?: string;
+    highlights?: Array<[number, number]>;
+  }>;
 }
 
 export type SearchResults = { kind: 'ok'; hits: SearchHitPayload[]; hasMore: boolean } | Unauthorized | Failure;
@@ -451,7 +456,15 @@ export type ReplaceResult = { kind: 'ok'; report: ReplaceReport } | Failure | Un
 
 export async function replaceInDocuments(
   projectId: string,
-  input: { find: string; replace: string; dryRun: boolean; paths?: string[] },
+  input: {
+    find: string;
+    replace: string;
+    dryRun: boolean;
+    paths?: string[];
+    caseSensitive?: boolean;
+    useRegex?: boolean;
+    includePaths?: string[];
+  },
 ): Promise<ReplaceResult> {
   const result = await send('POST', `/api/documents/replace?${query(projectId)}`, {
     body: {
@@ -459,6 +472,9 @@ export async function replaceInDocuments(
       replace: input.replace,
       dry_run: input.dryRun,
       ...(input.paths ? { paths: input.paths } : {}),
+      ...(input.caseSensitive !== undefined ? { case_sensitive: input.caseSensitive } : {}),
+      ...(input.useRegex !== undefined ? { use_regex: input.useRegex } : {}),
+      ...(input.includePaths !== undefined ? { include_paths: input.includePaths } : {}),
     },
   });
   if (isFailure(result) || isUnauthorized(result)) return result;
@@ -593,7 +609,9 @@ export async function saveDocument(
       receiptPhase: normalized.phase,
     };
   }
-  if (code === 'conflict_fingerprint') return { kind: 'conflict', message: detail };
+  if (code === 'conflict_fingerprint' || (result.response.status === 409 && code === 'conflict_revision')) {
+    return { kind: 'conflict', message: detail };
+  }
   if (code === 'outcome_unknown') {
     return { kind: 'outcome-unknown', operationId: args.operationId, message: detail };
   }

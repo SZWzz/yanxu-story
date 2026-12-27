@@ -105,6 +105,7 @@ export function AppNavRail({
   const primaryItems: Array<{
     key: string;
     label: string;
+    title?: string;
     icon: typeof ChatBubble;
     active: boolean;
     dot?: boolean;
@@ -128,6 +129,7 @@ export function AppNavRail({
     {
       key: 'stage',
       label: '推演剧场',
+      title: '角色演绎剧场（多智能体扮演对话演练）',
       icon: Group,
       active: (navVisible && workspaceSection === 'stage') || dockedSections.includes('stage'),
       onClick: (event) => select('stage', event),
@@ -254,7 +256,7 @@ export function AppNavRail({
               onClick={item.onClick}
               aria-label={item.label}
               aria-pressed={item.active}
-              title={item.dot ? `${item.label}（有未保存草稿）` : item.label}
+              title={item.dot ? `${item.title ?? item.label}（有未保存草稿）` : (item.title ?? item.label)}
               className={cn(
                 'relative flex items-center rounded-control text-ui font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
                 compact ? 'size-8 justify-center' : 'h-8 w-full gap-2 px-2 text-left',

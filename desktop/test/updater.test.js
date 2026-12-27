@@ -297,3 +297,86 @@ test('DesktopUpdater linux openDownloadedUpdate reveals the archive in folder', 
     fs.rmSync(downloadDir, { recursive: true, force: true });
   }
 });
+
+test('DesktopUpdater removes stale downloaded installers while preserving the newly verified file', async (t) => {
+  const payload = Buffer.from('new-release-bytes');
+  const goodSha = sha256Hex(payload);
+  const server = http.createServer((req, res) => {
+    if (req.url === '/releases') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([
+        {
+          tag_name: 'v0.6.5',
+          draft: false,
+          prerelease: false,
+          assets: [
+            {
+              name: 'Yanxu-Story-0.6.5-darwin-arm64.dmg',
+              size: payload.length,
+              digest: `sha256:${goodSha}`,
+              browser_download_url: `http://127.0.0.1:${server.address().port}/new.dmg`,
+            },
+          ],
+        },
+      ]));
+      return;
+    }
+    if (req.url === '/new.dmg') {
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(payload.length) });
+      res.end(payload);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const downloadDir = makeTempDir();
+  t.after(() => fs.rmSync(downloadDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(downloadDir, 'Yanxu-Story-0.6.3-darwin-arm64.dmg'), 'old');
+  fs.writeFileSync(path.join(downloadDir, 'Yanxu-Story-0.6.4-darwin-arm64.dmg.part'), 'stale-part');
+  fs.writeFileSync(path.join(downloadDir, 'notes.txt'), 'keep-unrelated');
+
+  const updater = new DesktopUpdater({
+    currentVersion: '0.6.4',
+    platform: 'darwin',
+    arch: 'arm64',
+    downloadDir,
+    releasesApiUrl: `http://127.0.0.1:${server.address().port}/releases`,
+    allowInsecureLoopbackForTests: true,
+  });
+  await updater.checkForUpdates();
+  const downloaded = await updater.downloadUpdate();
+  assert.equal(downloaded.phase, 'downloaded');
+  assert.deepEqual(fs.readdirSync(downloadDir).sort(), [
+    'Yanxu-Story-0.6.5-darwin-arm64.dmg',
+    'notes.txt',
+  ]);
+});
+
+test('Windows installer openPath failure restarts the engine and avoids quitting', async (t) => {
+  const downloadDir = makeTempDir();
+  t.after(() => fs.rmSync(downloadDir, { recursive: true, force: true }));
+  const installerPath = path.join(downloadDir, 'Yanxu-Story-0.6.5-win32-x64-Setup.exe');
+  fs.writeFileSync(installerPath, 'fake-installer');
+
+  const events = [];
+  const updater = new DesktopUpdater({
+    currentVersion: '0.6.4',
+    platform: 'win32',
+    arch: 'x64',
+    downloadDir,
+    stopEngine: async () => { events.push('stop'); },
+    startEngine: async () => { events.push('start'); },
+    openPath: async () => 'Access denied',
+    quitApp: () => { events.push('quit'); },
+  });
+  updater._verifiedFilePath = installerPath;
+  updater._state.verified = true;
+
+  const res = await updater.openDownloadedUpdate();
+  assert.equal(res.kind, 'failed');
+  assert.match(res.message, /Access denied/);
+  assert.match(res.message, /重启本地引擎/);
+  assert.deepEqual(events, ['stop', 'start']);
+});

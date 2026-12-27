@@ -12,6 +12,23 @@ from .story_simulation_rules import normalize_convergence_beats
 from .story_style_compiler import compile_style_rules, infer_scene_type_from_text
 
 
+def _distill_beat_title(public_text: str, *, max_chars: int = 48) -> str:
+    """Prefer a complete opening sentence/clause instead of a crude 28-char chop."""
+    clean = " ".join(public_text.split())
+    if len(clean) <= max_chars:
+        return clean
+    # Look for a natural sentence boundary within max_chars (or slightly before).
+    for sep in ("。", "！", "？", "；", "!", "?", ";"):
+        idx = clean.find(sep)
+        if 4 <= idx < max_chars:
+            return clean[: idx + 1]
+    for sep in ("，", ",", "："):
+        idx = clean.rfind(sep, 12, max_chars)
+        if idx >= 12:
+            return clean[:idx].rstrip() + "…"
+    return clean[: max_chars - 1].rstrip() + "…"
+
+
 def build_convergence_draft(
     *,
     binding: Mapping[str, Any],
@@ -59,13 +76,13 @@ def build_convergence_draft(
         else:
             beat_kind = "conflict"
 
-        title_snippet = public_text.replace("\n", " ")[:28]
+        title_snippet = _distill_beat_title(public_text, max_chars=48)
         raw_beats.append(
             {
                 "beat_kind": beat_kind,
                 "title": f"{name}：{title_snippet}",
                 "active_entity_id": str(member.get("entity_id") or ""),
-                "subtext": str(entry.get("private_monologue") or public_text[:120]).strip(),
+                "subtext": str(entry.get("private_monologue") or _distill_beat_title(public_text, max_chars=120)).strip(),
             }
         )
 

@@ -293,6 +293,184 @@ async def update_story_chapter(
         raise story_http_error(exc) from exc
 
 
+def _build_chapter_summary_prompt(context, chapter: dict, chapter_id: str) -> tuple[str, str]:
+    body = str(chapter.get("content") or "").strip()
+    contract = chapter.get("contract") if isinstance(chapter.get("contract"), dict) else {}
+    goals_text = "；".join(
+        str(g.get("text") or "").strip()
+        for g in (contract.get("goals") or [])
+        if isinstance(g, dict) and str(g.get("text") or "").strip()
+    )
+    pov_id = chapter.get("pov_entity_id")
+    pov_name = ""
+    if pov_id:
+        entity = context.story_store.get_entity(str(pov_id))
+        pov_name = str(entity.get("name") or pov_id) if entity else str(pov_id)
+    events = [
+        str(ev.get("title") or "").strip()
+        for ev in context.story_store.list_events()
+        if str(ev.get("chapter_id") or "") == chapter_id and str(ev.get("title") or "").strip()
+    ][:12]
+    user_prompt = (
+        f"章节标题：{chapter.get('title') or chapter_id}\n"
+        + (f"视角人物：{pov_name}\n" if pov_name else "")
+        + (f"章节目标：{goals_text}\n" if goals_text else "")
+        + (f"关联事件：{'、'.join(events)}\n" if events else "")
+        + f"\n正文内容：\n{body[:12000]}"
+    )
+    system_prompt = (
+        "你是小说编辑助手。请根据提供的章节正文，用简洁客观的第三人称中文写出 150-320 字的事实摘要，"
+        "涵盖：本章发生了什么、主要人物状态或关系变化、推进或遗留的伏笔。"
+        "只输出摘要正文，不要添加标题、引号或多余说明，也不要编造原文未出现的剧情。"
+    )
+    return system_prompt, user_prompt
+
+
+@api_router.post("/story/chapters/summary/propose-batch", tags=["Story"])
+async def propose_story_chapter_summaries_batch(
+    data: dict | None = None,
+    project_id: str | None = None,
+):
+    """Generate staged, read-only summary drafts for multiple chapters (default: missing only)."""
+    try:
+        payload = data if isinstance(data, dict) else {}
+        only_missing = bool(payload.get("only_missing", True))
+        raw_limit = payload.get("limit", 6)
+        try:
+            limit = max(1, min(12, int(raw_limit)))
+        except (TypeError, ValueError):
+            limit = 6
+        requested_ids = payload.get("chapter_ids")
+        target_id_set = (
+            {str(cid).strip() for cid in requested_ids if str(cid).strip()}
+            if isinstance(requested_ids, list) and requested_ids
+            else None
+        )
+
+        context = get_project_context(project_id)
+        adapter = get_chapter_adapter(project_id)
+        rows = adapter.list() if hasattr(adapter, "list") else []
+        all_chapters = []
+        for row in rows:
+            cid = str(row.get("id") or "")
+            if not cid:
+                continue
+            if target_id_set is not None and cid not in target_id_set:
+                continue
+            full = adapter.get(cid, include_content=True)
+            if full is not None:
+                all_chapters.append(full)
+
+        items: list[dict] = []
+        proposed_count = 0
+        skipped_count = 0
+        failed_count = 0
+        generated_so_far = 0
+        provider_blocked = False
+
+        for chapter in all_chapters:
+            chapter_id = str(chapter.get("id") or "")
+            if not chapter_id:
+                continue
+            if target_id_set is not None and chapter_id not in target_id_set:
+                continue
+            title = str(chapter.get("title") or chapter_id)
+            contract = chapter.get("contract") if isinstance(chapter.get("contract"), dict) else {}
+            existing_summary = str(contract.get("summary") or "").strip()
+            if only_missing and existing_summary:
+                skipped_count += 1
+                items.append({
+                    "chapter_id": chapter_id,
+                    "title": title,
+                    "revision_id": chapter.get("current_revision_id"),
+                    "status": "skipped",
+                    "reason": "already_has_summary",
+                })
+                continue
+            body = str(chapter.get("content") or "").strip()
+            if not body:
+                skipped_count += 1
+                items.append({
+                    "chapter_id": chapter_id,
+                    "title": title,
+                    "revision_id": chapter.get("current_revision_id"),
+                    "status": "skipped",
+                    "reason": "chapter_content_empty",
+                })
+                continue
+            if generated_so_far >= limit:
+                skipped_count += 1
+                items.append({
+                    "chapter_id": chapter_id,
+                    "title": title,
+                    "revision_id": chapter.get("current_revision_id"),
+                    "status": "skipped",
+                    "reason": "batch_limit_reached",
+                })
+                continue
+            if provider_blocked:
+                failed_count += 1
+                items.append({
+                    "chapter_id": chapter_id,
+                    "title": title,
+                    "revision_id": chapter.get("current_revision_id"),
+                    "status": "failed",
+                    "code": "provider_unavailable",
+                    "message": "模型服务不可用，已停止本批后续章节。",
+                })
+                continue
+
+            generated_so_far += 1
+            body_truncated = len(body) > 12000
+            system_prompt, user_prompt = _build_chapter_summary_prompt(context, chapter, chapter_id)
+            try:
+                result = await asyncio.to_thread(
+                    call_configured_model_text,
+                    context.story_store,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    temperature=0.2,
+                    max_tokens=600,
+                )
+                draft = result["text"].strip()
+                proposed_count += 1
+                items.append({
+                    "chapter_id": chapter_id,
+                    "title": title,
+                    "revision_id": chapter.get("current_revision_id"),
+                    "contract": contract,
+                    "status": "proposed",
+                    "summary_draft": draft,
+                    "model": result["model"],
+                    "provider": result["provider"],
+                    "char_count": len(draft),
+                    "body_truncated": body_truncated,
+                })
+            except ModelCallError as exc:
+                failed_count += 1
+                if exc.code == "provider_unavailable":
+                    provider_blocked = True
+                items.append({
+                    "chapter_id": chapter_id,
+                    "title": title,
+                    "revision_id": chapter.get("current_revision_id"),
+                    "status": "failed",
+                    "code": exc.code,
+                    "message": exc.message,
+                })
+
+        return {
+            "items": items,
+            "total_proposed": proposed_count,
+            "total_skipped": skipped_count,
+            "total_failed": failed_count,
+            "limit": limit,
+            "staged": True,
+        }
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
 @api_router.post("/story/chapters/{chapter_id}/summary/propose", tags=["Story"])
 async def propose_story_chapter_summary(
     chapter_id: str,
@@ -311,34 +489,7 @@ async def propose_story_chapter_summary(
                 status_code=400,
                 detail={"code": "chapter_content_empty", "message": "本章正文为空，无法起草摘要。"},
             )
-        contract = chapter.get("contract") if isinstance(chapter.get("contract"), dict) else {}
-        goals_text = "；".join(
-            str(g.get("text") or "").strip()
-            for g in (contract.get("goals") or [])
-            if isinstance(g, dict) and str(g.get("text") or "").strip()
-        )
-        pov_id = chapter.get("pov_entity_id")
-        pov_name = ""
-        if pov_id:
-            entity = context.story_store.get_entity(str(pov_id))
-            pov_name = str(entity.get("name") or pov_id) if entity else str(pov_id)
-        events = [
-            str(ev.get("title") or "").strip()
-            for ev in context.story_store.list_events()
-            if str(ev.get("chapter_id") or "") == chapter_id and str(ev.get("title") or "").strip()
-        ][:12]
-        user_prompt = (
-            f"章节标题：{chapter.get('title') or chapter_id}\n"
-            + (f"视角人物：{pov_name}\n" if pov_name else "")
-            + (f"章节目标：{goals_text}\n" if goals_text else "")
-            + (f"关联事件：{'、'.join(events)}\n" if events else "")
-            + f"\n正文内容：\n{body[:12000]}"
-        )
-        system_prompt = (
-            "你是小说编辑助手。请根据提供的章节正文，用简洁客观的第三人称中文写出 150-320 字的事实摘要，"
-            "涵盖：本章发生了什么、主要人物状态或关系变化、推进或遗留的伏笔。"
-            "只输出摘要正文，不要添加标题、引号或多余说明，也不要编造原文未出现的剧情。"
-        )
+        system_prompt, user_prompt = _build_chapter_summary_prompt(context, chapter, chapter_id)
         result = await asyncio.to_thread(
             call_configured_model_text,
             context.story_store,

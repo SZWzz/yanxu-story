@@ -4,6 +4,7 @@ import { QuickOpenDialog } from './QuickOpenDialog';
 import { fetchChapters } from '../services/story';
 import { fetchMaterialLibrary } from '../services/storyMaterials';
 import { searchNotes } from '../services/documents';
+import { useTreeStore } from '../state/tree';
 
 vi.mock('../services/story', () => ({ fetchChapters: vi.fn() }));
 vi.mock('../services/storyMaterials', () => ({ fetchMaterialLibrary: vi.fn() }));
@@ -96,5 +97,45 @@ describe('当前项目快开', () => {
     expect(await screen.findByRole('option', { name: /顾宁归来/ })).toBeTruthy();
     expect(screen.getByText(/资料检索暂不可用/)).toBeTruthy();
     expect(screen.getByRole('button', { name: '重新搜索' })).toBeTruthy();
+  });
+
+  it('支持用 1 个字搜索普通 Markdown 文稿文件名并解码实体 (W2A-T7)', async () => {
+    useTreeStore.setState({
+      projectId: 'alpha',
+      status: 'ready',
+      tree: {
+        root: [
+          {
+            kind: 'folder',
+            id: 'folder:随笔',
+            path: '随笔',
+            name: '随笔',
+            children: [
+              {
+                kind: 'document',
+                id: 'document:随笔/灯.md',
+                path: '随笔/灯.md',
+                name: '灯.md',
+                documentId: 'doc-lamp',
+                modified: '',
+                size: 10,
+                type: 'note',
+                tags: [],
+              },
+            ],
+          },
+        ],
+        orphaned: [],
+      },
+    });
+    const choose = vi.fn();
+    render(<QuickOpenDialog projectId="alpha" projectName="甲" onClose={vi.fn()} onChoose={choose} />);
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: '灯' } });
+    const option = await screen.findByRole('option', { name: /灯 文稿/ });
+    expect(option).toBeTruthy();
+    fireEvent.click(option);
+    expect(choose).toHaveBeenCalledWith(expect.objectContaining({ kind: 'document', path: '随笔/灯.md' }));
+    useTreeStore.setState({ projectId: null, status: 'idle', tree: null });
   });
 });

@@ -57,6 +57,24 @@ from .story_timeline_rules import (
 )
 
 
+def _normalize_publication(raw: Any) -> dict[str, str]:
+    parsed: Any = raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw) if raw.strip() else {}
+        except (TypeError, ValueError):
+            parsed = {}
+    if not isinstance(parsed, Mapping):
+        parsed = {}
+    return {
+        "title": str(parsed.get("title") or "").strip()[:200],
+        "author": str(parsed.get("author") or "").strip()[:200],
+        "description": str(parsed.get("description") or "").strip()[:2000],
+        "language": str(parsed.get("language") or "zh-CN").strip()[:32] or "zh-CN",
+        "cover_path": str(parsed.get("cover_path") or "").strip()[:500],
+    }
+
+
 def get_project(store: Any, *, create_if_missing: bool=True) -> dict[str, Any]:
         from .project_onboarding import new_project_instance
 
@@ -77,6 +95,7 @@ def get_project(store: Any, *, create_if_missing: bool=True) -> dict[str, Any]:
             if row is None:
                 raise StoryStateError(f"project not found: {store.project_id}")
         project = dict(row)
+        project["publication"] = _normalize_publication(project.pop("publication_json", "{}"))
         # Creative freshness controls guidance, not the author's story content.
         project.pop("creation_guide_fresh", None)
         return project
@@ -189,13 +208,27 @@ def claim_project(store: Any, *, name: str, description: str='') -> dict[str, An
         return dict(claimed)
 
 
-def update_project(store: Any, *, name: str | None=None, description: str | None=None) -> dict[str, Any]:
-        store.get_project(create_if_missing=False)
+def update_project(
+    store: Any,
+    *,
+    name: str | None=None,
+    description: str | None=None,
+    publication: Mapping[str, Any] | None=None,
+) -> dict[str, Any]:
+        current = store.get_project(create_if_missing=False)
         values: dict[str, Any] = {}
         if name is not None:
             values["name"] = store._required_text(name, "name")
         if description is not None:
             values["description"] = str(description).strip()
+        if publication is not None:
+            existing_pub = _normalize_publication(current.get("publication"))
+            merged_pub = {**existing_pub, **{k: v for k, v in dict(publication).items() if k in existing_pub and v is not None}}
+            values["publication_json"] = json.dumps(
+                _normalize_publication(merged_pub),
+                ensure_ascii=False,
+                sort_keys=True,
+            )
         if values:
             values["updated_at"] = _now()
             assignments = ", ".join(f"{key} = ?" for key in values)

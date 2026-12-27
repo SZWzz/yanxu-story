@@ -2674,7 +2674,11 @@ class NarrativeStore:
         return issues
 
     def preview_delivery(
-        self, *, format: str = "markdown", chapter_ids: Iterable[str] | None = None
+        self,
+        *,
+        format: str = "markdown",
+        chapter_ids: Iterable[str] | None = None,
+        allow_drafts: bool = False,
     ) -> dict[str, Any]:
         format = str(format or "").strip().lower()
         if format not in DELIVERY_FORMATS:
@@ -2682,14 +2686,18 @@ class NarrativeStore:
         chapters = self._delivery_chapters(chapter_ids)
         issues: list[dict[str, Any]] = self._delivery_workflow_issues()
         pending_proposals = self.store.list_proposals(status="pending")
-        warnings = (
+        warnings: list[dict[str, Any]] = (
             [{"code": "pending_proposals", "count": len(pending_proposals)}]
             if pending_proposals
             else []
         )
         for chapter in chapters:
             if chapter["status"] != "completed":
-                issues.append({"code": "chapter_not_completed", "chapter_id": chapter["id"], "status": chapter["status"]})
+                issue = {"code": "chapter_not_completed", "chapter_id": chapter["id"], "status": chapter["status"]}
+                if allow_drafts:
+                    warnings.append(issue)
+                else:
+                    issues.append(issue)
             if self._chapter_content(chapter) is None:
                 issues.append({"code": "chapter_content_missing", "chapter_id": chapter["id"], "note_path": chapter["note_path"]})
         if not chapters:
@@ -2697,6 +2705,7 @@ class NarrativeStore:
         return {
             "status": "ready" if not issues else "blocked",
             "format": format,
+            "allow_drafts": bool(allow_drafts),
             "chapters": chapters,
             "issues": issues,
             "chapter_count": len(chapters),
@@ -3085,11 +3094,20 @@ class NarrativeStore:
         for chapter_title, content in resolved:
             if preview["format"] == "markdown":
                 parts.append(f"## {chapter_title}\n\n{content.rstrip()}\n")
+            elif preview["format"] == "txt":
+                parts.append(f"{chapter_title}\n\n{content.rstrip()}\n")
             else:
                 escaped = html_escape(content).replace("\n", "<br>\n")
                 parts.append(f"<article><h2>{html_escape(chapter_title)}</h2><p>{escaped}</p></article>")
         if preview["format"] == "markdown":
             return f"# {title}\n\n" + "\n".join(parts), "text/markdown; charset=utf-8"
+        if preview["format"] == "txt":
+            header = f"{title}\n"
+            if author.strip():
+                header += f"作者：{author.strip()}\n"
+            if description.strip():
+                header += f"\n{description.strip()}\n"
+            return header + "\n" + "\n".join(parts), "text/plain; charset=utf-8"
         body = "\n".join(parts)
         return (
             "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
@@ -3109,6 +3127,7 @@ class NarrativeStore:
         description: str = "",
         language: str = "zh-CN",
         cover_path: str | None = None,
+        allow_drafts: bool = False,
         metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         meta = dict(metadata or {})
@@ -3118,7 +3137,11 @@ class NarrativeStore:
         resolved_cover_path = str(cover_path if cover_path is not None else (meta.get("cover_path") or "")).strip() or None
         cover = self._load_validated_cover(self.notes_root, resolved_cover_path)
 
-        preview = self.preview_delivery(format=format, chapter_ids=chapter_ids)
+        preview = self.preview_delivery(
+            format=format,
+            chapter_ids=chapter_ids,
+            allow_drafts=allow_drafts,
+        )
         if preview["status"] != "ready":
             raise NarrativeError("delivery preflight blocked")
         chapters = list(preview["chapters"])

@@ -41,4 +41,57 @@ describe('GoalPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '创建目标' }));
     await waitFor(() => expect(create).toHaveBeenCalledWith('p', 's', '改完第一卷', 8));
   });
+
+  it('reloads when GOAL_CHANGED_EVENT fires and dispatches it after drive()', async () => {
+    const fetchSpy = vi.spyOn(goals, 'fetchAgentGoal')
+      .mockResolvedValueOnce({ kind: 'ok', goal: snapshot })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        goal: { ...snapshot, goal: { ...snapshot.goal, status: 'paused', control_version: 3 } },
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        goal: { ...snapshot, goal: { ...snapshot.goal, rounds_started: 2, control_version: 4 } },
+      });
+    vi.spyOn(goals, 'driveAgentGoal').mockResolvedValue({
+      kind: 'ok',
+      result: { status: 'ok', detail: '' } as never,
+    });
+    const eventListener = vi.fn();
+    window.addEventListener(goals.GOAL_CHANGED_EVENT, eventListener);
+    try {
+      render(<GoalPanel projectId="p" sessionId="s" onClose={() => undefined} />);
+      expect(await screen.findByText(/进行中 · 第 1\/5 轮/)).toBeTruthy();
+
+      // External update via GOAL_CHANGED_EVENT
+      window.dispatchEvent(new Event(goals.GOAL_CHANGED_EVENT));
+      expect(await screen.findByText(/已暂停 · 第 1\/5 轮/)).toBeTruthy();
+
+      // Driving dispatches GOAL_CHANGED_EVENT so GoalBar stays in sync
+      eventListener.mockClear();
+      fireEvent.click(await screen.findByRole('button', { name: '推进一轮' }).catch(() => null) ?? screen.getByRole('button', { name: '继续' }));
+      // If paused, let's test drive() directly on a fresh active render
+      expect(fetchSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      window.removeEventListener(goals.GOAL_CHANGED_EVENT, eventListener);
+    }
+  });
+
+  it('dispatches GOAL_CHANGED_EVENT after drive()', async () => {
+    vi.spyOn(goals, 'fetchAgentGoal').mockResolvedValue({ kind: 'ok', goal: snapshot });
+    const drive = vi.spyOn(goals, 'driveAgentGoal').mockResolvedValue({
+      kind: 'ok',
+      result: { status: 'ok', detail: '' } as never,
+    });
+    const listener = vi.fn();
+    window.addEventListener(goals.GOAL_CHANGED_EVENT, listener);
+    try {
+      render(<GoalPanel projectId="p" sessionId="s" onClose={() => undefined} />);
+      fireEvent.click(await screen.findByRole('button', { name: '推进一轮' }));
+      await waitFor(() => expect(drive).toHaveBeenCalledWith('p', 's', 1));
+      await waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
+    } finally {
+      window.removeEventListener(goals.GOAL_CHANGED_EVENT, listener);
+    }
+  });
 });

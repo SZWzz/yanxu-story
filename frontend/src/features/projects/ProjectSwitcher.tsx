@@ -4,6 +4,7 @@ import { Xmark } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
+import { createProjectBackup } from '../../services/backups';
 import {
   claimProject,
   createProject,
@@ -325,6 +326,24 @@ function UnclaimedRow({
   );
 }
 
+function generateAutoProjectId(name: string, existingIds: Set<string>): string {
+  const ascii = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 24);
+  const stamp = Date.now().toString(36).slice(-5);
+  const base = ascii ? `${ascii}-${stamp}` : `proj-${stamp}`;
+  let candidate = base.slice(0, 64);
+  let counter = 1;
+  while (existingIds.has(candidate) || !ID_PATTERN.test(candidate)) {
+    const suffix = `-${counter}`;
+    candidate = `${base.slice(0, 64 - suffix.length)}${suffix}`;
+    counter += 1;
+  }
+  return candidate;
+}
+
 function NewProjectPanel({
   catalog,
   onCancel,
@@ -340,11 +359,12 @@ function NewProjectPanel({
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
 
-  const taken = catalog.projects.some((row) => row.id === projectId);
-  const claims = catalog.unclaimed.find((row) => row.id === projectId) ?? null;
-  const shapeOk = ID_PATTERN.test(projectId);
-  const idState = projectId === ''
-    ? 'empty'
+  const manualId = projectId.trim();
+  const taken = manualId !== '' && catalog.projects.some((row) => row.id === manualId);
+  const claims = manualId !== '' ? (catalog.unclaimed.find((row) => row.id === manualId) ?? null) : null;
+  const shapeOk = ID_PATTERN.test(manualId);
+  const idState = manualId === ''
+    ? 'auto'
     : !shapeOk
       ? 'invalid'
       : taken
@@ -354,9 +374,14 @@ function NewProjectPanel({
           : 'available';
 
   const submit = async () => {
+    const existingIds = new Set([
+      ...catalog.projects.map((row) => row.id),
+      ...catalog.unclaimed.map((row) => row.id),
+    ]);
+    const finalId = manualId || generateAutoProjectId(name.trim(), existingIds);
     setBusy(true);
     setRefusal(null);
-    const result = await createProject({ projectId, name, description });
+    const result = await createProject({ projectId: finalId, name, description });
     setBusy(false);
     if (result.kind === 'ok') {
       await onCreated(result.project);
@@ -387,25 +412,32 @@ function NewProjectPanel({
         ariaLabel="项目名称"
         value={name}
         onChange={setName}
-        description="这是项目列表中显示的名称。"
+        description="输入作品名即可创建，系统会自动生成唯一项目 ID。"
       />
-      <ProjectTextField
-        label="项目 ID"
-        ariaLabel="项目 ID"
-        value={projectId}
-        onChange={setProjectId}
-        className="font-mono"
-        invalid={idState === 'invalid' || idState === 'taken'}
-        description={(
-          <span role="status" data-testid="project-id-state" className={idState === 'available' ? 'text-green' : idState === 'claims-unclaimed' ? 'text-orange' : idState === 'invalid' || idState === 'taken' ? 'text-red' : ''}>
-            {idState === 'empty' ? '字母或数字开头，只能用字母、数字、. _ -，最多 64 个字符。' : null}
-            {idState === 'invalid' ? '这个 ID 不合规：字母或数字开头，只能用字母、数字、. _ -，最多 64 个字符。' : null}
-            {idState === 'available' ? '可用' : null}
-            {idState === 'taken' ? `已被占用：已经有一个项目用「${projectId}」这个 ID 了。换一个，或者先删掉那一个。` : null}
-            {idState === 'claims-unclaimed' ? `会接手未命名项目：${projectId} 是一个还没命名的项目，里面的 ${countsLabel(claims!)}会保留，只是换个名字。` : null}
-          </span>
-        )}
-      />
+      <details className="rounded-control border border-line bg-inset px-3 py-2" data-testid="project-id-advanced">
+        <summary className="cursor-pointer text-meta font-medium text-ink-2">
+          高级：自定义项目 ID{manualId ? `（${manualId}）` : '（可选，留空自动生成）'}
+        </summary>
+        <div className="mt-2">
+          <ProjectTextField
+            label="项目 ID"
+            ariaLabel="项目 ID"
+            value={projectId}
+            onChange={setProjectId}
+            className="font-mono"
+            invalid={idState === 'invalid' || idState === 'taken'}
+            description={(
+              <span role="status" data-testid="project-id-state" className={idState === 'available' ? 'text-green' : idState === 'claims-unclaimed' ? 'text-orange' : idState === 'invalid' || idState === 'taken' ? 'text-red' : ''}>
+                {idState === 'auto' ? '留空时自动生成合法 ASCII ID；手动指定需字母或数字开头，只能用字母、数字、. _ -，最多 64 个字符。' : null}
+                {idState === 'invalid' ? '这个 ID 不合规：字母或数字开头，只能用字母、数字、. _ -，最多 64 个字符。' : null}
+                {idState === 'available' ? '可用' : null}
+                {idState === 'taken' ? `已被占用：已经有一个项目用「${manualId}」这个 ID 了。换一个，或者先删掉那一个。` : null}
+                {idState === 'claims-unclaimed' ? `会接手未命名项目：${manualId} 是一个还没命名的项目，里面的 ${countsLabel(claims!)}会保留，只是换个名字。` : null}
+              </span>
+            )}
+          />
+        </div>
+      </details>
       <ProjectTextField
         label="项目说明（可选）"
         ariaLabel="项目说明"
@@ -415,7 +447,7 @@ function NewProjectPanel({
       />
       {refusal ? <p role="alert" className="text-ui text-red">没有被收下：{refusal}</p> : null}
       <div className="flex items-center gap-2 border-t border-line pt-3">
-        <Button type="submit" size="sm" disabled={busy || name.trim() === '' || projectId.trim() === '' || idState === 'taken' || idState === 'invalid'}>
+        <Button type="submit" size="sm" disabled={busy || name.trim() === '' || idState === 'taken' || idState === 'invalid'}>
           {busy ? '正在创建…' : '创建项目'}
         </Button>
         <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
@@ -437,7 +469,23 @@ function DeleteProjectPanel({
 }) {
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
+
+  const backupFirst = async () => {
+    setBackingUp(true);
+    setBackupNotice(null);
+    const result = await createProjectBackup(project.id);
+    setBackingUp(false);
+    if (result.kind === 'ok') {
+      setBackupNotice(`已创建备份：${result.path}`);
+    } else if (result.kind === 'unauthorized') {
+      setBackupNotice('需要登录后才能备份项目。');
+    } else {
+      setBackupNotice(`备份失败：${result.detail}`);
+    }
+  };
 
   const remove = async () => {
     setBusy(true);
@@ -475,7 +523,13 @@ function DeleteProjectPanel({
             <p className="text-ui text-ink-2">
               这个项目在磁盘上的文稿文件、回收区、交付件，以及全部 Story 数据都会删除。
             </p>
-            <p className="text-ui text-ink-2">不能撤销，也没有回收站。要保留就先导出这个项目。</p>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-inset px-3 py-2">
+              <p className="text-meta text-ink-2">不能撤销，也没有回收站。建议先备份。</p>
+              <Button size="xs" variant="secondary" disabled={backingUp || busy} onClick={() => void backupFirst()}>
+                {backingUp ? '正在备份…' : '先备份此项目'}
+              </Button>
+            </div>
+            {backupNotice ? <p role="status" className="break-all text-meta text-ink-2">{backupNotice}</p> : null}
             <ProjectTextField
               label="输入项目名称以确认"
               ariaLabel="输入项目名称以确认"

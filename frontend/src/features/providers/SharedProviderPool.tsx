@@ -52,11 +52,19 @@ export function SharedProviderPool({
   const [baseUrl, setBaseUrl] = useState('');
   const [defaultModel, setDefaultModel] = useState('');
   const [timeoutSec, setTimeoutSec] = useState('30');
+  const [reasoningEffort, setReasoningEffort] = useState('none');
+  const [contextWindowOverride, setContextWindowOverride] = useState('');
+  const [setAsDefault, setSetAsDefault] = useState(false);
   const [models, setModels] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
   const [testVerdict, setTestVerdict] = useState<string | null>(null);
-  const [showUnconfigured, setShowUnconfigured] = useState(false);
+  const [verifiedIds, setVerifiedIds] = useState<Record<string, boolean>>({});
+  const [showUnconfigured, setShowUnconfigured] = useState(true);
+  const [customIdNote, setCustomIdNote] = useState(false);
+  const globalSettings = useSettingsStore((state) => state.settings);
+  const loadGlobalSettings = useSettingsStore((state) => state.load);
+  void customIdNote;
 
   const reportNotice = useCallback((text: string) => {
     setLocalNotice(text);
@@ -98,12 +106,42 @@ export function SharedProviderPool({
   const hasGlobalDefault = providers.some(isGlobalDefault);
 
   useEffect(() => {
+    if (!controlledProviders) {
+      void loadGlobalSettings(projectId);
+    }
+  }, [controlledProviders, loadGlobalSettings, projectId]);
+
+  useEffect(() => {
     if (!active) return;
     setSelectedId((cur) => cur || active.id);
     setBaseUrl(active.base_url || '');
     setDefaultModel(active.default_model || '');
     setTimeoutSec(String(active.timeout_seconds ?? 30));
-  }, [active?.id, active?.base_url, active?.default_model, active?.timeout_seconds]);
+    const isDefault = Boolean(active.is_global_default || active.is_project_default);
+    setReasoningEffort(
+      active.reasoning_effort
+      || (isDefault ? (globalSettings?.reasoningEffort || 'none') : 'none'),
+    );
+    setContextWindowOverride(
+      active.context_window && active.context_window > 0
+        ? String(active.context_window)
+        : isDefault && globalSettings?.contextWindowSource === 'manual' && globalSettings.contextWindow !== null
+          ? String(globalSettings.contextWindow)
+          : '',
+    );
+    setSetAsDefault(!providers.some((p) => Boolean(p.is_global_default || p.is_project_default)));
+    setCustomIdNote(false);
+  }, [
+    active?.id,
+    active?.base_url,
+    active?.default_model,
+    active?.timeout_seconds,
+    active?.reasoning_effort,
+    active?.context_window,
+    globalSettings?.reasoningEffort,
+    globalSettings?.contextWindow,
+    globalSettings?.contextWindowSource,
+  ]);
 
   const dirty = active !== null && (
     apiKey.trim() !== ''
@@ -132,6 +170,9 @@ export function SharedProviderPool({
     setBaseUrl(item.base_url || '');
     setDefaultModel(item.default_model || '');
     setTimeoutSec(String(item.timeout_seconds ?? 30));
+    setReasoningEffort(item.reasoning_effort || 'none');
+    setContextWindowOverride(item.context_window && item.context_window > 0 ? String(item.context_window) : '');
+    setSetAsDefault(!hasGlobalDefault);
     setModels([]);
     setTestVerdict(null);
     setLocalNotice(null);
@@ -147,17 +188,47 @@ export function SharedProviderPool({
     if (!active) return;
     setBusy(true);
     setTestVerdict(null);
+    const shouldPromoteDefault = allowSetGlobalDefault && (!hasGlobalDefault || setAsDefault || isGlobalDefault(active));
+    const parsedWindow = contextWindowOverride.trim() ? Number(contextWindowOverride.trim()) : null;
+    const validWindow = parsedWindow !== null && Number.isInteger(parsedWindow) && parsedWindow >= 1024 ? parsedWindow : undefined;
     const res = await updateProviderPoolEntry(projectId, active.id, {
       ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
       ...(baseUrl.trim() ? { base_url: baseUrl.trim() } : {}),
       ...(defaultModel.trim() ? { default_model: defaultModel.trim() } : {}),
+      ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
       timeout_seconds: Math.max(5, Math.min(120, Number(timeoutSec) || 30)),
     });
-    setBusy(false);
     if (res.kind !== 'ok') {
+      setBusy(false);
       reportNotice(`保存失败：${res.detail}`);
       return;
     }
+    if (shouldPromoteDefault) {
+      const outcome = await useSettingsStore.getState().save({
+        provider: active.id,
+        ...(baseUrl.trim() ? { baseUrl: baseUrl.trim() } : {}),
+        ...(defaultModel.trim() ? { model: defaultModel.trim() } : {}),
+        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(validWindow !== undefined ? { contextWindow: validWindow } : contextWindowOverride.trim() === '' ? { contextWindow: null } : {}),
+      });
+      setBusy(false);
+      setApiKey('');
+      applyUpdated(res.value.providers);
+      if (outcome === 'ok') {
+        if (!controlledProviders) void loadPool();
+        reportNotice(
+          !hasGlobalDefault
+            ? `已保存「${active.label}」并自动设为全局默认模型供应商。`
+            : `已保存「${active.label}」并设为全局默认模型供应商。`,
+        );
+      } else {
+        const detail = useSettingsStore.getState().notice || useSettingsStore.getState().detail || '未能更新全局默认。';
+        reportNotice(`已更新供应商配置，但设为全局默认失败：${detail}`);
+      }
+      return;
+    }
+    setBusy(false);
     setApiKey('');
     applyUpdated(res.value.providers);
     reportNotice(`已更新「${active.label}」供应商配置。`);
@@ -241,6 +312,7 @@ export function SharedProviderPool({
       return;
     }
     if (res.value.status === 'succeeded') {
+      setVerifiedIds((cur) => ({ ...cur, [active.id]: true }));
       setTestVerdict(`连接正常：${res.value.provider}/${res.value.model}`);
     } else {
       const code = res.value.code || '';
@@ -316,10 +388,18 @@ export function SharedProviderPool({
                     <span
                       className={cn(
                         'rounded-chip px-1.5 text-meta font-medium',
-                        item.disabled ? 'bg-orange-tint text-orange' : 'bg-green-tint text-green',
+                        item.disabled
+                          ? 'bg-orange-tint text-orange'
+                          : item.id === 'local-openai' && !item.has_api_key && !verifiedIds[item.id] && !isGlobalDefault(item)
+                            ? 'bg-inset text-ink-2'
+                            : 'bg-green-tint text-green',
                       )}
                     >
-                      {item.disabled ? '已停用' : '已配置'}
+                      {item.disabled
+                        ? '已停用'
+                        : item.id === 'local-openai' && !item.has_api_key && !verifiedIds[item.id] && !isGlobalDefault(item)
+                          ? '本地服务（未检测）'
+                          : '已配置'}
                     </span>
                   </span>
                 </div>
@@ -441,6 +521,49 @@ export function SharedProviderPool({
                 className="h-9 rounded-control border border-line-strong bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
               />
             </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-meta font-medium text-ink-2">推理强度（思考模式）</span>
+              <select
+                aria-label="推理强度"
+                value={reasoningEffort}
+                onChange={(e) => setReasoningEffort(e.target.value)}
+                className="h-9 rounded-control border border-line-strong bg-field px-3 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <option value="none">关闭 / 默认（none）</option>
+                <option value="low">低（low）</option>
+                <option value="medium">中（medium）</option>
+                <option value="high">高（high）</option>
+                <option value="xhigh">极高（xhigh）</option>
+                <option value="max">最大（max）</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-meta font-medium text-ink-2">上下文长度覆盖（可选，Tokens）</span>
+              <input
+                type="number"
+                aria-label="上下文长度覆盖"
+                min={1024}
+                step={1024}
+                value={contextWindowOverride}
+                onChange={(e) => setContextWindowOverride(e.target.value)}
+                placeholder="留空则使用模型默认"
+                className="h-9 rounded-control border border-line-strong bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              />
+            </label>
+            {allowSetGlobalDefault && !isGlobalDefault(active) && !active.disabled ? (
+              <label className="flex items-center gap-2 sm:col-span-2 text-meta text-ink-2">
+                <input
+                  type="checkbox"
+                  checked={!hasGlobalDefault || setAsDefault}
+                  disabled={!hasGlobalDefault}
+                  onChange={(e) => setSetAsDefault(e.target.checked)}
+                />
+                <span>
+                  同时设为全局默认模型
+                  {!hasGlobalDefault ? '（当前尚无全局默认，保存时将自动设为默认）' : '（对写作与对话默认生效）'}
+                </span>
+              </label>
+            ) : null}
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-3">

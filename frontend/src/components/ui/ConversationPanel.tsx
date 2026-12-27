@@ -549,7 +549,7 @@ export function ConversationPanel({
             type="button"
             onClick={() => (onOpenGroupChat ? onOpenGroupChat(undefined, true) : onOpenStage())}
             aria-label={onOpenGroupChat ? '新建作者群聊' : '进入推演剧场'}
-            title={onOpenGroupChat ? '新建作者群聊' : '新建或进入推演室'}
+            title={onOpenGroupChat ? '作者群聊：多视角协作讨论与头脑风暴' : '角色演绎剧场：多智能体扮演对话演练'}
             className="ml-auto grid size-6 place-items-center rounded-control text-ink-3 hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
             <Plus className="size-4" aria-hidden />

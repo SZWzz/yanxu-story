@@ -2,9 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Folder, Plus, TextSquare, Trash, Undo } from 'iconoir-react';
 import { AlertDialog, Button as HeroButton, Dropdown, Label, SearchField } from '@heroui/react';
 
-import { filterTree, type TreeEntry } from '../../domain/tree';
-import { downloadText } from '../../services/documents';
+import { filterTree, flattenTree, type TreeEntry } from '../../domain/tree';
+import { parseSearchSnippet } from '../../domain/searchSnippet';
+import { fetchDocumentVersion, readDocument, type ReplaceReport } from '../../services/documents';
+import { useDocumentsStore } from '../../state/documents';
 import { ReplaceDialog } from './ReplaceDialog';
+import { ImportManuscriptDialog } from './ImportManuscriptDialog';
 import { useTreeStore } from '../../state/tree';
 import { cn } from '../../lib/utils';
 import { ProjectTextField } from '../forms/ProjectTextField';
@@ -61,9 +64,11 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
   const addFolder = useTreeStore((state) => state.addFolder);
   const createNote = useTreeStore((state) => state.createNote);
   const runImport = useTreeStore((state) => state.runImport);
-  const runExport = useTreeStore((state) => state.runExport);
   // 2026-11-24 创作者缺失功能 3：跨全书替换。
   const [replaceOpen, setReplaceOpen] = useState(false);
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [exportingArchive, setExportingArchive] = useState(false);
+  const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
   const search = useTreeStore((state) => state.search);
   const runSearch = useTreeStore((state) => state.runSearch);
   const clearSearch = useTreeStore((state) => state.clearSearch);
@@ -103,9 +108,10 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
   // move focus to, and walking them made ArrowDown look dead. A matching search term
   // expands its branch, which is why `filter` also opens folders.
   const rows = useMemo(() => walkVisible(nested, expanded, Boolean(filter.trim())), [nested, expanded, filter]);
+  const allEntries = useMemo(() => flattenTree(tree?.root ?? []), [tree]);
   const folderPaths = useMemo(
-    () => ['', ...rows.filter((row) => row.kind === 'folder').map((row) => row.path)],
-    [rows],
+    () => ['', ...allEntries.filter((row) => row.kind === 'folder').map((row) => row.path)],
+    [allEntries],
   );
 
   useEffect(() => {
@@ -136,7 +142,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
     listRef.current?.querySelector<HTMLElement>(`[data-path=${JSON.stringify(path)}]`)?.focus();
   }
 
-  function openPath(path: string) {
+  function openPath(path: string, line?: number) {
     const walk = (entries: TreeEntry[]): TreeEntry | null => {
       for (const entry of entries) {
         if (entry.path === path) return entry;
@@ -148,7 +154,16 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
       return null;
     };
     const entry = walk(tree?.root ?? []);
-    return entry ? open(entry) : Promise.resolve();
+    if (!entry) return Promise.resolve();
+    const opened = open(entry);
+    if (line !== undefined && entry.kind === 'document' && entry.documentId) {
+      useDocumentsStore.getState().requestEditorSelection(
+        entry.documentId,
+        { start: 0, end: 0, line },
+        Date.now(),
+      );
+    }
+    return opened;
   }
 
   async function open(entry: TreeEntry) {
@@ -216,14 +231,36 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
    * 复用树里已有的那个输入框。设计里那句“不落一个「未命名文稿.md」再让作者去找”，
    * 说的就是最后这一步：建完必须把光标放进名字里。
    */
+  function expandAncestors(folderPrefix: string) {
+    const clean = folderPrefix.replace(/\/+$/, '');
+    if (!clean) return;
+    const parts = clean.split('/');
+    const expand = useTreeStore.getState().expand;
+    for (let i = 1; i <= parts.length; i += 1) {
+      expand(`folder:${parts.slice(0, i).join('/')}`);
+    }
+  }
+
   async function addNote() {
     setNewMenuOpen(false);
-    const target = selectedFolder(rows, useTreeStore.getState().selectedPath);
-    const path = nextNotePath(rows, target);
+    const target = selectedFolder(allEntries, useTreeStore.getState().selectedPath);
+    const path = nextNotePath(allEntries, target);
     const created = await createNote(path, `# ${baseName(path).replace(/\.md$/i, '')}
 
 `);
     if (!created) return;
+    expandAncestors(target);
+    window.dispatchEvent(new Event('storyide:word-count-changed'));
+    setRenaming(path);
+  }
+
+  async function handleAddFolder() {
+    setNewMenuOpen(false);
+    const target = selectedFolder(allEntries, useTreeStore.getState().selectedPath);
+    const path = `${target}${nextFolderName(allEntries, target)}`;
+    const created = await addFolder(path);
+    if (!created) return;
+    expandAncestors(target);
     setRenaming(path);
   }
 
@@ -284,12 +321,11 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
                       void addNote();
                       break;
                     case 'folder':
-                      setNewMenuOpen(false);
-                      void addFolder(nextFolderName(rows));
+                      void handleAddFolder();
                       break;
                     case 'import':
                       setNewMenuOpen(false);
-                      importInput.current?.click();
+                      setImportDialogOpen(true);
                       break;
                   }
                 }}
@@ -333,18 +369,34 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
             size="sm"
             variant="tertiary"
             className="h-7! rounded-control! bg-field px-3! text-ui text-ink-2 shadow-none hover:bg-hover"
-            isDisabled={!documentEntries.length}
+            isDisabled={!documentEntries.length || exportingArchive}
             onPress={() => {
-              void runExport({
-                documentIds: documentEntries.map((row) => (row.kind === 'document' ? String(row.documentId) : '')),
-              }).then((items) =>
-                items.forEach((item) => {
-                  if (item.content !== undefined) downloadText(String(item.path), item.content);
-                }),
-              );
+              setExportingArchive(true);
+              setArchiveNotice(null);
+              const url = `/api/archive?project_id=${encodeURIComponent(projectId)}`;
+              void fetch(url, { credentials: 'same-origin' })
+                .then(async (res) => {
+                  if (!res.ok) {
+                    const body = await res.json().catch(() => null);
+                    const detail = (body as { detail?: string } | null)?.detail || `HTTP ${res.status}`;
+                    setArchiveNotice(`导出失败：${detail}`);
+                    return;
+                  }
+                  const blob = await res.blob();
+                  const href = URL.createObjectURL(blob);
+                  const link = document.createElement('a');
+                  link.href = href;
+                  link.download = `${projectId}.zip`;
+                  link.click();
+                  window.setTimeout(() => URL.revokeObjectURL(href), 0);
+                })
+                .catch(() => {
+                  setArchiveNotice('网络不可用，无法导出压缩包。');
+                })
+                .finally(() => setExportingArchive(false));
             }}
           >
-            导出全部
+            {exportingArchive ? '正在打包…' : '导出全部'}
           </HeroButton>
           <span className="ml-1 inline-flex" title="跨全书查找替换（先预览命中，再写入）">
             <HeroButton
@@ -359,16 +411,73 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
         </div>
       </div>
 
+      {archiveNotice ? (
+        <p role="alert" className="mx-1 rounded-chip bg-red-tint px-2 py-1 text-meta text-red">
+          {archiveNotice}
+        </p>
+      ) : null}
+
+      {importDialogOpen ? (
+        <ImportManuscriptDialog
+          projectId={projectId}
+          onClose={() => setImportDialogOpen(false)}
+          onImported={({ created, registeredChapters }) => {
+            setImportDialogOpen(false);
+            setArchiveNotice(null);
+            void load(projectId);
+            window.dispatchEvent(new Event('storyide:word-count-changed'));
+            if (registeredChapters > 0) {
+              window.dispatchEvent(new Event('storyide:chapters-changed'));
+            }
+            void created;
+          }}
+        />
+      ) : null}
+
       {replaceOpen ? (
         <ReplaceDialog
           projectId={projectId}
           onClose={() => setReplaceOpen(false)}
-          onReplaced={() => setReplaceOpen(false)}
+          onReplaced={(report: ReplaceReport) => {
+            const matchedPaths = new Set(report.files.map((file) => file.path));
+            const matchedIds = new Set(report.files.map((file) => file.document_id).filter(Boolean));
+            const open = useDocumentsStore.getState().openDocuments.filter(
+              (doc) => (!doc.projectId || doc.projectId === projectId)
+                && (matchedPaths.has(doc.path) || matchedIds.has(doc.documentId)),
+            );
+            for (const doc of open) {
+              if (!doc.dirty) {
+                void readDocument(projectId, doc.documentId).then((res) => {
+                  if (res.kind !== 'ok') return;
+                  useDocumentsStore.getState().applyServerVersion(
+                    doc.documentId,
+                    res.content,
+                    res.fingerprint,
+                    doc.baseFingerprint,
+                  );
+                });
+              } else {
+                void Promise.all([
+                  fetchDocumentVersion(projectId, doc.documentId),
+                  readDocument(projectId, doc.documentId),
+                ]).then(([ver, res]) => {
+                  if (ver.kind !== 'ok' || res.kind !== 'ok' || !ver.fingerprint) return;
+                  useDocumentsStore.getState().noteRemoteVersion(doc.documentId, {
+                    content: res.content,
+                    fingerprint: ver.fingerprint,
+                  });
+                });
+              }
+            }
+            if (report.status !== 'partial') setReplaceOpen(false);
+          }}
         />
       ) : null}
 
       <p id="tree-search-hint" className="px-1 text-meta text-ink-3">
-        查找文件名；按回车检索正文。
+        {filter.trim().length === 1
+          ? '全文搜索至少输入 2 个字符（文件名可直接筛选）。'
+          : '查找文件名；按回车检索正文。'}
       </p>
 
       {search.status !== 'idle' ? (
@@ -376,18 +485,35 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
           {search.status === 'loading' ? <p className="text-ink-3">服务端检索中…</p> : null}
           {search.status === 'failed' ? <p className="text-red">全文检索失败：{search.detail}</p> : null}
           {search.status === 'ready' && !search.hits.length ? <p className="text-ink-3">没有匹配到「{search.query}」</p> : null}
-          {search.hits.map((hit) => (
-            <HeroButton
-              key={`${hit.path}:${hit.line}`}
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="flex! h-auto! w-full! justify-start! overflow-hidden! rounded-chip! px-0! py-1! text-left! text-ui! font-normal! hover:bg-hover-2"
-              onPress={() => void openPath(hit.path)}
-            >
-              {hit.path} 第 {hit.line} 行：{hit.context}
-            </HeroButton>
-          ))}
+          {search.hits.map((hit, index) => {
+            const segments = parseSearchSnippet(hit.context, hit.plainSnippet, hit.highlights);
+            return (
+              <HeroButton
+                key={`${hit.path}:${hit.line}:${index}`}
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="flex! h-auto! w-full! justify-start! overflow-hidden! rounded-chip! px-0! py-1! text-left! text-ui! font-normal! hover:bg-hover-2"
+                onPress={() => void openPath(hit.path, hit.line)}
+              >
+                <span className="min-w-0 break-words">
+                  {hit.path} 第 {hit.line} 行：
+                  {segments.map((segment, segIndex) =>
+                    segment.highlighted ? (
+                      <span
+                        key={segIndex}
+                        className="rounded-chip bg-accent-tint px-0.5 font-medium text-accent-ink"
+                      >
+                        {segment.text}
+                      </span>
+                    ) : (
+                      <span key={segIndex}>{segment.text}</span>
+                    ),
+                  )}
+                </span>
+              </HeroButton>
+            );
+          })}
         </section>
       ) : null}
 
@@ -420,7 +546,23 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
         aria-label="项目文件"
         aria-multiselectable="false"
         onKeyDown={(event) => void onKeyDown(event)}
-        className="min-h-0 flex-1 overflow-auto outline-none"
+        onDragOver={(event) => {
+          event.preventDefault();
+          setDropTarget('');
+        }}
+        onDragLeave={(event) => {
+          if (event.currentTarget === event.target) setDropTarget(null);
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDropTarget(null);
+          const source = event.dataTransfer.getData('text/plain');
+          if (source && parentOf(source) !== '') void move(source, '', nextOperation('move'));
+        }}
+        className={cn(
+          'min-h-0 flex-1 overflow-auto outline-none',
+          dropTarget === '' && 'ring-1 ring-inset ring-accent',
+        )}
       >
         {status === 'loading' && !tree ? <p className="px-2 py-1 text-ink-3">读取文件…</p> : null}
         {status === 'failed' ? <p className="px-2 py-1 text-red">文件列表读取失败：{detail}</p> : null}
@@ -507,7 +649,11 @@ function Row(props: RowProps) {
   const selected = useTreeStore((state) => state.selectedPath === entry.path);
   const hasSelection = useTreeStore((state) => state.selectedPath !== null);
   const menuOpen = props.menuFor === entry.path;
+  const isRenaming = props.renaming === entry.path;
   const [draft, setDraft] = useState(entry.name);
+  useEffect(() => {
+    if (isRenaming) setDraft(entry.name);
+  }, [isRenaming, entry.name]);
   const unregistered = entry.kind === 'document' && !entry.documentId;
 
   return (
@@ -524,11 +670,13 @@ function Row(props: RowProps) {
         onDragOver={(event) => {
           if (!isFolder) return;
           event.preventDefault();
+          event.stopPropagation();
           props.onDropTarget(entry.path);
         }}
         onDragLeave={() => props.onDropTarget(null)}
         onDrop={(event) => {
           event.preventDefault();
+          event.stopPropagation();
           props.onDropTarget(null);
           const source = event.dataTransfer.getData('text/plain');
           if (source && parentOf(source) !== `${entry.path}/`) props.onMoveTo(source, entry.path);
@@ -837,8 +985,12 @@ function walkVisible(entries: TreeEntry[], expanded: string[], forceOpen: boolea
  * would collide the moment two folders are created with nothing open, and the backend
  * refuses a duplicate path — so the second click would look like a dead button.
  */
-function nextFolderName(rows: TreeEntry[]): string {
-  const taken = new Set(rows.filter((row) => row.kind === 'folder').map((row) => row.name));
+function nextFolderName(entries: TreeEntry[], folder = ''): string {
+  const taken = new Set(
+    entries
+      .filter((row) => row.kind === 'folder' && parentOf(row.path) === folder)
+      .map((row) => row.name),
+  );
   if (!taken.has('新文件夹')) return '新文件夹';
   for (let index = 2; index < 1000; index += 1) {
     const candidate = `新文件夹 ${index}`;

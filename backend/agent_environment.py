@@ -1282,3 +1282,124 @@ def build_agent_runtime_overlay(
             parts.append("[该智能体私有技能]\n" + "\n".join(skill_lines))
 
     return "\n\n".join(parts)
+
+
+AGENT_CAPABILITY_TOOL_MAP: dict[str, frozenset[str]] = {
+    "read_chapters": frozenset({
+        "list_story_chapters",
+        "read_chapter",
+        "read_document",
+        "read_file",
+        "search_files",
+        "list_directory",
+        "analyze_chapter_semantics",
+        "find_story_semantic_references",
+        "list_story_draft_candidates",
+    }),
+    "read_story_entities": frozenset({
+        "list_story_entities",
+        "get_story_entity",
+        "get_material_schema",
+        "get_material_detail",
+        "get_entity_resources",
+        "get_material_extension_properties",
+        "get_story_time_model",
+        "get_material_state_at_position",
+        "list_story_relationships",
+        "list_story_relation_types",
+        "get_story_relationship",
+        "list_story_facts",
+        "get_story_fact",
+        "list_story_threads",
+        "get_story_thread",
+        "get_story_graph",
+        "search_story",
+        "search_story_context",
+        "open_story_knowledge",
+        "get_story_project",
+        "get_story_rules",
+        "query_story_state",
+        "trace_story_evidence",
+    }),
+    "read_blueprint": frozenset({
+        "read_blueprint",
+        "get_story_project",
+        "get_story_rules",
+        "list_story_chapters",
+    }),
+    "check_continuity": frozenset({
+        "list_story_audits",
+        "list_story_findings",
+        "list_story_diagnostics",
+        "analyze_story_change",
+        "preview_story_context",
+        "list_story_commits",
+        "diff_story_commit",
+        "check_prose_style",
+    }),
+    "blackboard_post": frozenset(),
+    "propose_story_changes": frozenset({
+        "stage_entity_change",
+        "stage_relationship_change",
+        "stage_fact_change",
+        "stage_material_change",
+        "stage_thread_change",
+        "stage_chapter_change",
+        "stage_story_change",
+        "stage_story_changeset",
+        "validate_story_changeset",
+    }),
+    "propose_blueprint_changes": frozenset({
+        "stage_blueprint_proposal",
+        "stage_style_profile",
+    }),
+}
+
+_ALWAYS_ALLOWED_META_TOOLS: frozenset[str] = frozenset({
+    "get_current_context",
+    "get_agent_runtime",
+    "list_skills",
+    "view_skill",
+    "get_goal",
+    "ask_user_question",
+    "ask_story_direction",
+})
+
+
+def filter_visible_tools_for_agent(
+    visible_tool_names: frozenset[str],
+    allowed_tools: Sequence[str] | None,
+    *,
+    is_default: bool = False,
+) -> frozenset[str]:
+    """Strictly narrow ``visible_tool_names`` for a custom agent; never escalate."""
+    if is_default or not allowed_tools:
+        return visible_tool_names
+    cleaned = [str(item).strip() for item in allowed_tools if str(item).strip()]
+    if not cleaned:
+        return visible_tool_names
+    permitted: set[str] = set(_ALWAYS_ALLOWED_META_TOOLS)
+    for token in cleaned:
+        mapped = AGENT_CAPABILITY_TOOL_MAP.get(token)
+        if mapped is not None:
+            permitted.update(mapped)
+        else:
+            permitted.add(token)
+    return frozenset(name for name in visible_tool_names if name in permitted)
+
+
+def apply_history_window(
+    history: Sequence[Mapping[str, Any]],
+    history_window: int | None,
+) -> list[dict[str, Any]]:
+    """Trim injected conversation history to the last ``history_window`` items on a safe boundary."""
+    items = [dict(item) for item in history if isinstance(item, Mapping)]
+    if history_window is None or history_window <= 0 or len(items) <= history_window:
+        return items
+    window = items[-history_window:]
+    start = 0
+    while start < len(window) and str(window[start].get("role") or "") == "tool":
+        start += 1
+    if start < len(window):
+        return window[start:]
+    return items[-1:]

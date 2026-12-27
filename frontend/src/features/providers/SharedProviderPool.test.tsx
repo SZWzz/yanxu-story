@@ -108,4 +108,36 @@ describe('SharedProviderPool', () => {
     await waitFor(() => expect(keyInput.value).toBe(''));
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);
   });
+
+  it('shows unverified local-openai neutrally, expands cloud providers by default, and exposes reasoningEffort & contextWindow', async () => {
+    vi.mocked(fetchProvidersPool).mockResolvedValue({
+      kind: 'ok',
+      value: {
+        project_id: 'alpha',
+        default_provider: 'offline',
+        default_model: '',
+        providers: [
+          ...providers,
+          {
+            id: 'openai',
+            label: 'OpenAI',
+            base_url: 'https://api.openai.com/v1',
+            default_model: 'gpt-4.1',
+            configured: false,
+            has_api_key: false,
+            disabled: false,
+            timeout_seconds: 30,
+            is_global_default: false,
+            is_project_default: false,
+          },
+        ],
+      },
+    });
+    render(<SharedProviderPool projectId="alpha" allowSetGlobalDefault />);
+
+    expect(await screen.findByText('本地服务（未检测）')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /OpenAI/ })).toBeTruthy();
+    expect(screen.getByLabelText('推理强度')).toBeTruthy();
+    expect(screen.getByLabelText('上下文长度覆盖')).toBeTruthy();
+  });
 });

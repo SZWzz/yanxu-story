@@ -57,7 +57,15 @@ function wrap<T>(request: IDBRequest<T>): Promise<T> {
 
 function indexedDbRecoveryStore(): RecoveryStore {
   let pending: Promise<IDBDatabase> | null = null;
-  const database = () => (pending ??= openDatabase());
+  const database = () => {
+    if (!pending) {
+      pending = openDatabase().catch((error) => {
+        pending = null;
+        throw error;
+      });
+    }
+    return pending;
+  };
 
   return {
     async load(projectId, documentId) {

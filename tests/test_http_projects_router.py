@@ -15,6 +15,8 @@ def test_project_routes_live_in_a_main_independent_router():
         ("/story/projects/{project_id}/claim", ["POST"]),
         ("/story/projects/{project_id}/creation-guide", ["GET"]),
         ("/story/projects/{project_id}/creation-guide/actions", ["POST"]),
+        ("/projects/backups/download", ["GET"]),
+        ("/projects/backups/import", ["POST"]),
         ("/story/projects/{project_id}/creation-guide/operations/{operation_id}", ["GET"]),
     ]
 

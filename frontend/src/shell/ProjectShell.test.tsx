@@ -1408,7 +1408,7 @@ describe('ProjectShell · 标签页标题', () => {
     renderShell({ tasks: [], selectedTaskId: null });
 
     fireEvent.click(screen.getByRole('button', { name: '更多' }));
-    const menuItem = screen.getByRole('menuitem', { name: 'Agent 记忆' });
+    const menuItem = screen.getByRole('menuitem', { name: '项目故事记忆' });
     fireEvent.click(menuItem);
 
     expect(await screen.findByTestId('memory-panel')).toBeTruthy();
@@ -1782,7 +1782,7 @@ describe('ProjectShell inspector and document dock exclusivity', () => {
   it('closes an open inspector before opening the dock, keeping the same button and glyph across states', async () => {
     renderShell({ tasks: [], selectedTaskId: null });
     fireEvent.click(screen.getByRole('button', { name: '更多' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Agent 记忆' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '项目故事记忆' }));
     expect(await screen.findByTestId('memory-panel')).toBeTruthy();
     const button = screen.getByRole('button', { name: '打开文稿' });
     const glyph = button.querySelector('svg')?.outerHTML;

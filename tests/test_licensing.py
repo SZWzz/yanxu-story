@@ -243,3 +243,23 @@ def test_an_invalid_file_degrades_to_free_and_says_why(env, client) -> None:
     assert body["verified"] is False
     assert body["reason"] == "bad_json"
     assert body["features"] == []
+
+
+def test_import_license_endpoint_validates_and_persists(env, client) -> None:
+    path, private = env
+    doc = {"payload": _payload(holder="导入作者"), "sig": _sign(private, _payload(holder="导入作者"))}
+    bad = client.post(
+        "/api/license/import",
+        files={"file": ("license.json", b"{not-json", "application/json")},
+    )
+    assert bad.status_code == 400
+
+    res = client.post(
+        "/api/license/import",
+        files={"file": ("license.json", json.dumps(doc, ensure_ascii=False).encode("utf-8"), "application/json")},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["state"] == "active"
+    assert body["holder"] == "导入作者"
+    assert path.is_file()

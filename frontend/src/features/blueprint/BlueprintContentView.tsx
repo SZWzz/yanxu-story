@@ -1,6 +1,12 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { Button } from '../../components/ui/Button';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
+import {
+  antiAiStrictnessLabel,
+  povDistanceLabel,
+  sceneTypeLabel,
+  sentenceRhythmLabel,
+} from '../../lib/authorLabels';
 import type { BlueprintContent } from './types';
 
 export function BlueprintFieldGroup({ name, hint, children, id, sectionRef }: { name: string; hint: string; children: ReactNode; id?: string; sectionRef?: Ref<HTMLElement> }) {
@@ -52,7 +58,15 @@ function Field({ label, value, children, full }: { label: string; value?: string
 }
 
 /** Figma 的分组阅读面；所有文字来自当前服务端蓝图，不补造示例内容。 */
-export function BlueprintContentView({ content }: { content: BlueprintContent }) {
+export function BlueprintContentView({
+  content,
+  actors = [],
+  threads = [],
+}: {
+  content: BlueprintContent;
+  actors?: ReadonlyArray<{ id: string; name: string }>;
+  threads?: ReadonlyArray<{ id: string; title: string }>;
+}) {
   const id = useId();
   const [mode, setMode] = useState<'overview' | 'full'>('overview');
   const navigation = useRef<HTMLElement>(null);
@@ -60,6 +74,10 @@ export function BlueprintContentView({ content }: { content: BlueprintContent })
   const full = mode === 'full';
   const names = content.kind === 'book' ? ['立意', '故事', '执行'] : ['本章目标', '怎么写', '备注'];
   const groupProps = (index: number) => ({ id: `${id}-group-${index}`, sectionRef: (element: HTMLElement | null) => { sections.current[index] = element; } });
+  const actorNameMap = new Map(actors.map((actor) => [actor.id, actor.name] as const));
+  const threadTitleMap = new Map(threads.map((thread) => [thread.id, thread.title] as const));
+  const resolveActor = (actorId: string) => actorNameMap.get(actorId) ?? (/^ent_/.test(actorId) ? '未命名人物' : actorId);
+  const resolveThread = (threadId: string) => threadTitleMap.get(threadId) ?? (/^thread_/.test(threadId) ? '未命名故事线' : threadId);
   return (
     <div className="flex min-w-0 flex-col gap-5" data-testid={content.kind === 'book' ? 'book-blueprint-fields' : 'chapter-blueprint-fields'}>
       <nav ref={navigation} aria-label="蓝图阅读导航" className="sticky top-0 z-10 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line-soft bg-surface py-2">
@@ -96,10 +114,10 @@ export function BlueprintContentView({ content }: { content: BlueprintContent })
             {content.style_profile ? (
               <Field label="编译文风引擎参数" full={full}>
                 <span className="text-ui text-ink-2">
-                  视角距离：{content.style_profile.pov_distance || '未指定'} · 节奏：
-                  {content.style_profile.sentence_rhythm || '默认'} · 场景子集：
-                  {content.style_profile.default_scene_type || 'auto'} · AI 腔抑制：
-                  {content.style_profile.anti_ai_strictness || 'standard'}
+                  视角距离：{povDistanceLabel(content.style_profile.pov_distance)} · 节奏：
+                  {sentenceRhythmLabel(content.style_profile.sentence_rhythm)} · 场景子集：
+                  {sceneTypeLabel(content.style_profile.default_scene_type)} · AI 腔抑制：
+                  {antiAiStrictnessLabel(content.style_profile.anti_ai_strictness)}
                 </span>
               </Field>
             ) : null}
@@ -126,6 +144,28 @@ export function BlueprintContentView({ content }: { content: BlueprintContent })
         <dl className="grid gap-3">
           <Field label="走向说明" value={content.direction} full={full} />
           {content.outline.length ? <Field label="本章大纲" full={full}><ol className="list-decimal space-y-1 pl-5">{content.outline.map((beat) => <li key={beat.id}>{beat.text}</li>)}</ol></Field> : null}
+          {content.pov_entity_id ? (
+            <Field label="视角人物" value={resolveActor(content.pov_entity_id)} full={full} />
+          ) : null}
+          {content.participant_entity_ids.length ? (
+            <Field
+              label="出场人物"
+              value={content.participant_entity_ids.map(resolveActor).join('、')}
+              full={full}
+            />
+          ) : null}
+          {content.thread_plans.length ? (
+            <Field label="故事线计划" full={full}>
+              <ul className="list-disc space-y-1 pl-5">
+                {content.thread_plans.map((plan, index) => (
+                  <li key={`${plan.thread_id}-${index}`}>
+                    <strong>{resolveThread(plan.thread_id)}</strong>
+                    {plan.note ? `：${plan.note}` : ''}
+                  </li>
+                ))}
+              </ul>
+            </Field>
+          ) : null}
           {content.scene_beats?.length ? (
             <Field label="微观节拍（Scene Beats）" full={full}>
               <ol className="list-decimal space-y-2 pl-5">

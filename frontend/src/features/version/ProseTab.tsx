@@ -7,12 +7,16 @@ import { newOperationId } from '../../lib/operationId';
 import { localDateTime } from '../../lib/time';
 import { fetchDocumentTree, readDocument, saveDocument } from '../../services/documents';
 import { fetchChapters, type StoryChapterRow } from '../../services/story';
+import { useDocumentsStore } from '../../state/documents';
+import { invalidateChapterRead, invalidateChapterReadByPath } from '../../state/chapterReadVersions';
 import {
   fetchChapterRevision,
   fetchChapterRevisions,
   type ChapterRevisionDetail,
   type ChapterRevisionRow,
 } from '../../services/version';
+import { ConfirmRestoreDialog } from './ConfirmRestoreDialog';
+import { VersionDiffView } from './VersionDiffView';
 import { SPLIT_LAYOUT, SPLIT_LIST } from './versionShared';
 
 export function ProseTab({ projectId }: { projectId: string }) {
@@ -21,9 +25,12 @@ export function ProseTab({ projectId }: { projectId: string }) {
   const [revisions, setRevisions] = useState<ChapterRevisionRow[]>([]);
   const [selectedRevision, setSelectedRevision] = useState<string | null>(null);
   const [preview, setPreview] = useState<ChapterRevisionDetail | null>(null);
+  const [currentContent, setCurrentContent] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'diff' | 'raw'>('diff');
   const [detail, setDetail] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   const loadChapters = useCallback(async () => {
     const result = await fetchChapters(projectId);
@@ -108,10 +115,41 @@ export function ProseTab({ projectId }: { projectId: string }) {
   const chapter = chapters.find((row) => row.id === selectedChapter) ?? null;
   const currentRevisionId = chapter?.current_revision_id ?? '';
 
+  useEffect(() => {
+    if (!selectedChapter || !currentRevisionId) {
+      setCurrentContent(null);
+      return;
+    }
+    if (selectedRevision === currentRevisionId && preview) {
+      setCurrentContent(preview.content);
+      return;
+    }
+    let live = true;
+    void fetchChapterRevision(projectId, selectedChapter, currentRevisionId).then((result) => {
+      if (!live) return;
+      if (result.kind === 'ok') setCurrentContent(result.revision.content);
+      else setCurrentContent(null);
+    });
+    return () => {
+      live = false;
+    };
+  }, [currentRevisionId, preview, projectId, selectedChapter, selectedRevision]);
+
+  const requestRestoreProse = useCallback(() => {
+    if (!chapter || !preview) return;
+    const blocked = documentWriteBlockers(chapter.note_path, '历史版本');
+    if (blocked) {
+      setNotice(blocked);
+      return;
+    }
+    setConfirmOpen(true);
+  }, [chapter, preview]);
+
   const restoreProse = useCallback(async () => {
     if (!chapter || !preview) return;
     const blocked = documentWriteBlockers(chapter.note_path, '历史版本');
     if (blocked) {
+      setConfirmOpen(false);
       setNotice(blocked);
       return;
     }
@@ -120,18 +158,21 @@ export function ProseTab({ projectId }: { projectId: string }) {
     const tree = await fetchDocumentTree(projectId);
     if (tree.kind !== 'ok') {
       setRestoring(false);
+      setConfirmOpen(false);
       setNotice(tree.kind === 'failed' ? tree.detail : '读不到文稿目录');
       return;
     }
     const document = tree.documents.find((row) => row.path === chapter.note_path);
     if (!document) {
       setRestoring(false);
+      setConfirmOpen(false);
       setNotice('这一章对应的文件不在文稿目录里');
       return;
     }
     const current = await readDocument(projectId, document.document_id);
     if (current.kind !== 'ok') {
       setRestoring(false);
+      setConfirmOpen(false);
       setNotice(current.kind === 'failed' ? current.detail : '读不到当前正文');
       return;
     }
@@ -142,10 +183,20 @@ export function ProseTab({ projectId }: { projectId: string }) {
       operationId: newOperationId(),
     });
     setRestoring(false);
+    setConfirmOpen(false);
     if (saved.kind !== 'ok') {
       setNotice(saved.kind === 'failed' ? saved.detail : '写回没有完成');
       return;
     }
+    const docsStore = useDocumentsStore.getState();
+    const openMatch = docsStore.openDocuments.find(
+      (row) => row.documentId === document.document_id || row.path === chapter.note_path,
+    );
+    if (openMatch && !openMatch.dirty) {
+      docsStore.applyServerVersion(openMatch.documentId, preview.content, saved.fingerprint);
+    }
+    invalidateChapterRead(projectId, chapter.id);
+    invalidateChapterReadByPath(projectId, chapter.note_path);
     setNotice('已写回这一版正文，并产生一条新修订。');
     await Promise.all([loadChapters(), loadRevisions(chapter.id)]);
   }, [chapter, preview, projectId, loadChapters, loadRevisions]);
@@ -225,12 +276,43 @@ export function ProseTab({ projectId }: { projectId: string }) {
               })}
             </div>
             {preview ? (
-              <div className="mt-3 max-h-56 overflow-auto rounded-card bg-inset px-3 py-2.5 text-ui leading-relaxed text-ink-2">
-                {preview.content.split(/\n{2,}/).filter(Boolean).map((paragraph, index) => (
-                  <p key={index} className="mb-2 last:mb-0">
-                    {paragraph}
-                  </p>
-                ))}
+              <div className="mt-3 space-y-2">
+                {selectedRevision !== currentRevisionId && currentContent !== null ? (
+                  <div className="flex items-center gap-1" role="group" aria-label="修订对比模式">
+                    <Button
+                      size="xs"
+                      variant={viewMode === 'diff' ? 'primary' : 'quiet'}
+                      aria-pressed={viewMode === 'diff'}
+                      onClick={() => setViewMode('diff')}
+                    >
+                      与当前对比
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant={viewMode === 'raw' ? 'primary' : 'quiet'}
+                      aria-pressed={viewMode === 'raw'}
+                      onClick={() => setViewMode('raw')}
+                    >
+                      仅看所选版本
+                    </Button>
+                  </div>
+                ) : null}
+                {viewMode === 'diff' && selectedRevision !== currentRevisionId && currentContent !== null ? (
+                  <VersionDiffView
+                    before={currentContent}
+                    after={preview.content}
+                    beforeLabel="当前修订"
+                    afterLabel={`修订 ${preview.id.slice(-8)}`}
+                  />
+                ) : (
+                  <div className="max-h-56 overflow-auto rounded-card bg-inset px-3 py-2.5 text-ui leading-relaxed text-ink-2">
+                    {preview.content.split(/\n{2,}/).filter(Boolean).map((paragraph, index) => (
+                      <p key={index} className="mb-2 last:mb-0">
+                        {paragraph}
+                      </p>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : null}
             <div className="flex flex-wrap items-center gap-3 pt-4">
@@ -238,7 +320,7 @@ export function ProseTab({ projectId }: { projectId: string }) {
                 size="sm"
                 variant="secondary"
                 disabled={restoring || !preview || selectedRevision === currentRevisionId}
-                onClick={() => void restoreProse()}
+                onClick={requestRestoreProse}
               >
                 {restoring ? '正在写回…' : '恢复这段正文'}
               </Button>
@@ -246,6 +328,22 @@ export function ProseTab({ projectId }: { projectId: string }) {
                 会写回文件并产生一条新修订；当前这一版不会丢。
               </span>
             </div>
+            <ConfirmRestoreDialog
+              open={confirmOpen}
+              title="确认恢复历史正文"
+              targetLabel={
+                preview
+                  ? `${chapter.title} · ${localDateTime(preview.created_at)}（${preview.id.slice(-8)}）`
+                  : chapter.title
+              }
+              impact="将用所选历史修订覆盖当前磁盘正文文件，并新增一条修订记录；当前版本仍保留在修订历史中。"
+              confirmLabel="确认恢复正文"
+              busy={restoring}
+              onCancel={() => setConfirmOpen(false)}
+              onConfirm={() => {
+                void restoreProse();
+              }}
+            />
           </>
         ) : (
           <p className="text-ui text-ink-3">还没有章节。</p>

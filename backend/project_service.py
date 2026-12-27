@@ -109,6 +109,13 @@ def project_overview(runtime: Any, project_id: str | None = None) -> dict[str, A
         "name": project["name"],
         "description": project["description"],
         "is_implicit": bool(project.get("is_implicit")),
+        "publication": project.get("publication") or {
+            "title": "",
+            "author": "",
+            "description": "",
+            "language": "zh-CN",
+            "cover_path": "",
+        },
         "created_at": project.get("created_at"),
         "updated_at": project.get("updated_at"),
         "counts": counts,

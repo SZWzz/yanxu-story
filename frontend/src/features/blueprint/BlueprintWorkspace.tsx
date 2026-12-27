@@ -15,6 +15,7 @@ import { ChapterWorkflowPanel } from './ChapterWorkflowPanel';
 import { ChapterReviewBody } from '../agent/ChapterReviewReport';
 import { WorkflowSourceSelection } from './WorkflowSourceSelection';
 import { BranchSandboxPanel } from './BranchSandboxPanel';
+import { fetchBlueprintDrafts } from './services';
 import { chapterNotePath, chapterTitleFromInput, newOperationId } from './chapterPreparation';
 import { blueprintEditorIdentity, editorDraftDirty, useEditorDrafts } from './editorDrafts';
 import { fetchDocumentOperation } from '../../services/documents';
@@ -28,6 +29,7 @@ import {
   isBookScope,
   type BlueprintAlignment,
   type BlueprintChapterSummary,
+  type WorkflowLocator,
 } from './types';
 
 /**
@@ -59,14 +61,17 @@ export function BlueprintWorkspace({
   sessionId = null,
   onOpenDocument,
   onOpenStory,
+  onOpenVersion,
   docked = false,
 }: {
   projectId: string;
   /** 当前 Agent 会话；没有会话时仍可手工编辑蓝图，只是不能预填请求。 */
   sessionId?: string | null;
   onOpenDocument: (path: string) => void;
-  /** 引用与故事线跳到**既有**管理面（故事资料/图谱/推演剧场），蓝图不另起一套。 */
-  onOpenStory?: (section: 'story' | 'graph' | 'stage') => void;
+  /** 引用与故事线跳到**既有**管理面（对话/故事资料/图谱/推演剧场），蓝图不另起一套。 */
+  onOpenStory?: (section: 'task' | 'story' | 'graph' | 'stage') => void;
+  /** 打开版本管理（用于跳转审阅分支蓝图提案）。 */
+  onOpenVersion?: () => void;
   /** 停靠在右侧 Dock 时隐藏页面自己的标题，避免与 Dock 标签重复。 */
   docked?: boolean;
 }) {
@@ -116,7 +121,28 @@ export function BlueprintWorkspace({
   const [deleting, setDeleting] = useState<BlueprintChapterSummary | null>(null);
   const [chapterActionMessage, setChapterActionMessage] = useState<string | null>(null);
   const [actors, setActors] = useState<Array<{ id: string; name: string }>>([]);
+  const [prefillNotice, setPrefillNotice] = useState<string | null>(null);
+  const [pendingBranchProposalCount, setPendingBranchProposalCount] = useState(0);
+  const [proposalCheckNonce, setProposalCheckNonce] = useState(0);
   const deleteOpener = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!scopeKey || isBookScope(scopeKey) || typeof fetchBlueprintDrafts !== 'function') {
+      setPendingBranchProposalCount(0);
+      return;
+    }
+    const controller = new AbortController();
+    void fetchBlueprintDrafts(projectId, scopeKey, { limit: 20 }, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted || res.kind !== 'ok') return;
+        const count = res.value.items.filter(
+          (item) => item.status === 'proposed' && item.source?.kind === 'branch_sandbox',
+        ).length;
+        setPendingBranchProposalCount(count);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [projectId, scopeKey, proposalCheckNonce]);
 
   useEffect(() => {
     let active = true;
@@ -146,6 +172,34 @@ export function BlueprintWorkspace({
 
   const heading = isBookScope(scopeKey) ? '全书蓝图' : '章节蓝图';
   const chapterId = chapterIdOfScope(scopeKey);
+
+  const handlePrefill = useCallback((text: string) => {
+    if (!sessionId) return;
+    useAgentStore.getState().setDraft(sessionId, text);
+    setPrefillNotice('已带入对话输入框，请审阅后发送。');
+    if (!docked) {
+      onOpenStory?.('task');
+    }
+    window.setTimeout(() => {
+      const composer = document.querySelector<HTMLElement>(
+        '[data-composer-input], textarea[data-testid="composer-input"], [contenteditable="true"]',
+      );
+      composer?.focus();
+    }, 0);
+  }, [docked, onOpenStory, sessionId]);
+
+  const openWorkflowLocator = useCallback((locator: WorkflowLocator) => {
+    if (locator.kind === 'agent_artifact') {
+      setPrefillNotice('已跳转到对话工作区查看该成果。');
+      onOpenStory?.('task');
+      return;
+    }
+    if (selectedChapter?.note_path) {
+      onOpenDocument(selectedChapter.note_path);
+      return;
+    }
+    onOpenVersion?.();
+  }, [onOpenDocument, onOpenStory, onOpenVersion, selectedChapter?.note_path]);
 
   /**
    * 新建章节（B07）：复用现有章创建服务（ChapterDocumentAdapter/DocumentService），带
@@ -371,6 +425,34 @@ export function BlueprintWorkspace({
               ))}
             </ul>
           ) : null}
+          {prefillNotice ? (
+            <div
+              role="status"
+              data-testid="blueprint-prefill-notice"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-accent/30 bg-accent-tint px-3 py-2 text-ui text-ink"
+            >
+              <span>{prefillNotice}</span>
+              <Button size="xs" variant="quiet" onClick={() => setPrefillNotice(null)}>
+                关闭提示
+              </Button>
+            </div>
+          ) : null}
+          {pendingBranchProposalCount > 0 ? (
+            <div
+              role="status"
+              data-testid="pending-branch-proposal-banner"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-accent/30 bg-accent-tint px-3 py-2 text-ui text-ink"
+            >
+              <span>已有待审阅的分支蓝图提案（{pendingBranchProposalCount} 条），前往审阅采用。</span>
+              {onOpenVersion ? (
+                <Button size="xs" variant="secondary" onClick={onOpenVersion}>
+                  前往提案收件箱
+                </Button>
+              ) : (
+                <span className="text-meta text-ink-2">请打开「版本管理 → 提案收件箱」</span>
+              )}
+            </div>
+          ) : null}
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <div className="relative min-w-0 max-w-full">
               <div
@@ -380,14 +462,15 @@ export function BlueprintWorkspace({
                 className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto rounded-control bg-inset p-0.5"
               >
                 {([
-                  ['plan', '规划编辑'],
-                  ['sandbox', '平行推演与沙盒'],
-                  ['workflow', '工作流与审稿'],
-                ] as const).map(([id, label]) => (
+                  ['plan', '规划编辑', '编辑章节目标、提纲与场景节拍'],
+                  ['sandbox', '剧情分支沙盒', '基于本章蓝图做 What-If 推演并生成蓝图提案'],
+                  ['workflow', '工作流与审稿', '查看起草上下文、修订与审稿记录'],
+                ] as const).map(([id, label, hint]) => (
                   <button
                     key={id}
                     type="button"
                     role="tab"
+                    title={hint}
                     aria-selected={activeTab === id}
                     onClick={() => setActiveTab(id)}
                     className={
@@ -409,8 +492,14 @@ export function BlueprintWorkspace({
               </span>
             </div>
             {onOpenStory ? (
-              <Button size="sm" variant="secondary" className="shrink-0 whitespace-nowrap" onClick={() => onOpenStory('stage')}>
-                进入推演剧场
+              <Button
+                size="sm"
+                variant="secondary"
+                className="shrink-0 whitespace-nowrap"
+                title="角色演绎剧场：多智能体扮演对话演练"
+                onClick={() => onOpenStory('stage')}
+              >
+                进入角色演绎剧场
               </Button>
             ) : null}
           </div>
@@ -438,18 +527,22 @@ export function BlueprintWorkspace({
             chapterBeatsPrompt={
               chapterId && current.content.kind === 'chapter'
                 ? (() => {
+                    const outlineItems = Array.isArray(current.content.outline) ? current.content.outline : [];
                     const beats = Array.isArray(current.content.scene_beats) ? current.content.scene_beats : [];
+                    const outlineLines = outlineItems.map((item, idx) => `${idx + 1}. ${item.text}`).join('；');
                     const beatLines = beats
                       .map((beat, idx) => `${idx + 1}. ${beat.title || beat.beat_kind}${beat.subtext ? `（${beat.subtext}）` : ''}`)
                       .join('；');
                     const title = selectedChapter?.title || current.content.title || chapterId;
-                    return `请按《${title}》的微场景节拍与在场人物认知边界起草本章正文${beatLines ? `：${beatLines}` : '。'}`;
+                    const parts = [
+                      outlineLines ? `提纲：${outlineLines}` : '',
+                      beatLines ? `场景节拍：${beatLines}` : '',
+                    ].filter(Boolean);
+                    return `请按《${title}》的章节规划与在场人物认知边界起草本章正文${parts.length ? `。${parts.join('；')}` : '。'}`;
                   })()
                 : undefined
             }
-            onPrefill={(text) => {
-              if (sessionId) useAgentStore.getState().setDraft(sessionId, text);
-            }}
+            onPrefill={handlePrefill}
           />
           </>
           ) : null}
@@ -459,11 +552,14 @@ export function BlueprintWorkspace({
                 projectId={projectId}
                 chapterId={chapterId}
                 defaultOpen
-                onAdoptedDraft={() => { void refreshBlueprint(); }}
-                onPrefillAgent={sessionId ? (text) => { useAgentStore.getState().setDraft(sessionId, text); } : undefined}
+                onAdoptedDraft={() => {
+                  setProposalCheckNonce((value) => value + 1);
+                  void refreshBlueprint();
+                }}
+                onPrefillAgent={sessionId ? handlePrefill : undefined}
               />
             ) : (
-              <p className="rounded-control bg-inset p-3 text-ui text-ink-3">请先在左侧选择一章以启用平行推演与沙盒对比。</p>
+              <p className="rounded-control bg-inset p-3 text-ui text-ink-3">请先在左侧选择一章以启用剧情分支沙盒（基于本章蓝图做 What-If 推演并生成蓝图提案）。</p>
             )
           ) : null}
           {activeTab === 'workflow' ? (
@@ -480,14 +576,13 @@ export function BlueprintWorkspace({
                   currentDraft={composerDraft}
                   selectedKey={authorSourceKey}
                   onSelect={(source) => { useAgentStore.getState().setAuthorWorkflowSource(source); }}
-                  onPrefill={(text) => {
-                    if (sessionId) useAgentStore.getState().setDraft(sessionId, text);
-                  }}
+                  onPrefill={handlePrefill}
                 />
                 <ChapterWorkflowPanel
                   projectId={projectId}
                   chapterId={chapterId}
                   targetRef={current.target_ref}
+                  onOpenLocator={openWorkflowLocator}
                 />
                 <ChapterReviewBody projectId={projectId} chapterId={chapterId} refreshKey={scopeKey} />
               </>

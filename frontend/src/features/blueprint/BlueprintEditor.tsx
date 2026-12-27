@@ -1,7 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { Button } from '../../components/ui/Button';
+import { DraftDiffViewer } from '../../components/editor/DraftDiffViewer';
 import { newOperationId } from '../../lib/operationId';
+import { approvalFieldLabel, formatHumanValue } from '../../lib/authorLabels';
 import { useEditorDrafts, editorDraftDirty, editorDraftKey, blueprintEditorIdentity, loadEditorDraft, persistEditorDraft, removeEditorDraft } from './editorDrafts';
 import {
   adoptBlueprintDraft,
@@ -14,6 +16,7 @@ import { BookBlueprintFields } from './BookBlueprintFields';
 import { ChapterBlueprintFields } from './ChapterBlueprintFields';
 import { BlueprintReferences } from './BlueprintReferences';
 import { bookFieldCount, BlueprintContentView } from './BlueprintContentView';
+import { fetchThreads } from '../../services/story';
 
 /**
  * 蓝图编辑器（B07）：采用基线只读 + 工作副本表单。
@@ -29,6 +32,14 @@ import { bookFieldCount, BlueprintContentView } from './BlueprintContentView';
 
 function scopeKeyOf(current: BlueprintCurrent): string {
   return current.scope.kind === 'book' ? 'book' : `chapter:${current.scope.chapter_id}`;
+}
+
+function readableBlueprintText(content: BlueprintContent): string {
+  const skip = new Set(['kind', 'references']);
+  return Object.entries(content)
+    .filter(([key]) => !skip.has(key))
+    .map(([key, value]) => `${approvalFieldLabel(key)}：${formatHumanValue(value)}`)
+    .join('\n');
 }
 
 export function BlueprintEditor({
@@ -65,6 +76,19 @@ export function BlueprintEditor({
   const [message, setMessage] = useState<string | null>(null);
   const [showEditor, setShowEditor] = useState(false);
   const [showCompare, setShowCompare] = useState(false);
+  const [threadOptions, setThreadOptions] = useState<Array<{ id: string; title: string }>>([]);
+
+  useEffect(() => {
+    if (!presentation || current.content.kind !== 'chapter' || typeof fetchThreads !== 'function') return;
+    let active = true;
+    void fetchThreads(projectId, { limit: 50 })
+      .then((res) => {
+        if (!active || res.kind !== 'ok') return;
+        setThreadOptions(res.threads.map((row) => ({ id: row.id, title: row.title })));
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [projectId, presentation, current.content.kind]);
 
   // 服务端读到新的基线：本地干净时跟上，本地脏时保留作者的字（seed 自己判断）。
   useEffect(() => {
@@ -157,7 +181,7 @@ export function BlueprintEditor({
     setMessage('已从本地工作副本移除缺失资料引用；保存后仍需明确采用才会更新当前蓝图。');
   };
 
-  const save = async () => {
+  const save = async (adoptAfterSave = false) => {
     if (!buffer || buffer.inFlight) return;
     if (buffer.unknown) {
       setMessage('上一次保存的结果还未确认；先核对，不要重复提交。');
@@ -186,6 +210,44 @@ export function BlueprintEditor({
         baseContentHash: result.value.base_content_hash,
       });
       if (settled) void removeEditorDraft(identity).catch(() => {});
+      if (adoptAfterSave && settled) {
+        const adoptOpId = newOperationId();
+        const adopted = await adoptBlueprintDraft(projectId, {
+          draft_id: result.value.draft_id,
+          expected_draft_revision: result.value.revision,
+          expected_current_hash: current.content_hash,
+          expected_adopted_revision_id: current.adopted_revision_id,
+          operation_id: adoptOpId,
+        });
+        if (adopted.kind === 'ok') {
+          settleAdopted(identity, {
+            draftId: adopted.value.adopted_from_draft_id ?? result.value.draft_id,
+            revision: result.value.revision,
+            contentHash: adopted.value.content_hash,
+            baseContentHash: adopted.value.content_hash,
+            adoptedRevisionId: adopted.value.revision_id,
+          });
+          setMessage('已保存并采用。当前蓝图版本已更新；正文与章节状态未被改动。');
+          onRefresh();
+          return;
+        }
+        if (adopted.kind === 'unknown') {
+          markUnknown(identity, adoptOpId);
+          setMessage(`工作副本已保存，但采用结果未知（${adopted.detail}）；已冻结，请先核对操作号。`);
+          return;
+        }
+        if (adopted.kind === 'conflict') {
+          setMessage(`工作副本已保存，但采用被拒绝：${adopted.message}。请重新读取当前版本后再比较。`);
+          onRefresh();
+          return;
+        }
+        setMessage(adopted.kind === 'refused'
+          ? `工作副本已保存，但采用被拒绝：${adopted.message}`
+          : adopted.kind === 'unauthorized'
+            ? '工作副本已保存，但需要登录才能采用蓝图。'
+            : '工作副本已保存，但蓝图草稿不存在或不可见。');
+        return;
+      }
       setMessage(settled
         ? '工作副本已保存；采用版本尚未改变，需要点「采用此版本」。'
         : '保存已回执，但你在保存期间继续编辑；当前文字仍是你的本地稿。');
@@ -305,8 +367,11 @@ export function BlueprintEditor({
               <Button className={presentation ? 'h-8 rounded-control! text-red' : 'text-red'} size="sm" variant="secondary" disabled={buffer?.inFlight} onClick={() => { discard(identity); void removeEditorDraft(identity).catch(() => {}); setShowEditor(false); setMessage(null); }}>
                 放弃修改
               </Button>
-              <Button className={presentation ? 'h-8 rounded-control!' : undefined} size="sm" variant="secondary" disabled={!editing || !buffer || buffer.inFlight} onClick={() => { void save(); }}>
+              <Button className={presentation ? 'h-8 rounded-control!' : undefined} size="sm" variant="secondary" disabled={!editing || !buffer || buffer.inFlight} onClick={() => { void save(false); }}>
                 {buffer?.inFlight ? '正在保存…' : '保存工作副本'}
+              </Button>
+              <Button className={presentation ? 'h-8 rounded-control! bg-accent-ink dark:bg-accent dark:text-canvas' : undefined} size="sm" variant="accent" disabled={!editing || !buffer || buffer.inFlight || Boolean(buffer.unknown)} onClick={() => { void save(true); }}>
+                保存并采用
               </Button>
             </>
           ) : (
@@ -314,7 +379,7 @@ export function BlueprintEditor({
               编辑蓝图
             </Button>
           )}
-          {(!presentation || current.content.kind === 'book' || editing) ? <Button className={presentation ? 'h-8 rounded-control! bg-accent-ink dark:bg-accent dark:text-canvas' : undefined} size="sm" variant="accent" disabled={!canAdopt} onClick={() => { void adopt(); }}>
+          {(!presentation || current.content.kind === 'book' || editing) ? <Button className={presentation ? 'h-8 rounded-control!' : undefined} size="sm" variant="secondary" disabled={!canAdopt} onClick={() => { void adopt(); }}>
             采用此版本
           </Button> : null}
           {presentation?.onOpenDocument || presentation?.chapterActions ? (
@@ -342,15 +407,13 @@ export function BlueprintEditor({
             <Button size="xs" variant="quiet" onClick={rebaseToCurrent}>基于当前版本另存副本</Button>
           </div>
           {showCompare ? (
-            <div className="mt-2 grid gap-2 md:grid-cols-2" data-testid="blueprint-base-compare">
-              <div>
-                <p className="text-meta font-medium text-ink-2">服务端当前版本</p>
-                <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface p-2 text-ui text-ink">{JSON.stringify(current.content, null, 2)}</pre>
-              </div>
-              <div>
-                <p className="text-meta font-medium text-ink-2">本地工作副本</p>
-                <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface p-2 text-ui text-ink">{JSON.stringify(buffer.content, null, 2)}</pre>
-              </div>
+            <div className="mt-2" data-testid="blueprint-base-compare">
+              <DraftDiffViewer
+                beforeLabel="服务端当前版本"
+                afterLabel="本地工作副本"
+                before={readableBlueprintText(current.content)}
+                after={readableBlueprintText(buffer.content)}
+              />
             </div>
           ) : null}
         </div>
@@ -382,7 +445,14 @@ export function BlueprintEditor({
           )}
         </div>
       ) : null}
-      {presentation && !editing ? <BlueprintContentView key={`${projectId}:${scopeKey}`} content={current.content} /> : null}
+      {presentation && !editing ? (
+        <BlueprintContentView
+          key={`${projectId}:${scopeKey}`}
+          content={current.content}
+          actors={actors}
+          threads={threadOptions}
+        />
+      ) : null}
       {!editing && dirty ? (
         <p className="mt-2 text-ui text-orange" role="status">
           本地还有未保存的蓝图修改；保存后才能采用。

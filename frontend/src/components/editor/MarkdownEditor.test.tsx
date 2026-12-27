@@ -459,6 +459,7 @@ describe('中文写作的输入与排版', () => {
       readingPreferences: {
         fontSize: 16, lineHeight: 1.9, width: 768,
         indentFirstLine: true, paragraphGap: 'large', typewriter: true, focusParagraph: true,
+        spellcheck: false, showFormatToolbar: false,
       },
     });
     expect(view.dom.className).toContain('cm-indent-first-line');
@@ -476,5 +477,171 @@ describe('中文写作的输入与排版', () => {
     expect(view.state.selection.main.head).toBe(8);
     expect(view.state.selection.main.anchor).toBe(8);
     expect(handled).toHaveBeenCalledWith(1);
+  });
+
+  it('中文 IME 上屏后（compositionend 无额外 docChanged）同步已提交文本到 onChange', async () => {
+    const { spies, view } = mountEditor({ value: '你好' });
+    const composingGetter = vi.spyOn(view, 'composing', 'get').mockReturnValue(true);
+    view.dispatch({ changes: { from: 2, insert: '世界' } });
+    expect(spies.onChange).not.toHaveBeenCalled();
+
+    composingGetter.mockReturnValue(false);
+    fireEvent.compositionEnd(view.contentDOM);
+    await Promise.resolve();
+
+    expect(spies.onChange).toHaveBeenCalledTimes(1);
+    expect(spies.onChange).toHaveBeenCalledWith('你好世界', expect.objectContaining({
+      beforeText: '你好',
+      afterText: '你好世界',
+      programmatic: false,
+    }));
+    composingGetter.mockRestore();
+  });
+
+  it('readOnly=true 时编辑器处于只读状态', () => {
+    const { view } = mountEditor({ value: '超长截断文稿', readOnly: true });
+    expect(view.state.readOnly).toBe(true);
+  });
+
+  it('开启聚焦段落时挂载 highlightActiveLine，当前行带 cm-activeLine', () => {
+    const { view } = mountEditor({
+      value: '第一行\n第二行\n第三行',
+      readingPreferences: {
+        fontSize: 16, lineHeight: 1.9, width: 768,
+        indentFirstLine: false, paragraphGap: 'none', typewriter: false, focusParagraph: true,
+        spellcheck: false, showFormatToolbar: false,
+      },
+    });
+    expect(view.dom.className).toContain('cm-focus-paragraph');
+    const line2 = view.state.doc.line(2);
+    view.dispatch({ selection: { anchor: line2.from } });
+    const lines = Array.from(view.contentDOM.querySelectorAll('.cm-line'));
+    expect(lines[1].className).toContain('cm-activeLine');
+  });
+
+  it('开启打字机模式时根节点带 cm-typewriter class，提供文末留白', () => {
+    const { view } = mountEditor({
+      value: '文末一行',
+      readingPreferences: {
+        fontSize: 16, lineHeight: 1.9, width: 768,
+        indentFirstLine: false, paragraphGap: 'none', typewriter: true, focusParagraph: false,
+        spellcheck: false, showFormatToolbar: false,
+      },
+    });
+    expect(view.dom.className).toContain('cm-typewriter');
+  });
+
+  it('切换回缓存的 EditorState 时同步最新排版偏好', () => {
+    const basePrefs = {
+      fontSize: 16, lineHeight: 1.9, width: 768,
+      indentFirstLine: false, paragraphGap: 'none' as const, typewriter: false, focusParagraph: false,
+      spellcheck: false, showFormatToolbar: false,
+    };
+    const nextPrefs = {
+      ...basePrefs,
+      indentFirstLine: true,
+      paragraphGap: 'large' as const,
+      typewriter: true,
+      focusParagraph: true,
+    };
+    const { view, rerender } = mountEditor({ documentId: 'd1', value: '甲', readingPreferences: basePrefs });
+    rerender(
+      <MarkdownEditor
+        documentId="d2"
+        value="乙"
+        scrollTop={0}
+        readingPreferences={nextPrefs}
+        onChange={vi.fn()}
+        onSelect={vi.fn()}
+        onScrollTop={vi.fn()}
+        onSave={vi.fn()}
+        editRequest={null}
+      />,
+    );
+    rerender(
+      <MarkdownEditor
+        documentId="d1"
+        value="甲"
+        scrollTop={0}
+        readingPreferences={nextPrefs}
+        onChange={vi.fn()}
+        onSelect={vi.fn()}
+        onScrollTop={vi.fn()}
+        onSave={vi.fn()}
+        editRequest={null}
+      />,
+    );
+    expect(view.dom.className).toContain('cm-indent-first-line');
+    expect(view.dom.className).toContain('cm-gap-large');
+    expect(view.dom.className).toContain('cm-typewriter');
+    expect(view.dom.className).toContain('cm-focus-paragraph');
+  });
+
+  it('selectionRequest 带 line 时跳至目标行首并回调已处理', () => {
+    const handled = vi.fn();
+    const { view } = mountEditor({
+      value: '第一行\n第二行\n第三行',
+      selectionRequest: { start: 0, end: 0, line: 3, token: 42 },
+      onSelectionRequestHandled: handled,
+    });
+    expect(view.state.selection.main.head).toBe(view.state.doc.line(3).from);
+    expect(handled).toHaveBeenCalledWith(42);
+  });
+
+  it('Markdown 快捷键支持加粗、斜体、引用与标题循环，并尊重 readOnly (W3B-T1)', () => {
+    const { view, unmount } = mountEditor({ value: '主角出场' });
+    view.dispatch({ selection: { anchor: 0, head: 2 } });
+
+    const mod = navigator.platform.includes('Mac') ? { metaKey: true } : { ctrlKey: true };
+    fireEvent.keyDown(view.contentDOM, { key: 'b', ...mod });
+    expect(view.state.doc.toString()).toBe('**主角**出场');
+    fireEvent.keyDown(view.contentDOM, { key: 'b', ...mod });
+    expect(view.state.doc.toString()).toBe('主角出场');
+
+    fireEvent.keyDown(view.contentDOM, { key: 'i', ...mod });
+    expect(view.state.doc.toString()).toBe('*主角*出场');
+    fireEvent.keyDown(view.contentDOM, { key: 'i', ...mod });
+    expect(view.state.doc.toString()).toBe('主角出场');
+
+    fireEvent.keyDown(view.contentDOM, { key: 'Q', shiftKey: true, ...mod });
+    expect(view.state.doc.toString()).toBe('> 主角出场');
+    fireEvent.keyDown(view.contentDOM, { key: 'Q', shiftKey: true, ...mod });
+    expect(view.state.doc.toString()).toBe('主角出场');
+
+    fireEvent.keyDown(view.contentDOM, { key: 'H', shiftKey: true, ...mod });
+    expect(view.state.doc.toString()).toBe('# 主角出场');
+    fireEvent.keyDown(view.contentDOM, { key: 'H', shiftKey: true, ...mod });
+    expect(view.state.doc.toString()).toBe('## 主角出场');
+
+    unmount();
+    const ro = mountEditor({ documentId: 'ro-doc', value: '只读内容', readOnly: true });
+    ro.view.dispatch({ selection: { anchor: 0, head: 2 } });
+    fireEvent.keyDown(ro.view.contentDOM, { key: 'b', ...mod });
+    expect(ro.view.state.doc.toString()).toBe('只读内容');
+  });
+
+  it('spellcheck 属性默认关闭并随 readingPreferences.spellcheck 动态更新 (W3B-T1)', () => {
+    const basePrefs = {
+      fontSize: 16, lineHeight: 1.9, width: 768,
+      indentFirstLine: false, paragraphGap: 'none' as const, typewriter: false, focusParagraph: false,
+      spellcheck: false, showFormatToolbar: false,
+    };
+    const { view, rerender } = mountEditor({ documentId: 'sp-doc', value: '林九', readingPreferences: basePrefs });
+    expect(view.contentDOM.getAttribute('spellcheck')).toBe('false');
+
+    rerender(
+      <MarkdownEditor
+        documentId="sp-doc"
+        value="林九"
+        scrollTop={0}
+        readingPreferences={{ ...basePrefs, spellcheck: true }}
+        onChange={vi.fn()}
+        onSelect={vi.fn()}
+        onScrollTop={vi.fn()}
+        onSave={vi.fn()}
+        editRequest={null}
+      />,
+    );
+    expect(view.contentDOM.getAttribute('spellcheck')).toBe('true');
   });
 });

@@ -5,7 +5,6 @@ import { BookStack, Filter, NavArrowDown, Plus, Refresh } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
 import { WorkspaceEmptyState } from '../../components/ui/WorkspaceEmptyState';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
-import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { cn } from '../../lib/utils';
 import { useDismissibleMenu } from '../../lib/useDismissibleMenu';
 
@@ -24,12 +23,14 @@ import {
 } from '../../services/story';
 import { StoryThreadsPanel } from './StoryThreadsPanel';
 import { emptyThreadEditForm } from './StoryThreadPayoffControls';
+import { FactCreateForm } from './FactCreateForm';
+import { useEntityNameIndex } from './useEntityNameIndex';
 import { useStoryStore, type StoryFace } from '../../state/story';
 import { EntityCreatePanel, EntityDetailPanel } from './EntityDetailPanel';
 import { MaterialManagerDialog } from './material-library/MaterialManagerDialog';
 import { StoryResultPagination, STORY_RESULT_CARD_LIMIT } from './StoryResultPagination';
 import { StoryFaceBar } from './StoryFaceBar';
-import { useMaterialLibrary } from './material-library/useMaterialLibrary';
+import { useMaterialListSync } from './useMaterialListSync';
 import { MaterialTypeManager } from './material-types/MaterialTypeManager';
 import { MaterialTemplateManager } from './material-templates/MaterialTemplateManager';
 import { MaterialCopyDialog } from './material-copy/MaterialCopyDialog';
@@ -42,7 +43,6 @@ import { MaterialQuickAccess } from './material-library/MaterialQuickAccess';
 import { RecentMaterialShortcuts } from './material-library/RecentMaterialShortcuts';
 import { EMPTY_RECENT_MATERIALS, useMaterialRecents } from './material-library/materialRecents';
 import { materialDisplayEntries } from './material-library/materialDisplay';
-import { materialProjectionRows } from './material-library/materialProjection';
 import { fetchMaterialTypes, type MaterialType } from '../../services/storyMaterials';
 import { MaterialLeaveDialog } from './material-editing/MaterialLeaveDialog';
 import {
@@ -82,11 +82,6 @@ const PRIMARY_FACES: ReadonlyArray<{ id: StoryFace; label: string; hint: string 
 
 export const ADVANCED_FACES: ReadonlyArray<{ id: StoryFace; label: string; hint: string }> = [
   { id: 'facts', label: '事实', hint: '主谓宾形式的事实，含未确认的' },
-];
-/** 名字后面那份菜单的顺序：先常用三面，再高级三面（设计里没有标签条，这是它唯一的入口）。 */
-export const FACE_MENU: ReadonlyArray<{ group: string | null; faces: ReadonlyArray<{ id: StoryFace; label: string }> }> = [
-  { group: null, faces: PRIMARY_FACES },
-  { group: '高级资料', faces: ADVANCED_FACES },
 ];
 
 const ENTITY_STATUSES = ['active', 'archived', 'stale'];
@@ -151,7 +146,6 @@ export function StoryPanel({
   const [name, setName] = useState('');
   const [kind, setKind] = useState('character');
   const [summary, setSummary] = useState('');
-  const [factForm, setFactForm] = useState({ subject: '', predicate: '', object: '' });
   const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
   const [openingThreadId, setOpeningThreadId] = useState<string | null>(null);
   const [threadEditForm, setThreadEditForm] = useState(() => emptyThreadEditForm());
@@ -161,9 +155,6 @@ export function StoryPanel({
   const [threadChapterQuery, setThreadChapterQuery] = useState('');
   const [threadChapterOptions, setThreadChapterOptions] = useState<OptionsState<StoryChapterRow>>({ kind: 'idle' });
   const [busy, setBusy] = useState(false);
-  const [faceMenuOpen, setFaceMenuOpen] = useState(false);
-  const faceMenuRef = useRef<HTMLDivElement | null>(null);
-  const faceMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const filterMenuRef = useRef<HTMLDivElement | null>(null);
   const filterTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -189,10 +180,6 @@ export function StoryPanel({
   const [materialTypeFilter, setMaterialTypeFilter] = useState<string | null>(null);
   const [materialTypes, setMaterialTypes] = useState<MaterialType[]>([]);
 
-  const materialLibrary = useMaterialLibrary(projectId, {
-    q: filters.q,
-    typeKey: materialTypeFilter,
-  });
   const [materialNotice, setMaterialNotice] = useState<string | null>(null);
   /** 类型管理默认收起：它只在作者要建/改自定义类型时才读一次目录。 */
   const [typeManagerOpen, setTypeManagerOpen] = useState(false);
@@ -200,6 +187,22 @@ export function StoryPanel({
   const [templateManagerOpen, setTemplateManagerOpen] = useState(false);
   /** 正在复制的来源条目（复制对话框由这一处渲染）。 */
   const [copySourceId, setCopySourceId] = useState<string | null>(null);
+
+  const {
+    materialLibrary,
+    materialTypedRows,
+    typedPageStart,
+    setTypedPageStart,
+    loadMoreTyped,
+    copySource,
+  } = useMaterialListSync({
+    projectId,
+    q: filters.q,
+    status: filters.status,
+    materialTypeFilter,
+    entities,
+    copySourceId,
+  });
   const [deleteTarget, setDeleteTarget] = useState<{ entity: StoryEntityRow; request: number } | null>(null);
   const deleteRequest = useRef(0);
   useEffect(() => {
@@ -227,7 +230,6 @@ export function StoryPanel({
   const previousSelectedEntityId = useRef<string | null>(null);
   const entityDeleteFocusPending = useRef(false);
 
-  useDismissibleMenu(faceMenuOpen, () => setFaceMenuOpen(false), faceMenuRef, faceMenuTriggerRef);
   useDismissibleMenu(filterOpen, () => setFilterOpen(false), filterMenuRef, filterTriggerRef);
   useDismissibleMenu(
     materialManagementOpen,
@@ -325,10 +327,29 @@ export function StoryPanel({
     previousSelectedEntityId.current = selectedEntityId;
   }, [selectedEntityId, creatingEntity, loading, entities.length]);
 
-  const namesById = useMemo(() => new Map([
-    ...entities.map((row) => [row.id, row.name] as const),
-    ...(selectedEntityRow ? [[selectedEntityRow.id, selectedEntityRow.name] as const] : []),
-  ]), [entities, selectedEntityRow]);
+  const factReferencedEntityIds = useMemo(() => {
+    if (face !== 'facts') return [];
+    const ids = new Set<string>();
+    for (const row of facts) {
+      if (row.subject_entity_id) ids.add(row.subject_entity_id);
+      if (row.object_entity_id) ids.add(row.object_entity_id);
+    }
+    return [...ids];
+  }, [face, facts]);
+
+  const factEntityIndex = useEntityNameIndex({
+    projectId,
+    active: face === 'facts',
+    loadedEntities: entities,
+    referencedIds: factReferencedEntityIds,
+  });
+
+  const namesById = useMemo(() => {
+    const map = new Map<string, string>(factEntityIndex.nameById);
+    for (const row of entities) map.set(row.id, row.name);
+    if (selectedEntityRow) map.set(selectedEntityRow.id, selectedEntityRow.name);
+    return map;
+  }, [entities, factEntityIndex.nameById, selectedEntityRow]);
   const visibleEntities = entities.slice(entityPageStart, entityPageStart + STORY_RESULT_CARD_LIMIT);
   const listPageSize = face === 'threads' ? 25 : STORY_RESULT_CARD_LIMIT;
   const visibleFacts = facts.slice(listPageStart, listPageStart + listPageSize);
@@ -509,18 +530,19 @@ export function StoryPanel({
       setSelectedEntityId(createdRow.id);
       setRemoteEntityState({ kind: 'idle' });
     }
+    materialLibrary.refresh();
   };
 
-  const submitFact = async () => {
-    if (!factForm.subject || !factForm.predicate.trim() || busy) return;
+  const submitFact = async (args: {
+    subject_entity_id: string;
+    predicate: string;
+    object_entity_id?: string;
+    object_value?: string;
+  }) => {
     setBusy(true);
-    const outcome = await addFact({
-      subject_entity_id: factForm.subject,
-      predicate: factForm.predicate.trim(),
-      ...(factForm.object.trim() ? { object_value: factForm.object.trim() } : {}),
-    });
+    const outcome = await addFact(args);
     setBusy(false);
-    if (outcome === 'ok') setFactForm({ subject: '', predicate: '', object: '' });
+    return outcome;
   };
 
   const beginThreadEdit = (row: StoryThreadRow) => {
@@ -602,6 +624,7 @@ export function StoryPanel({
         setSelectedEntityRow(updated);
         useMaterialRecents.getState().remember(projectId, updated);
       }
+      materialLibrary.refresh();
     }
     return outcome;
   };
@@ -613,6 +636,7 @@ export function StoryPanel({
       entities: state.entities.map((row) => row.id === updated.id ? updated : row),
     }));
     setSelectedEntityRow(updated);
+    materialLibrary.refresh();
   };
 
   const handleEntityDeleted = (entityId?: string) => {
@@ -762,15 +786,6 @@ export function StoryPanel({
     setTemplateManagerOpen(false);
     requestAnimationFrame(() => materialManagementTriggerRef.current?.focus());
   };
-
-  /**
-   * 筛了类型就直接渲染**服务端筛过的投影**：类型信息只在投影里，用实体列表筛会出现
-   * “服务端说有几条、界面一条都不显示”。没筛选时照旧用实体列表（分页/键盘都不变）。
-   */
-  const materialTypedRows = useMemo(
-    () => (materialTypeFilter ? materialProjectionRows(materialLibrary.items, projectId) : null),
-    [materialTypeFilter, materialLibrary.items, projectId],
-  );
 
   const hasMaterialFilters = Boolean(filters.q.trim() || filters.kind || materialTypeFilter
     || (filters.status && filters.status !== 'active'));
@@ -982,53 +997,9 @@ export function StoryPanel({
               返回资料库
             </Button>
           ) : null}
-          {!docked ? <div ref={faceMenuRef} className="relative flex items-center gap-1">
+          {!docked ? (
             <h2 className="text-display font-semibold">{face === 'entities' ? '故事资料' : currentFace?.label}</h2>
-            <button
-              ref={faceMenuTriggerRef}
-              type="button"
-              aria-label="切换资料面"
-              aria-expanded={faceMenuOpen}
-              aria-haspopup="menu"
-              onClick={() => setFaceMenuOpen((open) => !open)}
-              className="story-face-toggle grid size-5 place-items-center rounded-full text-ink-3 hover:bg-hover-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <NavArrowDown className="size-3.5" aria-hidden />
-            </button>
-            {faceMenuOpen ? (
-              <div
-                role="menu"
-                aria-label="资料面"
-                className="absolute left-0 top-7 z-30 w-44 rounded-control border border-line bg-surface p-1 shadow-overlay"
-              >
-                {FACE_MENU.map((section) => (
-                  <div key={section.group ?? 'primary'}>
-                    {section.group ? (
-                      <p className="px-2 pt-1.5 pb-1 text-meta text-ink-3">{section.group}</p>
-                    ) : null}
-                    {section.faces.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="menuitem"
-                        aria-current={face === item.id ? 'true' : undefined}
-                        onClick={() => {
-                          setFaceMenuOpen(false);
-                          changeFace(item.id);
-                        }}
-                        className={cn(
-                          'block w-full rounded-control px-2 py-1.5 text-left text-ui hover:bg-hover',
-                          face === item.id ? 'text-ink' : 'text-ink-2',
-                        )}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                ))}
-              </div>
-            ) : null}
-          </div> : null}
+          ) : null}
           {!docked && face !== 'entities' ? (
             <span className="text-ink-3">{currentFace?.hint}</span>
           ) : null}
@@ -1087,27 +1058,6 @@ export function StoryPanel({
                       searchEntityTree();
                     }}
                   />
-                  {materialTypes.length > 0 ? (
-                    <ProjectSelect
-                      label="按资料类型筛选"
-                      ariaLabel="按资料类型筛选"
-                      className="w-full"
-                      triggerClassName="h-7 min-w-0 rounded-control bg-field px-1.5 text-ui text-ink-2"
-                      value={materialTypeFilter ?? ''}
-                      placeholder="全部资料类型"
-                      options={[
-                        { id: '', label: '全部资料类型' },
-                        ...materialTypes.map((type) => ({
-                          id: type.id, label: type.active ? type.label : `${type.label}（已停用）`,
-                        })),
-                      ]}
-                      onChange={(typeId) => {
-                        setMaterialTypeFilter(typeId || null);
-                        setEntityPageStart(0);
-                        setListPageStart(0);
-                      }}
-                    />
-                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -1193,7 +1143,7 @@ export function StoryPanel({
           </div>
       </header>
 
-      <StoryFaceBar face={face} onChangeFace={(next) => { setFaceMenuOpen(false); void changeFace(next); }} />
+      <StoryFaceBar face={face} onChangeFace={(next) => { void changeFace(next); }} />
 
       {face === 'entities' ? (
         <div className={cn('shrink-0 space-y-3', selectedEntityId || creatingEntity ? 'hidden @min-[48rem]/materials:block' : '')}>
@@ -1220,13 +1170,14 @@ export function StoryPanel({
         </p>
       ) : null}
 
-      {copySourceId && entities.some((row) => row.id === copySourceId) ? (
+      {copySource ? (
         <MaterialCopyDialog
           projectId={projectId}
-          source={entities.find((row) => row.id === copySourceId) as (typeof entities)[number]}
+          source={copySource}
           onClose={() => setCopySourceId(null)}
           onCopied={(entityId) => {
             setCopySourceId(null);
+            materialLibrary.refresh();
             openEntityGuarded(entityId);
           }}
         />
@@ -1352,20 +1303,13 @@ export function StoryPanel({
                 error={detail}
                 onRetry={() => void searchEntities(projectId)}
                 emptyText={emptyText(entities.length)}
-                start={materialTypedRows ? 0 : entityPageStart}
+                start={materialTypedRows ? typedPageStart : entityPageStart}
                 hasMore={materialTypedRows ? materialLibrary.hasMore : entitiesHasMore}
                 // 首次读取与「加载更多」都要算加载中：原来只传了后者，
                 // 于是首屏「读取中」既没有 role="status" 也没有分页条（2026-11-23 审计 P2-3）。
                 loading={materialTypedRows ? materialLibrary.loading : loading || loadingMoreEntities}
-                onPageStartChange={materialTypedRows ? () => {} : setEntityPageStart}
-                onLoadMore={
-                  materialTypedRows
-                    ? async () => {
-                        await materialLibrary.loadMore();
-                        return 0;
-                      }
-                    : loadEntityNextPage
-                }
+                onPageStartChange={materialTypedRows ? setTypedPageStart : setEntityPageStart}
+                onLoadMore={materialTypedRows ? loadMoreTyped : loadEntityNextPage}
                 onOpen={openEntityGuarded}
                 onEdit={editEntity}
                 onOpenSource={openEntitySource}
@@ -1501,52 +1445,13 @@ export function StoryPanel({
             onPageStartChange={setListPageStart}
             onLoadMore={loadListNextPage}
           />
-          {entities.length === 0 ? (
-            <p className="border-t border-line pt-2 text-ui text-ink-3">
-              登记事实要先有主体：切到「设定」读到至少一条设定，再回来 —— 主体只能从服务端列出的设定里挑。
-            </p>
-          ) : (
-          <div className="grid grid-cols-1 gap-2 border-t border-line pt-2 text-ui sm:grid-cols-[minmax(9rem,13rem)_minmax(6rem,9rem)_minmax(0,1fr)_auto] sm:items-end">
-            <ProjectSelect
-              label="事实主体"
-              ariaLabel="事实主体"
-              labelClassName="sr-only"
-              className="w-full min-w-0"
-              value={factForm.subject}
-              placeholder="选择主体"
-              options={entities.map((row) => ({ id: row.id, label: row.name }))}
-              onChange={(subject) => setFactForm((current) => ({ ...current, subject: subject ?? '' }))}
-            />
-            <ProjectTextField
-              label="事实谓语"
-              ariaLabel="事实谓语"
-              labelClassName="sr-only"
-              className="w-full min-w-0"
-              inputClassName="bg-inset"
-              value={factForm.predicate}
-              onChange={(predicate) => setFactForm((current) => ({ ...current, predicate }))}
-              placeholder="守着 / 认识"
-            />
-            <ProjectTextField
-              label="事实对象"
-              ariaLabel="事实对象"
-              labelClassName="sr-only"
-              className="min-w-0 flex-1"
-              inputClassName="bg-inset"
-              value={factForm.object}
-              onChange={(object) => setFactForm((current) => ({ ...current, object }))}
-              placeholder="对象（设定名或一句话）"
-            />
-            <Button
-              size="sm"
-              className="justify-self-start sm:justify-self-end"
-              onClick={() => void submitFact()}
-              disabled={!factForm.subject || !factForm.predicate.trim() || busy}
-            >
-              登记事实
-            </Button>
-          </div>
-          )}
+          <FactCreateForm
+            projectId={projectId}
+            entities={factEntityIndex.entities}
+            loadingInitial={factEntityIndex.loadingInitial}
+            busy={busy}
+            onSubmit={submitFact}
+          />
         </>
       ) : null}
 

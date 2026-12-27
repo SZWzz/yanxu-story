@@ -904,6 +904,209 @@ def test_terminal_finalize_rolls_back_history_and_events_together(tmp_path, monk
     assert [event["type"] for event in store.list_events(session["id"])] == ["run_finished"]
 
 
+def test_new_turn_after_failed_turn_inherits_sanitized_progress_history(tmp_path):
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session()
+    t1 = store.create_turn(session["id"], request_id="t1", prompt="开始")
+    c1 = store.claim_attempt(t1["current_attempt_id"], worker_id="w1")
+    assert c1 is not None
+    t1_history = [
+        {"role": "user", "content": "开始"},
+        {"role": "assistant", "content": [{"type": "text", "text": "好的"}]},
+    ]
+    store.finalize_success(
+        attempt_id=c1["id"],
+        assistant_text="好的",
+        result_history=t1_history,
+        worker_id="w1",
+        lease_token=c1["lease_token"],
+    )
+
+    # T2 makes progress (creates chapters), pauses on ask_user_question, user answers,
+    # and resume attempt fails BEFORE running the model (empty result_history).
+    t2 = store.create_turn(session["id"], request_id="t2", prompt="建五章")
+    c2 = store.claim_attempt(t2["current_attempt_id"], worker_id="w1")
+    assert c2 is not None
+    t2_paused_history = [
+        *t1_history,
+        {"role": "user", "content": "建五章"},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "call-ch", "name": "manage_chapter", "arguments": {}}]},
+        {"role": "toolResult", "tool_call_id": "call-ch", "tool_name": "manage_chapter", "content": [{"type": "text", "text": "{\"status\":\"committed\"}"}]},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "call-q", "name": "ask_user_question", "arguments": {"question": "接下来？"}}]},
+        {
+            "role": "toolResult",
+            "tool_call_id": "call-q",
+            "tool_name": "ask_user_question",
+            "content": [{"type": "text", "text": "等待作者回答后继续。"}],
+            "details": {"storyide_suspend": True},
+        },
+    ]
+    store.persist_deferred_interaction(
+        turn_id=t2["id"],
+        attempt_id=c2["id"],
+        pending={"items": [{
+            "interaction_id": "int-q",
+            "tool_call_id": "call-q",
+            "tool_name": "ask_user_question",
+            "kind": "question",
+            "args": {"question": "接下来？"},
+            "args_hash": "hash-q",
+        }]},
+        result_history=t2_paused_history,
+        worker_id="w1",
+        lease_token=c2["lease_token"],
+    )
+    resolved = store.resolve_interaction(
+        turn_id=t2["id"],
+        interaction_id="int-q",
+        version=1,
+        decision={"answer": "先补主角陆行止的资料"},
+    )
+    c2_resume = store.claim_attempt(resolved["resume_attempt"]["id"], worker_id="w1")
+    assert c2_resume is not None
+    store.finalize_terminal(
+        attempt_id=c2_resume["id"],
+        status="failed",
+        error_code="agent_state_conflict",
+        error_message="指令指纹变化",
+        worker_id="w1",
+        lease_token=c2_resume["lease_token"],
+        result_history=[],
+    )
+
+    # session.message_history remains at the last succeeded turn (T1).
+    assert store.get_session(session["id"])["message_history"] == t1_history
+
+    # A new submit turn ("继续") inherits T2's committed tool result AND the resolved answer!
+    t3 = store.create_turn(session["id"], request_id="t3", prompt="继续")
+    t3_attempt = store.get_attempt(t3["current_attempt_id"])
+    assert t3_attempt is not None
+    base = t3_attempt["base_history"]
+    assert any(m.get("tool_call_id") == "call-ch" for m in base)
+    q_result = next(m for m in base if m.get("tool_call_id") == "call-q")
+    assert "先补主角陆行止的资料" in str(q_result["content"])
+    assert not (q_result.get("details") or {}).get("storyide_suspend")
+
+
+def test_failed_turn_strips_orphaned_trailing_user_frame(tmp_path):
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session()
+    t1 = store.create_turn(session["id"], request_id="t1", prompt="第一轮")
+    c1 = store.claim_attempt(t1["current_attempt_id"], worker_id="w1")
+    assert c1 is not None
+    t1_history = [
+        {"role": "user", "content": "第一轮"},
+        {"role": "assistant", "content": [{"type": "text", "text": "完成"}]},
+    ]
+    store.finalize_success(
+        attempt_id=c1["id"],
+        assistant_text="完成",
+        result_history=t1_history,
+        worker_id="w1",
+        lease_token=c1["lease_token"],
+    )
+
+    t2 = store.create_turn(session["id"], request_id="t2", prompt="第二轮失败")
+    c2 = store.claim_attempt(t2["current_attempt_id"], worker_id="w1")
+    assert c2 is not None
+    failed_history = [
+        *t1_history,
+        {"role": "user", "content": "第二轮失败"},
+        {"role": "assistant", "stop_reason": "error", "content": [{"type": "text", "text": "boom"}]},
+    ]
+    store.finalize_terminal(
+        attempt_id=c2["id"],
+        status="failed",
+        error_code="provider_unavailable",
+        error_message="boom",
+        worker_id="w1",
+        lease_token=c2["lease_token"],
+        result_history=failed_history,
+    )
+
+    t3 = store.create_turn(session["id"], request_id="t3", prompt="第三轮重试")
+    t3_attempt = store.get_attempt(t3["current_attempt_id"])
+    assert t3_attempt is not None
+    assert t3_attempt["base_history"] == t1_history
+    assert t3_attempt["base_history"][-1]["role"] == "assistant"
+
+
+def test_confirmed_compression_after_failed_turn_preserves_checkpoint_prefix(tmp_path):
+    import hashlib
+
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session()
+    t1 = store.create_turn(session["id"], request_id="t1", prompt="开始")
+    c1 = store.claim_attempt(t1["current_attempt_id"], worker_id="w1")
+    assert c1 is not None
+    t1_history = [
+        {"role": "user", "content": "开始"},
+        {"role": "assistant", "content": [{"type": "text", "text": "收到"}]},
+    ]
+    store.finalize_success(
+        attempt_id=c1["id"],
+        assistant_text="收到",
+        result_history=t1_history,
+        worker_id="w1",
+        lease_token=c1["lease_token"],
+    )
+
+    # Record a failed turn whose saved history has a drifted prefix relative to session.message_history
+    # (simulating a pre-fix mismatch before compression is confirmed on session.message_history).
+    t2 = store.create_turn(session["id"], request_id="t2", prompt="失败回合")
+    c2 = store.claim_attempt(t2["current_attempt_id"], worker_id="w1")
+    assert c2 is not None
+    store.finalize_terminal(
+        attempt_id=c2["id"],
+        status="failed",
+        error_code="provider_error",
+        error_message="err",
+        worker_id="w1",
+        lease_token=c2["lease_token"],
+        result_history=[
+            {"role": "user", "content": "已漂移的前缀"},
+            {"role": "assistant", "content": [{"type": "toolCall", "id": "c-x", "name": "read_file", "arguments": {}}]},
+            {"role": "toolResult", "tool_call_id": "c-x", "tool_name": "read_file", "content": [{"type": "text", "text": "ok"}]},
+        ],
+    )
+
+    raw_session_history = json.dumps(t1_history, ensure_ascii=False, separators=(",", ":"))
+    with store._connect() as connection:
+        row = connection.execute(
+            "SELECT message_history_json FROM agent_v2_sessions WHERE id = ?",
+            (session["id"],),
+        ).fetchone()
+    source_fp = hashlib.sha256(str(row[0]).encode("utf-8")).hexdigest()
+    covered_fp = hashlib.sha256(raw_session_history.encode("utf-8")).hexdigest()
+    op, _created = store.create_context_compression_operation(
+        session["id"],
+        operation_id="op-after-fail",
+        request_hash="req-after-fail",
+        expected_checkpoint_version=0,
+        source_history_fingerprint=source_fp,
+        covered_history_fingerprint=covered_fp,
+        covered_message_count=2,
+        scope_fingerprint="scope-1",
+    )
+    store.complete_context_compression(
+        op["operation_id"],
+        summary="压缩摘要",
+        summary_usage={},
+        stable_receipts=[],
+    )
+    store.confirm_context_compression(
+        op["operation_id"],
+        expected_checkpoint_version=0,
+        source_history_fingerprint=source_fp,
+        scope_fingerprint="scope-1",
+    )
+
+    t3 = store.create_turn(session["id"], request_id="t3", prompt="压缩后继续")
+    t3_attempt = store.get_attempt(t3["current_attempt_id"])
+    assert t3_attempt is not None
+    assert t3_attempt["base_history"][:2] == t1_history
+
+
 def test_event_batch_rolls_back_atomically_and_assigns_consecutive_sequences(tmp_path, monkeypatch):
     store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
     session = store.create_session()

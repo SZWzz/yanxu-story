@@ -63,8 +63,16 @@ def build_branch_context_manifest(
 
     gaps = compute_onstage_cognition_gaps(store, chapter_id=chapter_id)
 
-    book_current = store.blueprint_service().current("book")
+    bp_service = store.blueprint_service()
+    book_current = bp_service.current("book")
     book_content = book_current.get("content") if isinstance(book_current, Mapping) else {}
+    chapter_current = bp_service.current(f"chapter:{chapter_id}")
+    chapter_content = chapter_current.get("content") if isinstance(chapter_current, Mapping) else {}
+    outline_items = [
+        str(item.get("text") or "").strip()
+        for item in (chapter_content.get("outline") or ())
+        if isinstance(item, Mapping) and str(item.get("text") or "").strip()
+    ]
     scene_hint = infer_scene_type_from_text(prompt_hint or str(chapter.get("title") or ""), default_scene="confrontation")
     pov_entity = store.get_entity(str(chapter.get("pov_entity_id") or "")) if chapter.get("pov_entity_id") else None
     compiled_style = compile_style_rules(
@@ -77,6 +85,10 @@ def build_branch_context_manifest(
         "project_id": store.project_id,
         "chapter_id": chapter_id,
         "chapter_title": str(chapter.get("title") or ""),
+        "chapter_purpose": str(chapter_content.get("purpose") or "").strip(),
+        "chapter_direction": str(chapter_content.get("direction") or "").strip(),
+        "chapter_outline": outline_items[:12],
+        "chapter_synopsis": str(book_content.get("synopsis") or "").strip(),
         "overdue_thread_count": int(payoff.get("overdue_count") or 0),
         "approaching_thread_count": int(payoff.get("approaching_count") or 0),
         "unsettled_threads": unsettled_threads[:8],
@@ -157,7 +169,12 @@ def _parse_model_branches(
     if len(raw_branches) < 2:
         raise ModelCallError("provider_invalid_output", "模型返回的有效分支少于 2 条。", 502)
 
-    valid_beat_kinds = {"opening", "escalation", "turn", "reveal", "hook", "aftermath"}
+    valid_beat_kinds = {"opening", "conflict", "reveal", "hook"}
+    beat_kind_aliases = {
+        "escalation": "conflict",
+        "turn": "conflict",
+        "aftermath": "hook",
+    }
     branches: list[dict[str, Any]] = []
     for idx, item in enumerate(raw_branches, start=1):
         title = str(item.get("title") or "").strip()[:120]
@@ -181,7 +198,8 @@ def _parse_model_branches(
                 b_title = str(beat.get("title") or "").strip()[:120]
                 if not b_title:
                     continue
-                b_kind = str(beat.get("beat_kind") or "opening").strip()
+                raw_kind = str(beat.get("beat_kind") or "opening").strip().lower()
+                b_kind = beat_kind_aliases.get(raw_kind, raw_kind)
                 if b_kind not in valid_beat_kinds:
                     b_kind = "opening"
                 beats_out.append({
@@ -323,7 +341,7 @@ def _build_branch_prompt(
         '{"branches":[{"title":"分支标题","summary":"80-200字剧情梗概",'
         '"downstream_impact":["连锁影响1","连锁影响2"],'
         '"suggested_direction":"写作走向说明",'
-        '"suggested_beats":[{"title":"节拍名","beat_kind":"opening|escalation|turn|reveal|hook|aftermath","subtext":"潜台词"}]}]}。'
+        '"suggested_beats":[{"title":"节拍名","beat_kind":"opening|conflict|reveal|hook","subtext":"潜台词"}]}]}。'
         "不要输出 Markdown 代码块或任何额外解释。"
     )
     thread_lines = [str(t.get("title") or "") for t in (manifest.get("unsettled_threads") or []) if t.get("title")]
@@ -337,14 +355,41 @@ def _build_branch_prompt(
         for r in (manifest.get("limited_resources") or [])
         if r.get("name")
     ]
+    gap_lines: list[str] = []
+    for item in (manifest.get("cognition_gaps") or ()):
+        if not isinstance(item, Mapping):
+            continue
+        record_label = str(item.get("record_label") or item.get("record_id") or "").strip()
+        hints = item.get("hints") or ()
+        hint_parts = []
+        for h in hints:
+            if not isinstance(h, Mapping) or not h.get("entity_name"):
+                continue
+            detail = str(h.get("content") or "").strip()
+            suffix = f"（{detail}）" if detail else ""
+            hint_parts.append(f"{h.get('entity_name')}{h.get('stance_label')}{suffix}")
+        if record_label and hint_parts:
+            gap_lines.append(f"关于「{record_label}」：{'；'.join(hint_parts)}")
+    outline_lines = [str(x).strip() for x in (manifest.get("chapter_outline") or ()) if str(x).strip()]
     custom_clean = [str(s).strip() for s in (custom_scenarios or ()) if str(s).strip()][:3]
+    purpose = str(manifest.get("chapter_purpose") or "").strip()
+    direction = str(manifest.get("chapter_direction") or "").strip()
+    synopsis = str(manifest.get("chapter_synopsis") or "").strip()
     user_prompt = (
         f"当前章节：{manifest.get('chapter_title') or manifest.get('chapter_id')}\n"
-        f"文风场景：{manifest.get('style_scene_label')}（约 {manifest.get('style_estimated_tokens')} tokens）\n"
-        f"未兑现伏笔：{'、'.join(thread_lines) or '无'}\n"
-        f"已耗尽资源：{'、'.join(depleted_lines) or '无'}\n"
-        f"受限状态：{'、'.join(limited_lines) or '无'}\n"
-        f"在场认知差数量：{manifest.get('cognition_gap_count', 0)}\n"
+        + (f"全书梗概：{synopsis[:400]}\n" if synopsis else "")
+        + (f"本章目的：{purpose[:300]}\n" if purpose else "")
+        + (f"现有走向：{direction[:300]}\n" if direction else "")
+        + (f"本章提纲：{'；'.join(outline_lines[:8])}\n" if outline_lines else "")
+        + f"文风场景：{manifest.get('style_scene_label')}（约 {manifest.get('style_estimated_tokens')} tokens）\n"
+        + f"未兑现伏笔：{'、'.join(thread_lines) or '无'}\n"
+        + f"已耗尽资源：{'、'.join(depleted_lines) or '无'}\n"
+        + f"受限状态：{'、'.join(limited_lines) or '无'}\n"
+        + (
+            "在场认知差明细：\n" + "\n".join(f"- {line}" for line in gap_lines) + "\n"
+            if gap_lines
+            else f"在场认知差数量：{manifest.get('cognition_gap_count', 0)}\n"
+        )
         + (f"作者焦点提示：{prompt_hint.strip()[:500]}\n" if prompt_hint.strip() else "")
         + (f"作者指定候选方向：{' / '.join(custom_clean)}\n" if custom_clean else "")
         + "请给出一条稳妥推进方向与至少一条高风险/强冲突方向供作者对比。"
@@ -466,6 +511,39 @@ def generate_read_only_branches(
     }
 
 
+def get_latest_branch_sandbox(store: Any, *, chapter_id: str) -> dict[str, Any] | None:
+    """Return the latest persisted read-only branch sandbox for a chapter, if any."""
+
+    with store._connect() as connection:
+        row = connection.execute(
+            """
+            SELECT * FROM story_branch_sandboxes
+            WHERE project_id = ? AND chapter_id = ?
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT 1
+            """,
+            (store.project_id, chapter_id),
+        ).fetchone()
+    if row is None:
+        return None
+    persisted_manifest = json.loads(row["context_manifest_json"] or "{}")
+    branches = json.loads(row["branches_json"] or "[]")
+    return {
+        "sandbox_id": row["id"],
+        "project_id": row["project_id"],
+        "chapter_id": row["chapter_id"],
+        "read_only": bool(row["read_only"]),
+        "generation_source": str(persisted_manifest.get("generation_source") or "template"),
+        "model": str(persisted_manifest.get("model") or ""),
+        "provider": str(persisted_manifest.get("provider") or ""),
+        "fallback_reason": str(persisted_manifest.get("fallback_reason") or ""),
+        "context_manifest": persisted_manifest,
+        "branches": branches,
+        "adopted_branch_id": row["adopted_branch_id"],
+        "created_at": row["created_at"],
+    }
+
+
 def adopt_sandbox_branch(
     store: Any,
     *,
@@ -473,8 +551,13 @@ def adopt_sandbox_branch(
     sandbox_id: str,
     branch_id: str,
     operation_id: str,
+    beats_mode: str = "append",
 ) -> dict[str, Any]:
-    """Turn one chosen sandbox branch into a reviewable Blueprint Working Draft (never live canon)."""
+    """Turn one chosen sandbox branch into a pending Blueprint Proposal (never live canon)."""
+
+    normalized_beats_mode = str(beats_mode or "append").strip().lower()
+    if normalized_beats_mode not in {"append", "replace"}:
+        raise StoryStateError(f"unsupported beats_mode: {beats_mode!r}")
 
     with store._connect() as connection:
         row = connection.execute(
@@ -497,16 +580,34 @@ def adopt_sandbox_branch(
     branch_dir = str(selected.get("suggested_direction") or "").strip()
     next_direction = f"{branch_dir}\n\n{existing_direction}".strip() if existing_direction else branch_dir
     base_content["direction"] = next_direction
-    base_content["scene_beats"] = list(selected.get("suggested_beats") or [])
 
-    saved_draft = service.save_draft(
-        scope_key=scope_key,
+    suggested_beats = [dict(b) for b in (selected.get("suggested_beats") or ()) if isinstance(b, Mapping)]
+    if normalized_beats_mode == "replace":
+        base_content["scene_beats"] = suggested_beats
+    else:
+        existing_beats = [dict(b) for b in (base_content.get("scene_beats") or ()) if isinstance(b, Mapping)]
+        seen_ids = {str(b.get("id") or "") for b in existing_beats if b.get("id")}
+        for beat in suggested_beats:
+            bid = str(beat.get("id") or "").strip()
+            if not bid or bid in seen_ids:
+                bid = f"sb_{uuid.uuid4().hex[:12]}"
+            beat["id"] = bid
+            seen_ids.add(bid)
+            existing_beats.append(beat)
+        base_content["scene_beats"] = existing_beats
+
+    staged = service.stage_proposal(
+        target_snapshot=current["target_ref"],
         content=base_content,
-        base_content_hash=current["content_hash"],
-        base_adopted_revision_id=current["adopted_revision_id"],
-        base_book_revision_id=current.get("target_ref", {}).get("book_revision_id"),
+        source={
+            "kind": "branch_sandbox",
+            "id": sandbox_id,
+            "hash": branch_id,
+            "beats_mode": normalized_beats_mode,
+        },
         operation_id=operation_id,
     )
+    proposal = staged["proposal"]
     with store._connect() as connection:
         connection.execute(
             "UPDATE story_branch_sandboxes SET adopted_branch_id = ? WHERE id = ? AND project_id = ?",
@@ -515,5 +616,16 @@ def adopt_sandbox_branch(
     return {
         "sandbox_id": sandbox_id,
         "branch_id": branch_id,
-        "draft": saved_draft,
+        "beats_mode": normalized_beats_mode,
+        "proposal": proposal,
+        "draft": {
+            "draft_id": proposal["id"],
+            "id": proposal["id"],
+            "scope_key": scope_key,
+            "revision": proposal["revision"],
+            "status": proposal["status"],
+            "content_hash": proposal["content_hash"],
+            "base_content_hash": proposal["base_content_hash"],
+            "updated_at": proposal["updated_at"],
+        },
     }

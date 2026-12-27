@@ -123,9 +123,10 @@ async function verifyFailureCanBeRetried(
     await page.goto(`${backend.origin}/`, { waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('workspace-status')).toBeVisible();
     await openBlueprintChapter(page, title);
+    const expectedErrorLabel = options.code === 'provider_timeout' ? '模型请求超时' : options.code;
     const latest = page.getByTestId('chapter-workflow-latest');
-    await expect(latest).toContainText('failed');
-    await expect(latest).toContainText(options.code);
+    await expect(latest).toContainText('失败');
+    await expect(latest).toContainText(expectedErrorLabel);
 
     // Repair the local test provider without changing settings captured by this run.
     await stopProcess(provider);
@@ -138,8 +139,8 @@ async function verifyFailureCanBeRetried(
       if (request.url().includes(`/story/narrative-runs/${firstRun.id}/run`)) retryRequests.push('run');
     });
     await page.getByRole('button', { name: '重试最近一次' }).click();
-    await expect(latest).toContainText('succeeded', { timeout: 20_000 });
-    await expect(latest).not.toContainText(options.code);
+    await expect(latest).toContainText('已完成', { timeout: 20_000 });
+    await expect(latest).not.toContainText(expectedErrorLabel);
     expect(retryRequests).toEqual(['retry', 'run']);
 
     const finalResponse = await backend.api.get(`/api/story/narrative-runs/${firstRun.id}?project_id=${projectId}`);

@@ -143,6 +143,7 @@ class BranchSandboxBody(_Body):
 class BranchAdoptBody(_Body):
     branch_id: str
     operation_id: str
+    beats_mode: Literal["append", "replace"] = "append"
 
 
 @api_router.get("/current")
@@ -536,6 +537,22 @@ async def blueprint_branch_sandbox(
         raise blueprint_http_error(exc) from exc
 
 
+@api_router.get("/chapters/{chapter_id}/branch-sandbox/latest")
+async def blueprint_branch_sandbox_latest(
+    chapter_id: str,
+    project_id: str | None = None,
+):
+    """Return the latest persisted read-only branch sandbox for a chapter."""
+
+    try:
+        from ...story_branch_sandbox import get_latest_branch_sandbox
+
+        store = get_project_context(project_id).story_store
+        return {"sandbox": get_latest_branch_sandbox(store, chapter_id=chapter_id)}
+    except (BlueprintValidationError, BlueprintNotFound, StoryStateError) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
 @api_router.post("/chapters/{chapter_id}/branch-sandbox/{sandbox_id}/adopt")
 async def blueprint_branch_sandbox_adopt(
     chapter_id: str,
@@ -543,7 +560,7 @@ async def blueprint_branch_sandbox_adopt(
     body: BranchAdoptBody,
     project_id: str | None = None,
 ):
-    """Convert one selected sandbox branch into a reviewable Blueprint Working Draft."""
+    """Convert one selected sandbox branch into a pending Blueprint Proposal."""
 
     try:
         from ...story_branch_sandbox import adopt_sandbox_branch
@@ -555,6 +572,7 @@ async def blueprint_branch_sandbox_adopt(
             sandbox_id=sandbox_id,
             branch_id=body.branch_id,
             operation_id=body.operation_id,
+            beats_mode=body.beats_mode,
         )
     except (BlueprintValidationError, BlueprintConflict, BlueprintNotFound, StoryStateError) as exc:
         raise blueprint_http_error(exc) from exc

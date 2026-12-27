@@ -613,6 +613,19 @@ class ToolLoopGuard:
         self._inspection_complete = True
         self._verification_complete = True
 
+    def reset_read_state_sequence(self) -> None:
+        """Clear prior read-only state convergence tracking after a stale-revision refusal.
+
+        A ``blueprint_stale`` rejection asks the model to re-read the blueprint so it
+        can pick up the current revision pointers. Keeping the previous read fingerprint
+        would falsely trip ``no_progress_state`` on that legitimate refresh read while
+        leaving exact duplicate and consecutive-error guards intact.
+        """
+
+        self._last_state_fingerprint = ""
+        self._identical_state_consecutive = 0
+        self._state_history.clear()
+
     def before_call(self, tool_name: str, raw_args: Any, *, mutating: bool = False) -> None:
         signature = f"{str(tool_name).strip()}:{_tool_args_hash(raw_args)}"
         if signature == self._last_signature:
@@ -1741,6 +1754,11 @@ class AgentToolRegistry:
             # 不许被下面的通用失败转换折成 ToolRejected。
             raise
         except ToolOutcome as exc:
+            if (
+                tool_context.loop_guard is not None
+                and str(exc).startswith("blueprint_stale:")
+            ):
+                tool_context.loop_guard.reset_read_state_sequence()
             if journal is not None and operation_id and operation_status is None and lease_is_valid():
                 stale = _definition.name in ({"write_file", "apply_patch", "manage_skill", "install_attached_skill_archive", "write_chapter"} | _VERSION_BOUND_TOOLS) and any(
                     marker in str(exc).lower()

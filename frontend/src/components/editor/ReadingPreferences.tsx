@@ -34,9 +34,11 @@ export function ReadingPreferences() {
       ['indentFirstLine', '首行缩进', '每个正文段落缩进两字（标题、列表、引用不缩）'],
       ['typewriter', '打字机模式', '光标所在行保持在屏幕中部，不用追着底部写'],
       ['focusParagraph', '聚焦段落', '只留光标所在行，其他段落淡化'],
+      ['showFormatToolbar', '格式工具栏', '在正文上方显示加粗、斜体、标题、引用与列表按钮（专注模式自动隐藏）'],
+      ['spellcheck', '浏览器拼写检查', '关闭可避免中文奇幻专有名词满屏红线'],
     ] as const).map(([key, label, hint]) => (
       <label key={key} className="flex items-start justify-between gap-2 text-ui text-ink-2" title={hint}>
-        <span className="w-16 shrink-0 pt-1">{label}</span>
+        <span className="min-w-0 flex-1 pt-1">{label}</span>
         <input
           type="checkbox"
           aria-label={label}

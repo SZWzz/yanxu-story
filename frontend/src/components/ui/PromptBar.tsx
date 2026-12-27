@@ -3,6 +3,7 @@ import { NavArrowDown, Plus, Square, Xmark } from 'iconoir-react';
 import { Button } from './Button';
 import {
   ComposerAutocomplete,
+  cursorAfterComposerInput,
   filterComposerAutocompleteItems,
   matchComposerTrigger,
   type ComposerAutocompleteItem,
@@ -121,6 +122,8 @@ export interface PromptBarProps {
   autocompleteItems?: readonly ComposerAutocompleteItem[];
   mentionAutocompleteItems?: readonly ComposerAutocompleteItem[];
   slashAutocompleteItems?: readonly ComposerAutocompleteItem[];
+  /** Optional predicate to keep `/` open for async skill/chapter loads or docs past the display cap. */
+  extraSlashMatch?: (query: string) => boolean;
   autocompleteLoading?: boolean;
   autocompleteError?: string;
   onAutocompleteQueryChange?: (trigger: '/' | '@' | null, query: string) => void;
@@ -139,6 +142,8 @@ export interface PromptBarProps {
   modelSummary: ModelSummary;
   /** 当前模型上下文估算；刚完成压缩且尚无新请求用量时显示空环。 */
   contextUsage?: ContextUsage | null;
+  /** 点击上下文用量环时打开上下文压缩/查看弹窗。 */
+  onOpenCompression?: () => void;
   onOpenSettings: () => void;
   /** 打开模型目录；只有 Composer 已读取到当前模型时才启用。 */
   onOpenModelPicker?: (trigger: HTMLButtonElement) => void;
@@ -172,6 +177,7 @@ export function PromptBar({
   autocompleteItems = [],
   mentionAutocompleteItems,
   slashAutocompleteItems,
+  extraSlashMatch,
   autocompleteLoading = false,
   autocompleteError,
   onAutocompleteQueryChange,
@@ -184,6 +190,7 @@ export function PromptBar({
   footer,
   modelSummary,
   contextUsage = null,
+  onOpenCompression,
   onOpenSettings,
   onOpenModelPicker,
   onCloseModelPicker,
@@ -238,7 +245,7 @@ export function PromptBar({
     }
   }, []);
   const [triggerMatch, setTriggerMatch] = useState<ComposerTriggerMatch | null>(() =>
-    matchComposerTrigger(value, value.length, false, slashAutocompleteItems),
+    matchComposerTrigger(value, value.length, false, slashAutocompleteItems, extraSlashMatch),
   );
   const [activeIndex, setActiveIndex] = useState(0);
   const autocompleteId = 'composer-autocomplete';
@@ -250,6 +257,10 @@ export function PromptBar({
   const filteredItems = triggerMatch
     ? filterComposerAutocompleteItems(visibleAutocompleteItems, triggerMatch.query, triggerMatch.trigger)
     : [];
+  const firstEnabledIndex = filteredItems.findIndex((item) => !item.disabled);
+  const resolvedActiveIndex = filteredItems[activeIndex] && !filteredItems[activeIndex].disabled
+    ? activeIndex
+    : firstEnabledIndex;
 
   const modelPickerPopoverOpen = modelPickerOpen && Boolean(modelPickerContent);
 
@@ -269,8 +280,8 @@ export function PromptBar({
   }, [value]);
 
   useEffect(() => {
-    setActiveIndex(0);
-  }, [triggerMatch?.trigger, triggerMatch?.query, visibleAutocompleteItems]);
+    setActiveIndex(firstEnabledIndex);
+  }, [triggerMatch?.trigger, triggerMatch?.query, visibleAutocompleteItems, firstEnabledIndex]);
 
   useEffect(() => {
     onAutocompleteQueryChange?.(triggerMatch?.trigger ?? null, triggerMatch?.query ?? '');
@@ -280,9 +291,18 @@ export function PromptBar({
     cursorRef.current = input.selectionStart;
     inputRevisionRef.current += 1;
     setTriggerMatch(matchComposerTrigger(
-      input.value, cursorRef.current, composingRef.current, slashAutocompleteItems,
+      input.value, cursorRef.current, composingRef.current, slashAutocompleteItems, extraSlashMatch,
     ));
   }
+
+  // Close the slash palette if async loading settled with no matching items.
+  useEffect(() => {
+    if (triggerMatch?.trigger !== '/') return;
+    const rechecked = matchComposerTrigger(
+      value, cursorRef.current, composingRef.current, slashAutocompleteItems, extraSlashMatch,
+    );
+    if (!rechecked) setTriggerMatch(null);
+  }, [slashAutocompleteItems, extraSlashMatch, triggerMatch?.trigger, value]);
 
   function chooseAutocompleteItem(item: ComposerAutocompleteItem) {
     if (!triggerMatch) return;
@@ -341,21 +361,27 @@ export function PromptBar({
       }
       const enabled = filteredItems
         .map((item, index) => ({ item, index }))
-        .filter(({ item }) => !item.disabled &&
-          (!(autocompleteLoading || autocompleteError) || item.group === '高级参考范围'));
+        .filter(({ item }) => !item.disabled && !(autocompleteLoading || autocompleteError));
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         if (enabled.length === 0) return;
-        const current = enabled.findIndex(({ index }) => index === activeIndex);
+        const current = enabled.findIndex(({ index }) => index === resolvedActiveIndex);
         const step = event.key === 'ArrowDown' ? 1 : -1;
         const next = enabled[(current + step + enabled.length) % enabled.length];
         setActiveIndex(next.index);
         return;
       }
-      if (event.key === 'Enter' && !event.shiftKey) {
+      if (event.key === 'Home' || event.key === 'End') {
         event.preventDefault();
         if (enabled.length === 0) return;
-        const active = enabled.find(({ index }) => index === activeIndex) ?? enabled[0];
+        const next = event.key === 'Home' ? enabled[0] : enabled[enabled.length - 1];
+        setActiveIndex(next.index);
+        return;
+      }
+      if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey) {
+        event.preventDefault();
+        if (enabled.length === 0) return;
+        const active = enabled.find(({ index }) => index === resolvedActiveIndex) ?? enabled[0];
         chooseAutocompleteItem(active.item);
         return;
       }
@@ -429,11 +455,13 @@ export function PromptBar({
             caretFrameRef.current = null;
           }
           resizePromptTextarea(event.currentTarget);
-          cursorRef.current = event.target.selectionStart;
+          const nextValue = event.target.value;
+          const nextCursor = cursorAfterComposerInput(value, nextValue, event.target.selectionStart);
+          cursorRef.current = nextCursor;
           inputRevisionRef.current += 1;
-          onChange(event.target.value);
+          onChange(nextValue);
           setTriggerMatch(matchComposerTrigger(
-            event.target.value, event.target.selectionStart, composingRef.current, slashAutocompleteItems,
+            nextValue, nextCursor, composingRef.current, slashAutocompleteItems, extraSlashMatch,
           ));
         }}
         onSelect={(event) => refreshTriggerFromInput(event.currentTarget)}
@@ -457,8 +485,8 @@ export function PromptBar({
         aria-haspopup="listbox"
         aria-controls={triggerMatch ? `${autocompleteId}-listbox` : undefined}
         aria-activedescendant={
-          triggerMatch && filteredItems[activeIndex] && !filteredItems[activeIndex].disabled
-            ? `${autocompleteId}-option-${activeIndex}`
+          triggerMatch && resolvedActiveIndex >= 0 && filteredItems[resolvedActiveIndex]
+            ? `${autocompleteId}-option-${resolvedActiveIndex}`
             : undefined
         }
         aria-autocomplete="list"
@@ -471,7 +499,7 @@ export function PromptBar({
               trigger={triggerMatch.trigger}
               query={triggerMatch.query}
               items={visibleAutocompleteItems}
-              activeIndex={activeIndex}
+              activeIndex={resolvedActiveIndex}
               onActiveIndexChange={setActiveIndex}
               onSelect={chooseAutocompleteItem}
               loading={autocompleteLoading}
@@ -526,17 +554,22 @@ export function PromptBar({
         {/* 模型那一格是**一个控件**：值写在它身上，按下去打开模型设置。
             以前“值”与“按钮”是两格，输入区于是多出一格永远重复的“模型设置”。 */}
         <span className="group/context-ring relative mr-1 inline-grid size-7 shrink-0 place-items-center rounded-full transition-colors hover:bg-hover">
-            <span
-              role="progressbar"
-              aria-label="上下文使用"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={contextPercent ?? undefined}
-              aria-valuetext={contextUsageLabel}
+            <button
+              type="button"
+              onClick={onOpenCompression}
+              aria-label="查看与压缩上下文"
               aria-describedby={contextUsageTooltipId}
-              tabIndex={0}
               className="grid size-7 place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
+              <span
+                role="progressbar"
+                aria-label="上下文使用"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={contextPercent ?? undefined}
+                aria-valuetext={contextUsageLabel}
+                className="grid place-items-center"
+              >
               <svg className="size-5 -rotate-90" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                 <circle
                   cx="12"
@@ -565,7 +598,8 @@ export function PromptBar({
                   )}
                 />
               </svg>
-            </span>
+              </span>
+            </button>
             <span
               id={contextUsageTooltipId}
               role="tooltip"

@@ -129,4 +129,50 @@ describe('StoryGraphPanel', () => {
     fireEvent.click(within(details.parentElement as HTMLElement).getByRole('button', { name: '打开资料与证据' }));
     expect(onOpenEntity).toHaveBeenCalledWith('ent_1');
   });
+
+  it('makes SVG nodes clickable to open entities, supports zoom/pan controls, and curves intra-column edges', async () => {
+    const onOpenEntity = vi.fn();
+    vi.mocked(fetchStoryGraph).mockResolvedValueOnce({
+      kind: 'ok',
+      graph: graph({
+        nodes: [
+          { id: 'ent_1', type: 'entity', kind: 'character', label: '林九', status: 'active', level: 0 },
+          { id: 'ent_2', type: 'entity', kind: 'character', label: '周闻', status: 'active', level: 1 },
+          { id: 'ent_3', type: 'entity', kind: 'character', label: '沈青', status: 'active', level: 1 },
+          { id: 'ent_4', type: 'entity', kind: 'character', label: '顾宁', status: 'active', level: 1 },
+        ],
+        edges: [
+          {
+            id: 'rel_1', source: 'ent_1', target: 'ent_2', source_type: 'entity', target_type: 'entity',
+            family: 'relationship', type: 'friend', label: '朋友', status: 'active', level: 1,
+          },
+          {
+            id: 'rel_col', source: 'ent_2', target: 'ent_4', source_type: 'entity', target_type: 'entity',
+            family: 'relationship', type: 'ally', label: '同盟', status: 'active', level: 1,
+          },
+        ],
+      }),
+    });
+    render(
+      <StoryGraphPanel
+        projectId="alpha"
+        initialFocus={{ id: 'ent_1', type: 'entity', label: '林九' }}
+        onOpenEntity={onOpenEntity}
+      />,
+    );
+
+    const canvas = await screen.findByRole('img', { name: '局部关系图画布' });
+    expect(canvas.closest('[aria-hidden="true"]')).toBeNull();
+    // Intra-column edge renders as curved path instead of overlapping straight line
+    expect(canvas.querySelectorAll('path').length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(within(canvas).getByRole('button', { name: /打开资料 周闻/ }));
+    expect(onOpenEntity).toHaveBeenCalledWith('ent_2');
+
+    expect(screen.getByTestId('story-graph-zoom-label').textContent).toBe('100%');
+    fireEvent.click(screen.getByRole('button', { name: '放大' }));
+    expect(screen.getByTestId('story-graph-zoom-label').textContent).not.toBe('100%');
+    fireEvent.click(screen.getByRole('button', { name: '重置视图' }));
+    expect(screen.getByTestId('story-graph-zoom-label').textContent).toBe('100%');
+  });
 });

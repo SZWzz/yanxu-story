@@ -2,14 +2,24 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 
 import { forgetEditorState } from '../components/editor/editorStateCache';
 import { MarkdownPreview } from '../components/editor/MarkdownPreview';
+import { MarkdownFormatToolbar } from '../components/editor/MarkdownFormatToolbar';
+import { EditorPaneSplitView, EditorViewModeToggle, type EditorViewMode } from '../components/editor/EditorPaneSplitView';
+import type { MarkdownFormatAction } from '../components/editor/markdownFormatting';
 import { ReadingPreferences } from '../components/editor/ReadingPreferences';
 import { activeHeadingIndex, parseHeadingsFromText } from '../components/editor/editorDecorations';
-import { progressOf, readWritingStats, recordWords, writeWritingStats, type WritingProgress } from '../domain/writingStats';
+import { dayKey, progressOf, readWritingStats, recordWords, writeWritingStats, type WritingProgress, type WritingStats } from '../domain/writingStats';
+import { compareNaturalNames } from '../domain/tree';
+import { promoteDraftToChapter } from '../services/chapterPromote';
+import { DocumentStartGuide, type DockStartSection } from './DocumentStartGuide';
+export type { DockStartSection };
+import { DirtyTabCloseDialog } from './DirtyTabCloseDialog';
+import { NoteShareDialog } from '../components/editor/NoteShareDialog';
+import { RecoverableDraftsBanner, RecoveryPromptBanner } from './RecoveryPromptBanner';
 import { useWritingPreferences } from '../state/writingPreferences';
 import { RemoteChange } from '../components/editor/RemoteChange';
 import { DocumentTree } from '../components/tree/DocumentTree';
 import { Button as HeroButton, ToggleButton } from '@heroui/react';
-import { ArrowLeft, BookStack, ChatBubble, Check, Delivery, GraphUp, Group, User, Collapse, Compass, EditPencil, Expand, ExpandLines, Eye, FloppyDisk, LayoutLeft, LayoutRight, List, MoreHoriz, NavArrowDown, NavArrowLeft, NavArrowRight, Page, Search, SidebarCollapse, SidebarExpand, Xmark } from 'iconoir-react';
+import { ArrowLeft, Check, Collapse, Compass, Expand, ExpandLines, FloppyDisk, LayoutLeft, LayoutRight, List, MoreHoriz, NavArrowDown, NavArrowLeft, NavArrowRight, Page, SidebarCollapse, SidebarExpand, Xmark } from 'iconoir-react';
 import { WorkspaceEmptyState } from '../components/ui/WorkspaceEmptyState';
 import { mediaUrl } from '../domain/preview';
 import { shouldOverlayDockTree } from '../domain/layout';
@@ -19,8 +29,8 @@ import { draftRecoveryDecision } from '../domain/recovery';
 import { useDocumentsStore, type DocumentDraft } from '../state/documents';
 import { recoveryStore } from '../services/recovery';
 import { readDocument } from '../services/documents';
-import { fetchChapterWordTarget, saveChapterWordTarget, fetchChapters } from '../services/story';
-import { fetchWordCount } from '../services/delivery';
+import { fetchChapterWordTarget, saveChapterWordTarget } from '../services/story';
+import { useProjectWordCount } from './useProjectWordCount';
 import { useOpenPathRequest } from './useOpenRequest';
 import { useTreeStore } from '../state/tree';
 import { ChapterStatusAction } from '../features/chapters/ChapterStatusAction';
@@ -72,7 +82,8 @@ const InitialMarkdownEditor = createLazyMarkdownEditor();
 import { useStorySyncNoticeStore } from '../state/storySync';
 import { StorySyncNotice } from '../features/story/StorySyncNotice';
 import { manualSave, useAutosave } from './useAutosave';
-import { useDraftRecovery, useRecoveryCleanup } from './useDraftRecovery';
+import { useDraftRecovery, useRecoverableDrafts, useRecoveryCleanup } from './useDraftRecovery';
+import { useChapterByPath } from './useChapterByPath';
 import { useRemoteWatch } from './useRemoteWatch';
 import { cn } from '../lib/utils';
 import { evidenceMatchesSourceRevision, locateEvidenceRange } from '../domain/evidenceRange';
@@ -194,13 +205,17 @@ export function DocumentDock({
   const saveState = useDocumentsStore((state) =>
     activeDocumentId ? state.saveStates[activeDocumentId] : undefined,
   );
+  const conflictsById = useDocumentsStore((state) => state.conflictsById);
   const conflictFor = useDocumentsStore((state) => state.conflictFor);
+  const saveStates = useDocumentsStore((state) => state.saveStates);
   // The promotion the save executor settled for this document, if any. Passing it down is
   // what turns "the store knows" into "the editor actually applied it".
   const editorEditRequest = useDocumentsStore((state) =>
     activeDocumentId ? state.editorEditRequests[activeDocumentId] ?? null : null,
   );
-  const [preview, setPreview] = useState(false);
+  const [viewMode, setViewMode] = useState<EditorViewMode>('edit');
+  const [editorNarrow, setEditorNarrow] = useState(false);
+  const [formatRequest, setFormatRequest] = useState<{ action: MarkdownFormatAction; token: number } | null>(null);
   const [showLineNumbers, setShowLineNumbers] = useState(false);
   /** 文档内大纲：长章里"跳到第二节"是最高频的动作，默认收起以免挤占正文。 */
   const [outlineOpen, setOutlineOpen] = useState(false);
@@ -209,7 +224,12 @@ export function DocumentDock({
   const [targetDraft, setTargetDraft] = useState('');
   const [targetEditing, setTargetEditing] = useState(false);
   /** 今日字数与连续天数：本机统计，按字数净增量累计。 */
-  const [writingProgress, setWritingProgress] = useState<WritingProgress>(() => progressOf(readWritingStats()));
+  const statsRef = useRef<WritingStats | null>(null);
+  if (!statsRef.current) statsRef.current = readWritingStats();
+  const [writingProgress, setWritingProgress] = useState<WritingProgress>(() => progressOf(statsRef.current!));
+  const [pendingCloseId, setPendingCloseId] = useState<string | null>(null);
+  const [closingSaveBusy, setClosingSaveBusy] = useState(false);
+  const [promoting, setPromoting] = useState(false);
   const readingPreferences = useWritingPreferences(state => state.preferences);
   /** 草稿树开合（Figma 017）：这是这一栏自己的摆法，跟文稿栏宽度无关。 */
   const [treeCollapsed, setTreeCollapsed] = useState(false);
@@ -252,23 +272,11 @@ export function DocumentDock({
   const active = scopedDocuments.find((document) => document.documentId === activeDocumentId);
   /**
    * 文稿 → 章身份（B13）：只从服务端章节目录的 `note_path` 映射，不用文件名/标题猜。
-   * 没有回调（没接蓝图面）就不取、也不画这个动作。
+   * 通过 `useChapterByPath` 订阅 `chapterReadVersions`，自动保存后刷新 `savedRevisionId`。
    */
-  const [chapterByPath, setChapterByPath] = useState<
-    Record<
-      string,
-      {
-        id: string;
-        title: string;
-        status: string;
-        savedRevisionId: string | null;
-        contract: Record<string, unknown>;
-        path: string;
-      }
-    >
-  >({});
   const [chapterStatusEpoch, setChapterStatusEpoch] = useState(0);
   const chapterMenu = useRef<HTMLDetailsElement>(null);
+  const [shareOpen, setShareOpen] = useState(false);
   const toggleFocus = useCallback(() => {
     if (chapterMenu.current) chapterMenu.current.open = false;
     onToggleFocus?.();
@@ -322,31 +330,11 @@ export function DocumentDock({
     return () => document.removeEventListener('keydown', onKeyDown, true);
   }, [treeOverlayOpen]);
   const wantsChapterActions = Boolean(onOpenBlueprint || onDiscussChapter || onReviewChapter);
-  useEffect(() => {
-    if (!wantsChapterActions) return;
-    let mounted = true;
-    void fetchChapters(projectId)
-      .then((result) => {
-        if (!mounted || result.kind !== 'ok') return;
-        setChapterByPath(
-          Object.fromEntries(
-            result.chapters.map((row) => [
-              row.note_path,
-              {
-                id: row.id,
-                title: row.title || row.note_path,
-                status: row.status ?? 'planned',
-                savedRevisionId: row.current_revision_id ?? null,
-                contract: row.contract ?? {},
-                path: row.note_path,
-              },
-            ]),
-          ),
-        );
-      })
-      .catch(() => {});
-    return () => { mounted = false; };
-  }, [wantsChapterActions, projectId, chapterStatusEpoch]);
+  const { chapterByPath, setChapterByPath } = useChapterByPath({
+    projectId,
+    enabled: wantsChapterActions,
+    epoch: chapterStatusEpoch,
+  });
   const chapterForActive = active ? chapterByPath[active.path] ?? null : null;
   const activeContract = useMemo(
     () => chapterContractOf(chapterForActive?.contract),
@@ -363,26 +351,7 @@ export function DocumentDock({
    * （`AgentWorkspace.tsx` 的 `sessionId === null`），真正在写的时候看不到这周写了多少。
    * 这里放一行全书字数与目标，读不到就明说读不到。
    */
-  const [projectProgress, setProjectProgress] = useState<
-    { kind: 'loading' } | { kind: 'ready'; words: number; target: number | null } | { kind: 'failed' }
-  >({ kind: 'loading' });
-  useEffect(() => {
-    let cancelled = false;
-    setProjectProgress({ kind: 'loading' });
-    void fetchWordCount(projectId).then((result) => {
-      if (cancelled) return;
-      if (result.kind === 'ok') {
-        setProjectProgress({
-          kind: 'ready',
-          words: result.report.total.words,
-          target: result.report.target?.words ?? null,
-        });
-      } else {
-        setProjectProgress({ kind: 'failed' });
-      }
-    });
-    return () => { cancelled = true; };
-  }, [projectId]);
+  const projectProgress = useProjectWordCount(projectId, scopedDocuments);
 
   const activeDraft = active?.draft;
   const activeSelectionStart = active?.selection?.start ?? 0;
@@ -431,9 +400,12 @@ export function DocumentDock({
 
   const chapterNeighbours = useMemo(() => {
     if (!chapterForActive) return { previous: null, next: null };
-    const ordered = Object.values(chapterByPath).sort((left, right) =>
-      left.path.localeCompare(right.path, 'zh-CN', { numeric: true }),
-    );
+    const ordered = Object.values(chapterByPath).sort((left, right) => {
+      if (typeof left.orderIndex === 'number' && typeof right.orderIndex === 'number' && left.orderIndex !== right.orderIndex) {
+        return left.orderIndex - right.orderIndex;
+      }
+      return compareNaturalNames(left.path, right.path);
+    });
     const index = ordered.findIndex((row) => row.id === chapterForActive.id);
     if (index < 0) return { previous: null, next: null };
     return {
@@ -444,11 +416,33 @@ export function DocumentDock({
   const dockSideHint = dockSideLockedReason
     ?? `现在在${dockSide === 'left' ? '左' : '右'}边；按一下换到另一边。`;
 
+  const openDocumentIds = useMemo(() => new Set(scopedDocuments.map((doc) => doc.documentId)), [scopedDocuments]);
   useDraftRecovery(projectId, scopedDocuments);
   useRecoveryCleanup();
+  const recoverable = useRecoverableDrafts(projectId, openDocumentIds);
   const recheckRemote = useRemoteWatch({ projectId });
   // Paused while a conflict is on screen: the author decides, not the timer.
-  useAutosave({ projectId, delayMs: autosaveDelayMs, enabled: !scopedDocuments.some(document => document.documentId === conflictFor) });
+  // On HTTP 409, pull remote version immediately instead of waiting 20s for polling.
+  useAutosave({
+    projectId,
+    delayMs: autosaveDelayMs,
+    enabled: !scopedDocuments.some((document) => Boolean(conflictsById[document.documentId]) || document.documentId === conflictFor),
+    onConflict: () => { void recheckRemote(); },
+  });
+
+  const hasUnsavedWork = scopedDocuments.some((document) => {
+    const phase = saveStates[document.documentId]?.phase;
+    return document.dirty || phase === 'saving' || phase === 'retrying';
+  });
+  useEffect(() => {
+    if (!hasUnsavedWork) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedWork]);
 
   // Sync notices are keyed by project: switching projects must not leave the previous
   // project's pending state on screen (nor keep it in memory).
@@ -462,6 +456,7 @@ export function DocumentDock({
       entry: { documentId: string; path: string },
       evidence?: EvidenceSelection,
       requestToken?: number,
+      targetLine?: number,
     ) => {
       const documentAtReadStart = useDocumentsStore.getState().openDocuments.find(
         (document) => document.documentId === entry.documentId,
@@ -476,6 +471,7 @@ export function DocumentDock({
           path: result.path,
           content: result.content,
           fingerprint: result.fingerprint,
+          truncated: result.truncated,
         });
         if (narrowRef.current) setTreeCollapsed(true);
         if (documentAtReadStart && !documentAtReadStart.dirty) {
@@ -502,7 +498,13 @@ export function DocumentDock({
         } else if (decision.kind === 'discard' && local) {
           await recoveryStore.remove(projectId, entry.documentId).catch(() => {});
         }
-        if (evidence && requestToken !== undefined) {
+        if (targetLine !== undefined && requestToken !== undefined) {
+          useDocumentsStore.getState().requestEditorSelection(
+            entry.documentId,
+            { start: 0, end: 0, line: targetLine },
+            requestToken,
+          );
+        } else if (evidence && requestToken !== undefined) {
           const draft = useDocumentsStore.getDraft(entry.documentId);
           if (!evidenceMatchesSourceRevision(evidence, result.fingerprint, draft)) {
             setFeedback({ tone: 'warn', text: '审稿证据对应的章节版本已变化，已打开当前文稿但未定位。' });
@@ -537,8 +539,8 @@ export function DocumentDock({
         : null;
     },
     onOpen: (entry, request) => {
-      if (request.selection) setPreview(false);
-      return openFromTree(entry, request.selection, request.token);
+      if (request.selection || request.line !== undefined) setViewMode('edit');
+      return openFromTree(entry, request.selection, request.token, request.line);
     },
     onMissing: (path) => setFeedback({ tone: 'warn', text: `项目里找不到 ${path}` }),
   });
@@ -546,6 +548,10 @@ export function DocumentDock({
   const saveNow = useCallback(async () => {
     const draft = useDocumentsStore.getDraft(activeDocumentId ?? '');
     if (!draft) return;
+    if (draft.truncated) {
+      setFeedback({ tone: 'warn', text: '此文稿超过 2MB 已截断，当前为只读状态，无法保存' });
+      return;
+    }
     if (!draft.dirty) {
       setFeedback({ tone: 'ok', text: '没有需要保存的修改' });
       return;
@@ -595,37 +601,82 @@ export function DocumentDock({
     }
   }, [activeDocumentId]);
 
+  const finalizeClose = (documentId: string, discard: boolean) => {
+    requestClose(documentId, { discard });
+    forgetEditorState(documentId);
+    recoverable.removeRecord(documentId);
+    void recoveryStore.remove(projectId, documentId).catch(() => {});
+    setPendingCloseId(null);
+  };
+
   const closeDocument = (documentId: string) => {
     const outcome = requestClose(documentId);
     if (outcome === 'needs-confirmation') {
-      // No modal here: the caller must decide, and the draft stays put.
-      window.alert?.('该文档有未保存修改，先保存或明确放弃。');
+      setPendingCloseId(documentId);
       return;
     }
     forgetEditorState(documentId);
+    recoverable.removeRecord(documentId);
     void recoveryStore.remove(projectId, documentId).catch(() => {});
   };
 
+  const promoteActive = useCallback(async () => {
+    if (!active || promoting) return;
+    setPromoting(true);
+    const title = active.path.split('/').pop()?.replace(/\.md$/i, '') || active.path;
+    const result = await promoteDraftToChapter(projectId, active.path, title);
+    setPromoting(false);
+    if (result.kind !== 'ok') {
+      setFeedback({ tone: 'error', text: result.kind === 'unauthorized' ? '需要登录后才能设为章节' : `设为故事章节失败：${result.kind === 'refused' ? result.message : result.detail}` });
+      return;
+    }
+    const row = result.chapter;
+    setChapterByPath((prev) => ({
+      ...prev,
+      [row.note_path]: {
+        id: row.id,
+        title: row.title || row.note_path,
+        status: row.status ?? 'drafting',
+        savedRevisionId: row.current_revision_id ?? null,
+        contract: row.contract ?? {},
+        path: row.note_path,
+      },
+    }));
+    setChapterStatusEpoch((value) => value + 1);
+    setFeedback({ tone: 'ok', text: '已设为故事章节，章节目标与审阅功能已解锁' });
+  }, [active, projectId, promoting, setChapterByPath]);
+
   const stats = useMemo(() => textStats(active?.draft ?? ''), [active?.draft]);
+  const selectedStats = useMemo(() => {
+    if (!active?.selection || active.selection.end <= active.selection.start) return null;
+    return textStats(active.draft.slice(active.selection.start, active.selection.end));
+  }, [active?.draft, active?.selection?.start, active?.selection?.end]);
   const activeTitle = active
     ? chapterForActive?.title || active.path.split('/').pop()?.replace(/\.md$/i, '') || active.path
     : '';
   const saveNeedsAttention = saveState?.phase === 'unknown' || saveState?.phase === 'blocked' || saveState?.phase === 'retrying';
-  const canManualSave = Boolean(active && (active.dirty || saveNeedsAttention));
+  const canManualSave = Boolean(active && !active.truncated && (active.dirty || saveNeedsAttention));
 
   /**
-   * 今日字数：只在"当前文稿的字数"变化时记一笔。基线按文稿分开，所以切章不会把
-   * 上一章的字算进来，删字也不会从今天扣（口径写在 `domain/writingStats`）。
+   * 今日字数：只在"当前文稿的字数"变化时记一笔。基线保存在会话 ref 中，
+   * 所以切章不会把上一章的字算进来，删字也不会从今天扣（口径写在 `domain/writingStats`）。
    */
   useEffect(() => {
     if (!activeDocumentId) return;
-    setWritingProgress((current) => {
-      const recorded = recordWords(readWritingStats(), activeDocumentId, stats.words);
+    const previous = statsRef.current ?? readWritingStats();
+    const today = dayKey(Date.now());
+    const hadToday = Boolean(previous.days[today]);
+    const prevTodayWords = previous.days[today]?.words ?? 0;
+    const recorded = recordWords(previous, activeDocumentId, stats.words);
+    statsRef.current = recorded.stats;
+    if (recorded.progress.today > prevTodayWords || (!hadToday && recorded.stats.days[today])) {
       writeWritingStats(recorded.stats);
-      return recorded.progress.today === current.today && recorded.progress.streak === current.streak
+    }
+    setWritingProgress((current) =>
+      recorded.progress.today === current.today && recorded.progress.streak === current.streak
         ? current
-        : recorded.progress;
-    });
+        : recorded.progress,
+    );
   }, [activeDocumentId, stats.words]);
   const dockStyle = { '--manuscript-size': `${readingPreferences.fontSize}px`, '--manuscript-leading': readingPreferences.lineHeight, '--reading-max': `${readingPreferences.width}px` } as CSSProperties;
   const dockTabs = (
@@ -766,17 +817,12 @@ export function DocumentDock({
           ) : (
             <>
               <div className="flex items-center gap-2">
-                <ToggleButton
-                  variant="ghost"
-                  size="sm"
-                  className={cn(toolbarActionClass, 'border border-line bg-field text-ink-2 hover:bg-hover')}
-                  onChange={setPreview}
-                  isSelected={preview}
-                  isDisabled={!active}
-                >
-                  {preview ? <EditPencil className="size-4 shrink-0" aria-hidden /> : <Eye className="size-4 shrink-0" aria-hidden />}
-                  <span>{preview ? '编辑' : '预览'}</span>
-                </ToggleButton>
+                <EditorViewModeToggle
+                  mode={viewMode}
+                  disabled={!active}
+                  narrow={editorNarrow}
+                  onChange={setViewMode}
+                />
                 {/* 自动保存一直开着（底部状态栏写着「已同步」/「保存中」）。这一颗是手动
                     兜底，已同步且无异常状态时弱化并禁用，避免给人一种"不点就不存"的错觉。 */}
                 <span
@@ -857,6 +903,34 @@ export function DocumentDock({
           <ToggleButton variant="ghost" size="sm" isSelected={showLineNumbers} onChange={setShowLineNumbers} className="flex! min-h-11! w-full! items-center! justify-start! gap-2! rounded-control! px-2! text-ui! font-normal!">
             <span aria-hidden className="inline-flex size-4 shrink-0 items-center justify-center rounded-chip border border-line-strong text-accent-ink">{showLineNumbers ? <Check className="size-3" strokeWidth={2.5} aria-hidden /> : null}</span><span>显示行号</span>
           </ToggleButton>
+          {active ? (
+            <>
+              <p className="border-t border-line-soft px-2 pt-2 text-meta text-ink-3">导出与分享</p>
+              <HeroButton
+                variant="ghost"
+                size="sm"
+                className="flex! min-h-11! w-full! justify-start! px-2! text-ui!"
+                onPress={() => {
+                  if (chapterMenu.current) chapterMenu.current.open = false;
+                  const encoded = active.path.split('/').map(encodeURIComponent).join('/');
+                  window.open(`/api/export/${encoded}?project_id=${encodeURIComponent(projectId)}&download=false`, '_blank', 'noopener,noreferrer');
+                }}
+              >
+                打印 / 导出离线 HTML
+              </HeroButton>
+              <HeroButton
+                variant="ghost"
+                size="sm"
+                className="flex! min-h-11! w-full! justify-start! px-2! text-ui!"
+                onPress={() => {
+                  if (chapterMenu.current) chapterMenu.current.open = false;
+                  setShareOpen(true);
+                }}
+              >
+                分享此文稿…
+              </HeroButton>
+            </>
+          ) : null}
           {chapterForActive ? <p className="border-t border-line-soft px-2 pt-2 text-meta text-ink-3">本章操作</p> : null}
           {onOpenBlueprint && chapterForActive ? (
             <HeroButton
@@ -901,6 +975,15 @@ export function DocumentDock({
         </div>
       </header>
 
+      {shareOpen && active ? (
+        <NoteShareDialog
+          projectId={projectId}
+          notePath={active.path}
+          title={activeTitle}
+          onClose={() => setShareOpen(false)}
+        />
+      ) : null}
+
       <RemoteChange documentId={active?.documentId ?? null} onRecheck={() => void recheckRemote()} />
 
       {/* Mounted at the place saving actually happens, and keyed by project + document so
@@ -913,17 +996,60 @@ export function DocumentDock({
         onOpenManuscript={(path) => void openByPath(path)}
       />
 
+      <RecoverableDraftsBanner
+        records={recoverable.records}
+        unavailable={recoverable.unavailable}
+        onOpenRecord={(record) => {
+          void openFromTree({ documentId: record.documentId, path: record.path });
+        }}
+        onDismissAll={recoverable.dismissAll}
+      />
+
       {recoveryPrompt && scopedDocuments.some(document => document.documentId === recoveryPrompt.documentId) && (
-        <RecoveryPrompt
+        <RecoveryPromptBanner
           prompt={recoveryPrompt}
-          onAccept={() => useDocumentsStore.getState().acceptRecovery()}
+          serverContent={
+            scopedDocuments.find((doc) => doc.documentId === recoveryPrompt.documentId)?.baseContent ?? null
+          }
+          onAccept={() => {
+            recoverable.removeRecord(recoveryPrompt.documentId);
+            useDocumentsStore.getState().acceptRecovery();
+          }}
           onDismiss={() => {
             const documentId = recoveryPrompt.documentId;
+            recoverable.removeRecord(documentId);
             useDocumentsStore.getState().dismissRecovery();
             void recoveryStore.remove(projectId, documentId).catch(() => {});
           }}
         />
       )}
+
+      {pendingCloseId ? (() => {
+        const closingDoc = scopedDocuments.find((doc) => doc.documentId === pendingCloseId);
+        if (!closingDoc) return null;
+        const closingTitle = chapterByPath[closingDoc.path]?.title || closingDoc.path.split('/').pop()?.replace(/\.md$/i, '') || closingDoc.path;
+        return (
+          <DirtyTabCloseDialog
+            title={closingTitle}
+            path={closingDoc.path}
+            saving={closingSaveBusy}
+            onCancel={() => setPendingCloseId(null)}
+            onDiscardAndClose={() => finalizeClose(closingDoc.documentId, true)}
+            onSaveAndClose={() => {
+              setClosingSaveBusy(true);
+              void manualSave(closingDoc.documentId).then((res) => {
+                setClosingSaveBusy(false);
+                if (res.kind === 'saved' || res.kind === 'no-changes') {
+                  finalizeClose(closingDoc.documentId, false);
+                } else {
+                  setPendingCloseId(null);
+                  setFeedback({ tone: 'warn', text: '保存未完成，已保留当前标签与草稿' });
+                }
+              });
+            }}
+          />
+        );
+      })() : null}
 
       <div className="relative flex min-h-0 flex-1 gap-3">
         {treeOverlayOpen ? (
@@ -996,6 +1122,17 @@ export function DocumentDock({
                           <NavArrowRight className="size-3.5 shrink-0" aria-hidden />
                         </button>
                       </div>
+                    ) : wantsChapterActions ? (
+                      <button
+                        type="button"
+                        data-testid="promote-to-chapter"
+                        disabled={promoting}
+                        title="升级为故事章节后可使用章节目标、摘要、审阅与上一章/下一章"
+                        onClick={() => void promoteActive()}
+                        className="inline-flex min-h-6 pointer-coarse:min-h-11 shrink-0 items-center rounded-control border border-line bg-field px-2 py-0.5 text-meta text-ink-2 transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
+                      >
+                        {promoting ? '正在设置…' : '设为故事章节'}
+                      </button>
                     ) : null}
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-ink-3">
@@ -1081,8 +1218,10 @@ export function DocumentDock({
                 </div>
               </header>
               ) : null}
-              {preview ? (
-                <div className="min-h-0 flex-1 overflow-auto">
+              <EditorPaneSplitView
+                mode={viewMode}
+                onNarrowChange={setEditorNarrow}
+                previewSlot={(
                   <MarkdownPreview
                     manuscript
                     indentFirstLine={readingPreferences.indentFirstLine}
@@ -1091,9 +1230,7 @@ export function DocumentDock({
                     currentPath={active.path}
                     projectId={projectId}
                     onOpenDocument={(path) => {
-                      // Following a link out of a preview means "open that document", so the
-                      // author lands back on the editing surface, not on another preview.
-                      setPreview(false);
+                      setViewMode('edit');
                       void openByPath(path);
                     }}
                     onOpenAttachment={(path) => {
@@ -1101,9 +1238,9 @@ export function DocumentDock({
                     }}
                     onBlocked={(reason) => setFeedback({ tone: 'warn', text: `该链接已被拦截：${reason}` })}
                   />
-                </div>
-              ) : null}
-              <div className={preview ? 'hidden' : 'flex min-h-0 flex-1'}>
+                )}
+                editorSlot={(
+                  <div className="flex min-h-0 flex-1">
                   {outlineOpen && outlineEntries.length > 0 ? (
                     <nav
                       aria-label="文档大纲"
@@ -1133,6 +1270,21 @@ export function DocumentDock({
                     </nav>
                   ) : null}
                   <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                  {!focused && readingPreferences.showFormatToolbar ? (
+                    <MarkdownFormatToolbar
+                      disabled={active.truncated === true}
+                      onFormat={(action) => setFormatRequest({ action, token: Date.now() + Math.random() })}
+                    />
+                  ) : null}
+                  {active.truncated ? (
+                    <div
+                      role="alert"
+                      data-testid="truncated-document-banner"
+                      className="mx-4 mt-2 rounded-control border border-orange/40 bg-orange/10 px-3 py-2 text-ui text-orange"
+                    >
+                      此文稿超过 2MB，仅加载部分内容；为避免保存截断丢失正文，当前已设为只读。建议拆分章节后再编辑。
+                    </div>
+                  ) : null}
                   <Suspense fallback={(
                     <div
                       role="status"
@@ -1147,12 +1299,15 @@ export function DocumentDock({
                       readingPreferences={readingPreferences}
                       documentId={active.documentId}
                       showLineNumbers={showLineNumbers}
+                      readOnly={active.truncated === true}
                       value={active.draft}
                       scrollTop={active.scrollTop}
                       onChange={(value, edit) => updateDraft(active.documentId, value, edit)}
                       onSelect={(selection) => setSelection(active.documentId, selection)}
                       onScrollTop={(scrollTop) => setScrollTop(active.documentId, scrollTop)}
                       onSave={() => void saveNow()}
+                      formatRequest={formatRequest}
+                      onFormatRequestHandled={(token) => setFormatRequest((curr) => (curr?.token === token ? null : curr))}
                       selectionRequest={editorSelectionRequest && {
                         start: editorSelectionRequest.start,
                         end: editorSelectionRequest.end,
@@ -1176,12 +1331,14 @@ export function DocumentDock({
                     />
                   </Suspense>
                   </div>
-                </div>
+                  </div>
+                )}
+              />
               {!focused ? (
               <p className="mx-4 flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-line py-2 font-mono text-meta text-ink-3" role="status">
                 <span>{savePhaseText(active.dirty, saveState)}</span>
                 <span>·</span>
-                <span>{stats.words} 词 / {stats.characters} 字</span>
+                <span title={`已剔除元数据、同步注释、链接地址与 Markdown 符号；中英文词数 ${stats.words}`}>正文 {stats.characters} 字</span>
                 <span>·</span>
                 <span data-testid="dock-today-progress" title="按字数净增量累计；只记在本机">
                   今日 {writingProgress.today.toLocaleString('zh-CN')} 字
@@ -1197,7 +1354,7 @@ export function DocumentDock({
                         ? `全书 ${projectProgress.words.toLocaleString('zh-CN')} 字 / 目标 ${projectProgress.target.toLocaleString('zh-CN')} 字（${Math.round((projectProgress.words / projectProgress.target) * 100)}%）`
                         : `全书 ${projectProgress.words.toLocaleString('zh-CN')} 字`}
                 </span>
-                {active.selection && active.selection.end > active.selection.start ? <span>· 选中 {active.selection.end - active.selection.start} 字</span> : null}
+                {selectedStats ? <span>· 选中 {selectedStats.characters} 字</span> : null}
                 {feedback && (
                   <span
                     className={cn(
@@ -1241,158 +1398,6 @@ export function DocumentDock({
   }
 }
 
-export type DockStartSection = 'agents' | 'stage' | 'story' | 'graph' | 'blueprint' | 'delivery';
-type StoryFace = 'threads' | 'entities';
-
-type StartEntry = {
-  key: string;
-  label: string;
-  hint: string;
-  icon: typeof Compass;
-  section: DockStartSection;
-  face?: StoryFace;
-};
-
-/** 「开始」页上的查阅入口：每一项都在右侧坞里打开，中栏的对话保持不动。 */
-const DOCK_START_GROUPS: { title: string; entries: StartEntry[] }[] = [
-  {
-    title: '故事',
-    entries: [
-      { key: 'entities', label: '故事资料', hint: '人物、设定与世界规则', icon: BookStack, section: 'story', face: 'entities' },
-      { key: 'threads', label: '故事线', hint: '主线、支线与伏笔进度', icon: ChatBubble, section: 'story', face: 'threads' },
-      { key: 'graph', label: '图谱', hint: '人物与事件的关系网', icon: GraphUp, section: 'graph' },
-    ],
-  },
-  {
-    title: '规划与产出',
-    entries: [
-      { key: 'blueprint', label: '蓝图', hint: '全书与章节的规划', icon: Compass, section: 'blueprint' },
-      { key: 'delivery', label: '交付', hint: '预检、导出与历史', icon: Delivery, section: 'delivery' },
-    ],
-  },
-  {
-    title: '协作',
-    entries: [
-      { key: 'agents', label: '智能体', hint: '管理写作伙伴与角色', icon: User, section: 'agents' },
-      { key: 'stage', label: '推演剧场', hint: '多角色推演与群聊', icon: Group, section: 'stage' },
-    ],
-  },
-];
-
-const startActionClass = 'group flex h-9 w-full min-w-0 items-center gap-2 rounded-control px-2.5 text-left text-ui text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent';
-const startEntryClass = 'group flex w-full min-w-0 items-center gap-3 rounded-card border border-line-soft bg-page px-3 py-2.5 text-left transition-colors hover:border-line hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent';
-
-/** The right-side "开始" dock page used before any document is open.
- * Top: the 文稿 entry (opens the original document workspace) and search.
- * Below: a navigation hub whose entries dock an existing workspace into this
- * same right column. Without a dock host (`onOpenDockSection`), the story
- * entries fall back to the centre. */
-function DocumentStartGuide({
-  onOpenDocumentsWorkspace,
-  onSearch,
-  onOpenStoryTarget,
-  onOpenDockSection,
-}: {
-  onOpenDocumentsWorkspace?: () => void;
-  onSearch?: () => void;
-  onOpenStoryTarget?: (target: StoryFace) => void;
-  onOpenDockSection?: (section: DockStartSection, face?: StoryFace) => void;
-}) {
-  const openEntry = (entry: StartEntry) => {
-    if (onOpenDockSection) onOpenDockSection(entry.section, entry.face);
-    else if (entry.face && onOpenStoryTarget) onOpenStoryTarget(entry.face);
-  };
-  const groups = DOCK_START_GROUPS
-    .map((group) => ({
-      ...group,
-      entries: group.entries.filter((entry) => onOpenDockSection || (entry.face && onOpenStoryTarget)),
-    }))
-    .filter((group) => group.entries.length > 0);
-
-  return (
-    <div
-      role="region"
-      aria-label="开始"
-      data-testid="document-start-guide"
-      className="@container flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface text-ink"
-    >
-      <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 py-6 @md:px-6 @md:py-8">
-        <header className="flex items-center gap-3">
-          <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-card bg-accent-tint text-accent-ink">
-            <Compass className="size-5" strokeWidth={1.5} />
-          </span>
-          <div className="min-w-0">
-            <h3 className="text-title font-semibold tracking-tight text-ink">从这里开始写作</h3>
-            <p className="text-meta text-ink-3">写文稿，或把资料、图谱、蓝图停靠在右侧，边聊边查。</p>
-          </div>
-        </header>
-
-        <section aria-label="写作" className="flex flex-col gap-2">
-          <h4 className="px-1 text-meta font-medium text-ink-3">写作</h4>
-          <ul aria-label="写作者入口" className="grid grid-cols-1 gap-1 rounded-card border border-line-soft bg-page p-1 @md:grid-cols-2">
-            <li>
-              <button type="button" className={startActionClass} onClick={onOpenDocumentsWorkspace}>
-                <Page className="size-4 shrink-0 text-ink-3 group-hover:text-accent-ink" aria-hidden />
-                <span className="truncate">文稿</span>
-              </button>
-            </li>
-            {onSearch ? (
-              <li>
-                <button type="button" className={startActionClass} onClick={onSearch}>
-                  <Search className="size-4 shrink-0 text-ink-3 group-hover:text-accent-ink" aria-hidden />
-                  <span className="truncate">搜索与跳转</span>
-                  <kbd className="ml-auto hidden shrink-0 font-mono text-meta text-ink-3 @md:inline">⌘K</kbd>
-                </button>
-              </li>
-            ) : null}
-          </ul>
-        </section>
-
-        {groups.length > 0 ? (
-          <nav aria-label="在右侧打开" className="flex flex-col gap-4">
-            <div className="flex items-baseline justify-between gap-2 px-1">
-              <h4 className="text-meta font-medium text-ink-3">{onOpenDockSection ? '在右侧打开' : '查阅'}</h4>
-              {onOpenDockSection ? <span className="text-meta text-ink-3">对话留在中栏</span> : null}
-            </div>
-            {groups.map((group) => (
-              <div key={group.title} className="flex flex-col gap-2">
-                <p className="px-1 text-meta text-ink-3">{group.title}</p>
-                <ul aria-label={group.title} className="grid grid-cols-1 gap-2 @sm:grid-cols-2">
-                  {group.entries.map((entry) => {
-                    const Icon = entry.icon;
-                    return (
-                      <li key={entry.key}>
-                        <button
-                          type="button"
-                          aria-label={entry.label}
-                          title={onOpenDockSection ? `在右侧打开${entry.label}` : entry.label}
-                          className={startEntryClass}
-                          onClick={() => openEntry(entry)}
-                        >
-                          <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-control bg-surface text-ink-3 shadow-hairline transition-colors group-hover:text-accent-ink">
-                            <Icon className="size-4" />
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-ui font-medium text-ink">{entry.label}</span>
-                            <span className="block truncate text-meta text-ink-3">{entry.hint}</span>
-                          </span>
-                          {onOpenDockSection ? <LayoutRight className="size-4 shrink-0 text-ink-3 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden /> : null}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            ))}
-          </nav>
-        ) : null}
-
-        <p className="text-center text-meta leading-relaxed text-ink-3">不要担心写错，只有保存下来的文稿才会进入版本记录。</p>
-      </div>
-    </div>
-  );
-}
-
 /** The save machine's phase, in the author's words rather than a spinner colour. */
 export function savePhaseText(
   dirty: boolean,
@@ -1400,6 +1405,7 @@ export function savePhaseText(
 ): string {
   if (state?.phase === 'saving') return '保存中';
   if (state?.phase === 'retrying') return `断线重试中（第 ${state.attempt} 次）`;
+  if (state?.phase === 'conflict') return '存在版本冲突，请处理';
   if (state?.phase === 'unknown') return '上次保存结果未知';
   if (state?.phase === 'blocked') return '暂不可写';
   if (dirty) return '未保存';
@@ -1408,38 +1414,6 @@ export function savePhaseText(
     if (!Number.isNaN(at.getTime())) return `已保存 ${at.toLocaleTimeString('zh-CN', { hour12: false })}`;
   }
   return '已同步';
-}
-
-function RecoveryPrompt({
-  prompt,
-  onAccept,
-  onDismiss,
-}: {
-  prompt: { documentId: string; draft: string; savedAt: string };
-  onAccept: () => void;
-  onDismiss: () => void;
-}) {
-  const when = new Date(prompt.savedAt);
-  return (
-    <div
-      role="alertdialog"
-      aria-label="本机草稿恢复"
-      className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2 text-ui"
-    >
-      <span>
-        本机还有一份 {Number.isFinite(when.getTime()) ? when.toLocaleString('zh-CN') : '更早'} 保存的未提交草稿，
-        而服务器版本已经变化。要先看本机版本吗？
-      </span>
-      <span className="ml-auto flex items-center gap-1">
-        <HeroButton variant="tertiary" size="sm" onPress={onAccept}>
-          用本机草稿
-        </HeroButton>
-        <HeroButton variant="tertiary" size="sm" onPress={onDismiss}>
-          保留服务器版本
-        </HeroButton>
-      </span>
-    </div>
-  );
 }
 
 function DocumentDockTabs({

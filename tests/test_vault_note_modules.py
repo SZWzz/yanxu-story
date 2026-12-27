@@ -68,14 +68,21 @@ def test_tag_extraction_and_index_backed_queries(tmp_path):
 
 def test_search_and_backlinks_use_the_index(tmp_path):
     root = _vault(tmp_path)
-    vault_notes.save_note(str(root), "a.md", "# A\n\nthe keyword lives here\n")
+    vault_notes.save_note(str(root), "a.md", '# A\n\nthe "keyword" & <tag> lives here\n')
     vault_notes.save_note(str(root), "b.md", "see [[a]] for details\n")
 
     hits = vault_notes.search_notes(str(root), "keyword")
     assert [hit["path"] for hit in hits] == ["a.md"]
-    context = hits[0]["matches"][0]["context"]
+    match = hits[0]["matches"][0]
+    context = match["context"]
     assert '<mark class="search-highlight">keyword</mark>' in context
-    assert hits[0]["matches"][0]["line_number"] == 3
+    assert match["line_number"] == 3
+    assert "plain_snippet" in match
+    assert "<mark" not in match["plain_snippet"]
+    assert '"keyword" & <tag>' in match["plain_snippet"]
+    assert match["highlights"]
+    start, end = match["highlights"][0]
+    assert match["plain_snippet"][start:end].lower() == "keyword"
 
     backlinks = vault_notes.get_backlinks(str(root), "a.md")
     assert [link["path"] for link in backlinks] == ["b.md"]

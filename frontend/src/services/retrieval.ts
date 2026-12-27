@@ -82,7 +82,9 @@ export interface LocalRagModelsStatus {
     available: boolean;
     message: string;
     binarySource?: 'bundled' | 'env' | 'path' | 'missing';
+    hfEndpoint?: string;
     idleTimeoutSeconds?: number;
+    runningCount?: number;
   };
   models: Record<LocalRagModelKind, LocalRagModelStatus>;
 }
@@ -173,11 +175,20 @@ export interface ProjectBlueprintOverview {
   chaptersAdopted: number;
 }
 
+export interface StoryPublicationMetadata {
+  title: string;
+  author: string;
+  description: string;
+  language: string;
+  cover_path: string;
+}
+
 export interface StoryProject {
   id: string;
   name: string;
   description: string;
   isImplicit: boolean;
+  publication?: StoryPublicationMetadata;
   createdAt?: string;
   updatedAt?: string;
   counts?: ProjectCounts;
@@ -545,7 +556,9 @@ function localRagModelsOf(payload: unknown): LocalRagModelsStatus | null {
       available: engine.available,
       message: stringOr(engine.message),
       binarySource,
+      hfEndpoint: typeof engine.hf_endpoint === 'string' ? engine.hf_endpoint : undefined,
       idleTimeoutSeconds: typeof engine.idle_timeout_seconds === 'number' ? engine.idle_timeout_seconds : undefined,
+      runningCount: typeof engine.running_count === 'number' ? engine.running_count : undefined,
     },
     models: { embedding, reranker },
   };
@@ -615,6 +628,30 @@ export async function importLocalRagModelFile(kind: LocalRagModelKind, file: Fil
   if (response.status === 401) return { kind: 'unauthorized' };
   if (!response.ok) return { kind: 'failed', detail: reason(payload) };
   const status = localRagModelsOf(payload);
+  return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
+}
+
+export async function updateLocalRagRuntimeSettings(patch: {
+  hfEndpoint?: string;
+  idleTimeoutSeconds?: number;
+}): Promise<{ kind: 'ok'; status: LocalRagModelsStatus } | Unauthorized | Failure> {
+  const body: Record<string, unknown> = {};
+  if (patch.hfEndpoint !== undefined) body.hf_endpoint = patch.hfEndpoint;
+  if (patch.idleTimeoutSeconds !== undefined) body.idle_timeout_seconds = patch.idleTimeoutSeconds;
+  const result = await send('PATCH', `${BASE}/local-rag-models/runtime`, body);
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: reason(result.payload) };
+  const status = localRagModelsOf(result.payload);
+  return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
+}
+
+export async function stopAllLocalRagModels(): Promise<
+  { kind: 'ok'; status: LocalRagModelsStatus } | Unauthorized | Failure
+> {
+  const result = await send('POST', `${BASE}/local-rag-models/stop-all`);
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: reason(result.payload) };
+  const status = localRagModelsOf(result.payload);
   return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
 }
 
@@ -753,11 +790,21 @@ function projectOf(payload: unknown): StoryProject | null {
   const blueprint = body.blueprint && typeof body.blueprint === 'object'
     ? body.blueprint as Record<string, unknown>
     : null;
+  const pub = body.publication && typeof body.publication === 'object'
+    ? body.publication as Record<string, unknown>
+    : null;
   return {
     id: body.id,
     name: stringOr(body.name),
     description: stringOr(body.description),
     isImplicit: body.is_implicit === true || body.is_implicit === 1,
+    publication: pub ? {
+      title: stringOr(pub.title),
+      author: stringOr(pub.author),
+      description: stringOr(pub.description),
+      language: stringOr(pub.language, 'zh-CN'),
+      cover_path: stringOr(pub.cover_path),
+    } : undefined,
     createdAt: stringOr(body.created_at) || undefined,
     updatedAt: stringOr(body.updated_at) || undefined,
     counts: counts ? {
@@ -787,10 +834,18 @@ export async function fetchStoryProject(
   return { kind: 'ok', project };
 }
 
-export function saveStoryProject(projectId: string, patch: { name?: string; description?: string }) {
+export function saveStoryProject(
+  projectId: string,
+  patch: {
+    name?: string;
+    description?: string;
+    publication?: Partial<StoryPublicationMetadata>;
+  },
+) {
   const body: Record<string, unknown> = {};
   if (patch.name !== undefined) body.name = patch.name;
   if (patch.description !== undefined) body.description = patch.description;
+  if (patch.publication !== undefined) body.publication = patch.publication;
   return writeSettings(projectId, `${BASE}/project`, body, projectOf);
 }
 

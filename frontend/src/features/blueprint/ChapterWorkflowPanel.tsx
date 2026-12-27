@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
+import { errorCodeLabel, runStatusLabel } from '../../lib/authorLabels';
 import { retryAndRunNarrativeRun } from '../../services/story';
 import { proposalFromSource } from './services';
 import { fetchChapterWorkflow, isFailedAttempt, locatorLabel } from './workflowService';
@@ -122,7 +123,7 @@ export function ChapterWorkflowPanel({
       } else if (result.run.status === 'queued' || result.run.status === 'running') {
         setMessage('重试已开始，运行仍在处理中；可刷新成果核对状态。');
       } else {
-        setMessage(`重试仍未成功${result.run.error_code ? `（${result.run.error_code}）` : `（${result.run.status}）`}。`);
+        setMessage(`重试仍未成功（${result.run.error_code ? errorCodeLabel(result.run.error_code) : runStatusLabel(result.run.status)}）。`);
       }
     } else if (result.kind === 'unknown-outcome') {
       await load(null);
@@ -199,8 +200,8 @@ export function ChapterWorkflowPanel({
           data-testid="chapter-workflow-latest"
           role={isFailedAttempt(latest) ? 'alert' : 'status'}
         >
-          最近一次尝试：{KIND_WORDS[latest.kind] ?? latest.kind} · {latest.status}
-          {latest.error_code ? `（${latest.error_code}）` : ''} · {latest.updated_at}
+          最近一次尝试：{KIND_WORDS[latest.kind] ?? latest.kind} · {runStatusLabel(latest.status)}
+          {latest.error_code ? `（${errorCodeLabel(latest.error_code)}）` : ''} · {latest.updated_at}
         </div>
       ) : null}
 
@@ -236,7 +237,7 @@ export function ChapterWorkflowPanel({
             >
               <span className="shrink-0 text-ink-3">{KIND_WORDS[item.kind] ?? item.kind}</span>
               <span className="min-w-0 flex-1 truncate text-ink">{item.title || locatorLabel(item.locator)}</span>
-              <span className="shrink-0 text-ink-2">{item.status}</span>
+              <span className="shrink-0 text-ink-2">{runStatusLabel(item.status)}</span>
               <StatusLine item={item} />
               <span className="text-ink-3">{item.updated_at}</span>
               {item.kind === 'outline' && item.status === 'succeeded'

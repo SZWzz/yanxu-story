@@ -1,7 +1,23 @@
 import { Button } from '../../../components/ui/Button';
 import { ProjectSelect } from '../../../components/forms/ProjectSelect';
 import { ProjectTextField } from '../../../components/forms/ProjectTextField';
+import { COMMON_SKILL_TOOLS, skillRiskLabel } from '../../../lib/authorLabels';
 import type { SkillManagePreview } from '../../../services/skills';
+
+function parseToolNames(raw: string): string[] {
+  return raw
+    .split(/[,\n，]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function toggleToolName(raw: string, toolId: string): string {
+  const list = parseToolNames(raw);
+  const next = list.includes(toolId)
+    ? list.filter((item) => item !== toolId)
+    : [...list, toolId];
+  return next.join(', ');
+}
 
 export interface SkillEditorDraft {
   mode: 'create' | 'edit';
@@ -41,7 +57,7 @@ export function SkillEditorPanel({
         ariaLabel="技能名称"
         value={editor.name}
         onChange={(value) => onChange({ name: value })}
-        description="小写 kebab-case"
+        description="使用小写英文字母、数字和短横线"
         disabled={editor.mode === 'edit'}
         placeholder="chapter-review"
       />
@@ -88,8 +104,27 @@ export function SkillEditorPanel({
             onChange={(event) => onChange({ avoidWhen: event.target.value })}
           />
         </div>
+        <div className="space-y-2 @3xl:col-span-2">
+          <p className="text-meta font-medium text-ink-2">快速勾选常用工具（可再手动补充）</p>
+          <div className="flex flex-wrap gap-1" role="group" aria-label="常用工具快捷选择">
+            {COMMON_SKILL_TOOLS.map((tool) => {
+              const selected = parseToolNames(editor.allowedTools).includes(tool.id);
+              return (
+                <Button
+                  key={tool.id}
+                  size="xs"
+                  variant={selected ? 'primary' : 'secondary'}
+                  aria-pressed={selected}
+                  onClick={() => onChange({ allowedTools: toggleToolName(editor.allowedTools, tool.id) })}
+                >
+                  {tool.label}
+                </Button>
+              );
+            })}
+          </div>
+        </div>
         <div className="space-y-2">
-          <label htmlFor="skill-editor-allowed" className="block text-meta font-medium text-ink-2">允许工具声明（可选，只填宿主真实工具名）</label>
+          <label htmlFor="skill-editor-allowed" className="block text-meta font-medium text-ink-2">允许工具声明（可选，逗号或换行分隔）</label>
           <textarea
             id="skill-editor-allowed"
             aria-label="允许工具声明"
@@ -109,7 +144,7 @@ export function SkillEditorPanel({
           />
         </div>
       </div>
-      <p className="text-meta text-ink-3">工具声明只是兼容元数据，不授予工具权限；实际可用工具由宿主当轮声明和授权模式决定。依赖工具不可用时，该技能不会出现在可用目录中（skipped: required_tool_unavailable）。</p>
+      <p className="text-meta text-ink-3">工具声明只是兼容提示，不会直接授予权限；实际可用工具由当前对话的授权模式决定。若依赖工具不可用，该技能会被自动跳过。</p>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="primary" disabled={busy} onClick={onPreview}>
           {busy ? '正在生成预览…' : '预览变更'}
@@ -163,7 +198,7 @@ export function SkillPreviewPanel({
         <dt className="text-ink-3">目标</dt>
         <dd className="break-all font-mono text-ink-2">{preview.preview.target}</dd>
         <dt className="text-ink-3">风险</dt>
-        <dd className="text-ink-2">{preview.preview.risk}</dd>
+        <dd className="text-ink-2">{skillRiskLabel(preview.preview.risk)}</dd>
         <dt className="text-ink-3">可恢复</dt>
         <dd className="text-ink-2">{preview.preview.reversible ? '是' : '否'}</dd>
       </dl>

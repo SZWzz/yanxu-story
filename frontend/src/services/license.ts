@@ -45,3 +45,29 @@ export async function fetchLicense(signal?: AbortSignal): Promise<LicenseStatus>
     reason: typeof body.reason === 'string' ? body.reason : '',
   };
 }
+
+export async function importLicenseFile(file: File): Promise<LicenseStatus> {
+  const form = new FormData();
+  form.append('file', file);
+  const response = await fetch('/api/license/import', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { accept: 'application/json' },
+    body: form,
+  });
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = body && typeof body === 'object' && 'detail' in body ? String((body as { detail?: unknown }).detail ?? '') : '';
+    throw new Error(detail || `http ${response.status}`);
+  }
+  if (!isStatus(body)) throw new Error('malformed license payload');
+  return {
+    state: body.state,
+    plan: typeof body.plan === 'string' ? body.plan : '',
+    license_id: typeof body.license_id === 'string' ? body.license_id : '',
+    holder: typeof body.holder === 'string' ? body.holder : '',
+    features: body.features,
+    verified: body.verified === true,
+    reason: typeof body.reason === 'string' ? body.reason : '',
+  };
+}

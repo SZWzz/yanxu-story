@@ -411,7 +411,7 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
             max_tokens=effective_max_tokens,
             project_id=project_id,
         )
-        if room_mode in {"collaboration", "group_chat"} and hasattr(provider, "generate_streaming"):
+        if hasattr(provider, "generate_streaming"):
             progress_cb = context.get("on_progress")
             result = await asyncio.to_thread(
                 lambda: provider.generate_streaming(
@@ -555,10 +555,10 @@ def get_agent_capabilities(project_id: str) -> dict[str, Any]:
             {"id": "creative", "label": "创意发散"},
         ],
         "approval_modes": [
-            {"id": "inherit", "label": "沿用默认", "description": "跟随项目当前的默认授权模式。"},
-            {"id": "ask", "label": "行动前询问", "description": "涉及写入或重要操作前先征求你确认。"},
-            {"id": "auto", "label": "自动执行只读", "description": "只读分析与查询自动执行，写入仍需确认。"},
-            {"id": "full", "label": "自主执行", "description": "允许在授权工具范围内自主推进多步任务。"},
+            {"id": "inherit", "label": "沿用默认", "description": "跟随当前会话的授权模式。"},
+            {"id": "ask", "label": "请求批准", "description": "普通写入前先请求你批准；高风险操作始终单独确认。"},
+            {"id": "auto", "label": "帮我批准", "description": "新任务默认使用此模式：普通故事资料修改直接写入，高风险操作仍会请求批准。"},
+            {"id": "full", "label": "完全访问权限", "description": "允许直接使用全部已注册工具，仍受 Yanxu Story 安全边界约束。"},
         ],
         "avatar_colors": ["accent", "neutral", "orange", "green", "red"],
         "verifiers": list(AVAILABLE_VERIFIERS),
@@ -1505,12 +1505,25 @@ async def get_room(project_id: str, group_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail={"code": "simulation_not_found", "message": "未找到该推演室"})
     snapshot = await store.groups.read_snapshot(project_id, group_id)
     live_progress = _runner_for(project_id).get_live_progress(project_id, group_id)
+    paused_actors: list[str] = []
+    try:
+        from yanxu_harness.tasks import TaskStatus
+
+        for actor in await store.control.read_actors(project_id, group_id):
+            if not actor.task_id:
+                continue
+            task = await store.control.read_task(actor.task_id)
+            if task is not None and task.status is TaskStatus.PAUSED:
+                paused_actors.append(actor.actor_id)
+    except Exception:
+        pass
     return {
         **binding,
         "turn_seq": snapshot.turn_seq if snapshot else 0,
         "group_status": snapshot.status.value if snapshot else binding["status"],
         "breaker_tripped_reason": snapshot.breaker.tripped_reason if snapshot else "",
         "live_progress": live_progress,
+        "paused_actors": sorted(paused_actors),
     }
 
 
@@ -1616,6 +1629,78 @@ async def stop_group_chat(project_id: str, group_id: str) -> dict[str, Any]:
     if runner.store.get_binding(project_id, group_id) is None:
         raise HTTPException(status_code=404, detail={"code": "simulation_not_found", "message": "未找到该推演室"})
     return await runner.stop_chat(project_id=project_id, group_id=group_id)
+
+
+@simulations_api_router.post("/{group_id}/run/stream")
+async def run_room_stream(
+    request: Request,
+    project_id: str,
+    group_id: str,
+    body: RunSimulationBody | None = None,
+) -> StreamingResponse:
+    """Incrementally step a simulation room over SSE so reasoning models do not hit single-POST timeouts."""
+    _require_project_exists(project_id)
+    runner = _runner_for(project_id)
+    binding = runner.store.get_binding(project_id, group_id)
+    if binding is None:
+        raise HTTPException(status_code=404, detail={"code": "simulation_not_found", "message": "未找到该推演室"})
+    max_rounds = max(1, int(binding.get("max_rounds") or 4))
+    cast_len = max(1, len(binding.get("cast") or ()))
+    requested = int(body.max_steps) if body is not None and body.max_steps else min(48, max_rounds * cast_len)
+    limit = max(1, min(requested, 48))
+
+    async def _gen():
+        steps_executed = 0
+        final_status = "incomplete"
+        final_error = ""
+        last_turn_seq = 0
+        breaker_tripped = False
+        try:
+            for step_idx in range(limit):
+                if await request.is_disconnected():
+                    await runner.cancel(project_id=project_id, group_id=group_id)
+                    final_status = "cancelled"
+                    break
+                result = await runner.step(project_id=project_id, group_id=group_id)
+                steps_executed += 1
+                last_turn_seq = int(result.get("turn_seq") or last_turn_seq)
+                breaker_tripped = bool(result.get("breaker_tripped"))
+                payload = json.dumps(
+                    {"step": step_idx + 1, "limit": limit, **result},
+                    ensure_ascii=False,
+                    default=str,
+                )
+                yield f"event: step\ndata: {payload}\n\n"
+                if result.get("status") == "failed":
+                    final_status = "failed"
+                    final_error = str(result.get("error") or "")
+                    break
+                if result.get("status") == "cancelled":
+                    final_status = "cancelled"
+                    break
+                if breaker_tripped or result.get("group_status") in {"completed", "converged", "closed", "paused"}:
+                    final_status = str(result.get("group_status") or "completed")
+                    break
+            else:
+                final_status = "incomplete"
+        except Exception as exc:
+            final_status = "failed"
+            final_error = str(exc) or type(exc).__name__
+        done = json.dumps(
+            {
+                "status": final_status,
+                "error": final_error,
+                "group_id": group_id,
+                "steps_executed": steps_executed,
+                "turn_seq": last_turn_seq,
+                "breaker_tripped": breaker_tripped,
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+        yield f"event: done\ndata: {done}\n\n"
+
+    return StreamingResponse(_gen(), media_type="text/event-stream")
 
 
 @simulations_api_router.post("/{group_id}/run")
@@ -1792,3 +1877,83 @@ async def converge_room(project_id: str, group_id: str) -> dict[str, Any]:
     draft = build_convergence_draft(binding=binding, stage_entries=stage_entries)
     prose_prompt = build_prose_writing_prompt(draft, book_blueprint=_build_book_blueprint(project_id))
     return {"draft": draft, "prose_prompt": prose_prompt}
+
+
+@simulations_api_router.post("/{group_id}/converge/propose-blueprint")
+async def propose_blueprint_from_convergence(
+    project_id: str,
+    group_id: str,
+    body: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Stage converged simulation beats as a status='proposed' chapter blueprint proposal."""
+    import uuid
+    import hashlib
+
+    _require_project_exists(project_id)
+    runner = _runner_for(project_id)
+    binding = runner.store.get_binding(project_id, group_id)
+    if binding is None:
+        raise HTTPException(status_code=404, detail={"code": "simulation_not_found", "message": "未找到该推演室"})
+    payload = body if isinstance(body, Mapping) else {}
+    chapter_id = str(payload.get("chapter_id") or binding.get("chapter_id") or "").strip()
+    if not chapter_id:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "chapter_required", "message": "当前推演室未绑定章节，无法生成章节蓝图提案。"},
+        )
+    events = await runner.read_stage_events(project_id=project_id, group_id=group_id, include_private=True)
+    stage_entries = [event["value"] for event in events if event["key"].startswith(("turn:", "interjection:"))]
+    draft = build_convergence_draft(binding=binding, stage_entries=stage_entries)
+    beats = [dict(b) for b in (draft.get("scene_beats") or ()) if isinstance(b, Mapping)]
+    if not beats:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "empty_beats", "message": "尚无可供提炼的推演发言。"},
+        )
+
+    story_store = get_story_store(project_id)
+    service = story_store.blueprint_service()
+    scope_key = f"chapter:{chapter_id}"
+    current = service.current(scope_key)
+    base_content = dict(current["content"])
+    existing_beats = [dict(b) for b in (base_content.get("scene_beats") or ()) if isinstance(b, Mapping)]
+    seen_ids = {str(b.get("id") or "") for b in existing_beats if b.get("id")}
+    for beat in beats:
+        bid = str(beat.get("id") or beat.get("beat_id") or "").strip()
+        if not bid or bid in seen_ids:
+            bid = f"sim_{uuid.uuid4().hex[:12]}"
+        beat_kind = str(beat.get("beat_kind") or "conflict").strip().lower()
+        if beat_kind not in {"opening", "conflict", "reveal", "hook"}:
+            beat_kind = "conflict"
+        existing_beats.append(
+            {
+                "id": bid,
+                "beat_kind": beat_kind,
+                "title": str(beat.get("title") or "").strip(),
+                "active_entity_id": str(beat.get("active_entity_id") or "").strip(),
+                "subtext": str(beat.get("subtext") or "").strip(),
+            }
+        )
+        seen_ids.add(bid)
+    base_content["scene_beats"] = existing_beats
+
+    operation_id = str(payload.get("operation_id") or f"sim-prop-{uuid.uuid4().hex[:16]}").strip()
+    source_hash = hashlib.sha256(
+        json.dumps(beats, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:16]
+    staged = service.stage_proposal(
+        target_snapshot=current["target_ref"],
+        content=base_content,
+        source={
+            "kind": "simulation_stage",
+            "id": group_id,
+            "hash": source_hash,
+        },
+        operation_id=operation_id,
+    )
+    return {
+        "group_id": group_id,
+        "chapter_id": chapter_id,
+        "scene_beats_added": len(beats),
+        "proposal": staged["proposal"],
+    }

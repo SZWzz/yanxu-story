@@ -188,20 +188,32 @@ def search_notes(notes_dir: str, query: str) -> List[Dict]:
                 context_start = max(0, start_index - 15)
                 context_end = min(len(content), end_index + 15)
 
-                before = escape(content[context_start:start_index].replace('\n', ' '))
-                after = escape(content[end_index:context_end].replace('\n', ' '))
-                matched_clean = escape(matched_text.replace('\n', ' '))
+                raw_before = content[context_start:start_index].replace('\n', ' ')
+                raw_match = matched_text.replace('\n', ' ')
+                raw_after = content[end_index:context_end].replace('\n', ' ')
+
+                before = escape(raw_before)
+                after = escape(raw_after)
+                matched_clean = escape(raw_match)
 
                 snippet = f'{before}<mark class="search-highlight">{matched_clean}</mark>{after}'
-                if context_start > 0:
-                    snippet = '...' + snippet
-                if context_end < len(content):
-                    snippet = snippet + '...'
+                prefix = '...' if context_start > 0 else ''
+                suffix = '...' if context_end < len(content) else ''
+                if prefix:
+                    snippet = prefix + snippet
+                if suffix:
+                    snippet = snippet + suffix
+
+                plain_snippet = f'{prefix}{raw_before}{raw_match}{raw_after}{suffix}'
+                hl_start = len(prefix) + len(raw_before)
+                hl_end = hl_start + len(raw_match)
 
                 line_number = content.count('\n', 0, start_index) + 1
                 matched_lines.append({
                     "line_number": line_number,
                     "context": snippet,
+                    "plain_snippet": plain_snippet,
+                    "highlights": [[hl_start, hl_end]],
                 })
 
             relative_path = Path(path)

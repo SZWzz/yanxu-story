@@ -330,6 +330,79 @@ describe('server version re-check (T12)', () => {
     expect(useDocumentsStore.getState().saveStates.d1).toBeUndefined();
     expect(useDocumentsStore.getState().remoteVersions.d1).toBeUndefined();
     expect(useDocumentsStore.getState().conflictFor).toBeNull();
+    expect(useDocumentsStore.getState().conflictsById.d1).toBeUndefined();
+  });
+
+  it('tracks conflicts per document so resolving one does not clear another (W2A-T6)', () => {
+    const store = useDocumentsStore.getState();
+    store.openDocument({ documentId: 'd1', path: 'a.md', content: 'A', fingerprint: 'f1' });
+    store.openDocument({ documentId: 'd2', path: 'b.md', content: 'B', fingerprint: 'f1' });
+    store.updateDraft('d1', 'A 本地');
+    store.updateDraft('d2', 'B 本地');
+
+    store.noteRemoteVersion('d1', { content: 'A 远端', fingerprint: 'f2' });
+    store.noteRemoteVersion('d2', { content: 'B 远端', fingerprint: 'f3' });
+
+    expect(useDocumentsStore.getState().conflictsById.d1?.path).toBe('a.md');
+    expect(useDocumentsStore.getState().conflictsById.d2?.path).toBe('b.md');
+
+    store.acceptRemoteVersion('d1');
+    expect(useDocumentsStore.getState().conflictsById.d1).toBeUndefined();
+    expect(useDocumentsStore.getState().conflictsById.d2?.remote.content).toBe('B 远端');
+    expect(mustDraft('d2').draft).toBe('B 本地');
+
+    store.keepLocalVersion('d2');
+    expect(useDocumentsStore.getState().conflictsById.d2).toBeUndefined();
+    expect(mustDraft('d2').baseFingerprint).toBeNull();
+  });
+
+  it('syncs renamed files and folder prefixes into open tabs and marks trashed docs blocked (W2A-T5)', () => {
+    const store = useDocumentsStore.getState();
+    store.openDocument({ documentId: 'd1', path: '草稿/第一章.md', content: '一', fingerprint: 'f1' });
+    store.openDocument({ documentId: 'd2', path: '草稿/附录/说明.md', content: '二', fingerprint: 'f2' });
+    store.openDocument({ documentId: 'd3', path: '草稿2/无关.md', content: '三', fingerprint: 'f3' });
+
+    store.syncPathChange('草稿', '正文');
+    expect(mustDraft('d1').path).toBe('正文/第一章.md');
+    expect(mustDraft('d2').path).toBe('正文/附录/说明.md');
+    expect(mustDraft('d3').path).toBe('草稿2/无关.md');
+
+    store.syncPathChange('正文/第一章.md', '正文/楔子.md');
+    expect(mustDraft('d1').path).toBe('正文/楔子.md');
+
+    store.markRemoteDeleted('正文/楔子.md');
+    expect(useDocumentsStore.getState().saveStates.d1).toMatchObject({
+      phase: 'blocked',
+      detail: 'remote-trashed',
+    });
+    expect(useDocumentsStore.getState().saveStates.d2).toBeUndefined();
+  });
+
+  it('supports requestOpenPath with a line target (W2A-T7)', () => {
+    useDocumentsStore.getState().requestOpenPath('章节/第一章.md', { line: 17 });
+    expect(useDocumentsStore.getState().openRequest).toMatchObject({
+      path: '章节/第一章.md',
+      line: 17,
+    });
+  });
+
+  it('inserts text into the active writable document draft without saving (W2D-T2)', () => {
+    const store = useDocumentsStore.getState();
+    expect(store.insertTextIntoActiveDocument('新段落')).toEqual({ kind: 'no-document' });
+
+    store.openDocument({ documentId: 'd-ro', path: '大文件.md', content: '原文', fingerprint: 'fp-ro', truncated: true });
+    expect(store.insertTextIntoActiveDocument('新段落')).toEqual({ kind: 'read-only' });
+    expect(mustDraft('d-ro').draft).toBe('原文');
+
+    store.openDocument({ documentId: 'd1', path: '第一章.md', content: '开头。', fingerprint: 'fp-1' });
+    expect(store.insertTextIntoActiveDocument('AI 建议段落')).toEqual({ kind: 'inserted', path: '第一章.md' });
+    expect(mustDraft('d1').draft).toBe('开头。\n\nAI 建议段落');
+    expect(mustDraft('d1').dirty).toBe(true);
+    expect(mustDraft('d1').baseContent).toBe('开头。');
+
+    store.setSelection('d1', { start: 0, end: 2 });
+    expect(store.insertTextIntoActiveDocument('新起')).toEqual({ kind: 'inserted', path: '第一章.md' });
+    expect(mustDraft('d1').draft).toBe('新起。\n\nAI 建议段落');
   });
 });
 
@@ -588,5 +661,16 @@ describe('atomic promotion settlement', () => {
     expect(useDocumentsStore.getState().appliedPromotionIds).toEqual({});
     expect(useDocumentsStore.getState().editorEditRequests).toEqual({});
     expect(useDocumentsStore.getState().syncHolds).toEqual({});
+  });
+
+  it('records truncated=true when opening an oversized document', () => {
+    useDocumentsStore.getState().openDocument({
+      documentId: 'd-big',
+      path: 'big.md',
+      content: '截断内容',
+      fingerprint: 'fp_big',
+      truncated: true,
+    });
+    expect(mustDraft('d-big').truncated).toBe(true);
   });
 });

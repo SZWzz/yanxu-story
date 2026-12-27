@@ -1,11 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { WarningTriangle } from 'iconoir-react';
 
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { Button } from '../../components/ui/Button';
+import { useDismissibleMenu } from '../../lib/useDismissibleMenu';
 import { cn } from '../../lib/utils';
-import { fetchWordCount, type DeliveryIssue, type WordCountReport } from '../../services/delivery';
+import {
+  deliveryCoverPreviewUrl,
+  fetchWordCount,
+  listDeliveryCovers,
+  uploadDeliveryCover,
+  type DeliveryCoverOption,
+  type DeliveryIssue,
+  type WordCountReport,
+} from '../../services/delivery';
 import { fetchChapters, type StoryChapterRow } from '../../services/story';
 import { storyChapterStatusLabel } from '../story/storyLabels';
 import { DeliveryHistoryRow } from './DeliveryHistoryRow';
@@ -20,8 +29,8 @@ import { ChapterStatusAction } from '../chapters/ChapterStatusAction';
  * artifact belongs to this project and sits inside `<vault>/.storyide/deliveries/`.
  */
 
-// 2026-11-24 创作者缺失功能 1：投稿/给编辑要 epub 与 docx。
-const FORMATS = ['markdown', 'html', 'epub', 'docx'];
+// 2026-11-24 创作者缺失功能 1：投稿/给编辑要 epub 与 docx；txt 兼容网文平台。
+const FORMATS = ['markdown', 'html', 'txt', 'epub', 'docx'];
 
 const ISSUE_TITLE: Record<string, string> = {
   no_chapters: '还没有可交付的章节',
@@ -82,12 +91,14 @@ export function DeliveryPanel({
   const preview = useDeliveryStore((state) => state.preview);
   const artifacts = useDeliveryStore((state) => state.artifacts);
   const format = useDeliveryStore((state) => state.format);
+  const allowDrafts = useDeliveryStore((state) => state.allowDrafts);
   const loading = useDeliveryStore((state) => state.loading);
   const creating = useDeliveryStore((state) => state.creating);
   const detail = useDeliveryStore((state) => state.detail);
   const notice = useDeliveryStore((state) => state.notice);
   const load = useDeliveryStore((state) => state.load);
   const setFormat = useDeliveryStore((state) => state.setFormat);
+  const setAllowDrafts = useDeliveryStore((state) => state.setAllowDrafts);
   const selectedChapterIds = useDeliveryStore((state) => state.selectedChapterIds);
   const setSelectedChapterIds = useDeliveryStore((state) => state.setSelectedChapterIds);
   const publicationMetadata = useDeliveryStore((state) => state.publicationMetadata);
@@ -109,6 +120,56 @@ export function DeliveryPanel({
   const [wordCount, setWordCount] = useState<WordCountReport | null>(null);
   // P0-1：读失败以前什么都不做 —— 那一格静默消失，作者以为功能没做。
   const [wordCountError, setWordCountError] = useState('');
+  const [covers, setCovers] = useState<DeliveryCoverOption[]>([]);
+  const [coverPreviewError, setCoverPreviewError] = useState(false);
+  const [uploadingCover, setUploadingCover] = useState(false);
+  const [coverUploadError, setCoverUploadError] = useState('');
+  const coverFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
+  const scopeMenuRef = useRef<HTMLDivElement | null>(null);
+  const scopeTriggerRef = useRef<HTMLButtonElement | null>(null);
+  useDismissibleMenu(scopeMenuOpen, () => setScopeMenuOpen(false), scopeMenuRef, scopeTriggerRef);
+
+  useEffect(() => {
+    let live = true;
+    void listDeliveryCovers(projectId).then((res) => {
+      if (live && res.kind === 'ok') setCovers(res.covers);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [projectId]);
+
+  const refreshCovers = () => {
+    void listDeliveryCovers(projectId).then((res) => {
+      if (res.kind === 'ok') setCovers(res.covers);
+    }).catch(() => {});
+  };
+
+  const handleCoverUpload = async (file: File) => {
+    setUploadingCover(true);
+    setCoverUploadError('');
+    const result = await uploadDeliveryCover(projectId, file);
+    setUploadingCover(false);
+    if (result.kind !== 'ok') {
+      setCoverUploadError(
+        result.kind === 'unauthorized'
+          ? '登录状态已失效，请重新登录后上传。'
+          : result.kind === 'refused'
+            ? result.message
+            : `上传封面失败：${result.detail}`,
+      );
+      return;
+    }
+    setCovers((prev) =>
+      prev.some((item) => item.path === result.cover.path) ? prev : [...prev, result.cover],
+    );
+    setPublicationMetadata({ coverPath: result.cover.path });
+    setCoverPreviewError(false);
+    refreshCovers();
+  };
+
+  useEffect(() => {
+    setCoverPreviewError(false);
+  }, [publicationMetadata.coverPath, projectId]);
 
   useEffect(() => {
     void load(projectId);
@@ -127,6 +188,13 @@ export function DeliveryPanel({
     return () => { cancelled = true; };
   }, [projectId]);
 
+  const selectedWords = wordCount
+    ? selectedChapterIds.length > 0
+      ? wordCount.chapters
+          .filter((chapter) => selectedChapterIds.includes(chapter.chapter_id))
+          .reduce((sum, chapter) => sum + chapter.words, 0)
+      : wordCount.total.words
+    : null;
   const blocked = preview !== null && preview !== undefined && preview.status !== 'ready';
   const pendingProposalWarning = preview?.warnings?.find((warning) => warning.code === 'pending_proposals');
   const issueGroups = new Map<string, DeliveryIssue[]>();
@@ -170,46 +238,69 @@ export function DeliveryPanel({
           triggerClassName="h-8! rounded-control! border-0! bg-field! pl-3! pr-2! font-mono! text-meta! text-ink!"
         />
         {chapters.length > 1 ? (
-          <details className="relative shrink-0" data-testid="delivery-chapter-scope">
-            <summary className="cursor-pointer list-none rounded-control bg-field px-2 py-1 text-meta text-ink-2">
+          <div className="relative shrink-0" data-testid="delivery-chapter-scope">
+            <button
+              ref={scopeTriggerRef}
+              type="button"
+              aria-expanded={scopeMenuOpen}
+              onClick={() => setScopeMenuOpen((open) => !open)}
+              className="cursor-pointer rounded-control bg-field px-2 py-1 text-meta text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
               {selectedChapterIds.length === 0
                 ? `全部 ${chapters.length} 章`
                 : `已选 ${selectedChapterIds.length} 章`}
-            </summary>
-            <div className="absolute left-0 top-full z-20 mt-1 max-h-64 w-64 overflow-auto rounded-card bg-surface p-2 shadow-overlay">
-              <label className="flex items-center gap-2 px-1 py-1 text-meta text-ink-2">
-                <input
-                  type="checkbox"
-                  checked={selectedChapterIds.length === 0}
-                  onChange={() => {
-                    setSelectedChapterIds([]);
-                    void load(projectId);
-                  }}
-                />
-                全部章节
-              </label>
-              {chapters.map((chapter) => {
-                const checked = selectedChapterIds.includes(chapter.id);
-                return (
-                  <label key={chapter.id} className="flex items-center gap-2 px-1 py-1 text-meta text-ink-2">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => {
-                        const next = checked
-                          ? selectedChapterIds.filter((id) => id !== chapter.id)
-                          : [...selectedChapterIds, chapter.id];
-                        setSelectedChapterIds(next);
-                        void load(projectId);
-                      }}
-                    />
-                    <span className="truncate">{chapter.title || chapter.note_path}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </details>
+            </button>
+            {scopeMenuOpen ? (
+              <div
+                ref={scopeMenuRef}
+                role="menu"
+                className="absolute left-0 top-full z-20 mt-1 max-h-64 w-64 overflow-auto rounded-card border border-line bg-surface p-2 shadow-overlay"
+              >
+                <label className="flex items-center gap-2 px-1 py-1 text-meta text-ink-2">
+                  <input
+                    type="checkbox"
+                    checked={selectedChapterIds.length === 0}
+                    onChange={() => {
+                      setSelectedChapterIds([]);
+                      void load(projectId);
+                    }}
+                  />
+                  全部章节
+                </label>
+                {chapters.map((chapter) => {
+                  const checked = selectedChapterIds.includes(chapter.id);
+                  return (
+                    <label key={chapter.id} className="flex items-center gap-2 px-1 py-1 text-meta text-ink-2">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          const next = checked
+                            ? selectedChapterIds.filter((id) => id !== chapter.id)
+                            : [...selectedChapterIds, chapter.id];
+                          setSelectedChapterIds(next);
+                          void load(projectId);
+                        }}
+                      />
+                      <span className="truncate">{chapter.title || chapter.note_path}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
         ) : null}
+        <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-control bg-field px-2 py-1 text-meta text-ink-2">
+          <input
+            type="checkbox"
+            checked={allowDrafts}
+            onChange={(event) => {
+              setAllowDrafts(event.target.checked);
+              void load(projectId);
+            }}
+          />
+          <span>包含未完结草稿</span>
+        </label>
         <span
           data-testid="delivery-preflight"
           role="status"
@@ -221,10 +312,10 @@ export function DeliveryPanel({
           <span aria-hidden className={cn('size-1.5 rounded-full', blocked ? 'bg-red' : preview?.status === 'ready' ? 'bg-green' : 'bg-ink-3')} />
           {verdictText}
         </span>
-        {wordCount ? (
+        {selectedWords !== null && wordCount ? (
           <span data-testid="delivery-word-count" className="font-mono numeric text-meta text-ink-3">
-            全书 {wordCount.total.words.toLocaleString('zh-CN')} 字
-            {wordCount.target?.words
+            {selectedChapterIds.length > 0 ? '所选' : '全书'} {selectedWords.toLocaleString('zh-CN')} 字
+            {selectedChapterIds.length === 0 && wordCount.target?.words
               ? ` / 目标 ${wordCount.target.words.toLocaleString('zh-CN')} 字（${Math.round((wordCount.total.words / wordCount.target.words) * 100)}%）`
               : ''}
           </span>
@@ -295,16 +386,80 @@ export function DeliveryPanel({
               onChange={(event) => setPublicationMetadata({ description: event.target.value })}
             />
           </label>
-          <label className="grid gap-1 text-meta text-ink-2 sm:col-span-2">
-            <span>封面图路径（项目内相对路径，PNG / JPEG / WebP，≤ 5 MiB）</span>
-            <input
-              aria-label="出版封面路径"
-              className="min-h-8 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink"
-              value={publicationMetadata.coverPath ?? ''}
-              placeholder="例如：assets/cover.png"
-              onChange={(event) => setPublicationMetadata({ coverPath: event.target.value })}
-            />
-          </label>
+          <div className="grid gap-2 sm:col-span-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="grid min-w-0 flex-1 gap-1 text-meta text-ink-2">
+                <span>封面图（项目内 PNG / JPEG / WebP，≤ 5 MiB）</span>
+                <input
+                  aria-label="出版封面路径"
+                  className="min-h-8 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink"
+                  value={publicationMetadata.coverPath ?? ''}
+                  placeholder="例如：assets/cover.png"
+                  onChange={(event) => setPublicationMetadata({ coverPath: event.target.value })}
+                />
+              </label>
+              <label className="grid gap-1 text-meta text-ink-2">
+                <span>从项目图片选择</span>
+                <select
+                  aria-label="选择项目封面图片"
+                  className="min-h-8 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink"
+                  value={covers.some((item) => item.path === publicationMetadata.coverPath) ? (publicationMetadata.coverPath ?? '') : ''}
+                  onChange={(event) => setPublicationMetadata({ coverPath: event.target.value })}
+                >
+                  <option value="">{covers.length ? '请选择图片…' : '暂无可用图片'}</option>
+                  {covers.map((item) => (
+                    <option key={item.path} value={item.path}>
+                      {item.path}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="flex items-end gap-2 self-end">
+                <input
+                  ref={coverFileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="sr-only"
+                  aria-label="上传封面图片文件"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = '';
+                    if (file) void handleCoverUpload(file);
+                  }}
+                />
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={uploadingCover}
+                  onClick={() => coverFileInputRef.current?.click()}
+                >
+                  {uploadingCover ? '上传中…' : '上传封面…'}
+                </Button>
+                <Button size="xs" variant="quiet" onClick={refreshCovers}>刷新图片</Button>
+                {publicationMetadata.coverPath ? (
+                  <Button size="xs" variant="quiet" onClick={() => setPublicationMetadata({ coverPath: '' })}>清除</Button>
+                ) : null}
+              </div>
+            </div>
+            {coverUploadError ? (
+              <p role="alert" className="text-meta text-red">{coverUploadError}</p>
+            ) : null}
+            {publicationMetadata.coverPath?.trim() ? (
+              <div className="flex items-center gap-3">
+                {coverPreviewError ? (
+                  <p role="status" className="text-meta text-orange">无法预览该封面图，请确认路径存在且为有效的 PNG / JPEG / WebP。</p>
+                ) : (
+                  <img
+                    src={deliveryCoverPreviewUrl(projectId, publicationMetadata.coverPath.trim())}
+                    alt="导出封面预览"
+                    className="h-20 w-14 rounded-control border border-line object-cover"
+                    onError={() => setCoverPreviewError(true)}
+                  />
+                )}
+                <span className="truncate font-mono text-meta text-ink-3">{publicationMetadata.coverPath.trim()}</span>
+              </div>
+            ) : null}
+          </div>
         </div>
       </details>
 
@@ -419,7 +574,7 @@ export function DeliveryPanel({
           <h2 className="text-ui font-medium text-ink">交付预览</h2>
           <span className="font-mono text-meta text-ink-3">
             {format} · {preview?.chapterCount ?? 0} 章
-            {wordCount ? ` · ${wordCount.total.words.toLocaleString('zh-CN')} 字` : ''}
+            {selectedWords !== null ? ` · ${selectedWords.toLocaleString('zh-CN')} 字` : ''}
           </span>
         </div>
         {preview?.chapters?.length ? (

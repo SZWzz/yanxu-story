@@ -1098,17 +1098,19 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     await candidateReviewReport.getByRole('button', { name: '查看原文', exact: true }).click();
     const evidenceCandidate = candidateReviewReport.getByRole('region', { name: '修稿候选审阅' });
     await expect(evidenceCandidate).toBeVisible();
-    await expect(evidenceCandidate.getByRole('region', { name: '修稿候选原文' })).toContainText(candidateQuote);
+    await evidenceCandidate.getByRole('tab', { name: '合并后全文预览与微调' }).click();
+    const sourceCandidateEditor = evidenceCandidate.getByRole('textbox', { name: '混合修订正文' });
+    await expect(sourceCandidateEditor).toBeVisible();
+    await expect.poll(async () => sourceCandidateEditor.inputValue()).toContain(candidateQuote);
 
     // 作者先在候选审阅里保存工作副本，再从另一会话按新 hash 发起审稿。
     const authorWorkingCopy = candidateBody.replace(
       candidateQuote,
       `${candidateQuote}\n她把钥匙交给值班人。`,
     );
-    const sourceCandidateEditor = evidenceCandidate.getByRole('textbox', { name: '混合修订正文' });
     await sourceCandidateEditor.fill(authorWorkingCopy);
     await evidenceCandidate.getByRole('button', { name: '保存混合稿' }).click();
-    await expect(evidenceCandidate).toContainText('混合稿已保存；下方预览绑定当前候选 hash 和章节版本。');
+    await expect(evidenceCandidate).toContainText('修改稿已保存，可点击「确认并写入正文」。');
     const savedWorkingCopyResponse = await backend.api.get(
       `/api/story/draft-candidates/${stagedCandidate.id}?project_id=${projectId}`,
     );
@@ -1217,7 +1219,10 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     await confirmedReport.getByRole('button', { name: '查看原文', exact: true }).click();
     const confirmedEvidenceCandidate = confirmedReport.getByRole('region', { name: '修稿候选审阅' });
     await expect(confirmedEvidenceCandidate).toBeVisible();
-    await expect(confirmedEvidenceCandidate.getByRole('region', { name: '修稿候选原文' })).toContainText(candidateQuote);
+    await confirmedEvidenceCandidate.getByRole('tab', { name: '合并后全文预览与微调' }).click();
+    await expect.poll(async () => (
+      confirmedEvidenceCandidate.getByRole('textbox', { name: '混合修订正文' }).inputValue()
+    )).toContain(candidateQuote);
     const issueChoice = confirmedReport.getByRole('checkbox', { name: `纳入修稿：V1 目标-${suffix}` });
     await issueChoice.click();
     await expect(issueChoice).toBeChecked();
@@ -1284,15 +1289,18 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
 
     await confirmedReport.getByRole('button', { name: '打开修稿候选' }).click();
     const revisionCandidateReview = confirmedReport.getByRole('region', { name: '修稿候选审阅' });
-    const revisionMixedEditor = revisionCandidateReview.getByRole('textbox', { name: '混合修订正文' });
     await expect(revisionCandidateReview).toContainText('修稿候选（尚未应用）');
+    await revisionCandidateReview.getByRole('tab', { name: '合并后全文预览与微调' }).click();
+    const revisionMixedEditor = revisionCandidateReview.getByRole('textbox', { name: '混合修订正文' });
     await expect(revisionMixedEditor).toHaveValue(chapterBeforeCandidateReview.content as string);
+    await revisionCandidateReview.getByRole('tab', { name: '逐段审阅' }).click();
     const revisionParagraphChoice = revisionCandidateReview.getByRole('checkbox', { name: /接受修稿/ }).first();
     await revisionParagraphChoice.click();
     await expect(revisionParagraphChoice).toBeChecked();
+    await revisionCandidateReview.getByRole('tab', { name: '合并后全文预览与微调' }).click();
     await expect(revisionMixedEditor).toHaveValue(revisionBody);
     await revisionCandidateReview.getByRole('button', { name: '保存混合稿' }).click();
-    await expect(revisionCandidateReview).toContainText('混合稿已保存；下方预览绑定当前候选 hash 和章节版本。');
+    await expect(revisionCandidateReview).toContainText('修改稿已保存，可点击「确认并写入正文」。');
     const savedRevisionCandidateResponse = await backend.api.get(
       `/api/story/draft-candidates/${revisionCandidateId}?project_id=${projectId}`,
     );

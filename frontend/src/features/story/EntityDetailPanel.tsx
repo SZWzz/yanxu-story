@@ -26,7 +26,6 @@ import { PlaceProfileEditor } from './place-profile/PlaceProfileEditor';
 import { TermProfileEditor } from './term-profile/TermProfileEditor';
 import { ObjectProfileEditor } from './object-profile/ObjectProfileEditor';
 import { getEntityPresentationPolicy, type LegacyEntityManager } from './entity-presentation-policy';
-import { MaterialInformationControl } from './material-library/MaterialInformationControl';
 import { MaterialCandidatePreview } from './material-library/MaterialCandidatePreview';
 import { MaterialFieldsSection } from './material-fields/MaterialFieldsSection';
 import { MaterialReferenceValue } from './material-fields/MaterialReferenceValue';
@@ -188,9 +187,9 @@ export function EntityDetailPanel({
   const cognitionRequest = useRef(0);
   const cognitionPositionRequest = useRef(0);
   const counterpartRequest = useRef(0);
-  const [relationships, setRelationships] = useState<PagedListing<StoryRelationshipRow>>({ kind: 'loading' });
-  const [facts, setFacts] = useState<PagedListing<StoryFactRow>>({ kind: 'loading' });
-  const [cognitions, setCognitions] = useState<Listing<StoryCognitionRow>>({ kind: 'loading' });
+  const [relationships, setRelationships] = useState<PagedListing<StoryRelationshipRow>>({ kind: 'idle' });
+  const [facts, setFacts] = useState<PagedListing<StoryFactRow>>({ kind: 'idle' });
+  const [cognitions, setCognitions] = useState<Listing<StoryCognitionRow>>({ kind: 'idle' });
   const [relationshipPageStart, setRelationshipPageStart] = useState(0);
   /** 候选建议建了字段之后，扩展属性块要重读目录。 */
   const [materialFieldsRefresh, setMaterialFieldsRefresh] = useState(0);
@@ -225,6 +224,25 @@ export function EntityDetailPanel({
   const [graphOpen, setGraphOpen] = useState(false);
   const [detailView, setDetailView] = useState<'profile' | 'story' | 'resources'>('profile');
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [storyMounted, setStoryMounted] = useState(false);
+  const [metaMounted, setMetaMounted] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const [advancedMounted, setAdvancedMounted] = useState(false);
+  const [resourcesMounted, setResourcesMounted] = useState(false);
+  useEffect(() => {
+    setDetailView('profile');
+    setAdvancedOpen(false);
+    setInfoOpen(false);
+    setMetaMounted(false);
+    setStoryMounted(false);
+    setAdvancedMounted(false);
+    setResourcesMounted(false);
+  }, [projectId, entity.id]);
+  useEffect(() => { if (detailView === 'story') setStoryMounted(true); }, [detailView]);
+  useEffect(() => { if (infoOpen) setMetaMounted(true); }, [infoOpen]);
+  useEffect(() => { if (detailView === 'resources') setResourcesMounted(true); }, [detailView]);
+  useEffect(() => { if (advancedOpen) setAdvancedMounted(true); }, [advancedOpen]);
+  const summaryMounted = storyMounted || metaMounted;
   const [editActions, setEditActions] = useState<Partial<Record<MaterialEditTarget, MaterialEditAction>>>({});
   const registerEditAction = useCallback((target: MaterialEditTarget, action: MaterialEditAction) => {
     setEditActions((current) => ({ ...current, [target]: action }));
@@ -232,7 +250,6 @@ export function EntityDetailPanel({
   }, []);
   const [summaryExpanded, setSummaryExpanded] = useState(false);
   useEffect(() => { setSummaryExpanded(false); }, [projectId, entity.id, entity.summary]);
-  useEffect(() => { setDetailView('profile'); }, [projectId, entity.id]);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editRevisionId, setEditRevisionId] = useState(entity.revision_id);
@@ -447,25 +464,19 @@ export function EntityDetailPanel({
   }, [entity.id]);
 
   useEffect(() => {
+    if (!summaryMounted) return;
     let current = true;
-    const cognitionGeneration = ++cognitionRequest.current;
     relationshipRequest.current += 1;
     factRequest.current += 1;
     setRelationships({ kind: 'loading' });
     setFacts({ kind: 'loading' });
-    setCognitions({ kind: 'loading' });
     setRelationshipPageStart(0);
     setFactPageStart(0);
-    setCognitionPageStart(0);
     setActiveRelationshipPhaseId(null);
-    setLoadingMoreCognitions(false);
     setLoadingMoreRelationships(false);
     setLoadingMoreFacts(false);
     setRelationshipPageError(null);
     setFactPageError(null);
-    const cognitionFilter = entity.kind === 'character'
-      ? { knowerEntityId: entity.id }
-      : { recordType: 'entity', recordId: entity.id };
     const needsRelationshipData = presentation.sections.relationshipSummary
       || presentation.sections.relationships || presentation.sections.evidence;
     const needsFactData = presentation.sections.relationshipSummary
@@ -477,10 +488,7 @@ export function EntityDetailPanel({
       needsFactData
         ? fetchFacts(projectId, { entityId: entity.id, limit: 50, offset: 0 })
         : Promise.resolve({ kind: 'ok' as const, facts: [], hasMore: false }),
-      presentation.sections.cognitions
-        ? fetchCognitions(projectId, { ...cognitionFilter, limit: 50, offset: 0 })
-        : Promise.resolve({ kind: 'ok' as const, cognitions: [], hasMore: false }),
-    ]).then(([relationshipResult, factResult, cognitionResult]) => {
+    ]).then(([relationshipResult, factResult]) => {
       if (!current) return;
       setRelationships(
         relationshipResult.kind === 'ok'
@@ -498,7 +506,31 @@ export function EntityDetailPanel({
           }
           : { kind: 'failed', detail: failureText(factResult) },
       );
-      if (cognitionRequest.current !== cognitionGeneration) return;
+    });
+    return () => {
+      current = false;
+      relationshipRequest.current += 1;
+      factRequest.current += 1;
+    };
+  }, [summaryMounted, projectId, entity.id, entity.revision_id, refreshToken,
+    presentation.sections.relationshipSummary, presentation.sections.relationships,
+    presentation.sections.evidence, presentation.sections.facts]);
+
+  useEffect(() => {
+    if (!advancedMounted) return;
+    let current = true;
+    const cognitionGeneration = ++cognitionRequest.current;
+    setCognitions({ kind: 'loading' });
+    setCognitionPageStart(0);
+    setLoadingMoreCognitions(false);
+    const filter = entity.kind === 'character'
+      ? { knowerEntityId: entity.id }
+      : { recordType: 'entity', recordId: entity.id };
+    const loader = presentation.sections.cognitions
+      ? fetchCognitions(projectId, { ...filter, limit: 50, offset: 0 })
+      : Promise.resolve({ kind: 'ok' as const, cognitions: [], hasMore: false });
+    void loader.then((cognitionResult) => {
+      if (!current || cognitionRequest.current !== cognitionGeneration) return;
       setCognitions(
         cognitionResult.kind === 'ok'
           ? { kind: 'ok', rows: cognitionResult.cognitions, hasMore: cognitionResult.hasMore }
@@ -508,12 +540,8 @@ export function EntityDetailPanel({
     return () => {
       current = false;
       if (cognitionRequest.current === cognitionGeneration) cognitionRequest.current += 1;
-      relationshipRequest.current += 1;
-      factRequest.current += 1;
     };
-  }, [projectId, entity.id, entity.kind, entity.revision_id, refreshToken,
-    presentation.sections.relationshipSummary, presentation.sections.relationships,
-    presentation.sections.evidence, presentation.sections.facts, presentation.sections.cognitions]);
+  }, [advancedMounted, projectId, entity.id, entity.kind, entity.revision_id, refreshToken, presentation.sections.cognitions]);
 
   const cognitionFilter = entity.kind === 'character'
     ? { knowerEntityId: entity.id }
@@ -910,6 +938,7 @@ export function EntityDetailPanel({
   }, [relationships, namesById, counterpartNames, projectId]);
 
   useEffect(() => {
+    if (!storyMounted) return;
     let live = true;
     setNeighbours(null);
     void fetchStoryGraph(projectId, { mode: 'focus', focusType: 'entity', focusId: entity.id, depth: 1 }).then(
@@ -925,7 +954,7 @@ export function EntityDetailPanel({
     return () => {
       live = false;
     };
-  }, [projectId, entity.id, refreshToken]);
+  }, [storyMounted, projectId, entity.id, refreshToken]);
 
   useEffect(() => {
     if (cognitionEditorId === null) return;
@@ -968,13 +997,14 @@ export function EntityDetailPanel({
   // 出场章节（2026-11-24 创作者缺失功能 5）：按已登记的证据推断。
   const [appearances, setAppearances] = useState<EntityAppearances | null>(null);
   useEffect(() => {
+    if (!storyMounted) return;
     let cancelled = false;
     setAppearances(null);
     void fetchEntityAppearances(projectId, entity.id).then((result) => {
       if (!cancelled && result.kind === 'ok') setAppearances(result.appearances);
     });
     return () => { cancelled = true; };
-  }, [projectId, entity.id]);
+  }, [storyMounted, projectId, entity.id]);
 
   /** 原文证据汇总：关系与事实两边登记的 evidence 合起来，按"有来源的在前"取最近一条。 */
   const evidenceRows = [
@@ -1038,13 +1068,29 @@ export function EntityDetailPanel({
         </div>
         <div className="min-w-0 @min-[32rem]/detail:pr-40">
           {editing ? (
-            <EntityEditorFields
-              kind={entity.kind}
-              name={draft.name}
-              summary={draft.summary}
-              onNameChange={(name) => setDraft((current) => ({ ...current, name }))}
-              onSummaryChange={(summary) => setDraft((current) => ({ ...current, summary }))}
-            />
+            <div className="space-y-2">
+              <EntityEditorFields
+                kind={entity.kind}
+                name={draft.name}
+                summary={draft.summary}
+                onNameChange={(name) => setDraft((current) => ({ ...current, name }))}
+                onSummaryChange={(summary) => setDraft((current) => ({ ...current, summary }))}
+              />
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  aria-label="保存资料"
+                  disabled={saving || !draft.name.trim()}
+                  onClick={() => void saveEdit()}
+                >
+                  {saving ? '正在保存…' : '保存'}
+                </Button>
+                <Button size="sm" variant="ghost" aria-label="取消编辑" disabled={saving} onClick={cancelEdit}>
+                  取消
+                </Button>
+              </div>
+            </div>
           ) : (
             <>
               <div className="flex flex-wrap items-center gap-2">
@@ -1210,6 +1256,29 @@ export function EntityDetailPanel({
             />
           </div>
         ) : null}
+        {editing && reconcileRequired ? (
+          <section aria-label="资料版本冲突处理" className="mb-3 rounded-chip border border-line-strong bg-surface p-2">
+            <p className="text-ui text-ink-2">保存未确认。草稿仍保留；先读取服务器版本，再明确选择是否用它作为新版本基础。</p>
+            {reconciliation.kind === 'failed' ? <p role="alert" className="mt-1 text-ui text-red">读取失败：{reconciliation.detail}</p> : null}
+            {reconciliation.kind === 'ready' ? (
+              <div className="mt-2 rounded-chip border border-line bg-inset p-2 text-ui">
+                <p>服务器最新版：{reconciliation.entity.summary || '（暂无简介）'}</p>
+                <p className="mt-1">你的草稿：{draft.summary || '（暂无简介）'}</p>
+                <p className="mt-1 text-ink-3">服务器版本号：{reconciliation.entity.revision_id}</p>
+                <Button size="sm" className="mt-2" onClick={rebaseDraft}>保留草稿并基于最新版继续</Button>
+              </div>
+            ) : null}
+            <Button
+              size="sm"
+              variant="ghost"
+              className="mt-2"
+              disabled={reconciliation.kind === 'loading'}
+              onClick={() => void readLatest()}
+            >
+              {reconciliation.kind === 'loading' ? '正在读取…' : '读取服务器最新版'}
+            </Button>
+          </section>
+        ) : null}
       {/* Keep both views mounted so switching never discards an author's draft. */}
       <div id={`entity-profile-${entity.id}`} hidden={detailView !== 'profile'} className="material-dossier-profile">
         {materialFieldsSection}
@@ -1258,29 +1327,6 @@ export function EntityDetailPanel({
                 {legacyManagerActionLabel}
               </Button>
             ) : null}
-          </section>
-        ) : null}
-        {editing && reconcileRequired ? (
-          <section aria-label="资料版本冲突处理" className="rounded-chip border border-line-strong bg-surface p-2">
-            <p className="text-ui text-ink-2">保存未确认。草稿仍保留；先读取服务器版本，再明确选择是否用它作为新版本基础。</p>
-            {reconciliation.kind === 'failed' ? <p role="alert" className="mt-1 text-ui text-red">读取失败：{reconciliation.detail}</p> : null}
-            {reconciliation.kind === 'ready' ? (
-              <div className="mt-2 rounded-chip border border-line bg-inset p-2 text-ui">
-                <p>服务器最新版：{reconciliation.entity.summary || '（暂无简介）'}</p>
-                <p className="mt-1">你的草稿：{draft.summary || '（暂无简介）'}</p>
-                <p className="mt-1 text-ink-3">服务器版本号：{reconciliation.entity.revision_id}</p>
-                <Button size="sm" className="mt-2" onClick={rebaseDraft}>保留草稿并基于最新版继续</Button>
-              </div>
-            ) : null}
-            <Button
-              size="sm"
-              variant="ghost"
-              className="mt-2"
-              disabled={reconciliation.kind === 'loading'}
-              onClick={() => void readLatest()}
-            >
-              {reconciliation.kind === 'loading' ? '正在读取…' : '读取服务器最新版'}
-            </Button>
           </section>
         ) : null}
         {/* 常用设定（Figma 204）：这一条资料自己写着的键值行。没有就不画这一块。 */}
@@ -1738,7 +1784,7 @@ export function EntityDetailPanel({
           <details open={advancedOpen} onToggle={(event) => setAdvancedOpen(event.currentTarget.open)} className="border-t border-line-soft pt-4" data-testid="material-advanced-settings">
             <summary className="cursor-pointer rounded-control py-2 font-medium text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">时点、知情与可见范围</summary>
             <div hidden={!advancedOpen} className="space-y-5">
-        {presentation.sections.timeline && activeRelationshipPhaseId === null ? (
+        {advancedMounted && presentation.sections.timeline && activeRelationshipPhaseId === null ? (
           <EntityTimelineSection
             key={`${projectId}:${entity.id}`}
             projectId={projectId}
@@ -1751,7 +1797,7 @@ export function EntityDetailPanel({
         ) : null}
 
         {/* 详情卡尾部两条只读事实：可见性与披露。判定与名单都来自服务端，这里只画。 */}
-        {presentation.sections.scope && activeRelationshipPhaseId === null ? (
+        {advancedMounted && presentation.sections.scope && activeRelationshipPhaseId === null ? (
           <EntityScopeSections
             projectId={projectId}
             recordType="entity"
@@ -1760,19 +1806,6 @@ export function EntityDetailPanel({
             entityOptions={entityOptions}
             refreshToken={refreshToken}
           />
-        ) : null}
-
-        {/* 下面是可编辑的明细：关联（Figma 204 的「管理」那一侧要落在这里）。
-            摘要在上面，作者的一手操作在这里，两边读的是同一份服务端数据。 */}
-        {presentation.sections.scope ? (
-          <section aria-label="信息范围" className="border-t border-line pt-3">
-            <h3 className="text-ui font-medium text-ink">信息范围</h3>
-            <MaterialInformationControl
-              cognitionCount={cognitions.kind === 'ok' ? cognitions.rows.length : null}
-              disclosureCount={null}
-              modelReadable={null}
-            />
-          </section>
         ) : null}
         {presentation.sections.cognitions && activeRelationshipPhaseId === null ? <section
           aria-label={presentation.profileEditor === 'character' ? '人物认知摘要' : '相关人物认知摘要'}
@@ -1950,7 +1983,7 @@ export function EntityDetailPanel({
           </details>
         ) : null}
       </div>
-      {entity.kind === 'character' ? (
+      {entity.kind === 'character' && resourcesMounted ? (
         <div id={`entity-resources-${entity.id}`} hidden={detailView !== 'resources'} className="space-y-4">
           <EntityResourceLedger projectId={projectId} entityId={entity.id} entityName={entity.name} />
         </div>
@@ -1958,9 +1991,13 @@ export function EntityDetailPanel({
       </div>
       </div>
 
-      {/* 来源、版本与读取状态按需查看；简介编辑的保存动作始终可见。 */}
+      {/* 来源、版本与读取状态按需查看。 */}
       <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-line-soft px-4 py-3 text-meta text-ink-3 md:px-6">
-        <details className="min-w-0 flex-1">
+        <details
+          open={infoOpen}
+          onToggle={(event) => setInfoOpen(event.currentTarget.open)}
+          className="min-w-0 flex-1"
+        >
           <summary className="w-fit cursor-pointer rounded-control text-ui text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">资料信息</summary>
           <div className="mt-2 space-y-1 break-words">
             <p>来源 · {sourcePath || '手工录入'}</p>
@@ -1971,22 +2008,6 @@ export function EntityDetailPanel({
             </p>
           </div>
         </details>
-        {editing ? (
-          <span className="ml-auto flex items-center gap-1">
-            <Button size="sm" variant="ghost" aria-label="取消编辑" disabled={saving} onClick={cancelEdit}>
-              取消
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              aria-label="保存资料"
-              disabled={saving || !draft.name.trim()}
-              onClick={() => void saveEdit()}
-            >
-              {saving ? '正在保存…' : '保存'}
-            </Button>
-          </span>
-        ) : null}
       </footer>
     </aside>
     </MaterialEditActionsContext.Provider>

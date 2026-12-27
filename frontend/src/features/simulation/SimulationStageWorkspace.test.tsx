@@ -440,4 +440,115 @@ describe('CustomAgentDialog', () => {
     expect((capturedBody!['group_policy'] as Record<string, unknown>)['participation_mode']).toBe('mention_only');
     expect((capturedBody!['model_profile'] as Record<string, unknown>)['fallback_policy']).toBe('chain');
   });
+
+  it('binds chapter_id on creation, hydrates paused_actors from server, never fabricates ent_* IDs, and proposes chapter blueprint (W2C-T5)', async () => {
+    let createdPayload: Record<string, unknown> | null = null;
+    let proposedBlueprint = false;
+    const room = {
+      project_id: 'proj-1',
+      group_id: 'sim_ch',
+      title: '绑章推演',
+      room_mode: 'simulation',
+      chapter_id: 'ch_2',
+      topology_kind: 'router',
+      max_rounds: 4,
+      scene_goal: '试探底牌',
+      director_rules: '',
+      preset_id: '',
+      cast: [
+        { actor_id: 'director', role_kind: 'director', name: '导演裁判' },
+        { actor_id: 'lead', role_kind: 'character', name: '林渊', entity_id: '' },
+      ],
+      status: 'active',
+      last_error: '',
+      turn_seq: 1,
+      group_status: 'active',
+      paused_actors: ['lead'],
+    };
+    let rooms: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/story/chapters')) {
+          return jsonResponse({ chapters: [{ id: 'ch_2', title: '第二章 暗潮', note_path: 'chapters/02.md', status: 'draft' }] });
+        }
+        if (url.includes('/entities')) {
+          return jsonResponse({ entities: [{ id: 'ent_real', kind: 'character', name: '林渊', status: 'active' }] });
+        }
+        if (url.endsWith('/simulations/agents')) return jsonResponse({ project_id: 'proj-1', agents: [] });
+        if (url.endsWith('/presets')) return jsonResponse({ project_id: 'proj-1', presets: [] });
+        if (url.endsWith('/simulations') && (!init || !init.method)) {
+          return jsonResponse({ project_id: 'proj-1', rooms });
+        }
+        if (url.endsWith('/simulations') && init?.method === 'POST') {
+          createdPayload = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+          rooms = [room];
+          return jsonResponse(room, 201);
+        }
+        if (url.includes('/sim_ch/events')) {
+          return jsonResponse({
+            project_id: 'proj-1',
+            group_id: 'sim_ch',
+            events: [
+              {
+                key: 'turn:0:lead',
+                revision: 1,
+                actor_id: 'lead',
+                visibility: 'public',
+                created_at: 1,
+                value: { actor_id: 'lead', name: '林渊', role_kind: 'character', round_index: 0, public_text: '我已看穿此局。' },
+              },
+            ],
+          });
+        }
+        if (url.endsWith('/sim_ch/converge/propose-blueprint')) {
+          proposedBlueprint = true;
+          return jsonResponse({ group_id: 'sim_ch', chapter_id: 'ch_2', scene_beats_added: 1, proposal: { id: 'prop_1', scope_key: 'chapter:ch_2', status: 'proposed' } });
+        }
+        if (url.endsWith('/sim_ch/converge')) {
+          return jsonResponse({
+            draft: {
+              status: 'staged_draft',
+              group_id: 'sim_ch',
+              chapter_id: 'ch_2',
+              title: '绑章推演',
+              scene_goal: '试探底牌',
+              summary: 'summary',
+              scene_beats: [{ beat_id: 'b1', beat_kind: 'opening', title: '林渊：我已看穿此局。', active_entity_id: '', subtext: '' }],
+              resource_warnings: [],
+              cognition_hints: [],
+            },
+            prose_prompt: 'prompt',
+          });
+        }
+        if (url.endsWith('/sim_ch')) return jsonResponse(room);
+        return jsonResponse({});
+      }),
+    );
+
+    render(<SimulationStageWorkspace projectId="proj-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: '新建推演室' }));
+    const chapterSelect = await screen.findByLabelText('关联章节');
+    fireEvent.change(chapterSelect, { target: { value: 'ch_2' } });
+    fireEvent.click(screen.getByRole('button', { name: '添加成员' }));
+    fireEvent.change(screen.getByLabelText('成员 2 角色'), { target: { value: 'character' } });
+    // Unbound character refuses submission instead of fabricating a fake ent_* ID
+    fireEvent.click(screen.getByRole('button', { name: '创建并入场' }));
+    expect(await screen.findByText(/必须绑定真实人物设定/)).toBeTruthy();
+    expect(createdPayload).toBeNull();
+    // Bind real character entity and submit
+    fireEvent.change(screen.getByLabelText('成员 2 实体'), { target: { value: 'ent_real' } });
+    fireEvent.click(screen.getByRole('button', { name: '创建并入场' }));
+
+    await waitFor(() => expect(createdPayload).not.toBeNull());
+    expect(createdPayload!['chapter_id']).toBe('ch_2');
+    const sentCast = createdPayload!['cast'] as Array<{ entity_id?: string }>;
+    expect(sentCast[1].entity_id).toBe('ent_real');
+    expect(await screen.findByText('已暂停')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '提炼节拍' }));
+    fireEvent.click(await screen.findByRole('button', { name: '保存为本章蓝图提案' }));
+    await waitFor(() => expect(proposedBlueprint).toBe(true));
+  });
 });

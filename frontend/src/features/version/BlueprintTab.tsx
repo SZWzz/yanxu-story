@@ -11,12 +11,17 @@ import {
   fetchBlueprintRevision,
   restoreBlueprintRevision,
 } from '../blueprint/services';
+import { useBlueprintStore } from '../blueprint/state';
 import type {
   BlueprintChapterSummary,
   BlueprintContent,
   BlueprintRevisionDetail,
   BlueprintRevisionSummary,
 } from '../blueprint/types';
+import { BlueprintProposalDiff } from './BlueprintProposalDiff';
+import { ConfirmRestoreDialog } from './ConfirmRestoreDialog';
+import { fieldLabel } from './diffLabels';
+import { formatStructuredValue } from './VersionDiffView';
 import { SPLIT_LAYOUT, SPLIT_LIST, blueprintWriteErrorText } from './versionShared';
 
 export function BlueprintTab({ projectId }: { projectId: string }) {
@@ -25,27 +30,39 @@ export function BlueprintTab({ projectId }: { projectId: string }) {
   const [revisions, setRevisions] = useState<BlueprintRevisionSummary[]>([]);
   const [selectedRevision, setSelectedRevision] = useState<string | null>(null);
   const [preview, setPreview] = useState<BlueprintRevisionDetail | null>(null);
+  const [currentContent, setCurrentContent] = useState<BlueprintContent | null>(null);
+  const [previewMode, setPreviewMode] = useState<'diff' | 'summary'>('diff');
   const [detail, setDetail] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   useEffect(() => {
     let live = true;
-    // 服务端把 limit 卡在 1..50；传 100 会被 422 拒掉，面板只会显示一句"读取失败"。
-    void fetchBlueprintChapters(projectId, { limit: 50 }).then((result) => {
-      if (!live) return;
-      if (result.kind !== 'ok') {
-        setDetail(
-          result.kind === 'refused'
-            ? result.message
-            : result.kind === 'failed'
-              ? result.detail
-              : '蓝图范围读取失败',
-        );
-        return;
+    // 服务端单页 limit 上限 50；沿游标翻完所有章节以解除 50 章截断。
+    const loadAllScopes = async () => {
+      const collected: BlueprintChapterSummary[] = [];
+      let cursor: string | null = null;
+      for (let page = 0; page < 40; page += 1) {
+        const result = await fetchBlueprintChapters(projectId, { limit: 50, ...(cursor ? { cursor } : {}) });
+        if (!live) return;
+        if (result.kind !== 'ok') {
+          setDetail(
+            result.kind === 'refused'
+              ? result.message
+              : result.kind === 'failed'
+                ? result.detail
+                : '蓝图范围读取失败',
+          );
+          return;
+        }
+        collected.push(...result.value.items);
+        if (!result.value.has_more || !result.value.next_cursor) break;
+        cursor = result.value.next_cursor;
       }
-      setScopes(result.value.items);
-    });
+      if (live) setScopes(collected);
+    };
+    void loadAllScopes();
     return () => {
       live = false;
     };
@@ -72,20 +89,25 @@ export function BlueprintTab({ projectId }: { projectId: string }) {
     setRevisions([]);
     setSelectedRevision(null);
     setPreview(null);
-    void fetchBlueprintHistory(projectId, selectedScope, { limit: 50 }).then((result) => {
+    setCurrentContent(null);
+    void Promise.all([
+      fetchBlueprintHistory(projectId, selectedScope, { limit: 50 }),
+      fetchBlueprintCurrent(projectId, selectedScope),
+    ]).then(([historyResult, currentResult]) => {
       if (!live) return;
-      if (result.kind !== 'ok') {
+      if (currentResult.kind === 'ok') setCurrentContent(currentResult.value.content);
+      if (historyResult.kind !== 'ok') {
         setDetail(
-          result.kind === 'refused'
-            ? result.message
-            : result.kind === 'failed'
-              ? result.detail
+          historyResult.kind === 'refused'
+            ? historyResult.message
+            : historyResult.kind === 'failed'
+              ? historyResult.detail
               : '蓝图版本读取失败',
         );
         return;
       }
-      setRevisions(result.value.items);
-      if (result.value.items.length > 0) setSelectedRevision(result.value.items[0].id);
+      setRevisions(historyResult.value.items);
+      if (historyResult.value.items.length > 0) setSelectedRevision(historyResult.value.items[0].id);
     });
     return () => {
       live = false;
@@ -115,6 +137,7 @@ export function BlueprintTab({ projectId }: { projectId: string }) {
     const current = await fetchBlueprintCurrent(projectId, selectedScope);
     if (current.kind !== 'ok') {
       setRestoring(false);
+      setConfirmOpen(false);
       setNotice(current.kind === 'failed' ? current.detail : '读不到当前蓝图');
       return;
     }
@@ -125,12 +148,18 @@ export function BlueprintTab({ projectId }: { projectId: string }) {
       operation_id: newOperationId(),
     });
     setRestoring(false);
+    setConfirmOpen(false);
     if (result.kind !== 'ok') {
       setNotice(blueprintWriteErrorText(result, '恢复没有完成'));
       return;
     }
     setNotice('已按这一版新增一个采用版本。');
     await loadHistory();
+    const bpState = useBlueprintStore.getState();
+    void bpState.loadCurrent(projectId, selectedScope);
+    if (bpState.projectId === projectId) {
+      void bpState.loadChapters(projectId, null);
+    }
   }, [preview, projectId, selectedScope, loadHistory]);
 
   const scopeLabel = (scopeKey: string) => {
@@ -219,8 +248,34 @@ export function BlueprintTab({ projectId }: { projectId: string }) {
           {revisions.length === 0 ? <p className="text-ui text-ink-3">这个范围还没有采用版本。</p> : null}
         </div>
         {preview ? (
-          <div className="mt-3 max-h-56 overflow-auto rounded-card bg-inset px-3 py-2.5 text-ui leading-relaxed text-ink-2">
-            <BlueprintPreview content={preview.content} />
+          <div className="mt-3 space-y-2">
+            {currentContent ? (
+              <div className="flex items-center gap-1" role="group" aria-label="蓝图预览模式">
+                <Button
+                  size="xs"
+                  variant={previewMode === 'diff' ? 'primary' : 'quiet'}
+                  aria-pressed={previewMode === 'diff'}
+                  onClick={() => setPreviewMode('diff')}
+                >
+                  与当前对比
+                </Button>
+                <Button
+                  size="xs"
+                  variant={previewMode === 'summary' ? 'primary' : 'quiet'}
+                  aria-pressed={previewMode === 'summary'}
+                  onClick={() => setPreviewMode('summary')}
+                >
+                  结构化内容
+                </Button>
+              </div>
+            ) : null}
+            <div className="max-h-72 overflow-auto rounded-card bg-inset px-3 py-2.5 text-ui leading-relaxed text-ink-2">
+              {currentContent && previewMode === 'diff' ? (
+                <BlueprintProposalDiff before={currentContent} after={preview.content} />
+              ) : (
+                <BlueprintPreview content={preview.content} />
+              )}
+            </div>
           </div>
         ) : null}
         <div className="flex flex-wrap items-center gap-3 pt-4">
@@ -228,7 +283,7 @@ export function BlueprintTab({ projectId }: { projectId: string }) {
             size="sm"
             variant="secondary"
             disabled={restoring || !preview}
-            onClick={() => void restore()}
+            onClick={() => setConfirmOpen(true)}
           >
             {restoring ? '正在恢复…' : '恢复这一版'}
           </Button>
@@ -236,13 +291,30 @@ export function BlueprintTab({ projectId }: { projectId: string }) {
             按这一版内容新增一个采用版本；当前这一版不会丢。
           </span>
         </div>
+        <ConfirmRestoreDialog
+          open={confirmOpen}
+          title="确认恢复蓝图版本"
+          targetLabel={
+            preview
+              ? `${scopeLabel(selectedScope)} · ${localDateTime(preview.adopted_at || preview.created_at)}（${preview.id.slice(-8)}）`
+              : scopeLabel(selectedScope)
+          }
+          impact="将基于所选历史版本内容新增一个当前采用版本，覆盖当前蓝图工作面显示的已采用内容；旧采用版本仍保留在历史中。"
+          confirmLabel="确认恢复蓝图"
+          busy={restoring}
+          onCancel={() => setConfirmOpen(false)}
+          onConfirm={() => {
+            void restore();
+          }}
+        />
       </div>
     </div>
   );
 }
 
 function BlueprintPreview({ content }: { content: BlueprintContent }) {
-  const entries = Object.entries(content ?? {}).filter(([, value]) => {
+  const entries = Object.entries(content ?? {}).filter(([key, value]) => {
+    if (key === 'kind') return false;
     if (value === null || value === undefined || value === '') return false;
     if (Array.isArray(value)) return value.length > 0;
     return true;
@@ -250,10 +322,10 @@ function BlueprintPreview({ content }: { content: BlueprintContent }) {
   if (entries.length === 0) return <p className="text-ink-3">这一版是空的。</p>;
   return (
     <>
-      {entries.slice(0, 12).map(([key, value]) => (
+      {entries.slice(0, 20).map(([key, value]) => (
         <p key={key} className="mb-1 last:mb-0">
-          <span className="text-ink-3">{key}：</span>
-          {typeof value === 'string' ? value : JSON.stringify(value)}
+          <span className="text-ink-3">{fieldLabel(key)}：</span>
+          {formatStructuredValue(value)}
         </p>
       ))}
     </>

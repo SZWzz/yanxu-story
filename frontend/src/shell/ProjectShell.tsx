@@ -1633,6 +1633,7 @@ export function ProjectShell({
                   projectId={projectId}
                   projectName={config.name}
                   onClose={closeSettings}
+                  onSwitchProject={onSwitchProject}
                   onNavigateSection={(section) => {
                     closeSettings();
                     activateWorkspace(section);
@@ -1654,6 +1655,7 @@ export function ProjectShell({
                   projectId={projectId}
                   onClose={closeVersion}
                   onOpenBlueprint={openBlueprintAt}
+                  onSelectTask={(id) => { closeVersion(); selectTask(id); }}
                   initialTab={versionTab}
                   initialProposalsView={versionProposalsView}
                   onContinueWorkflow={(prompt) => {

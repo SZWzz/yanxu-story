@@ -11,7 +11,7 @@
 
 const childProcess = require('node:child_process');
 const path = require('node:path');
-const { LOOPBACK_HOST, findFreePort, originFor, waitForHealthy } = require('./ports');
+const { LOOPBACK_HOST, findPreferredFreePort, originFor, waitForHealthy } = require('./ports');
 
 const STDERR_LIMIT = 8192;
 const PORT_CONFLICT_PATTERN = /address already in use|eaddrinuse|only one usage of each socket address/i;
@@ -33,7 +33,7 @@ class SidecarError extends Error {
 class SidecarSupervisor {
   constructor(options = {}) {
     this._spawn = options.spawn || childProcess.spawn;
-    this._findFreePort = options.findFreePort || findFreePort;
+    this._findFreePort = options.findFreePort || findPreferredFreePort;
     this._waitForHealthy = options.waitForHealthy || waitForHealthy;
     this._sleep = options.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this._logger = options.logger || (() => {});

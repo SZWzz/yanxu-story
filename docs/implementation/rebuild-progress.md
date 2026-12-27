@@ -1,3 +1,10 @@
+## 2026-12-27 0.6.4a2 全量修复与验收
+
+- 按 `fix_plan_for_helium.md` 完成 56 项评审修复：交付封面 `notes_root` 隔离/上传与出版信息持久化、本地 RAG 运行设置与释放全部内存、章节摘要批量草案、存稿导入/项目导出/打印分享、编辑器专业能力、版本管理与推演剧场/分支沙盒、时间模型与资料、备份恢复闭环、桌面更新器清理与稳定端口池、AI 协作与去工程化/信息架构等；详见 `CHANGELOG.md` 的 `0.6.4a2` 条目。
+- 本轮收口：修复 ruff F541；`git add -A` 纳入 37 个未跟踪源/测试文件使 Dockerfile COPY 守卫通过；修复 PromptBar 在受控 fill/IME 后 `selectionStart` 仍为 0 时丢失 `/` 触发（`cursorAfterComposerInput` + 回归测试）；修复侧栏 1024px 响应式竞态；将 Composer 顶层常量/类型/懒加载组件抽到 `composerSupport.ts`，Composer 2580 行回到 2584 上限内；新增认证开启下分享/导入入口同源 CSRF 回归；新增 stop-all 刷新状态并停止轮询回归；浏览器 helper 改为输入命令标签后键盘选择，避免异步列表重排导致 mousedown/mouseup 落在不同节点；agent-runtime 等待新会话创建完成与输入框可编辑；更新 CHANGELOG、README 版本、用户指南（记忆命名/蓝图保存并采用）、计划索引与本进度。
+- 验证（当前 worktree，未提交前实跑）：`ruff check backend` 通过；`pytest -q` 6382 passed / 33 skipped；`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard` clean（6382 passed / 33 skipped）；`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend test` 2511 passed；`npm --prefix frontend run build` 通过（370 文件 map 检查）；`npm --prefix desktop test` 129 passed；`npm --prefix frontend run test:browser` 393 passed；`scripts/docs_anchor_check.py` exit 0；`scripts/p02_mutation_proof.py --check-anchors` exit 0（301 条，0 问题）；`tests/test_release_paths.py` 23 passed；`scripts/bump_version.py --check` OK；`git diff --check` / `git diff --cached --check` 通过。
+- 环境边界：真实 Provider 调用未执行（按约定使用本机 stub）；桌面安装包未重新构建/签名；`0.6.4a2` 仍为开发中版本。
+
 ## 2026-12-26 0.6.3 正式版发布准备
 
 - 版本号从预发布 `0.6.3a2` / npm `0.6.3-a2` 收口到正式版 `0.6.3`：同步根 `VERSION`、桌面/前端 `package.json` 与两份 lock；`.github/workflows/desktop-installers.yml` 的默认 `version` 保持 `0.6.3`，默认草稿标签仍为 `internal-0.6.3`（内测构建通道）；正式版用 `release_kind=stable` + `release_tag=v0.6.3` 生成草稿 Release（不带 `--prerelease`）。

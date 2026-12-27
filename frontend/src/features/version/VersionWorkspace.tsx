@@ -32,6 +32,7 @@ export function VersionWorkspace({
   projectId,
   onClose,
   onOpenBlueprint,
+  onSelectTask,
   onContinueWorkflow,
   initialTab = 'canon',
   initialProposalsView = 'proposals',
@@ -40,6 +41,7 @@ export function VersionWorkspace({
   onClose: () => void;
   /** 「以此提案编辑」：把提案复制成工作副本，再跳到蓝图工作区。 */
   onOpenBlueprint?: (scopeKey: string) => void;
+  onSelectTask?: (sessionId: string) => void;
   onContinueWorkflow?: (prompt: string) => void;
   initialTab?: Tab;
   initialProposalsView?: 'proposals' | 'workflows';
@@ -109,6 +111,7 @@ export function VersionWorkspace({
           <ProposalsTab
             projectId={projectId}
             onOpenBlueprint={onOpenBlueprint}
+            onSelectTask={onSelectTask}
             initialView={initialProposalsView}
             onContinueWorkflow={onContinueWorkflow}
           />

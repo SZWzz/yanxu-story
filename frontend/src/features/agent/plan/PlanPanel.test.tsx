@@ -65,3 +65,52 @@ it('已启用但没有计划时也保持普通对话整洁，显式命令才打�
   fireEvent.click(screen.getByRole('button', { name: '取消' }));
   expect(screen.queryByTestId('plan-panel')).toBeNull();
 });
+
+it('ArtifactViewer 展开后点击收起产物不重发请求，且请求携带同源凭证', async () => {
+  vi.mocked(plans.readPlanSteps).mockResolvedValue([
+    { step_id: 's1', title: '读灯塔资料', depends_on: [], state: 'accepted', artifact_id: 'art_1', material_decisions: [] },
+  ] as never);
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(JSON.stringify({ content: '待审摘要正文' }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  );
+  render(<PlanPanel projectId="alpha" sessionId="session1" />);
+  const viewBtn = await screen.findByRole('button', { name: '查看待审产物' });
+  fireEvent.click(viewBtn);
+  expect(await screen.findByText('待审摘要正文')).toBeTruthy();
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  expect(fetchSpy.mock.calls[0]?.[1]?.credentials).toBe('same-origin');
+
+  fireEvent.click(screen.getByRole('button', { name: '收起产物' }));
+  expect(screen.queryByText('待审摘要正文')).toBeNull();
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button', { name: '查看待审产物' })).toBeTruthy();
+  fetchSpy.mockRestore();
+});
+
+it('默认折叠已完成、已取消和失败的历史计划，仅保持进行中或最新计划展开', async () => {
+  vi.mocked(plans.listPlans).mockResolvedValue([
+    { plan_id: 'plan-active' },
+    { plan_id: 'plan-done' },
+  ] as never);
+  vi.mocked(plans.readPlan).mockImplementation(async (_p, id) => (id === 'plan-active'
+    ? {
+      plan_id: 'plan-active', title: '当前计划', goal: '继续推进', revision: 1, status: 'executing', approvals: [],
+      steps: [{ step_id: 's1', title: '活跃步骤', instruction: 'do it', depends_on: [], acceptance: [] }],
+    }
+    : {
+      plan_id: 'plan-done', title: '历史已完成计划', goal: '旧目标', revision: 1, status: 'completed', approvals: [],
+      steps: [{ step_id: 's2', title: '旧步骤', instruction: 'done', depends_on: [], acceptance: [] }],
+    }) as never);
+  vi.mocked(plans.readPlanSteps).mockImplementation(async (_p, id) => (id === 'plan-active'
+    ? [{ step_id: 's1', title: '活跃步骤', depends_on: [], state: 'ready', material_decisions: [] }]
+    : [{ step_id: 's2', title: '旧步骤', depends_on: [], state: 'accepted', material_decisions: [] }]) as never);
+
+  render(<PlanPanel projectId="alpha" sessionId="session1" />);
+  expect(await screen.findByText('当前计划')).toBeTruthy();
+  expect(screen.getByText('1. 活跃步骤')).toBeTruthy();
+  expect(screen.getByText('历史已完成计划')).toBeTruthy();
+  expect(screen.queryByText('1. 旧步骤')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: /展开.*历史已完成计划/ }));
+  expect(await screen.findByText('1. 旧步骤')).toBeTruthy();
+});

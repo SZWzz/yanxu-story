@@ -290,4 +290,30 @@ describe('agent stream wiring', () => {
     act(() => calls[0].onEvent({ sequence: 1, type: 'run_queued', turn_id: 't1', payload: {} }));
     expect(useAgentStore.getState().streams.s1?.projection.lastSequence).toBe(1);
   });
+
+  it('does not open an SSE stream when openSession fails or returns unauthorized (W2D-T5)', async () => {
+    vi.mocked(fetchTimeline).mockResolvedValueOnce({ kind: 'unauthorized' } as never);
+    await mount('s-unauth');
+    expect(calls).toHaveLength(0);
+    expect(useAgentStore.getState().streams['s-unauth']?.status).toBe('unauthorized');
+
+    vi.mocked(fetchTimeline).mockResolvedValueOnce({ kind: 'failed', detail: 'boom' } as never);
+    await mount('s-fail');
+    expect(calls).toHaveLength(0);
+    expect(useAgentStore.getState().streams['s-fail']?.status).toBe('failed');
+  });
+
+  it('lets reconnectNow cancel backoff and reconnect immediately (W2D-T5)', async () => {
+    const { triggerAgentStreamReconnect } = await import('./useAgentStream');
+    await mount();
+    expect(calls).toHaveLength(1);
+    act(() => calls[0].onStatus('retry', 'network'));
+    expect(calls).toHaveLength(1);
+
+    await act(async () => {
+      triggerAgentStreamReconnect('alpha', 's1');
+      await Promise.resolve();
+    });
+    expect(calls).toHaveLength(2);
+  });
 });

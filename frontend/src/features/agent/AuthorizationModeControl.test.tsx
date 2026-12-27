@@ -82,4 +82,26 @@ describe('AuthorizationModeControl', () => {
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
     }
   });
+
+  it('方向键仅移动焦点不自动提交关闭，按 Enter/Space 才确认并关闭', async () => {
+    const onChange = vi.fn();
+    render(<AuthorizationModeControl value="ask" disabled={false} onChange={onChange} />);
+    fireEvent.click(screen.getByRole('button', { name: '授权模式：请求批准' }));
+
+    const menu = await screen.findByRole('dialog', { name: '授权模式' });
+    const askRadio = within(menu).getByRole('radio', { name: '请求批准' });
+    askRadio.focus();
+    fireEvent.keyDown(askRadio, { key: 'ArrowDown' });
+
+    // 仍在菜单中，未误提交或关闭
+    expect(screen.getByRole('dialog', { name: '授权模式' })).toBeTruthy();
+    expect(onChange).not.toHaveBeenCalled();
+
+    const autoRadio = within(menu).getByRole('radio', { name: '帮我批准' });
+    expect(document.activeElement).toBe(autoRadio);
+    fireEvent.keyDown(autoRadio, { key: 'Enter' });
+
+    expect(onChange).toHaveBeenCalledWith('auto');
+    expect(screen.queryByRole('dialog', { name: '授权模式' })).toBeNull();
+  });
 });

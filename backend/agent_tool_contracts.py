@@ -57,6 +57,9 @@ class AgentToolContext:
     # bound to the signed exposure manifest and authorization gateway.
     available_tool_names: frozenset[str] | None = None
     authorization_mode: str = "auto"
+    # Optional upper bound imposed by a custom agent's approval_mode so live
+    # session switches can never escalate beyond what the agent permits.
+    authorization_mode_ceiling: str | None = None
     # ToolLoopGuard stays an opaque host dependency to avoid importing the
     # handler module back into this shared contract module.
     loop_guard: Any | None = None

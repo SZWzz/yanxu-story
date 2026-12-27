@@ -138,3 +138,95 @@ def test_paths_filter_limits_the_scope(tmp_path):
     report = service.replace_all(find="林九", replace="示例人物", dry_run=True, paths=["第一章.md"])
     assert report["total_hits"] == 1
     assert [row["path"] for row in report["files"]] == ["第一章.md"]
+
+
+def test_case_insensitive_by_default_and_case_sensitive_when_enabled(tmp_path):
+    service = make_service(tmp_path, {
+        "第一章.md": "Alice met alice and ALICE.",
+    })
+    insensitive = service.replace_all(find="alice", replace="Bob", dry_run=True)
+    assert insensitive["total_hits"] == 3
+
+    sensitive = service.replace_all(find="alice", replace="Bob", dry_run=True, case_sensitive=True)
+    assert sensitive["total_hits"] == 1
+
+    applied = service.replace_all(find="alice", replace="Bob", dry_run=False, case_sensitive=False)
+    assert applied["replaced_files"] == 1
+    assert (tmp_path / "第一章.md").read_text(encoding="utf-8") == "Bob met Bob and Bob."
+
+
+def test_regex_mode_and_invalid_regex_rejected(tmp_path):
+    service = make_service(tmp_path, {
+        "第一章.md": "第1章 第12章 第3节",
+    })
+    report = service.replace_all(find=r"第(\d+)章", replace=r"卷\1", dry_run=False, use_regex=True)
+    assert report["total_hits"] == 2
+    assert (tmp_path / "第一章.md").read_text(encoding="utf-8") == "卷1 卷12 第3节"
+
+    with pytest.raises(ValueError):
+        service.replace_all(find=r"([unclosed", replace="x", dry_run=True, use_regex=True)
+
+
+def test_literal_replace_does_not_interpret_regex_backslashes(tmp_path):
+    service = make_service(tmp_path, {
+        "第一章.md": "alpha and alpha",
+    })
+    service.replace_all(find="alpha", replace=r"\1", dry_run=False, use_regex=False)
+    assert (tmp_path / "第一章.md").read_text(encoding="utf-8") == r"\1 and \1"
+
+
+def test_include_paths_limits_replacement_to_checked_files(tmp_path):
+    service = make_service(tmp_path, {
+        "第一章.md": "林九在船上。",
+        "第二章.md": "林九走了。",
+        "第三章.md": "林九回来了。",
+    })
+    report = service.replace_all(
+        find="林九",
+        replace="陈默",
+        dry_run=False,
+        include_paths=["第一章.md", "第三章.md"],
+    )
+    assert report["replaced_files"] == 2
+    assert "陈默" in (tmp_path / "第一章.md").read_text(encoding="utf-8")
+    assert "林九" in (tmp_path / "第二章.md").read_text(encoding="utf-8")
+    assert "陈默" in (tmp_path / "第三章.md").read_text(encoding="utf-8")
+
+
+def test_replace_endpoint_forwards_advanced_options(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from backend import main
+    from backend.http.routers.documents import _document_service
+
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(vault))
+    monkeypatch.setitem(main.config["authentication"], "enabled", False)
+    if "identity" in main.config:
+        monkeypatch.setitem(main.config["identity"], "url", "")
+    client = TestClient(main.app)
+    created = client.post("/api/story/projects", json={"project_id": "rep-proj", "name": "替换测试"})
+    assert created.status_code in (200, 201), created.text
+    from pathlib import Path
+    notes_root = Path(main.get_project_notes_dir("rep-proj", create=True))
+    (notes_root / "a.md").write_text("Hero and hero", encoding="utf-8")
+    (notes_root / "b.md").write_text("Hero only", encoding="utf-8")
+    service = _document_service("rep-proj")
+    service.resolve_path("a.md")
+    service.resolve_path("b.md")
+
+    res = client.post(
+        "/api/documents/replace?project_id=rep-proj",
+        json={
+            "find": "hero",
+            "replace": "Sage",
+            "dry_run": False,
+            "case_sensitive": True,
+            "use_regex": False,
+            "include_paths": ["a.md"],
+        },
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["replaced_files"] == 1
+    assert (notes_root / "a.md").read_text(encoding="utf-8") == "Hero and Sage"
+    assert (notes_root / "b.md").read_text(encoding="utf-8") == "Hero only"

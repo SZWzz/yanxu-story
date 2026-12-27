@@ -567,6 +567,7 @@ class StoryStateStore:
                     name TEXT NOT NULL,
                     description TEXT NOT NULL DEFAULT '',
                     is_implicit INTEGER NOT NULL DEFAULT 0,
+                    publication_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -1116,6 +1117,10 @@ class StoryStateStore:
                 connection.execute(
                     "ALTER TABLE projects ADD COLUMN is_implicit INTEGER NOT NULL DEFAULT 0"
                 )
+            if "publication_json" not in project_columns:
+                connection.execute(
+                    "ALTER TABLE projects ADD COLUMN publication_json TEXT NOT NULL DEFAULT '{}'"
+                )
             # A legacy default row was created for API compatibility before the
             # project catalog became an explicit author boundary. Mark it once,
             # preserving all of its story data for the later claim flow.
@@ -1576,8 +1581,19 @@ class StoryStateStore:
     def claim_project(self, *, name: str, description: str='') -> dict[str, Any]:
         return story_project_repository.claim_project(self, name=name, description=description)
 
-    def update_project(self, *, name: str | None=None, description: str | None=None) -> dict[str, Any]:
-        return story_project_repository.update_project(self, name=name, description=description)
+    def update_project(
+        self,
+        *,
+        name: str | None=None,
+        description: str | None=None,
+        publication: Mapping[str, Any] | None=None,
+    ) -> dict[str, Any]:
+        return story_project_repository.update_project(
+            self,
+            name=name,
+            description=description,
+            publication=publication,
+        )
 
     def _project_scoped_tables(self, connection: sqlite3.Connection) -> list[str]:
         """Return current and optional tables that carry project-scoped rows.
@@ -2828,6 +2844,24 @@ class StoryStateStore:
 
     def get_position(self, position_id: str) -> dict[str, Any] | None:
         return story_position_repository.get_position(self, position_id=position_id)
+
+    def update_position(
+        self,
+        position_id: str,
+        *,
+        label: str | None = None,
+        chapter_id: Any = ...,
+        ordinal: Any = ...,
+        calendar_label: str | None = None,
+    ) -> dict[str, Any]:
+        return story_position_repository.update_position(
+            self,
+            position_id=position_id,
+            label=label,
+            chapter_id=chapter_id,
+            ordinal=ordinal,
+            calendar_label=calendar_label,
+        )
 
     def list_positions(self, *, limit: int | None=None, offset: int=0) -> list[dict[str, Any]]:
         return story_position_repository.list_positions(self, limit=limit, offset=offset)

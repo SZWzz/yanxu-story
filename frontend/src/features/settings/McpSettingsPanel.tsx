@@ -5,6 +5,7 @@ import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { ProjectSwitch } from '../../components/forms/ProjectSwitch';
 import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
+import { isDesktopShell } from '../../services/desktop';
 import {
   deleteMcpServer,
   discoverMcpServer,
@@ -135,6 +136,10 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
   const [choices, setChoices] = useState<Record<string, ToolChoice>>({});
   const [bindingEnabled, setBindingEnabled] = useState(true);
   const [secretText, setSecretText] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [jsonImportOpen, setJsonImportOpen] = useState(false);
+  const [jsonImportText, setJsonImportText] = useState('');
+  const desktopShell = isDesktopShell();
 
   const projectEpochRef = useRef(0);
   useEffect(() => {
@@ -253,11 +258,62 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
     await loadBindings();
   };
 
+  const parseJsonImport = () => {
+    setNotice(null);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(jsonImportText);
+    } catch {
+      setNotice({ kind: 'alert', text: 'JSON 格式无效，请检查括号与引号。' });
+      return;
+    }
+    const obj = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : null;
+    const serversMap = obj && obj.mcpServers && typeof obj.mcpServers === 'object' && !Array.isArray(obj.mcpServers)
+      ? obj.mcpServers as Record<string, unknown>
+      : obj;
+    const firstEntry = serversMap ? Object.entries(serversMap)[0] : undefined;
+    if (!firstEntry) {
+      setNotice({ kind: 'alert', text: '未找到有效的 mcpServers 服务配置。' });
+      return;
+    }
+    const [rawId, rawCfg] = firstEntry;
+    const cfg = rawCfg && typeof rawCfg === 'object' && !Array.isArray(rawCfg)
+      ? rawCfg as Record<string, unknown>
+      : {};
+    const isHttp = typeof cfg.url === 'string' && cfg.url.trim().length > 0;
+    const args = Array.isArray(cfg.args) ? cfg.args.map((item) => String(item)) : [];
+    const envObj = cfg.env && typeof cfg.env === 'object' && !Array.isArray(cfg.env)
+      ? Object.fromEntries(Object.entries(cfg.env as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')]))
+      : {};
+    setDiscovery(null);
+    setSecretText('');
+    setJsonImportOpen(false);
+    setJsonImportText('');
+    setEditing({
+      mode: 'create',
+      draft: {
+        ...emptyDraft(),
+        server_id: rawId.trim().slice(0, 64),
+        display_name: rawId.trim(),
+        transport: isHttp ? 'streamable_http' : 'stdio',
+        command: typeof cfg.command === 'string' ? cfg.command : '',
+        args,
+        cwd: typeof cfg.cwd === 'string' ? cfg.cwd : '',
+        env: envObj,
+        url: isHttp ? String(cfg.url).trim() : '',
+      },
+    });
+    setNotice({ kind: 'status', text: `已从 JSON 填入「${rawId}」，请核对后点击「保存设置」。` });
+  };
+
   const removeServer = async (summary: McpServerSummary) => {
     setBusyServer(summary.server_id);
     setNotice(null);
     const result = await deleteMcpServer(summary.server_id, storeRevision);
     setBusyServer('');
+    setConfirmDeleteId(null);
     if (result.kind !== 'ok') {
       setNotice({ kind: 'alert', text: noticeText(result) });
       return;
@@ -360,8 +416,8 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
 
       {dependencyMissing ? (
         <p role="status" data-testid="mcp-dependency-missing" className="mt-2 text-ui text-ink-2">
-          当前部署没有安装可选的 MCP SDK，外部工具暂不可用；本地写作与本地工具不受影响。
-          安装提示：<code>{installHint}</code>
+          当前部署没有安装可选的 MCP 组件，外部工具暂不可用；本地写作与本地工具不受影响。
+          {desktopShell ? '请更新桌面客户端或联系支持。' : <>安装提示：<code>{installHint}</code></>}
         </p>
       ) : null}
       {notice ? (
@@ -376,8 +432,26 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
 
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <Button size="sm" variant="accent" onClick={startCreate}>添加服务</Button>
+        <Button size="sm" variant="secondary" onClick={() => setJsonImportOpen((open) => !open)}>粘贴 JSON 导入</Button>
         <span className="text-meta text-ink-3">凭据仅保存在本机，不会随项目备份导出。</span>
       </div>
+
+      {jsonImportOpen ? (
+        <div className="mt-3 space-y-2 rounded-card border border-line bg-inset/40 p-3">
+          <ProjectTextAreaField
+            label="mcpServers JSON"
+            ariaLabel="mcpServers JSON"
+            value={jsonImportText}
+            onChange={setJsonImportText}
+            rows={5}
+            placeholder='{"mcpServers":{"demo":{"command":"npx","args":["-y","..."]}}}'
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="primary" disabled={!jsonImportText.trim()} onClick={parseJsonImport}>解析并填入</Button>
+            <Button size="sm" variant="quiet" onClick={() => setJsonImportOpen(false)}>取消</Button>
+          </div>
+        </div>
+      ) : null}
 
       {loading ? <p className="mt-3 text-meta text-ink-3">正在读取…</p> : null}
       {!loading && servers.length === 0 ? (
@@ -426,12 +500,34 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
                 </Button>
                 <Button
                   variant="ghost"
-                  onClick={() => void removeServer(server)}
+                  onClick={() => setConfirmDeleteId(server.server_id)}
                   disabled={busyServer === server.server_id}
                 >
                   删除
                 </Button>
               </div>
+              {confirmDeleteId === server.server_id ? (
+                <div role="group" aria-label={`确认删除 ${server.display_name}`} className="mt-2 flex flex-wrap items-center gap-2 rounded-control border border-red/30 bg-red-tint/30 px-3 py-2 text-meta text-ink">
+                  <span>确定删除外部服务「{server.display_name}」吗？相关项目授权将同时撤销。</span>
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    className="text-red"
+                    disabled={busyServer === server.server_id}
+                    onClick={() => void removeServer(server)}
+                  >
+                    确认删除
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="quiet"
+                    disabled={busyServer === server.server_id}
+                    onClick={() => setConfirmDeleteId(null)}
+                  >
+                    取消删除
+                  </Button>
+                </div>
+              ) : null}
             </li>
           );
         })}

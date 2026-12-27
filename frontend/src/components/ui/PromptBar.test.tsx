@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { PromptBar, type PromptBarProps } from './PromptBar';
+import type { ComposerAutocompleteItem } from './ComposerAutocomplete';
 
 function renderBar(overrides: Partial<PromptBarProps> = {}) {
   const props: PromptBarProps = {
@@ -149,6 +150,33 @@ describe('PromptBar', () => {
 
     expect(onAutocompleteSelect).toHaveBeenCalledWith('/', expect.objectContaining({ id: 'continue' }));
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('opens slash suggestions when the input event reports a stale selectionStart of 0', () => {
+    // Playwright fill() (and some paste/IME paths) can dispatch input while the
+    // textarea still reports selectionStart=0 for the freshly inserted text.
+    function Harness() {
+      const [value, setValue] = useState('');
+      return (
+        <PromptBar
+          value={value}
+          onChange={setValue}
+          onSubmit={vi.fn()}
+          contexts={[]}
+          onRemoveContext={vi.fn()}
+          modelSummary={{ label: 'deepseek · deepseek-chat', tone: 'ok' }}
+          onOpenSettings={vi.fn()}
+          autocompleteItems={[{ id: 'target:chapter-details', label: '本章任务详情', group: '目标' }]}
+          slashAutocompleteItems={[{ id: 'target:chapter-details', label: '本章任务详情', group: '目标' }]}
+        />
+      );
+    }
+    render(<Harness />);
+    const box = screen.getByLabelText('创作要求') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: '/', selectionStart: 0, selectionEnd: 0 } });
+    expect(box.value).toBe('/');
+    expect(screen.getByRole('listbox', { name: '命令建议' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /本章任务详情/ })).toBeTruthy();
   });
 
   it('does not let a pending autocomplete caret move overwrite a newer cursor position', () => {
@@ -410,5 +438,40 @@ describe('PromptBar', () => {
     fireEvent.click(screen.getByRole('button', { name: '中止并改发' }));
     expect(onStopAndSend).toHaveBeenCalledTimes(1);
     expect(onStop).not.toHaveBeenCalled();
+  });
+
+  it('skips disabled leading option for activeIndex, supports Tab/Home/End, and scrolls active option into view', () => {
+    const onAutocompleteSelect = vi.fn();
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const autocompleteItems: ComposerAutocompleteItem[] = [
+        { id: 'disabled-first', label: '禁用首项', disabled: true },
+        { id: 'first-enabled', label: '第一可用项' },
+        { id: 'second-enabled', label: '第二可用项' },
+      ];
+      renderBar({
+        value: '/',
+        autocompleteItems,
+        slashAutocompleteItems: autocompleteItems,
+        onAutocompleteSelect,
+      });
+      const box = screen.getByLabelText('创作要求');
+      expect(box.getAttribute('aria-activedescendant')).toBe('composer-autocomplete-option-1');
+      expect(screen.getByRole('option', { name: '第一可用项' }).getAttribute('aria-selected')).toBe('true');
+
+      fireEvent.keyDown(box, { key: 'End' });
+      expect(box.getAttribute('aria-activedescendant')).toBe('composer-autocomplete-option-2');
+      expect(scrollIntoView).toHaveBeenCalled();
+
+      fireEvent.keyDown(box, { key: 'Home' });
+      expect(box.getAttribute('aria-activedescendant')).toBe('composer-autocomplete-option-1');
+
+      fireEvent.keyDown(box, { key: 'Tab' });
+      expect(onAutocompleteSelect).toHaveBeenCalledWith('/', expect.objectContaining({ id: 'first-enabled' }));
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
   });
 });

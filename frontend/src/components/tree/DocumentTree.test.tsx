@@ -487,6 +487,49 @@ describe('content search', () => {
     fireEvent.change(box, { target: { value: '' } });
     await waitFor(() => expect(screen.queryByLabelText('全文匹配')).toBeNull());
   });
+
+  it('decodes HTML entities without leaking raw <mark> tags and handles duplicate line keys (W2A-T7)', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    service.fetchDocumentTree.mockResolvedValue(treeResult(['伏笔.md']));
+    await rendered();
+    service.searchNotes.mockResolvedValue({
+      kind: 'ok',
+      hits: [
+        {
+          name: '伏笔',
+          path: '伏笔.md',
+          folder: '',
+          matches: [
+            { line_number: 2, context: '他说&quot;<mark class="search-highlight">水声</mark>&quot;&amp;风声' },
+            { line_number: 2, context: '又听到<mark class="search-highlight">水声</mark>' },
+          ],
+        },
+      ],
+      hasMore: false,
+    });
+
+    const box = screen.getByRole('searchbox');
+    fireEvent.change(box, { target: { value: '水声' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+
+    const section = await screen.findByLabelText('全文匹配');
+    expect(section.textContent).toContain('他说"水声"&风声');
+    expect(section.textContent).not.toContain('<mark');
+    expect(section.textContent).not.toContain('&quot;');
+    expect(section.textContent).not.toContain('&amp;');
+    expect(section.querySelector('mark')).toBeNull();
+    expect(errorSpy.mock.calls.some((args) => String(args[0]).includes('same key'))).toBe(false);
+    errorSpy.mockRestore();
+  });
+
+  it('shows a clear hint when a 1-character search query is entered (W2A-T7)', async () => {
+    service.fetchDocumentTree.mockResolvedValue(treeResult(['伏笔.md']));
+    await rendered();
+
+    const box = screen.getByRole('searchbox');
+    fireEvent.change(box, { target: { value: '水' } });
+    expect(screen.getByText(/至少输入 2 个字符/)).toBeTruthy();
+  });
 });
 
 describe('menus and project changes', () => {
@@ -624,5 +667,82 @@ describe('tree refresh', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '清空搜索' }));
     expect(screen.queryByRole('button', { name: '清空搜索' })).toBeNull();
+  });
+
+  it('creates a new folder inside the selected folder and enters inline rename (W3B-T4)', async () => {
+    service.fetchDocumentTree.mockResolvedValue({
+      ...treeResult(['章节/第一章.md']),
+      notes: { ...treeResult(['章节/第一章.md']).notes, folders: ['章节'] },
+    });
+    service.createFolder.mockResolvedValue({ kind: 'ok' });
+    render(<DocumentTree projectId="alpha" onOpenDocument={vi.fn()} />);
+    const folderRow = await screen.findByRole('treeitem', { name: /章节/ });
+    fireEvent.click(folderRow);
+
+    service.fetchDocumentTree.mockResolvedValue({
+      ...treeResult(['章节/第一章.md']),
+      notes: { ...treeResult(['章节/第一章.md']).notes, folders: ['章节', '章节/新文件夹'] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '新建文稿或目录' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '新建目录' }));
+
+    await waitFor(() => expect(service.createFolder).toHaveBeenCalledWith('alpha', '章节/新文件夹'));
+    const renameInput = await screen.findByRole('textbox', { name: '新的名称' });
+    expect((renameInput as HTMLInputElement).value).toBe('新文件夹');
+  });
+
+  it('computes unique note names from all entries and auto-expands collapsed folder on create (W3B-T4)', async () => {
+    service.fetchDocumentTree.mockResolvedValue(treeResult(['卷一/未命名文稿.md']));
+    service.createNote.mockResolvedValue({ kind: 'ok' });
+    render(<DocumentTree projectId="alpha" onOpenDocument={vi.fn()} />);
+    const folderRow = await screen.findByRole('treeitem', { name: /卷一/ });
+    // Keep 卷一 collapsed (only select it via store without expanding).
+    useTreeStore.getState().select('卷一');
+    expect(folderRow.getAttribute('aria-expanded')).toBe('false');
+
+    service.fetchDocumentTree.mockResolvedValue(treeResult(['卷一/未命名文稿.md', '卷一/未命名文稿 2.md']));
+    fireEvent.click(screen.getByRole('button', { name: '新建文稿或目录' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '新建文稿' }));
+
+    await waitFor(() => expect(service.createNote).toHaveBeenCalledWith(
+      'alpha', '卷一/未命名文稿 2.md', expect.stringContaining('# 未命名文稿 2'), expect.any(String),
+    ));
+    const input = await screen.findByRole('textbox', { name: '新的名称' });
+    expect((input as HTMLInputElement).value).toBe('未命名文稿 2');
+  });
+
+  it('allows dragging a nested file back to root (W3B-T4)', async () => {
+    service.fetchDocumentTree.mockResolvedValue(treeResult(['卷一/第一章.md']));
+    service.movePath.mockResolvedValue({ kind: 'applied', documentId: 'doc_1', path: '第一章.md', movedChapters: 0 });
+    render(<DocumentTree projectId="alpha" onOpenDocument={vi.fn()} />);
+    const folderRow = await screen.findByRole('treeitem', { name: /卷一/ });
+    fireEvent.click(folderRow);
+    await screen.findByRole('treeitem', { name: /第一章/ });
+
+    const tree = screen.getByRole('tree');
+    fireEvent.drop(tree, {
+      dataTransfer: { getData: () => '卷一/第一章.md' },
+    });
+
+    await waitFor(() => expect(service.movePath).toHaveBeenCalledWith('alpha', '卷一/第一章.md', '第一章.md', expect.any(String)));
+  });
+
+  it('resets rename draft to current entry.name when pressing F2 after an external rename (W3B-T4)', async () => {
+    service.fetchDocumentTree.mockResolvedValue(treeResult(['旧名.md']));
+    render(<DocumentTree projectId="alpha" onOpenDocument={vi.fn()} />);
+    const row = await screen.findByRole('treeitem', { name: /旧名/ });
+    row.focus();
+    fireEvent.keyDown(screen.getByRole('tree'), { key: 'F2' });
+    const firstInput = await screen.findByRole('textbox', { name: '新的名称' });
+    fireEvent.change(firstInput, { target: { value: '半截草稿' } });
+    fireEvent.keyDown(firstInput, { key: 'Escape' });
+
+    service.fetchDocumentTree.mockResolvedValue(treeResult(['新名.md']));
+    await useTreeStore.getState().load('alpha');
+    const updatedRow = await screen.findByRole('treeitem', { name: /新名/ });
+    updatedRow.focus();
+    fireEvent.keyDown(screen.getByRole('tree'), { key: 'F2' });
+    const secondInput = await screen.findByRole('textbox', { name: '新的名称' });
+    expect((secondInput as HTMLInputElement).value).toBe('新名');
   });
 });

@@ -181,6 +181,14 @@ describe('<ChildRuns />', () => {
     await waitFor(() => expect(readResultMock).toHaveBeenCalledWith('alpha', 's1', 't1', 'child-1'));
     await waitFor(() => expect(screen.getByTestId('child-run-full-text').textContent).toContain('完整结论'));
     expect(screen.getByTestId('child-run-full-hash').textContent).toContain('sha256:deadbeef');
+
+    // 点击「收起全文」只在本地收起，不再重复请求服务端。
+    const collapse = screen.getByRole('button', { name: '收起全文' });
+    expect(collapse.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(collapse);
+    expect(screen.queryByTestId('child-run-full-text')).toBeNull();
+    expect(readResultMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: '读取全文' }).getAttribute('aria-expanded')).toBe('false');
   });
 
   it('tells the author what a failure means instead of printing the internal code', () => {

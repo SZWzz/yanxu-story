@@ -14,11 +14,20 @@ import { useArtifactsStore } from '../../state/artifacts';
  */
 
 const RECONNECT_STEPS_MS = [1_000, 2_000, 4_000, 10_000];
+const reconnectHandlers = new Map<string, () => void>();
+
+export function triggerAgentStreamReconnect(projectId: string, sessionId: string): boolean {
+  const handler = reconnectHandlers.get(`${projectId}:${sessionId}`);
+  if (!handler) return false;
+  handler();
+  return true;
+}
 
 export function useAgentStream(projectId: string, sessionId: string | null) {
   const controller = useRef<AbortController | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attempts = useRef(0);
+  const reconnectKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -138,12 +147,27 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
       return recoveryInFlight;
     };
 
+    const reconnectNow = () => {
+      if (cancelled) return;
+      clearTimer();
+      attempts.current = 0;
+      useAgentStore.getState().setStreamStatus(sessionId, 'connecting');
+      void connect();
+    };
+    const key = `${projectId}:${sessionId}`;
+    reconnectKeyRef.current = key;
+    reconnectHandlers.set(key, reconnectNow);
+
     void store.openSession(projectId, sessionId).then(() => {
-      if (!cancelled) void connect();
+      if (cancelled) return;
+      const openStatus = useAgentStore.getState().streams[sessionId]?.status;
+      if (openStatus === 'unauthorized' || openStatus === 'failed') return;
+      void connect();
     });
 
     return () => {
       cancelled = true;
+      if (reconnectHandlers.get(key) === reconnectNow) reconnectHandlers.delete(key);
       streamGeneration += 1;
       clearTimer();
       controller.current?.abort();
@@ -151,4 +175,10 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
       attempts.current = 0;
     };
   }, [projectId, sessionId]);
+
+  return {
+    reconnectNow: () => {
+      if (sessionId) triggerAgentStreamReconnect(projectId, sessionId);
+    },
+  };
 }

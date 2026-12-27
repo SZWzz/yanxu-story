@@ -96,4 +96,33 @@ describe('BookOutlineView', () => {
     expect(await screen.findByText('第二章')).toBeTruthy();
     expect(screen.getByText('第一章')).toBeTruthy();
   });
+
+  it('shows scene beats preview when outline is empty and shows beat count alongside outline', async () => {
+    vi.mocked(fetchBlueprintOutline).mockResolvedValue({
+      kind: 'ok',
+      value: page([
+        chapter({
+          chapter_id: 'ch_beats_only',
+          title: '第三章',
+          scope_key: 'chapter:ch_beats_only',
+          outline: [],
+          scene_beats: [
+            { id: 'sb-1', title: '茶棚试探', beat_kind: 'conflict', subtext: '彼此防备' },
+          ],
+        }),
+        chapter({
+          chapter_id: 'ch_both',
+          title: '第四章',
+          scope_key: 'chapter:ch_both',
+          scene_beats: [
+            { id: 'sb-2', title: '码头交接', beat_kind: 'reveal', subtext: '' },
+          ],
+        }),
+      ]),
+    });
+    render(<BookOutlineView projectId="alpha" onOpenChapter={vi.fn()} />);
+    expect(await screen.findByText(/茶棚试探/)).toBeTruthy();
+    expect(screen.queryByText('本章大纲未填写。')).toBeNull();
+    expect(screen.getAllByText(/1 个场景节拍/)).toHaveLength(2);
+  });
 });

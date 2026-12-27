@@ -79,4 +79,97 @@ describe('跨全书替换', () => {
     fireEvent.change(screen.getByLabelText('替换为'), { target: { value: '林九' } });
     expect(screen.getByRole('button', { name: '预览命中' })).toHaveProperty('disabled', true);
   });
+
+  it('不承诺可在回收区撤销，且修改查找/替换后重置预览禁用替换按钮', async () => {
+    const onReplaced = vi.fn();
+    vi.mocked(replaceInDocuments).mockResolvedValue({
+      kind: 'ok',
+      report: {
+        dry_run: true, find: '林九', replace: '陈默', total_hits: 1,
+        files: [{ path: '第一章.md', document_id: 'd1', hit_count: 1, hits: [{ offset: 0, line: 1, context: '林九' }] }],
+        replaced_files: 0, failed_files: 0, status: 'preview',
+      },
+    });
+    render(<ReplaceDialog projectId="alpha" onClose={vi.fn()} onReplaced={onReplaced} />);
+    const dialog = screen.getByTestId('replace-dialog');
+    expect(dialog.textContent).not.toContain('可在回收区撤销');
+    expect(dialog.textContent).toContain('备份');
+
+    fireEvent.change(screen.getByLabelText('查找'), { target: { value: '林九' } });
+    fireEvent.change(screen.getByLabelText('替换为'), { target: { value: '陈默' } });
+    fireEvent.click(screen.getByRole('button', { name: '预览命中' }));
+    await screen.findByText(/第一章\.md · 1 处/);
+
+    const applyButton = screen.getByRole('button', { name: '全部替换' });
+    expect(applyButton).toHaveProperty('disabled', false);
+
+    fireEvent.change(screen.getByLabelText('替换为'), { target: { value: '陈十' } });
+    expect(applyButton).toHaveProperty('disabled', true);
+  });
+
+  it('支持区分大小写、正则模式、按文件勾选排除与展开全部命中 (W3B-T4)', async () => {
+    vi.mocked(replaceInDocuments).mockResolvedValueOnce({
+      kind: 'ok',
+      report: {
+        dry_run: true, find: '第(\\d+)章', replace: '卷$1', total_hits: 6,
+        files: [
+          {
+            path: '第一章.md', document_id: 'd1', hit_count: 5,
+            hits: [
+              { offset: 0, line: 1, context: '命中 1' },
+              { offset: 10, line: 2, context: '命中 2' },
+              { offset: 20, line: 3, context: '命中 3' },
+              { offset: 30, line: 4, context: '命中 4' },
+              { offset: 40, line: 5, context: '命中 5' },
+            ],
+          },
+          {
+            path: '第二章.md', document_id: 'd2', hit_count: 1,
+            hits: [{ offset: 0, line: 1, context: '第二章命中' }],
+          },
+        ],
+        replaced_files: 0, failed_files: 0, status: 'preview',
+      },
+    });
+    vi.mocked(replaceInDocuments).mockResolvedValueOnce({
+      kind: 'ok',
+      report: {
+        dry_run: false, find: '第(\\d+)章', replace: '卷$1', total_hits: 5,
+        files: [{ path: '第一章.md', document_id: 'd1', hit_count: 5, hits: [] }],
+        replaced_files: 1, failed_files: 0, status: 'ok',
+      },
+    });
+
+    render(<ReplaceDialog projectId="alpha" onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('查找'), { target: { value: '第(\\d+)章' } });
+    fireEvent.change(screen.getByLabelText('替换为'), { target: { value: '卷$1' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: '区分大小写' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '正则模式' }));
+    fireEvent.click(screen.getByRole('button', { name: '预览命中' }));
+
+    await waitFor(() => expect(replaceInDocuments).toHaveBeenCalledWith('alpha', {
+      find: '第(\\d+)章',
+      replace: '卷$1',
+      dryRun: true,
+      caseSensitive: true,
+      useRegex: true,
+    }));
+
+    expect(await screen.findByText(/命中 3/)).toBeTruthy();
+    expect(screen.queryByText(/命中 4/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /展开全部 5 处/ }));
+    expect(screen.getByText(/命中 5/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /第二章\.md/ }));
+    fireEvent.click(screen.getByRole('button', { name: '全部替换' }));
+
+    await waitFor(() => expect(replaceInDocuments).toHaveBeenLastCalledWith('alpha', {
+      find: '第(\\d+)章',
+      replace: '卷$1',
+      dryRun: false,
+      caseSensitive: true,
+      useRegex: true,
+      includePaths: ['第一章.md'],
+    }));
+  });
 });

@@ -12,6 +12,10 @@ export interface WritingPreferences {
   typewriter: boolean;
   /** 聚焦段落：只把光标所在行留亮，其余段落淡化。 */
   focusParagraph: boolean;
+  /** 浏览器拼写检查。默认关闭：中文奇幻专有名词容易满屏红线。 */
+  spellcheck: boolean;
+  /** 轻量 Markdown 格式工具栏（专注模式自动隐藏）。 */
+  showFormatToolbar: boolean;
 }
 
 export const DEFAULT_WRITING_PREFERENCES: WritingPreferences = {
@@ -22,6 +26,8 @@ export const DEFAULT_WRITING_PREFERENCES: WritingPreferences = {
   paragraphGap: 'none',
   typewriter: false,
   focusParagraph: false,
+  spellcheck: false,
+  showFormatToolbar: false,
 };
 const KEY = 'storyide.writing-preferences.v1';
 function validated(raw: unknown): WritingPreferences {
@@ -34,6 +40,8 @@ function validated(raw: unknown): WritingPreferences {
     paragraphGap: value.paragraphGap === 'small' || value.paragraphGap === 'large' ? value.paragraphGap : 'none',
     typewriter: value.typewriter === true,
     focusParagraph: value.focusParagraph === true,
+    spellcheck: value.spellcheck === true,
+    showFormatToolbar: value.showFormatToolbar === true,
   };
 }
 function readStored(): WritingPreferences {

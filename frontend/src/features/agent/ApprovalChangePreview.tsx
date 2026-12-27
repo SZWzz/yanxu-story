@@ -1,15 +1,10 @@
 import { Button } from '../../components/ui/Button';
+import { approvalFieldLabel, formatHumanValue } from '../../lib/authorLabels';
 
-const FIELD_LABELS: Record<string, string> = {
-  content: '正文', summary: '简介', title: '标题', name: '名称', aliases: '别名',
-  status: '状态', metadata: '补充资料', relation_type: '关系类型', description: '说明',
-};
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 function valueText(value: unknown): string {
-  if (value === null) return '（空）';
-  if (typeof value === 'string') return value || '（空）';
-  return JSON.stringify(value) ?? '（空）';
+  return formatHumanValue(value);
 }
 function Excerpt({ text }: { text: string }) {
   return <p className="whitespace-pre-wrap break-words text-ui text-ink-2">{text.slice(0, 2000)}{text.length > 2000 ? <span className="block pt-2 text-meta text-ink-3">此处为节选，请展开完整预览核对。</span> : null}</p>;
@@ -40,7 +35,7 @@ export function ApprovalChangePreview({ preview, target, onOpenTarget }: {
         <summary className="cursor-pointer text-ui font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">查看修改对比（{fields.length} 项）</summary>
         <ol className="mt-3 flex flex-col gap-3" aria-label="逐项修改对比">
           {fields.slice(0, 30).map(field => <li key={field}>
-            <h4 className="mb-2 text-ui font-medium text-ink">{FIELD_LABELS[field] ?? field}</h4>
+            <h4 className="mb-2 text-ui font-medium text-ink">{approvalFieldLabel(field)}</h4>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="min-w-0"><p className="mb-1 text-meta text-ink-3">修改前</p><Excerpt text={Object.hasOwn(before, field) ? valueText(before[field]) : '未提供修改前内容'} /></div>
               <div className="min-w-0"><p className="mb-1 text-meta text-ink-3">修改后</p><Excerpt text={valueText(after[field])} /></div>

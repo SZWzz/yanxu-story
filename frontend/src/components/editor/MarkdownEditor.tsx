@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
-import { Annotation, Compartment, EditorSelection, EditorState, Transaction, type Extension } from '@codemirror/state';
-import { EditorView, highlightActiveLineGutter, lineNumbers, keymap } from '@codemirror/view';
+import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, Transaction, type Extension } from '@codemirror/state';
+import { EditorView, highlightActiveLine, highlightActiveLineGutter, lineNumbers, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
@@ -11,6 +11,7 @@ import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import type { DocumentEdit, EditorEditRequest } from '../../state/documents';
 import { getEditorState, rememberEditorState } from './editorStateCache';
 import { listContinuationKeymap, listIndentKeymap } from './listContinuation';
+import { markdownFormattingKeymap, runMarkdownFormatAction, type MarkdownFormatAction } from './markdownFormatting';
 import { headingDecorations } from './editorDecorations';
 
 export { forgetEditorState, hasEditorState } from './editorStateCache';
@@ -36,6 +37,8 @@ export interface MarkdownEditorProps {
   documentId: string;
   /** Display preference; reconfigured in the existing editor state. */
   showLineNumbers?: boolean;
+  /** When true (e.g. >2MB truncated document), locks editing to prevent data loss. */
+  readOnly?: boolean;
   value: string;
   scrollTop: number;
   /**
@@ -47,8 +50,10 @@ export interface MarkdownEditorProps {
   onSelect: (selection: { start: number; end: number }) => void;
   onScrollTop: (scrollTop: number) => void;
   onSave: () => void;
-  selectionRequest?: { start: number; end: number; token: number } | null;
+  selectionRequest?: { start: number; end: number; line?: number; token: number } | null;
   onSelectionRequestHandled?: (token: number) => void;
+  formatRequest?: { action: MarkdownFormatAction; token: number } | null;
+  onFormatRequestHandled?: (token: number) => void;
   /**
    * A settled promotion's minimal change. Applied only when the buffer still equals
    * `beforeText`; confirmed silently when it already equals `afterText`; anything else is
@@ -155,6 +160,8 @@ const editorTheme = EditorView.theme({
   '&.cm-focus-paragraph .cm-line': { opacity: '0.42', transition: 'opacity 120ms ease-out' },
   '&.cm-focus-paragraph .cm-line.cm-activeLine': { opacity: '1' },
   '&.cm-focus-paragraph .cm-line:hover': { opacity: '0.9' },
+  // 打字机模式：文末留出半屏滚动余量，确保最后一行也能保持居中。
+  '&.cm-typewriter .cm-content': { paddingBottom: '50vh' },
   // 查找替换面板：CodeMirror 默认是一张灰底表单，中文替换时按钮太窄、文字太挤。
   '.cm-panels': {
     backgroundColor: 'var(--color-surface)',
@@ -227,6 +234,14 @@ const editorTheme = EditorView.theme({
 const lineNumbersConfig = new Compartment();
 const callbackConfig = new Compartment();
 const presentationConfig = new Compartment();
+const contentAttrsConfig = new Compartment();
+const readOnlyConfig = new Compartment();
+
+interface EditorSyncState {
+  lastEmittedDoc: string;
+  composingChanged: boolean;
+  isLiveView: (view: EditorView) => boolean;
+}
 
 /** 阅读/写作偏好里影响整块画布的几项，映射成编辑器根节点上的 class。 */
 function presentationExtensions(preferences: MarkdownEditorProps['readingPreferences']): Extension {
@@ -235,10 +250,19 @@ function presentationExtensions(preferences: MarkdownEditorProps['readingPrefere
   if (preferences?.paragraphGap === 'small') classes.push('cm-gap-small');
   if (preferences?.paragraphGap === 'large') classes.push('cm-gap-large');
   if (preferences?.focusParagraph) classes.push('cm-focus-paragraph');
+  if (preferences?.typewriter) classes.push('cm-typewriter');
   return EditorView.editorAttributes.of(classes.length ? { class: classes.join(' ') } : {});
 }
 
-function buildExtensions(handlers: { current: MarkdownEditorProps }): Extension[] {
+function contentAttributesExtension(preferences: MarkdownEditorProps['readingPreferences']): Extension {
+  return EditorView.contentAttributes.of({
+    'aria-label': '文档正文',
+    'aria-multiline': 'true',
+    spellcheck: String(Boolean(preferences?.spellcheck)),
+  });
+}
+
+function buildExtensions(handlers: { current: MarkdownEditorProps }, sync: EditorSyncState): Extension[] {
   return [
     history(),
     // 查找面板的按钮与标签来自 phrases 表；不翻译的话中文界面里会冒出一整块英文。
@@ -260,9 +284,12 @@ function buildExtensions(handlers: { current: MarkdownEditorProps }): Extension[
       'on line': '所在行',
     } as unknown as Record<string, string>),
     search(),
+    highlightActiveLine(),
     markdown({ base: markdownLanguage }),
     lineNumbersConfig.of(handlers.current.showLineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
     presentationConfig.of(presentationExtensions(handlers.current.readingPreferences)),
+    contentAttrsConfig.of(contentAttributesExtension(handlers.current.readingPreferences)),
+    readOnlyConfig.of(EditorState.readOnly.of(Boolean(handlers.current.readOnly))),
     headingDecorations,
     // 中文标点配对：编辑器默认只认 ()[]{} 与英文引号，作者每开一句「都要自己收尾。
     // 这一版 closeBrackets() 不收参数，括号表走语言数据（`closeBrackets` 这一项）。
@@ -278,8 +305,9 @@ function buildExtensions(handlers: { current: MarkdownEditorProps }): Extension[
     editorTheme,
     listContinuationKeymap,
     listIndentKeymap,
+    markdownFormattingKeymap,
     keymap.of([indentWithTab]),
-    callbackConfig.of(buildCallbacks(handlers)),
+    callbackConfig.of(buildCallbacks(handlers, sync)),
   ];
 }
 
@@ -304,7 +332,7 @@ function keepCaretCentered(view: EditorView) {
   }
 }
 
-function buildCallbacks(handlers: { current: MarkdownEditorProps }): Extension[] {
+function buildCallbacks(handlers: { current: MarkdownEditorProps }, sync: EditorSyncState): Extension[] {
   return [
     keymap.of([
       {
@@ -330,17 +358,27 @@ function buildCallbacks(handlers: { current: MarkdownEditorProps }): Extension[]
       const machineWrite = update.transactions.some(
         (transaction) => transaction.annotation(storySyncPromotion) === true,
       );
-      if (update.docChanged && !update.view.composing && !machineWrite) {
-        sink.onChange(update.state.doc.toString(), {
-          changes: update.changes,
-          beforeText: update.startState.doc.toString(),
-          afterText: update.state.doc.toString(),
-          programmatic: update.transactions.some(
-            (transaction) =>
-              transaction.annotation(externalDocumentReplacement) === true
-              || transaction.isUserEvent('external'),
-          ),
-        });
+      if (update.docChanged) {
+        if (machineWrite) {
+          sync.lastEmittedDoc = update.state.doc.toString();
+          sync.composingChanged = false;
+        } else if (update.view.composing) {
+          sync.composingChanged = true;
+        } else {
+          const afterText = update.state.doc.toString();
+          sync.composingChanged = false;
+          sync.lastEmittedDoc = afterText;
+          sink.onChange(afterText, {
+            changes: update.changes,
+            beforeText: update.startState.doc.toString(),
+            afterText,
+            programmatic: update.transactions.some(
+              (transaction) =>
+                transaction.annotation(externalDocumentReplacement) === true
+                || transaction.isUserEvent('external'),
+            ),
+          });
+        }
       }
       if (update.selectionSet) {
         const range = update.state.selection.main;
@@ -352,11 +390,32 @@ function buildCallbacks(handlers: { current: MarkdownEditorProps }): Extension[]
     }),
     EditorView.domEventHandlers({
       scroll: (_event, view) => handlers.current.onScrollTop(view.scrollDOM.scrollTop),
-    }),
-    EditorView.contentAttributes.of({
-      'aria-label': '文档正文',
-      'aria-multiline': 'true',
-      spellcheck: 'true',
+      compositionend: (_event, view) => {
+        queueMicrotask(() => {
+          if (!sync.isLiveView(view)) return;
+          const afterText = view.state.doc.toString();
+          const beforeText = sync.lastEmittedDoc;
+          const hadPending = sync.composingChanged;
+          sync.composingChanged = false;
+          if (!hadPending && afterText === beforeText) return;
+          if (afterText !== beforeText) {
+            sync.lastEmittedDoc = afterText;
+            const changes = ChangeSet.of(
+              [{ from: 0, to: beforeText.length, insert: afterText }],
+              beforeText.length,
+            );
+            handlers.current.onChange(afterText, {
+              changes,
+              beforeText,
+              afterText,
+              programmatic: false,
+            });
+          }
+          if (handlers.current.readingPreferences?.typewriter) {
+            keepCaretCentered(view);
+          }
+        });
+      },
     }),
   ];
 }
@@ -366,11 +425,22 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   const viewRef = useRef<EditorView | null>(null);
   const handlers = useRef(props);
   handlers.current = props;
+  const syncRef = useRef<EditorSyncState | null>(null);
+  if (!syncRef.current) {
+    syncRef.current = {
+      lastEmittedDoc: props.value,
+      composingChanged: false,
+      isLiveView: (view) => viewRef.current === view,
+    };
+  }
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
-      effects: presentationConfig.reconfigure(presentationExtensions(props.readingPreferences)),
+      effects: [
+        presentationConfig.reconfigure(presentationExtensions(props.readingPreferences)),
+        contentAttrsConfig.reconfigure(contentAttributesExtension(props.readingPreferences)),
+      ],
     });
     view.requestMeasure();
   }, [props.readingPreferences]);
@@ -380,9 +450,11 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     const host = hostRef.current;
     if (!host) return;
     const view = new EditorView({
-      state: stateFor(handlers.current, handlers),
+      state: stateFor(handlers.current, handlers, syncRef.current!),
       parent: host,
     });
+    syncRef.current!.lastEmittedDoc = view.state.doc.toString();
+    syncRef.current!.composingChanged = false;
     viewRef.current = view;
     return () => {
       view.destroy();
@@ -394,11 +466,13 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    const state = stateFor(handlers.current, handlers);
+    const state = stateFor(handlers.current, handlers, syncRef.current!);
     if (state !== view.state) {
       view.setState(state);
       view.scrollDOM.scrollTop = handlers.current.scrollTop;
     }
+    syncRef.current!.lastEmittedDoc = view.state.doc.toString();
+    syncRef.current!.composingChanged = false;
     // scrollTop is intentionally left out: restoring the viewport is this effect's
     // job only when the document actually changes.
   }, [documentId]);
@@ -408,6 +482,12 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     if (!view) return;
     view.dispatch({ effects: lineNumbersConfig.reconfigure(props.showLineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []) });
   }, [documentId, props.showLineNumbers]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({ effects: readOnlyConfig.reconfigure(EditorState.readOnly.of(Boolean(props.readOnly))) });
+  }, [documentId, props.readOnly]);
 
   // A settled promotion goes in **before** the external-value effect below, so the
   // minimal change wins: the value effect then sees the document already equal to `value`
@@ -448,12 +528,26 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       annotations: [externalDocumentReplacement.of(true)],
       userEvent: 'external',
     });
+    syncRef.current!.lastEmittedDoc = value;
+    syncRef.current!.composingChanged = false;
   }, [value]);
 
   const { selectionRequest } = props;
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !selectionRequest) return;
+    if (selectionRequest.line !== undefined) {
+      const clamped = Math.max(1, Math.min(Math.floor(selectionRequest.line), view.state.doc.lines));
+      const target = view.state.doc.line(clamped);
+      const selection = EditorSelection.cursor(target.from);
+      view.dispatch({
+        selection,
+        effects: EditorView.scrollIntoView(selection, { y: 'center' }),
+      });
+      view.focus();
+      handlers.current.onSelectionRequestHandled?.(selectionRequest.token);
+      return;
+    }
     const { start, end, token } = selectionRequest;
     if (start < 0 || end < start || end > view.state.doc.length) {
       handlers.current.onSelectionRequestHandled?.(token);
@@ -468,18 +562,34 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     handlers.current.onSelectionRequestHandled?.(token);
   }, [documentId, selectionRequest?.token]);
 
+  const { formatRequest } = props;
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !formatRequest) return;
+    runMarkdownFormatAction(view, formatRequest.action);
+    view.focus();
+    handlers.current.onFormatRequestHandled?.(formatRequest.token);
+  }, [documentId, formatRequest?.token]);
+
   return <div ref={hostRef} id="document-editor" className="min-h-0 flex-1 overflow-hidden text-manuscript" />;
 }
 
-function stateFor(props: MarkdownEditorProps, handlers: { current: MarkdownEditorProps }) {
+function stateFor(props: MarkdownEditorProps, handlers: { current: MarkdownEditorProps }, sync: EditorSyncState) {
   const cached = getEditorState(props.documentId);
   if (cached) {
     // Cached history and selection belong to the document; callbacks belong to the live view.
-    const rebound = cached.update({ effects: callbackConfig.reconfigure(buildCallbacks(handlers)) }).state;
+    const rebound = cached.update({
+      effects: [
+        callbackConfig.reconfigure(buildCallbacks(handlers, sync)),
+        presentationConfig.reconfigure(presentationExtensions(props.readingPreferences)),
+        contentAttrsConfig.reconfigure(contentAttributesExtension(props.readingPreferences)),
+        readOnlyConfig.reconfigure(EditorState.readOnly.of(Boolean(props.readOnly))),
+      ],
+    }).state;
     rememberEditorState(props.documentId, rebound);
     return rebound;
   }
-  const state = EditorState.create({ doc: props.value, extensions: buildExtensions(handlers) });
+  const state = EditorState.create({ doc: props.value, extensions: buildExtensions(handlers, sync) });
   rememberEditorState(props.documentId, state);
   return state;
 }

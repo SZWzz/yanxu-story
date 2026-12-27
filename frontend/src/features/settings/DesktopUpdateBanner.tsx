@@ -38,7 +38,7 @@ export function DesktopUpdateBanner() {
   if (!bridge || !state) return null;
   const visible = state.phase === 'available' || state.phase === 'downloading' || state.phase === 'downloaded';
   if (!visible) return null;
-  if (state.phase === 'available' && state.latestVersion && dismissedVersion === state.latestVersion) return null;
+  if ((state.phase === 'available' || state.phase === 'downloaded') && state.latestVersion && dismissedVersion === state.latestVersion) return null;
 
   const handleOpen = async () => {
     if (!bridge.openDownloadedUpdate) return;
@@ -62,13 +62,13 @@ export function DesktopUpdateBanner() {
               ? `正在下载 ${state.latestVersion ?? ''}`
               : `发现新版本 ${state.latestVersion ?? ''}`}
         </p>
-        {state.phase === 'available' && state.latestVersion ? (
+        {(state.phase === 'available' || state.phase === 'downloaded') && state.latestVersion ? (
           <button
             type="button"
             className="text-meta text-ink-3 hover:text-ink"
             onClick={() => setDismissedVersion(state.latestVersion)}
           >
-            暂不
+            {state.phase === 'downloaded' ? '稍后提醒' : '暂不'}
           </button>
         ) : null}
       </div>

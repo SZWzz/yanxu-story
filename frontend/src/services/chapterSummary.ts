@@ -70,6 +70,99 @@ export async function proposeChapterSummary(
   };
 }
 
+export interface BatchChapterSummaryItem {
+  chapterId: string;
+  title: string;
+  revisionId: string | null;
+  contract?: Record<string, unknown>;
+  status: 'proposed' | 'skipped' | 'failed';
+  summaryDraft?: string;
+  model?: string;
+  provider?: string;
+  charCount?: number;
+  bodyTruncated?: boolean;
+  reason?: string;
+  code?: string;
+  message?: string;
+}
+
+export interface BatchChapterSummaryResponse {
+  items: BatchChapterSummaryItem[];
+  totalProposed: number;
+  totalSkipped: number;
+  totalFailed: number;
+  limit: number;
+  staged: true;
+}
+
+export async function proposeChapterSummariesBatch(
+  projectId: string,
+  options?: { onlyMissing?: boolean; limit?: number; chapterIds?: string[] },
+  signal?: AbortSignal,
+): Promise<ChapterSummaryResult<BatchChapterSummaryResponse>> {
+  const url = `/api/story/chapters/summary/propose-batch?project_id=${encodeURIComponent(projectId)}`;
+  const body: Record<string, unknown> = {
+    only_missing: options?.onlyMissing ?? true,
+    limit: options?.limit ?? 6,
+  };
+  if (options?.chapterIds?.length) body.chapter_ids = options.chapterIds;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      credentials: 'same-origin',
+      signal,
+    });
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') {
+      return { kind: 'failed', code: 'aborted', message: '已取消批量起草。' };
+    }
+    return { kind: 'failed', code: 'network_error', message: err instanceof Error ? err.message : String(err) };
+  }
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (!response.ok) {
+    const parsed = parseErrorPayload(payload, `批量起草失败（HTTP ${response.status}）`);
+    return { kind: 'failed', ...parsed };
+  }
+  const data = (payload ?? {}) as Record<string, unknown>;
+  const rawItems = Array.isArray(data.items) ? data.items : [];
+  const items: BatchChapterSummaryItem[] = rawItems
+    .filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object')
+    .map((row) => ({
+      chapterId: String(row.chapter_id ?? ''),
+      title: String(row.title ?? row.chapter_id ?? ''),
+      revisionId: typeof row.revision_id === 'string' ? row.revision_id : null,
+      contract: row.contract && typeof row.contract === 'object' ? (row.contract as Record<string, unknown>) : undefined,
+      status: row.status === 'proposed' || row.status === 'failed' ? row.status : 'skipped',
+      summaryDraft: typeof row.summary_draft === 'string' ? row.summary_draft : undefined,
+      model: typeof row.model === 'string' ? row.model : undefined,
+      provider: typeof row.provider === 'string' ? row.provider : undefined,
+      charCount: typeof row.char_count === 'number' ? row.char_count : undefined,
+      bodyTruncated: row.body_truncated === true,
+      reason: typeof row.reason === 'string' ? row.reason : undefined,
+      code: typeof row.code === 'string' ? row.code : undefined,
+      message: typeof row.message === 'string' ? row.message : undefined,
+    }));
+  return {
+    kind: 'ok',
+    value: {
+      items,
+      totalProposed: Number(data.total_proposed ?? 0),
+      totalSkipped: Number(data.total_skipped ?? 0),
+      totalFailed: Number(data.total_failed ?? 0),
+      limit: Number(data.limit ?? 6),
+      staged: true,
+    },
+  };
+}
+
 export async function saveChapterSummary(
   projectId: string,
   chapterId: string,

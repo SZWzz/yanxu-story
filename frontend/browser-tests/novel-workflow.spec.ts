@@ -171,6 +171,8 @@ test.describe('T20 §10.1 必跑链路', () => {
 
     // ⑤ 新建任务 + 选「局部重写」+ 发送。会话 id 从这一笔请求上取，不靠"侧栏最新一条"猜。
     await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(对话|创作任务|任务)/ }).click();
+    await expect(page.getByRole('button', { name: '正在创建对话' })).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: '创作要求' })).toBeEditable({ timeout: 30_000 });
     await chooseWorkflow(page, '局部重写');
     await page.getByLabel('创作要求').fill('把这一段改紧一点，只留动作和声音。');
     const sent = page.waitForRequest(

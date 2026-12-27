@@ -222,8 +222,7 @@ test.describe('事实登记（UI-04）', () => {
     await page.getByRole('button', { name: '故事资料' }).click();
     const panel = page.getByTestId('story-panel');
     await expect(panel).toBeVisible();
-    await panel.getByRole('button', { name: '切换资料面' }).click();
-    await panel.getByRole('menuitem', { name: '事实', exact: true }).click();
+    await panel.getByTestId('story-face-bar').getByRole('button', { name: '事实', exact: true }).click();
 
     for (const width of [1440, 390] as const) {
       await page.setViewportSize({ width, height: 900 });

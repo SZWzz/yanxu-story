@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 
 from ...bootstrap.runtime import current_runtime
+from ...project_backup_service import (
+    BackupError,
+    import_project_backup as _import_project_backup,
+    resolve_backup_download_path as _resolve_backup_download_path,
+)
 from ...project_context import notes_dir_for_runtime
 from ...project_service import (
     claim_project as _claim_project,
@@ -91,6 +97,36 @@ async def story_creation_guide_action(project_id: str, data: dict):
         return creation_guide_action(context.story_store, context.notes_root, data)
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
+
+
+@api_router.get("/projects/backups/download", tags=["Story Control"])
+async def download_project_backup(filename: str, project_id: str | None = None):
+    try:
+        path = _resolve_backup_download_path(current_runtime(), project_id, filename)
+    except (StoryStateError, BackupError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="backup file not found")
+    return FileResponse(path, media_type="application/zip", filename=path.name)
+
+
+@api_router.post("/projects/backups/import", tags=["Story Control"])
+async def import_project_backup_route(
+    file: UploadFile = File(...),
+    target_name: str = Form(""),
+    project_id: str | None = None,
+):
+    try:
+        data = await file.read()
+        return _import_project_backup(
+            current_runtime(),
+            project_id,
+            file.filename,
+            data,
+            target_name or None,
+        )
+    except (StoryStateError, BackupError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @api_router.get("/story/projects/{project_id}/creation-guide/operations/{operation_id}", tags=["Story"])

@@ -15,7 +15,12 @@ import {
 
 type ListState =
   | { kind: 'loading' }
-  | { kind: 'ready'; plugins: PluginSummary[] }
+  | {
+      kind: 'ready';
+      plugins: PluginSummary[];
+      sandboxAvailable: boolean;
+      sandboxUnavailableReason: string | null;
+    }
   | { kind: 'unauthorized' }
   | { kind: 'failed'; detail: string };
 
@@ -69,7 +74,14 @@ export function PluginsSettingsPanel() {
     void fetchPlugins(controller.signal)
       .then((result) => {
         if (!live) return;
-        if (result.kind === 'ok') setState({ kind: 'ready', plugins: result.plugins });
+        if (result.kind === 'ok') {
+          setState({
+            kind: 'ready',
+            plugins: result.plugins,
+            sandboxAvailable: result.sandboxAvailable !== false,
+            sandboxUnavailableReason: result.sandboxUnavailableReason ?? null,
+          });
+        }
         else if (result.kind === 'unauthorized') setState({ kind: 'unauthorized' });
         else setState({ kind: 'failed', detail: result.detail });
       })
@@ -155,7 +167,7 @@ export function PluginsSettingsPanel() {
     if (result.kind === 'ok') {
       setState((current) => current.kind === 'ready'
         ? {
-            kind: 'ready',
+            ...current,
             plugins: current.plugins.map((row) => row.id === plugin.id
               ? { ...row, enabled: result.enabled }
               : row),
@@ -197,7 +209,12 @@ export function PluginsSettingsPanel() {
     const result = await installPlugin(review.file, review.inspection.fingerprint, !review.inspection.trusted);
     setInstalling(false);
     if (result.kind === 'ok') {
-      setState({ kind: 'ready', plugins: result.plugins });
+      setState((current) => ({
+        kind: 'ready',
+        plugins: result.plugins,
+        sandboxAvailable: current.kind === 'ready' ? current.sandboxAvailable : true,
+        sandboxUnavailableReason: current.kind === 'ready' ? current.sandboxUnavailableReason : null,
+      }));
       setNotice(`已安装 ${review.inspection.manifest.name}。`);
       setReview(null);
       notifyPluginsChanged();
@@ -217,7 +234,12 @@ export function PluginsSettingsPanel() {
     setPendingId(null);
     setUninstallFor(null);
     if (result.kind === 'ok') {
-      setState({ kind: 'ready', plugins: result.plugins });
+      setState((current) => ({
+        kind: 'ready',
+        plugins: result.plugins,
+        sandboxAvailable: current.kind === 'ready' ? current.sandboxAvailable : true,
+        sandboxUnavailableReason: current.kind === 'ready' ? current.sandboxUnavailableReason : null,
+      }));
       setNotice(`已卸载 ${plugin.name}。`);
       notifyPluginsChanged();
       return;
@@ -251,7 +273,12 @@ export function PluginsSettingsPanel() {
           <Button size="sm" variant="secondary" onClick={() => setMarketOpen((open) => !open)}>
             {marketOpen ? '收起发现' : '发现插件'}
           </Button>
-          <Button size="sm" variant="accent" onClick={() => fileInput.current?.click()}>
+          <Button
+            size="sm"
+            variant="accent"
+            disabled={state.kind === 'ready' && !state.sandboxAvailable}
+            onClick={() => fileInput.current?.click()}
+          >
             安装插件
           </Button>
           <Button
@@ -264,6 +291,16 @@ export function PluginsSettingsPanel() {
           </Button>
         </div>
       </header>
+
+      {state.kind === 'ready' && !state.sandboxAvailable ? (
+        <p
+          role="alert"
+          data-testid="plugin-sandbox-unavailable-banner"
+          className="rounded-card border border-orange/40 bg-orange-tint px-4 py-3 text-ui text-orange"
+        >
+          {state.sandboxUnavailableReason || '当前平台缺少插件隔离沙盒，已禁用插件安装与启用。'}
+        </p>
+      ) : null}
 
       {marketOpen ? (
         <section aria-label="插件市场" data-testid="plugin-market" className="space-y-3 rounded-card border border-line bg-surface px-4 py-3">
@@ -296,7 +333,7 @@ export function PluginsSettingsPanel() {
                     <Button
                       size="sm"
                       variant="accent"
-                      disabled={marketInstalling}
+                      disabled={marketInstalling || (state.kind === 'ready' && !state.sandboxAvailable)}
                       onClick={() => void installFromMarket(plugin, false)}
                     >
                       {plugin.installed ? `更新至 v${marketVersion(plugin)}` : '安装'}
@@ -437,7 +474,7 @@ export function PluginsSettingsPanel() {
                     <Button
                       size="sm"
                       variant={plugin.enabled ? 'secondary' : 'accent'}
-                      disabled={pending || pendingId !== null}
+                      disabled={pending || pendingId !== null || (!plugin.enabled && !state.sandboxAvailable)}
                       aria-label={`${plugin.enabled ? '停用' : '启用'} ${plugin.name}`}
                       onClick={() => void switchPlugin(plugin)}
                     >

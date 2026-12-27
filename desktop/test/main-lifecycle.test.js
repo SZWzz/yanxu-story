@@ -112,8 +112,8 @@ function loadMainHarness(options = {}) {
       setApplicationMenu: (menu) => menuCalls.push({ type: 'set', menu }),
     },
     dialog: {
-      showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
-      showMessageBox: async () => ({ response: 1 }),
+      showOpenDialog: options.showOpenDialog || (async () => ({ canceled: true, filePaths: [] })),
+      showMessageBox: options.showMessageBox || (async () => ({ response: 1 })),
     },
     ipcMain: { handle() {} },
     shell: {
@@ -156,7 +156,7 @@ function loadMainHarness(options = {}) {
       if (name === './workspace') {
         return {
           defaultWorkspaceRoot: () => '/tmp/yanxu-default',
-          inspectWorkspace: (root) => ({ kind: 'ok', root: root || '/tmp/yanxu-default', hadExistingVault: false }),
+          inspectWorkspace: options.inspectWorkspace || ((root) => ({ kind: 'ok', root: root || '/tmp/yanxu-default', hadExistingVault: false })),
         };
       }
       return nativeRequire(name);
@@ -317,4 +317,30 @@ test('wireWindow pops up a native context menu only for editable inputs or non-e
   assert.equal(popups.length, 1);
   assert.equal(popups[0].opts.window, win);
   assert.deepEqual(popups[0].template.map((item) => item.role), ['copy']);
+});
+
+test('switchWorkspace keeps ready serverOrigin and IPC intact when chosen folder is invalid', async () => {
+  const alerts = [];
+  const harness = loadMainHarness({
+    showOpenDialog: async () => ({ canceled: false, filePaths: ['/invalid/readonly'] }),
+    showMessageBox: async (_win, opts) => {
+      alerts.push(opts);
+      return { response: 0 };
+    },
+    inspectWorkspace: () => ({ kind: 'refused', reason: 'not-writable', detail: '目录不可写' }),
+  });
+  harness.context.createWindow();
+  vm.runInContext(
+    "status.phase = 'ready'; status.serverOrigin = 'http://127.0.0.1:47865'; status.port = 47865; status.workspaceRoot = '/tmp/ok';",
+    harness.context,
+  );
+
+  const result = await harness.context.switchWorkspace();
+  assert.equal(result.kind, 'refused');
+  assert.equal(result.reason, 'workspace-not-writable');
+  assert.equal(result.detail, '目录不可写');
+  assert.equal(result.status.phase, 'ready');
+  assert.equal(result.status.serverOrigin, 'http://127.0.0.1:47865');
+  assert.equal(result.status.port, 47865);
+  assert.equal(alerts.length, 1);
 });

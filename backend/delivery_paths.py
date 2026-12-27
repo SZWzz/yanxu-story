@@ -26,6 +26,7 @@ DELIVERY_EXTENSIONS: dict[str, str] = {
     "html": ".html",
     "epub": ".epub",
     "docx": ".docx",
+    "txt": ".txt",
 }
 
 

@@ -25,7 +25,7 @@ beforeEach(() => {
 });
 
 describe('TimeModelPanel', () => {
-  it('keeps calendar convention drafts as editable JSON text and saves parsed settings with the current revision', async () => {
+  it('saves structured key/value conventions and preserves collapsible raw JSON view (W2C-T6)', async () => {
     vi.mocked(saveStoryTimeModel).mockResolvedValue({
       kind: 'ok',
       settings: { ...TIME_MODEL.settings, calendar_name: '新大曜历', revision_id: 'rev_time_2' },
@@ -34,10 +34,12 @@ describe('TimeModelPanel', () => {
     render(<TimeModelPanel projectId="alpha" />);
 
     fireEvent.change(await screen.findByRole('textbox', { name: '历法名称' }), { target: { value: '新大曜历' } });
-    const conventions = screen.getByRole('textbox', { name: '其他时间约定（JSON 对象）' }) as HTMLTextAreaElement;
-    expect(conventions.classList.contains('textarea')).toBe(true);
-    expect(conventions.value).toContain('每三年一次');
-    fireEvent.change(conventions, { target: { value: '{"month_length": 30}' } });
+    expect(screen.getByLabelText('约定值 1')).toHaveProperty('value', '每三年一次');
+
+    fireEvent.click(screen.getByRole('button', { name: '添加时间约定' }));
+    fireEvent.change(screen.getByLabelText('约定键 2'), { target: { value: 'month_length' } });
+    fireEvent.change(screen.getByLabelText('约定值 2'), { target: { value: '30' } });
+    fireEvent.click(screen.getByRole('button', { name: '移除约定 1' }));
     fireEvent.click(screen.getByRole('button', { name: '保存时间约定' }));
 
     await waitFor(() => expect(saveStoryTimeModel).toHaveBeenCalledWith('alpha', {
@@ -49,5 +51,20 @@ describe('TimeModelPanel', () => {
       commit_message: '更新故事时间约定',
     }));
     expect((await screen.findByRole('status')).textContent).toContain('commit_time_1');
+  });
+
+  it('allows manually creating, editing, and reordering story positions (W2C-T6)', async () => {
+    const posA = { id: 'pos_1', project_id: 'alpha', label: '雨夜启程', chapter_id: null, ordinal: 1, calendar_label: '', revision_id: '1', metadata: {}, created_at: '', updated_at: '' };
+    const posB = { id: 'pos_2', project_id: 'alpha', label: '抵达北境', chapter_id: null, ordinal: 2, calendar_label: '', revision_id: '1', metadata: {}, created_at: '', updated_at: '' };
+    vi.mocked(fetchStoryTimeModel).mockResolvedValue({
+      kind: 'ok',
+      timeModel: { ...TIME_MODEL, positions: [posA, posB] },
+    });
+    render(<TimeModelPanel projectId="alpha" />);
+
+    expect(await screen.findByText('雨夜启程')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '新增故事位置' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '下移 雨夜启程' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '编辑 雨夜启程' })).toBeTruthy();
   });
 });

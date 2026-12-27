@@ -104,6 +104,64 @@ def get_position(store: Any, position_id: str) -> dict[str, Any] | None:
             return store._position(connection, position_id)
 
 
+def update_position(
+    store: Any,
+    position_id: str,
+    *,
+    label: str | None = None,
+    chapter_id: Any = ...,
+    ordinal: Any = ...,
+    calendar_label: str | None = None,
+) -> dict[str, Any]:
+        """Update a story position's label, chapter binding, explicit ordinal, or calendar label."""
+        clean_id = store._required_text(position_id, "position_id")
+        now = _now()
+        with store._connect() as connection:
+            current = store._position(connection, clean_id)
+            if current is None:
+                raise StoryStateError("story position not found")
+            next_label = store._required_text(label, "label") if label is not None else current["label"]
+            if chapter_id is ...:
+                next_chapter = current["chapter_id"]
+            elif chapter_id is None or str(chapter_id).strip() == "":
+                next_chapter = None
+            else:
+                next_chapter = store._required_text(chapter_id, "chapter_id")
+                if connection.execute(
+                    "SELECT 1 FROM chapters WHERE id = ? AND project_id = ?",
+                    (next_chapter, store.project_id),
+                ).fetchone() is None:
+                    raise StoryStateError(f"story position chapter reference is not in this project: {next_chapter}")
+            if ordinal is ...:
+                next_ordinal = current["ordinal"]
+            elif ordinal is None or ordinal == "":
+                next_ordinal = None
+            else:
+                try:
+                    next_ordinal = float(ordinal)
+                except (TypeError, ValueError) as exc:
+                    raise StoryStateError("ordinal must be a number or None") from exc
+            next_calendar = (
+                str(calendar_label).strip()
+                if calendar_label is not None
+                else current["calendar_label"]
+            )
+            try:
+                next_rev = str(int(current["revision_id"]) + 1)
+            except (TypeError, ValueError):
+                next_rev = "2"
+            connection.execute(
+                """
+                UPDATE story_positions
+                   SET label = ?, chapter_id = ?, ordinal = ?, calendar_label = ?,
+                       revision_id = ?, updated_at = ?
+                 WHERE id = ? AND project_id = ?
+                """,
+                (next_label, next_chapter, next_ordinal, next_calendar, next_rev, now, clean_id, store.project_id),
+            )
+        return store.get_position(clean_id)  # type: ignore[return-value]
+
+
 def list_positions(store: Any, *, limit: int | None=None, offset: int=0) -> list[dict[str, Any]]:
         window, window_params = _pagination_window(limit, offset)
         with store._connect() as connection:

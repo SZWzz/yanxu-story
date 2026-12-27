@@ -259,9 +259,15 @@ export async function previewDelivery(
   projectId: string,
   format = 'markdown',
   chapterIds?: string[],
+  allowDrafts = false,
 ): Promise<PreviewResult> {
-  const result = chapterIds?.length
-    ? await send('POST', `${BASE}/preview?${projectParam(projectId)}`, { format, chapter_ids: chapterIds })
+  const usePost = Boolean(chapterIds?.length) || allowDrafts;
+  const result = usePost
+    ? await send('POST', `${BASE}/preview?${projectParam(projectId)}`, {
+        format,
+        ...(chapterIds?.length ? { chapter_ids: chapterIds } : {}),
+        ...(allowDrafts ? { allow_drafts: true } : {}),
+      })
     : await send('GET', `${BASE}/preview?${projectParam(projectId, `format=${encodeURIComponent(format)}`)}`);
   if (isTransport(result)) return result;
   if (result.response.status >= 400) return { kind: 'refused', message: reason(result.payload) };
@@ -314,10 +320,12 @@ export async function createDelivery(
   format = 'markdown',
   chapterIds?: string[],
   metadata?: DeliveryPublicationMetadata,
+  allowDrafts = false,
 ): Promise<CreateResult> {
   const payload: Record<string, unknown> = {
     format,
     ...(chapterIds?.length ? { chapter_ids: chapterIds } : {}),
+    ...(allowDrafts ? { allow_drafts: true } : {}),
   };
   if (metadata?.title?.trim()) payload.title = metadata.title.trim();
   if (metadata?.author?.trim()) payload.author = metadata.author.trim();
@@ -432,4 +440,67 @@ export async function saveWordCountTarget(
   if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
   const body = result.payload as { target?: WordCountTarget | null } | null;
   return { kind: 'ok', target: body?.target ?? null };
+}
+
+export interface DeliveryCoverOption {
+  path: string;
+  name: string;
+  sizeBytes: number;
+  mediaType: string;
+}
+
+export async function listDeliveryCovers(
+  projectId: string,
+): Promise<{ kind: 'ok'; covers: DeliveryCoverOption[] } | Failure | Unauthorized> {
+  const result = await send('GET', `/api/story/deliveries/covers?project_id=${encodeURIComponent(projectId)}`);
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const body = result.payload as { covers?: unknown } | null;
+  const rows = Array.isArray(body?.covers) ? body.covers : [];
+  const covers: DeliveryCoverOption[] = rows
+    .filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object' && typeof (row as Record<string, unknown>).path === 'string')
+    .map((row) => ({
+      path: String(row.path),
+      name: typeof row.name === 'string' ? row.name : String(row.path),
+      sizeBytes: typeof row.size_bytes === 'number' ? row.size_bytes : 0,
+      mediaType: typeof row.media_type === 'string' ? row.media_type : 'image/png',
+    }));
+  return { kind: 'ok', covers };
+}
+
+export function deliveryCoverPreviewUrl(projectId: string, coverPath: string): string {
+  return `/api/story/deliveries/cover-preview?project_id=${encodeURIComponent(projectId)}&path=${encodeURIComponent(coverPath)}`;
+}
+
+export async function uploadDeliveryCover(
+  projectId: string,
+  file: File,
+): Promise<{ kind: 'ok'; cover: DeliveryCoverOption } | Refused | Unauthorized | Failure> {
+  const formData = new FormData();
+  formData.append('file', file);
+  let response: Response;
+  try {
+    response = await fetch(`/api/story/deliveries/covers/upload?project_id=${encodeURIComponent(projectId)}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      body: formData,
+    });
+  } catch (error) {
+    if ((error as Error)?.name === 'AbortError') throw error;
+    return { kind: 'failed', detail: 'network' };
+  }
+  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) return { kind: 'refused', message: reason(payload) };
+  const row = recordOf(payload);
+  if (!row || typeof row.path !== 'string') return { kind: 'failed', detail: 'invalid upload response' };
+  return {
+    kind: 'ok',
+    cover: {
+      path: row.path,
+      name: typeof row.name === 'string' ? row.name : row.path,
+      sizeBytes: typeof row.size_bytes === 'number' ? row.size_bytes : 0,
+      mediaType: typeof row.media_type === 'string' ? row.media_type : 'image/png',
+    },
+  };
 }

@@ -650,3 +650,45 @@ describe('sync hold resolution (receipt-first requery)', () => {
     expect(saveDocument).not.toHaveBeenCalled();
   });
 });
+
+describe('conflict recovery and truncated guard (W1-T2 / W1-T3)', () => {
+  it('triggers onConflict immediately on 409 and allows saving again after baseFingerprint rebases', async () => {
+    const onConflict = vi.fn();
+    function ConflictHarness() {
+      useAutosave({ projectId: 'alpha', delayMs: DELAY, enabled: true, onConflict });
+      return null;
+    }
+    open();
+    vi.mocked(saveDocument)
+      .mockResolvedValueOnce({ kind: 'conflict', message: 'stale' })
+      .mockResolvedValueOnce(okSave({ fingerprint: 'fp_3', authorFingerprint: 'fp_3' }));
+
+    render(<ConflictHarness />);
+    act(() => useDocumentsStore.getState().updateDraft('d1', '本地改动'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(DELAY + 10); });
+
+    expect(onConflict).toHaveBeenCalledWith('d1');
+    expect(useDocumentsStore.getState().saveStates.d1.phase).toBe('conflict');
+
+    // Simulate author resolving conflict with a fresh server fingerprint.
+    act(() => {
+      useDocumentsStore.getState().rebaseVersion('d1', 'fp_2');
+      useDocumentsStore.getState().updateDraft('d1', '冲突解决后继续写');
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(DELAY + 10); });
+
+    expect(saveDocument).toHaveBeenCalledTimes(2);
+    expect(saved()[1]).toMatchObject({ expectedFingerprint: 'fp_2', content: '冲突解决后继续写' });
+    expect(useDocumentsStore.getDraft('d1')?.dirty).toBe(false);
+  });
+
+  it('blocks autosave and manual save for truncated documents', async () => {
+    open({ truncated: true });
+    render(<Harness />);
+    act(() => useDocumentsStore.getState().updateDraft('d1', '不应该保存的改动'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(DELAY * 3); });
+
+    expect(saveDocument).not.toHaveBeenCalled();
+    expect(await manualSave('d1')).toEqual({ kind: 'blocked', reason: 'truncated' });
+  });
+});

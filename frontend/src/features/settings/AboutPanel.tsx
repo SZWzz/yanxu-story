@@ -158,7 +158,7 @@ export function AboutPanel() {
           </dd>
         </div>
         <div className="contents">
-          <dt className="text-ink-2">Harness 版本</dt>
+          <dt className="text-ink-2">引擎内核版本</dt>
           <dd data-testid="about-harness-version" className="min-w-0 break-all font-mono text-ink">
             {version.kind === 'loading' ? '正在读取…' : version.kind === 'ready' && version.harnessVersion ? `v${version.harnessVersion.replace(/^[vV]/, '')}` : '暂时无法读取'}
           </dd>

@@ -31,6 +31,9 @@ import { ApprovalItem } from './timeline/ApprovalCard';
 import { APPROVAL_ACTION_LABELS } from './timeline/argLine';
 import { UnknownRecovery } from './timeline/UnknownRecovery';
 import { AnswerBody, AnswerFooter } from './timeline/AnswerCard';
+import { classifyTurnFailure, formatTurnFailureMessage, isProviderConfigFailure } from './timeline/errorClassification';
+import { requestCompressionDialog } from './composerCompressionRequest';
+import { triggerAgentStreamReconnect } from './useAgentStream';
 import { Button } from '../../components/ui/Button';
 import { cn } from '../../lib/utils';
 
@@ -40,22 +43,13 @@ import { cn } from '../../lib/utils';
  * ones that hurt: `provider_unavailable`, `canceled`, `unknown`. An empty answer is
  * never rendered as “the model said nothing”.
  */
-const PROVIDER_RECOVERY_CODES = new Set([
-  'provider_unavailable',
-  'provider_not_configured',
-  'provider_auth',
-  'provider_config_invalid',
-]);
-
 /** 失败卡的可行动作：模型没配好时"再试一次"解决不了问题（UI-08）。 */
 export function isProviderRecoveryFailure(code: string | null | undefined): boolean {
-  const value = String(code ?? '');
-  return PROVIDER_RECOVERY_CODES.has(value) || value.startsWith('provider_');
+  return isProviderConfigFailure(code);
 }
 
 function isConflictFailure(code: string | null | undefined): boolean {
-  const value = String(code ?? '');
-  return value === 'agent_state_conflict' || value === 'agent_preparation_conflict';
+  return classifyTurnFailure(code) === 'conflict';
 }
 
 export function Timeline({
@@ -215,6 +209,15 @@ export function Timeline({
           >
             {statusText}
           </span>
+        ) : null}
+        {stream.status === 'retry' || stream.status === 'failed' ? (
+          <Button
+            size="xs"
+            variant="quiet"
+            onClick={() => triggerAgentStreamReconnect(projectId, sessionId)}
+          >
+            立即重连
+          </Button>
         ) : null}
         {stream.projection.missingFrom !== null && (
           <span role="status" className="text-orange">
@@ -560,17 +563,22 @@ const TurnRow = memo(function TurnRow({
           )}
         >
           <span className="font-medium">{outcomeLabel(turn.outcome)}</span>
-          {turn.errorMessage ? (
-            <span className="min-w-0 flex-1 basis-40 whitespace-pre-wrap break-words">
-              {isProviderRecoveryFailure(turn.errorCode) &&
-              (turn.errorMessage.includes('provider=') || turn.errorMessage.includes('诊断：'))
-                ? '模型服务暂不可用，请检查模型连接后重试。'
-                : turn.errorMessage}
-            </span>
-          ) : null}
+          {(() => {
+            const displayError = formatTurnFailureMessage(turn.errorCode, turn.errorMessage);
+            return displayError ? (
+              <span className="min-w-0 flex-1 basis-40 whitespace-pre-wrap break-words">
+                {displayError}
+              </span>
+            ) : null;
+          })()}
           {turn.attemptCount > 1 ? <span>第 {turn.attemptCount} 次尝试</span> : null}
 
           <span className="ml-auto flex items-center gap-1">
+            {classifyTurnFailure(turn.errorCode) === 'context_overflow' ? (
+              <Button size="xs" variant="secondary" onClick={() => requestCompressionDialog(projectId, sessionId)}>
+                压缩上下文
+              </Button>
+            ) : null}
             {isProviderRecoveryFailure(turn.errorCode) && onOpenSettings ? (
               <Button size="xs" variant="secondary" onClick={onOpenSettings}>
                 配置模型
@@ -786,7 +794,7 @@ function InteractionDetail({
               .slice(1, 4)
               .map((row) => {
                 const name = String(row.tool_name ?? '');
-                const label = APPROVAL_ACTION_LABELS[name] ?? name;
+                const label = APPROVAL_ACTION_LABELS[name] ?? toolDisplayLabel(name);
                 const rowArgs = row.args && typeof row.args === 'object' ? (row.args as Record<string, unknown>) : {};
                 const previewObj = row.preview && typeof row.preview === 'object' ? (row.preview as Record<string, unknown>) : {};
                 const target = typeof rowArgs.path === 'string'

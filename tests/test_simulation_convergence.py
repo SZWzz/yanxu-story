@@ -58,3 +58,22 @@ def test_build_prose_writing_prompt_includes_beats_and_style_rules() -> None:
     assert "茶楼摊牌" in prompt
     assert "试探" in prompt
     assert "伏兵接近" in prompt
+
+
+def test_build_convergence_draft_avoids_crude_28_char_cut() -> None:
+    binding = {
+        "project_id": "proj-1",
+        "group_id": "sim_len",
+        "title": "长廊对质",
+        "chapter_id": "ch-5",
+        "cast": [
+            {"actor_id": "lin", "role_kind": "character", "name": "林渊", "entity_id": "ent_lin"},
+        ],
+    }
+    sentence = "他按住腰间青铜短刃压低声音说昨晚北门守卫连续换了三次暗哨。后面的细节不再展开。"
+    draft = build_convergence_draft(
+        binding=binding,
+        stage_entries=[{"actor_id": "lin", "role_kind": "character", "public_text": sentence}],
+    )
+    beat_title = draft["scene_beats"][0]["title"]
+    assert "连续换了三次暗哨。" in beat_title

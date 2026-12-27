@@ -237,3 +237,57 @@ def test_group_chat_api_and_narrative_guards(tmp_path: Path, monkeypatch) -> Non
 
     asyncio.run(_run_sim_step())
     sim_store.close()
+
+
+def test_simulation_paused_actors_stream_run_and_propose_blueprint(tmp_path: Path, monkeypatch) -> None:
+    from backend.story_state import StoryStateStore
+
+    client = _build_client(tmp_path, monkeypatch)
+    vault = tmp_path / "vault"
+    story = StoryStateStore(vault, project_id="proj-1")
+    chapter = story.create_chapter(note_path="chapters/ch1.md", title="第一章 暗夜", content="夜色压城。", status="drafting")
+    ent = story.create_entity(kind="character", name="林渊")
+
+    created = client.post(
+        "/api/projects/proj-1/simulations",
+        json={
+            "title": "暗夜密谈",
+            "chapter_id": chapter["id"],
+            "topology_kind": "round_robin",
+            "max_rounds": 2,
+            "scene_goal": "交换情报",
+            "cast": [
+                {"actor_id": "director", "role_kind": "director", "name": "导演"},
+                {"actor_id": "lin", "role_kind": "character", "name": "林渊", "entity_id": ent["id"]},
+            ],
+        },
+    )
+    assert created.status_code == 201, created.text
+    gid = created.json()["group_id"]
+
+    # Pause actor and verify GET room hydrates paused_actors
+    paused = client.post(f"/api/projects/proj-1/simulations/{gid}/pause", json={"actor_id": "lin"})
+    assert paused.status_code == 200, paused.text
+    room_detail = client.get(f"/api/projects/proj-1/simulations/{gid}")
+    assert room_detail.status_code == 200, room_detail.text
+    assert "lin" in room_detail.json()["paused_actors"]
+
+    # Stream run executes incrementally over SSE
+    stream_res = client.post(
+        f"/api/projects/proj-1/simulations/{gid}/run/stream",
+        json={"max_steps": 1},
+    )
+    assert stream_res.status_code == 200
+    assert stream_res.headers["content-type"].startswith("text/event-stream")
+    assert "event: step" in stream_res.text
+    assert "event: done" in stream_res.text
+
+    # Converge and stage beats as status='proposed' chapter blueprint proposal
+    proposed = client.post(f"/api/projects/proj-1/simulations/{gid}/converge/propose-blueprint", json={})
+    assert proposed.status_code == 200, proposed.text
+    body = proposed.json()
+    assert body["chapter_id"] == chapter["id"]
+    assert body["proposal"]["status"] == "proposed"
+    assert body["scene_beats_added"] >= 1
+    pending = story.blueprint_service().drafts(f"chapter:{chapter['id']}")
+    assert any(row["id"] == body["proposal"]["id"] for row in pending["items"])

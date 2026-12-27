@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 
-from ...licensing import license_status, license_summary
+from ...licensing import license_path, license_status, license_summary
 from ...licensing_gate import enforce_enabled
 from ...auth.csrf import csrf_token_for_cookie, session_cookie_value
 from ...auth.service import auth_required_in
@@ -122,6 +123,29 @@ async def get_config(request: Request):
 async def get_license():
     """本机授权状态（不含签名）；未装授权是免费档，不是错误。"""
 
+    return license_status()
+
+
+@api_router.post("/license/import", tags=["System"])
+async def import_license(file: UploadFile = File(...)):
+    """导入本机 license.json 文件（只写入用户配置目录，绝不进作品库）。"""
+
+    raw = await file.read(65537)
+    if len(raw) > 65536:
+        raise HTTPException(status_code=400, detail="license_file_too_large")
+    try:
+        text = raw.decode("utf-8")
+        document = json.loads(text)
+    except (UnicodeDecodeError, ValueError):
+        raise HTTPException(status_code=400, detail="bad_json") from None
+    if not isinstance(document, dict) or not isinstance(document.get("payload"), dict) or not isinstance(document.get("sig"), str):
+        raise HTTPException(status_code=400, detail="bad_schema")
+
+    target = license_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(target)
     return license_status()
 
 

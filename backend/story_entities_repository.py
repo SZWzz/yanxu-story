@@ -103,8 +103,9 @@ def list_entities(store: Any, *, kind: str | None=None, query: str | None=None, 
         if query and query.strip():
             if len(query) > STORY_QUERY_MAX_CHARS:
                 raise StoryStateError(f"query must be at most {STORY_QUERY_MAX_CHARS} characters")
-            clauses.append("(name LIKE ? OR summary LIKE ? OR aliases_json LIKE ?)")
-            pattern = f"%{query.strip()}%"
+            escaped = query.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            clauses.append("(name LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR aliases_json LIKE ? ESCAPE '\\')")
+            pattern = f"%{escaped}%"
             params.extend([pattern, pattern, pattern])
         if limit is not None and (not isinstance(limit, int) or not 1 <= limit <= 200):
             raise StoryStateError("limit must be between 1 and 200")

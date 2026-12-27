@@ -7,12 +7,14 @@ import logging
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 
 from ...bootstrap.runtime import current_runtime
 from ...document_service import DocumentService
+from ...manuscript_import import MAX_UPLOAD_BYTES, parse_manuscript_upload, sanitize_filename_stem
 from ...project_context import notes_dir_for_runtime, story_store_for_runtime
 from ...plugin_host import get_plugin_manager
+from ...story_documents import ChapterDocumentAdapter, StoryDocumentError
 from ...story_knowledge import story_rule_module_for_path, sync_story_rule_documents
 from ...story_save_receipts import (
     PROMOTION_LEGACY_RECEIPT_UNAVAILABLE,
@@ -485,6 +487,134 @@ async def restore_document(request: Request, payload: dict, project_id: str | No
         raise _document_write_error(exc) from exc
 
 
+@api_router.post("/notes/import/preview", tags=["Documents"])
+@rate_limit("20/minute")
+async def preview_manuscript_import(
+    request: Request,
+    file: UploadFile = File(...),
+    split_mode: str = Form("auto"),
+    project_id: str | None = None,
+):
+    """Parse an uploaded .txt / .md / .docx manuscript into preview sections."""
+    # Validate project scope before parsing
+    try:
+        resolved_notes_dir = get_project_notes_dir(project_id, create=False)
+    except StoryStateError as exc:
+        raise _document_error(exc) from exc
+    _ = resolved_notes_dir
+    raw = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail={"code": "too_large", "message": "文件超过 20 MB 上限。"},
+        )
+    try:
+        parsed = parse_manuscript_upload(
+            str(file.filename or "manuscript.txt"),
+            raw,
+            split_mode=split_mode,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "invalid_manuscript", "message": str(exc)},
+        ) from exc
+    return {"project_id": get_story_store(project_id).project_id, **parsed}
+
+
+@api_router.post("/notes/import/commit", tags=["Documents"])
+@rate_limit("20/minute")
+async def commit_manuscript_import(
+    request: Request,
+    payload: dict,
+    project_id: str | None = None,
+):
+    """Write previewed manuscript sections into the project notes_root and optionally register chapters."""
+    items = payload.get("items")
+    if not isinstance(items, list) or not items:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "invalid_batch", "message": "items must be a non-empty list"},
+        )
+    raw_target_dir = str(payload.get("target_dir") or "").strip().strip("/\\")
+    conflict = str(payload.get("conflict") or "rename").strip().lower()
+    if conflict not in {"error", "skip", "rename"}:
+        conflict = "rename"
+    register_chapters = bool(payload.get("register_chapters", False))
+    try:
+        service = _document_service(project_id)
+        if raw_target_dir:
+            norm_parts = [
+                sanitize_filename_stem(part, fallback="import")
+                for part in raw_target_dir.replace("\\", "/").split("/")
+                if part and part not in {".", ".."}
+            ]
+            target_dir = "/".join(norm_parts)
+        else:
+            target_dir = None
+
+        batch_items: list[dict[str, Any]] = []
+        title_by_index: list[str] = []
+        for idx, item in enumerate(items, start=1):
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or f"第{idx}部分").strip()
+            content = str(item.get("content") or "")
+            raw_filename = str(item.get("filename") or f"{idx:02d}-{title}.md").strip()
+            stem = sanitize_filename_stem(raw_filename[:-3] if raw_filename.lower().endswith(".md") else raw_filename, fallback=f"part-{idx:02d}")
+            path = f"{stem}.md"
+            batch_items.append({"path": path, "content": content})
+            title_by_index.append(title)
+
+        if not batch_items:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "invalid_batch", "message": "items contains no valid entries"},
+            )
+
+        batch_id = str(payload.get("batch_id") or f"manuscript-{uuid.uuid4().hex}")
+        report = service.import_batch(
+            batch_items,
+            batch_id=batch_id,
+            conflict=conflict,
+            target_dir=target_dir,
+        )
+
+        registered_chapters = 0
+        chapter_errors: list[dict[str, str]] = []
+        created_count = 0
+        results = report.get("items") or []
+        adapter = ChapterDocumentAdapter(service.notes_root, service.store) if register_chapters else None
+        for idx, entry in enumerate(results):
+            status = str(entry.get("status") or "")
+            if status in {"imported", "created", "overwritten", "applied"}:
+                created_count += 1
+            if register_chapters and adapter is not None and status in {"imported", "created", "overwritten", "applied"}:
+                note_path = str(entry.get("path") or "")
+                ch_title = title_by_index[idx] if idx < len(title_by_index) else ""
+                if note_path:
+                    try:
+                        adapter.create(
+                            note_path=note_path,
+                            title=ch_title or None,
+                            content=None,
+                            status="drafting",
+                        )
+                        registered_chapters += 1
+                    except (StoryDocumentError, StoryStateError, ValueError) as exc:
+                        chapter_errors.append({"path": note_path, "message": str(exc)})
+
+        return {
+            "project_id": service.store.project_id,
+            "created": created_count,
+            "registered_chapters": registered_chapters,
+            "chapter_errors": chapter_errors,
+            **report,
+        }
+    except StoryStateError as exc:
+        raise _document_write_error(exc) from exc
+
+
 @api_router.post("/documents/import", tags=["Documents"])
 @rate_limit("20/minute")
 async def import_documents(request: Request, payload: dict, project_id: str | None = None):
@@ -535,13 +665,22 @@ async def replace_documents(request: Request, payload: dict, project_id: str | N
             status_code=400,
             detail={'code': 'invalid_request', 'message': 'paths must be a list'},
         )
+    include_paths = payload.get("include_paths")
+    if include_paths is not None and not isinstance(include_paths, list):
+        raise HTTPException(
+            status_code=400,
+            detail={'code': 'invalid_request', 'message': 'include_paths must be a list'},
+        )
     try:
         service = _document_service(project_id)
         return service.replace_all(
             find=find,
             replace=replace,
             dry_run=bool(payload.get("dry_run", True)),
-            paths=[str(path) for path in paths] if paths else None,
+            paths=[str(path) for path in paths] if paths is not None else None,
+            case_sensitive=bool(payload.get("case_sensitive", False)),
+            use_regex=bool(payload.get("use_regex", False)),
+            include_paths=[str(path) for path in include_paths] if include_paths is not None else None,
         )
     except ValueError as exc:
         # 空 `find`、`find == replace` 这类是**请求问题**，不是服务端故障 —— 给 400。

@@ -1,7 +1,8 @@
-import { render, screen } from '@testing-library/react';
-import { beforeEach, expect, it } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
 
 import { useLicensingStore } from '../../state/licensing';
+import * as licenseService from '../../services/license';
 import { LicensePanel } from './LicensePanel';
 
 const ACTIVE = {
@@ -55,4 +56,18 @@ it('reports a read failure as a failure, not as a missing license', () => {
 
   expect(screen.getByTestId('license-state').textContent).toBe('授权状态读取失败');
   expect(screen.getByTestId('license-error').textContent).toContain('不等于没有授权');
+});
+
+it('allows importing a license.json file via file picker', async () => {
+  const spy = vi.spyOn(licenseService, 'importLicenseFile').mockResolvedValue(ACTIVE);
+  useLicensingStore.setState({ enforced: true, loaded: true, status: { ...ACTIVE, state: 'none', verified: false, features: [], holder: '' }, error: '' });
+  render(<LicensePanel />);
+
+  expect(screen.getByRole('button', { name: '导入授权文件…' })).toBeTruthy();
+  const input = screen.getByLabelText('选择授权文件') as HTMLInputElement;
+  const file = new File([JSON.stringify({ payload: {}, sig: 'abc' })], 'license.json', { type: 'application/json' });
+  fireEvent.change(input, { target: { files: [file] } });
+
+  await waitFor(() => expect(spy).toHaveBeenCalledWith(file));
+  spy.mockRestore();
 });

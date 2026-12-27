@@ -161,6 +161,10 @@ test('搜索与整行选中保持一致，技术信息默认收起且可查看',
   await search.fill(name);
   await search.press('Enter');
   await treeitem.click();
+  const mobileInfo = page.getByTestId('story-entity-detail').locator('details').filter({ hasText: '资料信息' });
+  if (await mobileInfo.getAttribute('open') === null) {
+    await mobileInfo.locator('summary').click();
+  }
   await expect(page.getByTestId('entity-header-meta')).toContainText('0 条关联');
   await expect(page.getByTestId('entity-header-meta')).toContainText('0 条证据');
   await expect(page.getByText('读取图片槽…', { exact: true })).not.toBeVisible();

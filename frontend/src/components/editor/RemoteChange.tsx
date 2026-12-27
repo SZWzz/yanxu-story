@@ -2,12 +2,13 @@ import { useState } from 'react';
 import { Button as HeroButton } from '@heroui/react';
 
 import { useDocumentsStore } from '../../state/documents';
+import { DraftDiffViewer } from './DraftDiffViewer';
 
 /**
  * The server moved under the author (T12, main plan §5 外部变化 / §5.1 服务端变化
  * 遇到 dirty draft): keep the local text, show what is on disk, and let the author
- * choose. It lives outside `MarkdownEditor` on purpose — the editor keeps being the
- * only component that owns a CodeMirror view.
+ * choose. Scoped strictly to the active document so another tab's conflict never
+ * intrudes on the draft currently on screen.
  */
 export function RemoteChange({
   documentId,
@@ -17,19 +18,18 @@ export function RemoteChange({
   documentId: string | null;
   onRecheck?: () => void;
 }) {
-  const conflictFor = useDocumentsStore((state) => state.conflictFor);
-  const remote = useDocumentsStore((state) => (conflictFor ? state.remoteVersions[conflictFor] : null));
+  const conflict = useDocumentsStore((state) =>
+    documentId ? state.conflictsById[documentId] ?? null : null,
+  );
   const draft = useDocumentsStore((state) =>
-    conflictFor
-      ? state.openDocuments.find((document) => document.documentId === conflictFor)?.draft ?? null
+    documentId
+      ? state.openDocuments.find((document) => document.documentId === documentId)?.draft ?? null
       : null,
   );
   const [comparing, setComparing] = useState(false);
   const saveState = useDocumentsStore((state) => (documentId ? state.saveStates[documentId] : undefined));
 
-  // A conflict is shown wherever it was noticed, but a "cannot write" notice only
-  // makes sense for the document the author is looking at.
-  if (!conflictFor || !remote || draft === null) {
+  if (!documentId || !conflict || draft === null) {
     if (saveState?.phase === 'blocked') return <BlockedNotice detail={saveState.detail} />;
     return null;
   }
@@ -38,11 +38,11 @@ export function RemoteChange({
     <div
       role="alert"
       aria-label="服务器版本已变化"
-      className="flex shrink-0 flex-col gap-1 rounded-control border border-orange/40 bg-orange-tint/40 px-3 py-2 text-ui text-ink"
+      className="flex shrink-0 flex-col gap-2 rounded-control border border-orange/40 bg-orange-tint/40 px-3 py-2 text-ui text-ink"
     >
       <div className="flex flex-wrap items-center gap-2">
         <span>
-          服务器上的这一版与你手上的草稿不同（外部编辑器、Agent 或另一个标签页写过）。你的文字还在，未被覆盖。
+          《{conflict.path}》在服务器上的版本与你手上的草稿不同（外部编辑器、Agent 或另一个标签页写过）。你的文字还在，未被覆盖。
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-1">
           <HeroButton variant="tertiary" size="sm" onPress={() => setComparing((value) => !value)} aria-expanded={comparing}>
@@ -52,7 +52,7 @@ export function RemoteChange({
             variant="tertiary"
             size="sm"
             onPress={() => {
-              useDocumentsStore.getState().acceptRemoteVersion();
+              useDocumentsStore.getState().acceptRemoteVersion(documentId);
               setComparing(false);
             }}
           >
@@ -64,7 +64,7 @@ export function RemoteChange({
             onPress={() => {
               // Keeps the local text and clears the version, so the next write is a
               // compare-and-swap against a freshly read one — never a blind overwrite.
-              useDocumentsStore.getState().keepLocalVersion();
+              useDocumentsStore.getState().keepLocalVersion(documentId);
               setComparing(false);
               onRecheck?.();
             }}
@@ -74,22 +74,13 @@ export function RemoteChange({
         </span>
       </div>
       {comparing && (
-        <div className="grid min-w-0 grid-cols-1 gap-2 md:grid-cols-2">
-          <CompareColumn label="你的草稿" text={draft} />
-          <CompareColumn label="服务器版本" text={remote.content} />
-        </div>
+        <DraftDiffViewer
+          beforeLabel="你的草稿"
+          afterLabel="服务器版本"
+          before={draft}
+          after={conflict.remote.content}
+        />
       )}
-    </div>
-  );
-}
-
-function CompareColumn({ label, text }: { label: string; text: string }) {
-  return (
-    <div className="min-w-0">
-      <p className="text-meta text-ink-3">{label}</p>
-      <pre className="max-h-48 overflow-auto rounded-control bg-inset p-2 font-mono text-meta leading-relaxed whitespace-pre-wrap">
-        {text}
-      </pre>
     </div>
   );
 }

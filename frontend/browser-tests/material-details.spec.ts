@@ -70,14 +70,12 @@ test('信息三轴各自成行：没登记就说没登记，模型范围默认�
   const detail = page.getByTestId('story-entity-detail');
   await detail.getByRole('button', { name: '故事关联', exact: true }).click();
   await detail.getByText('时点、知情与可见范围', { exact: true }).click();
-  const control = detail.getByTestId('material-information-control');
-  await expect(control).toBeVisible();
-  await expect(control.getByText('人物知情')).toBeVisible();
-  await expect(control.getByText('读者揭示')).toBeVisible();
-  await expect(control.getByText('模型范围')).toBeVisible();
-  // 这一面还没读的轴说“未读取”，读到的空轴说“还没有登记”——都不说成“已知/公开”。
-  await expect(control.getByText('未读取').first()).toBeVisible();
-  await expect(control.getByText(/已公开|人人可见/)).toHaveCount(0);
+  await expect(detail.getByTestId('material-information-control')).toHaveCount(0);
+  const scope = detail.getByRole('region', { name: '知情与披露' });
+  await expect(scope).toBeVisible();
+  await expect(scope.getByRole('heading', { name: '可见性', exact: true })).toBeVisible();
+  await expect(scope.getByRole('heading', { name: '披露', exact: true })).toBeVisible();
+  await expect(scope.getByText(/已公开|人人可见/)).toHaveCount(0);
 });
 
 test('世界规则详情只列自己的规则设定与三轴，不挂通用关联卡', async ({ page, request }) => {

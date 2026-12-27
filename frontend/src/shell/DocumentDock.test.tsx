@@ -368,16 +368,25 @@ describe('DocumentDock · 就近跳转（B13）', () => {
 });
 
 describe('DocumentDock · 文稿工作面', () => {
-  it('switches to a rendered preview without changing the document draft', async () => {
+  it('switches between edit, split, and preview modes without changing the document draft (W3B-T2)', async () => {
     openDocument('章节/第一章.md');
     renderDock();
 
-    const previewToggle = screen.getByRole('button', { name: '预览' });
-    expect(previewToggle.getAttribute('aria-pressed')).toBe('false');
-    fireEvent.click(previewToggle);
+    const editBtn = screen.getByRole('button', { name: '编辑' });
+    const splitBtn = screen.getByRole('button', { name: '分屏' });
+    const previewBtn = screen.getByRole('button', { name: '预览' });
+    expect(editBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(splitBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(previewBtn.getAttribute('aria-pressed')).toBe('false');
 
+    fireEvent.click(splitBtn);
+    expect(splitBtn.getAttribute('aria-pressed')).toBe('true');
     await screen.findByRole('document', { name: 'Markdown 预览' });
-    expect(screen.getByRole('button', { name: '编辑' }).getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelector('#document-editor')).toBeTruthy();
+
+    fireEvent.click(previewBtn);
+    await screen.findByRole('document', { name: 'Markdown 预览' });
+    expect(previewBtn.getAttribute('aria-pressed')).toBe('true');
     expect(useDocumentsStore.getDraft('doc:章节/第一章.md')?.draft).toBe('正文');
   });
 
@@ -769,5 +778,170 @@ describe('专注写作与入口层级', () => {
       expect(saveButton.hasAttribute('disabled')).toBe(false);
       expect(saveButton.getAttribute('aria-disabled')).not.toBe('true');
     });
+  });
+
+  it('savePhaseText reports conflict phase explicitly and truncated document shows read-only warning', async () => {
+    const { savePhaseText } = await import('./DocumentDock');
+    expect(savePhaseText(true, { phase: 'conflict', attempt: 0, savedAt: null })).toBe('存在版本冲突，请处理');
+
+    useDocumentsStore.getState().reset();
+    useDocumentsStore.getState().openDocument({
+      documentId: 'doc:big.md',
+      path: 'big.md',
+      content: '仅前 2MB 内容',
+      fingerprint: 'fp_big',
+      truncated: true,
+    });
+    renderDock();
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.getByText(/超过 2MB/)).toBeTruthy();
+    const saveButton = screen.getByRole('button', { name: '保存' });
+    expect(saveButton.hasAttribute('disabled') || saveButton.getAttribute('aria-disabled') === 'true').toBe(true);
+  });
+});
+
+describe('DocumentDock · Wave 2A regressions', () => {
+  it('累加今日字数与连续写作天数，不再卡死为 0 (W2A-T1)', async () => {
+    localStorage.removeItem('storyide.writing-stats.v1');
+    openDocument('章节/1.md');
+    renderDock();
+    const badge = await screen.findByTestId('dock-today-progress');
+    expect(badge.textContent).toContain('今日 0 字');
+
+    act(() => {
+      const fiftyWords = '风吹过山谷的时候，少年握紧手中的旧灯笼，脚步没有停下。远处的钟声一声声敲在石阶上，像是在提醒他不要回头看。';
+      useDocumentsStore.getState().updateDraft('doc:章节/1.md', fiftyWords);
+    });
+    await waitFor(() => expect(badge.textContent).not.toContain('今日 0 字'));
+    const raw = JSON.parse(localStorage.getItem('storyide.writing-stats.v1') ?? '{}') as { days?: Record<string, { words: number }> };
+    const values = Object.values(raw.days ?? {});
+    expect(values.length).toBeGreaterThanOrEqual(1);
+    expect(values[0].words).toBeGreaterThanOrEqual(40);
+  });
+
+  it('上一章/下一章按中文章节自然顺序切换 (W2A-T3)', async () => {
+    const names = ['第一章', '第二章', '第三章', '第四章', '第五章', '第六章', '第七章', '第八章', '第九章', '第十章'];
+    vi.mocked(fetchChapters).mockResolvedValue({
+      kind: 'ok',
+      chapters: names.map((name, idx) => chapterRow(`ch-${idx + 1}`, `章节/${name}.md`)),
+    });
+    useTreeStore.setState({
+      projectId: 'alpha',
+      status: 'ready',
+      tree: {
+        root: names.map((name, idx) => ({
+          kind: 'document' as const,
+          id: `document:章节/${name}.md`,
+          path: `章节/${name}.md`,
+          name: `${name}.md`,
+          documentId: `doc-${idx + 1}`,
+          modified: '',
+          size: 2,
+          type: 'note',
+          tags: [],
+        })),
+        orphaned: [],
+      },
+    });
+    openDocument('章节/第二章.md');
+    const { readDocument } = await import('../services/documents');
+    vi.mocked(readDocument).mockResolvedValue({
+      kind: 'ok',
+      path: '章节/第三章.md',
+      content: '第三章正文',
+      fingerprint: 'fp_3',
+      truncated: false,
+    });
+    renderDock({ onOpenBlueprint: vi.fn() });
+
+    const next = await screen.findByRole('button', { name: '下一章' });
+    fireEvent.click(next);
+    await waitFor(() => expect(readDocument).toHaveBeenCalledWith('alpha', 'doc-3'));
+  });
+
+  it('普通 Markdown 文稿显示「设为故事章节」按钮，点击后调用 promote 并刷新章节栏 (W2A-T4)', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify(chapterRow('ch-new', '散稿/楔子.md')), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.mocked(fetchChapters).mockResolvedValueOnce({ kind: 'ok', chapters: [] });
+    vi.mocked(fetchChapters).mockResolvedValueOnce({ kind: 'ok', chapters: [chapterRow('ch-new', '散稿/楔子.md')] });
+    openDocument('散稿/楔子.md');
+    renderDock({ onOpenBlueprint: vi.fn() });
+
+    const promoteButton = await screen.findByRole('button', { name: '设为故事章节' });
+    fireEvent.click(promoteButton);
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/story/drafts/promote'),
+      expect.objectContaining({ method: 'POST' }),
+    ));
+    expect(await screen.findByTestId('chapter-neighbours')).toBeTruthy();
+    fetchSpy.mockRestore();
+  });
+
+  it('关闭脏标签弹出放弃/保存/取消对话框并监听 beforeunload (W2A-T5)', async () => {
+    openDocument('章节/1.md');
+    useDocumentsStore.getState().updateDraft('doc:章节/1.md', '未保存改动');
+    renderDock();
+
+    const unloadEvent = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: '关闭 章节/1.md' }));
+    const dialog = await screen.findByRole('alertdialog', { name: /未保存修改/ });
+    expect(within(dialog).getByRole('button', { name: '保存并关闭' })).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: '取消' })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: '放弃未保存修改并关闭' }));
+
+    await waitFor(() => expect(useDocumentsStore.getState().openDocuments).toHaveLength(0));
+  });
+
+  it('挂载时发现未恢复的本机草稿并展示提示胶囊 (W2A-T6)', async () => {
+    const { recoveryStore } = await import('../services/recovery');
+    await recoveryStore.save({
+      kind: 'document',
+      projectId: 'alpha',
+      documentId: 'doc-lost',
+      path: '章节/失联草稿.md',
+      draft: '崩溃前写的内容',
+      baseFingerprint: 'fp_old',
+      savedAt: new Date().toISOString(),
+    });
+    renderDock();
+    expect(await screen.findByTestId('recoverable-drafts-banner')).toBeTruthy();
+    await recoveryStore.remove('alpha', 'doc-lost');
+  });
+
+  it('状态栏显示正文 N 字与真实选区字数，并在保存/变更事件后刷新全书字数 (W3B-T3)', async () => {
+    vi.mocked(fetchWordCount)
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        report: { chapters: [], total: { words: 100, characters: 100 }, target: null },
+      } as never)
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        report: { chapters: [], total: { words: 250, characters: 250 }, target: null },
+      } as never);
+
+    useDocumentsStore.getState().openDocument({
+      documentId: 'doc:wc.md',
+      path: 'wc.md',
+      content: '**你好**，世界！',
+      fingerprint: 'fp_1',
+    });
+    useDocumentsStore.getState().setSelection('doc:wc.md', { start: 0, end: 6 });
+    renderDock();
+
+    expect(screen.getByText('正文 6 字')).toBeTruthy();
+    // 选中 "**你好**" -> 剥离星号后为 2 字，而非 UTF-16 offset 差值 6
+    expect(screen.getByText(/选中 2 字/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId('dock-project-progress').textContent).toContain('100'));
+
+    window.dispatchEvent(new Event('storyide:word-count-changed'));
+    await waitFor(() => expect(screen.getByTestId('dock-project-progress').textContent).toContain('250'));
   });
 });

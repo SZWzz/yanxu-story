@@ -30,6 +30,7 @@ def test_agent_tool_contracts_are_shared_with_the_compatibility_facade():
         "deployable_tool_names",
         "available_tool_names",
         "authorization_mode",
+        "authorization_mode_ceiling",
         "loop_guard",
         "operation_id",
         "dispatch_meter",

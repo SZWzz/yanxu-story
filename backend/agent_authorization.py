@@ -13,6 +13,17 @@ from typing import Iterable, Literal, Mapping
 
 AuthorizationMode = Literal["ask", "auto", "full"]
 AUTHORIZATION_MODES = frozenset({"ask", "auto", "full"})
+_AUTHORIZATION_MODE_RANK: dict[AuthorizationMode, int] = {"ask": 0, "auto": 1, "full": 2}
+
+
+def _apply_authorization_ceiling(mode: AuthorizationMode, ceiling: object) -> AuthorizationMode:
+    raw = str(ceiling or "").strip().lower()
+    if raw not in AUTHORIZATION_MODES:
+        return mode
+    normalized_ceiling: AuthorizationMode = raw  # type: ignore[assignment]
+    if _AUTHORIZATION_MODE_RANK[normalized_ceiling] < _AUTHORIZATION_MODE_RANK[mode]:
+        return normalized_ceiling
+    return mode
 
 
 def authorization_mode_guidance(definitions: Iterable[object], mode: str | None) -> str:
@@ -162,18 +173,21 @@ def live_authorization_mode(context: object) -> AuthorizationMode:
     `full`。一个回合里有很多次工具调用，每一次都该按最新的值判定。
 
     拿不到会话（老 context、测试夹具）时退回 context 里那份 —— 那是回合开始时的
-    值，比「默认 auto」更接近事实。
+    值，比「默认 auto」更接近事实。若存在自定义智能体的 `authorization_mode_ceiling`，
+    最终生效值不得超过该上限（只收窄、不提权）。
     """
 
+    ceiling = getattr(context, "authorization_mode_ceiling", None)
     fallback = normalize_authorization_mode(getattr(context, "authorization_mode", None))
     store = getattr(context, "agent_store", None)
     session_id = str(getattr(context, "session_id", "") or "")
     if store is None or not session_id:
-        return fallback
+        return _apply_authorization_ceiling(fallback, ceiling)
     try:
         session = store.get_session(session_id)
     except Exception:  # noqa: BLE001 - 读不到就用快照，不阻断工具调用
-        return fallback
+        return _apply_authorization_ceiling(fallback, ceiling)
     if not isinstance(session, Mapping):
-        return fallback
-    return normalize_authorization_mode(session.get("authorization_mode") or fallback)
+        return _apply_authorization_ceiling(fallback, ceiling)
+    live = normalize_authorization_mode(session.get("authorization_mode") or fallback)
+    return _apply_authorization_ceiling(live, ceiling)

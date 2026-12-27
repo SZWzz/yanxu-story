@@ -44,8 +44,18 @@
 
 - 当前产物是**未签名 / ad-hoc 签名构建**：macOS Gatekeeper 与 Windows SmartScreen 会提示。
 - 正式代码签名与公证尚未接入：Windows 代码签名与 macOS Developer ID 签名 + 公证仍需后续补齐。
-- 请从 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3) 下载并核对发布说明中的 SHA-256；不要从非官方来源获取安装包。
-- 自动更新、Linux 桌面安装器（当前 Linux 只提供便携 ZIP）与代码签名后置；以实际构建记录为准。
+- 请从 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases) 下载并核对发布说明中的 SHA-256；不要从非官方来源获取安装包。
+- Linux 桌面安装器当前只提供便携 ZIP；已内置零证书双通道更新检查与 SHA-256 下载校验引导。
+
+## 更新检查与下载校验（零证书模式）
+
+- 在 **设置 → 关于** 中可选择更新通道：**自动跟随当前版本**（推荐）、**正式版**或**内测预览版**。
+- 桌面端启动就绪后默认静默检查一次（可在「关于」里关闭），仅访问 GitHub Releases 公开接口，不发送作品数据或凭据。
+- 点击「下载并校验」后，安装包仅从 GitHub Release 白名单 HTTPS 域名下载至 `userData/updates/`，并强制核对 `artifact-manifest-<platform>-<arch>.json`（或 Release `digest`）中的 SHA-256；校验通过后会自动清理旧版本安装包与 `.part` 残留。
+- 分平台升级方式：
+  - **Windows**：先安全停止本地引擎与 `llama-server`，再启动已校验的 NSIS 安装程序并退出（不删除作品数据）。
+  - **macOS**：打开已校验的 `.dmg`，请退出程序后拖入「应用程序」覆盖（不清除系统安全标记、不静默替换 `.app`）。
+  - **Linux**：打开已校验的便携 `.zip` 所在目录，解压替换即可。
 
 ## 构建与验证
 
@@ -70,7 +80,7 @@ npm --prefix desktop run make      # macOS .dmg/.zip；Windows NSIS Yanxu-Story-
 - 桌面壳不复制第二套前端或后端；窗口加载本机 FastAPI 提供的构建产物。
 - 首次启动必须先确认工作区；取消不会回退到 `./data`。
 - 当前安装包未签名 / ad-hoc 签名；macOS / Windows 会提示未验证开发者。
-- 当前仓库版本为开发中版本（`0.6.4a1`，最新公开正式版为 `0.6.3`）；接口、数据形状与界面仍可能变化，升级前请备份 vault。
+- 当前仓库版本为开发中版本（`0.6.4a2`，最新公开正式版为 `0.6.3`）；接口、数据形状与界面仍可能变化，升级前请备份 vault。
 
 ## 常见问题
 

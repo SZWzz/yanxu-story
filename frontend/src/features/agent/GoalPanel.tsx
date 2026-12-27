@@ -75,6 +75,12 @@ export function GoalPanel({ projectId, sessionId, onClose }: GoalPanelProps) {
 
   useEffect(() => { void load(); }, [load]);
 
+  useEffect(() => {
+    const reload = () => { void load(); };
+    window.addEventListener(GOAL_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(GOAL_CHANGED_EVENT, reload);
+  }, [load]);
+
   async function act(action: 'pause' | 'resume' | 'complete' | 'cancel') {
     if (!snapshot) return;
     setBusy(true);
@@ -98,6 +104,7 @@ export function GoalPanel({ projectId, sessionId, onClose }: GoalPanelProps) {
     if (result.kind === 'ok') {
       setError(result.result.detail || null);
       await load();
+      window.dispatchEvent(new Event(GOAL_CHANGED_EVENT));
     } else if (result.kind === 'failed') setError(result.detail);
     else setError('需要登录后才能推进目标。');
   }

@@ -18,22 +18,23 @@ import {
   interjectSimulationRoom,
   notifySimulationsChanged,
   pauseSimulationActor,
+  proposeBlueprintFromConvergence,
   resetSimulationPresets,
   resumeSimulationActor,
   rewindSimulationRoom,
-  runSimulationRoom,
+  runSimulationRoomStream,
   stepSimulationRoom,
   type CustomAgent,
   type SimulationCastMember,
   type SimulationConvergenceResponse,
   type SimulationPreset,
-  type SimulationRoleKind,
   type SimulationRoom,
   type SimulationStageEvent,
   type SimulationTopologyKind,
 } from '../../services/simulations';
-import { fetchEntities, type StoryEntityRow } from '../../services/story';
+import { fetchChapters, fetchEntities, type StoryChapterRow, type StoryEntityRow } from '../../services/story';
 import { CustomAgentDialog } from './CustomAgentDialog';
+import { StageCreateRoomForm, makeEmptyCastRow } from './StageCreateRoomForm';
 
 const ROLE_LABELS: Record<string, string> = {
   director: '导演',
@@ -55,17 +56,6 @@ const VISIBILITY_LABELS: Record<string, string> = {
   coordinator_only: '仅导演/宿主',
 };
 
-function makeEmptyCastRow(index: number): SimulationCastMember {
-  return {
-    actor_id: `actor_${Date.now().toString(36)}_${index}`,
-    role_kind: index === 0 ? 'director' : 'analyst',
-    name: index === 0 ? '导演裁判' : `成员 ${index + 1}`,
-    entity_id: '',
-    persona_prompt: '',
-    max_requests: 8,
-  };
-}
-
 export function SimulationStageWorkspace({
   projectId,
   initialGroupId = null,
@@ -81,6 +71,7 @@ export function SimulationStageWorkspace({
   const [presets, setPresets] = useState<SimulationPreset[]>([]);
   const [customAgents, setCustomAgents] = useState<CustomAgent[]>([]);
   const [entities, setEntities] = useState<StoryEntityRow[]>([]);
+  const [chapters, setChapters] = useState<StoryChapterRow[]>([]);
   const [rooms, setRooms] = useState<SimulationRoom[]>([]);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [activeRoom, setActiveRoom] = useState<SimulationRoom | null>(null);
@@ -107,6 +98,9 @@ export function SimulationStageWorkspace({
   const [newTopology, setNewTopology] = useState<SimulationTopologyKind>('router');
   const [newMaxRounds, setNewMaxRounds] = useState(4);
   const [newPresetId, setNewPresetId] = useState('');
+  const [newChapterId, setNewChapterId] = useState('');
+  const [proposingBlueprint, setProposingBlueprint] = useState(false);
+  const streamAbortRef = useRef<AbortController | null>(null);
   const [draftCast, setDraftCast] = useState<SimulationCastMember[]>([
     { actor_id: 'director', role_kind: 'director', name: '导演裁判', entity_id: '', persona_prompt: '', max_requests: 8 },
   ]);
@@ -128,11 +122,12 @@ export function SimulationStageWorkspace({
 
   const refreshRooms = useCallback(async () => {
     const seq = ++roomsSeqRef.current;
-    const [presetRes, roomRes, agentRes, entityRes] = await Promise.all([
+    const [presetRes, roomRes, agentRes, entityRes, chapterRes] = await Promise.all([
       fetchSimulationPresets(projectId),
       fetchSimulationRooms(projectId),
       fetchCustomAgents(projectId),
-      fetchEntities(projectId, { limit: 100 }),
+      fetchEntities(projectId, { kind: 'character', limit: 100 }),
+      fetchChapters(projectId),
     ]);
     if (seq !== roomsSeqRef.current) return;
     const failures: string[] = [];
@@ -142,6 +137,7 @@ export function SimulationStageWorkspace({
     else failures.push(`智能体（${agentRes.detail}）`);
     if (entityRes.kind === 'ok') setEntities(entityRes.entities);
     else failures.push(`资料（${entityRes.kind === 'unauthorized' ? '登录已失效' : (entityRes.detail || '未知错误')}）`);
+    if (chapterRes.kind === 'ok') setChapters(chapterRes.chapters);
     if (roomRes.kind === 'ok') {
       // The theatre owns automatic simulation rooms only. Author-driven
       // group_chat/collaboration rooms live in the existing conversation page.
@@ -204,6 +200,11 @@ export function SimulationStageWorkspace({
       && (roomRes.value.room_mode ?? 'simulation') === 'simulation'
     ) {
       setActiveRoom(roomRes.value);
+      const nextPaused: Record<string, boolean> = {};
+      for (const actorId of roomRes.value.paused_actors ?? []) {
+        nextPaused[actorId] = true;
+      }
+      setPausedActors(nextPaused);
       if (eventRes.kind === 'ok') setEvents(eventRes.value.events);
       else setNotice(`读取推演记录失败：${eventRes.detail}`);
     } else if (roomRes.kind === 'ok') {
@@ -255,18 +256,21 @@ export function SimulationStageWorkspace({
       setNotice('至少需要添加 1 名成员才能创建推演室。');
       return;
     }
+    const unboundCharacter = draftCast.find((role) => role.role_kind === 'character' && !role.entity_id?.trim());
+    if (unboundCharacter) {
+      setNotice(`角色成员「${unboundCharacter.name}」必须绑定真实人物设定后才能创建推演室，请先在下方选择人物设定。`);
+      return;
+    }
     const cast: SimulationCastMember[] = draftCast.map((role, idx) => {
       const safeId = (role.actor_id || `actor_${idx}`).replace(/[^a-zA-Z0-9_.-]/g, '_');
-      if (role.role_kind === 'character' && !role.entity_id?.trim()) {
-        return { ...role, actor_id: safeId, entity_id: `ent_${safeId}` };
-      }
-      return { ...role, actor_id: safeId };
+      return { ...role, actor_id: safeId, entity_id: role.entity_id?.trim() ?? '' };
     });
     setBusy(true);
     setNotice(null);
     const res = await createSimulationRoom(projectId, {
       title: newTitle.trim() || '新场次推演',
       room_mode: 'simulation',
+      ...(newChapterId ? { chapter_id: newChapterId } : {}),
       scene_goal: newGoal.trim(),
       topology_kind: newTopology,
       max_rounds: newMaxRounds,
@@ -391,6 +395,7 @@ export function SimulationStageWorkspace({
   };
 
   const handleCancel = async () => {
+    streamAbortRef.current?.abort();
     if (!activeGroupId) return;
     const res = await cancelSimulationRoom(projectId, activeGroupId);
     if (res.kind === 'ok' && res.value.cancelled > 0) {
@@ -401,8 +406,17 @@ export function SimulationStageWorkspace({
   const handleRunAll = async () => {
     if (!activeGroupId || busy) return;
     setBusy(true);
-    setNotice(null);
-    const res = await runSimulationRoom(projectId, activeGroupId);
+    setNotice('正在启动连续推演…');
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+    const res = await runSimulationRoomStream(projectId, activeGroupId, {
+      signal: controller.signal,
+      onStep: (step) => {
+        setNotice(`已完成第 ${step.step} / ${step.limit} 步…`);
+        void refreshActive();
+      },
+    });
+    streamAbortRef.current = null;
     setBusy(false);
     if (res.kind !== 'ok') {
       setNotice(`连续推演失败：${res.detail}`);
@@ -416,8 +430,25 @@ export function SimulationStageWorkspace({
       setNotice('连续推演已取消。');
     } else if (res.value.status === 'incomplete') {
       setNotice('本段推演已达到步数上限，尚未收敛；请继续检查下一步。');
+    } else {
+      setNotice(`连续推演已完成（共执行 ${res.value.steps_executed} 步）。`);
     }
     await refreshActive();
+  };
+
+  const handleProposeBlueprint = async () => {
+    if (!activeGroupId || !activeRoom?.chapter_id || proposingBlueprint) return;
+    setProposingBlueprint(true);
+    setNotice(null);
+    const res = await proposeBlueprintFromConvergence(projectId, activeGroupId, {
+      chapter_id: activeRoom.chapter_id,
+    });
+    setProposingBlueprint(false);
+    if (res.kind !== 'ok') {
+      setNotice(`保存蓝图提案失败：${res.detail}`);
+      return;
+    }
+    setNotice(`已将 ${res.value.scene_beats_added} 个微节拍保存为待审阅的章节蓝图提案（请前往「版本管理 → 提案与盘点」采用）。`);
   };
 
   const handleTogglePause = async (actorId: string) => {
@@ -467,7 +498,12 @@ export function SimulationStageWorkspace({
       className="flex h-full min-h-0 min-w-0 flex-col bg-surface"
     >
       <header className={cn('flex min-h-14 shrink-0 flex-wrap items-center gap-3 border-b border-line-soft bg-surface py-2', docked ? 'px-3' : 'px-5')}>
-        {!docked ? <h1 className="text-display font-semibold tracking-tight text-ink">推演剧场</h1> : null}
+        {!docked ? (
+          <div className="min-w-0">
+            <h1 className="text-display font-semibold tracking-tight text-ink">推演剧场</h1>
+            <p className="text-meta text-ink-3">角色演绎剧场 · 多智能体扮演对话演练</p>
+          </div>
+        ) : null}
         <span className="rounded-chip border border-line-soft bg-inset px-2 py-1 text-meta font-medium text-ink-2">
           {activeRoom ? '剧情推演' : '只读沙盒'}
         </span>
@@ -551,195 +587,41 @@ export function SimulationStageWorkspace({
         ) : null}
 
         {createOpen ? (
-          <div className="flex shrink-0 flex-col gap-3 rounded-card border border-line bg-page p-4">
-            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-              <input
-                aria-label="推演标题"
-                placeholder="场次标题（如：码头暗战）"
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
-                className="h-8 rounded-control border border-line bg-surface px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              />
-              <div className="flex items-center gap-1">
-                <select
-                  aria-label="团队预设"
-                  value={newPresetId}
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    setNewPresetId(id);
-                    setConfirmDeleteSelectedPreset(false);
-                    const preset = presets.find((p) => p.preset_id === id);
-                    if (preset) loadPresetIntoDraft(preset);
-                  }}
-                  className="h-8 min-w-0 flex-1 rounded-control border border-line bg-surface px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                >
-                  <option value="">自定义阵容</option>
-                  {presets.map((p) => (
-                    <option key={p.preset_id} value={p.preset_id}>
-                      {p.title}{p.is_builtin ? '' : '（自定义）'}
-                    </option>
-                  ))}
-                </select>
-                {newPresetId ? (
-                  confirmDeleteSelectedPreset ? (
-                    <div className="flex shrink-0 items-center gap-1">
-                      <Button size="xs" variant="danger" disabled={busy} onClick={() => void handleDeletePreset(newPresetId)}>
-                        删
-                      </Button>
-                      <Button size="xs" variant="quiet" onClick={() => setConfirmDeleteSelectedPreset(false)}>
-                        取消
-                      </Button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      aria-label="删除所选预设"
-                      title="删除当前选中的预设"
-                      onClick={() => setConfirmDeleteSelectedPreset(true)}
-                      className="grid size-8 shrink-0 place-items-center rounded-control border border-line bg-surface text-ink-3 hover:bg-red-tint hover:text-red"
-                    >
-                      <Trash className="size-3" aria-hidden />
-                    </button>
-                  )
-                ) : null}
-              </div>
-              <select
-                aria-label="协作拓扑"
-                value={newTopology}
-                onChange={(e) => setNewTopology(e.target.value as SimulationTopologyKind)}
-                className="h-8 rounded-control border border-line bg-surface px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                {(Object.keys(TOPOLOGY_LABELS) as SimulationTopologyKind[]).map((key) => (
-                  <option key={key} value={key}>
-                    {TOPOLOGY_LABELS[key]}
-                  </option>
-                ))}
-              </select>
-              <div className="flex items-center gap-2">
-                <input
-                  aria-label="最大轮次"
-                  type="number"
-                  min={1}
-                  max={16}
-                  value={newMaxRounds}
-                  onChange={(e) => setNewMaxRounds(Math.max(1, Math.min(16, Number(e.target.value) || 4)))}
-                  className="h-8 w-16 rounded-control border border-line bg-surface px-2 font-mono text-ui text-ink"
-                />
-                <Button size="sm" variant="quiet" disabled={busy} onClick={() => void handleSaveAsPreset()}>
-                  保存为预设
-                </Button>
-                <Button size="sm" variant="accent" disabled={busy} onClick={() => void handleCreate()}>
-                  创建并入场
-                </Button>
-              </div>
-              <input
-                aria-label="本场目标"
-                placeholder="本场核心目标与禁忌（如：双方都在试探对方底牌，禁止直接掀桌）"
-                value={newGoal}
-                onChange={(e) => setNewGoal(e.target.value)}
-                className="h-8 rounded-control border border-line bg-surface px-2 text-ui text-ink sm:col-span-2 lg:col-span-4"
-              />
-            </div>
-
-            {/* Editable Cast Builder */}
-            <div className="flex flex-col gap-2 border-t border-line-soft pt-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-meta font-semibold text-ink-2">
-                  出场成员（<span className="font-mono">{draftCast.length}</span>）
-                </span>
-                {customAgents.map((agent) => (
-                  <button
-                    key={agent.agent_id}
-                    type="button"
-                    onClick={() => addCustomAgentToCast(agent)}
-                    className="rounded-full border border-line bg-surface px-2 py-1 text-meta text-ink-2 hover:border-accent-ring hover:bg-accent-tint hover:text-accent-ink"
-                  >
-                    + {agent.name}
-                  </button>
-                ))}
-                <Button
-                  size="xs"
-                  variant="quiet"
-                  className="ml-auto"
-                  onClick={() => setDraftCast((prev) => [...prev, makeEmptyCastRow(prev.length)])}
-                >
-                  <Plus className="size-3" aria-hidden />
-                  添加成员
-                </Button>
-              </div>
-              <div className="grid max-h-48 gap-2 overflow-y-auto">
-                {draftCast.map((member, index) => (
-                  <div key={`${member.actor_id}:${index}`} className="flex flex-wrap items-center gap-2 rounded-control border border-line bg-surface p-2">
-                    <input
-                      aria-label={`成员 ${index + 1} 名称`}
-                      value={member.name}
-                      placeholder="成员名称"
-                      onChange={(e) => updateCastRow(index, { name: e.target.value })}
-                      className="h-7 w-32 rounded-control border border-line bg-field px-2 text-meta text-ink"
-                    />
-                    <select
-                      aria-label={`成员 ${index + 1} 角色`}
-                      value={member.role_kind}
-                      onChange={(e) => updateCastRow(index, { role_kind: e.target.value as SimulationRoleKind })}
-                      className="h-7 rounded-control border border-line bg-field px-2 text-meta text-ink"
-                    >
-                      {(Object.keys(ROLE_LABELS) as SimulationRoleKind[]).map((rk) => (
-                        <option key={rk} value={rk}>{ROLE_LABELS[rk]}</option>
-                      ))}
-                    </select>
-                    {member.role_kind === 'character' ? (
-                      entities.length > 0 ? (
-                        <select
-                          aria-label={`成员 ${index + 1} 实体`}
-                          value={member.entity_id ?? ''}
-                          onChange={(e) => updateCastRow(index, { entity_id: e.target.value })}
-                          className="h-7 rounded-control border border-line bg-field px-2 text-meta text-ink"
-                        >
-                          <option value="">自动分配隔离 ID</option>
-                          {entities.map((ent) => (
-                            <option key={ent.id} value={ent.id}>{ent.name}</option>
-                          ))}
-                        </select>
-                      ) : (
-                        <input
-                          aria-label={`成员 ${index + 1} 实体 ID`}
-                          value={member.entity_id ?? ''}
-                          placeholder="实体 ID（如 ent_lead）"
-                          onChange={(e) => updateCastRow(index, { entity_id: e.target.value })}
-                          className="h-7 w-36 rounded-control border border-line bg-field px-2 font-mono text-meta text-ink"
-                        />
-                      )
-                    ) : null}
-                    <input
-                      aria-label={`成员 ${index + 1} 职责`}
-                      value={member.persona_prompt ?? ''}
-                      placeholder="职责/人设提示词（可选）"
-                      onChange={(e) => updateCastRow(index, { persona_prompt: e.target.value })}
-                      className="h-7 min-w-0 flex-1 rounded-control border border-line bg-field px-2 text-meta text-ink"
-                    />
-                    <input
-                      aria-label={`成员 ${index + 1} 请求上限`}
-                      type="number"
-                      min={1}
-                      max={64}
-                      value={member.max_requests ?? 8}
-                      onChange={(e) => updateCastRow(index, { max_requests: Math.max(1, Math.min(64, Number(e.target.value) || 8)) })}
-                      className="h-7 w-14 rounded-control border border-line bg-field px-2 font-mono text-meta text-ink"
-                      title="最大请求次数"
-                    />
-                    <button
-                      type="button"
-                      aria-label={`移除成员 ${member.name}`}
-                      onClick={() => setDraftCast((prev) => prev.filter((_, idx) => idx !== index))}
-                      className="grid size-7 place-items-center rounded-control text-ink-3 hover:bg-red-tint hover:text-red"
-                    >
-                      <Trash className="size-3" aria-hidden />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
+          <StageCreateRoomForm
+            projectId={projectId}
+            newTitle={newTitle}
+            newGoal={newGoal}
+            newTopology={newTopology}
+            newMaxRounds={newMaxRounds}
+            newPresetId={newPresetId}
+            newChapterId={newChapterId}
+            presets={presets}
+            chapters={chapters}
+            entities={entities}
+            customAgents={customAgents}
+            draftCast={draftCast}
+            busy={busy}
+            confirmDeleteSelectedPreset={confirmDeleteSelectedPreset}
+            onTitleChange={setNewTitle}
+            onGoalChange={setNewGoal}
+            onTopologyChange={setNewTopology}
+            onMaxRoundsChange={setNewMaxRounds}
+            onPresetChange={(id) => {
+              setNewPresetId(id);
+              setConfirmDeleteSelectedPreset(false);
+              const preset = presets.find((p) => p.preset_id === id);
+              if (preset) loadPresetIntoDraft(preset);
+            }}
+            onChapterChange={setNewChapterId}
+            onToggleDeleteSelectedPreset={setConfirmDeleteSelectedPreset}
+            onDeletePreset={(id) => { void handleDeletePreset(id); }}
+            onSaveAsPreset={() => { void handleSaveAsPreset(); }}
+            onCreate={() => { void handleCreate(); }}
+            onAddCustomAgent={addCustomAgentToCast}
+            onAddEmptyMember={() => setDraftCast((prev) => [...prev, makeEmptyCastRow(prev.length)])}
+            onUpdateCastRow={updateCastRow}
+            onRemoveCastRow={(index) => setDraftCast((prev) => prev.filter((_, idx) => idx !== index))}
+          />
         ) : null}
 
         {!activeRoom ? (
@@ -1063,6 +945,17 @@ export function SimulationStageWorkspace({
                         <div className="rounded-control bg-orange-tint p-2 text-orange">
                           {convergence.draft.resource_warnings.join('；')}
                         </div>
+                      ) : null}
+                      {activeRoom.chapter_id ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="w-full"
+                          disabled={proposingBlueprint || busy}
+                          onClick={() => void handleProposeBlueprint()}
+                        >
+                          {proposingBlueprint ? '正在保存提案…' : '保存为本章蓝图提案'}
+                        </Button>
                       ) : null}
                       {onSendToWriter ? (
                         <Button

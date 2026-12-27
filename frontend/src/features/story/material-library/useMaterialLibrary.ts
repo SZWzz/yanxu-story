@@ -39,7 +39,7 @@ export interface MaterialLibraryState {
 }
 
 export interface UseMaterialLibraryResult extends MaterialLibraryState, MaterialHighlightsState {
-  loadMore: () => Promise<void>;
+  loadMore: () => Promise<number | null>;
   loadMoreHighlights: () => Promise<void>;
   refresh: () => void;
 }
@@ -145,20 +145,23 @@ export function useMaterialLibrary(
       });
   }, [signature, reloadToken, projectId, current]);
 
-  const loadMore = useCallback(async () => {
+  const loadMore = useCallback(async (): Promise<number | null> => {
     const request = generation.current;
+    const previousCount = page.items.length;
     const result = await fetchMaterialLibrary(projectId, {
-      ...current, limit: PAGE_LIMIT, offset: page.items.length,
+      ...current, limit: PAGE_LIMIT, offset: previousCount,
     });
-    if (request !== generation.current) return;
+    if (request !== generation.current) return null;
     if (result.kind !== 'ok') {
       setError(result.kind === 'failed' ? result.detail : result.kind);
-      return;
+      return null;
     }
+    const seen = new Set(page.items.map((item) => item.id));
+    const appendedCount = result.page.items.filter((item) => !seen.has(item.id)).length;
     // 追加时按 id 去重：翻页期间别的写入不该让同一行出现两次。
     setPage((previous) => {
-      const seen = new Set(previous.items.map((item) => item.id));
-      const appended = result.page.items.filter((item) => !seen.has(item.id));
+      const existingIds = new Set(previous.items.map((item) => item.id));
+      const appended = result.page.items.filter((item) => !existingIds.has(item.id));
       return {
         ...result.page,
         items: [...previous.items, ...appended],
@@ -169,7 +172,8 @@ export function useMaterialLibrary(
         },
       };
     });
-  }, [projectId, current, page.items.length]);
+    return appendedCount > 0 ? previousCount : null;
+  }, [projectId, current, page.items]);
 
   const loadMoreHighlights = useCallback(async () => {
     const request = highlightGeneration.current;

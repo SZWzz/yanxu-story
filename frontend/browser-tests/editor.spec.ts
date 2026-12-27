@@ -438,9 +438,12 @@ test('关闭带草稿的标签会被拦住，保存才写入服务器', async ({
   await page.keyboard.type('\n补一段');
   await expect(page.getByRole('status').filter({ hasText: '未保存' })).toBeVisible();
 
-  page.on('dialog', (dialog) => void dialog.dismiss());
   await page.getByRole('button', { name: `关闭 ${name}.md` }).click();
-  // The tab is still there because the author has not decided yet.
+  const dirtyDialog = page.getByRole('alertdialog', { name: '未保存修改确认' });
+  await expect(dirtyDialog).toBeVisible();
+  await dirtyDialog.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(dirtyDialog).toBeHidden();
+  // The tab is still there because the author chose to cancel closing.
   await expect(page.getByRole('tablist', { name: '已打开文档' })).toContainText(name);
 
   await page.getByRole('button', { name: '保存', exact: true }).click();

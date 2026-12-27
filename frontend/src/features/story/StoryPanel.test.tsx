@@ -46,7 +46,7 @@ import { fetchPlaceProfile } from '../../services/storyPlaceProfile';
 import { fetchTermProfile } from '../../services/storyTermProfile';
 import { fetchObjectProfile } from '../../services/storyObjectProfile';
 import { fetchWorldRules } from '../../services/storyWorldRules';
-import { fetchMaterialHighlights, fetchMaterialLibrary, patchMaterialPreferences } from '../../services/storyMaterials';
+import { fetchMaterialHighlights, fetchMaterialLibrary, fetchMaterialTypes, patchMaterialPreferences } from '../../services/storyMaterials';
 import { __resetMaterialEditCoordinatorForTests } from './material-editing/materialEditCoordinator';
 import { __resetMaterialDraftStorageForTests, loadDraft } from './material-editing/materialDrafts';
 import { StoryPanel } from './StoryPanel';
@@ -362,24 +362,21 @@ describe('story panel', () => {
     expect(screen.getByRole('treeitem', { name: '林九' })).toBeTruthy();
   });
 
-  it('keeps only core canon faces (资料库, 故事线, and advanced 事实) in the face menu', async () => {
+  it('keeps only core canon faces (资料库, 故事线, and advanced 事实) in the single face bar', async () => {
     await mount();
 
-    // 设计 204 的页头只有「故事资料」这一行；换面藏在名字后面的菜单里。
-    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByRole('button', { name: '切换资料面' })).toBeNull();
     expect(screen.queryByRole('menu')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: '切换资料面' }));
-    const menu = screen.getByRole('menu', { name: '资料面' });
-    expect(within(menu).getByRole('menuitem', { name: '资料库' })).toBeTruthy();
-    expect(within(menu).getByRole('menuitem', { name: '故事线' })).toBeTruthy();
-    expect(within(menu).getByText('高级资料')).toBeTruthy();
-    expect(within(menu).getByRole('menuitem', { name: '事实' })).toBeTruthy();
-    expect(within(menu).queryByRole('menuitem', { name: '关系' })).toBeNull();
-    expect(within(menu).queryByRole('menuitem', { name: '时间' })).toBeNull();
-    expect(within(menu).queryByRole('menuitem', { name: '工作流' })).toBeNull();
-    expect(within(menu).queryByRole('menuitem', { name: '记忆' })).toBeNull();
-    expect(within(menu).queryByRole('menuitem', { name: '历史' })).toBeNull();
+    const bar = screen.getByTestId('story-face-bar');
+    expect(within(bar).getByRole('button', { name: '资料库' })).toBeTruthy();
+    expect(within(bar).getByRole('button', { name: '故事线' })).toBeTruthy();
+    expect(within(bar).getByRole('button', { name: '事实' })).toBeTruthy();
+    expect(within(bar).queryByRole('button', { name: '关系' })).toBeNull();
+    expect(within(bar).queryByRole('button', { name: '时间' })).toBeNull();
+    expect(within(bar).queryByRole('button', { name: '工作流' })).toBeNull();
+    expect(within(bar).queryByRole('button', { name: '记忆' })).toBeNull();
+    expect(within(bar).queryByRole('button', { name: '历史' })).toBeNull();
   });
 
   it('shows the rows the server listed and names the document it read them from', async () => {
@@ -708,8 +705,7 @@ describe('story panel', () => {
       expect(await screen.findByTestId('story-fact-list')).toBeTruthy();
     }
 
-    fireEvent.click(screen.getByRole('button', { name: '切换资料面' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '资料库' }));
+    fireEvent.click(within(screen.getByTestId('story-face-bar')).getByRole('button', { name: '资料库' }));
     const restoredDetail = await screen.findByRole('complementary', { name: `${name}详情` });
     expect(restoredDetail.textContent).toContain('旧兼容摘要');
 
@@ -955,6 +951,8 @@ describe('story panel', () => {
 
     fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
     const detail = await screen.findByRole('complementary', { name: '林九详情' });
+    fireEvent.click(within(detail).getByRole('button', { name: '故事关联' }));
+    fireEvent.click(within(detail).getByText('时点、知情与可见范围', { selector: 'summary' }));
 
     // 三组数据各自异步到；先等到它们都画出来再数，否则数到的是"还没渲染完"的 0。
     // 量的是**结果卡**（data-story-result-card）：这一条管的是“关联记录组最多五十张”，
@@ -1525,10 +1523,8 @@ function storyNodeRow(over: Partial<StoryThreadNodeRow> = {}): StoryThreadNodeRo
 
 async function openFace(label: string) {
   await mount();
-  // 设计 204 里没有标签条：六条面挂在名字后面那颗小箭头上（`切换资料面`）。
-  fireEvent.click(screen.getByRole('button', { name: '切换资料面' }));
-  await act(async () => {});
-  fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(`^${label}$`) }));
+  const bar = screen.getByTestId('story-face-bar');
+  fireEvent.click(within(bar).getByRole('button', { name: label }));
   await act(async () => {});
 }
 
@@ -1601,14 +1597,101 @@ describe('事实与伏笔的写面', () => {
     expect(screen.queryAllByTestId('story-fact-row')).toHaveLength(0);
   });
 
+  it('冷启动直接进入事实面时自动加载实体名录并消除原始 ent_* ID', async () => {
+    vi.mocked(fetchEntities).mockResolvedValue({
+      kind: 'ok',
+      entities: [entity({ id: 'ent_cold_1', name: '沈夜' })],
+      options: [],
+    });
+    vi.mocked(fetchEntity).mockImplementation(async (_projectId, id) => {
+      if (id === 'ent_cold_2') return { kind: 'ok', entity: entity({ id: 'ent_cold_2', name: '断虹剑' }) };
+      return { kind: 'not-found' };
+    });
+    vi.mocked(fetchFacts).mockResolvedValue({
+      kind: 'ok',
+      facts: [
+        factRow({
+          id: 'fact_cold',
+          subject_entity_id: 'ent_cold_1',
+          predicate: '佩着',
+          object_entity_id: 'ent_cold_2',
+          object_value: '',
+        }),
+      ],
+    });
+    await act(async () => {
+      useStoryStore.setState({ entities: [], entityOffset: 0, entitiesHasMore: false });
+      useStoryStore.getState().setFace('facts');
+    });
+    render(<StoryPanel projectId="alpha" />);
+
+    const row = await screen.findByTestId('story-fact-row');
+    await waitFor(() => {
+      expect(row.textContent).toContain('沈夜');
+      expect(row.textContent).toContain('断虹剑');
+    });
+    expect(row.textContent).not.toContain('ent_cold_1');
+    expect(row.textContent).not.toContain('ent_cold_2');
+    expect(await screen.findByRole('button', { name: '登记事实' })).toBeTruthy();
+  });
+
+  it('事实主体与客体支持服务端搜索（突破前 50 条）', async () => {
+    vi.mocked(fetchEntities).mockImplementation(async (_projectId, args) => {
+      if (args.q === '远方') {
+        return {
+          kind: 'ok',
+          entities: [entity({ id: 'ent_55', name: '远方星使' })],
+          options: [],
+        };
+      }
+      if (args.q === '玄玉') {
+        return {
+          kind: 'ok',
+          entities: [entity({ id: 'ent_77', name: '玄玉符' })],
+          options: [],
+        };
+      }
+      return {
+        kind: 'ok',
+        entities: [entity({ id: 'ent_1', name: '林九' })],
+        options: [],
+        hasMore: true,
+      };
+    });
+    vi.mocked(fetchFacts).mockResolvedValue({ kind: 'ok', facts: [] });
+    await openFace('事实');
+
+    const subjectSearch = screen.getByLabelText('搜索事实主体');
+    fireEvent.change(subjectSearch, { target: { value: '远方' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索主体' }));
+    await waitFor(() => expect(fetchEntities).toHaveBeenCalledWith('alpha', expect.objectContaining({ q: '远方' })));
+    await chooseProjectOption('事实主体', '远方星使');
+
+    fireEvent.change(screen.getByLabelText('事实谓语'), { target: { value: '持有' } });
+    fireEvent.click(screen.getByRole('button', { name: '关联设定客体' }));
+    fireEvent.change(screen.getByLabelText('搜索事实客体'), { target: { value: '玄玉' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索客体' }));
+    fireEvent.click(await screen.findByRole('button', { name: '选为客体 玄玉符' }));
+
+    vi.mocked(createFact).mockResolvedValueOnce({
+      kind: 'ok',
+      row: factRow({ subject_entity_id: 'ent_55', predicate: '持有', object_entity_id: 'ent_77', object_value: '' }),
+      sync: null,
+    });
+    fireEvent.click(screen.getByRole('button', { name: '登记事实' }));
+    await waitFor(() => expect(createFact).toHaveBeenCalledWith('alpha', {
+      subject_entity_id: 'ent_55',
+      predicate: '持有',
+      object_entity_id: 'ent_77',
+    }));
+  });
+
   it('没有读到主体时不摆表单，并说清要先去哪儿', async () => {
-    // 一个面的表单不许靠"顺手再读一次别的面"来填候选：一面一次列表是 store 的既有不变量，
-    // 而对着空下拉猜 id 的作者只会写出服务端不收的主体。
     vi.mocked(fetchEntities).mockResolvedValue({ kind: 'ok', entities: [], options: [] });
     vi.mocked(fetchFacts).mockResolvedValue({ kind: 'ok', facts: [] });
     await openFace('事实');
 
-    expect(screen.getByText(/登记事实要先有主体/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByText(/登记事实要先有主体/)).toBeTruthy());
     expect(screen.queryByRole('button', { name: '登记事实' })).toBeNull();
   });
 
@@ -1696,9 +1779,8 @@ describe('事实与伏笔的写面', () => {
     });
 
     fireEvent.click(screen.getByRole('button', { name: '编辑故事线 门外的人是谁' }));
-    expect((screen.getByRole('button', { name: '保存故事线' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '保存故事线' }) as HTMLButtonElement).disabled).toBe(false);
     await chooseProjectOption('故事线状态', '已收束');
-    fireEvent.change(screen.getByLabelText('本次修改说明'), { target: { value: '本章揭晓' } });
     fireEvent.click(screen.getByRole('button', { name: '保存故事线' }));
 
     await waitFor(() => expect(patchThread).toHaveBeenCalledWith(
@@ -1707,7 +1789,7 @@ describe('事实与伏笔的写面', () => {
       { title: '门外的人是谁', summary: '第一条伏笔', status: 'resolved', entityIds: [], chapterIds: [] },
       'initial',
       '',
-      '本章揭晓',
+      '更新故事线「门外的人是谁」',
     ));
     await waitFor(() => expect(screen.getByTestId('story-thread-row').textContent).toContain('已收束'));
     expect(screen.getByRole('status').textContent).toContain('commit_1');
@@ -2392,9 +2474,7 @@ describe('资料库列表面（AM02）', () => {
     vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity()], options: [] });
     await mount();
 
-    fireEvent.click(screen.getByRole('button', { name: '切换资料面' }));
-    expect(within(screen.getByRole('menu', { name: '资料面' }))
-      .getByRole('menuitem', { name: '资料库' })).toBeTruthy();
+    expect(within(screen.getByTestId('story-face-bar')).getByRole('button', { name: '资料库' })).toBeTruthy();
     fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
 
     expect(screen.getByRole('button', { name: '返回资料库' })).toBeTruthy();
@@ -2651,5 +2731,151 @@ describe('故事资料面的失败与加载态', () => {
 
     const status = screen.getByRole('status');
     expect(status.textContent).toMatch(/读取中/);
+  });
+});
+
+describe('W1-T9：类型筛选分页与双数据源同步', () => {
+  const makeItem = (i: number) => ({
+    id: `ent_char_${i}`,
+    kind: 'character',
+    type_id: 'builtin:character',
+    type_label: '人物',
+    base_kind: 'character',
+    name: `人物${i}`,
+    summary: '',
+    aliases: [],
+    status: 'active',
+    revision_id: `rev_${i}`,
+    tags: [],
+    highlight_order: null,
+    display_fields: [],
+    preference_revision_id: `mpref_${i}`,
+    updated_at: '',
+  });
+
+  it('类型筛选态下 120 条人物可连续加载并翻到第 3 页（第 101–120 条）', async () => {
+    const allItems = Array.from({ length: 120 }, (_, idx) => makeItem(idx + 1));
+    vi.mocked(fetchMaterialTypes).mockResolvedValue({
+      kind: 'ok',
+      value: [{
+        id: 'builtin:character',
+        label: '人物',
+        base_kind: 'character',
+        builtin: true,
+        active: true,
+        fields: [],
+        revision_id: 'mt_1',
+        description: '',
+      } as never],
+    });
+    vi.mocked(fetchEntities).mockResolvedValue({ kind: 'ok', entities: [], options: [], hasMore: false });
+    vi.mocked(fetchMaterialLibrary).mockImplementation(async (_projectId, args) => {
+      const offset = args?.offset ?? 0;
+      const limit = args?.limit ?? 50;
+      const slice = allItems.slice(offset, offset + limit);
+      return {
+        kind: 'ok',
+        page: {
+          items: slice,
+          total: allItems.length,
+          type_counts: { 'builtin:character': allItems.length },
+          has_more: offset + slice.length < allItems.length,
+          limit,
+          offset,
+          collection_revision_id: 'mpo_120',
+          display_field_labels: {},
+        },
+      };
+    });
+
+    await mount();
+    const typeNav = await screen.findByRole('navigation', { name: '资料类型' });
+    fireEvent.click(within(typeNav).getByRole('button', { name: '人物' }));
+    expect(await screen.findByText('显示 1–50 条，还有后续')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '加载更多设定' }));
+    expect(await screen.findByText('显示 51–100 条，还有后续')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '加载更多设定' }));
+    expect(await screen.findByText('显示 101–120 条')).toBeTruthy();
+    expect(screen.getByText('人物115')).toBeTruthy();
+  });
+
+  it('类型筛选态透传状态筛选、新建实体后刷新投影并支持复制筛选列表中的条目', async () => {
+    let created = false;
+    vi.mocked(fetchMaterialTypes).mockResolvedValue({
+      kind: 'ok',
+      value: [{
+        id: 'builtin:character',
+        label: '人物',
+        base_kind: 'character',
+        builtin: true,
+        active: true,
+        fields: [],
+        revision_id: 'mt_1',
+        description: '',
+      } as never],
+    });
+    vi.mocked(fetchEntities).mockResolvedValue({ kind: 'ok', entities: [], options: [], hasMore: false });
+    vi.mocked(fetchMaterialLibrary).mockImplementation(async (_projectId, args) => {
+      if (args?.status === 'archived') {
+        return {
+          kind: 'ok',
+          page: {
+            items: [makeItem(999)],
+            total: 1,
+            type_counts: { 'builtin:character': 1 },
+            has_more: false,
+            limit: 50,
+            offset: 0,
+            collection_revision_id: 'mpo_arch',
+            display_field_labels: {},
+          },
+        };
+      }
+      const items = created ? [makeItem(1), { ...makeItem(2), id: 'ent_new', name: '新角色小陆' }] : [makeItem(1)];
+      return {
+        kind: 'ok',
+        page: {
+          items,
+          total: items.length,
+          type_counts: { 'builtin:character': items.length },
+          has_more: false,
+          limit: 50,
+          offset: 0,
+          collection_revision_id: created ? 'mpo_2' : 'mpo_1',
+          display_field_labels: {},
+        },
+      };
+    });
+    vi.mocked(createEntity).mockImplementation(async (_projectId, args) => {
+      created = true;
+      return {
+        kind: 'ok',
+        row: entity({ id: 'ent_new', kind: args.kind, name: args.name, summary: args.summary ?? '' }),
+        sync: { path: '人物.md', changed: true, operationId: 'op-new', chapterRevisionId: null },
+      };
+    });
+
+    await mount();
+    const typeNav = await screen.findByRole('navigation', { name: '资料类型' });
+    fireEvent.click(within(typeNav).getByRole('button', { name: '人物' }));
+    expect(await screen.findByText('人物1')).toBeTruthy();
+    const callsBeforeCreate = vi.mocked(fetchMaterialLibrary).mock.calls.length;
+
+    // 新建实体后必须刷新 materialLibrary
+    fireEvent.click(screen.getByRole('button', { name: '新建资料' }));
+    fireEvent.change(await screen.findByLabelText('资料名称'), { target: { value: '新角色小陆' } });
+    fireEvent.click(screen.getByRole('button', { name: '创建资料' }));
+    await waitFor(() => expect(vi.mocked(fetchMaterialLibrary).mock.calls.length).toBeGreaterThan(callsBeforeCreate));
+    const listPane = screen.getByTestId('story-entity-list-pane');
+    expect(await within(listPane).findByText('新角色小陆')).toBeTruthy();
+
+    // 切换状态为已归档时必须透传 status: 'archived'
+    act(() => { useStoryStore.getState().setFilters({ status: 'archived' }); });
+    await waitFor(() => expect(fetchMaterialLibrary).toHaveBeenCalledWith(
+      'alpha',
+      expect.objectContaining({ status: 'archived' }),
+    ));
   });
 });

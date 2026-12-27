@@ -203,16 +203,61 @@ describe('McpSettingsPanel', () => {
     ).toBeTruthy();
   });
 
-  it('deletes a server with the store revision and reports revoked grants', async () => {
+  it('deletes a server only after inline confirmation and reports revoked grants', async () => {
     vi.mocked(deleteMcpServer).mockResolvedValue({ kind: 'ok', value: { server_id: 'demo', revoked_grants: 2 } });
     render(<McpSettingsPanel projectId="alpha" />);
     await screen.findByText('Demo');
 
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    expect(deleteMcpServer).not.toHaveBeenCalled();
+    expect(screen.getByText(/确定删除外部服务「Demo」吗/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '取消删除' }));
+    expect(deleteMcpServer).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
 
     await waitFor(() => expect(deleteMcpServer).toHaveBeenCalledWith('demo', 1));
     expect(await screen.findByTestId('mcp-settings-notice')).toBeTruthy();
     expect(screen.getByTestId('mcp-settings-notice').textContent).toContain('2 个项目授权已撤销');
+  });
+
+  it('hides pip install hint in desktop shell and imports mcpServers JSON config', async () => {
+    const previousDesktop = window.yanxuDesktop;
+    window.yanxuDesktop = { isDesktop: true } as typeof window.yanxuDesktop;
+    vi.mocked(fetchMcpStatus).mockResolvedValue({
+      kind: 'ok',
+      value: {
+        ...idleStatus,
+        state: 'dependency_missing',
+        sdk_available: false,
+        reason: 'the optional MCP SDK is not installed in this deployment',
+        install_hint: "pip install 'yanxu-harness[mcp]'",
+      },
+    });
+    try {
+      render(<McpSettingsPanel projectId="alpha" />);
+      const notice = await screen.findByTestId('mcp-dependency-missing');
+      expect(notice.textContent).not.toContain('pip install');
+
+      fireEvent.click(screen.getByRole('button', { name: '粘贴 JSON 导入' }));
+      fireEvent.change(screen.getByLabelText('mcpServers JSON'), {
+        target: {
+          value: JSON.stringify({
+            mcpServers: {
+              notes: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/tmp'] },
+            },
+          }),
+        },
+      });
+      fireEvent.click(screen.getByRole('button', { name: '解析并填入' }));
+      expect((await screen.findByLabelText('服务 ID') as HTMLInputElement).value).toBe('notes');
+      expect((screen.getByLabelText('可执行程序') as HTMLInputElement).value).toBe('npx');
+    } finally {
+      if (previousDesktop === undefined) delete window.yanxuDesktop;
+      else window.yanxuDesktop = previousDesktop;
+    }
   });
 });
 

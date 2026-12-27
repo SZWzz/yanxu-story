@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
+import type { RecoveryRecord } from '../domain/recovery';
 import { recoveryStore } from '../services/recovery';
 import type { DocumentDraft } from '../state/documents';
 
@@ -38,7 +39,7 @@ export function useDraftRecovery(projectId: string, documents: DocumentDraft[]) 
       if (!dirty) {
         clearDocTimer(docKey);
         if (written.current.delete(docKey)) {
-          void recoveryStore.remove(projectId, documentId);
+          void recoveryStore.remove(projectId, documentId).catch(() => {});
         }
         continue;
       }
@@ -55,15 +56,17 @@ export function useDraftRecovery(projectId: string, documents: DocumentDraft[]) 
         docKey,
         setTimeout(() => {
           timers.current.delete(docKey);
-          void recoveryStore.save({
-            kind: 'document',
-            projectId,
-            documentId,
-            path,
-            draft,
-            baseFingerprint,
-            savedAt: new Date().toISOString(),
-          });
+          void recoveryStore
+            .save({
+              kind: 'document',
+              projectId,
+              documentId,
+              path,
+              draft,
+              baseFingerprint,
+              savedAt: new Date().toISOString(),
+            })
+            .catch(() => {});
         }, WRITE_DEBOUNCE_MS),
       );
     }
@@ -91,4 +94,45 @@ export function useRecoveryCleanup() {
     // nothing to report to the author here.
     void recoveryStore.prune().catch(() => {});
   }, []);
+}
+
+/**
+ * 挂载时扫描当前项目下尚未恢复的本机草稿，并显式暴露 IndexedDB 不可用态（W2A-T6）。
+ */
+export function useRecoverableDrafts(projectId: string, openDocumentIds: ReadonlySet<string>) {
+  const [records, setRecords] = useState<RecoveryRecord[]>([]);
+  const [unavailable, setUnavailable] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setDismissed(false);
+    void recoveryStore
+      .list(projectId)
+      .then((list) => {
+        if (!active) return;
+        setUnavailable(false);
+        setRecords(list);
+      })
+      .catch(() => {
+        if (!active) return;
+        setUnavailable(true);
+        setRecords([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [projectId]);
+
+  const removeRecord = useCallback((documentId: string) => {
+    setRecords((current) => current.filter((item) => item.documentId !== documentId));
+  }, []);
+
+  const dismissAll = useCallback(() => setDismissed(true), []);
+
+  const visibleRecords = dismissed
+    ? []
+    : records.filter((item) => item.projectId === projectId && !openDocumentIds.has(item.documentId));
+
+  return { records: visibleRecords, unavailable, removeRecord, dismissAll };
 }

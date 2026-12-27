@@ -78,3 +78,62 @@ it('蓝图字段是文档式分隔，不再是一张张嵌套卡片', () => {
   const label = field.querySelector('dt')!;
   expect(label.className).toMatch(/text-meta/);
 });
+
+it('章节阅读面显示人物与故事线名称，不暴露原始 ent_/thread_ ID', () => {
+  render(
+    <BlueprintContentView
+      content={{
+        kind: 'chapter',
+        title: '第八章 茶棚试探',
+        purpose: '试探口风',
+        goals: [],
+        direction: '克制对话',
+        outline: [],
+        conflict_and_emotion: '',
+        author_notes: '',
+        pov_entity_id: 'ent_shen_123',
+        participant_entity_ids: ['ent_gu_456', 'ent_unknown_789'],
+        references: [],
+        thread_plans: [{ thread_id: 'thread_jade_1', note: '暗中换手' }],
+      }}
+      actors={[
+        { id: 'ent_shen_123', name: '沈青' },
+        { id: 'ent_gu_456', name: '顾遥' },
+      ]}
+      threads={[{ id: 'thread_jade_1', title: '青铜印信' }]}
+    />,
+  );
+  const text = document.body.textContent ?? '';
+  expect(text).toContain('沈青');
+  expect(text).toContain('顾遥');
+  expect(text).toContain('青铜印信');
+  expect(text).toContain('暗中换手');
+  expect(text).not.toContain('ent_shen_123');
+  expect(text).not.toContain('ent_gu_456');
+  expect(text).not.toContain('ent_unknown_789');
+  expect(text).not.toContain('thread_jade_1');
+});
+
+it('全书蓝图阅读面将文风引擎枚举翻译为作者可读中文', () => {
+  render(
+    <BlueprintContentView
+      content={{
+        ...content,
+        style_profile: {
+          pov_distance: 'close_third',
+          sentence_rhythm: 'action_short',
+          default_scene_type: 'auto',
+          anti_ai_strictness: 'strict',
+        },
+      }}
+    />,
+  );
+  const text = document.body.textContent ?? '';
+  expect(text).toContain('贴身第三人称限知');
+  expect(text).toContain('短句动作推动');
+  expect(text).toContain('自动随场景切换');
+  expect(text).toContain('严格');
+  expect(text).not.toContain('close_third');
+  expect(text).not.toContain('action_short');
+  expect(text).not.toContain('strict');
+});

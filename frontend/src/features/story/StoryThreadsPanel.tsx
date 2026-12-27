@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Checkbox } from '@heroui/react';
 
 import { Button } from '../../components/ui/Button';
@@ -169,12 +169,19 @@ export function StoryThreadsPanel({
     priority: 'normal',
   });
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [autoLoadStopped, setAutoLoadStopped] = useState(false);
+  const autoLoadPagesRef = useRef(0);
 
   const { payoffStatus, byThreadId: payoffByThreadId, reload: reloadPayoffStatus } = useThreadPayoffStatus(
     projectId,
     true,
     threads.length,
   );
+
+  useEffect(() => {
+    setAutoLoadStopped(false);
+    autoLoadPagesRef.current = 0;
+  }, [projectId, filterMode, query]);
 
   const sortedAndFiltered = useMemo(() => {
     const q = query.trim().toLocaleLowerCase();
@@ -204,6 +211,35 @@ export function StoryThreadsPanel({
     ? sortedAndFiltered
     : sortedAndFiltered.slice(listPageStart, listPageStart + listPageSize);
 
+  const expectedFilteredCount = useMemo(() => {
+    if (!payoffStatus) return null;
+    if (filterMode === 'overdue' && !query.trim()) return payoffStatus.overdue_count;
+    if (filterMode === 'approaching' && !query.trim()) return payoffStatus.approaching_count;
+    return null;
+  }, [filterMode, payoffStatus, query]);
+
+  useEffect(() => {
+    if (projectEventsOpen || !isFiltered || !listHasMore || loadingMoreList || autoLoadStopped) return;
+    if (expectedFilteredCount !== null && sortedAndFiltered.length >= expectedFilteredCount) return;
+    if (autoLoadPagesRef.current >= 10) return;
+    autoLoadPagesRef.current += 1;
+    let active = true;
+    void onLoadMore().then((nextStart) => {
+      if (!active) return;
+      if (nextStart === null) setAutoLoadStopped(true);
+    });
+    return () => { active = false; };
+  }, [
+    autoLoadStopped,
+    expectedFilteredCount,
+    isFiltered,
+    listHasMore,
+    loadingMoreList,
+    onLoadMore,
+    projectEventsOpen,
+    sortedAndFiltered.length,
+  ]);
+
   const submitThread = async () => {
     if (!threadForm.title.trim() || busy || creatingBusy) return;
     setCreatingBusy(true);
@@ -226,9 +262,10 @@ export function StoryThreadsPanel({
   };
 
   const submitThreadEdit = async () => {
-    if (!editingThreadId || !threadEditForm.title.trim() || !threadEditForm.message.trim() || patchingThread) return;
+    if (!editingThreadId || !threadEditForm.title.trim() || patchingThread) return;
+    const message = threadEditForm.message.trim() || `更新故事线「${threadEditForm.title.trim()}」`;
     const patch = buildThreadPatchPayload(threadEditForm, threads.find((row) => row.id === editingThreadId));
-    const outcome = await onPatchThread(editingThreadId, patch, threadEditForm.message);
+    const outcome = await onPatchThread(editingThreadId, patch, message);
     if (outcome === 'ok') {
       onCancelThreadEdit();
       onThreadEditFormChange(() => emptyThreadEditForm());
@@ -524,24 +561,27 @@ export function StoryThreadsPanel({
                         </ul>
                       ) : null}
                     </fieldset>
-                    <ProjectTextAreaField
-                      label="本次修改说明（将写入 Story Commit）"
-                      ariaLabel="本次修改说明"
-                      className="sm:col-span-2"
-                      value={threadEditForm.message}
-                      onChange={(message) => onThreadEditFormChange((current) => ({ ...current, message }))}
-                      placeholder="例如：第八章揭晓了门外人的身份"
-                      rows={3}
-                    />
+                    <details className="sm:col-span-2">
+                      <summary className="cursor-pointer text-meta text-ink-3">自定义变更说明（可选，留空自动生成）</summary>
+                      <ProjectTextAreaField
+                        label="本次修改说明（将写入 Story Commit）"
+                        ariaLabel="本次修改说明"
+                        className="mt-2"
+                        value={threadEditForm.message}
+                        onChange={(message) => onThreadEditFormChange((current) => ({ ...current, message }))}
+                        placeholder={`默认：更新故事线「${threadEditForm.title.trim() || row.title}」`}
+                        rows={2}
+                      />
+                    </details>
                     <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
                       <Button
                         size="sm"
                         onClick={() => void submitThreadEdit()}
-                        disabled={patchingThread !== null || !threadEditForm.title.trim() || !threadEditForm.message.trim()}
+                        disabled={patchingThread !== null || !threadEditForm.title.trim()}
                       >
                         {patchingThread === row.id ? '正在保存…' : '保存故事线'}
                       </Button>
-                      <span className="text-meta text-ink-3">保存会创建 Story Commit；状态和修改说明由你确认。</span>
+                      <span className="text-meta text-ink-3">留空变更说明时将自动生成，保存会记录版本历史。</span>
                     </div>
                   </div>
                 ) : null}
@@ -581,6 +621,27 @@ export function StoryThreadsPanel({
           }}
           onLoadMore={onLoadMore}
         />
+      ) : null}
+      {!projectEventsOpen && isFiltered && listHasMore ? (
+        <div className="flex flex-wrap items-center gap-2 text-meta text-ink-3" data-testid="story-thread-filtered-pagination">
+          <span>
+            已从已加载的 {threads.length} 条故事线中筛选出 {sortedAndFiltered.length} 条
+            {expectedFilteredCount !== null && expectedFilteredCount > sortedAndFiltered.length
+              ? `（全书共 ${expectedFilteredCount} 条匹配）`
+              : '，仍有更多记录未加载'}
+          </span>
+          <Button
+            size="xs"
+            variant="quiet"
+            disabled={loadingMoreList}
+            onClick={() => {
+              setAutoLoadStopped(false);
+              void onLoadMore();
+            }}
+          >
+            {loadingMoreList ? '正在加载更多故事线…' : '加载更多故事线'}
+          </Button>
+        </div>
       ) : null}
 
       <div hidden={projectEventsOpen} className="grid gap-2 rounded-card border border-line-soft bg-surface p-3 text-ui">
@@ -647,7 +708,7 @@ export function StoryThreadsPanel({
         ) : null}
       </div>
       <p hidden={projectEventsOpen} className="text-ui text-ink-3">
-        修改标题、简介或状态需填写 Story Commit 说明；状态仅提供服务端接受的选项。
+        保存故事线修改会自动生成版本说明，也可展开填写自定义说明。
       </p>
       {projectEventsOpen ? (
         <StoryEventsPanel

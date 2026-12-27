@@ -72,4 +72,7 @@ it('uses platform-specific install action after SHA-256 verification completes',
   expect(await screen.findByText('新版本 v0.6.5a1 已就绪')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '退出并安装' }));
   expect(openDownloadedUpdate).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole('button', { name: '稍后提醒' }));
+  expect(screen.queryByTestId('desktop-update-banner')).toBeNull();
 });

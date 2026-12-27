@@ -24,13 +24,10 @@ export async function returnToMaterialLibrary(page: Page): Promise<void> {
 }
 
 /**
- * 换面（Figma 204 里没有标签条）：点名字后面那颗「切换资料面」，再点菜单里的那一面。
- *
- * 菜单里六条面都在，「高级资料」只是低层三面的组标题。
+ * 换面：直接点击 StoryFaceBar 上的对应按钮（资料库 / 故事线 / 事实）。
  */
 export async function selectStoryFace(page: Page, label: string): Promise<void> {
-  await page.getByRole('button', { name: '切换资料面' }).click();
-  const menu = page.getByRole('menu', { name: '资料面' });
-  await expect(menu).toBeVisible();
-  await menu.getByRole('menuitem', { name: label, exact: true }).click();
+  const bar = page.getByTestId('story-face-bar');
+  await expect(bar).toBeVisible();
+  await bar.getByRole('button', { name: label, exact: true }).click();
 }

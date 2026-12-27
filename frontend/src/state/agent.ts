@@ -221,7 +221,12 @@ interface AgentState {
     },
   ) => Promise<ActionOutcome>;
 
-  createAndOpen: (projectId: string, title: string, chapterId?: string | null) => Promise<string | null>;
+  createAndOpen: (
+    projectId: string,
+    title: string,
+    chapterId?: string | null,
+    options?: { authorizationMode?: AuthorizationMode; context?: Record<string, unknown> },
+  ) => Promise<string | null>;
   createSession: (
     projectId: string,
     title: string,
@@ -282,9 +287,10 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     title: string,
     chapterId?: string | null,
     context?: Record<string, unknown>,
+    authorizationModeOverride?: AuthorizationMode,
   ) {
     const generation = get().generation;
-    const authorizationMode = useChatDefaultsStore.getState().defaultAuthorizationMode;
+    const authorizationMode = authorizationModeOverride ?? useChatDefaultsStore.getState().defaultAuthorizationMode;
     const result = await createAgentSession(projectId, {
       title,
       authorizationMode,
@@ -986,9 +992,9 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
 
     createSession: (projectId, title, chapterId, context) => createSessionRow(projectId, title, chapterId, context),
 
-    createAndOpen: async (projectId, title, chapterId) => {
+    createAndOpen: async (projectId, title, chapterId, options) => {
       const generation = get().generation;
-      const sessionId = await createSessionRow(projectId, title, chapterId);
+      const sessionId = await createSessionRow(projectId, title, chapterId, options?.context, options?.authorizationMode);
       if (!sessionId || get().generation !== generation || get().projectId !== projectId) return null;
       await get().openSession(projectId, sessionId);
       return get().generation === generation && get().projectId === projectId ? sessionId : null;

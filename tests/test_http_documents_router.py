@@ -18,6 +18,8 @@ def test_document_identity_routes_live_in_a_main_independent_router():
         ("/documents/scan", ['POST']),
         ("/documents/trash", ['POST']),
         ("/documents/restore", ['POST']),
+        ("/notes/import/preview", ['POST']),
+        ("/notes/import/commit", ['POST']),
         ("/documents/import", ['POST']),
         ("/documents/replace", ['POST']),
         ("/documents/export", ['POST']),

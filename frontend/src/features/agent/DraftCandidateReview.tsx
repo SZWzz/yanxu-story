@@ -6,6 +6,7 @@ import {
   applyDraftCandidate,
   fetchDraftCandidate,
   fetchStoryChapter,
+  rejectDraftCandidate,
   saveDraftCandidate,
   type DraftCandidateView,
   type StoryChapterRow,
@@ -99,11 +100,13 @@ export function DraftCandidateReview({
 }) {
   const [load, setLoad] = useState<LoadState>({ state: 'loading' });
   const [saving, setSaving] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
+  const [confirmReject, setConfirmReject] = useState(false);
+  const [activeTab, setActiveTab] = useState<'paragraphs' | 'preview'>('paragraphs');
   const [remoteChanged, setRemoteChanged] = useState(false);
   const [applying, setApplying] = useState(false);
   const [unknownApply, setUnknownApply] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const [comparisonSide, setComparisonSide] = useState<'original' | 'draft'>('original');
   const [page, setPage] = useState(0);
   const loadEpoch = useRef(0);
   const identity = useMemo(() => ({ projectId, chapterId, candidateId }), [projectId, chapterId, candidateId]);
@@ -254,9 +257,6 @@ export function DraftCandidateReview({
   const changeCount = ready?.diff.changes.length ?? 0;
   const pageCount = Math.max(1, Math.ceil(changeCount / CHANGE_PAGE_SIZE));
   const visibleChanges = ready?.diff.changes.slice(page * CHANGE_PAGE_SIZE, (page + 1) * CHANGE_PAGE_SIZE) ?? [];
-  const currentPreview = useMemo(() => ready && previewHash === ready.candidate.content_hash
-    ? ready.candidate.content
-    : null, [previewHash, ready]);
 
   const toggleAccepted = (changeId: string, accepted: boolean) => {
     if (!ready || manualEdit || stale || ready.candidate.status !== 'staged') return;
@@ -271,6 +271,40 @@ export function DraftCandidateReview({
       pushUndo: true,
     });
     setMessage(null);
+  };
+
+  const setAllAccepted = (acceptAll: boolean) => {
+    if (!ready || manualEdit || stale || ready.candidate.status !== 'staged') return;
+    const next = acceptAll ? new Set(ready.diff.changes.map((change) => change.id)) : new Set<string>();
+    const content = composeParagraphSelection(ready.diff, next);
+    editDraft(identity, {
+      acceptedIds: [...next],
+      content,
+      previewHash: previewHashForContent(ready.candidate, content),
+      pushUndo: true,
+    });
+    setMessage(null);
+  };
+
+  const rejectCandidate = async () => {
+    if (!ready || resolved || rejecting) return;
+    setRejecting(true);
+    setMessage(null);
+    try {
+      const result = await rejectDraftCandidate(projectId, candidateId);
+      if (result.kind === 'ok') {
+        setLoad({ state: 'ready', value: { ...ready, candidate: { ...ready.candidate, status: 'rejected' } } });
+        setConfirmReject(false);
+        void recoveryStore.remove(projectId, recoveryKey).catch(() => {});
+        setMessage('候选已放弃，未改动章节正文。');
+        return;
+      }
+      setMessage(`放弃候选失败：${failureMessage(result)}`);
+    } catch {
+      setMessage('放弃候选结果未确认，请刷新后核对。');
+    } finally {
+      setRejecting(false);
+    }
   };
 
   const editManually = (content: string) => {
@@ -336,7 +370,7 @@ export function DraftCandidateReview({
         });
         setRemoteChanged(false);
         setMessage(settled
-          ? '混合稿已保存；下方预览绑定当前候选 hash 和章节版本。'
+          ? '修改稿已保存，可点击「确认并写入正文」。'
           : '保存已回执，但你在保存期间继续编辑；当前文字仍是你的本地稿，可以再保存一次。');
         return;
       }
@@ -429,6 +463,32 @@ export function DraftCandidateReview({
         <h4 className="text-ui font-semibold text-ink">
           {resolved ? '修稿候选（已处理）' : '修稿候选（尚未应用）'}
         </h4>
+        {ready && !resolved && !ready.diff.coarse && ready.diff.changes.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1">
+            <Button size="xs" variant="quiet" disabled={stale || manualEdit || saving || applying} onClick={() => setAllAccepted(true)}>
+              全部接受
+            </Button>
+            <Button size="xs" variant="quiet" disabled={stale || manualEdit || saving || applying} onClick={() => setAllAccepted(false)}>
+              全部取消
+            </Button>
+          </div>
+        ) : null}
+        {ready && !resolved ? (
+          confirmReject ? (
+            <div className="flex items-center gap-1">
+              <Button size="xs" variant="danger" disabled={rejecting} onClick={() => { void rejectCandidate(); }}>
+                {rejecting ? '正在放弃…' : '确认放弃'}
+              </Button>
+              <Button size="xs" variant="quiet" disabled={rejecting} onClick={() => setConfirmReject(false)}>
+                取消
+              </Button>
+            </div>
+          ) : (
+            <Button size="xs" variant="quiet" className="text-red" disabled={saving || applying} onClick={() => setConfirmReject(true)}>
+              放弃此候选
+            </Button>
+          )
+        ) : null}
         <Button className="ml-auto" size="sm" variant="quiet" onClick={() => { void reload(); }} disabled={load.state === 'loading'}>
           刷新候选和章节
         </Button>
@@ -441,7 +501,9 @@ export function DraftCandidateReview({
       {ready ? (
         <>
           {resolved ? (
-            <p className="mt-2 text-ui text-ink-3" role="status">候选已处理，当前为只读。</p>
+            <p className="mt-2 text-ui text-ink-3" role="status">
+              {ready.candidate.status === 'rejected' ? '候选已放弃，当前为只读。' : '候选已处理，当前为只读。'}
+            </p>
           ) : null}
           {stale ? (
             <p className="mt-2 rounded-control bg-inset p-2 text-ui text-orange" role="alert">
@@ -455,126 +517,137 @@ export function DraftCandidateReview({
           ) : null}
           {ready.diff.coarse ? (
             <p className="mt-2 rounded-control bg-inset p-2 text-ui text-orange" role="status">
-              正文超过段落对比预算，未省略差异或执行自动合并。当前以完整原稿和候选作为手动编辑区；保存请求超过 512 KiB 时会明确拒绝。
+              正文较长，已切换为全文手动编辑模式；单次保存容量有限，超长时请适当精简后保存。
             </p>
           ) : null}
 
-          {!ready.diff.coarse && ready.diff.changes.length > 0 ? (
-            <section className="mt-3" aria-label="段落修改选择">
-              <div className="flex flex-wrap items-center gap-2">
-                <h5 className="text-ui font-semibold text-ink">逐段采用或保留</h5>
-                <span className="text-ui text-ink-3">
-                  默认保留原稿；拆分和合并作为一个整体选择，唯一移动段落联动处理。
-                </span>
-              </div>
-              <div className="mt-2 grid gap-2" data-testid="candidate-diff-rows">
-                {visibleChanges.map((change, index) => {
-                  const absoluteIndex = page * CHANGE_PAGE_SIZE + index + 1;
-                  const label = CHANGE_LABEL[change.kind] ?? '修改';
-                  const excerpt = (change.draftText || change.originalText).replace(/\s+/gu, ' ').slice(0, 70);
-                  const acceptsChange = acceptedIds.has(change.id);
-                  return (
-                    <article
-                      key={change.id}
-                      data-testid="candidate-diff-row"
-                      data-change-kind={change.kind}
-                      data-accepted={acceptsChange}
-                      className={cn(
-                        'overflow-hidden rounded-card border bg-surface shadow-hairline transition-colors',
-                        acceptsChange ? 'border-accent/40' : 'border-line',
-                      )}
-                    >
-                      <label className="flex min-h-11 cursor-pointer items-center gap-2 px-3 py-2 text-ui text-ink">
-                        <input
-                          type="checkbox"
-                          aria-label={`接受修稿：${label}第 ${absoluteIndex} 处`}
-                          checked={acceptedIds.has(change.id)}
-                          disabled={stale || resolved || manualEdit || saving || applying}
-                          onChange={(event) => toggleAccepted(change.id, event.currentTarget.checked)}
-                        />
-                        <span className="min-w-0 flex-1">接受修稿：{label}{change.kind === 'move' ? '段落移动' : '段落'} · {excerpt || '空段落'}</span>
-                        <span className={cn(
-                          'shrink-0 rounded-chip px-2 py-0.5 text-meta tabular-nums',
-                          acceptsChange ? 'bg-accent-tint text-accent-ink' : 'bg-inset text-ink-3',
-                        )}>
-                          {acceptsChange ? '将采用' : '保留原稿'}
-                        </span>
-                      </label>
-                      <details className="border-t border-line text-ui">
-                        <summary className="cursor-pointer px-3 py-2 text-ink-3">查看原稿与修稿</summary>
-                        <div className="grid gap-2 border-t border-line bg-inset p-2 md:grid-cols-2" aria-label={`第 ${absoluteIndex} 处改动对比`}>
-                          <section className="min-w-0 overflow-hidden rounded-control border border-red/20 bg-red-tint/35">
-                            <h6 className="border-b border-red/15 px-2.5 py-1.5 text-meta font-medium text-red">原稿段落</h6>
-                            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 text-ui leading-5 text-ink-2">{change.originalText || '（无原段）'}</pre>
-                          </section>
-                          <section className="min-w-0 overflow-hidden rounded-control border border-green/20 bg-green-tint/35">
-                            <h6 className="border-b border-green/15 px-2.5 py-1.5 text-meta font-medium text-green">修稿段落</h6>
-                            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 text-ui leading-5 text-ink-2">{change.draftText || '（无修稿段）'}</pre>
-                          </section>
-                        </div>
-                      </details>
-                    </article>
-                  );
-                })}
-              </div>
-              {pageCount > 1 ? (
-                <div className="mt-2 flex items-center gap-2">
-                  <Button size="sm" variant="quiet" disabled={page === 0} onClick={() => setPage((value) => value - 1)}>上页</Button>
-                  <span className="font-mono numeric text-ui text-ink-3">第 {page + 1} / {pageCount} 页 · 共 {changeCount} 处</span>
-                  <Button size="sm" variant="quiet" disabled={page + 1 >= pageCount} onClick={() => setPage((value) => value + 1)}>下页</Button>
+          <div className="mt-3 flex items-center gap-1 border-b border-line pb-2" role="tablist" aria-label="审阅视图切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'paragraphs'}
+              onClick={() => setActiveTab('paragraphs')}
+              className={cn(
+                'rounded-control px-3 py-1.5 text-ui font-medium transition-colors',
+                activeTab === 'paragraphs' ? 'bg-accent-tint text-accent-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
+              )}
+            >
+              逐段审阅
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'preview'}
+              onClick={() => setActiveTab('preview')}
+              className={cn(
+                'rounded-control px-3 py-1.5 text-ui font-medium transition-colors',
+                activeTab === 'preview' ? 'bg-accent-tint text-accent-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
+              )}
+            >
+              合并后全文预览与微调
+            </button>
+          </div>
+
+          <div hidden={activeTab !== 'paragraphs'}>
+            {!ready.diff.coarse && ready.diff.changes.length > 0 ? (
+              <section className="mt-3" aria-label="段落修改选择">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h5 className="text-ui font-semibold text-ink">逐段采用或保留</h5>
+                  <span className="text-ui text-ink-3">
+                    默认保留原稿；勾选即采用对应修改。
+                  </span>
                 </div>
-              ) : null}
-              {manualEdit ? (
-                <p className="mt-2 flex flex-wrap items-center gap-2 text-ui text-ink-3">
-                  手工编辑已保留；段落选择暂时锁定。
-                  <Button size="xs" variant="quiet" onClick={discardManualEdit}>放弃手工编辑并重算段落选择</Button>
-                </p>
-              ) : null}
-            </section>
-          ) : null}
-
-          <section className="mt-3 rounded-control border border-line p-2" aria-label="正文对比">
-            <div className="mb-2 flex items-center gap-2 md:hidden" role="group" aria-label="切换对比内容">
-              <Button size="sm" variant={comparisonSide === 'original' ? 'accent' : 'quiet'} onClick={() => setComparisonSide('original')}>原稿</Button>
-              <Button size="sm" variant={comparisonSide === 'draft' ? 'accent' : 'quiet'} onClick={() => setComparisonSide('draft')}>修稿</Button>
-            </div>
-            <div className="grid gap-2 md:grid-cols-2">
-              <section className={cn(comparisonSide !== 'original' && 'hidden md:block')} aria-label="章节原稿">
-                <h5 className="text-ui font-semibold text-ink-2">原稿 · {ready.chapter.current_revision_id}</h5>
-                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-control bg-inset p-2 text-ui leading-5 text-ink">{ready.chapter.content}</pre>
+                <div className="mt-2 grid gap-2" data-testid="candidate-diff-rows">
+                  {visibleChanges.map((change, index) => {
+                    const absoluteIndex = page * CHANGE_PAGE_SIZE + index + 1;
+                    const label = CHANGE_LABEL[change.kind] ?? '修改';
+                    const excerpt = (change.draftText || change.originalText).replace(/\s+/gu, ' ').slice(0, 70);
+                    const acceptsChange = acceptedIds.has(change.id);
+                    return (
+                      <article
+                        key={change.id}
+                        data-testid="candidate-diff-row"
+                        data-change-kind={change.kind}
+                        data-accepted={acceptsChange}
+                        className={cn(
+                          'overflow-hidden rounded-card border bg-surface shadow-hairline transition-colors',
+                          acceptsChange ? 'border-accent/40' : 'border-line',
+                        )}
+                      >
+                        <label className="flex min-h-11 cursor-pointer items-center gap-2 px-3 py-2 text-ui text-ink">
+                          <input
+                            type="checkbox"
+                            aria-label={`接受修稿：${label}第 ${absoluteIndex} 处`}
+                            checked={acceptedIds.has(change.id)}
+                            disabled={stale || resolved || manualEdit || saving || applying}
+                            onChange={(event) => toggleAccepted(change.id, event.currentTarget.checked)}
+                          />
+                          <span className="min-w-0 flex-1">接受修稿：{label}{change.kind === 'move' ? '段落移动' : '段落'} · {excerpt || '空段落'}</span>
+                          <span className={cn(
+                            'shrink-0 rounded-chip px-2 py-0.5 text-meta tabular-nums',
+                            acceptsChange ? 'bg-accent-tint text-accent-ink' : 'bg-inset text-ink-3',
+                          )}>
+                            {acceptsChange ? '将采用' : '保留原稿'}
+                          </span>
+                        </label>
+                        <details className="border-t border-line text-ui">
+                          <summary className="cursor-pointer px-3 py-2 text-ink-3">查看原稿与修稿</summary>
+                          <div className="grid gap-2 border-t border-line bg-inset p-2 md:grid-cols-2" aria-label={`第 ${absoluteIndex} 处改动对比`}>
+                            <section className="min-w-0 overflow-hidden rounded-control border border-red/20 bg-red-tint/35">
+                              <h6 className="border-b border-red/15 px-2.5 py-1.5 text-meta font-medium text-red">原稿段落</h6>
+                              <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 text-ui leading-5 text-ink-2">{change.originalText || '（无原段）'}</pre>
+                            </section>
+                            <section className="min-w-0 overflow-hidden rounded-control border border-green/20 bg-green-tint/35">
+                              <h6 className="border-b border-green/15 px-2.5 py-1.5 text-meta font-medium text-green">修稿段落</h6>
+                              <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 text-ui leading-5 text-ink-2">{change.draftText || '（无修稿段）'}</pre>
+                            </section>
+                          </div>
+                        </details>
+                      </article>
+                    );
+                  })}
+                </div>
+                {pageCount > 1 ? (
+                  <div className="mt-2 flex items-center gap-2">
+                    <Button size="sm" variant="quiet" disabled={page === 0} onClick={() => setPage((value) => value - 1)}>上页</Button>
+                    <span className="font-mono numeric text-ui text-ink-3">第 {page + 1} / {pageCount} 页 · 共 {changeCount} 处</span>
+                    <Button size="sm" variant="quiet" disabled={page + 1 >= pageCount} onClick={() => setPage((value) => value + 1)}>下页</Button>
+                  </div>
+                ) : null}
+                {manualEdit ? (
+                  <p className="mt-2 flex flex-wrap items-center gap-2 text-ui text-ink-3">
+                    手工编辑已保留；段落选择暂时锁定。
+                    <Button size="xs" variant="quiet" onClick={discardManualEdit}>放弃手工编辑并重算段落选择</Button>
+                  </p>
+                ) : null}
               </section>
-              <section className={cn(comparisonSide !== 'draft' && 'hidden md:block')} aria-label="修稿候选原文">
-                <h5 className="text-ui font-semibold text-ink-2">当前候选内容</h5>
-                <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-control bg-inset p-2 text-ui leading-5 text-ink">{ready.candidate.content}</pre>
-              </section>
-            </div>
-          </section>
+            ) : !ready.diff.coarse ? (
+              <p className="mt-3 text-ui text-ink-3">未检测到段落差异，可切换到「合并后全文预览与微调」查看。</p>
+            ) : null}
+          </div>
 
-          <label className="mt-3 block text-ui font-semibold text-ink" htmlFor={`candidate-editor-${candidateId}`}>
-            混合修订正文
-          </label>
-          <textarea
-            id={`candidate-editor-${candidateId}`}
-            aria-label="混合修订正文"
-            className="mt-1 min-h-64 w-full resize-y rounded-control border border-line bg-inset px-3 py-2 font-mono text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            value={pendingContent}
-            disabled={stale || resolved || saving || applying}
-            onChange={(event) => editManually(event.currentTarget.value)}
-          />
+          <div className={cn(activeTab !== 'preview' && !ready.diff.coarse && 'hidden')}>
+            <label className="mt-3 block text-ui font-semibold text-ink" htmlFor={`candidate-editor-${candidateId}`}>
+              混合修订正文
+            </label>
+            <textarea
+              id={`candidate-editor-${candidateId}`}
+              aria-label="混合修订正文"
+              className="mt-1 min-h-64 w-full resize-y rounded-control border border-line bg-inset px-3 py-2 font-mono text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              value={pendingContent}
+              disabled={stale || resolved || saving || applying}
+              onChange={(event) => editManually(event.currentTarget.value)}
+            />
+          </div>
 
           {message ? <p className="mt-2 text-ui text-ink-2" role="status">{message}</p> : null}
           {dirty && !withinRequestLimit ? (
-            <p className="mt-2 text-ui text-red" role="alert">混合稿保存请求超过 512 KiB；已保留当前本地全文，请缩减后重试。</p>
+            <p className="mt-2 text-ui text-red" role="alert">当前修改已超出单次保存容量；已保留本地全文，请适当精简后再试。</p>
           ) : null}
           {previewHash && previewHash === ready.candidate.content_hash ? (
-            <section className="mt-3 rounded-control border border-line bg-inset p-2" aria-label="改动预览">
-              <p className="text-ui text-ink-3">预览版本 {previewHash} · 目标章节版本 {ready.chapter.current_revision_id}</p>
-              {currentPreview !== null ? (
-                <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface p-2 text-ui leading-5 text-ink">{currentPreview}</pre>
-              ) : null}
-            </section>
+            <p className="mt-2 text-ui text-green" role="status">修改草稿已保存，可点击「确认并写入正文」。</p>
           ) : (
-            <p className="mt-2 text-ui text-ink-3" role="status">当前结果尚未保存；保存后会生成绑定候选 hash 与章节版本的预览。</p>
+            <p className="mt-2 text-ui text-ink-3" role="status">当前结果尚未保存，请先保存混合稿后再写入正文。</p>
           )}
 
           <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -586,8 +659,8 @@ export function DraftCandidateReview({
               {applying ? '正在核对并写入…' : '确认并写入正文'}
             </Button>
           </div>
-          <p className="mt-2 text-ui text-ink-3">
-            写入前会再次核对章节版本；按钮只在保存后的预览 hash 与当前候选一致时可用。
+          <p className="mt-2 text-meta text-ink-3">
+            写入前会再次核对章节是否为最新版本。
           </p>
         </>
       ) : null}

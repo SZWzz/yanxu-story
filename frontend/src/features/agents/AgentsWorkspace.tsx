@@ -36,6 +36,7 @@ import { fetchSettingsSkills, type SkillDescriptor } from '../../services/skills
 import { fetchPlugins, type PluginSummary } from '../../services/plugins';
 import { CustomAgentDialog } from '../simulation/CustomAgentDialog';
 import { AgentSoulEditor } from './AgentSoulEditor';
+import { AUTHORIZATION_MODE_OPTIONS } from '../agent/AuthorizationModeControl';
 import { ProviderPoolManager } from './ProviderPoolManager';
 import {
   AgentContextSubPage,
@@ -82,9 +83,9 @@ const STYLE_LABELS: Record<AgentResponseStyle, string> = {
 
 const APPROVAL_LABELS: Record<AgentApprovalMode, string> = {
   inherit: '沿用默认',
-  ask: '行动前询问',
-  auto: '自动执行只读',
-  full: '自主执行',
+  ask: AUTHORIZATION_MODE_OPTIONS.find((item) => item.id === 'ask')?.label ?? '请求批准',
+  auto: AUTHORIZATION_MODE_OPTIONS.find((item) => item.id === 'auto')?.label ?? '帮我批准',
+  full: AUTHORIZATION_MODE_OPTIONS.find((item) => item.id === 'full')?.label ?? '完全访问权限',
 };
 
 const DEFAULT_AGENT_ID = 'default';
@@ -138,7 +139,7 @@ const SUBPAGE_LABELS: Record<AgentSubPageKey, string> = {
   style: '对话风格',
   model: 'AI 模型',
   context: '上下文与知识范围',
-  memory: '记忆',
+  memory: '智能体私人笔记',
   budget: '预算与熔断',
   skills: '技能',
   tools: '动作',
@@ -679,7 +680,12 @@ export function AgentsWorkspace({
               }
             />
           ) : subPage === 'memory' ? (
-            <AgentMemorySubPage projectId={projectId} agentId={selectedAgent.agent_id} onNotice={setNotice} />
+            <AgentMemorySubPage
+              projectId={projectId}
+              agentId={selectedAgent.agent_id}
+              isDefault={isSelectedDefault}
+              onNotice={setNotice}
+            />
           ) : subPage === 'budget' ? (
             <div className="rounded-card border border-line bg-surface p-4">
               <BudgetEditor
@@ -731,11 +737,14 @@ export function AgentsWorkspace({
             />
           ) : subPage === 'approval' ? (
             <div className="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
-              {(capabilities?.approval_modes ?? [
-                { id: 'inherit' as const, label: '沿用默认', description: '跟随当前会话的默认授权模式。' },
-                { id: 'ask' as const, label: '行动前询问', description: '涉及写入或重要操作前先征求你确认。' },
-                { id: 'auto' as const, label: '自动执行只读', description: '只读分析与查询自动执行，写入仍需确认。' },
-                { id: 'full' as const, label: '自主执行', description: '允许在授权工具范围内自主推进多步任务。' },
+              <p className="text-meta text-ink-3">智能体授权只收窄、不突破当前会话上限。</p>
+              {([
+                { id: 'inherit' as const, label: '沿用默认', description: '跟随当前会话的授权模式。' },
+                ...AUTHORIZATION_MODE_OPTIONS.map((option) => ({
+                  id: option.id,
+                  label: option.label,
+                  description: option.hint,
+                })),
               ]).map((mode) => (
                 <button
                   key={mode.id}
@@ -958,7 +967,13 @@ export function AgentsWorkspace({
             <div className="divide-y divide-line-soft overflow-hidden rounded-card border border-line bg-surface">
               <NavRow title="AI 模型" description="模型选择、推理强度、采样参数与显式回退链。" value={modelSummary} monoValue onClick={() => setSubPage('model')} />
               <NavRow title="上下文与知识范围" description="视角边界、自动注入项与历史窗口。" value={`窗口 ${selectedAgent.context_policy?.history_window ?? 24} 条`} monoValue onClick={() => setSubPage('context')} />
-              <NavRow title="记忆" description="独立的工作记忆（working.md）与长期事实（facts.json）。" onClick={() => setSubPage('memory')} />
+              <NavRow
+                title={isSelectedDefault ? '项目故事记忆' : '智能体私人笔记'}
+                description={isSelectedDefault
+                  ? '全书通用偏好、约定与设定记忆（与对话共享）。'
+                  : '仅对当前自定义智能体生效的工作笔记与补充记忆条目。'}
+                onClick={() => setSubPage('memory')}
+              />
               <NavRow title="预算与熔断" value={`${selectedAgent.max_requests} 次请求 · 连续 ${selectedAgent.max_consecutive_turns ?? 3} 轮`} monoValue onClick={() => setSubPage('budget')} />
             </div>
           </section>

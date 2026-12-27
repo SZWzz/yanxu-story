@@ -1498,6 +1498,89 @@ it('新作品起步位于slash入口，不新增首页工作流，也不替作�
   expect(sendMessage).not.toHaveBeenCalled();
 });
 
+describe('Wave 2D: home controls, /goal, non-blocking send & clickable context ring', () => {
+  it('unlocks authorization mode & reference controls on home screen and carries chosen mode into first session', async () => {
+    const { createSession, sendMessage } = await import('../../services/agent');
+    vi.mocked(createSession).mockResolvedValue({
+      kind: 'ok',
+      session: {
+        id: 'home_s1', project_id: 'alpha', agent_id: 'story', chapter_id: null,
+        title: '新对话', context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      },
+    });
+    vi.mocked(sendMessage).mockResolvedValue({
+      kind: 'ok',
+      turn: { id: 't1', status: 'queued' },
+    } as never);
+    useAgentStore.setState({ projectId: 'alpha', status: 'ready', sessions: [], activeSessionId: null, homeDrafts: { alpha: '先帮我构思开篇' } });
+
+    render(<Composer projectId="alpha" sessionId={null} onOpenSettings={vi.fn()} onSessionCreated={vi.fn()} />);
+    const authButton = screen.getByRole('button', { name: /授权模式：/ });
+    expect((authButton as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByTestId('reference-panel-toggle') as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(authButton);
+    fireEvent.click(await screen.findByRole('radio', { name: /请求批准/ }));
+    fireEvent.click(screen.getByRole('button', { name: /发送/ }));
+
+    await waitFor(() =>
+      expect(createSession).toHaveBeenCalledWith('alpha', expect.objectContaining({ authorizationMode: 'ask' })),
+    );
+  });
+
+  it('auto-creates a session and opens GoalPanel when /goal is triggered on home screen', async () => {
+    const { createSession } = await import('../../services/agent');
+    const onSessionCreated = vi.fn();
+    const onOpenGoal = vi.fn();
+    vi.mocked(createSession).mockResolvedValue({
+      kind: 'ok',
+      session: {
+        id: 'goal_s1', project_id: 'alpha', agent_id: 'story', chapter_id: null,
+        title: '创作目标', context: {}, authorization_mode: 'auto', created_at: '', updated_at: '', archived: false,
+      },
+    });
+    useAgentStore.setState({ projectId: 'alpha', status: 'ready', sessions: [], activeSessionId: null, homeDrafts: { alpha: '' } });
+
+    render(<Composer projectId="alpha" sessionId={null} onOpenSettings={vi.fn()} onSessionCreated={onSessionCreated} onOpenGoal={onOpenGoal} />);
+    fireEvent.change(composerInput(), { target: { value: '/goal' } });
+    fireEvent.click(await screen.findByRole('option', { name: /开启目标模式/ }));
+    await waitFor(() => expect(createSession).toHaveBeenCalled());
+    await waitFor(() => expect(onSessionCreated).toHaveBeenCalledWith('goal_s1'));
+    await waitFor(() => expect(onOpenGoal).toHaveBeenCalled());
+  });
+
+  it('sends with active selection/reference without forcing the reference popup open (W2D-T2)', async () => {
+    const { previewAgentContext, sendMessage } = await import('../../services/agent');
+    vi.mocked(previewAgentContext).mockClear();
+    vi.mocked(sendMessage).mockResolvedValue({ kind: 'ok', turn: { id: 't-ref', status: 'queued' } } as never);
+    useDocumentsStore.getState().openDocument({ documentId: 'doc-ref', path: '01.md', content: '一段正文', fingerprint: 'fp-1' });
+    useDocumentsStore.getState().setSelection('doc-ref', { start: 0, end: 4 });
+    useAgentStore.setState({
+      projectId: 'alpha', status: 'ready', activeSessionId: 's1',
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'auto', created_at: '', updated_at: '', archived: false,
+      }],
+      drafts: { s1: '帮我润色这段' },
+    });
+
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    expect(screen.getByTestId('composer-reference-strip')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /发送/ }));
+
+    await waitFor(() => expect(previewAgentContext).toHaveBeenCalled());
+    await waitFor(() => expect(sendMessage).toHaveBeenCalled());
+    expect(screen.queryByTestId('context-reference-panel')).toBeNull();
+  });
+
+  it('opens compression dialog when clicking the context usage ring', async () => {
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    const ring = screen.getByRole('button', { name: '查看与压缩上下文' });
+    fireEvent.click(ring);
+    expect(await screen.findByRole('dialog', { name: /上下文压缩|压缩/ })).toBeTruthy();
+  });
+});
+
 it('从起步进入正文时先保护原输入，确认后才切到原章节工作流和目标', async () => {
   const guideService = await import('../creation-guidance/service');
   const read = vi.spyOn(guideService, 'readCreationGuide').mockResolvedValue({ kind: 'ok', value: {
@@ -1606,5 +1689,170 @@ describe('Composer 交互增强（会话隔离、选段锁定与拖拽上传）'
 
     await waitFor(() => expect(uploadAgentSkillArchive).toHaveBeenCalledWith('alpha', 's1', zip));
     expect(await screen.findByText('Skill ZIP · demo-skill.zip')).toBeTruthy();
+  });
+});
+
+describe('Composer @ 与 / 增强修复', () => {
+  it('supports English slash aliases including /compact and /compac', async () => {
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    const input = composerInput();
+
+    fireEvent.change(input, { target: { value: '/compac' } });
+    expect(screen.getByRole('option', { name: /压缩上下文/ })).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: '/settings' } });
+    expect(screen.getByRole('option', { name: /Agent 设置/ })).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: '/review' } });
+    expect(screen.getByRole('option', { name: /审校并修订章节/ })).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: '/draft' } });
+    expect(screen.getByRole('option', { name: /按蓝图写章节/ })).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: '/canon' } });
+    expect(screen.getByRole('option', { name: /补全正典设定/ })).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: '/rewrite' } });
+    expect(screen.getByRole('option', { name: /局部重写/ })).toBeTruthy();
+  });
+
+  it('keeps the slash menu open while typing an async skill name and preserves backend tag-matched skills', async () => {
+    const { fetchAgentSkills } = await import('../../services/agent');
+    let resolveSkills: ((value: { kind: 'ok'; items: Array<{ name: string; description: string; fingerprint: string }>; hasMore: boolean }) => void) | null = null;
+    vi.mocked(fetchAgentSkills).mockReset();
+    vi.mocked(fetchAgentSkills).mockImplementation(() => new Promise((resolve) => {
+      resolveSkills = resolve;
+    }));
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    const input = composerInput();
+
+    fireEvent.change(input, { target: { value: '/' } });
+    fireEvent.change(input, { target: { value: '/skill review' } });
+    await waitFor(() => expect(vi.mocked(fetchAgentSkills).mock.calls.at(-1)?.[3]).toBe('review'));
+
+    await act(async () => {
+      resolveSkills?.({
+        kind: 'ok',
+        items: [{ name: 'tag-only-helper', description: '通用助手', fingerprint: 'c'.repeat(64) }],
+        hasMore: false,
+      });
+    });
+
+    expect(await screen.findByRole('option', { name: /tag-only-helper/ })).toBeTruthy();
+  });
+
+  it('finds documents beyond the first 12 directly in the slash menu', () => {
+    const nodes = Array.from({ length: 15 }, (_, index) => ({
+      kind: 'document' as const,
+      id: `doc-${index + 1}`,
+      documentId: `doc-${index + 1}`,
+      name: index === 14 ? '终章伏笔清单.md' : `note-${String(index + 1).padStart(2, '0')}.md`,
+      path: index === 14 ? 'notes/终章伏笔清单.md' : `notes/note-${String(index + 1).padStart(2, '0')}.md`,
+      children: [],
+    }));
+    useTreeStore.setState({
+      projectId: 'alpha',
+      tree: { root: nodes } as never,
+    });
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    fireEvent.change(composerInput(), { target: { value: '/终章伏笔' } });
+    expect(screen.getByRole('option', { name: /终章伏笔清单/ })).toBeTruthy();
+  });
+
+  it('shows hasMore truncation notice for @ mentions and enforces the 8-skill limit', async () => {
+    const { fetchAgentContextSuggestions, fetchAgentSkills } = await import('../../services/agent');
+    vi.mocked(fetchAgentContextSuggestions).mockResolvedValue({
+      kind: 'ok',
+      items: [{ sourceId: 'entity:e1', kind: 'character', label: '甲', detail: '角色', selectable: true }],
+      hasMore: true,
+    });
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    fireEvent.change(composerInput(), { target: { value: '@甲' } });
+    expect(await screen.findByRole('option', { name: /仅显示前 50 项/ })).toBeTruthy();
+
+    vi.mocked(fetchAgentSkills).mockResolvedValue({
+      kind: 'ok',
+      items: Array.from({ length: 9 }, (_, index) => ({
+        name: `skill-${index + 1}`,
+        description: `技能 ${index + 1}`,
+        fingerprint: String(index + 1).repeat(64).slice(0, 64),
+      })),
+      hasMore: false,
+    });
+    fireEvent.change(composerInput(), { target: { value: '/' } });
+    for (let i = 1; i <= 8; i += 1) {
+      fireEvent.click(await screen.findByRole('option', { name: new RegExp(`skill-${i}\\b`) }));
+      fireEvent.change(composerInput(), { target: { value: '/' } });
+    }
+    const ninth = await screen.findByRole('option', { name: /skill-9\b/ }) as HTMLButtonElement;
+    expect(ninth.disabled).toBe(true);
+    expect(screen.getByRole('option', { name: /最多选择 8 个技能/ })).toBeTruthy();
+  });
+
+  it('does not insert plain-text displayToken for slash commands and exposes a removable reasoning-effort chip', async () => {
+    const { sendMessage } = await import('../../services/agent');
+    vi.mocked(sendMessage).mockClear();
+    useSettingsStore.setState({
+      projectId: 'alpha', status: 'ready', loading: false, detail: '',
+      settings: settings({
+        provider: 'openai-compatible', model: 'story-model', status: 'ready',
+        reasoningEffort: 'low', reasoningEffortOptions: [
+          { value: 'low', label: 'Low' }, { value: 'high', label: 'High' },
+        ],
+      }),
+    });
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    const input = composerInput();
+
+    fireEvent.change(input, { target: { value: '/' } });
+    fireEvent.click(screen.getByRole('option', { name: /思考强度 · High/ }));
+    expect(input.value).toBe('');
+    expect(screen.getByRole('list', { name: '本次请求的上下文' }).textContent).toContain('思考强度 · High');
+
+    fireEvent.click(screen.getByRole('button', { name: '移除上下文 思考强度 · High' }));
+    expect(screen.queryByRole('list', { name: '本次请求的上下文' })).toBeNull();
+  });
+
+  it('clears @ selectedReferences on accepted send while keeping sticky targetSelection', async () => {
+    const { fetchAgentContextSuggestions, sendMessage } = await import('../../services/agent');
+    vi.mocked(fetchAgentContextSuggestions).mockResolvedValue({
+      kind: 'ok',
+      items: [{ sourceId: 'entity:ent_ref', kind: 'character', label: '林夜', detail: '角色', selectable: true }],
+      hasMore: false,
+    });
+    vi.mocked(sendMessage).mockResolvedValue({
+      kind: 'accepted',
+      session: acceptedSession(),
+      turn: { id: 'turn_clear' },
+    } as never);
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    const input = composerInput();
+
+    fireEvent.change(input, { target: { value: '/本章' } });
+    fireEvent.click(screen.getByRole('option', { name: /成果目标：第一章/ }));
+    expect(input.value).toBe('');
+    expect(screen.getByRole('status', { name: '产物目标' }).textContent).toContain('持续生效');
+
+    fireEvent.change(input, { target: { value: '分析@林夜' } });
+    fireEvent.click(await screen.findByRole('option', { name: /^林夜\s+角色$/ }));
+    expect(input.value).toBe('分析@林夜 ');
+    expect(screen.getByRole('list', { name: '本次请求的上下文' }).textContent).toContain('林夜');
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole('list', { name: '本次请求的上下文' })).toBeNull());
+    expect(screen.getByRole('status', { name: '产物目标' }).textContent).toContain('第一章');
   });
 });

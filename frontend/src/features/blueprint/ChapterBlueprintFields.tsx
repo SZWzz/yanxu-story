@@ -6,6 +6,7 @@ import {
   ChapterCognitionGapsSection,
   ChapterSceneBeatsSection,
 } from './ChapterBeatsAndCognitionSections';
+import { ChapterCastAndThreadsFields } from './ChapterCastAndThreadsFields';
 import type { ChapterBlueprintContent } from './types';
 
 /**
@@ -198,9 +199,17 @@ export function ChapterBlueprintFields({
         </ul>
       </section>
 
+      <ChapterCastAndThreadsFields
+        projectId={projectId}
+        content={content}
+        actors={actors}
+        disabled={disabled}
+        onChange={onChange}
+      />
+
       <p className="text-meta text-ink-3">
-        视角人物 {content.pov_entity_id ?? '未指定'} · 出场人物 {content.participant_entity_ids.length} 人 ·
-        微观节拍 {sceneBeats.length} 个 · 资料引用 {content.references.length} 条
+        视角人物 {content.pov_entity_id ? (actors.find((a) => a.id === content.pov_entity_id)?.name ?? '已指定人物') : '未指定'} · 出场人物 {content.participant_entity_ids.length} 人 ·
+        微观节拍 {sceneBeats.length} 个 · 故事线 {content.thread_plans.length} 条 · 资料引用 {content.references.length} 条
       </p>
     </div>
   );

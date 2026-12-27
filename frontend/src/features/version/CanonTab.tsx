@@ -4,7 +4,10 @@ import { GitCommit, Label } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
 import { WorkspaceEmptyState } from '../../components/ui/WorkspaceEmptyState';
 import { localDateTime } from '../../lib/time';
-import { fetchChapters, fetchEntities } from '../../services/story';
+import { fetchChapters, fetchEntities, fetchEntity } from '../../services/story';
+import { useStoryStore } from '../../state/story';
+import { useBlueprintStore } from '../blueprint/state';
+import { ConfirmRestoreDialog } from './ConfirmRestoreDialog';
 import {
   createCommit,
   createCommitTag,
@@ -45,8 +48,10 @@ export function CanonTab({ projectId }: { projectId: string }) {
   const [diffLoading, setDiffLoading] = useState(false);
   const [compareTarget, setCompareTarget] = useState<string | null>(null);
   const [restoring, setRestoring] = useState<string | null>(null);
+  const [confirmCommit, setConfirmCommit] = useState<CommitRow | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [checkpointMessage, setCheckpointMessage] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [creatingCheckpoint, setCreatingCheckpoint] = useState(false);
   const [tagging, setTagging] = useState('');
   const [tagOpen, setTagOpen] = useState(false);
@@ -58,6 +63,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
   const generation = useRef(0);
   const diffGeneration = useRef(0);
   const checkpointInputRef = useRef<HTMLInputElement>(null);
+  const requestedEntitiesRef = useRef<Set<string>>(new Set());
 
   const load = useCallback(async () => {
     const mine = ++generation.current;
@@ -151,12 +157,23 @@ export function CanonTab({ projectId }: { projectId: string }) {
       setRestoring(commitId);
       const result = await restoreCommit(projectId, commitId);
       setRestoring(null);
+      setConfirmCommit(null);
       if (result.kind !== 'ok') {
         setNotice(result.kind === 'failed' ? result.detail : '恢复没有完成');
         return;
       }
       setNotice(`已回退正典，并留下一条「${humanCommitMessage(result.commit.message)}」`);
       await load();
+      const storyState = useStoryStore.getState();
+      if (storyState.projectId === projectId) {
+        void storyState.load(projectId);
+      }
+      const bpState = useBlueprintStore.getState();
+      if (bpState.projectId === projectId) {
+        void bpState.loadChapters(projectId, null);
+        void bpState.loadCurrent(projectId, bpState.scopeKey);
+      }
+      window.dispatchEvent(new CustomEvent('storyide:story-changed', { detail: { projectId } }));
     },
     [projectId, load],
   );
@@ -213,6 +230,70 @@ export function CanonTab({ projectId }: { projectId: string }) {
     return map;
   }, [tags]);
 
+  useEffect(() => {
+    if (!diff || typeof fetchEntity !== 'function') return;
+    const missing = new Set<string>();
+    const scan = (rec: Record<string, unknown> | undefined) => {
+      if (!rec) return;
+      for (const field of ['entity_id', 'subject_entity_id', 'object_entity_id', 'source_entity_id', 'target_entity_id', 'pov_entity_id']) {
+        const value = rec[field];
+        if (typeof value === 'string' && value.startsWith('ent_') && !labels.entityNames.has(value)) {
+          const key = `${projectId}:${value}`;
+          if (!requestedEntitiesRef.current.has(key)) missing.add(value);
+        }
+      }
+      if (Array.isArray(rec.entity_ids)) {
+        for (const value of rec.entity_ids) {
+          if (typeof value === 'string' && value.startsWith('ent_') && !labels.entityNames.has(value)) {
+            const key = `${projectId}:${value}`;
+            if (!requestedEntitiesRef.current.has(key)) missing.add(value);
+          }
+        }
+      }
+    };
+    for (const col of diff.collections) {
+      for (const item of col.items?.added ?? []) scan(item);
+      for (const item of col.items?.removed ?? []) scan(item);
+      for (const item of col.items?.changed ?? []) {
+        scan(item.before);
+        scan(item.after);
+      }
+    }
+    if (missing.size === 0) return;
+    const ids = [...missing];
+    for (const id of ids) requestedEntitiesRef.current.add(`${projectId}:${id}`);
+    let live = true;
+    void Promise.allSettled(ids.map((id) => fetchEntity(projectId, id))).then((results) => {
+      if (!live) return;
+      const patch: Array<[string, string]> = [];
+      results.forEach((entry, idx) => {
+        if (entry.status === 'fulfilled' && entry.value.kind === 'ok' && entry.value.entity?.name) {
+          patch.push([ids[idx], entry.value.entity.name]);
+        }
+      });
+      if (patch.length > 0) {
+        setLabels((current) => {
+          const next = new Map(current.entityNames);
+          for (const [id, name] of patch) next.set(id, name);
+          return { ...current, entityNames: next };
+        });
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [diff, labels.entityNames, projectId]);
+
+  const filteredCommits = useMemo(() => {
+    const needle = searchQuery.trim().toLowerCase();
+    if (!needle) return commits;
+    return commits.filter(
+      (row) =>
+        row.message.toLowerCase().includes(needle)
+        || humanCommitMessage(row.message).toLowerCase().includes(needle),
+    );
+  }, [commits, searchQuery]);
+
   const selectedCommit = commits.find((row) => row.id === selected) ?? null;
   const changed = diff?.collections.filter((item) => item.added + item.removed + item.changed > 0) ?? [];
 
@@ -249,9 +330,12 @@ export function CanonTab({ projectId }: { projectId: string }) {
             type="search"
             aria-label="搜索提交消息"
             placeholder="搜索提交消息…"
+            value={searchQuery}
             className="h-7 w-full rounded-control border border-line bg-field px-2 text-ui text-ink placeholder:text-ink-3"
             onChange={(event) => {
-              const needle = event.target.value.trim().toLowerCase();
+              const raw = event.target.value;
+              setSearchQuery(raw);
+              const needle = raw.trim().toLowerCase();
               if (!needle) return;
               const hit = commits.find(
                 (row) =>
@@ -265,10 +349,13 @@ export function CanonTab({ projectId }: { projectId: string }) {
         <div role="listbox" aria-label="正典检查点" className="min-h-0 flex-1 overflow-auto py-1" data-testid="version-timeline">
           {loading ? <p className="px-3 py-2 text-ui text-ink-3">读取中…</p> : null}
           {detail ? <p className="px-3 py-2 text-ui text-orange">{detail}</p> : null}
-          {commits.map((row, index) => {
-            const previous = commits[index - 1];
+          {searchQuery.trim() && filteredCommits.length === 0 ? (
+            <p className="px-3 py-2 text-ui text-ink-3">没有匹配「{searchQuery.trim()}」的提交记录。</p>
+          ) : null}
+          {filteredCommits.map((row, index) => {
+            const previous = filteredCommits[index - 1];
             const showDay = !previous || dayOf(previous.created_at) !== dayOf(row.created_at);
-            const isHead = index === 0;
+            const isHead = commits[0]?.id === row.id;
             const active = row.id === selected;
             // 机器后缀只留给排查；作者读的是动作句（2026-12-13 评审 P1）。
             const label = humanCommitMessage(row.message);
@@ -431,7 +518,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
                 size="sm"
                 variant="primary"
                 disabled={restoring !== null}
-                onClick={() => void restore(selectedCommit.id)}
+                onClick={() => setConfirmCommit(selectedCommit)}
               >
                 {restoring ? '正在回退…' : '确认回退正典'}
               </Button>
@@ -439,6 +526,22 @@ export function CanonTab({ projectId }: { projectId: string }) {
                 只回退结构化状态；正文、修订链与提案都不动。
               </span>
             </div>
+            <ConfirmRestoreDialog
+              open={confirmCommit !== null}
+              title="确认回退正典"
+              targetLabel={
+                confirmCommit
+                  ? `${humanCommitMessage(confirmCommit.message)}（${localDateTime(confirmCommit.created_at)}）`
+                  : ''
+              }
+              impact="将用该检查点的结构化正典状态覆盖当前设定（实体、关系、事实、故事线与蓝图指针），并自动保留一条新的回退记录；正文文件不会被改动。"
+              confirmLabel="确认回退"
+              busy={restoring !== null}
+              onCancel={() => setConfirmCommit(null)}
+              onConfirm={() => {
+                if (confirmCommit) void restore(confirmCommit.id);
+              }}
+            />
 
             {(tagsByCommit.get(selectedCommit.id) ?? []).length > 0 ? (
               <div className="mt-3 flex flex-wrap items-center gap-1">

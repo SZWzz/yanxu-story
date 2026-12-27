@@ -313,7 +313,13 @@ export function ProjectGroup({
                   void deleteProject(projectId).then((res) => {
                     setDeleting(false);
                     if (res.kind !== 'ok') {
-                      setDeleteError(res.kind === 'unauthorized' ? '需要登录后才能删除项目。' : '删除失败，请稍后再试。');
+                      setDeleteError(
+                        res.kind === 'unauthorized'
+                          ? '需要登录后才能删除项目。'
+                          : res.kind === 'refused'
+                            ? res.message
+                            : '删除失败，请稍后再试。',
+                      );
                       return;
                     }
                     setDeleteOpen(false);

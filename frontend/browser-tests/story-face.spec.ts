@@ -469,6 +469,9 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
 
   // ⑤ 确认回退正典：正文留着新写的那一段，结构化索引回到那一版。
   await page.getByRole('button', { name: '确认回退正典' }).click();
+  const confirmDialog = page.getByRole('dialog', { name: '确认回退正典' });
+  await expect(confirmDialog).toBeVisible();
+  await confirmDialog.getByRole('button', { name: '确认回退', exact: true }).click();
   await expect(
     page.getByTestId('version-diff').getByRole('status').filter({ hasText: '已回退正典' }),
   ).toContainText('已回退正典');
@@ -619,6 +622,7 @@ test('作者登记的事件带 Story Commit，可供多条故事线复用且不�
   await projectEvents.getByLabel('事件简介').fill('她把账簿放在门槛上');
   await chooseProjectOption(page, '事件发生状态', '计划中', projectEvents);
   await chooseProjectOption(page, '故事时点（故事内顺序，可选）', new RegExp(`第八章门廊-${stamp}`), projectEvents);
+  await projectEvents.getByText('自定义变更说明（可选，留空自动生成）').click();
   await projectEvents.getByRole('textbox', { name: '本次事件提交说明（Story Commit）' }).fill(commitMessage);
   await projectEvents.getByRole('button', { name: '登记事件' }).click();
   await expect(projectEvents.getByRole('status')).toContainText('Story Commit');
@@ -689,6 +693,7 @@ test('作者可编辑与移除共享事件；节点同步，Story Commit 可恢�
   await projectEvents.getByLabel('事件标题').fill(updatedTitle);
   await projectEvents.getByLabel('事件简介').fill('她递来盖着盐渍的信封');
   await chooseProjectOption(page, '事件发生状态', '已发生', projectEvents);
+  await projectEvents.getByText('自定义变更说明（可选，留空自动生成）').click();
   await projectEvents.getByRole('textbox', { name: '本次事件修改说明（Story Commit）' }).fill(editMessage);
   await projectEvents.getByRole('button', { name: '保存事件' }).click();
   await expect(projectEvents.getByRole('status')).toContainText('事件已更新；Story Commit');

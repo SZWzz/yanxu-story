@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import math
 import os
 import re
 import shutil
@@ -165,12 +167,22 @@ class LocalRagModelManager:
         self.llama_server = str(Path(discovered).expanduser().resolve()) if discovered else None
         self._binary_source = discovered_source if self.llama_server else "missing"
 
-        raw_endpoint = hf_endpoint if hf_endpoint is not None else os.getenv("STORYIDE_HF_ENDPOINT")
+        self._settings_path = self.root / "runtime-settings.json"
+        saved_settings = self._load_runtime_settings()
+        raw_endpoint = (
+            hf_endpoint
+            if hf_endpoint is not None
+            else saved_settings.get("hf_endpoint")
+            if "hf_endpoint" in saved_settings
+            else os.getenv("STORYIDE_HF_ENDPOINT")
+        )
         self.hf_endpoint = _normalize_hf_endpoint(raw_endpoint, allow_insecure=allow_insecure_hf)
         self._allow_insecure_hf = allow_insecure_hf
 
         if idle_timeout_seconds is not None:
             self.idle_timeout_seconds = max(0.0, float(idle_timeout_seconds))
+        elif "idle_timeout_seconds" in saved_settings:
+            self.idle_timeout_seconds = _parse_idle_timeout(str(saved_settings["idle_timeout_seconds"]))
         else:
             self.idle_timeout_seconds = _parse_idle_timeout(os.getenv("STORYIDE_LLAMA_IDLE_TIMEOUT_SECONDS"))
 
@@ -213,8 +225,64 @@ class LocalRagModelManager:
             "available": available,
             "message": message,
             "binary_source": binary_source,
+            "hf_endpoint": self.hf_endpoint,
             "idle_timeout_seconds": self.idle_timeout_seconds,
+            "running_count": sum(1 for proc in self._processes.values() if proc is not None and proc.poll() is None),
         }
+
+    def _load_runtime_settings(self) -> dict[str, Any]:
+        try:
+            if not self._storage_path_is_safe() or self._settings_path.is_symlink() or not self._settings_path.is_file():
+                return {}
+            raw = json.loads(self._settings_path.read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else {}
+        except (OSError, ValueError, TypeError):
+            return {}
+
+    def _save_runtime_settings(self, payload: dict[str, Any]) -> None:
+        self._require_storage_path_safe()
+        self.root.mkdir(parents=True, exist_ok=True)
+        tmp = self._settings_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, self._settings_path)
+
+    def configure_runtime(
+        self,
+        *,
+        hf_endpoint: str | None = None,
+        idle_timeout_seconds: float | int | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            saved = self._load_runtime_settings()
+            if hf_endpoint is not None:
+                normalized = _normalize_hf_endpoint(hf_endpoint, allow_insecure=self._allow_insecure_hf)
+                self.hf_endpoint = normalized
+                saved["hf_endpoint"] = normalized
+            if idle_timeout_seconds is not None:
+                if isinstance(idle_timeout_seconds, bool):
+                    raise ValueError("空闲卸载时间必须是数字。")
+                value = float(idle_timeout_seconds)
+                if not math.isfinite(value) or value < 0 or value > 86400:
+                    raise ValueError("空闲卸载时间必须在 0 到 86400 秒之间。")
+                self.idle_timeout_seconds = value
+                saved["idle_timeout_seconds"] = value
+            self._save_runtime_settings(saved)
+        if self.idle_timeout_seconds > 0:
+            self._ensure_reaper_running()
+        return self.status()
+
+    def stop_all(self) -> dict[str, Any]:
+        for kind in list(self._lifecycle_locks):
+            with self._lifecycle_locks[kind]:
+                with self._lock:
+                    self._runtime_errors.pop(kind, None)
+                    self._idle_stopped.discard(kind)
+                self._stop_process_locked(kind)
+        return self.status()
 
     def status(self) -> dict[str, Any]:
         engine = self._engine_status()
@@ -476,6 +544,7 @@ class LocalRagModelManager:
         kind: str,
         *,
         expected: subprocess.Popen[Any] | None = None,
+        mark_idle_stopped: bool = False,
     ) -> None:
         with self._lock:
             process = self._processes.get(kind)
@@ -500,6 +569,8 @@ class LocalRagModelManager:
                 self._processes.pop(kind, None)
                 self._active_ports.pop(kind, None)
                 self._last_used_at.pop(kind, None)
+                if mark_idle_stopped:
+                    self._idle_stopped.add(kind)
             log_handle = self._log_handles.pop(kind, None)
         if log_handle is not None:
             log_handle.close()
@@ -554,9 +625,7 @@ class LocalRagModelManager:
                             and (time.monotonic() - last) >= self.idle_timeout_seconds
                         )
                     if still_idle:
-                        self._stop_process_locked(kind, expected=proc)
-                        with self._lock:
-                            self._idle_stopped.add(kind)
+                        self._stop_process_locked(kind, expected=proc, mark_idle_stopped=True)
                 finally:
                     lock.release()
 

@@ -884,6 +884,8 @@ def test_only_the_persistence_layer_opens_a_database_connection() -> None:
         "backend/agent_simulations.py",
         "backend/story_state.py",
         "backend/story_backup.py",
+        # 项目备份的恢复/导入服务直接读取归档内的 SQLite 元数据与行；它是备份持久层。
+        "backend/project_backup_service.py",
         "backend/knowledge_store.py",
         "backend/sqlite_support.py",
         "backend/upgrade.py",

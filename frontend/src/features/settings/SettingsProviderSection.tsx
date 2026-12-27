@@ -22,7 +22,11 @@ import {
 } from '../../services/retrieval';
 import { SIMULATIONS_CHANGED_EVENT, fetchProvidersPool, type ProviderPoolItem } from '../../services/simulations';
 import { SettingsDetails } from './SettingsDetails';
-import { LocalRagModelManagerCard } from './SettingsRetrievalSection';
+import {
+  LOCAL_RAG_MODELS_CHANGED_EVENT,
+  LocalRagModelManagerCard,
+  isLocalRagPollingActive,
+} from './SettingsRetrievalSection';
 import { GroupFrame, Row, settleSave, useSettingsResource } from './settingsShared';
 
 export function ProviderGroup({
@@ -51,7 +55,8 @@ export function ProviderGroup({
   const [startingModel, setStartingModel] = useState(false);
   const [stoppingModel, setStoppingModel] = useState(false);
   const [importingModel, setImportingModel] = useState(false);
-  const shouldPollLocalModels = active && state.kind === 'ready';
+  const [confirmAdvanced, setConfirmAdvanced] = useState(false);
+  const shouldLoadLocalModels = active && state.kind === 'ready';
   const refreshLocalModels = useCallback(async () => {
     const result = await fetchLocalRagModels();
     if (result.kind === 'ok') {
@@ -62,8 +67,18 @@ export function ProviderGroup({
     }
   }, []);
   useEffect(() => {
-    if (!shouldPollLocalModels) return;
+    if (!shouldLoadLocalModels) return;
     void refreshLocalModels();
+    const onChanged = () => void refreshLocalModels();
+    window.addEventListener(LOCAL_RAG_MODELS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(LOCAL_RAG_MODELS_CHANGED_EVENT, onChanged);
+  }, [refreshLocalModels, shouldLoadLocalModels]);
+  const modelStatus = localModels?.models[kind].status as string | undefined;
+  const shouldPollLocalModels =
+    shouldLoadLocalModels &&
+    (startingDownload || startingModel || modelStatus === 'downloading' || modelStatus === 'starting' || isLocalRagPollingActive(localModels));
+  useEffect(() => {
+    if (!shouldPollLocalModels) return;
     const timer = window.setInterval(() => void refreshLocalModels(), 1200);
     return () => window.clearInterval(timer);
   }, [refreshLocalModels, shouldPollLocalModels]);
@@ -88,6 +103,7 @@ export function ProviderGroup({
     if (result.kind === 'ok') {
       setLocalModels(result.status);
       setLocalModelNotice(null);
+      window.dispatchEvent(new CustomEvent(LOCAL_RAG_MODELS_CHANGED_EVENT));
     } else {
       setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法开始下载：${result.detail}`);
     }
@@ -99,6 +115,7 @@ export function ProviderGroup({
     if (result.kind === 'ok') {
       setLocalModels(result.status);
       setLocalModelNotice(null);
+      window.dispatchEvent(new CustomEvent(LOCAL_RAG_MODELS_CHANGED_EVENT));
     } else {
       setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法启动本机模型：${result.detail}`);
     }
@@ -110,6 +127,7 @@ export function ProviderGroup({
     if (result.kind === 'ok') {
       setLocalModels(result.status);
       setLocalModelNotice(null);
+      window.dispatchEvent(new CustomEvent(LOCAL_RAG_MODELS_CHANGED_EVENT));
     } else {
       setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法停止本机模型：${result.detail}`);
     }
@@ -122,6 +140,7 @@ export function ProviderGroup({
     if (result.kind === 'ok') {
       setLocalModels(result.status);
       setLocalModelNotice(null);
+      window.dispatchEvent(new CustomEvent(LOCAL_RAG_MODELS_CHANGED_EVENT));
     } else {
       setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `导入失败：${result.detail}`);
     }
@@ -161,9 +180,56 @@ export function ProviderGroup({
           options={['builtin-local', 'local-qwen3', 'remote'] as const}
           value={value.provider === 'builtin-local' ? 'builtin-local' : isLocalAdvanced ? 'local-qwen3' : 'remote'}
           labels={{ 'builtin-local': '默认', 'local-qwen3': '高级', remote: 'API' }}
-          onChange={(nextProvider) => save({ provider: nextProvider === 'remote' ? 'openai-compatible' : nextProvider })}
+          onChange={(nextProvider) => {
+            if (
+              nextProvider === 'local-qwen3' &&
+              !isLocalAdvanced &&
+              !localModels?.models[kind].downloaded
+            ) {
+              setConfirmAdvanced(true);
+              return;
+            }
+            setConfirmAdvanced(false);
+            save({ provider: nextProvider === 'remote' ? 'openai-compatible' : nextProvider });
+          }}
         />
       </Row>
+      {confirmAdvanced ? (
+        <div
+          role="region"
+          aria-label="切换高级本地模型确认"
+          data-testid={`confirm-local-qwen3-${kind}`}
+          className="space-y-2 rounded-card border border-line-strong bg-inset p-3 text-meta text-ink-2"
+        >
+          <p>
+            切换到「高级（local-qwen3）」前需在本机下载并运行 Qwen3 GGUF 模型
+            {localModels?.models[kind].sizeBytes
+              ? `（约 ${Math.round(localModels.models[kind].sizeBytes / (1024 * 1024))} MiB）`
+              : '（约数百 MB–数 GB）'}
+            ，推理时会占用约 1–2 GB 本机内存。确认切换吗？
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={saving}
+              onClick={() => {
+                setConfirmAdvanced(false);
+                save({ provider: 'local-qwen3' });
+              }}
+            >
+              确认切换
+            </Button>
+            <Button
+              size="sm"
+              variant="quiet"
+              onClick={() => setConfirmAdvanced(false)}
+            >
+              取消
+            </Button>
+          </div>
+        </div>
+      ) : null}
       <p className="text-meta text-ink-3">
         选择后自动保存并生效。
       </p>
@@ -292,19 +358,21 @@ export function ProviderGroup({
         </>
       )}
       {isLocalAdvanced ? (
-        <LocalRagModelManagerCard
-          kind={kind}
-          status={localModels}
-          startingDownload={startingDownload}
-          startingModel={startingModel}
-          stoppingModel={stoppingModel}
-          importingModel={importingModel}
-          notice={localModelNotice}
-          onDownload={(modelKind) => void downloadModel(modelKind)}
-          onStart={(modelKind) => void startModel(modelKind)}
-          onStop={(modelKind) => void stopModel(modelKind)}
-          onImport={(modelKind, file) => void importModel(modelKind, file)}
-        />
+        <div className="space-y-3">
+          <LocalRagModelManagerCard
+            kind={kind}
+            status={localModels}
+            startingDownload={startingDownload}
+            startingModel={startingModel}
+            stoppingModel={stoppingModel}
+            importingModel={importingModel}
+            notice={localModelNotice}
+            onDownload={(modelKind) => void downloadModel(modelKind)}
+            onStart={(modelKind) => void startModel(modelKind)}
+            onStop={(modelKind) => void stopModel(modelKind)}
+            onImport={(modelKind, file) => void importModel(modelKind, file)}
+          />
+        </div>
       ) : localModels?.models[kind].running ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-card bg-inset p-3">
           <p role="status" className="text-meta text-ink-3">

@@ -1437,6 +1437,19 @@ class CoreHarness:
             },
         )
         exposure: ToolExposureManifest | None = None
+        pruned_run_bash = False
+        unexecuted_ids = set(checkpoint.unexecuted_tool_call_ids)
+        pending_tool_names = {
+            item.tool_name for item in checkpoint.pending_interactions
+        } | {
+            str(block.get("name") or "")
+            for block in checkpoint.tool_calls
+            if isinstance(block, Mapping) and str(block.get("id") or "") in unexecuted_ids
+        }
+        if "run_bash" in pending_tool_names and "run_bash" not in candidate_names:
+            raise AgentConflict(
+                "待审批的工具 run_bash 需要「完全访问」权限；请先拒绝该操作，或将授权模式切回「完全访问」后再继续。"
+            )
         if checkpoint.exposure_manifest is not None:
             try:
                 exposure = ToolExposureManifest.from_record(checkpoint.exposure_manifest)
@@ -1457,7 +1470,16 @@ class CoreHarness:
                 raise AgentConflict("core 续跑缺少当前 run_id")
             exposure = replace(exposure, run_id=context.run_id)
             selected_names = set(exposure.selected_tool_names)
-            if not selected_names or not selected_names <= candidate_names:
+            missing_names = selected_names - candidate_names
+            if missing_names == {"run_bash"}:
+                # Switching full -> ask/auto drops run_bash from visible tools. When the
+                # pending batch itself does not need run_bash, safely prune it from the
+                # resumed exposure instead of crashing with AgentConflict.
+                selected_names = selected_names - {"run_bash"}
+                pruned_run_bash = True
+                if not selected_names:
+                    raise AgentConflict("checkpoint exposure contains tools that are no longer visible")
+            elif not selected_names or missing_names:
                 raise AgentConflict("checkpoint exposure contains tools that are no longer visible")
             context = replace(
                 context,
@@ -1478,14 +1500,31 @@ class CoreHarness:
             legacy_contract_unavailable = (
                 exposure.schema_version == 1 and not exposure.execution_contract_fingerprint
             )
-            if (
+            if pruned_run_bash:
+                exposure = replace(
+                    exposure,
+                    selected_tool_names=tuple(sorted(selected_names)),
+                    declarations_fingerprint=declarations_fp,
+                    execution_contract_fingerprint=contract_fp,
+                    schema_bytes=schema_bytes,
+                    schema_estimated_tokens=schema_tokens,
+                )
+                context = replace(
+                    context,
+                    context_snapshot={**dict(context.context_snapshot), "tool_exposure_manifest": exposure.to_record()},
+                )
+            elif (
                 declarations_fp != exposure.declarations_fingerprint
                 or (not legacy_contract_unavailable and contract_fp != exposure.execution_contract_fingerprint)
                 or schema_bytes != exposure.schema_bytes
                 or schema_tokens != exposure.schema_estimated_tokens
             ):
                 raise AgentConflict("checkpoint tool exposure declaration or execution contract changed")
-            fingerprint = tools_fingerprint(self.registry, context, tool_names=sorted(selected_names))
+            fingerprint = (
+                checkpoint.tools_fingerprint
+                if pruned_run_bash and checkpoint.tools_fingerprint
+                else tools_fingerprint(self.registry, context, tool_names=sorted(selected_names))
+            )
         else:
             # Pre-routing checkpoint: validate and resume with the legacy full visible
             # tool set. Never run the router while restoring an old paused batch.
@@ -1520,16 +1559,55 @@ class CoreHarness:
         stable_snapshot = dict(context.context_snapshot)
         stable_snapshot.pop("resume_recovery_mode", None)
         stable_context = replace(context, context_snapshot=stable_snapshot)
+        from ..agent_harness import canonical_instructions_for_fingerprint
+
         current_instructions_fingerprint = fingerprint_value(
-            self._instructions(stable_context, execution_plan)
+            canonical_instructions_for_fingerprint(self._instructions(stable_context, execution_plan))
         )
+        effective_checkpoint = checkpoint
+        if (
+            checkpoint.instructions_fingerprint
+            and checkpoint.instructions_fingerprint != current_instructions_fingerprint
+        ):
+            saved_system = next(
+                (
+                    msg
+                    for msg in checkpoint.messages
+                    if isinstance(msg, Mapping) and str(msg.get("role") or "") == "system"
+                ),
+                None,
+            )
+            saved_raw_text = ""
+            if isinstance(saved_system, Mapping):
+                saved_parts = [content_text(saved_system.get("content"))]
+                sections = saved_system.get("sections")
+                if isinstance(sections, Mapping):
+                    saved_parts.extend(
+                        str(value)
+                        for key, value in sections.items()
+                        if value is not None and key != "_authorization_mode_guidance"
+                    )
+                saved_raw_text = "\n\n".join(part for part in saved_parts if part)
+            # Pre-fix checkpoints hashed raw instructions including live authorization clauses.
+            # Upgrade them in-memory only when the saved text hashes verbatim to the stored
+            # fingerprint AND matches the current instructions after stripping only auth clauses.
+            if (
+                saved_raw_text
+                and fingerprint_value(saved_raw_text) == checkpoint.instructions_fingerprint
+                and fingerprint_value(canonical_instructions_for_fingerprint(saved_raw_text))
+                == current_instructions_fingerprint
+            ):
+                effective_checkpoint = replace(
+                    checkpoint,
+                    instructions_fingerprint=current_instructions_fingerprint,
+                )
         current_policy_fingerprint = policy_fingerprint(policy_for_context(stable_context))
         current_config_fingerprint = str(
             stable_snapshot.get("resume_config_fingerprint") or stable_snapshot.get("config_fingerprint") or ""
         )
         plan = plan_resume(
             journal,
-            checkpoint,
+            effective_checkpoint,
             turn_id=turn_id,
             tools_fingerprint=fingerprint,
             config_fingerprint=current_config_fingerprint,
@@ -1570,7 +1648,7 @@ class CoreHarness:
             turn_id=turn_id,
             expected_tools_fingerprint=fingerprint,
             expected_config_fingerprint=current_config_fingerprint,
-            expected_instructions_fingerprint=current_instructions_fingerprint,
+            expected_instructions_fingerprint=checkpoint.instructions_fingerprint,
             expected_policy_fingerprint=current_policy_fingerprint,
         )
         executed_results = [

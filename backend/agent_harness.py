@@ -347,6 +347,37 @@ def _instruction_is_author_read_only(context: AgentToolContext) -> bool:
     workflow = str(snapshot.get("workflow") or "").strip()
     return scope == "pov" or workflow in {"delegate_readonly_analysis", "child_readonly_analysis"} or bool(snapshot.get("child_run_id"))
 
+def canonical_instructions_for_fingerprint(text: str) -> str:
+    """Normalize instructions for resume checkpoint fingerprinting.
+
+    Authorization mode, its derived policy guidance block, and the full-mode-only
+    ``workspace.command`` catalog line reflect the session's live permission grant
+    rather than what the model was tasked to do. Stripping only those clauses lets
+    authors switch ask/auto/full while a card is pending without tripping
+    ``checkpoint 的指令指纹为空或已变化`` while keeping every other instruction
+    change strictly rejected.
+    """
+
+    lines = str(text or "").splitlines()
+    kept: list[str] = []
+    skipping_guidance = False
+    for line in lines:
+        if line.startswith("Authorization mode: "):
+            skipping_guidance = False
+            continue
+        if line.startswith("Authorization guidance derived from "):
+            skipping_guidance = True
+            continue
+        if skipping_guidance:
+            if not line.strip() or line.startswith("- "):
+                continue
+            skipping_guidance = False
+        if line.startswith("- workspace.command "):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def instructions_for(
     context: AgentToolContext,
     plan: ExecutionPlan | None = None,

@@ -263,4 +263,78 @@ describe('StoryPanel thread payoff windows', () => {
       );
     });
   });
+
+  it('loads additional pages when filtering overdue threads so item #51+ stays reachable', async () => {
+    const firstPage = Array.from({ length: 50 }, (_, index) => ({
+      id: `thread_${index + 1}`,
+      project_id: 'alpha',
+      title: `常规线 ${index + 1}`,
+      summary: '尚未到期的线索',
+      status: 'open',
+      entity_ids: [],
+      chapter_ids: [],
+      payoff_min_chapter: 20,
+      payoff_max_chapter: 30,
+      payoff_priority: 'normal',
+      thread_kind: 'plot',
+      revision_id: `rev_${index + 1}`,
+      source_stamp: null,
+      metadata: {},
+      created_at: '2026-12-20T00:00:00Z',
+      updated_at: '2026-12-20T00:00:00Z',
+    }));
+    const overduePageTwo = {
+      ...firstPage[0],
+      id: 'thread_55_overdue',
+      title: '第五十五条超期伏笔',
+      payoff_min_chapter: 1,
+      payoff_max_chapter: 2,
+      payoff_priority: 'high',
+      revision_id: 'rev_55',
+    };
+    vi.mocked(fetchThreads)
+      .mockResolvedValueOnce({ kind: 'ok', threads: firstPage, hasMore: true })
+      .mockResolvedValueOnce({ kind: 'ok', threads: [overduePageTwo], hasMore: false });
+    vi.mocked(fetchThreadPayoffStatus).mockResolvedValue({
+      kind: 'ok',
+      status: {
+        project_id: 'alpha',
+        chapter_id: null,
+        current_chapter_order: 6,
+        overdue_count: 1,
+        approaching_count: 0,
+        on_track_count: 50,
+        settled_count: 0,
+        unscheduled_count: 0,
+        items: [
+          {
+            thread_id: 'thread_55_overdue',
+            title: '第五十五条超期伏笔',
+            status: 'open',
+            thread_kind: 'foreshadowing',
+            payoff_priority: 'high',
+            payoff_min_chapter: 1,
+            payoff_max_chapter: 2,
+            urgency_status: 'overdue',
+            overdue_by: 4,
+            payoff_nodes_occurred: 0,
+            payoff_nodes_planned: 1,
+            node_count: 1,
+          },
+        ],
+      },
+    });
+    await act(async () => {
+      useStoryStore.getState().setFace('threads');
+    });
+
+    render(<StoryPanel projectId="alpha" />);
+    await screen.findByText('常规线 1');
+
+    fireEvent.click(screen.getByRole('button', { name: '超期未收' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('第五十五条超期伏笔')).toBeTruthy();
+    });
+  });
 });

@@ -269,6 +269,33 @@ async def get_local_rag_models(project_id: str | None = None):
     return manager_for_runtime().status()
 
 
+@api_router.patch("/story/local-rag-models/runtime", tags=["Search", "Story"])
+async def update_local_rag_runtime(data: dict, project_id: str | None = None):
+    """Persist non-secret local model runtime settings (mirror URL and idle unload timeout)."""
+
+    manager = manager_for_runtime()
+    try:
+        return manager.configure_runtime(
+            hf_endpoint=data.get("hf_endpoint") if "hf_endpoint" in data else None,
+            idle_timeout_seconds=data.get("idle_timeout_seconds") if "idle_timeout_seconds" in data else None,
+        )
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@api_router.post("/story/local-rag-models/stop-all", tags=["Search", "Story"])
+async def stop_all_local_rag_models(project_id: str | None = None):
+    """Stop every running local retrieval model process to release memory immediately."""
+
+    manager = manager_for_runtime()
+    try:
+        return await asyncio.to_thread(manager.stop_all)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @api_router.post("/story/local-rag-models/{kind}/download", tags=["Search", "Story"])
 async def download_local_rag_model(kind: str, project_id: str | None = None):
     """Queue one fixed, checksum-pinned GGUF model download."""

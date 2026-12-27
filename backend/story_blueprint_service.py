@@ -351,6 +351,7 @@ class BlueprintService:
                 "content_hash": content_hash,
                 "purpose": content.get("purpose") or "",
                 "outline": [dict(beat) for beat in content.get("outline") or []],
+                "scene_beats": [dict(beat) for beat in content.get("scene_beats") or []],
                 "diagnostics": diagnostics,
             })
         return {"items": items, "next_cursor": next_cursor, "has_more": has_more}
@@ -831,9 +832,19 @@ class BlueprintService:
             if current["content_hash"] != target_snapshot.get("current_content_hash"):
                 raise BlueprintConflict("blueprint_stale", "目标蓝图已变化；提案已作废，请重新生成。")
             if current["adopted_revision_id"] != target_snapshot.get("adopted_revision_id"):
+                if current["adopted_revision_id"] and not target_snapshot.get("adopted_revision_id"):
+                    raise BlueprintConflict(
+                        "blueprint_stale",
+                        "缺少 expected_adopted_revision_id（目标蓝图存在已采用版本）；请从 read_blueprint 返回的 target.adopted_revision_id 原样回传后重试，提案已作废。",
+                    )
                 raise BlueprintConflict("blueprint_stale", "目标蓝图的采用版本已变化；提案已作废。")
             book_revision_id, book_hash = self._book_dependency()
             if str(target_snapshot.get("book_revision_id") or "") != str(book_revision_id or ""):
+                if book_revision_id and not str(target_snapshot.get("book_revision_id") or ""):
+                    raise BlueprintConflict(
+                        "blueprint_stale",
+                        "缺少 expected_book_revision_id（全书蓝图存在已采用版本）；请从 read_blueprint 返回的 target.book_revision_id 原样回传后重试，提案已作废。",
+                    )
                 raise BlueprintConflict("blueprint_stale", "全书蓝图已变化；本章提案已作废。")
             draft_id = self.store._new_id("blueprint_draft")
             repo.insert_draft(

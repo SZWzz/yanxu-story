@@ -3,6 +3,8 @@ import { Spark } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
 import { proposeChapterSummary, saveChapterSummary } from '../../services/chapterSummary';
+import { invalidateChapterRead } from '../../state/chapterReadVersions';
+import { ChapterSummaryBatchDialog } from './ChapterSummaryBatchDialog';
 
 const MAX_SUMMARY_CHARS = 500;
 
@@ -31,6 +33,7 @@ export function ChapterSummaryCard({
 }: ChapterSummaryCardProps) {
   const [draft, setDraft] = useState(value);
   const [proposing, setProposing] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [staged, setStaged] = useState<{ text: string; model: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -96,15 +99,25 @@ export function ChapterSummaryCard({
           {trimmedLen} / {MAX_SUMMARY_CHARS}
         </span>
         {projectId && chapterId ? (
-          <Button
-            size="xs"
-            variant="secondary"
-            disabled={disabled || proposing || saving}
-            onClick={() => void handlePropose()}
-          >
-            <Spark className="size-3.5" aria-hidden />
-            {proposing ? '正在起草…' : 'AI 起草摘要'}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={disabled || proposing || saving}
+              onClick={() => void handlePropose()}
+            >
+              <Spark className="size-3.5" aria-hidden />
+              {proposing ? '正在起草…' : 'AI 起草摘要'}
+            </Button>
+            <Button
+              size="xs"
+              variant="quiet"
+              disabled={disabled || proposing || saving}
+              onClick={() => setBatchOpen(true)}
+            >
+              批量补全…
+            </Button>
+          </div>
         ) : null}
       </div>
 
@@ -173,6 +186,26 @@ export function ChapterSummaryCard({
             {saving ? '正在保存…' : '保存摘要'}
           </Button>
         </div>
+      ) : null}
+      {projectId ? (
+        <ChapterSummaryBatchDialog
+          projectId={projectId}
+          open={batchOpen}
+          onClose={() => setBatchOpen(false)}
+          onChapterSaved={(savedChapterId, savedText) => {
+            invalidateChapterRead(projectId, savedChapterId);
+            if (savedChapterId === chapterId) {
+              updateText(savedText);
+              setNotice('已保存章节摘要。');
+            }
+          }}
+          onChapterSavedDetail={(savedChapterId, savedText, nextContract, nextRevisionId) => {
+            invalidateChapterRead(projectId, savedChapterId);
+            if (savedChapterId === chapterId) {
+              onSaved?.(savedText, nextContract, nextRevisionId);
+            }
+          }}
+        />
       ) : null}
     </section>
   );

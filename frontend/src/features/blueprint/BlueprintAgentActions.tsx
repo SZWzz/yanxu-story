@@ -27,7 +27,7 @@ export function mergeBlueprintRequest(currentDraft: string, request: string): st
 }
 
 const STYLE_PROFILE_PROMPT =
-  '请先调用 read_blueprint(scope_key="book") 读取当前全书蓝图，然后根据我的创作风格要求调整 style_profile（叙事视角距离 pov_distance、句式节奏 sentence_rhythm、默认场景子集 default_scene_type、AI 腔抑制 anti_ai_strictness、自定义禁用词 custom_banned_phrases）及 reference_isolation（参考隔离专名），并通过 stage_blueprint_proposal 暂存提案供我在页面审阅采用：';
+  '请先阅读当前全书蓝图，然后根据我的创作风格要求调整文风设置（叙事视角距离、句式节奏、默认场景类型、AI 腔抑制力度、自定义禁用词）以及参考作品专名隔离列表，并暂存为待审蓝图提案供我查看和采用：';
 
 export function BlueprintAgentActions({
   scopeKey,
@@ -76,7 +76,7 @@ export function BlueprintAgentActions({
               disabled={!sessionId}
               onClick={() => onPrefill(mergeBlueprintRequest(currentDraft, chapterBeatsPrompt))}
             >
-              带节拍去写正文
+              带提纲与节拍去写正文
             </Button>
           ) : null}
           <Button

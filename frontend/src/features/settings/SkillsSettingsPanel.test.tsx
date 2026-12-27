@@ -400,6 +400,11 @@ describe('SkillsSettingsPanel manage classification', () => {
     const content = '---\nname: plain-skill\ndescription: 默认分类\n---\n\n正文\n';
     fireEvent.change(screen.getByLabelText('技能名称'), { target: { value: 'plain-skill' } });
     fireEvent.change(screen.getByLabelText('SKILL.md 内容'), { target: { value: content } });
+    expect(screen.queryByText(/kebab-case/)).toBeNull();
+    // 可直接通过中文多选按钮勾选常用工具，无需手写内部工具名
+    fireEvent.click(screen.getByRole('button', { name: /读取章节正文/ }));
+    expect((screen.getByLabelText('允许工具声明') as HTMLTextAreaElement).value).toContain('read_chapter');
+    fireEvent.click(screen.getByRole('button', { name: /读取章节正文/ }));
     expect(editorCategoryTrigger().textContent).toContain('未归类');
     expect((screen.getByLabelText('什么时候使用') as HTMLTextAreaElement).value).toBe('');
     expect((screen.getByLabelText('什么时候不用') as HTMLTextAreaElement).value).toBe('');
@@ -683,6 +688,9 @@ describe('SkillsSettingsPanel SkillHub and adaptation', () => {
     expect(await screen.findByText('安装技能：demo-skill')).toBeTruthy();
     expect((screen.getByLabelText('允许工具声明') as HTMLTextAreaElement).value).toBe('read_chapter');
     expect((screen.getByLabelText('依赖工具声明') as HTMLTextAreaElement).value).toBe('');
+    // 技能分类标签不应重复渲染两次
+    const reviewRegion = screen.getByTestId('skill-install-review');
+    expect(within(reviewRegion).getAllByText('技能分类')).toHaveLength(1);
   });
 
   it('asks AI for adaptation metadata, fills the form and requires a fresh preview before install', async () => {

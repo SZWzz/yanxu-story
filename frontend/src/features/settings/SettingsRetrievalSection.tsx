@@ -10,11 +10,14 @@ import {
   cancelIndexJob,
   fetchIndexJob,
   fetchIndexStatus,
+  fetchLocalRagModels,
   fetchRetrievalSettings,
   requestIndexRefresh,
   runIndexJob,
   runRetrievalTrial,
   saveRetrievalSettings,
+  stopAllLocalRagModels,
+  updateLocalRagRuntimeSettings,
   type IndexJob,
   type IndexPhase,
   type IndexStatus,
@@ -23,6 +26,16 @@ import {
   type RetrievalSettings,
   type RetrievalTrial,
 } from '../../services/retrieval';
+
+export const LOCAL_RAG_MODELS_CHANGED_EVENT = 'yanxu:local-rag-models-changed';
+
+export function isLocalRagPollingActive(status: LocalRagModelsStatus | null): boolean {
+  if (!status) return false;
+  return Object.values(status.models).some((model) => {
+    const s = model.status as string;
+    return s === 'downloading' || s === 'starting';
+  });
+}
 import { SettingsDetails } from './SettingsDetails';
 import { GroupFrame, settleSave, useSettingsResource } from './settingsShared';
 
@@ -178,6 +191,54 @@ export function RetrievalGroup({ projectId }: { projectId: string }) {
   );
   const [trialQuery, setTrialQuery] = useState('她后来又回了一次城北驿站');
   const [trial, setTrial] = useState<RetrievalTrial | null>(null);
+  const [localModels, setLocalModels] = useState<LocalRagModelsStatus | null>(null);
+  const [savingRuntime, setSavingRuntime] = useState(false);
+  const [stoppingAllModels, setStoppingAllModels] = useState(false);
+  const [runtimeNotice, setRuntimeNotice] = useState<string | null>(null);
+  const refreshLocalModels = useCallback(async () => {
+    const result = await fetchLocalRagModels();
+    if (result?.kind === 'ok') {
+      setLocalModels(result.status);
+    }
+  }, []);
+  useEffect(() => {
+    void refreshLocalModels();
+    const onModelsChanged = () => void refreshLocalModels();
+    window.addEventListener(LOCAL_RAG_MODELS_CHANGED_EVENT, onModelsChanged);
+    return () => window.removeEventListener(LOCAL_RAG_MODELS_CHANGED_EVENT, onModelsChanged);
+  }, [refreshLocalModels]);
+  const pollingActive = isLocalRagPollingActive(localModels);
+  useEffect(() => {
+    if (!pollingActive) return;
+    const timer = window.setInterval(() => void refreshLocalModels(), 1200);
+    return () => window.clearInterval(timer);
+  }, [pollingActive, refreshLocalModels]);
+  const saveRuntime = async (patch: { hfEndpoint?: string; idleTimeoutSeconds?: number }) => {
+    setSavingRuntime(true);
+    setRuntimeNotice(null);
+    const result = await updateLocalRagRuntimeSettings(patch);
+    if (result.kind === 'ok') {
+      setLocalModels(result.status);
+      setRuntimeNotice('已保存运行设置。');
+      window.dispatchEvent(new CustomEvent(LOCAL_RAG_MODELS_CHANGED_EVENT));
+    } else {
+      setRuntimeNotice(result.kind === 'unauthorized' ? '需要登录。' : `保存失败：${result.detail}`);
+    }
+    setSavingRuntime(false);
+  };
+  const stopAllModels = async () => {
+    setStoppingAllModels(true);
+    setRuntimeNotice(null);
+    const result = await stopAllLocalRagModels();
+    if (result.kind === 'ok') {
+      setLocalModels(result.status);
+      setRuntimeNotice('已释放全部本地模型内存。');
+      window.dispatchEvent(new CustomEvent(LOCAL_RAG_MODELS_CHANGED_EVENT));
+    } else {
+      setRuntimeNotice(result.kind === 'unauthorized' ? '需要登录。' : `释放失败：${result.detail}`);
+    }
+    setStoppingAllModels(false);
+  };
   const [trialBusy, setTrialBusy] = useState(false);
   const [trialError, setTrialError] = useState<string | null>(null);
 
@@ -309,6 +370,14 @@ export function RetrievalGroup({ projectId }: { projectId: string }) {
       {trialBusy ? <p role="status" className="text-meta text-ink-2">正在试跑检索…</p> : null}
       {trialError ? <p role="alert" className="text-ui text-red">试跑读不到：{trialError}</p> : null}
       <IndexPanel projectId={projectId} />
+      <LocalRagRuntimeControls
+        status={localModels}
+        saving={savingRuntime}
+        stoppingAll={stoppingAllModels}
+        notice={runtimeNotice}
+        onSave={(patch) => void saveRuntime(patch)}
+        onStopAll={() => void stopAllModels()}
+      />
       {saving ? <p role="status" className="text-ui text-ink-3">正在保存…</p> : null}
     </GroupFrame>
   );
@@ -480,6 +549,116 @@ export function LocalRagModelManagerCard({
         <p className="mt-2 text-meta text-ink-3">{status.engine.message}</p>
       ) : null}
       {notice ? <p role="alert" className="mt-2 text-meta text-red">{notice}</p> : null}
+    </section>
+  );
+}
+
+const HF_MIRROR_PRESETS = [
+  { label: '官方源 (huggingface.co)', value: 'https://huggingface.co' },
+  { label: '国内镜像 (hf-mirror.com)', value: 'https://hf-mirror.com' },
+];
+
+const IDLE_TIMEOUT_OPTIONS = [
+  { label: '不自动卸载', value: 0 },
+  { label: '5 分钟', value: 300 },
+  { label: '15 分钟（默认）', value: 900 },
+  { label: '30 分钟', value: 1800 },
+  { label: '60 分钟', value: 3600 },
+];
+
+export function LocalRagRuntimeControls({
+  status,
+  saving = false,
+  stoppingAll = false,
+  notice = null,
+  onSave,
+  onStopAll,
+}: {
+  status: LocalRagModelsStatus | null;
+  saving?: boolean;
+  stoppingAll?: boolean;
+  notice?: string | null;
+  onSave: (patch: { hfEndpoint?: string; idleTimeoutSeconds?: number }) => void;
+  onStopAll: () => void;
+}) {
+  const [mirrorUrl, setMirrorUrl] = useState(status?.engine.hfEndpoint || 'https://huggingface.co');
+  const [idleSeconds, setIdleSeconds] = useState(status?.engine.idleTimeoutSeconds ?? 900);
+
+  useEffect(() => {
+    if (status?.engine.hfEndpoint) setMirrorUrl(status.engine.hfEndpoint);
+    if (typeof status?.engine.idleTimeoutSeconds === 'number') setIdleSeconds(status.engine.idleTimeoutSeconds);
+  }, [status?.engine.hfEndpoint, status?.engine.idleTimeoutSeconds]);
+
+  if (!status) return null;
+  const runningCount = status.engine.runningCount ?? (
+    Number(status.models.embedding.running) + Number(status.models.reranker.running)
+  );
+
+  return (
+    <section
+      aria-label="本地模型运行设置"
+      data-testid="local-rag-runtime-controls"
+      className="space-y-3 rounded-card border border-line bg-inset p-3 text-meta"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-ui font-medium text-ink">下载镜像与内存管理</span>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={stoppingAll || runningCount === 0}
+          onClick={onStopAll}
+        >
+          {stoppingAll ? '正在释放…' : `释放全部内存${runningCount > 0 ? `（运行中 ${runningCount}）` : ''}`}
+        </Button>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="grid gap-1 text-meta text-ink-2">
+          <span>模型下载源（HTTPS）</span>
+          <input
+            aria-label="本地模型下载镜像源"
+            className="min-h-8 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink"
+            value={mirrorUrl}
+            onChange={(event) => setMirrorUrl(event.target.value)}
+            placeholder="https://huggingface.co"
+          />
+          <span className="flex flex-wrap gap-2">
+            {HF_MIRROR_PRESETS.map((preset) => (
+              <button
+                key={preset.value}
+                type="button"
+                className="text-meta text-accent-ink underline underline-offset-4 hover:text-ink"
+                onClick={() => setMirrorUrl(preset.value)}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </span>
+        </label>
+        <label className="grid gap-1 self-start text-meta text-ink-2">
+          <span>空闲自动卸载</span>
+          <select
+            aria-label="本地模型空闲卸载时间"
+            className="min-h-8 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink"
+            value={idleSeconds}
+            onChange={(event) => setIdleSeconds(Number(event.target.value))}
+          >
+            {IDLE_TIMEOUT_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={saving}
+          onClick={() => onSave({ hfEndpoint: mirrorUrl.trim(), idleTimeoutSeconds: idleSeconds })}
+        >
+          {saving ? '保存中…' : '保存运行设置'}
+        </Button>
+        {notice ? <p role="status" className="text-meta text-ink-2">{notice}</p> : null}
+      </div>
     </section>
   );
 }

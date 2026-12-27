@@ -39,4 +39,26 @@ describe('作者先读修改内容', () => {
     expect(summary.textContent).toContain('此处为节选');
     expect(screen.queryByRole('button', { name: '查看当前文稿' })).toBeNull();
   });
+
+  it('使用中文标签和可读值展示嵌套对象与数组，不直接输出原始 JSON', () => {
+    render(
+      <ApprovalChangePreview
+        preview={{
+          summary: '更新章节设定',
+          before: { participant_entity_ids: ['沈青'], style_profile: { pov_distance: 'omniscient' } },
+          after: { participant_entity_ids: ['沈青', '顾遥'], style_profile: { pov_distance: 'close_third' } },
+          changed_fields: ['participant_entity_ids', 'style_profile'],
+        }}
+        target="蓝图/第八章"
+      />,
+    );
+    fireEvent.click(screen.getByText('查看修改对比（2 项）'));
+    const summary = screen.getByRole('region', { name: '变更摘要' });
+    const text = summary.textContent ?? '';
+    expect(text).toContain('出场人物');
+    expect(text).toContain('文风设置');
+    expect(text).toContain('沈青、顾遥');
+    expect(text).not.toContain('["沈青"');
+    expect(text).not.toContain('{"pov_distance"');
+  });
 });

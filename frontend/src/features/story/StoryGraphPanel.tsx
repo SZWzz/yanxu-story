@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
@@ -60,11 +60,22 @@ export function StoryGraphPanel({
   const [listing, setListing] = useState<ReadState<StoryGraphProjection>>({ kind: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const dragRef = useRef<{ x: number; y: number; originX: number; originY: number } | null>(null);
+
+  const clampZoom = (value: number) => Math.max(0.5, Math.min(2.5, Math.round(value * 100) / 100));
+  const resetView = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
 
   useEffect(() => {
     setFocus(initialFocus);
     setDepth(1);
     setSelectedEdgeId(null);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
   }, [initialFocus.id, initialFocus.type, initialFocus.label]);
 
   useEffect(() => {
@@ -245,34 +256,131 @@ export function StoryGraphPanel({
             {graph.page?.truncated ? <span role="status" className="text-orange">已到本次上限；可从可见节点重新聚焦继续。</span> : null}
           </div>
           {refreshing ? <p role="status" className="mt-1 text-meta text-ink-3">正在更新当前局部图…</p> : null}
-          <div className="mt-2 max-h-80 overflow-auto rounded-chip border border-line bg-inset" aria-hidden="true">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-meta text-ink-3">
+            <span>点击图上节点可直接打开对应资料；滚轮缩放、拖拽空白处平移。</span>
+            <div className="flex items-center gap-1" role="group" aria-label="局部关系图缩放控制">
+              <Button size="xs" variant="quiet" onClick={() => setZoom((z) => clampZoom(z - 0.2))}>缩小</Button>
+              <span data-testid="story-graph-zoom-label" className="min-w-12 text-center font-mono text-ink-2">
+                {Math.round(zoom * 100)}%
+              </span>
+              <Button size="xs" variant="quiet" onClick={() => setZoom((z) => clampZoom(z + 0.2))}>放大</Button>
+              <Button size="xs" variant="quiet" onClick={resetView}>重置视图</Button>
+            </div>
+          </div>
+          <div
+            className="mt-1 max-h-80 overflow-hidden rounded-chip border border-line bg-inset select-none cursor-grab active:cursor-grabbing"
+            onWheel={(event) => {
+              event.preventDefault();
+              setZoom((z) => clampZoom(z + (event.deltaY < 0 ? 0.15 : -0.15)));
+            }}
+            onPointerDown={(event) => {
+              if ((event.target as Element).closest('[role="button"]')) return;
+              dragRef.current = { x: event.clientX, y: event.clientY, originX: pan.x, originY: pan.y };
+              event.currentTarget.setPointerCapture?.(event.pointerId);
+            }}
+            onPointerMove={(event) => {
+              if (!dragRef.current) return;
+              setPan({
+                x: dragRef.current.originX + (event.clientX - dragRef.current.x),
+                y: dragRef.current.originY + (event.clientY - dragRef.current.y),
+              });
+            }}
+            onPointerUp={() => { dragRef.current = null; }}
+            onPointerCancel={() => { dragRef.current = null; }}
+          >
             <svg
               viewBox={`0 0 840 ${points.height}`}
-              className="h-auto w-full"
-              role="presentation"
+              className="h-auto max-h-80 w-full"
+              role="img"
+              aria-label="局部关系图画布"
               preserveAspectRatio="xMinYMin meet"
             >
-              {graph.edges.map((row) => {
-                const source = points.byKey.get(`${row.source_type}:${row.source}`);
-                const target = points.byKey.get(`${row.target_type}:${row.target}`);
-                if (!source || !target) return null;
-                const x1 = source.x + (target.x >= source.x ? 88 : -88);
-                const x2 = target.x + (source.x >= target.x ? 88 : -88);
-                return (
-                  <g key={row.id}>
-                    <line x1={x1} y1={source.y} x2={x2} y2={target.y} stroke="var(--line-strong)" strokeWidth="1.5" />
-                    <text x={(x1 + x2) / 2} y={(source.y + target.y) / 2 - 5} textAnchor="middle" fill="var(--ink-2)" fontSize="12">
-                      {shortLabel(row.label || row.type, 14)}
-                    </text>
-                  </g>
-                );
-              })}
+              <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
+              {(() => {
+                const pairCounts = new Map<string, number>();
+                return graph.edges.map((row, edgeIndex) => {
+                  const source = points.byKey.get(`${row.source_type}:${row.source}`);
+                  const target = points.byKey.get(`${row.target_type}:${row.target}`);
+                  if (!source || !target) return null;
+                  const sameColumn = Math.abs(source.x - target.x) < 10;
+                  const pairKey = [row.source, row.target].sort().join('::');
+                  const seen = pairCounts.get(pairKey) ?? 0;
+                  pairCounts.set(pairKey, seen + 1);
+                  if (sameColumn) {
+                    const dir = source.x > 600 ? -1 : 1;
+                    const side = dir * (96 + seen * 24 + (edgeIndex % 2) * 18);
+                    const xAnchor = source.x + dir * 88;
+                    const cy = (source.y + target.y) / 2;
+                    const cx = source.x + side * 1.4;
+                    const labelX = 0.25 * xAnchor + 0.5 * cx + 0.25 * xAnchor;
+                    return (
+                      <g key={row.id}>
+                        <path
+                          d={`M ${xAnchor} ${source.y} Q ${cx} ${cy} ${xAnchor} ${target.y}`}
+                          fill="none"
+                          stroke={selectedEdgeId === row.id ? 'var(--accent)' : 'var(--line-strong)'}
+                          strokeWidth={selectedEdgeId === row.id ? 2 : 1.5}
+                        />
+                        <text x={labelX} y={cy} textAnchor="middle" fill="var(--ink-2)" fontSize="12">
+                          {shortLabel(row.label || row.type, 14)}
+                        </text>
+                      </g>
+                    );
+                  }
+                  const x1 = source.x + (target.x >= source.x ? 88 : -88);
+                  const x2 = target.x + (source.x >= target.x ? 88 : -88);
+                  const curveOffset = seen === 0 ? 0 : (seen % 2 === 1 ? 1 : -1) * Math.ceil(seen / 2) * 28;
+                  const midX = (x1 + x2) / 2;
+                  const midY = (source.y + target.y) / 2 + curveOffset;
+                  return (
+                    <g key={row.id}>
+                      {curveOffset !== 0 ? (
+                        <path
+                          d={`M ${x1} ${source.y} Q ${midX} ${midY} ${x2} ${target.y}`}
+                          fill="none"
+                          stroke={selectedEdgeId === row.id ? 'var(--accent)' : 'var(--line-strong)'}
+                          strokeWidth={selectedEdgeId === row.id ? 2 : 1.5}
+                        />
+                      ) : (
+                        <line
+                          x1={x1}
+                          y1={source.y}
+                          x2={x2}
+                          y2={target.y}
+                          stroke={selectedEdgeId === row.id ? 'var(--accent)' : 'var(--line-strong)'}
+                          strokeWidth={selectedEdgeId === row.id ? 2 : 1.5}
+                        />
+                      )}
+                      <text x={midX} y={(source.y + target.y) / 2 + curveOffset * 0.5 - 5} textAnchor="middle" fill="var(--ink-2)" fontSize="12">
+                        {shortLabel(row.label || row.type, 14)}
+                      </text>
+                    </g>
+                  );
+                });
+              })()}
               {graph.nodes.map((node) => {
                 const point = points.byKey.get(`${node.type}:${node.id}`);
                 if (!point) return null;
                 const isFocus = node.id === focus.id && node.type === focus.type;
+                const activateNode = () => {
+                  if (node.type === 'entity') onOpenEntity(node.id);
+                  else setFocus({ id: node.id, type: node.type, label: node.label });
+                };
                 return (
-                  <g key={`${node.type}:${node.id}`}>
+                  <g
+                    key={`${node.type}:${node.id}`}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={node.type === 'entity' ? `打开资料 ${node.label}` : `围绕 ${node.label} 聚焦`}
+                    className="cursor-pointer focus:outline-none"
+                    onClick={activateNode}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        activateNode();
+                      }
+                    }}
+                  >
                     <title>{node.label} · {node.type} · {node.status}</title>
                     <rect
                       x={point.x - 88}
@@ -290,9 +398,10 @@ export function StoryGraphPanel({
                   </g>
                 );
               })}
+              </g>
             </svg>
           </div>
-          <p className="mt-1 text-meta text-ink-3">下方节点和关系清单可用键盘操作。</p>
+          <p className="mt-1 text-meta text-ink-3">下方节点和关系清单也可用键盘操作。</p>
 
           <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
             <section aria-label="局部图节点清单">

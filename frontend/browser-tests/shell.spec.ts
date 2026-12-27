@@ -36,6 +36,7 @@ test('the built bundle boots against the real backend', async ({ page, request }
   const listed = await (await request.get('/api/agent/sessions?project_id=default')).json();
   const rail = page.getByRole('navigation', { name: '当前项目的创作任务' });
   // The shared throwaway vault can contain more than the first page of sessions.
+  await expect(rail.getByRole('listitem').first()).toBeVisible();
   while (await rail.getByRole('button', { name: '加载更多', exact: true }).isVisible()) {
     const more = rail.getByRole('button', { name: '加载更多', exact: true });
     const before = await rail.getByRole('listitem').count();

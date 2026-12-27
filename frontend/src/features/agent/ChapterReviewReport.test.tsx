@@ -278,7 +278,7 @@ describe('chapter review report', () => {
     const candidateReview = screen.getByRole('region', { name: '修稿候选审阅' });
     expect((await screen.findByRole('textbox', { name: '混合修订正文' }) as HTMLTextAreaElement).value)
       .toBe('章节原稿正文。');
-    expect(within(candidateReview).getByRole('region', { name: '修稿候选原文' }).textContent).toContain('修订候选正文。');
+    expect(candidateReview.textContent).toContain('修订候选正文。');
     expect((within(candidateReview).getByRole('checkbox', { name: /接受修稿/ }) as HTMLInputElement).checked).toBe(false);
     expect(screen.queryByRole('button', { name: '应用修稿' })).toBeNull();
     expect(fetchDraftCandidate).toHaveBeenCalledWith('alpha', 'candidate_1');
@@ -320,7 +320,7 @@ describe('chapter review report', () => {
     const candidateReview = screen.getByRole('region', { name: '修稿候选审阅' });
     expect((await screen.findByRole('textbox', { name: '混合修订正文' }) as HTMLTextAreaElement).value)
       .toBe('章节原稿正文。');
-    expect(within(candidateReview).getByRole('region', { name: '修稿候选原文' }).textContent).toContain('之前报告生成的候选。');
+    expect(candidateReview.textContent).toContain('之前报告生成的候选。');
     expect((within(candidateReview).getByRole('checkbox', { name: /接受修稿/ }) as HTMLInputElement).checked).toBe(false);
   });
 

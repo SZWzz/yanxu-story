@@ -44,6 +44,8 @@ export interface AutosaveOptions {
   delayMs: number;
   /** Paused while the author resolves a conflict, so the machine cannot race them. */
   enabled?: boolean;
+  /** Triggered immediately on HTTP 409 so remote state is pulled without waiting for polling. */
+  onConflict?: (documentId: string) => void;
 }
 
 /**
@@ -114,16 +116,46 @@ export function forgetSaveExecutor() {
   activeExecutor = null;
 }
 
-export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOptions) {
+export function useAutosave({ projectId, delayMs, enabled = true, onConflict }: AutosaveOptions) {
   // The hook subscribes rather than accepting a snapshot: a stale `documents` array
   // is how an autosave silently stops following the author's typing.
   const documents = useDocumentsStore((state) => state.openDocuments);
+  const conflictsById = useDocumentsStore((state) => state.conflictsById);
+  const conflictFor = useDocumentsStore((state) => state.conflictFor);
   const machines = useRef(new Map<string, SaveMachineState>());
+  const conflictBaseRef = useRef(new Map<string, string | null>());
+  const prevConflictsRef = useRef(new Set<string>());
   const boundProjects = useRef(new Map<string, string>());
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const armed = useRef(new Map<string, { text: string; at: number }>());
-  const config = useRef({ projectId, delayMs, enabled });
-  config.current = { projectId, delayMs, enabled };
+  const config = useRef({ projectId, delayMs, enabled, onConflict: undefined as AutosaveOptions['onConflict'] });
+  config.current = { projectId, delayMs, enabled, onConflict };
+
+  function clearResolvedConflict(documentId: string): boolean {
+    const state = machines.current.get(documentId);
+    if (!state || state.status !== 'conflict') return false;
+    const draft = useDocumentsStore.getDraft(documentId);
+    if (!draft) {
+      machines.current.delete(documentId);
+      conflictBaseRef.current.delete(documentId);
+      return true;
+    }
+    const hadConflictBase = conflictBaseRef.current.has(documentId);
+    const conflictBase = conflictBaseRef.current.get(documentId);
+    const snapshot = store();
+    const stillConflicted = Boolean(snapshot.conflictsById[documentId]) || snapshot.conflictFor === documentId;
+    const conflictCleared = prevConflictsRef.current.has(documentId) && !stillConflicted;
+    const baseChanged = hadConflictBase && draft.baseFingerprint !== conflictBase;
+    if (conflictCleared || baseChanged) {
+      machines.current.delete(documentId);
+      conflictBaseRef.current.delete(documentId);
+      if (snapshot.saveStates[documentId]?.phase === 'conflict') {
+        snapshot.setSaveState(documentId, { phase: 'idle', detail: null });
+      }
+      return true;
+    }
+    return false;
+  }
 
   // An accepted operation keeps its project even while the visible workspace changes.
   function projectFor(documentId: string): string {
@@ -354,6 +386,12 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
     }
     const result = planWriteResult(machineFor(documentId), { ...current, outcome, now: Date.now() });
     machines.current.set(documentId, result.next);
+    if (outcome.kind === 'conflict') {
+      conflictBaseRef.current.set(documentId, current.baseFingerprint);
+      config.current.onConflict?.(documentId);
+    } else if (result.next.status !== 'conflict') {
+      conflictBaseRef.current.delete(documentId);
+    }
 
     if (promotion.kind === 'settled') {
       // Deliberately no `markSaved`: `baseContent` must stay the server-saved promoted
@@ -508,6 +546,12 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
 
   async function pump(documentId: string, permittedProject = config.current.projectId): Promise<PumpOutcome> {
     if (projectFor(documentId) !== permittedProject) return { kind: 'blocked', reason: 'project-mismatch' };
+    clearResolvedConflict(documentId);
+    const fullDraft = useDocumentsStore.getDraft(documentId);
+    if (fullDraft?.truncated) {
+      store().setSaveState(documentId, { phase: 'blocked', detail: 'truncated' });
+      return { kind: 'blocked', reason: 'truncated' };
+    }
     const current = view(documentId);
     if (!current) return { kind: 'idle' };
     // A receipt that could not be settled freezes queued dispatch: sending a write from a
@@ -546,8 +590,10 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
   async function saveNow(documentId: string): Promise<ManualSaveOutcome> {
     const draft = useDocumentsStore.getDraft(documentId);
     if (!draft) return { kind: 'failed', detail: 'not-open' };
+    if (draft.truncated) return { kind: 'blocked', reason: 'truncated' };
     if (projectFor(documentId) !== config.current.projectId) return { kind: 'blocked', reason: 'project-mismatch' };
     if (store().syncHolds[documentId]) return { kind: 'blocked', reason: 'story-sync-pending' };
+    clearResolvedConflict(documentId);
 
     const state = machineFor(documentId);
     if (state.awaitingReconcile) return { kind: 'unknown' };
@@ -607,6 +653,7 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
     for (const draft of documents) {
       const documentId = draft.documentId;
       const key = `${documentId}:debounce`;
+      clearResolvedConflict(documentId);
       const state = machineFor(documentId);
       const entry = armed.current.get(documentId);
       const disarm = () => {
@@ -615,6 +662,7 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
       };
 
       if (projectFor(documentId) !== projectId) { disarm(); continue; }
+      if (draft.truncated) { disarm(); continue; }
 
       if (!draft.dirty) {
         disarm();
@@ -639,6 +687,9 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
         void pump(documentId, projectFor(documentId));
       });
     }
+    const nextConflicts = new Set(Object.keys(conflictsById));
+    if (conflictFor) nextConflicts.add(conflictFor);
+    prevConflictsRef.current = nextConflicts;
   });
 
   useEffect(

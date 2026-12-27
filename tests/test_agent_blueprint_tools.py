@@ -373,3 +373,58 @@ def test_a_proposal_over_the_tool_budget_is_refused_whole(tmp_path):
 
     assert refused.value.code == "proposal_too_large"
     assert service.drafts(scope_key, limit=10)["items"] == []
+
+
+def test_omitting_required_revision_pointers_reports_the_missing_field_name(tmp_path):
+    store, service, chapter, _file = _env(tmp_path)
+    context = _context(store, chapter_id=None)
+    book_read = _invoke("read_blueprint", context, {})
+    saved = service.save_draft(
+        scope_key="book",
+        content={"kind": "book", "premise": "已采用全书前提"},
+        base_content_hash=book_read["content_hash"],
+        base_adopted_revision_id=None,
+        base_book_revision_id=None,
+        operation_id="op_adopt_book_save",
+    )
+    service.adopt(
+        draft_id=saved["draft_id"],
+        expected_draft_revision=1,
+        expected_current_hash=book_read["content_hash"],
+        expected_adopted_revision_id=None,
+        operation_id="op_adopt_book",
+    )
+    fresh_book = _invoke("read_blueprint", context, {})
+
+    with pytest.raises(ToolRejected) as missing_adopted:
+        _invoke(
+            "stage_blueprint_proposal",
+            context,
+            {
+                "scope_key": "book",
+                "content": {"kind": "book", "premise": "修改前提"},
+                "expected_current_hash": fresh_book["target"]["current_content_hash"],
+            },
+        )
+    assert "blueprint_stale" in str(missing_adopted.value)
+    assert "expected_adopted_revision_id" in str(missing_adopted.value)
+
+    with pytest.raises(ToolRejected) as missing_book_dep:
+        _invoke(
+            "stage_blueprint_proposal",
+            context,
+            {
+                "scope_key": "book",
+                "content": {"kind": "book", "premise": "修改前提"},
+                "expected_current_hash": fresh_book["target"]["current_content_hash"],
+                "expected_adopted_revision_id": fresh_book["target"]["adopted_revision_id"],
+            },
+        )
+    assert "blueprint_stale" in str(missing_book_dep.value)
+    assert "expected_book_revision_id" in str(missing_book_dep.value)
+
+    from backend.agent_tool_schemas import StageBlueprintProposalArgs
+
+    fields = StageBlueprintProposalArgs.model_fields
+    assert "read_blueprint" in (fields["expected_adopted_revision_id"].description or "")
+    assert "read_blueprint" in (fields["expected_book_revision_id"].description or "")

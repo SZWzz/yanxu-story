@@ -6,6 +6,7 @@ import { renderPreview } from '../../../domain/preview';
 import { saveAnswerFeedback } from '../../../services/agent';
 import type { AgentAnswerFeedbackRating } from '../../../domain/agentStream';
 import { useAgentStore } from '../../../state/agent';
+import { useDocumentsStore } from '../../../state/documents';
 import type { SearchSource } from './eventProjection';
 
 /**
@@ -299,10 +300,18 @@ export function AnswerFooter({
   onRegenerate: () => Promise<'ok' | 'failed' | 'unauthorized' | 'not-found'>;
 }) {
   const prefillComposer = useAgentStore((state) => state.prefillComposer);
+  const canInsertToDoc = useDocumentsStore((state) => {
+    const id = state.activeDocumentId;
+    if (!id) return false;
+    const doc = state.openDocuments.find((item) => item.documentId === id);
+    return Boolean(doc && !doc.truncated);
+  });
   const sourceListId = useId();
   const followUps = useMemo(() => answerFollowUps(prompt, text), [prompt, text]);
   const [copyOutcome, setCopyOutcome] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [insertOutcome, setInsertOutcome] = useState<'idle' | 'inserted' | 'blocked'>('idle');
   const copyTimerRef = useRef<number | null>(null);
+  const insertTimerRef = useRef<number | null>(null);
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [feedback, setFeedback] = useState<AgentAnswerFeedbackRating>(initialFeedback);
   const [savingFeedback, setSavingFeedback] = useState(false);
@@ -314,8 +323,19 @@ export function AnswerFooter({
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (insertTimerRef.current !== null) window.clearTimeout(insertTimerRef.current);
     };
   }, []);
+
+  function insertIntoActiveDoc() {
+    if (insertTimerRef.current !== null) {
+      window.clearTimeout(insertTimerRef.current);
+      insertTimerRef.current = null;
+    }
+    const result = useDocumentsStore.getState().insertTextIntoActiveDocument(text);
+    setInsertOutcome(result.kind === 'inserted' ? 'inserted' : 'blocked');
+    insertTimerRef.current = window.setTimeout(() => { setInsertOutcome('idle'); }, 2400);
+  }
 
   useEffect(() => {
     setFeedback(initialFeedback);
@@ -491,7 +511,21 @@ export function AnswerFooter({
             </Button>
           </>
         ) : null}
+        {canInsertToDoc && text.trim() ? (
+          <Button
+            size="xs"
+            variant="quiet"
+            className="h-7 px-2 text-meta text-ink-3 hover:text-ink"
+            aria-label="插入到当前文稿"
+            title="插入到当前文稿草稿（不会自动保存）"
+            onClick={insertIntoActiveDoc}
+          >
+            插入到文稿
+          </Button>
+        ) : null}
         {feedbackNotice ? <span role="status">{feedbackNotice}</span> : null}
+        {insertOutcome === 'inserted' ? <span role="status">已插入到当前文稿草稿</span> : null}
+        {insertOutcome === 'blocked' ? <span role="status">当前文稿不可写</span> : null}
         {copyOutcome === 'failed' ? <span role="status">复制失败</span> : null}
         {copyOutcome === 'copied' ? <span role="status">已复制</span> : null}
 

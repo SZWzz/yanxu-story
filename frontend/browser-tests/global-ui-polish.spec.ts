@@ -74,7 +74,8 @@ test.describe('粗指针交互', () => {
     await sidebar.getByRole('button', { name: '设置', exact: true }).tap();
     const settings = page.getByTestId('settings-panel');
     await expect(settings).toBeVisible();
-    await settings.getByRole('button', { name: /配置更多供应商/ }).click();
+    const moreProviders = settings.getByRole('button', { name: /配置更多供应商/ });
+    if (await moreProviders.isVisible()) await moreProviders.click();
     await settings.getByTestId('shared-provider-pool').getByRole('button', { name: /OpenAI/i }).first().click();
     for (const label of ['保存供应商配置', '测试连接']) {
       const bounds = await settings.getByRole('button', { name: label, exact: true }).boundingBox();

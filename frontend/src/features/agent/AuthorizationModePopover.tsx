@@ -50,6 +50,30 @@ export default function AuthorizationModePopover({
     onClose();
   }
 
+  function handleRadioKeyDownCapture(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      const radios = Array.from(
+        event.currentTarget.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)'),
+      );
+      if (radios.length === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const activeIndex = radios.indexOf(document.activeElement as HTMLInputElement);
+      const delta = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1;
+      const nextIndex = activeIndex < 0 ? 0 : (activeIndex + delta + radios.length) % radios.length;
+      radios[nextIndex]?.focus();
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      const target = document.activeElement as HTMLInputElement | null;
+      if (target?.type === 'radio' && !target.disabled && event.currentTarget.contains(target)) {
+        event.preventDefault();
+        event.stopPropagation();
+        selectMode(target.value);
+      }
+    }
+  }
+
   return (
     <span className="absolute inset-0 z-50">
       <Popover isOpen onOpenChange={(isOpen) => { if (!isOpen) onClose(); }}>
@@ -109,7 +133,7 @@ export default function AuthorizationModePopover({
                 </p>
               ) : null}
 
-              <div className="mt-1">
+              <div className="mt-1" onKeyDownCapture={handleRadioKeyDownCapture}>
                 <RadioGroup
                   aria-label="授权模式"
                   value={value}

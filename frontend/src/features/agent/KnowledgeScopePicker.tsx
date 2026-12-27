@@ -6,7 +6,7 @@ import type { AgentContextSuggestion } from '../../services/agent';
 import { COMPOSER_TOOL_CONTROL, COMPOSER_TOOL_ICON } from './composerToolStyles';
 
 type KnowledgeMode = 'author' | 'character' | 'inherit';
-type KnowledgeScopeChoice = 'author' | AgentContextSuggestion;
+type KnowledgeScopeChoice = 'author' | 'inherit' | AgentContextSuggestion;
 
 interface KnowledgeScopePickerProps {
   projectId: string;
