@@ -4,6 +4,12 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
+from .agent_links import (
+    blueprint_link,
+    canon_proposal_session_id,
+    conversation_link,
+    delivery_link,
+)
 from .agent_tool_contracts import AgentToolContext
 from .agent_tool_schemas import (
     CardSetDetailArgs,
@@ -423,9 +429,18 @@ async def _list_story_audits(ctx: AgentToolContext, args: ListAuditsArgs) -> dic
         ),
         lambda page: _scope_filter_tree(ctx, active, page),
     )
+    linked_audits = []
+    for row in kept:
+        if isinstance(row, Mapping):
+            chapter_id = str(row.get("chapter_id") or "")
+            link = blueprint_link(f"chapter:{chapter_id}", tab="workflow") if chapter_id else None
+            if link is not None:
+                linked_audits.append({**row, "link": link})
+                continue
+        linked_audits.append(row)
     return {
         "project_id": ctx.project_id,
-        "audits": _bounded(kept, 20_000),
+        "audits": _bounded(linked_audits, 20_000),
         "scope": active,
         "withheld": withheld,
     }
@@ -566,6 +581,21 @@ async def _preview_story_delivery(ctx: AgentToolContext, args: DeliveryPreviewAr
     filtered, inner = _scope_filter_tree(ctx, active, {**payload, "chapters": kept})
     filtered["scope"] = active
     filtered["withheld"] = _unique_withheld([*withheld, *inner])
+    filtered["link"] = delivery_link()
+    issues = filtered.get("issues")
+    if isinstance(issues, list):
+        filtered["issues"] = [
+            {
+                **issue,
+                "link": delivery_link(
+                    chapter_id=issue.get("chapter_id"),
+                    issue=issue.get("code"),
+                ),
+            }
+            if isinstance(issue, Mapping)
+            else issue
+            for issue in issues
+        ]
     return {"project_id": ctx.project_id, **filtered}
 
 
@@ -579,7 +609,20 @@ async def _list_story_chapters(ctx: AgentToolContext, args: ListChaptersArgs) ->
             ctx, active, [("chapter", str(row["id"]), row) for row in page]
         ),
     )
-    return {"project_id": ctx.project_id, "chapters": allowed, "scope": active, "withheld": withheld}
+    linked_chapters = []
+    for row in allowed:
+        if isinstance(row, Mapping):
+            link = blueprint_link(f"chapter:{row.get('id')}")
+            if link is not None:
+                linked_chapters.append({**row, "blueprint_link": link})
+                continue
+        linked_chapters.append(row)
+    return {
+        "project_id": ctx.project_id,
+        "chapters": linked_chapters,
+        "scope": active,
+        "withheld": withheld,
+    }
 
 
 async def _list_story_entities(ctx: AgentToolContext, args: ListEntitiesArgs) -> dict[str, Any]:
@@ -694,9 +737,19 @@ async def _list_pending_proposals(ctx: AgentToolContext, args: ListProposalsArgs
     kept, withheld = _scope_window(
         args.limit, _sliced(rows), lambda page: _scope_filter_tree(ctx, active, page)
     )
+    linked_proposals = []
+    for row in kept:
+        if isinstance(row, Mapping):
+            owner = canon_proposal_session_id(row)
+            if owner and owner != ctx.session_id:
+                link = conversation_link(owner)
+                if link is not None:
+                    linked_proposals.append({**row, "link": link})
+                    continue
+        linked_proposals.append(row)
     result = {
         "project_id": ctx.project_id,
-        "proposals": kept,
+        "proposals": linked_proposals,
         "scope": active,
         "withheld": withheld,
     }
@@ -708,16 +761,16 @@ async def _list_pending_proposals(ctx: AgentToolContext, args: ListProposalsArgs
         result["proposals"] = [
             {key: row[key] for key in (
                 "id", "kind", "status", "source_revision", "commit_message",
-                "payload", "affected", "conflicts", "risks",
+                "payload", "affected", "conflicts", "risks", "link",
             ) if key in row}
-            for row in kept
+            for row in linked_proposals
         ]
         result["details_omitted"] = True
         result["projection"] = "candidate"
         if serialized_size(result) > 20_000:
             result["proposals"] = [
-                {key: row[key] for key in ("id", "kind", "status") if key in row}
-                for row in kept
+                {key: row[key] for key in ("id", "kind", "status", "link") if key in row}
+                for row in linked_proposals
             ]
             result["projection"] = "identities"
             result["next_step"] = (

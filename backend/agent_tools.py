@@ -36,6 +36,7 @@ from .agent_chapter_drafts import (
 
 from .agent_authorization import decide_tool_authorization, live_authorization_mode, normalize_authorization_mode
 from .agent_capability_status import stable_capability_request_id, status_fields
+from .agent_links import blueprint_link
 from .agent_tool_registry import (
     MAX_CONTEXT_TOOL_RESULT_CHARS,
     MAX_STORY_RULES_TOOL_RESULT_CHARS,
@@ -1080,7 +1081,7 @@ def _commit_approved_story_proposal(ctx: AgentToolContext, result: Any) -> Any:
                 affected[id_key] = resource["id"]
     before_hash = _tool_args_hash(proposal.get("before") or {})
     after_hash = _tool_args_hash(proposal.get("after") or {})
-    return {
+    response = {
         **dict(result),
         "affected": affected,
         "status": "committed",
@@ -1090,6 +1091,12 @@ def _commit_approved_story_proposal(ctx: AgentToolContext, result: Any) -> Any:
         "after_hash": after_hash,
         "message": "作者已确认，故事正典已更新并记录为 Story Commit。",
     }
+    chapter_id = str(affected.get("chapter_id") or "")
+    if chapter_id:
+        link = blueprint_link(f"chapter:{chapter_id}")
+        if link is not None:
+            response["blueprint_link"] = link
+    return response
 
 
 def _diff_preview(before: str, after: str, path: str, *, limit: int = 12_000) -> str:

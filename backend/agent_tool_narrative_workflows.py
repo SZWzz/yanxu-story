@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Mapping
 
+from .agent_links import blueprint_link, delivery_link
 from .agent_limits import bounded_value as _bounded
 from .agent_tool_context import _context_bundle
 from .agent_tool_contracts import AgentToolContext, _agent_idempotency_key
@@ -340,7 +341,16 @@ async def _create_story_audit(ctx: AgentToolContext, args: CreateAuditArgs) -> d
         chapter_revision_id=revision_id,
         run_rules=args.run_rules,
     )
-    return {"project_id": ctx.project_id, "audit": _bounded(audit, 28_000), "scope": active, "withheld": []}
+    response = {
+        "project_id": ctx.project_id,
+        "audit": _bounded(audit, 28_000),
+        "scope": active,
+        "withheld": [],
+    }
+    link = blueprint_link(f"chapter:{args.chapter_id}", tab="workflow")
+    if link is not None:
+        response["link"] = link
+    return response
 
 
 async def _create_story_delivery(ctx: AgentToolContext, args: CreateDeliveryArgs) -> dict[str, Any]:
@@ -349,7 +359,11 @@ async def _create_story_delivery(ctx: AgentToolContext, args: CreateDeliveryArgs
         title=args.title,
         source_story_commit_id=args.source_story_commit_id,
     )
-    return {"project_id": ctx.project_id, "delivery": _bounded(artifact, 24_000)}
+    return {
+        "project_id": ctx.project_id,
+        "delivery": _bounded(artifact, 24_000),
+        "link": delivery_link(),
+    }
 
 
 async def _ask_story_direction(ctx: AgentToolContext, args: AskStoryDirectionArgs) -> None:

@@ -1572,6 +1572,94 @@ describe('回复的安全排版与技术诊断收起（F04 第 3 片）', () => 
     expect(onOpenDocument).toHaveBeenCalledWith('第二章.md');
   });
 
+  it('回答正文的受控 yanxu 链接点击后交给 onOpenAppLink', () => {
+    const onOpenAppLink = vi.fn();
+    seedAnswer('详见 [审阅提案](yanxu://version/proposals?proposal=bp_1)。');
+    render(<Timeline projectId="alpha" sessionId="s1" onOpenAppLink={onOpenAppLink} />);
+    const link = screen.getByTestId('answer-body').querySelector('a[data-preview-link="app"]') as HTMLAnchorElement;
+    expect(link).not.toBeNull();
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+    expect(link.dispatchEvent(click)).toBe(false);
+    expect(onOpenAppLink).toHaveBeenCalledWith({ kind: 'version-proposals', proposalId: 'bp_1' });
+  });
+
+  it('同一句里的多个受控链接各自触发正确目标', () => {
+    const onOpenAppLink = vi.fn();
+    seedAnswer(
+      '[蓝图](yanxu://blueprint/chapter/ch_1?tab=workflow) 和 [交付](yanxu://delivery?chapter=ch_1&issue=chapter_not_completed)',
+    );
+    render(<Timeline projectId="alpha" sessionId="s1" onOpenAppLink={onOpenAppLink} />);
+    const links = [...screen.getByTestId('answer-body').querySelectorAll('a[data-preview-link="app"]')];
+    expect(links).toHaveLength(2);
+    links[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    links[1].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(onOpenAppLink).toHaveBeenNthCalledWith(1, {
+      kind: 'blueprint-chapter', chapterId: 'ch_1', tab: 'workflow',
+    });
+    expect(onOpenAppLink).toHaveBeenNthCalledWith(2, {
+      kind: 'delivery', chapterId: 'ch_1', issue: 'chapter_not_completed',
+    });
+  });
+
+  it('非法 yanxu 链接在回答正文里降级为纯文本', () => {
+    seedAnswer('[坏链接](yanxu://version/proposals?project_id=other)');
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    const body = screen.getByTestId('answer-body');
+    expect(body.querySelector('a[data-preview-link="app"]')).toBeNull();
+    expect(body.textContent).toContain('坏链接');
+    expect(body.textContent).not.toContain('project_id');
+  });
+
+  it('流式回答里的受控链接在结束前不可点，结束后可点', async () => {
+    const onOpenAppLink = vi.fn();
+    seed([
+      { sequence: 1, type: 'run_started', turn_id: 't1', payload: { prompt: '给我链接。' } },
+      {
+        sequence: 2,
+        type: 'assistant_message_delta',
+        turn_id: 't1',
+        payload: { text_delta: '[审阅提案](yanxu://version/proposals?proposal=bp_1)' },
+      },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" onOpenAppLink={onOpenAppLink} />);
+    const streamingLink = await waitFor(() => {
+      const link = screen.getByTestId('answer-body').querySelector('a[data-preview-link="app"]');
+      expect(link).not.toBeNull();
+      return link as HTMLAnchorElement;
+    });
+    streamingLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(onOpenAppLink).not.toHaveBeenCalled();
+
+    act(() => {
+      useAgentStore.getState().ingestEvent('s1', {
+        sequence: 3, type: 'run_finished', turn_id: 't1', status: 'succeeded', payload: {},
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('answer-body').getAttribute('aria-live')).toBeNull();
+    });
+    const doneLink = screen.getByTestId('answer-body').querySelector('a[data-preview-link="app"]') as HTMLAnchorElement;
+    doneLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(onOpenAppLink).toHaveBeenCalledWith({ kind: 'version-proposals', proposalId: 'bp_1' });
+  });
+
+  it('继续追问的候选文案不把 yanxu URL 抽进去', () => {
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '给下一步。' } },
+      {
+        sequence: 2,
+        type: 'assistant_message_delta',
+        turn_id: 't1',
+        payload: { text_delta: '## [审阅提案](yanxu://version/proposals?proposal=bp_1)\n\n正文。' },
+      },
+      { sequence: 3, type: 'run_finished', turn_id: 't1', status: 'succeeded', payload: {} },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    const followUps = screen.getByText('继续追问').parentElement as HTMLElement;
+    expect(followUps.textContent).toContain('审阅提案');
+    expect(followUps.textContent).not.toContain('yanxu://');
+  });
+
   it('危险载荷进不来：onerror、script、javascript: 一个都不留', () => {
     seedAnswer(
       '<img src=x onerror="alert(1)"> <script>alert(2)<\/script> [点我](javascript:alert(3)) [外链](https://example.com/a.png)',

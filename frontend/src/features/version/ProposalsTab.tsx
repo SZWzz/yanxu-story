@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Book, GitCommit } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
@@ -35,6 +35,13 @@ function sessionIdOfCanonProposal(row: CanonProposal): string | null {
     const nested = (source as Record<string, unknown>).session_id;
     if (typeof nested === 'string' && nested.trim()) return nested.trim();
   }
+  const scope = payload.scope;
+  if (scope && typeof scope === 'object' && !Array.isArray(scope)) {
+    const nested = (scope as Record<string, unknown>).session_id;
+    if (typeof nested === 'string' && nested.trim()) return nested.trim();
+  }
+  const fromOperation = row.operation_id?.split(':')[0]?.trim();
+  if (fromOperation) return fromOperation;
   return null;
 }
 
@@ -44,12 +51,16 @@ export function ProposalsTab({
   onSelectTask,
   initialView = 'proposals',
   onContinueWorkflow,
+  targetProposalId = null,
+  targetToken,
 }: {
   projectId: string;
   onOpenBlueprint?: (scopeKey: string) => void;
   onSelectTask?: (sessionId: string) => void;
   initialView?: 'proposals' | 'workflows';
   onContinueWorkflow?: (prompt: string) => void;
+  targetProposalId?: string | null;
+  targetToken?: number;
 }) {
   const sessions = useAgentStore((state) => state.sessions);
   const [view, setView] = useState<'proposals' | 'workflows'>(initialView);
@@ -63,6 +74,8 @@ export function ProposalsTab({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
+  const [missingTargetNotice, setMissingTargetNotice] = useState<string | null>(null);
+  const handledTarget = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [labels, setLabels] = useState<{
     entityNames: Map<string, string>;
@@ -95,6 +108,11 @@ export function ProposalsTab({
   }, [load]);
 
   useEffect(() => {
+    handledTarget.current = null;
+    setMissingTargetNotice(null);
+  }, [projectId]);
+
+  useEffect(() => {
     let live = true;
     void Promise.all([
       fetchChapters(projectId),
@@ -120,6 +138,36 @@ export function ProposalsTab({
   const selectedProposal = proposals.find((row) => row.id === selected) ?? null;
   const selectedId = selectedProposal?.id ?? null;
   const selectedScopeKey = selectedProposal?.scope_key ?? null;
+
+  useEffect(() => {
+    if (!targetProposalId) {
+      setMissingTargetNotice(null);
+      return;
+    }
+    if (loading) return;
+    const key = `${targetToken ?? 0}:${targetProposalId}`;
+    if (handledTarget.current === key) return;
+    handledTarget.current = key;
+    if (proposals.some((row) => row.id === targetProposalId)) {
+      setSelected(targetProposalId);
+      setMissingTargetNotice(null);
+      const scroll = () => {
+        document
+          .querySelector<HTMLElement>(
+            `[data-testid="version-proposal-row"][data-proposal-id="${targetProposalId}"]`,
+          )
+          ?.scrollIntoView?.({ block: 'nearest' });
+      };
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(scroll);
+      } else {
+        scroll();
+      }
+      return;
+    }
+    setMissingTargetNotice('该蓝图提案已采用、已驳回或不存在于当前项目。');
+    setSelected(proposals[0]?.id ?? null);
+  }, [loading, proposals, targetProposalId, targetToken]);
 
   useEffect(() => {
     if (!selectedId || !selectedScopeKey) {
@@ -166,6 +214,7 @@ export function ProposalsTab({
       setNotice(blueprintWriteErrorText(result, '采用没有完成'));
       return;
     }
+    setMissingTargetNotice(null);
     setNotice('已采用这一版蓝图。');
     await load();
   }, [projectId, selectedProposal, load]);
@@ -183,6 +232,7 @@ export function ProposalsTab({
       setNotice(blueprintWriteErrorText(result, '驳回没有完成'));
       return;
     }
+    setMissingTargetNotice(null);
     setNotice('已驳回这一条提案。');
     await load();
   }, [projectId, selectedProposal, load]);
@@ -235,6 +285,15 @@ export function ProposalsTab({
         <div className="shrink-0 border-b border-line-soft px-3 py-2 font-mono numeric text-meta text-ink-3">
           {loading ? '读取中…' : `${total} 条待确认 · ${proposals.length} 条蓝图 · ${canon.length} 条正典`}
         </div>
+        {missingTargetNotice ? (
+          <p
+            role="status"
+            data-testid="proposal-target-notice"
+            className="border-b border-line-soft px-3 py-2 text-ui text-orange"
+          >
+            {missingTargetNotice}
+          </p>
+        ) : null}
         <div role="listbox" aria-label="待审提案" className="min-h-0 flex-1 overflow-auto py-1">
           {error ? <p className="px-3 py-2 text-ui text-orange">{error}</p> : null}
           {proposals.map((row) => (
@@ -243,8 +302,12 @@ export function ProposalsTab({
               type="button"
               role="option"
               data-testid="version-proposal-row"
+              data-proposal-id={row.id}
               aria-selected={row.id === selected}
-              onClick={() => setSelected(row.id)}
+              onClick={() => {
+                setSelected(row.id);
+                setMissingTargetNotice(null);
+              }}
               className={
                 row.id === selected
                   ? 'flex w-full flex-col gap-1 bg-accent-tint px-3 py-2 text-left'
@@ -272,6 +335,9 @@ export function ProposalsTab({
           ))}
           {canon.map((row) => {
             const ownerSessionId = sessionIdOfCanonProposal(row);
+            const ownerInSessions = Boolean(
+              ownerSessionId && sessions.some((session) => session.id === ownerSessionId),
+            );
             const ownerTitle = ownerSessionId
               ? sessions.find((s) => s.id === ownerSessionId)?.title
               : undefined;
@@ -289,7 +355,7 @@ export function ProposalsTab({
                   正典提案 · {localDateTime(row.created_at)}
                   {ownerTitle ? ` · ${ownerTitle}` : ''}
                 </span>
-                {ownerSessionId && onSelectTask ? (
+                {ownerSessionId && ownerInSessions && onSelectTask ? (
                   <Button
                     size="xs"
                     variant="quiet"

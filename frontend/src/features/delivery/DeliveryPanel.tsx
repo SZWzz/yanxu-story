@@ -105,6 +105,10 @@ export function DeliveryPanel({
   const setPublicationMetadata = useDeliveryStore((state) => state.setPublicationMetadata);
   const create = useDeliveryStore((state) => state.create);
   const forgetProject = useDeliveryStore((state) => state.forgetProject);
+  const focusTarget = useDeliveryStore((state) => state.focusTarget);
+  const clearFocusTarget = useDeliveryStore((state) => state.clearFocusTarget);
+  const [focusedIssueKey, setFocusedIssueKey] = useState<string | null>(null);
+  const [focusNotice, setFocusNotice] = useState<string | null>(null);
 
   // 选章导出（2026-12-08）：投稿/给编辑常常只要一卷或一章，不该被迫导整本。
   const [chapters, setChapters] = useState<StoryChapterRow[]>([]);
@@ -213,6 +217,46 @@ export function DeliveryPanel({
         : preview
           ? `预检未通过：${preflightIssueCount(preview.issues)} 项`
           : '还没有预检结果';
+
+  useEffect(() => {
+    if (!focusTarget || focusTarget.projectId !== projectId || loading || !preview) return;
+    const { chapterId, issue } = focusTarget;
+    const issues = preview.issues ?? [];
+    let match: DeliveryIssue | undefined;
+    if (chapterId && issue) {
+      match = issues.find((row) => row.chapter_id === chapterId && row.code === issue);
+    }
+    if (!match && chapterId) {
+      match = issues.find((row) => row.chapter_id === chapterId);
+    }
+    if (!match && issue) {
+      match = issues.find((row) => row.code === issue);
+    }
+    if (match) {
+      const index = issues.indexOf(match);
+      const key = `${match.code}-${match.chapter_id ?? index}`;
+      setFocusedIssueKey(key);
+      setFocusNotice(null);
+      const scroll = () => {
+        document
+          .querySelector<HTMLElement>(`[data-delivery-issue-key="${key}"]`)
+          ?.scrollIntoView?.({ block: 'nearest' });
+      };
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(scroll);
+      } else {
+        scroll();
+      }
+    } else {
+      setFocusedIssueKey(null);
+      setFocusNotice(
+        preview.status === 'ready'
+          ? '对应交付问题已解决，当前可以生成交付文件。'
+          : '当前预检中未找到对应问题条目。',
+      );
+    }
+    clearFocusTarget();
+  }, [clearFocusTarget, focusTarget, loading, preview, projectId]);
 
   return (
     <div
@@ -485,6 +529,24 @@ export function DeliveryPanel({
         </section>
       ) : null}
 
+      {focusNotice ? (
+        <section
+          role="status"
+          data-testid="delivery-focus-notice"
+          className="flex shrink-0 flex-wrap items-center gap-3 rounded-card bg-inset px-4 py-2.5 text-meta text-ink-2"
+        >
+          <span className="min-w-0 flex-1">{focusNotice}</span>
+          <Button
+            size="xs"
+            variant="quiet"
+            className="h-6 rounded-chip! px-1.5 text-ui text-ink-2"
+            onClick={() => setFocusNotice(null)}
+          >
+            关闭提示
+          </Button>
+        </section>
+      ) : null}
+
       {blocked && preview && issueGroups.size > 0 ? (
         <section aria-label="预检问题" data-testid="delivery-issues" className="w-full max-w-[960px] shrink-0 rounded-card border border-line bg-surface px-4 py-3 text-ui">
           <div className="mb-2 flex flex-wrap items-center gap-3">
@@ -511,8 +573,18 @@ export function DeliveryPanel({
                     ? preview.chapters?.find((row) => row.id === issue.chapter_id)
                     : undefined;
                   const notePath = issue.note_path ?? chapter?.note_path;
+                  const issueKey = `${issue.code}-${issue.chapter_id ?? index}`;
                   return (
-                    <li key={`${issue.code}-${issue.chapter_id ?? index}`} className="flex min-h-8 flex-wrap items-start gap-3 py-2 @xl:items-center">
+                    <li
+                      key={issueKey}
+                      data-delivery-issue-key={issueKey}
+                      data-delivery-issue-code={issue.code}
+                      data-delivery-chapter-id={issue.chapter_id ?? ''}
+                      className={cn(
+                        'flex min-h-8 flex-wrap items-start gap-3 py-2 @xl:items-center',
+                        focusedIssueKey === issueKey && 'rounded-control bg-accent-tint/50 px-2 ring-2 ring-accent',
+                      )}
+                    >
                       <WarningTriangle className="size-3.5 shrink-0 text-red" aria-hidden />
                       <span className="min-w-0 flex-1 basis-[calc(100%-2rem)] break-words text-ui text-ink @xl:basis-0">{issueDetail(issue, chapter)}</span>
                       <div className="flex max-w-full flex-wrap items-center gap-2 @xl:ml-auto">

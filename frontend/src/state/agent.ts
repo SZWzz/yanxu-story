@@ -165,8 +165,9 @@ interface AgentState {
    * （有会话落会话草稿、没会话落未绑定草稿）。token 递增，所以同一句话可重复预填。
    * 这里**不是**发送通道：预填之后要不要发，由作者按发送键决定。
    */
-  composerRequest: { text: string; token: number; preserveDraft?: boolean } | null;
-  prefillComposer: (text: string, preserveDraft?: boolean) => void;
+  composerRequest: { text: string; token: number; preserveDraft?: boolean; targetSessionId?: string | null } | null;
+  prefillComposer: (text: string, options?: boolean | { preserveDraft?: boolean; targetSessionId?: string | null }) => void;
+  clearComposerRequest: () => void;
   setAuthorWorkflowSource: (source: Record<string, unknown> | null) => void;
 
   reset: () => void;
@@ -658,8 +659,13 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       set({ optimisticMessages });
     },
 
-    prefillComposer: (text, preserveDraft) =>
-      set({ composerRequest: { text, token: (get().composerRequest?.token ?? 0) + 1, preserveDraft } }),
+    prefillComposer: (text, options) => {
+      if (!text.trim()) return;
+      const preserveDraft = typeof options === 'boolean' ? options : options?.preserveDraft;
+      const targetSessionId = typeof options === 'object' && options !== null ? options.targetSessionId : undefined;
+      set({ composerRequest: { text, token: (get().composerRequest?.token ?? 0) + 1, preserveDraft, targetSessionId } });
+    },
+    clearComposerRequest: () => set({ composerRequest: null }),
 
     setTaskBinding: (taskBinding) => set({ taskBinding }),
 

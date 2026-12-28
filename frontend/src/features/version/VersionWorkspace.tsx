@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Book, GitCommit, Label, Page } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
+import { cn } from '../../lib/utils';
 import { BlueprintTab } from './BlueprintTab';
 import { CanonTab } from './CanonTab';
 import { ProposalsTab } from './ProposalsTab';
@@ -36,6 +37,9 @@ export function VersionWorkspace({
   onContinueWorkflow,
   initialTab = 'canon',
   initialProposalsView = 'proposals',
+  initialProposalId = null,
+  navigationToken,
+  docked = false,
 }: {
   projectId: string;
   onClose: () => void;
@@ -45,13 +49,25 @@ export function VersionWorkspace({
   onContinueWorkflow?: (prompt: string) => void;
   initialTab?: Tab;
   initialProposalsView?: 'proposals' | 'workflows';
+  initialProposalId?: string | null;
+  navigationToken?: number;
+  docked?: boolean;
 }) {
   const [tab, setTab] = useState<Tab>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab, navigationToken]);
 
   return (
     <div className="@container flex h-full min-h-0 flex-col bg-surface" data-testid="version-workspace">
-      <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line-soft bg-surface px-5 py-2">
-        <h1 className="shrink-0 whitespace-nowrap text-display font-semibold tracking-tight text-ink">版本管理</h1>
+      <header className={cn(
+        'flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line-soft bg-surface px-5 py-2',
+        docked && 'min-h-10 gap-x-2 px-3 py-1.5',
+      )}>
+        <h1 className={cn(
+          'shrink-0 whitespace-nowrap text-display font-semibold tracking-tight text-ink',
+          docked && 'text-body',
+        )}>版本管理</h1>
         <div
           className="flex max-w-full min-w-0 items-center gap-1 overflow-x-auto rounded-control bg-inset p-0.5"
           role="tablist"
@@ -99,9 +115,11 @@ export function VersionWorkspace({
             );
           })}
         </div>
-        <Button size="sm" variant="quiet" className="ml-auto h-8 shrink-0 rounded-control! bg-field px-3.5 text-ui text-ink-2 shadow-none hover:bg-hover" onClick={onClose}>
-          返回工作区
-        </Button>
+        {!docked ? (
+          <Button size="sm" variant="quiet" className="ml-auto h-8 shrink-0 rounded-control! bg-field px-3.5 text-ui text-ink-2 shadow-none hover:bg-hover" onClick={onClose}>
+            返回工作区
+          </Button>
+        ) : null}
       </header>
       <div className="min-h-0 flex-1">
         {tab === 'canon' ? <CanonTab projectId={projectId} /> : null}
@@ -113,6 +131,8 @@ export function VersionWorkspace({
             onOpenBlueprint={onOpenBlueprint}
             onSelectTask={onSelectTask}
             initialView={initialProposalsView}
+            targetProposalId={initialProposalId}
+            targetToken={navigationToken}
             onContinueWorkflow={onContinueWorkflow}
           />
         ) : null}

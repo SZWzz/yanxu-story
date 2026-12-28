@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { cn } from '../../../lib/utils';
 import { Button } from '../../../components/ui/Button';
 import { renderPreview } from '../../../domain/preview';
+import { parseAppLink, type AppLinkTarget } from '../../../domain/appLinks';
 import { saveAnswerFeedback } from '../../../services/agent';
 import type { AgentAnswerFeedbackRating } from '../../../domain/agentStream';
 import { useAgentStore } from '../../../state/agent';
@@ -33,6 +34,7 @@ const ANSWER_CLASS = cn(
   '[&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-control [&_pre]:border [&_pre]:border-line-soft [&_pre]:bg-field [&_pre]:p-3 [&_pre]:text-ui [&_pre]:leading-relaxed [&_pre_code]:bg-transparent [&_pre_code]:p-0',
   '[&_blockquote]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-line-strong [&_blockquote]:pl-3 [&_blockquote]:text-ink-2 [&_blockquote>:first-child]:mt-0 [&_blockquote>:last-child]:mb-0',
   '[&_a]:text-accent [&_a]:underline [&_a]:decoration-accent/50 [&_a]:underline-offset-2 [&_a:hover]:decoration-accent [&_a:focus-visible]:rounded-chip [&_a:focus-visible]:outline-none [&_a:focus-visible]:ring-2 [&_a:focus-visible]:ring-accent',
+  '[&_a[data-preview-link=app]]:font-medium',
   '[&_img]:my-2 [&_img]:h-auto [&_img]:max-w-full [&_img]:rounded-control [&_img]:border [&_img]:border-line-soft',
   '[&_.preview-blocked]:cursor-help [&_.preview-blocked]:rounded-chip [&_.preview-blocked]:bg-red-tint [&_.preview-blocked]:px-1 [&_.preview-blocked]:text-red [&_.preview-blocked]:line-through',
   '[&_.preview-table-wrap]:my-3 [&_.preview-table-wrap]:max-w-full [&_.preview-table-wrap]:overflow-x-auto [&_.preview-table-wrap]:rounded-control [&_.preview-table-wrap]:border [&_.preview-table-wrap]:border-line-soft [&_.preview-table-wrap]:bg-surface',
@@ -68,11 +70,13 @@ export function AnswerBody({
   text,
   streaming = false,
   onOpenDocument,
+  onOpenAppLink,
 }: {
   projectId: string;
   text: string;
   streaming?: boolean;
   onOpenDocument?: (path: string) => void;
+  onOpenAppLink?: (target: AppLinkTarget) => void;
 }) {
   const [streamedText, setStreamedText] = useState(text);
   const lastRenderedAt = useRef(0);
@@ -95,7 +99,7 @@ export function AnswerBody({
 
   const html = useMemo(() => {
     try {
-      return renderPreview(renderedSource, { currentPath: '', projectId });
+      return renderPreview(renderedSource, { currentPath: '', projectId }, { allowAppLinks: true });
     } catch {
       return null;
     }
@@ -157,6 +161,12 @@ export function AnswerBody({
       event.preventDefault();
       const path = anchor.getAttribute('data-preview-target');
       if (path && onOpenDocument) onOpenDocument(path);
+    } else if (kind === 'app' && anchor.tagName === 'A') {
+      event.preventDefault();
+      if (streaming) return;
+      const raw = anchor.getAttribute('data-preview-target');
+      const target = raw ? parseAppLink(raw) : null;
+      if (target) onOpenAppLink?.(target);
     } else if (kind === 'attachment' && anchor.tagName === 'A') {
       event.preventDefault();
     }
@@ -184,7 +194,15 @@ export function AnswerBody({
     );
   }
   return (
-    <div data-testid="answer-body" className={ANSWER_CLASS} onClick={handleLinkClick} {...live}>
+    <div
+      data-testid="answer-body"
+      className={cn(
+        ANSWER_CLASS,
+        streaming && '[&_a[data-preview-link=app]]:pointer-events-none [&_a[data-preview-link=app]]:opacity-70',
+      )}
+      onClick={handleLinkClick}
+      {...live}
+    >
       <span ref={contentRef} dangerouslySetInnerHTML={{ __html: html }} />
       {cursor}
     </div>
@@ -233,7 +251,9 @@ function followUpTerms(value: string): Set<string> {
  */
 function answerFollowUps(prompt: string, answer: string): AnswerFollowUp[] {
   const candidates: string[] = [];
-  const boundedAnswer = answer.slice(0, 80_000);
+  const boundedAnswer = answer
+    .replace(/\[([^\]\n]+)\]\(yanxu:\/\/[^)\s]+\)/gu, '$1')
+    .slice(0, 80_000);
   const headings = boundedAnswer.matchAll(/^#{1,6}\s+(.+?)\s*#*\s*$/gmu);
   for (const match of headings) candidates.push(match[1]);
 
@@ -418,8 +438,11 @@ export function AnswerFooter({
   }
 
   function addFollowUp(prompt: string) {
+    if (!sessionId) return;
     const currentDraft = useAgentStore.getState().drafts[sessionId] ?? '';
-    prefillComposer(currentDraft.trim() ? `${currentDraft}\n\n${prompt}` : prompt);
+    prefillComposer(currentDraft.trim() ? `${currentDraft}\n\n${prompt}` : prompt, {
+      targetSessionId: sessionId,
+    });
   }
 
   return (
@@ -468,7 +491,10 @@ export function AnswerFooter({
             className="h-7 px-2 text-meta text-ink-3 hover:text-ink"
             aria-label="将本轮要求填入输入框重问"
             title="填入输入框以便微调重发"
-            onClick={() => prefillComposer(prompt)}
+            onClick={() => {
+              if (!sessionId) return;
+              prefillComposer(prompt, { targetSessionId: sessionId });
+            }}
           >
             填入重问
           </Button>

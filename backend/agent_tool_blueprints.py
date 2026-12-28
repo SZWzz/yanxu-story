@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
+from .agent_links import blueprint_link, blueprint_proposal_link
 from .agent_tool_contracts import AgentToolContext, _agent_idempotency_key
 from .agent_tool_outcomes import ToolArgsInvalid, ToolRejected
 from .story_canonical import canonical_hash
@@ -67,7 +68,7 @@ def read_blueprint(context: AgentToolContext, args: Any) -> Mapping[str, Any]:
     except BlueprintValidationError as exc:
         raise ToolArgsInvalid(f"blueprint_scope_invalid: {exc.message}") from exc
     target = current["target_ref"]
-    return {
+    result = {
         "scope_key": scope_key,
         "content": current["content"],
         "adopted_revision_id": current["adopted_revision_id"],
@@ -82,6 +83,10 @@ def read_blueprint(context: AgentToolContext, args: Any) -> Mapping[str, Any]:
             "book_revision_id": target["book_revision_id"],
         },
     }
+    link = blueprint_link(scope_key)
+    if link is not None:
+        result["link"] = link
+    return result
 
 
 def stage_blueprint_proposal(context: AgentToolContext, args: Any) -> Mapping[str, Any]:
@@ -128,7 +133,11 @@ def stage_blueprint_proposal(context: AgentToolContext, args: Any) -> Mapping[st
         raise ToolRejected(f"{exc.code}: {exc.message}") from exc
     except BlueprintNotFound as exc:
         raise ToolRejected(f"blueprint_not_found: {exc.message}") from exc
-    return {"scope_key": scope_key, "proposal": result["proposal"]}
+    response = {"scope_key": scope_key, "proposal": result["proposal"]}
+    link = blueprint_proposal_link(str(result["proposal"]["id"]))
+    if link is not None:
+        response["link"] = link
+    return response
 
 
 __all__ = ["read_blueprint", "stage_blueprint_proposal"]

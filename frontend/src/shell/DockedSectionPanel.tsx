@@ -9,15 +9,16 @@ import { cn } from '../lib/utils';
 import { LazyFeatureLoading, LazyFeatureRegion } from './LazyFeatureRegion';
 
 /** 右侧坞里能停靠的页面：除了对话（它永远在中栏）之外的所有工作面。 */
-export type DockSection = Exclude<WorkspaceSection, 'task'>;
+export type DockSection = Exclude<WorkspaceSection, 'task'> | 'version';
 
 export type DockView = 'documents' | DockSection;
 
-export function isDockable(section: WorkspaceSection): section is DockSection {
+export function isDockable(section: WorkspaceSection): section is Exclude<WorkspaceSection, 'task'> {
   return section !== 'task';
 }
 
 export function dockSectionLabel(section: DockSection, pluginTitles: readonly { section: WorkspaceSection; title: string }[] = []): string {
+  if (section === 'version') return '版本管理';
   if (isPluginSection(section)) return pluginTitles.find((page) => page.section === section)?.title ?? '插件页面';
   return WORKSPACE_SECTION_LABELS[section] ?? section;
 }
@@ -28,6 +29,7 @@ const DeliveryPanel = lazy(() => import('../features/delivery/DeliveryPanel').th
 const StoryGraphWorkspace = lazy(() => import('../features/graph/StoryGraphWorkspace').then(({ StoryGraphWorkspace: Panel }) => ({ default: Panel })));
 const AgentsWorkspace = lazy(() => import('../features/agents/AgentsWorkspace').then(({ AgentsWorkspace: Panel }) => ({ default: Panel })));
 const SimulationStageWorkspace = lazy(() => import('../features/simulation/SimulationStageWorkspace').then(({ SimulationStageWorkspace: Panel }) => ({ default: Panel })));
+const VersionWorkspace = lazy(() => import('../features/version/VersionWorkspace').then(({ VersionWorkspace: Panel }) => ({ default: Panel })));
 
 type ChatAgentTarget = { agentId: string; name: string; roleKind?: 'director' | 'character' | 'analyst' | 'critic' } | null;
 
@@ -47,6 +49,13 @@ export interface DockedSectionPanelProps {
   onOpenBlueprint?: (chapterId: string) => void;
   onOpenBlueprintBook?: () => void;
   onChatWithAgent?: (agent: ChatAgentTarget) => void;
+  versionInitialTab?: 'canon' | 'prose' | 'blueprint' | 'proposals';
+  versionInitialProposalsView?: 'proposals' | 'workflows';
+  versionTargetProposalId?: string | null;
+  versionNavToken?: number;
+  onOpenBlueprintScope?: (scopeKey: string) => void;
+  onSelectTask?: (sessionId: string) => void;
+  onContinueWorkflow?: (prompt: string) => void;
 }
 
 /** 一个停靠在右侧坞里的工作面。内容与中栏版本同一套组件，只是宿主换成坞。 */
@@ -64,6 +73,13 @@ export function DockedSectionPanel({
   onOpenBlueprint,
   onOpenBlueprintBook,
   onChatWithAgent,
+  versionInitialTab,
+  versionInitialProposalsView,
+  versionTargetProposalId,
+  versionNavToken,
+  onOpenBlueprintScope,
+  onSelectTask,
+  onContinueWorkflow,
 }: DockedSectionPanelProps) {
   const area = dockSectionLabel(section);
   const back = onOpenChat;
@@ -79,7 +95,22 @@ export function DockedSectionPanel({
   }, [onSelectSection]);
 
   let body: React.ReactNode;
-  if (isPluginSection(section)) {
+  if (section === 'version') {
+    body = (
+      <VersionWorkspace
+        projectId={projectId}
+        docked
+        onClose={onOpenChat}
+        onOpenBlueprint={onOpenBlueprintScope}
+        onSelectTask={onSelectTask}
+        onContinueWorkflow={onContinueWorkflow}
+        initialTab={versionInitialTab}
+        initialProposalsView={versionInitialProposalsView}
+        initialProposalId={versionTargetProposalId}
+        navigationToken={versionNavToken}
+      />
+    );
+  } else if (isPluginSection(section)) {
     body = <PluginPageHost section={section} projectId={projectId} />;
   } else if (section === 'agents') {
     body = (
@@ -127,7 +158,7 @@ export function DockedSectionPanel({
         onOpenVersion={onOpenVersion}
       />
     );
-  } else {
+  } else if (section === 'delivery') {
     body = (
       <DeliveryPanel
         projectId={projectId}
@@ -139,6 +170,8 @@ export function DockedSectionPanel({
         onOpenTask={onOpenChat}
       />
     );
+  } else {
+    body = null;
   }
 
   return (

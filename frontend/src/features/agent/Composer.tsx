@@ -219,18 +219,26 @@ export function Composer({
   useEffect(() => { setSafePrefill(null); setSafeGuideTarget(null); }, [projectId, sessionId]);
   useEffect(() => {
     if (!composerRequest) return;
+    if (
+      composerRequest.targetSessionId !== undefined
+      && composerRequest.targetSessionId !== sessionId
+    ) {
+      useAgentStore.getState().clearComposerRequest();
+      return;
+    }
     setSafeGuideTarget(null);
     if (composerRequest.preserveDraft) {
       const existing = sessionId ? useAgentStore.getState().drafts[sessionId] ?? '' : unboundDraft;
       if (existing.trim()) setSafePrefill(composerRequest.text);
       else if (sessionId) setDraft(sessionId, composerRequest.text);
       else setUnboundDraft(composerRequest.text);
-      useAgentStore.setState({ composerRequest: null });
+      useAgentStore.getState().clearComposerRequest();
       return;
     }
     if (sessionId) setDraft(sessionId, composerRequest.text);
     else setUnboundDraft(composerRequest.text);
     setPrefillToken(composerRequest.token);
+    useAgentStore.getState().clearComposerRequest();
   }, [composerRequest, sessionId, setDraft]);
   const [referenceOpen, setReferenceOpen] = useState(false);
   const [referencePanelAnchor, setReferencePanelAnchor] = useState<HTMLButtonElement | null>(null);

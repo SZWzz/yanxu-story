@@ -363,6 +363,47 @@ describe('delivery panel', () => {
   });
 });
 
+describe('controlled app link delivery targeting', () => {
+  it('highlights the matching issue row without changing the export selection', async () => {
+    vi.mocked(previewDelivery).mockResolvedValueOnce(preview({
+      status: 'blocked',
+      chapterCount: 1,
+      chapters: [{ id: 'chapter_1', title: '第一章', note_path: '章节/第一章.md', status: 'drafting' }],
+      issues: [{ code: 'chapter_not_completed', chapter_id: 'chapter_1', status: 'drafting' }],
+    }) as never);
+    useDeliveryStore.getState().setFocusTarget('alpha', {
+      chapterId: 'chapter_1',
+      issue: 'chapter_not_completed',
+    });
+    render(<DeliveryPanel projectId="alpha" />);
+
+    const row = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(
+        'li[data-delivery-issue-code="chapter_not_completed"][data-delivery-chapter-id="chapter_1"]',
+      );
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    expect(row.className).toContain('ring-accent');
+    expect(useDeliveryStore.getState().selectedChapterIds).toEqual([]);
+  });
+
+  it('shows a gentle resolved notice when the old issue is no longer present', async () => {
+    render(<DeliveryPanel projectId="alpha" />);
+    await screen.findByTestId('delivery-preflight');
+    useDeliveryStore.getState().setFocusTarget('alpha', {
+      chapterId: 'chapter_1',
+      issue: 'chapter_not_completed',
+    });
+    expect(await screen.findByTestId('delivery-focus-notice')).toBeTruthy();
+    expect(screen.getByTestId('delivery-focus-notice').textContent).toContain(
+      '对应交付问题已解决，当前可以生成交付文件。',
+    );
+    fireEvent.click(screen.getByRole('button', { name: '关闭提示' }));
+    expect(screen.queryByTestId('delivery-focus-notice')).toBeNull();
+  });
+});
+
 it('相同章数的交付按历史章节标题辨认，详情给下载文件名而不是机器文件名', async () => {
   const { listDeliveries } = await import('../../services/delivery');
   vi.mocked(listDeliveries).mockResolvedValueOnce({ kind: 'ok', artifacts: [{

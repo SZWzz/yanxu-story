@@ -29,6 +29,14 @@ export type BlueprintStatus =
 interface BlueprintWorkspaceState {
   reviewRequest: { projectId: string; scopeKey: string; draftId?: string; token: number } | null;
   requestReview: (projectId: string, scopeKey: string, draftId?: string) => void;
+  navigationRequest: {
+    projectId: string;
+    scopeKey: string;
+    tab: 'plan' | 'workflow';
+    token: number;
+  } | null;
+  requestNavigation: (projectId: string, scopeKey: string, tab?: 'plan' | 'workflow') => void;
+  clearNavigationRequest: () => void;
   /**
    * 「以此提案编辑」：版本管理页把提案内容交给蓝图工作区，等工作区读完 current 再
    * 种进编辑器。直接在版本页 seed 会被编辑器挂载时的基线 seed 覆盖掉。
@@ -67,8 +75,10 @@ let chaptersInFlight: AbortController | null = null;
 
 let reviewToken = 0;
 let copyToken = 0;
+let navigationToken = 0;
 const EMPTY = {
   reviewRequest: null as BlueprintWorkspaceState['reviewRequest'],
+  navigationRequest: null as BlueprintWorkspaceState['navigationRequest'],
   copyRequest: null as BlueprintWorkspaceState['copyRequest'],
   projectId: null as string | null,
   scopeKey: 'book',
@@ -205,6 +215,12 @@ export const useBlueprintStore = create<BlueprintWorkspaceState>()((set, get) =>
   requestReview: (projectId, scopeKey, draftId) => {
     set({ reviewRequest: { projectId, scopeKey, draftId, token: ++reviewToken } });
   },
+
+  requestNavigation: (projectId, scopeKey, tab = 'plan') => {
+    set({ navigationRequest: { projectId, scopeKey, tab, token: ++navigationToken } });
+  },
+
+  clearNavigationRequest: () => set({ navigationRequest: null }),
 
   requestCopyToEdit: (projectId, scopeKey, content) => {
     set({ copyRequest: { projectId, scopeKey, content, token: ++copyToken } });

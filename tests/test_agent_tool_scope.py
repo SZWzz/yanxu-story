@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+from dataclasses import replace
 
 import pytest
 
@@ -23,6 +24,7 @@ from backend.agent_tools import (
     ChapterSemanticArgs,
     CommitListArgs,
     CommitDiffArgs,
+    CreateDeliveryArgs,
     CreateAuditArgs,
     DeliveryDetailArgs,
     DeliveryPreviewArgs,
@@ -57,6 +59,7 @@ from backend.agent_tools import (
     _NoArgs,
     _analyze_chapter_semantics,
     _create_story_audit,
+    _create_story_delivery,
     _diff_story_commit,
     _find_story_semantic_references,
     _get_story_fact,
@@ -525,12 +528,16 @@ def test_listing_chapters_hides_a_chapter_the_reader_has_not_reached(tmp_path):
     ids = {row["id"] for row in result["chapters"]}
     assert hidden["later_chapter"] not in ids, "读者没翻到的那一章，标题与 note_path 先进了模型输入"
     assert chapter["id"] in ids, "正在写的这一章不许被顺带挡掉"
+    allowed_row = next(row for row in result["chapters"] if row["id"] == chapter["id"])
+    assert allowed_row["blueprint_link"] == f"yanxu://blueprint/chapter/{chapter['id']}"
     assert [row["record_id"] for row in result["withheld"]] == [hidden["later_chapter"]]
     assert "第2章 示例人物丙" not in json.dumps(result, ensure_ascii=False)
 
     late = _pov_ctx(store, notes, chapter, tmp_path, story_position_id=hidden["late"])
     after = asyncio.run(_list_story_chapters(late, ListChaptersArgs(limit=50)))
     assert hidden["later_chapter"] in {row["id"] for row in after["chapters"]}
+    late_row = next(row for row in after["chapters"] if row["id"] == hidden["later_chapter"])
+    assert late_row["blueprint_link"] == f"yanxu://blueprint/chapter/{hidden['later_chapter']}"
 
 
 def test_a_preview_inherits_the_scope_of_its_turn_not_just_its_arguments(tmp_path):
@@ -661,9 +668,24 @@ def test_a_delivery_preview_does_not_list_chapters_the_reader_has_not_reached(tm
     )
 
     assert hidden["later_chapter"] not in {row["id"] for row in result["chapters"]}
+    assert result["link"] == "yanxu://delivery"
+    for issue in result.get("issues", []):
+        assert issue["link"].startswith("yanxu://delivery")
+        assert "chapter=" in issue["link"] or "issue=" in issue["link"]
     assert [row["record_id"] for row in result["withheld"]] == [hidden["later_chapter"]]
     assert "第2章 示例人物丙" not in json.dumps(result, ensure_ascii=False)
     assert chapter["id"] in {row["id"] for row in result["chapters"]}, "在写的这一章不许被顺带挡掉"
+
+
+def test_creating_a_delivery_returns_the_delivery_link(tmp_path):
+    store, notes, _shen, _ahe, chapter, _secret, _pos = _novel(tmp_path)
+    store.update_chapter(chapter["id"], status="completed")
+    ctx = _ctx(store, notes, {"scope": "author", "chapter_id": chapter["id"]}, tmp_path)
+    result = asyncio.run(
+        _create_story_delivery(ctx, CreateDeliveryArgs(format="markdown", title="测试交付"))
+    )
+    assert result["delivery"]["id"]
+    assert result["link"] == "yanxu://delivery"
 
 
 def test_semantic_analysis_of_an_undisclosed_chapter_returns_the_block_not_the_extraction(tmp_path):
@@ -806,6 +828,9 @@ def test_a_story_audit_is_not_run_over_a_chapter_the_reader_has_not_reached(tmp_
         )
     )
     assert author.get("audit"), "夹具没能造出一份审计"
+    assert author["link"] == (
+        f"yanxu://blueprint/chapter/{hidden['later_chapter']}?tab=workflow"
+    )
 
     before = ReviewService(store, notes_root=notes).list_audits(chapter_id=hidden["later_chapter"], limit=5)
     result = asyncio.run(
@@ -815,6 +840,7 @@ def test_a_story_audit_is_not_run_over_a_chapter_the_reader_has_not_reached(tmp_
         )
     )
     assert "audit" not in result, "挡下之后不许真的产出一份审计"
+    assert "link" not in result
     assert [row["record_id"] for row in result["withheld"]] == [hidden["later_chapter"]]
     # 上面作者档那一次是真的留下了一份审计，所以这里比的是"挡下这一次没新增"，不是"一份都没有"
     assert ReviewService(store, notes_root=notes).list_audits(chapter_id=hidden["later_chapter"], limit=5) == before, (
@@ -827,6 +853,7 @@ def test_a_story_audit_is_not_run_over_a_chapter_the_reader_has_not_reached(tmp_
         )
     )
     assert allowed.get("audit"), "已披露那一章的审计不许被顺带挡掉"
+    assert allowed["link"] == f"yanxu://blueprint/chapter/{chapter['id']}?tab=workflow"
 
 
 FACT_OPEN_TEXT = "示例人物握着祖传的一本旧账"
@@ -877,6 +904,9 @@ def test_an_audit_list_does_not_replay_a_chapter_the_reader_has_not_reached(tmp_
         "挡下就不许把那次审计的 id 当一条材料端出去（拿着它就能去读审计详情）"
     )
     assert result["audits"][0]["id"] == made["allowed"]["id"], "已披露那一章的审计不许被顺带挡掉"
+    assert result["audits"][0]["link"] == (
+        f"yanxu://blueprint/chapter/{chapter['id']}?tab=workflow"
+    )
 
 
 def test_an_audit_snapshot_does_not_smuggle_in_records_the_reader_cannot_read(tmp_path):
@@ -1302,6 +1332,40 @@ def test_a_pending_proposal_is_still_listed_in_full_for_the_author(tmp_path):
 
     listed = asyncio.run(_list_pending_proposals(author_ctx, ListProposalsArgs(limit=10)))
     blob = json.dumps(listed, ensure_ascii=False)
+
+
+def test_pending_proposal_links_only_cross_session_and_survives_projection(tmp_path, monkeypatch):
+    store, notes, shen, ahe, chapter, _secret, _pos = _novel(tmp_path)
+    author_ctx = _ctx(store, notes, {"scope": "author"}, tmp_path)
+    asyncio.run(
+        _stage_chapter_change(
+            author_ctx,
+            StageChapterChangeArgs(
+                action="update",
+                chapter_id=chapter["id"],
+                content="# 第1章\n\n" + PROPOSAL_ALLOWED_TEXT + "。",
+            ),
+        )
+    )
+
+    same = asyncio.run(_list_pending_proposals(author_ctx, ListProposalsArgs(limit=10)))
+    assert same["proposals"]
+    assert all("link" not in row for row in same["proposals"])
+
+    other = replace(author_ctx, session_id="session-2")
+    cross = asyncio.run(_list_pending_proposals(other, ListProposalsArgs(limit=10)))
+    assert any(
+        row.get("link") == "yanxu://conversation/session-1" for row in cross["proposals"]
+    )
+
+    import backend.agent_tool_story_reads as reads
+
+    monkeypatch.setattr(reads, "serialized_size", lambda _value: 30_000)
+    projected = asyncio.run(_list_pending_proposals(other, ListProposalsArgs(limit=10)))
+    assert projected.get("projection") == "identities"
+    assert any(
+        row.get("link") == "yanxu://conversation/session-1" for row in projected["proposals"]
+    )
 
 # ---------------------------------------------------------------------------
 # 片 16：先判后切 —— 被挡的那一行不许占掉「可给那一行」的名额

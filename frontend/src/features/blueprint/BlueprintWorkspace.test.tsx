@@ -537,6 +537,50 @@ describe('提案复制成工作副本', () => {
   });
 });
 
+describe('受控短链的蓝图定位', () => {
+  it('requestNavigation 选中目标章节并切到工作流与审稿页签', async () => {
+    vi.mocked(fetchBlueprintChapters).mockResolvedValue({
+      kind: 'ok',
+      value: { items: [chapterRow()], next_cursor: null, has_more: false },
+    });
+    vi.mocked(fetchBlueprintCurrent).mockImplementation(async (_projectId, scopeKey) => {
+      if (scopeKey !== 'chapter:ch_1') {
+        return { kind: 'ok', value: bookCurrent('alpha', 'hash_book', 'adopted') };
+      }
+      return {
+        kind: 'ok',
+        value: {
+          ...bookCurrent('alpha', 'hash_ch', 'adopted'),
+          scope: { kind: 'chapter', chapter_id: 'ch_1' },
+          content: {
+            kind: 'chapter',
+            title: '第一章 起雾',
+            purpose: '开场',
+            goals: [],
+            direction: '',
+            outline: [],
+            scene_beats: [],
+            pov_entity_id: null,
+            participant_entity_ids: [],
+            thread_plans: [],
+            references: [],
+            author_notes: '',
+          },
+        } as unknown as BlueprintCurrent,
+      };
+    });
+    useBlueprintStore.getState().requestNavigation('alpha', 'chapter:ch_1', 'workflow');
+
+    renderWorkspace();
+
+    await waitFor(() => expect(useBlueprintStore.getState().scopeKey).toBe('chapter:ch_1'));
+    expect(
+      (await screen.findByRole('tab', { name: '工作流与审稿' })).getAttribute('aria-selected'),
+    ).toBe('true');
+    expect(useBlueprintStore.getState().navigationRequest).toBeNull();
+  });
+});
+
 describe('BlueprintWorkspace prefill feedback & workflow locators (W2C-T3)', () => {
   it('prefills draft and navigates to task when not docked', async () => {
     const onOpenStory = vi.fn();

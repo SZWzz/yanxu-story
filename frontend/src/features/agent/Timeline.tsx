@@ -5,6 +5,7 @@ import { streamStatus } from '../../domain/agentStream';
 import { projectTurnTranscript } from '../../domain/turnTranscript';
 import type { TurnView } from '../../domain/agentStream';
 import type { AgentEventPayload } from '../../domain/agentStream';
+import type { AppLinkTarget } from '../../domain/appLinks';
 import { fetchTurnOperations } from '../../services/agent';
 import type { AgentOperationRow } from '../../services/agent';
 import { ArtifactList } from './Artifacts';
@@ -62,6 +63,7 @@ export function Timeline({
   onOpenVersion,
   onOpenNarrativeTarget,
   onOpenDocument,
+  onOpenAppLink,
 }: {
   projectId: string;
   sessionId: string | null;
@@ -73,6 +75,7 @@ export function Timeline({
   onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint') => void;
   onOpenNarrativeTarget?: (target: 'threads' | 'book-blueprint') => void;
   onOpenDocument?: (path: string) => void;
+  onOpenAppLink?: (target: AppLinkTarget) => void;
 }) {
   const stream = useAgentStore((state) => (sessionId ? state.streams[sessionId] : undefined));
   /**
@@ -289,6 +292,7 @@ export function Timeline({
                   onOpenVersion={onOpenVersion}
                   onOpenNarrativeTarget={onOpenNarrativeTarget}
                   onOpenDocument={onOpenDocument}
+                  onOpenAppLink={onOpenAppLink}
                 />
               ))}
               {pendingMessage ? <PendingMessageRow key={pendingMessage.id} message={pendingMessage} /> : null}
@@ -347,6 +351,7 @@ const TurnRow = memo(function TurnRow({
   onOpenVersion,
   onOpenNarrativeTarget,
   onOpenDocument,
+  onOpenAppLink,
 }: {
   projectId: string;
   sessionId: string;
@@ -359,6 +364,7 @@ const TurnRow = memo(function TurnRow({
   onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint') => void;
   onOpenNarrativeTarget?: (target: 'threads' | 'book-blueprint') => void;
   onOpenDocument?: (path: string) => void;
+  onOpenAppLink?: (target: AppLinkTarget) => void;
 }) {
   const retry = useAgentStore((state) => state.requestRetry);
   const regenerate = useAgentStore((state) => state.requestRegenerate);
@@ -491,7 +497,13 @@ const TurnRow = memo(function TurnRow({
               />
             ) : (
               <div className="max-w-[var(--answer-max)]">
-                <AnswerBody projectId={projectId} text={part.text} streaming={running && !part.closed} onOpenDocument={onOpenDocument} />
+                <AnswerBody
+                  projectId={projectId}
+                  text={part.text}
+                  streaming={running && !part.closed}
+                  onOpenDocument={onOpenDocument}
+                  onOpenAppLink={onOpenAppLink}
+                />
               </div>
             )}
           </div>

@@ -1,3 +1,8 @@
+## 2026-12-28 受控内联跳转链接
+
+- 按外部 `inline-app-links-spec.md` 与 `inline-app-links-dock-addendum.md` 实施：后端新增 `backend/agent_links.py` 白名单构造器，蓝图/文风/审阅/交付/章节/待审提案/建章提交等工具返回受控 `link`/`blueprint_link`，System Prompt 与创作起步指令要求原样引用、禁止编造；前端新增 `domain/appLinks.ts` 严格解析器，`preview.ts` 增加默认关闭的 `allowAppLinks` 选项，`AnswerBody` 仅对合法 `yanxu://` 链接回调 `onOpenAppLink`，文档预览继续拦截；`ProjectShell` 将版本管理/蓝图/交付全部停靠右侧坞并保留中栏对话，支持提案、章节工作流、交付问题与对话的精准定位；同时修复 `prefillComposer` 空文本/跨会话幽灵重放、蓝图无会话假成功、正典提案 `operation_id` 归属解析与 `VersionWorkspace` 已挂载切 tab。
+- 验证：后端聚焦 62 passed；前端聚焦 408 passed；全量 `pytest -q` **6392 passed / 33 skipped**；全量前端 **246 files / 2541 tests passed**；typecheck / build / lint（0 error / 37 warnings）通过；定向浏览器 `right-workspace` + `answer-typography` **10 passed**；desktop **129 passed**；`tests/test_release_paths.py` **23 passed**；`docs_anchor_check.py` exit 0（3095 锚点：OK 967 / 无从判断 439 / 上游 1689）；`p02_mutation_proof.py --check-anchors` exit 0（301 条，0 问题）；`bump_version.py --check` OK；`git diff --check` / `git diff --cached --check` 通过。
+
 ## 2026-12-27 0.6.4a2 全量修复与验收
 
 - 按 `fix_plan_for_helium.md` 完成 56 项评审修复：交付封面 `notes_root` 隔离/上传与出版信息持久化、本地 RAG 运行设置与释放全部内存、章节摘要批量草案、存稿导入/项目导出/打印分享、编辑器专业能力、版本管理与推演剧场/分支沙盒、时间模型与资料、备份恢复闭环、桌面更新器清理与稳定端口池、AI 协作与去工程化/信息架构等；详见 `CHANGELOG.md` 的 `0.6.4a2` 条目。

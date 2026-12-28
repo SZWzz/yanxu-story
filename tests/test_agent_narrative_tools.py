@@ -370,6 +370,9 @@ def test_standalone_style_tools_compile_check_analyze_stage_and_enforce_pov_scop
         tool_call_id="tc_style_stage",
     )
     assert staged["proposal"]["status"] == "proposed"
+    assert staged["link"] == (
+        f"yanxu://version/proposals?proposal={staged['proposal']['id']}"
+    )
     # Book canon remains untouched until explicit author adopt.
     assert store.blueprint_service().current("book").get("content", {}).get("style_profile") is None
 

@@ -685,3 +685,28 @@ describe('archive and rename', () => {
     expect(useAgentStore.getState().sessions.map((row) => row.id)).toEqual(['new-result']);
   });
 });
+
+describe('composer prefill requests', () => {
+  it('does not bump the token for empty text', () => {
+    useAgentStore.getState().prefillComposer('先写一句');
+    const first = useAgentStore.getState().composerRequest;
+    expect(first?.token).toBe(1);
+    useAgentStore.getState().prefillComposer('   ');
+    expect(useAgentStore.getState().composerRequest).toEqual(first);
+  });
+
+  it('keeps the boolean form and accepts a target session', () => {
+    useAgentStore.getState().prefillComposer('保留草稿', true);
+    expect(useAgentStore.getState().composerRequest).toMatchObject({
+      text: '保留草稿',
+      preserveDraft: true,
+    });
+    useAgentStore.getState().prefillComposer('只给这个会话', { targetSessionId: 's1' });
+    expect(useAgentStore.getState().composerRequest).toMatchObject({
+      text: '只给这个会话',
+      targetSessionId: 's1',
+    });
+    useAgentStore.getState().clearComposerRequest();
+    expect(useAgentStore.getState().composerRequest).toBeNull();
+  });
+});

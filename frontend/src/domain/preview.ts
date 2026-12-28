@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify';
 import { Marked, type TokenizerExtension } from 'marked';
+import { formatAppLink, parseAppLink, PREVIEW_APP_HREF } from './appLinks';
 
 /**
  * Safe Markdown preview rendering (T11, main plan §8: 图片、链接和附件协议有白名单).
@@ -233,7 +234,7 @@ function decodeUrl(value: string): string {
   }
 }
 
-function rewriteAnchors(root: DocumentFragment, context: PreviewContext) {
+function rewriteAnchors(root: DocumentFragment, context: PreviewContext, options: PreviewOptions) {
   const anchors = [...root.querySelectorAll<HTMLAnchorElement>('a[href]')];
   const headings = new Map<string, string>();
   let headingIndex = 0;
@@ -273,6 +274,21 @@ function rewriteAnchors(root: DocumentFragment, context: PreviewContext) {
       anchor.setAttribute('data-preview-link', 'external');
       anchor.setAttribute('target', '_blank');
       anchor.setAttribute('rel', 'noopener noreferrer nofollow');
+      continue;
+    }
+    if (scheme === 'yanxu') {
+      if (!options.allowAppLinks) {
+        anchor.replaceWith(blockedElement('link', 'protocol', label));
+        continue;
+      }
+      const parsed = parseAppLink(raw);
+      if (!parsed) {
+        anchor.replaceWith(document.createTextNode(label));
+        continue;
+      }
+      anchor.setAttribute('href', PREVIEW_APP_HREF);
+      anchor.setAttribute('data-preview-link', 'app');
+      anchor.setAttribute('data-preview-target', formatAppLink(parsed));
       continue;
     }
     if (scheme !== '') {
@@ -345,6 +361,10 @@ export interface PreviewOptions {
    * 不传这一项：答案不是文档，开头三横线不该被吞掉。
    */
   frontmatter?: boolean;
+  /**
+   * 对话回答正文显式放行受控 `yanxu://` 短链；文档预览默认关闭，仍按未知协议拦截。
+   */
+  allowAppLinks?: boolean;
 }
 
 function escapeHtml(value: string): string {
@@ -424,7 +444,7 @@ export function renderPreview(source: string, context: PreviewContext, options: 
   // ALLOW_DATA_ATTR is false even if listed in ALLOWED_ATTR).
   stripUntrustedDataAttrs(holder.content);
   rewriteImages(holder.content, context);
-  rewriteAnchors(holder.content, context);
+  rewriteAnchors(holder.content, context, options);
   wrapTables(holder.content);
   wrapCodeBlocks(holder.content);
   return DOMPurify.sanitize(holder.innerHTML, {

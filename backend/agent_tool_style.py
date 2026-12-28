@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from .agent_links import blueprint_proposal_link
 from .agent_tool_contracts import AgentToolContext, _agent_idempotency_key
 from .agent_tool_outcomes import ToolArgsInvalid, ToolRejected
 from .agent_tool_schemas import (
@@ -252,4 +253,8 @@ async def _stage_style_profile(ctx: AgentToolContext, args: StageStyleProfileArg
         raise ToolRejected(f"{exc.code}: {exc.message}") from exc
     except BlueprintNotFound as exc:
         raise ToolRejected(f"blueprint_not_found: {exc.message}") from exc
-    return {"scope_key": scope_key, "proposal": result["proposal"]}
+    response = {"scope_key": scope_key, "proposal": result["proposal"]}
+    link = blueprint_proposal_link(str(result["proposal"]["id"]))
+    if link is not None:
+        response["link"] = link
+    return response

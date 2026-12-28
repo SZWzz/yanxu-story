@@ -92,6 +92,8 @@ export function BlueprintWorkspace({
   const nextCursor = useBlueprintStore((state) => state.nextCursor);
   const loadCurrent = useBlueprintStore((state) => state.loadCurrent);
   const loadChapters = useBlueprintStore((state) => state.loadChapters);
+  const navigationRequest = useBlueprintStore((state) => state.navigationRequest);
+  const clearNavigationRequest = useBlueprintStore((state) => state.clearNavigationRequest);
   /**
    * 内容面重读时**同时**重读章节列表（2026-11-24 作者反馈）。
    *
@@ -125,6 +127,25 @@ export function BlueprintWorkspace({
   const [pendingBranchProposalCount, setPendingBranchProposalCount] = useState(0);
   const [proposalCheckNonce, setProposalCheckNonce] = useState(0);
   const deleteOpener = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!navigationRequest || navigationRequest.projectId !== projectId) return;
+    setOutlineOpen(false);
+    setDirectoryOpen(false);
+    setActiveTab(navigationRequest.tab);
+    if (scopeKey !== navigationRequest.scopeKey || (!current && currentStatus === 'idle')) {
+      void loadCurrent(projectId, navigationRequest.scopeKey);
+    }
+    clearNavigationRequest();
+  }, [
+    navigationRequest,
+    projectId,
+    scopeKey,
+    current,
+    currentStatus,
+    loadCurrent,
+    clearNavigationRequest,
+  ]);
 
   useEffect(() => {
     if (!scopeKey || isBookScope(scopeKey) || typeof fetchBlueprintDrafts !== 'function') {

@@ -26,6 +26,8 @@ export interface AppNavRailProps {
   workspaceSection: WorkspaceSection;
   settingsOpen: boolean;
   versionOpen: boolean;
+  /** 版本管理停靠在右侧坞时，底部入口仍保持高亮，但不熄灭「对话」。 */
+  versionDocked?: boolean;
   /** 文稿工作区此刻是否实际可见（右侧 Dock 显示开始页或分区页面时不算）。 */
   documentsOpen: boolean;
   documentsOnlyPane: boolean;
@@ -70,6 +72,7 @@ export function AppNavRail({
   workspaceSection,
   settingsOpen,
   versionOpen,
+  versionDocked = false,
   documentsOpen,
   documentsOnlyPane,
   hasDirtyNarrativeDraft = false,
@@ -317,12 +320,12 @@ export function AppNavRail({
             type="button"
             onClick={onOpenVersion}
             aria-label={pendingProposalsCount > 0 ? `版本管理（${pendingProposalsCount} 项待审批）` : '版本管理'}
-            aria-pressed={versionOpen}
+            aria-pressed={versionOpen || versionDocked}
             title="版本管理与提案"
             className={cn(
               'relative flex items-center rounded-control text-ui font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
               compact ? 'size-8 justify-center' : 'h-8 w-full gap-2 px-2 text-left',
-              versionOpen
+              versionOpen || versionDocked
                 ? 'bg-accent-tint text-accent-ink font-semibold'
                 : 'text-ink-2 hover:bg-hover hover:text-ink',
             )}
@@ -333,7 +336,7 @@ export function AppNavRail({
               <span
                 className={cn(
                   'inline-flex min-w-5 items-center justify-center rounded-full px-1 font-mono text-meta font-semibold text-accent-ink numeric',
-                  versionOpen ? 'bg-surface/90 ring-1 ring-accent-ring' : 'bg-accent-tint',
+                  versionOpen || versionDocked ? 'bg-surface/90 ring-1 ring-accent-ring' : 'bg-accent-tint',
                   compact && 'absolute -top-0.5 -right-0.5 min-w-4 px-1',
                 )}
               >

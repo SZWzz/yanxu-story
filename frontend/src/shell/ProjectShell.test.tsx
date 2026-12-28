@@ -9,10 +9,14 @@ import { LAYOUT } from '../domain/layout';
 import { useDocumentsStore } from '../state/documents';
 import { readWorkspaceLocation } from '../state/workspaceLocation';
 import { useAgentStore } from '../state/agent';
+import { useDeliveryStore } from '../state/delivery';
+import { useBlueprintStore } from '../features/blueprint/state';
 import { useTreeStore } from '../state/tree';
 import { readDocument } from '../services/documents';
 import type { AppConfig } from '../services/config';
 import { fetchReadiness } from '../features/onboarding/service';
+import { fetchPendingProposals } from '../services/version';
+import { fetchBlueprintCurrent, fetchBlueprintDraft } from '../features/blueprint/services';
 import { fetchSimulationRoom, fetchSimulationRooms, fetchSimulationEvents } from '../services/simulations';
 import {
   fetchNotifications,
@@ -92,6 +96,7 @@ vi.mock('../services/documents', async () => ({
 // 文稿侧就近动作要按服务端章节目录认这一章（B13）：只桩取目录这一个函数。
 vi.mock('../services/story', async () => ({
   ...(await vi.importActual<typeof import('../services/story')>('../services/story')),
+  fetchEntities: vi.fn(async () => ({ kind: 'ok', entities: [], options: [] })),
   fetchChapters: vi.fn(async () => ({
     kind: 'ok',
     chapters: [
@@ -112,6 +117,13 @@ vi.mock('../services/story', async () => ({
       },
     ],
   })),
+}));
+
+vi.mock('../services/version', () => ({
+  fetchChapterRevisions: vi.fn(async () => ({ kind: 'ok', revisions: [] })),
+  fetchChapterRevision: vi.fn(async () => ({ kind: 'not-found' })),
+  fetchPendingProposals: vi.fn(async () => ({ kind: 'ok', proposals: [] })),
+  fetchPendingCanonProposals: vi.fn(async () => ({ kind: 'ok', proposals: [] })),
 }));
 
 // B06 步骤 3 的量具：设置面板要「藏着但不拆」，切项目时脏表单要作者明确表态。
@@ -178,6 +190,11 @@ vi.mock('../features/blueprint/services', () => ({
   fetchBlueprintHistory: vi.fn(async () => ({
     kind: 'ok', value: { items: [], next_cursor: null, has_more: false },
   })),
+  fetchBlueprintDraft: vi.fn(async () => ({
+    kind: 'ok', value: { content: { kind: 'book', premise: '新前提' } },
+  })),
+  adoptBlueprintDraft: vi.fn(async () => ({ kind: 'ok', value: {} })),
+  rejectBlueprintProposal: vi.fn(async () => ({ kind: 'ok', value: {} })),
 }));
 
 const config: AppConfig = {
@@ -263,6 +280,8 @@ beforeEach(() => {
   useLayoutStore.getState().reset();
   useDocumentsStore.getState().reset();
   useAgentStore.getState().reset();
+  useDeliveryStore.getState().reset();
+  useBlueprintStore.getState().reset();
   useTreeStore.setState({ projectId: null, tree: null, status: 'idle', selectedPath: null });
   useLayoutStore.getState().setProject('alpha');
   useLayoutStore.getState().setViewport(1600, 1000);
@@ -1010,6 +1029,230 @@ describe('ProjectShell', () => {
   });
 });
 
+describe('controlled inline app links', () => {
+  const task = (id: string, title: string) => ({ id, title, updatedAtLabel: '刚刚' });
+  const pending = (id: string, label: string) => ({
+    id,
+    scope_key: 'book',
+    scope_kind: 'book' as const,
+    scope_label: label,
+    chapter_id: null,
+    revision: 1,
+    origin: 'ai',
+    status: 'proposed',
+    content_hash: 'h1',
+    base_content_hash: 'h0',
+    base_adopted_revision_id: null,
+    source: { kind: 'agent_tool_call', id: 'call_1' },
+    freshness: { state: 'fresh' },
+    created_at: '2026-12-21T09:43:00+00:00',
+    updated_at: '2026-12-21T09:43:00+00:00',
+  });
+
+  function seedLink(text: string) {
+    act(() => {
+      const store = useAgentStore.getState();
+      store.ingestEvent('s1', {
+        sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '下一步。' },
+      });
+      store.ingestEvent('s1', {
+        sequence: 2, type: 'assistant_message_delta', turn_id: 't1', payload: { text_delta: text },
+      });
+      store.ingestEvent('s1', {
+        sequence: 3, type: 'run_finished', turn_id: 't1', status: 'succeeded', payload: {},
+      });
+    });
+  }
+
+  it('opens a blueprint chapter in the right dock while keeping the conversation', async () => {
+    vi.mocked(fetchBlueprintCurrent).mockImplementation(async (_projectId, scopeKey) => {
+      if (scopeKey !== 'chapter:ch-1') {
+        return {
+          kind: 'ok',
+          value: {
+            project_id: 'alpha',
+            scope: { kind: 'book' },
+            content: {
+              kind: 'book', premise: '', themes: '', synopsis: '', structure: '',
+              style_requirements: '', author_notes: '', references: [], thread_plans: [], chapter_notes: [],
+            },
+            adopted_revision_id: null,
+            content_hash: 'hash_empty',
+            alignment: 'empty',
+            chapter_revision_id: null,
+            chapter_updated_at: null,
+            target_ref: {
+              scope_key: 'book', current_content_hash: 'hash_empty',
+              adopted_revision_id: null, book_revision_id: null, book_hash: null,
+            },
+            draft_source: null,
+            diagnostics: [],
+          },
+        };
+      }
+      return {
+        kind: 'ok',
+        value: {
+          project_id: 'alpha',
+          scope: { kind: 'chapter', chapter_id: 'ch-1' },
+          content: {
+            kind: 'chapter', title: '第一章', purpose: '', goals: [], direction: '',
+            outline: [], conflict_and_emotion: '', scene_beats: [], pov_entity_id: null, participant_entity_ids: [],
+            thread_plans: [], references: [], author_notes: '',
+          },
+          adopted_revision_id: null,
+          content_hash: 'hash_ch',
+          alignment: 'empty',
+          chapter_revision_id: null,
+          chapter_updated_at: null,
+          target_ref: {
+            scope_key: 'chapter:ch-1', current_content_hash: 'hash_ch',
+            adopted_revision_id: null, book_revision_id: null, book_hash: null,
+          },
+          draft_source: null,
+          diagnostics: [],
+        },
+      };
+    });
+    renderShell({ tasks: [task('s1', '下午好')], selectedTaskId: 's1' });
+    await screen.findByLabelText('创作要求');
+    seedLink('[打开本章蓝图](yanxu://blueprint/chapter/ch-1?tab=workflow)');
+    const link = await waitFor(() => {
+      const found = screen.getByTestId('answer-body').querySelector('a[data-preview-link="app"]');
+      expect(found).not.toBeNull();
+      return found as HTMLAnchorElement;
+    });
+    fireEvent.click(link);
+
+    await waitFor(() => expect(screen.getByTestId('docked-blueprint')).toBeTruthy());
+    expect(screen.getByLabelText('创作要求')).toBeTruthy();
+    const rail = screen.getByTestId('app-nav-rail');
+    expect(within(rail).getByRole('button', { name: '对话' }).getAttribute('aria-pressed')).toBe('true');
+    expect(within(rail).getByRole('button', { name: '蓝图' }).getAttribute('aria-pressed')).toBe('true');
+    expect(useBlueprintStore.getState().scopeKey).toBe('chapter:ch-1');
+    expect(
+      (await screen.findByRole('tab', { name: '工作流与审稿' })).getAttribute('aria-selected'),
+    ).toBe('true');
+  });
+
+  it('opens a delivery issue in the right dock and keeps the conversation', async () => {
+    renderShell({ tasks: [task('s1', '下午好')], selectedTaskId: 's1' });
+    await screen.findByLabelText('创作要求');
+    seedLink('[处理交付问题](yanxu://delivery?chapter=ch-1&issue=chapter_not_completed)');
+    const link = await waitFor(() => {
+      const found = screen.getByTestId('answer-body').querySelector('a[data-preview-link="app"]');
+      expect(found).not.toBeNull();
+      return found as HTMLAnchorElement;
+    });
+    fireEvent.click(link);
+
+    await waitFor(() => expect(screen.getByTestId('docked-delivery')).toBeTruthy());
+    expect(screen.getByLabelText('创作要求')).toBeTruthy();
+    const rail = screen.getByTestId('app-nav-rail');
+    expect(within(rail).getByRole('button', { name: '对话' }).getAttribute('aria-pressed')).toBe('true');
+    expect(within(rail).getByRole('button', { name: '交付' }).getAttribute('aria-pressed')).toBe('true');
+    expect(useDeliveryStore.getState().focusTarget).toMatchObject({
+      projectId: 'alpha',
+      chapterId: 'ch-1',
+      issue: 'chapter_not_completed',
+    });
+  });
+
+  it('opens a blueprint proposal in the right dock, selects it, and reuses the panel for another link', async () => {
+    vi.mocked(fetchPendingProposals).mockResolvedValue({
+      kind: 'ok',
+      proposals: [pending('bp-1', '第一版全书蓝图'), pending('bp-2', '第二版全书蓝图')],
+    } as never);
+    vi.mocked(fetchBlueprintDraft).mockResolvedValue({
+      kind: 'ok', value: { content: { kind: 'book', premise: '新前提' } },
+    } as never);
+    renderShell({ tasks: [task('s1', '下午好')], selectedTaskId: 's1' });
+    await screen.findByLabelText('创作要求');
+    seedLink(
+      '[审阅第二版](yanxu://version/proposals?proposal=bp-2) 和 [审阅第一版](yanxu://version/proposals?proposal=bp-1)',
+    );
+    const links = await waitFor(() => {
+      const found = [...screen.getByTestId('answer-body').querySelectorAll('a[data-preview-link="app"]')];
+      expect(found).toHaveLength(2);
+      return found as HTMLAnchorElement[];
+    });
+    fireEvent.click(links[0]);
+
+    await waitFor(() => expect(screen.getByTestId('docked-version')).toBeTruthy());
+    expect(screen.getByLabelText('创作要求')).toBeTruthy();
+    const rail = screen.getByTestId('app-nav-rail');
+    expect(within(rail).getByRole('button', { name: '对话' }).getAttribute('aria-pressed')).toBe('true');
+    expect(within(rail).getByRole('button', { name: /版本管理/ }).getAttribute('aria-pressed')).toBe('true');
+    await waitFor(() => {
+      const rows = screen.getAllByTestId('version-proposal-row');
+      expect(rows[1].getAttribute('aria-selected')).toBe('true');
+    });
+
+    fireEvent.click(links[1]);
+    await waitFor(() => {
+      const rows = screen.getAllByTestId('version-proposal-row');
+      expect(rows[0].getAttribute('aria-selected')).toBe('true');
+    });
+    expect(screen.getAllByTestId('version-workspace')).toHaveLength(1);
+  });
+
+  it('pops a docked version workspace out to the full center with only one instance', async () => {
+    vi.mocked(fetchPendingProposals).mockResolvedValue({
+      kind: 'ok', proposals: [pending('bp-2', '第二版全书蓝图')],
+    } as never);
+    renderShell({ tasks: [task('s1', '下午好')], selectedTaskId: 's1' });
+    await screen.findByLabelText('创作要求');
+    seedLink('[审阅提案](yanxu://version/proposals?proposal=bp-2)');
+    const link = await waitFor(() => {
+      const found = screen.getByTestId('answer-body').querySelector('a[data-preview-link="app"]');
+      expect(found).not.toBeNull();
+      return found as HTMLAnchorElement;
+    });
+    fireEvent.click(link);
+    await screen.findByTestId('docked-version');
+    fireEvent.click(screen.getByRole('button', { name: '在中栏全屏打开版本管理' }));
+    await waitFor(() => expect(screen.getByTestId('version-pane')).toBeTruthy());
+    await screen.findByTestId('version-workspace');
+    expect(screen.getAllByTestId('version-workspace')).toHaveLength(1);
+    expect(screen.queryByTestId('docked-version')).toBeNull();
+  });
+
+  it('switches to a linked conversation and reports a missing one without moving', async () => {
+    const onSelectTask = vi.fn();
+    renderShell({
+      tasks: [task('s1', '下午好'), task('s2', '另一条对话')],
+      selectedTaskId: 's1',
+      onSelectTask,
+    });
+    await screen.findByLabelText('创作要求');
+    seedLink('[去另一条对话](yanxu://conversation/s2)');
+    const link = await waitFor(() => {
+      const found = screen.getByTestId('answer-body').querySelector('a[data-preview-link="app"]');
+      expect(found).not.toBeNull();
+      return found as HTMLAnchorElement;
+    });
+    fireEvent.click(link);
+    await waitFor(() => expect(onSelectTask).toHaveBeenCalledWith('s2'));
+  });
+
+  it('reports a missing conversation link without switching', async () => {
+    const onSelectTask = vi.fn();
+    renderShell({ tasks: [task('s1', '下午好')], selectedTaskId: 's1', onSelectTask });
+    await screen.findByLabelText('创作要求');
+    seedLink('[坏对话](yanxu://conversation/missing)');
+    const link = await waitFor(() => {
+      const found = screen.getByTestId('answer-body').querySelector('a[data-preview-link="app"]');
+      expect(found).not.toBeNull();
+      return found as HTMLAnchorElement;
+    });
+    fireEvent.click(link);
+    expect((await screen.findByTestId('app-link-notice')).textContent).toContain(
+      '未找到对应对话，可能已被删除或不在当前项目中。',
+    );
+    expect(onSelectTask).not.toHaveBeenCalled();
+  });
+});
+
 describe('F06 第 1 片：弹层要像弹层，抽屉选中后要let作者看正文', () => {
   const aTask = [{ id: 's1', title: '续写第八章', updatedAtLabel: '刚刚' }];
 
@@ -1264,9 +1507,10 @@ describe('B06：蓝图入口与工作位置提示', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: '讨论本章' }));
 
-    expect(useAgentStore.getState().composerRequest?.text).toContain('章 ch-1');
     const box = (await screen.findByRole('textbox', { name: '创作要求' })) as HTMLTextAreaElement;
     expect(box.value).toContain('讨论《第一章》');
+    expect(box.value).toContain('章 ch-1');
+    expect(useAgentStore.getState().composerRequest).toBeNull();
     // 预填不是发送：待发快照还是空的，作者自己决定按不按发送。
     expect(useAgentStore.getState().pending).toEqual({});
   });

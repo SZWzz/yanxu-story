@@ -85,6 +85,9 @@ def test_agent_has_approved_chapter_lifecycle_and_can_create_a_chapter(tmp_path)
 
     assert committed["status"] == "committed"
     assert committed["commit_id"]
+    assert committed["blueprint_link"] == (
+        f"yanxu://blueprint/chapter/{committed['affected']['chapter_id']}"
+    )
     assert created is not None
     assert created["title"] == "第二章：夜听"
     assert (tmp_path / "chapter-2.md").read_text(encoding="utf-8").startswith("# 第二章")

@@ -170,6 +170,121 @@ describe('version workspace', () => {
   });
 });
 
+describe('controlled app link targeting', () => {
+  const pending = (id: string, label: string) => ({
+    id,
+    scope_key: 'book',
+    scope_kind: 'book' as const,
+    scope_label: label,
+    chapter_id: null,
+    revision: 1,
+    origin: 'ai',
+    status: 'proposed',
+    content_hash: 'h1',
+    base_content_hash: 'h0',
+    base_adopted_revision_id: null,
+    source: { kind: 'agent_tool_call', id: 'call_1' },
+    freshness: { state: 'fresh' },
+    created_at: '2026-12-21T09:43:00+00:00',
+    updated_at: '2026-12-21T09:43:00+00:00',
+  });
+
+  beforeEach(() => {
+    useAgentStore.setState({ sessions: [] });
+    vi.mocked(fetchPendingProposals).mockResolvedValue({
+      kind: 'ok',
+      proposals: [pending('bp-1', '第一版全书蓝图'), pending('bp-2', '第二版全书蓝图')],
+    } as never);
+    vi.mocked(fetchBlueprintDraft).mockResolvedValue({
+      kind: 'ok',
+      value: { content: { kind: 'book', premise: '新前提' } },
+    } as never);
+    vi.mocked(fetchBlueprintCurrent).mockResolvedValue({
+      kind: 'ok',
+      value: {
+        content: { kind: 'book', premise: '旧前提' },
+        content_hash: 'h0',
+        adopted_revision_id: null,
+      },
+    } as never);
+  });
+
+  it('selects the requested proposal and switches tabs when navigationToken changes', async () => {
+    const { rerender } = render(
+      <VersionWorkspace
+        projectId="alpha"
+        initialTab="canon"
+        initialProposalId="bp-2"
+        navigationToken={1}
+        onClose={() => {}}
+      />,
+    );
+    rerender(
+      <VersionWorkspace
+        projectId="alpha"
+        initialTab="proposals"
+        initialProposalId="bp-2"
+        navigationToken={2}
+        onClose={() => {}}
+      />,
+    );
+    await waitFor(() => {
+      const rows = screen.getAllByTestId('version-proposal-row');
+      expect(rows[1].getAttribute('aria-selected')).toBe('true');
+    });
+    expect(screen.getByTestId('version-tab-proposals').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('shows a gentle notice and falls back when the requested proposal is gone', async () => {
+    render(
+      <VersionWorkspace
+        projectId="alpha"
+        initialTab="proposals"
+        initialProposalId="bp-gone"
+        navigationToken={1}
+        onClose={() => {}}
+      />,
+    );
+    expect((await screen.findByTestId('proposal-target-notice')).textContent).toContain(
+      '该蓝图提案已采用、已驳回或不存在于当前项目。',
+    );
+    const rows = screen.getAllByTestId('version-proposal-row');
+    expect(rows[0].getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('resolves a canon proposal owner from operation_id and hides the jump when the session is absent', async () => {
+    vi.mocked(fetchPendingCanonProposals).mockResolvedValue({
+      kind: 'ok',
+      proposals: [{
+        id: 'prop_canon_op',
+        kind: 'story_changeset',
+        status: 'pending',
+        source_revision: 'r1',
+        created_at: '2026-12-20T00:00:00Z',
+        updated_at: '2026-12-20T00:00:00Z',
+        operation_id: 'sess_canon_op:turn:call',
+        payload: {},
+      }],
+    } as never);
+    useAgentStore.setState({ sessions: [{ id: 'sess_canon_op', title: '整理人物关系' } as never] });
+    const { unmount } = render(
+      <VersionWorkspace projectId="alpha" initialTab="proposals" onClose={() => {}} onSelectTask={vi.fn()} />,
+    );
+    expect(await screen.findByRole('button', { name: /前往对应对话确认/ })).toBeTruthy();
+    unmount();
+
+    useAgentStore.setState({ sessions: [] });
+    render(<VersionWorkspace projectId="alpha" initialTab="proposals" onClose={() => {}} onSelectTask={vi.fn()} />);
+    expect(await screen.findByText('在对话里确认')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /前往对应对话确认/ })).toBeNull();
+  });
+
+  it('hides the full-screen return button while docked', () => {
+    render(<VersionWorkspace projectId="alpha" docked onClose={() => {}} />);
+    expect(screen.queryByRole('button', { name: '返回工作区' })).toBeNull();
+  });
+});
+
 describe('blueprint tab', () => {
   it('asks the directory for at most 50 scopes', async () => {
     render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);

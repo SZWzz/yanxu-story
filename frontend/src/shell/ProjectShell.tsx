@@ -40,6 +40,7 @@ import { LAYOUT, conversationWidth, dockTreeWidth, mainWidth } from '../domain/l
 import { WORKSPACE_SECTION_LABELS, isPluginSection, pluginSection, type WorkspaceSection } from '../domain/workspace';
 import type { ArchiveFilter } from '../services/agent';
 import type { AppConfig } from '../services/config';
+import { AppLinkNotice, useAppLinkNavigation, useVersionNavigation } from './useAppLinkNavigation';
 import { LazyFeatureLoading, LazyFeatureRegion } from './LazyFeatureRegion';
 import { DockedSectionPanel, dockSectionLabel, isDockable, type DockSection, type DockView } from './DockedSectionPanel';
 import {
@@ -189,8 +190,6 @@ export function ProjectShell({
   const [centerSurface, setCenterSurface] = useState<'task' | 'settings' | 'version'>('task');
   const settingsOpen = centerSurface === 'settings';
   const versionOpen = centerSurface === 'version';
-  const [versionTab, setVersionTab] = useState<'canon' | 'prose' | 'blueprint' | 'proposals'>('canon');
-  const [versionProposalsView, setVersionProposalsView] = useState<'proposals' | 'workflows'>('proposals');
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [focusProject, setFocusProject] = useState<string | null>(null);
   const [quickOpenFor, setQuickOpenFor] = useState<string | null>(null);
@@ -415,33 +414,11 @@ export function ProjectShell({
     return false;
   }, [projectConfigured, setup.facts, setup.open]);
 
-  function openVersion(
-    tab: 'canon' | 'prose' | 'blueprint' | 'proposals' = 'canon',
-    proposalsView: 'proposals' | 'workflows' = 'proposals',
-  ) {
-    onAuthorNavigate?.();
-    navigationEpoch.current += 1;
-    const layout = useLayoutStore.getState();
-    if (layout.mode === 'maximized') toggleDockMaximized();
-    // 版本管理是一整块工作面：文稿栏留在旁边只会把 340px 列表 + 详情压到不可用
-    // （1280 实测详情列 68px）。草稿与撤销历史都在，重新点「文稿」即可回来。
-    if (useLayoutStore.getState().dockOpen) closeDock();
-    if (useLayoutStore.getState().mode === 'single-pane') showTaskPane();
-    setVersionTab(tab);
-    setVersionProposalsView(proposalsView);
-    setCenterSurface('version');
-    collapseSidebarForFullscreen();
-  }
-
-  function closeVersion() {
-    setCenterSurface((current) => (current === 'version' ? 'task' : current));
-    restoreSidebarAfterFullscreen();
-  }
-
   /** 版本页的「以此提案编辑」：关掉版本页，切到蓝图工作区并落到那一章。 */
   function openBlueprintAt(scopeKey: string) {
     setCenterSurface('task');
     setWorkspaceSection('blueprint');
+    restoreSidebarAfterFullscreen();
     const store = useBlueprintStore.getState();
     // 已经停在这一章就不用重读：重读会让编辑器按服务端基线再 seed 一次，
     // 把刚交过去的提案副本盖掉。
@@ -735,10 +712,13 @@ export function ProjectShell({
     [enterWorkspace, withMaterialGuard, dockView, dockDocumentsOpen, dockStartPage],
   );
 
-  const popOutDockPanel = useCallback(
-    (section: DockSection) => activateWorkspace(section),
-    [activateWorkspace],
-  );
+  const {
+    versionTab, versionProposalsView, versionTargetProposalId, versionNavToken,
+    setVersionTab, setVersionProposalsView, setVersionTargetProposalId, setVersionNavToken,
+    openVersion, closeVersion, popOutDockPanel,
+  } = useVersionNavigation({
+    versionOpen, navigationEpoch, dockView, dockDocumentsOpen, dockStartPage, setDockPanels, setDockView, setDockStartOpen, setDockStartPage, setCenterSurface, onAuthorNavigate, closeDock, showTaskPane, toggleDockMaximized, collapseSidebarForFullscreen, restoreSidebarAfterFullscreen, activateWorkspace,
+  });
 
   const openDocumentsFullscreen = useCallback(() => {
     if (!requireProject()) return;
@@ -810,7 +790,7 @@ export function ProjectShell({
       void useBlueprintStore.getState().loadCurrent(projectId, target.scopeKey);
       enterWorkspace('blueprint');
     });
-  }, [projectId, withMaterialGuard, enterWorkspace]);
+  }, [projectId, withMaterialGuard, enterWorkspace, openVersion]);
 
   const openChapterBlueprint = useCallback(
     (chapterId: string) => {
@@ -903,6 +883,10 @@ export function ProjectShell({
     },
     [enterWorkspace, onSelectTask, selectedTaskId, setSidebarCollapsed, withMaterialGuard],
   );
+
+  const { openVersionDocked, openBlueprintDockedScope, handleOpenAppLink, appLinkNotice, dismissAppLinkNotice } = useAppLinkNavigation({
+    projectId, tasks, workspaceSection, openInDock, setCenterSurface, setWorkspaceSection, requireProject, withMaterialGuard, selectTask, setVersionTab, setVersionProposalsView, setVersionTargetProposalId, setVersionNavToken,
+  });
 
   const createTask = useCallback((targetAgent?: { agentId: string; name: string; roleKind?: string } | null) => {
     if (!requireProject()) return;
@@ -1309,9 +1293,20 @@ export function ProjectShell({
             onOpenChat={() => activateWorkspace('task')}
             onOpenDocument={openDocumentsDock}
             onOpenSettings={openSettings}
-            onOpenVersion={openVersion}
+            onOpenVersion={openVersionDocked}
             onOpenBlueprint={openChapterBlueprint}
             onOpenBlueprintBook={openBookBlueprint}
+            versionInitialTab={versionTab}
+            versionInitialProposalsView={versionProposalsView}
+            versionTargetProposalId={versionTargetProposalId}
+            versionNavToken={versionNavToken}
+            onOpenBlueprintScope={openBlueprintDockedScope}
+            onSelectTask={selectTask}
+            onContinueWorkflow={(prompt) => {
+              useAgentStore.getState().prefillComposer(prompt);
+              setCenterSurface('task');
+              setWorkspaceSection('task');
+            }}
             onChatWithAgent={(target) => {
               if (onChatWithAgent) onChatWithAgent(target);
               else createTask(target);
@@ -1518,6 +1513,7 @@ export function ProjectShell({
       >
         跳到正文
       </a>
+      <AppLinkNotice notice={appLinkNotice} onClose={dismissAppLinkNotice} />
       {/* 窄窗口里展开对话列表是一层浮起来的抽屉；点遮罩收起。 */}
       {sidebarIsDrawer && showConversationColumn ? (
         <button
@@ -1537,6 +1533,7 @@ export function ProjectShell({
           workspaceSection={workspaceSection}
           settingsOpen={settingsOpen}
           versionOpen={versionOpen}
+          versionDocked={showDock && dockView === 'version'}
           // 左侧「文稿」只在文稿工作区实际可见时选中：设置/版本管理打开或右侧 Dock 显示「开始」/分区页面时不算。
           documentsOpen={documentsTabActive}
           documentsOnlyPane={showDock && !showTask}
@@ -1550,7 +1547,7 @@ export function ProjectShell({
           account={account}
           accountLoading={accountLoading}
           onWorkspaceSelect={activateWorkspace}
-          dockedSections={showDock && dockView !== 'documents' ? [dockView] : []}
+          dockedSections={showDock && dockView !== 'documents' && dockView !== 'version' ? [dockView] : []}
           onHome={goHome}
           onOpenDocuments={openDocumentsFullscreen}
           onOpenVersion={() => openVersion()}
@@ -1658,6 +1655,8 @@ export function ProjectShell({
                   onSelectTask={(id) => { closeVersion(); selectTask(id); }}
                   initialTab={versionTab}
                   initialProposalsView={versionProposalsView}
+                  initialProposalId={versionTargetProposalId}
+                  navigationToken={versionNavToken}
                   onContinueWorkflow={(prompt) => {
                     useAgentStore.getState().prefillComposer(prompt);
                     setCenterSurface('task');
@@ -1728,6 +1727,7 @@ export function ProjectShell({
               onOpenSettings={openSettings}
               onOpenVersion={openVersion}
               onOpenNarrativeTarget={openNarrativeTarget}
+              onOpenAppLink={handleOpenAppLink}
               onWorkspaceSelect={activateWorkspace}
               onNewTask={createTask}
               onChatWithAgent={(target) => {

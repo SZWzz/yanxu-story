@@ -81,6 +81,14 @@ function scheduleSavePublicationMetadata(projectId: string | null, metadata: Del
 interface DeliveryState {
   projectId: string | null;
   generation: number;
+  focusTarget: {
+    projectId: string;
+    chapterId?: string;
+    issue?: string;
+    token: number;
+  } | null;
+  setFocusTarget: (projectId: string, target: { chapterId?: string; issue?: string }) => void;
+  clearFocusTarget: () => void;
   format: string;
   allowDrafts: boolean;
   /** 空数组 = 整本；非空 = 只导这几章（2026-12-08 选章导出）。 */
@@ -110,6 +118,7 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
   return {
     projectId: null,
     generation: 0,
+    focusTarget: null,
     format: 'markdown',
     allowDrafts: false,
     selectedChapterIds: [],
@@ -122,6 +131,17 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
     notice: null,
 
     setNotice: (notice) => set({ notice }),
+
+    setFocusTarget: (projectId, target) =>
+      set({
+        focusTarget: {
+          projectId,
+          ...target,
+          token: (get().focusTarget?.token ?? 0) + 1,
+        },
+      }),
+
+    clearFocusTarget: () => set({ focusTarget: null }),
 
     setFormat: (format) => set({ format }),
 
@@ -239,6 +259,7 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
       set((state) => ({
         projectId: null,
         generation: state.generation + 1,
+        focusTarget: null,
         format: 'markdown',
         preview: null,
         artifacts: [],

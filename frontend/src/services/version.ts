@@ -116,6 +116,7 @@ export interface CanonProposal {
   kind: string;
   status: string;
   source_revision: string;
+  operation_id?: string;
   created_at: string;
   updated_at: string;
   payload: Record<string, unknown>;
@@ -197,7 +198,7 @@ export async function fetchPendingCanonProposals(
     .map((item) => {
       const row = item as Record<string, unknown> | null;
       if (!row || typeof row.id !== 'string' || typeof row.kind !== 'string') return null;
-      return {
+      const mapped: CanonProposal = {
         id: row.id,
         kind: row.kind,
         status: typeof row.status === 'string' ? row.status : '',
@@ -209,6 +210,8 @@ export async function fetchPendingCanonProposals(
             ? (row.payload as Record<string, unknown>)
             : {},
       };
+      if (typeof row.operation_id === 'string') mapped.operation_id = row.operation_id;
+      return mapped;
     })
     .filter((row): row is CanonProposal => row !== null);
   return { kind: 'ok', proposals: rows };

@@ -187,6 +187,7 @@ def test_read_blueprint_returns_the_server_target_and_no_adopt_tool_exists(tmp_p
     result = _invoke("read_blueprint", context, {})
 
     assert result["scope_key"] == f"chapter:{chapter['id']}"
+    assert result["link"] == f"yanxu://blueprint/chapter/{chapter['id']}"
     assert result["target"]["current_content_hash"] == service.current(f"chapter:{chapter['id']}")["content_hash"]
     assert result["target"]["scope_key"] == f"chapter:{chapter['id']}"
     # 采用只属于作者：模型可见目录里没有 adopt 工具。
@@ -218,6 +219,9 @@ def test_stage_blueprint_proposal_never_changes_current_or_the_manuscript(tmp_pa
     assert result["proposal"]["status"] == "proposed"
     assert result["proposal"]["origin"] == "ai"
     assert result["proposal"]["source"]["kind"] == "agent_tool_call"
+    assert result["link"] == (
+        f"yanxu://version/proposals?proposal={result['proposal']['id']}"
+    )
     assert service.current(scope_key) == before
     assert chapter_file.read_bytes() == markdown
     assert service.history(scope_key, limit=5)["items"] == []

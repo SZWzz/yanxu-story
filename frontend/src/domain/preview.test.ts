@@ -242,6 +242,57 @@ describe('renderPreview', () => {
   });
 });
 
+describe('renderPreview controlled app links', () => {
+  const context = { currentPath: 'x.md', projectId: 'p1' };
+
+  it('keeps blocking yanxu links in document previews by default', () => {
+    const html = renderPreview('[提案](yanxu://version/proposals?proposal=bp_1)', context);
+    expect(html).toContain('data-preview-link="blocked"');
+    expect(html).not.toContain('data-preview-link="app"');
+    expect(html).not.toContain('yanxu://');
+  });
+
+  it('allows a valid yanxu link only when the caller opts in', () => {
+    const html = renderPreview(
+      '[提案](yanxu://version/proposals?proposal=bp_1)',
+      context,
+      { allowAppLinks: true },
+    );
+    expect(html).toContain('href="#app"');
+    expect(html).toContain('data-preview-link="app"');
+    expect(html).toContain('data-preview-target="yanxu://version/proposals?proposal=bp_1"');
+    expect(html).not.toContain('data-preview-link="blocked"');
+  });
+
+  it('degrades invalid or forged yanxu links to plain text when opted in', () => {
+    for (const raw of [
+      'yanxu://version/proposals?project_id=other',
+      'yanxu://version/proposals?proposal=../secret',
+      'yanxu://unknown/route',
+    ]) {
+      const html = renderPreview(`[提案](${raw})`, context, { allowAppLinks: true });
+      expect(html, raw).not.toContain('<a');
+      expect(html, raw).not.toContain('data-preview-link');
+      expect(html, raw).toContain('提案');
+    }
+  });
+
+  it('still blocks dangerous protocols and forged raw HTML when app links are allowed', () => {
+    for (const raw of ['javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,<script>alert(1)</script>']) {
+      const html = renderPreview(`[点我](${raw})`, context, { allowAppLinks: true });
+      expect(html).toContain('data-preview-link="blocked"');
+      expect(html).not.toContain('data-preview-link="app"');
+    }
+    const forged = renderPreview(
+      '<a href="https://example.com" data-preview-link="app" data-preview-target="yanxu://delivery">伪造</a>',
+      context,
+      { allowAppLinks: true },
+    );
+    expect(forged).not.toContain('data-preview-link="app"');
+    expect(forged).not.toContain('data-preview-target');
+  });
+});
+
 function htmls(html: string) {
   // Guard against a test that silently asserts on an empty string.
   expect(html.length).toBeGreaterThan(0);

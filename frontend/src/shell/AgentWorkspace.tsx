@@ -1,4 +1,5 @@
 import type { GuideBlueprintTarget } from '../features/creation-guidance/service';
+import type { AppLinkTarget } from '../domain/appLinks';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { Composer } from '../features/agent/Composer';
@@ -269,6 +270,7 @@ export function AgentWorkspace({
   onOpenSettings,
   onOpenVersion,
   onOpenNarrativeTarget,
+  onOpenAppLink,
   onWorkspaceSelect,
   onOpenBlueprint,
   onOpenBlueprintBook,
@@ -312,6 +314,7 @@ export function AgentWorkspace({
   /** 版本管理是整页工作面；故事资料面里的「历史」只留一个入口。 */
   onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint', proposalsView?: 'proposals' | 'workflows') => void;
   onOpenNarrativeTarget?: (target: 'threads' | 'book-blueprint') => void;
+  onOpenAppLink?: (target: AppLinkTarget) => void;
   onWorkspaceSelect: (section: WorkspaceSection) => void;
   /** 从任务面板深链到某一章的蓝图（B13）。 */
   onOpenBlueprint?: (chapterId: string) => void;
@@ -864,7 +867,13 @@ export function AgentWorkspace({
         ) : workspaceSection === 'blueprint' ? (
           <LazyFeatureRegion area="蓝图" onReturn={() => onWorkspaceSelect('task')}>
             <Suspense fallback={<LazyFeatureLoading area="蓝图" onReturn={() => onWorkspaceSelect('task')} />}>
-              <InitialBlueprintWorkspace projectId={projectId} sessionId={sessionId} onOpenDocument={openChapterDocument} onOpenStory={onWorkspaceSelect} />
+              <InitialBlueprintWorkspace
+                projectId={projectId}
+                sessionId={sessionId}
+                onOpenDocument={openChapterDocument}
+                onOpenStory={onWorkspaceSelect}
+                onOpenVersion={onOpenVersion}
+              />
             </Suspense>
           </LazyFeatureRegion>
         ) : workspaceSection === 'delivery' ? (
@@ -934,6 +943,7 @@ export function AgentWorkspace({
                   onOpenVersion={onOpenVersion}
                   onOpenNarrativeTarget={onOpenNarrativeTarget}
                   onOpenDocument={openChapterDocument}
+                  onOpenAppLink={onOpenAppLink}
                 />
               </>
             )}

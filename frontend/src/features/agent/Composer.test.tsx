@@ -1413,8 +1413,36 @@ describe('composer prefill from the manuscript side (B13)', () => {
 
     // 预填落在草稿槽里等作者改，不是替他发出去。
     expect(useAgentStore.getState().drafts['s1']).toBe('讨论《第一章》（章 ch-1）：');
+    expect(useAgentStore.getState().composerRequest).toBeNull();
     expect((screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement).value)
       .toBe('讨论《第一章》（章 ch-1）：');
+  });
+
+  it('drops a prefill aimed at another session instead of writing it into this draft', () => {
+    useAgentStore.getState().setDraft('s1', '这个会话原有的草稿');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    act(() => {
+      useAgentStore.getState().prefillComposer('只给 s2 的请求', { targetSessionId: 's2' });
+    });
+
+    expect(useAgentStore.getState().drafts['s1']).toBe('这个会话原有的草稿');
+    expect(useAgentStore.getState().composerRequest).toBeNull();
+  });
+
+  it('clears a preserved prefill request after consuming it', () => {
+    useAgentStore.getState().setDraft('s1', '已有草稿');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    act(() => {
+      useAgentStore.getState().prefillComposer('追加的请求', {
+        preserveDraft: true,
+        targetSessionId: 's1',
+      });
+    });
+
+    expect(useAgentStore.getState().composerRequest).toBeNull();
+    expect(useAgentStore.getState().drafts['s1']).toBe('已有草稿');
   });
 
   it('keeps a prefill typed before a session exists, and writes it through once one lands', () => {
