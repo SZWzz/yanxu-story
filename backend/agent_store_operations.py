@@ -388,13 +388,12 @@ class AgentOperationStoreMixin:
                     if decision == "not_applied" and actual_revision_id != expected_revision_id:
                         raise _store_host.AgentConflict("current chapter revision does not prove write_chapter was not applied")
             now = _store_host._now()
-            if tool_name != "apply_story_proposals":
-                reconciled_result = {
-                    "reconciled_as": decision,
-                    "verified": True,
-                }
+            if not isinstance(external_binding, Mapping) and tool_name != "apply_story_proposals":
+                reconciled_result = {}
                 if isinstance(result, Mapping):
                     reconciled_result.update(bounded_value(dict(result), 12_000))
+                reconciled_result["reconciled_as"] = decision
+                reconciled_result["verified"] = True
             cursor = connection.execute(
                 "UPDATE agent_v2_operations SET status = 'reconciled', result_json = ?, error_json = NULL, updated_at = ? WHERE operation_id = ? AND project_id = ? AND status = 'outcome_unknown'",
                 (

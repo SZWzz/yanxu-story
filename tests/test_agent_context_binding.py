@@ -464,6 +464,50 @@ def test_canceling_submission_while_waiting_for_predecessor_never_creates_a_turn
     asyncio.run(exercise())
 
 
+def test_follow_up_submission_enqueues_after_predecessor_turn_becomes_outcome_unknown(tmp_path):
+    _story, service, session, _chapter, _fact = _fixture(tmp_path)
+    service._schedule_turn = lambda *_args, **_kwargs: None
+    store = service._store("alpha")
+    first_claim, _created = store.begin_submission(
+        session["id"], request_id="unknown-first",
+        request_hash=service._message_submission_hash({"prompt": "前一条输入"}),
+        worker_id="worker-first",
+    )
+    first_turn = store.create_turn(
+        session["id"], request_id="unknown-first", prompt="前一条输入",
+        submission_id=first_claim["submission_id"],
+        submission_lease_token=first_claim["lease_token"],
+    )
+    first_attempt = store.claim_attempt(first_turn["current_attempt_id"], worker_id="worker-first")
+    assert first_attempt is not None
+    with store._connect() as connection:  # noqa: SLF001 - expire lease deterministically
+        connection.execute(
+            "UPDATE agent_v2_attempts SET lease_expires_at = '2000-01-01T00:00:00Z' WHERE id = ? AND project_id = ?",
+            (first_attempt["id"], "alpha"),
+        )
+    recovered = store.recover_incomplete_turns(current_worker_id="worker-first")
+    assert len(recovered) == 1
+    assert recovered[0]["status"] == "outcome_unknown"
+
+    async def exercise():
+        accepted = await service.start_message_submission(
+            "alpha", session["id"], request_id="unknown-second",
+            content="继续", context={"context_version": 2},
+        )
+        assert accepted.created is True
+        second_task = service._submission_tasks.get(("alpha", session["id"], "unknown-second"))
+        if second_task is not None:
+            await asyncio.wait_for(second_task, timeout=5.0)
+        submission = store.get_submission(session["id"], "unknown-second")
+        assert submission is not None
+        assert submission["status"] == "queued"
+        follow_up = store.find_turn_by_request(session["id"], "unknown-second")
+        assert follow_up is not None
+        assert follow_up["prompt"] == "继续"
+
+    asyncio.run(exercise())
+
+
 def test_direct_submission_marks_its_owned_preparation_failed_when_enqueue_raises(tmp_path, monkeypatch):
     _story, service, session, _chapter, _fact = _fixture(tmp_path)
     store = service._store("alpha")

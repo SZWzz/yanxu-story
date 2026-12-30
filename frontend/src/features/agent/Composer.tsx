@@ -1,20 +1,19 @@
-import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { Filter } from 'iconoir-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PromptBar } from '../../components/ui/PromptBar';
 import { ComposerCompressionDialog } from './ComposerCompressionDialog';
 import { useCompressionDialogRequest } from './composerCompressionRequest';
-import { ComposerReferenceStrip } from './ComposerReferenceStrip';
+import { QuotedPassagesBar } from './QuotedPassagesBar';
 import { ComposerFooter } from './ComposerFooter';
 import { Button } from '../../components/ui/Button';
+import { InlineNotice } from '../../components/ui/InlineNotice';
 import { AuthorizationModeControl } from './AuthorizationModeControl';
 import { modelSummaryOf } from './modelSummary';
 import { useModelCatalogPrefetch } from './useModelCatalogPrefetch';
-import { COMPOSER_TOOL_CONTROL, COMPOSER_TOOL_ICON } from './composerToolStyles';
 import { KnowledgeScopePicker } from './KnowledgeScopePicker';
 import { ChapterTaskPanelGate as ChapterTaskPanel } from './ChapterTaskPanelGate';
 import { requestPlanDraft } from './plan/planDraftRequest';
-import { selectionContext, useDocumentsStore } from '../../state/documents';
+import type { SelectionContext } from '../../state/documents';
+import { useQuotedPassagesStore } from '../../state/quotedPassages';
 import { useTreeStore } from '../../state/tree';
 import { flattenTree } from '../../domain/tree';
 import { useAgentStore, type AgentContextSelection } from '../../state/agent';
@@ -40,7 +39,6 @@ import {
   type AgentSkillArchiveAttachment,
   type AgentContextSuggestion,
 } from '../../services/agent';
-import { fetchStoryPositions, type StoryPositionRow } from '../../services/story';
 import { fetchBlueprintChapters } from '../blueprint/services';
 import type { BlueprintChapterSummary } from '../blueprint/types';
 import { parseSlashNamespace, type ComposerAutocompleteItem } from '../../components/ui/ComposerAutocomplete';
@@ -49,11 +47,10 @@ import { projectContextUsage } from '../../domain/contextUsage';
 import { DOCUMENT_IMPORT_MAX_ITEMS, DOCUMENT_IMPORT_MAX_ITEM_BYTES } from '../../services/documents';
 import {
   CONTEXT_KIND_KEYWORDS, CONTEXT_KIND_LABELS, IMPORT_STATUS_LABELS, LazyModelPickerDialog,
-  LazyReferenceProgressControls, MAX_SELECTED_SKILLS, NON_POV_SLASH_PREFIX, NON_SKILL_SLASH_PREFIX,
-  NOOP_OPEN_DOCUMENT, NOOP_SESSION_CREATED, REFERENCE_PANEL_EDGE, REFERENCE_PANEL_GAP,
-  REFERENCE_PANEL_MAX_HEIGHT, REFERENCE_PANEL_WIDTH, WORKFLOWS, contextSourceLabel,
+  MAX_SELECTED_SKILLS, NON_POV_SLASH_PREFIX, NON_SKILL_SLASH_PREFIX,
+  NOOP_OPEN_DOCUMENT, NOOP_SESSION_CREATED, WORKFLOWS,
   newContextCompressionId, nextImportBatchId, type ComposerImportFeedback, type ComposerProps,
-  type ComposerTarget, type ReferencePanelPosition, type ReferencePreviewState,
+  type ComposerTarget, type ReferencePreviewState,
 } from './composerSupport';
 
 export function Composer({
@@ -109,8 +106,6 @@ export function Composer({
   const beginOptimisticMessage = useAgentStore((state) => state.beginOptimisticMessage);
   const setOptimisticMessageStatus = useAgentStore((state) => state.setOptimisticMessageStatus);
   const clearOptimisticMessage = useAgentStore((state) => state.clearOptimisticMessage);
-  const taskBinding = useAgentStore((state) => state.taskBinding);
-  const setTaskBinding = useAgentStore((state) => state.setTaskBinding);
   const submit = useAgentStore((state) => state.submit);
   const refreshPendingSubmission = useAgentStore((state) => state.refreshPendingSubmission);
   const cancelPendingSubmission = useAgentStore((state) => state.cancelPendingSubmission);
@@ -171,21 +166,21 @@ export function Composer({
     ? sessions.find((row) => row.chapter_id === browsedChapterId && !row.archived) ?? null
     : null;
 
-  const activeDocumentId = useDocumentsStore((state) => state.activeDocumentId);
-  const documents = useDocumentsStore((state) => state.openDocuments);
   const documentTree = useTreeStore((state) => state.tree);
   const targetDocuments = useMemo(
     () => flattenTree(documentTree?.root ?? []).filter((entry) => entry.kind === 'document' && entry.documentId),
     [documentTree],
   );
-  // Recomputed whenever the open set changes, so the quoted range cannot drift away
-  // from the document the author is looking at.
-  const liveSelection = useMemo(
-    () => (activeDocumentId ? selectionContext(activeDocumentId) : null),
-    [activeDocumentId, documents],
+  const quotedPassages = useQuotedPassagesStore((state) => state.passages);
+  const quoteFocusToken = useQuotedPassagesStore((state) => state.focusToken);
+  const pendingQuoteWorkflow = useQuotedPassagesStore((state) => state.pendingWorkflow);
+  const removeQuotedPassage = useQuotedPassagesStore((state) => state.removePassage);
+  const clearQuotedPassages = useQuotedPassagesStore((state) => state.clearPassages);
+  const restoreQuotedPassages = useQuotedPassagesStore((state) => state.restorePassages);
+  const consumePendingQuoteWorkflow = useQuotedPassagesStore((state) => state.consumePendingWorkflow);
+  const optimisticQuotedCount = useAgentStore((state) =>
+    sessionId ? state.optimisticMessages[sessionId]?.quotedPassages?.length ?? 0 : 0,
   );
-  const [lockedSelection, setLockedSelection] = useState<ReturnType<typeof selectionContext>>(null);
-  const selection = lockedSelection ?? liveSelection;
 
   const workflow = useAgentStore((state) => state.workflow);
   const setWorkflow = useAgentStore((state) => state.setWorkflow);
@@ -214,6 +209,16 @@ export function Composer({
    */
   const composerRequest = useAgentStore((state) => state.composerRequest);
   const [prefillToken, setPrefillToken] = useState(0);
+  useEffect(() => {
+    if (quoteFocusToken > 0) setPrefillToken((value) => value + 1);
+  }, [quoteFocusToken]);
+  useEffect(() => {
+    if (pendingQuoteWorkflow === 'rewrite_selection') {
+      setWorkflow('rewrite_selection');
+      setWorkflowNotice(null);
+      consumePendingQuoteWorkflow();
+    }
+  }, [pendingQuoteWorkflow, setWorkflow, consumePendingQuoteWorkflow]);
   const [safePrefill, setSafePrefill] = useState<string | null>(null);
   const [safeGuideTarget, setSafeGuideTarget] = useState<string | null>(null);
   useEffect(() => { setSafePrefill(null); setSafeGuideTarget(null); }, [projectId, sessionId]);
@@ -240,15 +245,6 @@ export function Composer({
     setPrefillToken(composerRequest.token);
     useAgentStore.getState().clearComposerRequest();
   }, [composerRequest, sessionId, setDraft]);
-  const [referenceOpen, setReferenceOpen] = useState(false);
-  const [referencePanelAnchor, setReferencePanelAnchor] = useState<HTMLButtonElement | null>(null);
-  const referencePanelRef = useRef<HTMLElement>(null);
-  const [referencePanelPosition, setReferencePanelPosition] = useState<ReferencePanelPosition>({
-    left: REFERENCE_PANEL_EDGE,
-    top: REFERENCE_PANEL_EDGE,
-    width: REFERENCE_PANEL_WIDTH,
-    maxHeight: REFERENCE_PANEL_MAX_HEIGHT,
-  });
   const [chapterOpen, setChapterOpen] = useState(false);
   const [targetSelection, setTargetSelection] = useState<ComposerTarget | null>(null);
   function applyGuideDraftTarget(chapterId: string) {
@@ -336,17 +332,10 @@ export function Composer({
   const skillCatalogTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const composerScope = useRef({ projectId, sessionId });
   const [slashQuery, setSlashQuery] = useState('');
-  const [fixedSourceIds, setFixedSourceIds] = useState<string[]>([]);
-  const [excludedSourceIds, setExcludedSourceIds] = useState<string[]>([]);
   const [storyPositionId, setStoryPositionId] = useState('');
-  const [readerPositionId, setReaderPositionId] = useState('');
-  const [storyPositions, setStoryPositions] = useState<StoryPositionRow[]>([]);
-  const [positionsStatus, setPositionsStatus] = useState<'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized'>('idle');
-  const [referencePreview, setReferencePreview] = useState<ReferencePreviewState | null>(null);
-  const [referenceNotice, setReferenceNotice] = useState<string | null>(null);
+  const [chapterReference, setChapterReference] = useState<Omit<ReferencePreviewState, 'key'> | null>(null);
   const referenceRequest = useRef(0);
   const preserveReferenceRequestForSession = useRef<{ projectId: string; sessionId: string } | null>(null);
-  const latestReferenceRefresh = useRef<(() => Promise<void>) | null>(null);
   useEffect(() => {
     const previousProjectId = composerScope.current.projectId;
     const previousSessionId = composerScope.current.sessionId;
@@ -365,7 +354,7 @@ export function Composer({
       setWorkflow('');
       setWorkflowNotice(null);
     }
-    setLockedSelection(null);
+    if (previousProjectId !== projectId) clearQuotedPassages();
     setSafePrefill(null);
     if (contextSuggestionTimer.current) clearTimeout(contextSuggestionTimer.current);
     contextSuggestionAbort.current?.abort();
@@ -409,14 +398,8 @@ export function Composer({
     setImportingDocuments(false);
     setUploadingSkillArchive(false);
     setSkillArchiveAttachment(null);
-    setFixedSourceIds([]);
-    setExcludedSourceIds([]);
     setStoryPositionId('');
-    setReaderPositionId('');
-    setStoryPositions([]);
-    setPositionsStatus('idle');
-    setReferencePreview(null);
-    setReferenceOpen(false);
+    setChapterReference(null);
     setTargetSelection(null);
     setTargetChapters([]);
     setTargetChaptersLoaded(false);
@@ -501,9 +484,6 @@ export function Composer({
       if (opener?.isConnected) opener.focus();
     };
   }, [compressionDialogOpen]);
-  useEffect(() => {
-    setTaskBinding(null);
-  }, [projectId, sessionId, setTaskBinding]);
 
   const contextScene: AgentContextSelection['scene'] =
     workflow === 'continuity_check' ? 'continuity_review' : 'chapter_generation';
@@ -522,68 +502,29 @@ export function Composer({
       : 'author'
   ) as 'author' | 'inherit';
   const knowledgeMode = selectedKnowledgeMode ?? defaultKnowledgeMode;
+  const rewriteSelection = useMemo<SelectionContext | null>(() => {
+    if (workflow !== 'rewrite_selection' || quotedPassages.length === 0) return null;
+    const latest = quotedPassages[quotedPassages.length - 1];
+    return {
+      documentId: latest.documentId,
+      path: latest.path,
+      fingerprint: latest.fingerprint,
+      dirty: latest.dirty,
+      start: latest.start,
+      end: latest.end,
+      text: latest.text,
+      words: latest.characters,
+      characters: latest.characters,
+    };
+  }, [workflow, quotedPassages]);
   const workScope: AgentContextSelection['workScope'] = workflow === 'canon_completion'
     ? 'project'
-    : selection
+    : rewriteSelection
       ? 'selection'
       : (targetSelection?.kind === 'chapter' || workflow) && policyChapterId
         ? 'chapter'
         : 'project';
-  const contextKeyFor = useCallback((
-    fixed: string[],
-    excluded: string[],
-    positionId = storyPositionId,
-    readerPosition = readerPositionId,
-  ) =>
-    JSON.stringify({
-      projectId,
-      sessionId,
-      chapterId: session?.chapter_id ?? '',
-      targetSelection: targetSelection ? `${targetSelection.kind}:${targetSelection.id}` : '',
-      scene: contextScene,
-      query: contextQuery,
-      viewerEntityId: viewerEntityId ?? '',
-      knowledgeMode,
-      workScope,
-      storyPositionId: positionId,
-      readerPositionId: readerPosition,
-      selection: selection
-        ? {
-            documentId: selection.documentId,
-            path: selection.path,
-            fingerprint: selection.fingerprint,
-            dirty: selection.dirty,
-            start: selection.start,
-            end: selection.end,
-            text: selection.text,
-          }
-        : null,
-      fixed,
-      excluded,
-      selectedReferences: selectedReferences.map((item) => item.sourceId),
-    }), [
-    projectId,
-    sessionId,
-    session?.chapter_id,
-    targetSelection,
-    contextScene,
-    contextQuery,
-    viewerEntityId,
-    knowledgeMode,
-    workScope,
-    storyPositionId,
-    readerPositionId,
-    selection,
-    selectedReferences,
-  ]);
-  const sourceIdsFor = useCallback((fixed: string[]) =>
-    [...new Set([...fixed, ...selectedReferences.map((item) => item.sourceId)])], [selectedReferences]);
-  const contextFor = useCallback((
-    fixed: string[],
-    excluded: string[],
-    positionId = storyPositionId,
-    readerPosition = readerPositionId,
-  ): Record<string, unknown> => ({
+  const contextFor = useCallback((queryOverride = contextQuery): Record<string, unknown> => ({
     context_version: 2,
     work_scope: workScope,
     knowledge_mode: knowledgeMode,
@@ -593,22 +534,21 @@ export function Composer({
       : {}),
     ...(workflow ? { workflow } : {}),
     scene: contextScene,
-    query: contextQuery,
-    source_ids: sourceIdsFor(fixed),
-    excluded_source_ids: excluded,
+    query: queryOverride,
+    source_ids: selectedReferences.map((item) => item.sourceId),
+    excluded_source_ids: [],
     ...(knowledgeMode === 'character' && viewerEntityId ? { viewer_entity_id: viewerEntityId } : {}),
-    ...(positionId ? { story_position_id: positionId } : {}),
-    ...(readerPosition ? { reader_position_id: readerPosition } : {}),
-    ...(selection
+    ...(knowledgeMode === 'character' && storyPositionId ? { story_position_id: storyPositionId } : {}),
+    ...(rewriteSelection
       ? {
           selection: {
-            document_id: selection.documentId,
-            path: selection.path,
-            fingerprint: selection.fingerprint,
-            dirty: selection.dirty,
-            start: selection.start,
-            end: selection.end,
-            text: selection.text,
+            document_id: rewriteSelection.documentId,
+            path: rewriteSelection.path,
+            fingerprint: rewriteSelection.fingerprint,
+            dirty: rewriteSelection.dirty,
+            start: rewriteSelection.start,
+            end: rewriteSelection.end,
+            text: rewriteSelection.text,
           },
         }
       : {}),
@@ -620,174 +560,37 @@ export function Composer({
     workflow,
     contextScene,
     contextQuery,
-    sourceIdsFor,
+    selectedReferences,
     viewerEntityId,
     storyPositionId,
-    readerPositionId,
-    selection,
+    rewriteSelection,
   ]);
-  const referenceKey = contextKeyFor(fixedSourceIds, excludedSourceIds);
-  const currentReference = referencePreview?.key === referenceKey ? referencePreview : null;
-  const staleReference = referencePreview !== null && currentReference === null;
-  const chapterReferenceState = staleReference
-    ? 'stale'
-    : currentReference?.status ?? 'idle';
+  const chapterReferenceState = chapterReference?.status ?? 'idle';
   const chapterReferencePreview =
-    currentReference?.status === 'ready' ? currentReference.preview ?? null : null;
+    chapterReference?.status === 'ready' ? chapterReference.preview ?? null : null;
 
-  async function refreshReference(
-    fixed = fixedSourceIds,
-    excluded = excludedSourceIds,
-    positionId = storyPositionId,
-    readerPosition = readerPositionId,
-  ) {
-    if (!sessionId) return;
-    const key = contextKeyFor(fixed, excluded, positionId, readerPosition);
-    const request = ++referenceRequest.current;
-    setReferencePreview({ key, status: 'preparing' });
-    const result = await previewAgentContext(projectId, sessionId, contextFor(fixed, excluded, positionId, readerPosition));
-    if (request !== referenceRequest.current) return;
-    if (result.kind === 'ok') {
-      setReferenceNotice(null);
-      setReferencePreview({ key, status: 'ready', preview: result.preview });
-    } else {
-      const status = result.kind === 'unauthorized' ? 'unauthorized' : result.kind === 'refused' ? 'refused' : 'failed';
-      const detail =
-        result.kind === 'failed'
-          ? result.detail
-          : result.kind === 'refused'
-            ? result.message
-            : result.kind === 'not-found'
-              ? '当前项目或章节不存在'
-              : undefined;
-      setReferencePreview({
-        key,
-        status,
-        detail,
-      });
-    }
-  }
-
-  latestReferenceRefresh.current = refreshReference;
   const refreshChapterReferences = useCallback(() => {
-    const refresh = latestReferenceRefresh.current;
-    if (refresh) void refresh();
-  }, []);
-
-  const closeReferencePanel = useCallback((restoreFocus = false) => {
-    setReferenceOpen(false);
-    if (restoreFocus) referencePanelAnchor?.focus({ preventScroll: true });
-    if (currentReference?.status === 'preparing') {
-      referenceRequest.current += 1;
-      setReferencePreview({ ...currentReference, status: 'canceled', detail: '作者取消了本次参考资料准备。' });
-    }
-  }, [currentReference, referencePanelAnchor]);
-
-  function toggleReferencePanel() {
-    const next = !referenceOpen;
-    setReferenceOpen(next);
-    if (next) void refreshReference();
-    else closeReferencePanel();
-  }
-
-  function toggleFixedSource(sourceId: string) {
-    const fixed = fixedSourceIds.includes(sourceId)
-      ? fixedSourceIds.filter((item) => item !== sourceId)
-      : [...fixedSourceIds, sourceId];
-    const excluded = excludedSourceIds.filter((item) => item !== sourceId);
-    setFixedSourceIds(fixed);
-    setExcludedSourceIds(excluded);
-    void refreshReference(fixed, excluded);
-  }
-
-  function toggleExcludedSource(sourceId: string) {
-    const excluded = excludedSourceIds.includes(sourceId)
-      ? excludedSourceIds.filter((item) => item !== sourceId)
-      : [...excludedSourceIds, sourceId];
-    const fixed = fixedSourceIds.filter((item) => item !== sourceId);
-    setExcludedSourceIds(excluded);
-    setFixedSourceIds(fixed);
-    void refreshReference(fixed, excluded);
-  }
-
-  useLayoutEffect(() => {
-    if (!referenceOpen || !referencePanelAnchor) return;
-    const updatePosition = () => {
-      const triggerRect = referencePanelAnchor.getBoundingClientRect();
-      const viewportWidth = window.innerWidth;
-      const viewportHeight = window.innerHeight;
-      const width = Math.max(0, Math.min(REFERENCE_PANEL_WIDTH, viewportWidth - REFERENCE_PANEL_EDGE * 2));
-      const maxHeight = Math.max(0, Math.min(REFERENCE_PANEL_MAX_HEIGHT, viewportHeight - REFERENCE_PANEL_EDGE * 2));
-      const height = Math.min(referencePanelRef.current?.offsetHeight || maxHeight, maxHeight);
-      const spaceAbove = triggerRect.top - REFERENCE_PANEL_EDGE;
-      const spaceBelow = viewportHeight - triggerRect.bottom - REFERENCE_PANEL_EDGE;
-      const openAbove = spaceAbove >= height || spaceAbove >= spaceBelow;
-      const proposedTop = openAbove
-        ? triggerRect.top - height - REFERENCE_PANEL_GAP
-        : triggerRect.bottom + REFERENCE_PANEL_GAP;
-      const next = {
-        left: Math.max(
-          REFERENCE_PANEL_EDGE,
-          Math.min(triggerRect.left, viewportWidth - width - REFERENCE_PANEL_EDGE),
-        ),
-        top: Math.max(
-          REFERENCE_PANEL_EDGE,
-          Math.min(proposedTop, viewportHeight - height - REFERENCE_PANEL_EDGE),
-        ),
-        width,
-        maxHeight,
-      };
-      setReferencePanelPosition((current) => (
-        current.left === next.left && current.top === next.top &&
-        current.width === next.width && current.maxHeight === next.maxHeight
-          ? current
-          : next
-      ));
-    };
-
-    updatePosition();
-    const resizeObserver = typeof ResizeObserver === 'undefined'
-      ? null
-      : new ResizeObserver(updatePosition);
-    if (referencePanelRef.current) resizeObserver?.observe(referencePanelRef.current);
-    const outside = (event: PointerEvent) => {
-      const target = event.target;
-      if (
-        target instanceof Node &&
-        !referencePanelAnchor.contains(target) &&
-        !referencePanelRef.current?.contains(target)
-      ) closeReferencePanel();
-    };
-    const keyboard = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      // Select keeps focus on its trigger until its opening animation settles.
-      // That expanded trigger still owns Escape even before the listbox is focused.
-      if (referencePanelRef.current?.querySelector('[data-testid^="reference-progress-"][aria-expanded="true"]')) return;
-      const eventTarget = event.target instanceof Element ? event.target : null;
-      const activeElement = document.activeElement instanceof Element ? document.activeElement : null;
-      const nestedPopupOwnsEscape = [eventTarget, activeElement].some((element) => {
-        const popup = element?.closest<HTMLElement>('[role="listbox"], [role="menu"]');
-        if (!popup) return false;
-        const style = window.getComputedStyle(popup);
-        return popup.getClientRects().length > 0 && style.display !== 'none' && style.visibility !== 'hidden';
-      });
-      if (nestedPopupOwnsEscape) return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeReferencePanel(true);
-    };
-    document.addEventListener('pointerdown', outside);
-    document.addEventListener('keydown', keyboard, true);
-    window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', updatePosition, true);
-    return () => {
-      document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('keydown', keyboard, true);
-      window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', updatePosition, true);
-      resizeObserver?.disconnect();
-    };
-  }, [referenceOpen, referencePanelAnchor, closeReferencePanel]);
+    if (!sessionId) return;
+    const request = ++referenceRequest.current;
+    setChapterReference({ status: 'preparing' });
+    void previewAgentContext(projectId, sessionId, contextForRef.current()).then((result) => {
+      if (request !== referenceRequest.current) return;
+      if (result.kind === 'ok') {
+        setChapterReference({ status: 'ready', preview: result.preview });
+      } else {
+        const status = result.kind === 'unauthorized' ? 'unauthorized' : result.kind === 'refused' ? 'refused' : 'failed';
+        const detail =
+          result.kind === 'failed'
+            ? result.detail
+            : result.kind === 'refused'
+              ? result.message
+              : result.kind === 'not-found'
+                ? '当前项目或章节不存在'
+                : undefined;
+        setChapterReference({ status, detail });
+      }
+    });
+  }, [projectId, sessionId]);
 
   function compressionResultMessage(result: AgentContextCompressionResult): string {
     if (result.kind === 'ok') return '';
@@ -824,7 +627,7 @@ export function Composer({
         activeProject,
         activeSession,
         operationId,
-        contextFor(fixedSourceIds, excludedSourceIds),
+        contextFor(),
         retryOfOperationId ? { retryOfOperationId } : {},
       );
       if (
@@ -892,7 +695,7 @@ export function Composer({
         activeSession,
         operationId,
         compressionOperation.expected_checkpoint_version,
-        contextFor(fixedSourceIds, excludedSourceIds),
+        contextFor(),
       );
       if (
         composerScope.current.projectId !== activeProject ||
@@ -946,40 +749,17 @@ export function Composer({
     }
   }
 
-  useEffect(() => {
-    if (!referenceOpen) return;
-    let active = true;
-    setPositionsStatus('loading');
-    void fetchStoryPositions(projectId).then((result) => {
-      if (!active) return;
-      if (result.kind !== 'ok') {
-        setPositionsStatus(result.kind === 'unauthorized' ? 'unauthorized' : 'failed');
-        return;
-      }
-      const rows = result.positions;
-      setStoryPositions(rows);
-      setPositionsStatus('ready');
-      const linked = rows.filter((row) => row.chapter_id === session?.chapter_id);
-      if (!storyPositionId && linked.length === 1) {
-        setStoryPositionId(linked[0].id);
-        void refreshReference(fixedSourceIds, excludedSourceIds, linked[0].id, readerPositionId);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [referenceOpen, projectId, session?.chapter_id]);
-
   const unavailableWorkflows = useMemo(
-    () => WORKFLOWS.filter((item) => item.needsSelection && !selection).map((item) => item.id),
-    [selection],
+    () => WORKFLOWS.filter((item) => item.needsSelection && quotedPassages.length === 0).map((item) => item.id),
+    [quotedPassages.length],
   );
   useEffect(() => {
     // 引用被取消后这次任务的前提就没了：说清楚并退回普通回答，不留一个做不到的选择。
-    if (!unavailableWorkflows.includes(workflow)) return;
+    // 发送期间引用已快照到乐观消息里，不能误判为作者取消了引用。
+    if (!unavailableWorkflows.includes(workflow) || optimisticQuotedCount > 0 || creatingUnboundSessionRef.current) return;
     setWorkflow('');
-    setWorkflowNotice('已退回「普通回答」：局部重写需要先选中一段文字。');
-  }, [unavailableWorkflows, workflow, setWorkflow]);
+    setWorkflowNotice('已退回「普通回答」：局部重写需要先引用一段文字。');
+  }, [unavailableWorkflows, workflow, optimisticQuotedCount, setWorkflow]);
   const activeWorkflow = WORKFLOWS.find((item) => item.id === workflow) ?? null;
   const workflowHint = activeWorkflow?.hint ?? '';
 
@@ -989,10 +769,6 @@ export function Composer({
 
   const contextForRef = useRef(contextFor);
   contextForRef.current = contextFor;
-  const fixedSourceIdsRef = useRef(fixedSourceIds);
-  fixedSourceIdsRef.current = fixedSourceIds;
-  const excludedSourceIdsRef = useRef(excludedSourceIds);
-  excludedSourceIdsRef.current = excludedSourceIds;
 
   const loadTargetChapters = useCallback(async () => {
     if (targetChaptersLoaded || targetChaptersLoading) return;
@@ -1044,7 +820,7 @@ export function Composer({
       setSkillCatalogError(undefined);
       skillCatalogTimer.current = setTimeout(() => {
         void fetchAgentSkills(projectId, sessionId, {
-          ...contextForRef.current(fixedSourceIdsRef.current, excludedSourceIdsRef.current),
+          ...contextForRef.current(),
         }, skillQuery, {
           signal: controller.signal,
         }).then((result) => {
@@ -1204,7 +980,7 @@ export function Composer({
       keywords: item.keywords,
       commandHint: item.commandHint,
       group: '工作流',
-      disabled: Boolean(item.needsSelection && !selection),
+      disabled: Boolean(item.needsSelection && quotedPassages.length === 0),
     }));
     rows.push({
       id: 'creation:guide',
@@ -1221,7 +997,7 @@ export function Composer({
       description: '多步复杂任务先列出可审阅步骤与依赖；批准后才执行',
       keywords: ['plan'],
       commandHint: '/plan',
-      group: '进阶任务编排',
+      group: '任务编排',
     });
     rows.push(
       {
@@ -1273,7 +1049,7 @@ export function Composer({
       description: '长目标模式：为跨轮次创作设定可追踪的完成目标',
       keywords: ['goal', 'objective'],
       commandHint: '/goal',
-      group: '进阶任务编排',
+      group: '任务编排',
     });
     rows.push({
       id: 'target:none',
@@ -1430,7 +1206,7 @@ export function Composer({
   }, [
     currentTargetChapterId,
     currentTargetChapterLabel,
-    selection,
+    quotedPassages.length,
     settings,
     settingsStatus,
     sessionId,
@@ -1600,7 +1376,6 @@ export function Composer({
     ) return;
     setSelectedViewer(suggestion);
     setSelectedKnowledgeMode('character');
-    setReferenceNotice(null);
   }
 
   function handleAutocompleteSelect(trigger: '/' | '@', item: ComposerAutocompleteItem) {
@@ -1612,13 +1387,13 @@ export function Composer({
         setSelectedReferences((current) =>
           current.some((row) => row.sourceId === sourceId) ? current : [...current, suggestion],
         );
-        setReferenceNotice(null);
       }
       return;
     }
     if (item.id === 'agent:pov:author') {
       setSelectedKnowledgeMode('author');
       setSelectedViewer(null);
+      setStoryPositionId('');
       return;
     }
     if (item.id.startsWith('agent:pov:')) {
@@ -1738,6 +1513,7 @@ export function Composer({
     if (uploadingSkillArchive || (sessionId === null && creatingUnboundSessionRef.current)) return;
     const creatingFirstConversation = sessionId === null;
     const submittedDraft = (submittedText ?? (sessionId ? draft : unboundDraft)).trim();
+    const submittedPassages = quotedPassages.length > 0 ? quotedPassages.map((item) => ({ ...item })) : [];
     const submissionStartedAt = Date.now();
     let targetSessionId = sessionId;
     let createdConversationActivated = false;
@@ -1767,6 +1543,11 @@ export function Composer({
       }
     };
 
+    const restoreSubmittedPassages = () => {
+      if (submittedPassages.length === 0) return;
+      restoreQuotedPassages(submittedPassages);
+    };
+
     const settleOptimisticMessage = (outcome: string) => {
       if (!targetSessionId || !optimisticMessageId || outcome === 'preparing') return;
       if (outcome === 'outcome-unknown') {
@@ -1774,8 +1555,11 @@ export function Composer({
         restoreSubmittedDraft();
         return;
       }
+      if (outcome !== 'accepted') {
+        restoreSubmittedDraft();
+        restoreSubmittedPassages();
+      }
       clearOptimisticMessage(targetSessionId, optimisticMessageId);
-      if (outcome !== 'accepted') restoreSubmittedDraft();
     };
 
     const clearOneTurnState = () => {
@@ -1784,7 +1568,7 @@ export function Composer({
       setSelectedSkills([]);
       setSelectedReasoningEffort(null);
       setSkillArchiveAttachment(null);
-      setLockedSelection(null);
+      clearQuotedPassages();
     };
 
     try {
@@ -1814,15 +1598,22 @@ export function Composer({
         return;
       }
 
+      const requiresContextPreparation = Boolean(workflow || knowledgeMode === 'character');
+      const mentionedReferences = selectedReferences.map((item) => ({
+        sourceId: item.sourceId,
+        kind: item.kind,
+        label: item.label,
+        ...(item.detail ? { detail: item.detail } : {}),
+      }));
       const requestContext: Omit<AgentContextSelection, 'contextPreparationId' | 'contextFingerprint'> = {
         scene: contextScene,
         knowledgeMode,
         workScope,
         ...(policyChapterId ? { chapterId: policyChapterId } : {}),
-        sourceIds: sourceIdsFor(fixedSourceIds),
-        excludedSourceIds,
-        ...(storyPositionId ? { storyPositionId } : {}),
-        ...(readerPositionId ? { readerPositionId } : {}),
+        sourceIds: requiresContextPreparation ? selectedReferences.map((item) => item.sourceId) : [],
+        excludedSourceIds: [],
+        ...(mentionedReferences.length ? { mentionedReferences } : {}),
+        ...(knowledgeMode === 'character' && storyPositionId ? { storyPositionId } : {}),
         ...(viewerEntityId ? { viewerEntityId } : {}),
         ...(targetSelection
           ? { targetSelection: { kind: targetSelection.kind, id: targetSelection.id } }
@@ -1831,15 +1622,10 @@ export function Composer({
         ...(selectedSkills.length
           ? { skills: selectedSkills.map(({ name, fingerprint }) => ({ name, fingerprint })) }
           : {}),
+        ...(workflow !== 'rewrite_selection' && quotedPassages.length > 0
+          ? { quotedPassages }
+          : {}),
       };
-      const requiresContextPreparation = Boolean(
-        workflow ||
-          selection ||
-          knowledgeMode === 'character' ||
-          referenceOpen ||
-          sourceIdsFor(fixedSourceIds).length ||
-          excludedSourceIds.length,
-      );
       submittedAt = submissionStartedAt;
       const submittedPrompt = submittedDraft
         ? skillArchiveAttachment
@@ -1848,8 +1634,9 @@ export function Composer({
         : skillArchiveAttachment
           ? `请安装附件中的 Skill 压缩包：${skillArchiveAttachment.filename}`
           : submittedDraft;
-      optimisticMessageId = beginOptimisticMessage(targetSessionId, submittedPrompt, submittedAt);
+      optimisticMessageId = beginOptimisticMessage(targetSessionId, submittedPrompt, submittedAt, submittedPassages);
       setDraft(targetSessionId, '');
+      if (submittedPassages.length > 0) clearQuotedPassages();
       if (creatingFirstConversation && requiresContextPreparation) {
         preserveReferenceRequestForSession.current = { projectId, sessionId: targetSessionId };
       }
@@ -1858,7 +1645,7 @@ export function Composer({
         const outcome = await submit(
           projectId,
           targetSessionId,
-          selection,
+          rewriteSelection,
           requestContext,
           skillArchiveAttachment ? [skillArchiveAttachment] : undefined,
           { submittedContent: submittedDraft, submittedAt, draftSnapshot: submittedDraft },
@@ -1868,45 +1655,31 @@ export function Composer({
         return;
       }
 
-      const key = contextKeyFor(fixedSourceIds, excludedSourceIds);
-      const existingPreview =
-        referencePreview?.key === key && referencePreview.status === 'ready' ? referencePreview.preview : undefined;
       const request = ++referenceRequest.current;
-      setReferencePreview({ key, status: 'preparing' });
+      useAgentStore.setState({ detail: '' });
       const fresh = await previewAgentContext(
         projectId,
         targetSessionId,
-        contextFor(fixedSourceIds, excludedSourceIds),
+        contextFor(submittedDraft),
       );
       if (request !== referenceRequest.current) {
         settleOptimisticMessage('failed');
         return;
       }
       if (fresh.kind !== 'ok') {
-        const status = fresh.kind === 'unauthorized' ? 'unauthorized' : fresh.kind === 'refused' ? 'refused' : 'failed';
-        const detail =
-          fresh.kind === 'failed'
-            ? fresh.detail
-            : fresh.kind === 'refused'
-              ? fresh.message
-              : fresh.kind === 'not-found'
-                ? '当前项目或章节不存在'
-                : undefined;
-        setReferencePreview({ key, status, detail });
+        const detail = fresh.kind === 'failed' ? fresh.detail : fresh.kind === 'refused' ? fresh.message : fresh.kind === 'not-found' ? '当前项目或章节不存在' : undefined;
+        const errorMessage = fresh.kind === 'unauthorized'
+          ? '需要登录后才能发送带选中段落的请求。'
+          : fresh.kind === 'not-found'
+            ? '当前项目或章节不存在，无法整理选段参考资料。'
+            : fresh.kind === 'failed' && fresh.detail === 'network'
+              ? '整理选中段落的参考资料超时或网络失败，输入已保留，请重试。'
+              : detail ? `准备参考资料失败：${detail}` : '暂时无法整理选中段落的参考资料，请重试。';
+        useAgentStore.setState({ detail: errorMessage });
         settleOptimisticMessage('failed');
         return;
       }
-      setReferencePreview({ key, status: 'ready', preview: fresh.preview });
-      if (
-        existingPreview &&
-        (existingPreview.preparation_id !== fresh.preview.preparation_id ||
-          existingPreview.fingerprint !== fresh.preview.fingerprint)
-      ) {
-        setReferenceNotice('资料有更新，请确认后再发送。');
-        settleOptimisticMessage('context-stale');
-        return;
-      }
-      const outcome = await submit(projectId, targetSessionId, selection, {
+      const outcome = await submit(projectId, targetSessionId, rewriteSelection, {
         ...requestContext,
         contextPreparationId: fresh.preview.preparation_id,
         contextFingerprint: fresh.preview.fingerprint,
@@ -1918,11 +1691,7 @@ export function Composer({
       settleOptimisticMessage(outcome);
       if (outcome === 'accepted') clearOneTurnState();
       if (outcome === 'context-stale') {
-        setReferenceOpen(true);
-        setReferenceNotice('资料有更新，请确认后再发送。');
-        void refreshReference().then(() => {
-          setReferenceNotice('资料有更新，请确认后再发送。');
-        });
+        useAgentStore.setState({ detail: '参考资料刚有变化，请直接再点一次发送。' });
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : '未知错误';
@@ -2074,255 +1843,7 @@ export function Composer({
           </button>
         </div>
       ) : null}
-      {taskBinding ? (
-        <div role="status" aria-label="批次执行目标" className="flex flex-wrap items-center gap-2 rounded-control bg-accent-tint px-3 py-2 text-ui text-ink">
-          <span>本条消息将登记到批次目标：{taskBinding.label}</span>
-          <button
-            type="button"
-            className="rounded-full px-2 py-1 text-accent-ink hover:bg-hover"
-            onClick={() => setTaskBinding(null)}
-          >
-            取消目标绑定
-          </button>
-        </div>
-      ) : null}
-      {selection ? (
-        <div className="rounded-control border border-line bg-inset p-2.5" data-testid="composer-selection-context">
-          <p className="flex flex-wrap items-center gap-2 text-meta text-ink-3">
-            <span className="rounded-chip bg-surface px-2 py-0.5">
-              选段：{selection.path} 第 {selection.start + 1}–{selection.end} 字
-            </span>
-            <span className="max-w-[46ch] truncate">
-              “{selection.text.slice(0, 40)}
-              {selection.text.length > 40 ? '…' : ''}”
-            </span>
-            {selection.dirty ? <span className="text-orange">草稿未保存</span> : null}
-            <span>随消息发送；结果仍由你审阅</span>
-          </p>
-          <div className="mt-2 flex flex-wrap items-center gap-2" role="group" aria-label="选段操作">
-            <span className="mr-1 text-meta text-ink-3">针对这段：</span>
-            <button
-              type="button"
-              aria-pressed={lockedSelection !== null}
-              disabled={submitting || retryPending}
-              onClick={() => setLockedSelection((current) => current ? null : liveSelection)}
-              className={cn(
-                'min-h-8 rounded-full border px-3 text-ui font-medium transition-colors disabled:opacity-50',
-                lockedSelection !== null
-                  ? 'border-accent bg-accent-tint text-accent-ink'
-                  : 'border-line bg-surface text-ink-2 hover:bg-hover',
-              )}
-            >
-              {lockedSelection !== null ? '取消锁定' : '锁定选段'}
-            </button>
-            <button
-              type="button"
-              aria-pressed={workflow === 'rewrite_selection'}
-              disabled={submitting || retryPending}
-              onClick={() => {
-                setWorkflow('rewrite_selection');
-                setWorkflowNotice(null);
-              }}
-              className={cn(
-                'min-h-8 rounded-full border px-3 text-ui font-medium transition-colors disabled:opacity-50',
-                workflow === 'rewrite_selection'
-                  ? 'border-accent bg-accent-tint text-accent-ink'
-                  : 'border-line bg-surface text-ink-2 hover:bg-hover',
-              )}
-            >
-              局部重写
-            </button>
-            <button
-              type="button"
-              aria-pressed={workflow === 'continuity_check'}
-              disabled={submitting || retryPending}
-              onClick={() => {
-                setWorkflow('continuity_check');
-                setWorkflowNotice(null);
-              }}
-              className={cn(
-                'min-h-8 rounded-full border px-3 text-ui font-medium transition-colors disabled:opacity-50',
-                workflow === 'continuity_check'
-                  ? 'border-accent bg-accent-tint text-accent-ink'
-                  : 'border-line bg-surface text-ink-2 hover:bg-hover',
-              )}
-            >
-              审校并修订
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {referenceOpen && typeof document !== 'undefined' ? createPortal(
-          <section
-            ref={referencePanelRef}
-            id="composer-reference-panel"
-            aria-label="本次参考资料详情"
-            role="dialog"
-            aria-modal="false"
-            data-testid="context-reference-panel"
-            style={{
-              position: 'fixed',
-              left: `${referencePanelPosition.left}px`,
-              top: `${referencePanelPosition.top}px`,
-              width: `${referencePanelPosition.width}px`,
-              maxHeight: `${referencePanelPosition.maxHeight}px`,
-            }}
-            className="composer-reference-panel z-50 flex min-w-0 flex-col overflow-hidden rounded-window bg-surface text-ui text-ink shadow-overlay outline-none"
-          >
-            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-line-soft px-3.5 py-3">
-              <div className="min-w-0">
-                <h2 className="text-ui font-medium text-ink">参考资料</h2>
-                <p className="mt-1 text-meta text-ink-3">这条消息会用到的资料</p>
-              </div>
-              <button
-                type="button"
-                aria-label="关闭本次参考资料详情"
-                onClick={() => closeReferencePanel(true)}
-                className="flex size-7 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                ×
-              </button>
-            </header>
-            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3.5">
-              <p className="text-ui leading-5 text-ink-2">
-                这些资料会和消息一起发给 Agent，帮助它了解故事背景。
-              </p>
-              <Suspense fallback={<p role="status" className="text-meta text-ink-3">正在打开进度选择…</p>}>
-                <LazyReferenceProgressControls
-                  storyPositionId={storyPositionId}
-                  readerPositionId={readerPositionId}
-                  storyPositions={storyPositions}
-                  disabled={retryPending || positionsStatus !== 'ready'}
-                  onStoryPositionChange={(positionId) => {
-                    setStoryPositionId(positionId);
-                    void refreshReference(fixedSourceIds, excludedSourceIds, positionId);
-                  }}
-                  onReaderPositionChange={(positionId) => {
-                    setReaderPositionId(positionId);
-                    void refreshReference(fixedSourceIds, excludedSourceIds, storyPositionId, positionId);
-                  }}
-                />
-              </Suspense>
-              {positionsStatus === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取故事进度…</p> : null}
-              {positionsStatus === 'unauthorized' ? <p role="alert" className="text-meta text-orange">登录后才能选择故事进度。</p> : null}
-              {positionsStatus === 'failed' ? <p role="alert" className="text-meta text-orange">故事进度读取失败，请稍后重试。</p> : null}
-              {staleReference ? (
-                <p role="status" className="text-meta text-orange">资料有变化，请更新后再发送。</p>
-              ) : null}
-              {referenceNotice ? <p role="status" className="text-meta text-orange">{referenceNotice}</p> : null}
-              {currentReference?.status === 'preparing' ? <p role="status" className="text-meta text-ink-3">正在整理资料…</p> : null}
-              {currentReference?.status === 'canceled' ? <p role="status" className="text-meta text-ink-3">准备已暂停，点“更新资料”继续。</p> : null}
-              {currentReference?.status === 'unauthorized' ? <p role="alert" className="text-meta text-orange">请先登录，再查看资料。</p> : null}
-              {currentReference?.status === 'refused' || currentReference?.status === 'failed' ? (
-                <p role="alert" className="text-meta text-orange">暂时读不到这些资料，请重试。</p>
-              ) : null}
-              <button
-                type="button"
-                disabled={retryPending || sessionId === null || currentReference?.status === 'preparing'}
-                onClick={() => void refreshReference()}
-                className="self-start rounded-full border border-line-soft bg-inset/60 px-3 py-1.5 text-ui text-ink transition-colors hover:border-line hover:bg-hover disabled:opacity-50"
-              >
-                {currentReference?.status === 'preparing' ? '正在更新…' : '更新资料'}
-              </button>
-              {currentReference?.status === 'ready' && currentReference.preview ? (
-                <>
-                  <section data-testid="reference-budget" className="rounded-control border border-line-soft bg-inset/70 px-3 py-2 text-ui text-ink-2">
-                    本次会参考 {currentReference.preview.budget.selected_count} 项资料。
-                    {currentReference.preview.coverage_gaps.length > 0 ? (
-                      <ul aria-label="覆盖缺口" className="mt-1 list-disc space-y-1 pl-5 text-meta text-ink-2">
-                        {currentReference.preview.coverage_gaps.map((gap, index) => (
-                          <li key={`${gap.kind}-${index}`}>
-                            <span className="font-medium">{gap.kind}</span>：{gap.detail}
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                  </section>
-                  <details className="rounded-control border border-line-soft">
-                    <summary className="cursor-pointer px-2.5 py-2 text-ui text-ink-2 marker:text-ink-3">
-                      查看资料清单（{currentReference.preview.budget.selected_count} 项）
-                    </summary>
-                    <section aria-label="会参考的资料" data-testid="reference-included" className="border-t border-line-soft p-2">
-                      <ul className="space-y-1">
-                        {currentReference.preview.manifest.filter((row) => row.selected).map((row) => {
-                          const pinned = fixedSourceIds.includes(row.source_id);
-                          const mentioned = selectedReferences.some((item) => item.sourceId === row.source_id);
-                          const label = contextSourceLabel(row);
-                          return (
-                            <li key={row.source_id}>
-                              <article data-testid="context-source-card" className="flex min-w-0 items-center gap-2 rounded-control px-2 py-1.5 hover:bg-hover">
-                                <strong title={label} className="min-w-0 flex-1 truncate font-medium text-ink">{label}</strong>
-                                {mentioned ? <span className="shrink-0 text-meta text-accent-ink">本条引用</span> : pinned ? <span className="shrink-0 text-meta text-ink-3">已固定</span> : null}
-                                <div className="flex shrink-0 items-center gap-1">
-                                  {mentioned ? null : (
-                                    <button
-                                      type="button"
-                                      aria-label={(pinned ? '取消固定 ' : '固定 ') + label}
-                                      disabled={retryPending || currentReference.status === 'preparing'}
-                                      onClick={() => toggleFixedSource(row.source_id)}
-                                      className="rounded-full px-2 py-1 text-meta text-ink-3 hover:bg-inset hover:text-ink disabled:opacity-50"
-                                    >
-                                      {pinned ? '取消固定' : '固定'}
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    aria-label={'暂不参考 ' + label}
-                                    disabled={retryPending || currentReference.status === 'preparing'}
-                                    onClick={() => toggleExcludedSource(row.source_id)}
-                                    className="rounded-full px-2 py-1 text-meta text-ink-3 hover:bg-inset hover:text-ink disabled:opacity-50"
-                                  >
-                                    暂不参考
-                                  </button>
-                                </div>
-                              </article>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                      {currentReference.preview.manifest.some((row) => row.selected) ? null : (
-                        <p className="px-2 py-2 text-meta text-ink-3">暂时没有匹配的资料。</p>
-                      )}
-                    </section>
-                  </details>
-                  {currentReference.preview.manifest.some((row) => !row.selected) ? (
-                    <details className="rounded-control border border-line-soft">
-                      <summary className="cursor-pointer px-2.5 py-2 text-ui text-ink-2 marker:text-ink-3">
-                        暂不参考（{currentReference.preview.manifest.filter((row) => !row.selected).length} 项）
-                      </summary>
-                      <section aria-label="暂不参考的资料" data-testid="reference-excluded" className="border-t border-line-soft p-2">
-                        <ul className="space-y-1">
-                          {currentReference.preview.manifest.filter((row) => !row.selected).map((row) => {
-                            const label = contextSourceLabel(row);
-                            return (
-                              <li key={row.source_id} className="flex min-w-0 items-center gap-2 rounded-control px-2 py-1.5 hover:bg-hover">
-                                <strong title={label} className="min-w-0 flex-1 truncate font-medium text-ink">{label}</strong>
-                                <span className="shrink-0 text-meta text-ink-3">{row.omitted_reason || '未纳入'}</span>
-                                <button
-                                  type="button"
-                                  aria-label={'重新参考 ' + label}
-                                  disabled={retryPending || currentReference.status === 'preparing'}
-                                  onClick={() => toggleExcludedSource(row.source_id)}
-                                  className="shrink-0 rounded-full px-2 py-1 text-meta text-accent-ink hover:bg-inset disabled:opacity-50"
-                                >
-                                  重新加入
-                                </button>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </section>
-                    </details>
-                  ) : null}
-                </>
-              ) : null}
-            </div>
-          </section>,
-          document.body,
-        ) : null}
-
-      {/* 工作流、目标与 Agent 设置由 slash 菜单按需选择；常驻行保留文档导入、参考范围、授权、模型、字数和发送。 */}
+      {/* 工作流、目标与 Agent 设置由 slash 菜单按需选择；常驻行保留文档导入、知识范围、授权、模型、字数和发送。 */}
       {workflow !== '' && activeWorkflow ? (
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex max-w-full items-center gap-2 rounded-control border border-line-soft bg-inset/70 py-1 pr-1.5 pl-2.5 text-meta">
@@ -2346,16 +1867,18 @@ export function Composer({
         </div>
       ) : null}
 
-      {safePrefill ? <section aria-label="保留已有创作要求" className="flex flex-wrap items-center gap-2 py-2 text-ui text-ink-2">
-        <p>输入框已有内容。如何放入新的创作请求？</p>
-        <Button size="sm" className="min-h-11" onClick={() => acceptSafePrefill(true)}>追加到末尾</Button>
-        <Button size="sm" variant="quiet" className="min-h-11" onClick={() => acceptSafePrefill(false)}>替换输入内容</Button>
-        <Button size="sm" variant="quiet" className="min-h-11" onClick={() => { setSafePrefill(null); setSafeGuideTarget(null); }}>保留原内容</Button>
+      {safePrefill ? <section aria-label="保留已有创作要求" className="flex flex-wrap items-center gap-2 rounded-control border border-line bg-inset px-3 py-2 text-ui text-ink-2">
+        <p className="min-w-0 flex-1">输入框已有内容。如何放入新的创作请求？</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="xs" variant="secondary" className="pointer-coarse:min-h-11" onClick={() => acceptSafePrefill(true)}>追加到末尾</Button>
+          <Button size="xs" variant="quiet" className="pointer-coarse:min-h-11" onClick={() => acceptSafePrefill(false)}>替换输入内容</Button>
+          <Button size="xs" variant="quiet" className="pointer-coarse:min-h-11" onClick={() => { setSafePrefill(null); setSafeGuideTarget(null); }}>保留原内容</Button>
+        </div>
       </section> : null}
       {workflowNotice ? (
-        <p role="alert" className="text-orange">
+        <InlineNotice tone="warning" role="alert" compact onDismiss={() => setWorkflowNotice(null)} dismissLabel="关闭模式提示">
           {workflowNotice}
-        </p>
+        </InlineNotice>
       ) : null}
 
       <input
@@ -2386,7 +1909,9 @@ export function Composer({
         </p>
       ) : null}
       {importError ? (
-        <p role="alert" className="rounded-control border border-red/30 bg-red-tint/60 px-3 py-2 text-ui text-red">{importError}</p>
+        <InlineNotice tone="error" role="alert" compact onDismiss={() => setImportError(null)} dismissLabel="关闭导入错误">
+          {importError}
+        </InlineNotice>
       ) : null}
       {importResults.length ? (
         <div className="rounded-card border border-line bg-surface p-2.5 text-ui shadow-hairline">
@@ -2438,7 +1963,12 @@ export function Composer({
         onOpenBlueprint={onOpenGuideBlueprint}
         onOpenMaterials={onOpenGuideMaterials}
       /> : null}
-      <ComposerReferenceStrip visible={!referenceOpen && Boolean(selectedReferences.length || workflow || knowledgeMode === 'character' || selection)} status={currentReference?.status ?? 'idle'} selectedCount={currentReference?.preview?.budget.selected_count ?? 0} notice={referenceOpen ? null : (staleReference ? '资料有变化，点击核对' : referenceNotice)} onOpenDetails={toggleReferencePanel} />
+      <QuotedPassagesBar
+        passages={quotedPassages}
+        disabled={submitting || retryPending}
+        onRemove={removeQuotedPassage}
+        onClear={clearQuotedPassages}
+      />
       <PromptBar
         controls={
           <>
@@ -2447,31 +1977,23 @@ export function Composer({
               disabled={retryPending}
               onChange={(authorizationMode) => { if (sessionId) void setMode(projectId, sessionId, authorizationMode); else setHomeAuthMode(authorizationMode); }}
             />
-            <button type="button" ref={setReferencePanelAnchor} disabled={retryPending} onClick={toggleReferencePanel} aria-label="管理自动参考范围" aria-haspopup="dialog" aria-expanded={referenceOpen} aria-controls="composer-reference-panel" title="管理自动参考范围" data-testid="reference-panel-toggle" className={cn(COMPOSER_TOOL_CONTROL, referenceOpen && 'border-line-strong bg-hover text-ink')}>
-              <Filter aria-hidden className={COMPOSER_TOOL_ICON} />
-              {/* 漏斗单独出现读不出"参考范围"（2026-12-14）。 */}
-              <span>参考</span>
-              {currentReference?.status === 'ready' && currentReference.preview?.budget.selected_count ? (
-                <span className="text-meta text-ink-3 tabular-nums">
-                  · {currentReference.preview.budget.selected_count}
-                </span>
-              ) : null}
-            </button>
             <KnowledgeScopePicker
               projectId={projectId}
               mode={knowledgeMode}
               compactLabel={knowledgeScopeCompactLabel}
               fullLabel={knowledgeScopeLabel}
               selectedViewer={selectedViewer}
+              storyPositionId={storyPositionId}
+              onStoryPositionChange={setStoryPositionId}
               onSelect={(choice) => {
                 if (choice === 'inherit') {
                   setSelectedKnowledgeMode(null);
                   setSelectedViewer(null);
-                  setReferenceNotice(null);
+                  setStoryPositionId('');
                 } else if (choice === 'author') {
                   setSelectedKnowledgeMode('author');
                   setSelectedViewer(null);
-                  setReferenceNotice(null);
+                  setStoryPositionId('');
                 } else {
                   selectViewerSuggestion(choice);
                 }
@@ -2491,7 +2013,6 @@ export function Composer({
         onAutocompleteSelect={handleAutocompleteSelect}
       value={sessionId ? draft : unboundDraft}
         onChange={(value) => {
-          if (referenceOpen) closeReferencePanel();
           if (sessionId) setDraft(sessionId, value);
           else setUnboundDraft(value);
         }}
@@ -2501,7 +2022,6 @@ export function Composer({
         stopLabel="中止"
         stopping={stopping}
         contexts={[
-          ...(selection ? [{ id: selection.documentId, label: selection.path }] : []),
           ...selectedReferences.map((item) => ({
             id: item.sourceId,
             label: `${CONTEXT_KIND_LABELS[item.kind]}：${item.label}`,
@@ -2526,13 +2046,6 @@ export function Composer({
           if (id.startsWith('skill:')) {
             const name = id.slice('skill:'.length);
             setSelectedSkills((current) => current.filter((item) => item.name !== name));
-            return;
-          }
-          if (selection?.documentId === id) {
-            if (lockedSelection) setLockedSelection(null);
-            if (liveSelection?.documentId === id) {
-              useDocumentsStore.getState().setSelection(activeDocumentId ?? '', null);
-            }
             return;
           }
           setSelectedReferences((current) => current.filter((item) => item.sourceId !== id));
@@ -2560,6 +2073,7 @@ export function Composer({
         submitting={submitting || creatingUnboundSession}
         retryPending={retryPending}
         focusToken={prefillToken}
+        placeholder={quotedPassages.length > 0 ? '输入对引用段落的修改意见或问题' : undefined}
         error={blocked === null && detail !== '' ? detail : null}
         footer={<ComposerFooter projectId={projectId} sessionId={sessionId} projection={contextProjection} />} autocompleteLoading={paletteTrigger === '@' && contextSuggestionsStatus === 'loading'}
         autocompleteError={paletteTrigger === '@' ? contextSuggestionsError : undefined}

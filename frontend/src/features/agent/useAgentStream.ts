@@ -35,6 +35,7 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
     let cancelled = false;
     let streamGeneration = 0;
     let recoveryInFlight: Promise<void> | null = null;
+    let needsResync = false;
 
     const clearTimer = () => {
       if (timer.current) clearTimeout(timer.current);
@@ -107,6 +108,7 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
             return;
           }
           if (status === 'cursor-expired') {
+            needsResync = true;
             agent.setStreamStatus(sessionId, 'retry', detail ?? 'event cursor expired');
             void resync();
             return;
@@ -129,7 +131,12 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
       clearTimer();
       timer.current = setTimeout(() => {
         timer.current = null;
-        if (!cancelled) void connect();
+        if (cancelled) return;
+        if (needsResync) {
+          void resync();
+          return;
+        }
+        void connect();
       }, delay);
     };
 
@@ -142,7 +149,25 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
         .refreshSession(projectId, sessionId)
         .finally(() => {
           recoveryInFlight = null;
-          if (!cancelled && useAgentStore.getState().activeSessionId === sessionId) void connect();
+          if (cancelled || useAgentStore.getState().activeSessionId !== sessionId) return;
+          const current = useAgentStore.getState().streams[sessionId];
+          if (current?.status === 'unauthorized') {
+            clearTimer();
+            return;
+          }
+          if (current?.status === 'failed') {
+            needsResync = true;
+            useAgentStore.getState().setStreamStatus(
+              sessionId,
+              'retry',
+              current.detail ?? 'event recovery failed',
+            );
+            scheduleReconnect();
+            return;
+          }
+          needsResync = false;
+          attempts.current = 0;
+          void connect();
         });
       return recoveryInFlight;
     };
@@ -152,6 +177,10 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
       clearTimer();
       attempts.current = 0;
       useAgentStore.getState().setStreamStatus(sessionId, 'connecting');
+      if (needsResync) {
+        void resync();
+        return;
+      }
       void connect();
     };
     const key = `${projectId}:${sessionId}`;

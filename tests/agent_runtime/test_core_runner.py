@@ -38,6 +38,7 @@ from backend.agent_core.types import (
     StopReason,
     SystemMessage,
     TextContent,
+    ThinkingContent,
     ToolCall,
     ToolResultMessage,
     Usage,
@@ -3158,3 +3159,134 @@ def test_prior_material_write_approval_does_not_cover_new_content_or_cancellatio
     declared = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
     assert "materials_apply" not in outcome.exposure_manifest["profile_ids"]
     assert "apply_story_proposals" not in declared
+
+
+def test_thinking_truncated_length_triggers_recovery_and_completes(tmp_path):
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(
+        _said(ThinkingContent(thinking="很长的思考过程" * 20), stop=StopReason.LENGTH),
+        _said(_text("基于工具结果的最终结论。")),
+    )
+    sink = _Sink()
+
+    outcome = run(
+        CoreHarness(AgentToolRegistry(), stream_fn=stream, max_turns=4).run(
+            prompt="核查全书人物", context=context, on_event=sink
+        )
+    )
+
+    assert len(stream.calls) == 2
+    assert outcome.status == "completed"
+    assert outcome.output == "基于工具结果的最终结论。"
+    assert [event.payload["text"] for event in sink.of("assistant_message_completed")] == [
+        "基于工具结果的最终结论。"
+    ]
+    recovery_user_texts = [
+        content_text(msg.content)
+        for msg in stream.calls[1][1].messages
+        if isinstance(msg, UserMessage)
+    ]
+    assert any("在思考阶段触达单次输出长度上限" in text for text in recovery_user_texts)
+
+
+def test_thinking_truncated_recovery_honestly_fails_when_limit_exhausted(tmp_path):
+    from backend.agent_runtime.runner import MAX_AUTOMATIC_OUTPUT_CONTINUATIONS
+
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    responses = [
+        _said(ThinkingContent(thinking="一直在思考"), stop=StopReason.LENGTH)
+        for _ in range(MAX_AUTOMATIC_OUTPUT_CONTINUATIONS + 2)
+    ]
+    stream = stepping(*responses)
+    sink = _Sink()
+
+    outcome = run(
+        CoreHarness(AgentToolRegistry(), stream_fn=stream, max_turns=16).run(
+            prompt="核查全书人物", context=context, on_event=sink
+        )
+    )
+
+    assert len(stream.calls) == MAX_AUTOMATIC_OUTPUT_CONTINUATIONS + 1
+    assert outcome.status == "failed"
+    assert outcome.detail["code"] == "output_incomplete"
+    assert not sink.of("assistant_message_completed")
+
+
+def test_thinking_truncated_recovery_transitions_to_text_continuation(tmp_path):
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    stream = stepping(
+        _said(ThinkingContent(thinking="首次思考耗尽"), stop=StopReason.LENGTH),
+        _said(_text("前半段"), stop=StopReason.LENGTH),
+        _said(_text("后半段")),
+    )
+    sink = _Sink()
+
+    outcome = run(
+        CoreHarness(AgentToolRegistry(), stream_fn=stream, max_turns=5).run(
+            prompt="核查全书人物", context=context, on_event=sink
+        )
+    )
+
+    assert len(stream.calls) == 3
+    assert outcome.status == "completed"
+    assert outcome.output == "前半段后半段"
+    assert [event.payload["text"] for event in sink.of("assistant_message_completed")] == ["前半段后半段"]
+
+
+def test_author_message_cancels_pending_thinking_recovery(tmp_path):
+    from backend.agent_core.events import MessageEnd
+    from backend.agent_harness import build_execution_plan
+    from backend.agent_runtime.event_projection import EventProjector
+    from backend.agent_runtime.runner import (
+        _INTERNAL_THINKING_TRUNCATED_RECOVERY_PROMPT,
+        _RunFace,
+    )
+    from backend.agent_tools import ToolLoopGuard
+
+    _store, _journal, _chapter, _context = _setup(tmp_path)
+    harness = CoreHarness(AgentToolRegistry(), stream_fn=stepping(_said(_text("unused"))), max_turns=4)
+    stub_face = _RunFace(
+        projector=EventProjector(),
+        leading=[],
+        history=[],
+        plan=build_execution_plan("核查全书人物"),
+        loop_guard=ToolLoopGuard(),
+        initial_mutations=0,
+    )
+    events: list[Any] = []
+
+    async def sink(ev: Any) -> None:
+        events.append(ev)
+
+    emit = harness._emit(stub_face, sink)
+    run(emit(MessageEnd(message=_said(ThinkingContent(thinking="思考中"), stop=StopReason.LENGTH))))
+    assert stub_face.pending_thinking_recovery is True
+    assert stub_face.continuation_chain_safe is True
+    # Internal recovery message must not break the continuation chain.
+    run(emit(MessageEnd(message=UserMessage(content=_INTERNAL_THINKING_TRUNCATED_RECOVERY_PROMPT))))
+    assert stub_face.pending_thinking_recovery is True
+    assert stub_face.continuation_chain_safe is True
+    # A genuine author steered message takes precedence and cancels recovery.
+    run(emit(MessageEnd(message=UserMessage(content="停一下，改查第二章"))))
+    assert stub_face.pending_thinking_recovery is False
+    assert stub_face.continuation_chain_safe is False
+
+
+def test_context_policy_respects_explicit_max_output_tokens_above_default_reserve():
+    from backend.agent_runtime.provider import _context_policy_for_model
+    from backend.agent_harness import context_token_budget
+
+    large_explicit = Model(id="m-large", provider="openai", context_window=200_000, max_output_tokens=32_768)
+    policy_explicit = _context_policy_for_model(large_explicit)
+    assert policy_explicit.output_tokens == 32_768
+
+    clamped_explicit = Model(id="m-huge-out", provider="openai", context_window=200_000, max_output_tokens=64_000)
+    policy_clamped = _context_policy_for_model(clamped_explicit)
+    assert policy_clamped.output_tokens == 50_000
+
+    large_default = Model(id="m-default", provider="openai", context_window=200_000, max_output_tokens=None)
+    policy_default = _context_policy_for_model(large_default)
+    assert policy_default.output_tokens == 16_384
+
+    assert context_token_budget(200_000, max_output_tokens=32_768)[1] == 32_768
+    assert context_token_budget(200_000)[1] == 16_384

@@ -5,6 +5,7 @@ from __future__ import annotations
 from .agent_child_policy import CHILD_POLICY_VERSION
 from .agent_child_policy import DEFAULT_CHILD_CONCURRENCY
 from .agent_child_policy import DEFAULT_ROOT_REQUEST_LIMIT
+from .agent_child_policy import normalize_child_options
 from .agent_limits import bounded_value
 from .agent_store_util import _json
 from .execution_admission import execution_admission_lock
@@ -33,6 +34,7 @@ class AgentChildRunStoreMixin:
         for key in ("material_refs_json", "tools_json", "dropped_tools_json"):
             item[key.removesuffix("_json")] = _json(item.pop(key), [])
         item["dependency_tools"] = _json(item.pop("dependency_tools_json", None), {})
+        item["options"] = _json(item.pop("options_json", None), {})
         item["result_schema"] = _json(item.pop("result_schema_json"), {})
         item["scope_fact"] = _json(item.pop("scope_fact_json", None), None)
         item["result"] = _json(item.pop("result_json", None), None)
@@ -75,6 +77,7 @@ class AgentChildRunStoreMixin:
         budget_reserved: float = 0.0,
         depth: int = 1,
         scope_fact: Mapping[str, Any] | None = None,
+        options: Mapping[str, Any] | None = None,
         budget_requested: float | None = None,
         root_task_id: str = "",
         deadline_at: str = "",
@@ -110,6 +113,7 @@ class AgentChildRunStoreMixin:
             budget_requested=budget_requested,
             depth=depth,
             scope_fact=scope_fact,
+            options=options,
             root_task_id=root_task_id,
             deadline_at=deadline_at,
             run_id=run_id,
@@ -142,6 +146,7 @@ class AgentChildRunStoreMixin:
         budget_requested: float | None = None,
         depth: int = 1,
         scope_fact: Mapping[str, Any] | None = None,
+        options: Mapping[str, Any] | None = None,
         max_children: int | None = None,
         parent_budget: float | None = None,
         root_task_id: str = "",
@@ -167,6 +172,10 @@ class AgentChildRunStoreMixin:
             ensure_ascii=False, sort_keys=True,
         )
         schema_json = json.dumps(dict(result_schema or {}), ensure_ascii=False, sort_keys=True)
+        normalized_options = normalize_child_options(options)
+        options_json = json.dumps(
+            normalized_options, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
         # HR01：服务端范围事实随孩子一起落库。它由调用方从**父任务快照**算出（模型参数碰不到），
         # 指纹单独存一列，重复委派时拿它做一致性检查。
         scope_json = (
@@ -192,6 +201,7 @@ class AgentChildRunStoreMixin:
             "material_refs": material_json,
             "budget_requested": round(requested_amount, 6),
             "scope_fact": scope_digest,
+            "options": options_json,
         }
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -204,26 +214,44 @@ class AgentChildRunStoreMixin:
                 self._assert_child_identity_matches(existing, wanted_identity)
                 return self._child_run_row(existing), False, "", ""
             if max_children is not None:
-                count = int(
-                    connection.execute(
-                        "SELECT COUNT(*) FROM agent_v2_child_runs "
-                        "WHERE project_id = ? AND parent_task_id = ?",
-                        (self.project_id, str(parent_task_id)),
-                    ).fetchone()[0]
-                    or 0
+                is_continuation = bool(
+                    str(normalized_options.get("continued_from_child_run_id") or "").strip()
                 )
-                if count >= int(max_children):
-                    return (
-                        {},
-                        False,
-                        "too-many-children-for-parent",
-                        f"父任务已有的孩子数达到上限 {int(max_children)}",
-                    )
+                existing_rows = connection.execute(
+                    "SELECT options_json FROM agent_v2_child_runs "
+                    "WHERE project_id = ? AND parent_task_id = ?",
+                    (self.project_id, str(parent_task_id)),
+                ).fetchall()
+                total_count = len(existing_rows)
+                total_cap = max(int(max_children) * 3, int(max_children) + 1)
+                if is_continuation:
+                    if total_count >= total_cap:
+                        return (
+                            {},
+                            False,
+                            "too-many-children-for-parent",
+                            f"父任务总子任务数（含续跑链）达到安全上限 {total_cap}",
+                        )
+                else:
+                    root_count = 0
+                    for existing_row in existing_rows:
+                        raw_opts = _json(existing_row["options_json"], {}) if "options_json" in existing_row.keys() else {}
+                        if not isinstance(raw_opts, Mapping) or not str(
+                            raw_opts.get("continued_from_child_run_id") or ""
+                        ).strip():
+                            root_count += 1
+                    if root_count >= int(max_children) or total_count >= total_cap:
+                        return (
+                            {},
+                            False,
+                            "too-many-children-for-parent",
+                            f"父任务已有的孩子数达到上限 {int(max_children)}",
+                        )
             if parent_budget is not None:
                 already = float(
                     connection.execute(
                         "SELECT COALESCE(SUM(budget_reserved), 0) FROM agent_v2_child_runs "
-                        "WHERE project_id = ? AND parent_task_id = ?",
+                        "WHERE project_id = ? AND parent_task_id = ? AND status IN ('planned', 'running')",
                         (self.project_id, str(parent_task_id)),
                     ).fetchone()[0]
                     or 0.0
@@ -281,18 +309,18 @@ class AgentChildRunStoreMixin:
                 (child_run_id, project_id, parent_turn_id, parent_attempt_id, parent_run_id,
                  parent_task_id, spawn_identity, call_id, model_action_id, profile, depth, status,
                  instruction, material_refs_json, tools_json, dropped_tools_json, result_schema_json,
-                 dependency_tools_json,
+                 dependency_tools_json, options_json,
                  scope_fact_json, scope_fingerprint, budget_requested,
                  budget_unit, budget_reserved, budget_used, run_id, root_task_id, deadline_at,
                  policy_version, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planned', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'planned', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                         0, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(project_id, parent_task_id, spawn_identity) DO NOTHING""",
                 (
                     child_run_id, self.project_id, parent_turn_id, parent_attempt_id, parent_run_id,
                     parent_task_id, spawn_identity, call_id, model_action_id, profile, int(depth),
                     instruction, material_json, tools_json, dropped_json, schema_json,
-                    dependency_json,
+                    dependency_json, options_json,
                     scope_json, scope_digest, requested_amount,
                     budget_unit, wanted, wanted_run_id, wanted_root, wanted_deadline,
                     CHILD_POLICY_VERSION, now, now,
@@ -314,6 +342,15 @@ class AgentChildRunStoreMixin:
     def _assert_child_identity_matches(row: sqlite3.Row, wanted: Mapping[str, Any]) -> None:
         """同一个 spawn 身份必须是同一次委派：行为参数任何一格不同都直接冲突，不复用结果。"""
 
+        actual_options_raw = str(row["options_json"]) if "options_json" in row.keys() else "{}"
+        actual_options_parsed = _json(actual_options_raw, {})
+        if isinstance(actual_options_parsed, Mapping) and "inbox" in actual_options_parsed:
+            filtered_options = {k: v for k, v in actual_options_parsed.items() if k != "inbox"}
+            actual_options_normalized = json.dumps(
+                filtered_options, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            )
+        else:
+            actual_options_normalized = actual_options_raw
         actual = {
             "call_id": str(row["call_id"]),
             "model_action_id": str(row["model_action_id"]),
@@ -322,6 +359,7 @@ class AgentChildRunStoreMixin:
             "material_refs": str(row["material_refs_json"]),
             "budget_requested": round(float(row["budget_requested"] or 0.0), 6),
             "scope_fact": str(row["scope_fingerprint"] or ""),
+            "options": actual_options_normalized,
         }
         mismatched = [label for label, value in wanted.items() if actual[label] != value]
         if mismatched:
@@ -360,7 +398,7 @@ class AgentChildRunStoreMixin:
         return [self._child_run_row(row) for row in rows]
 
     def list_claimable_child_runs(
-        self, *, limit: int = 4, orphan_grace_seconds: float = 300.0, now: str | None = None
+        self, *, limit: int = DEFAULT_CHILD_CONCURRENCY, orphan_grace_seconds: float = 300.0, now: str | None = None
     ) -> list[dict[str, Any]]:
         """可以拿去领取的孩子：`planned`，或者 **lease 已过期**的 `running`。
 
@@ -560,12 +598,18 @@ class AgentChildRunStoreMixin:
             )
             if cursor.rowcount == 0:
                 raise _store_host.AgentConflict("child attempt disappeared under this archive writer")
+            final_complete = bool(complete) if complete is not None else bool(int(attempt["archive_complete"] or 0))
+            final_reason = (
+                "" if complete else str(incomplete_reason or "")
+            ) if complete is not None else str(attempt["archive_incomplete_reason"] or "")
         return {
             "appended_count": appended,
             "entry_count": entry_count,
             "head_revision": revision + (1 if appended else 0),
             "committed_sequence": sequence,
             "head_sha256": head_sha256,
+            "complete": final_complete,
+            "incomplete_reason": final_reason,
         }
 
     def list_child_transcript_entries(
@@ -744,6 +788,7 @@ class AgentChildRunStoreMixin:
                 if parent_row is not None and str(parent_row["lease_token"] or ""):
                     parent_attempt_id = str(parent_row["id"])
                     parent_lease_token = str(parent_row["lease_token"])
+            root_task_id = str(run_row["root_task_id"] or "") if run_row is not None else ""
             if not has_execution_slot(
                 connection,
                 project_id=self.project_id,
@@ -753,11 +798,12 @@ class AgentChildRunStoreMixin:
                 # （生产里父任务此刻已经挂起、本来也不计数；这一格只覆盖登记到挂起之间的窗口。）
                 parent_attempt_id=parent_attempt_id or None,
                 parent_lease_token=parent_lease_token or None,
+                # 同根兄弟子代理共享同一个根执行槽位，改由下方 DEFAULT_CHILD_CONCURRENCY 约束。
+                root_task_id=root_task_id or None,
             ):
                 return None
-            # 根内并发上限（策略 §3.4 初值 2）：同一根下已在跑的子 attempt 数达到上限时不再领新孩子。
-            # 这条与共享执行池是两层约束：池限制整个部署，这里限制单个根，二者都要满足。
-            root_task_id = str(run_row["root_task_id"] or "") if run_row is not None else ""
+            # 根内并发上限（DEFAULT_CHILD_CONCURRENCY）：同一根下已在跑的子 attempt 数达到上限时不再领新孩子。
+            # 这条与共享执行池是两层约束：池限制整个部署的并发根数，这里限制单个根，二者都要满足。
             if root_task_id:
                 active = connection.execute(
                     "SELECT COUNT(*) FROM agent_v2_child_attempts AS attempt "
@@ -1048,9 +1094,12 @@ class AgentChildRunStoreMixin:
             if result_version is not None:
                 fields.append("result_version_json = ?")
                 values.append(json.dumps(result_version, ensure_ascii=False, default=str))
+            total_used = float(run["budget_used"] or 0.0) + max(0.0, reported_requests - charged_requests)
             release = release_budget
             if release is None:
-                release = status in {"failed", "cancelled"}
+                # 只有尚未实际消耗模型请求的未派发失败/取消才把 budget_reserved 清零；
+                # 已实耗的 partial/failed 保留获批值，避免出现 requested=16, reserved=0, used=16 的怪象。
+                release = status in {"failed", "cancelled"} and total_used <= 0.0
             if release:
                 fields.append("budget_reserved = 0")
             values.extend((self.project_id, str(attempt["child_run_id"])))
@@ -1076,9 +1125,17 @@ class AgentChildRunStoreMixin:
 
         with self._lock, self._connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM agent_v2_child_runs WHERE project_id = ? "
-                "AND status IN ('succeeded', 'failed', 'cancelled', 'outcome_unknown') "
-                "ORDER BY updated_at, child_run_id LIMIT ?",
+                "SELECT run.* FROM agent_v2_child_runs AS run "
+                "WHERE run.project_id = ? "
+                "AND run.status IN ('succeeded', 'failed', 'cancelled', 'outcome_unknown') "
+                "AND EXISTS ("
+                "  SELECT 1 FROM agent_v2_interactions AS i "
+                "  WHERE i.project_id = run.project_id "
+                "    AND i.turn_id = run.parent_turn_id "
+                "    AND i.kind = 'child_wait' "
+                "    AND i.status = 'pending'"
+                ") "
+                "ORDER BY run.updated_at, run.child_run_id LIMIT ?",
                 (self.project_id, int(limit)),
             ).fetchall()
         unsettled: list[dict[str, Any]] = []
@@ -1091,7 +1148,7 @@ class AgentChildRunStoreMixin:
             )
             if interaction is None:
                 continue
-            if str(interaction.get("status") or "") in {"resolved", "canceled"}:
+            if str(interaction.get("status") or "") != "pending":
                 continue
             unsettled.append(item)
         return unsettled
@@ -1148,13 +1205,153 @@ class AgentChildRunStoreMixin:
             ).fetchall()
         return [self._child_run_row(row) for row in rows]
 
+    def list_session_child_runs(self, session_id: str, *, limit: int = 24) -> list[dict[str, Any]]:
+        """按项目 + 会话严格隔离列出子任务（最近创建在前），供 manage_subagents 使用。"""
+
+        safe_limit = max(1, min(int(limit or 24), 100))
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT r.* FROM agent_v2_child_runs AS r "
+                "JOIN agent_v2_turns AS t "
+                "  ON t.project_id = r.project_id AND t.id = r.parent_turn_id "
+                "WHERE r.project_id = ? AND t.session_id = ? "
+                "ORDER BY r.created_at DESC, r.child_run_id DESC LIMIT ?",
+                (self.project_id, str(session_id), safe_limit),
+            ).fetchall()
+        return [self._child_run_row(row) for row in rows]
+
+    def enqueue_child_message(
+        self,
+        child_run_id: str,
+        content: str,
+        *,
+        sender: str = "parent",
+    ) -> dict[str, Any]:
+        """原子写入子任务持久化收件箱（`options_json['inbox']`，上限 16 条 / 每条 <= 4,000 字）。"""
+
+        clean = str(content or "").strip()
+        if not clean:
+            raise ValueError("steering message content is required")
+        if len(clean) > 4_000:
+            raise ValueError("steering message content exceeds 4000 characters")
+        now = _store_host._now()
+        msg_id = f"cmsg_{uuid.uuid4().hex[:16]}"
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT status, options_json FROM agent_v2_child_runs "
+                "WHERE project_id = ? AND child_run_id = ?",
+                (self.project_id, str(child_run_id)),
+            ).fetchone()
+            if row is None:
+                raise KeyError("child run not found")
+            status = str(row["status"] or "")
+            if status not in {"planned", "running"}:
+                return {
+                    "status": "refused",
+                    "code": "child-not-active",
+                    "child_status": status,
+                    "reason": f"子任务当前不是活跃状态（{status}），不能注入运行中补充指令。",
+                }
+            options = _json(row["options_json"], {}) if "options_json" in row.keys() else {}
+            if not isinstance(options, dict):
+                options = {}
+            inbox = options.get("inbox")
+            inbox_list = list(inbox) if isinstance(inbox, list) else []
+            if len(inbox_list) >= 16:
+                return {
+                    "status": "refused",
+                    "code": "child-inbox-full",
+                    "child_status": status,
+                    "reason": "子任务收件箱已满（上限 16 条），请等待其消费或完成后续跑。",
+                }
+            entry = {
+                "id": msg_id,
+                "sender": str(sender or "parent")[:40],
+                "content": clean,
+                "created_at": now,
+                "consumed_at": "",
+            }
+            inbox_list.append(entry)
+            options["inbox"] = inbox_list
+            connection.execute(
+                "UPDATE agent_v2_child_runs SET options_json = ?, updated_at = ? "
+                "WHERE project_id = ? AND child_run_id = ?",
+                (
+                    json.dumps(options, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                    now,
+                    self.project_id,
+                    str(child_run_id),
+                ),
+            )
+            pending_count = sum(
+                1 for item in inbox_list if isinstance(item, Mapping) and not item.get("consumed_at")
+            )
+        return {
+            "status": "delivered",
+            "mode": "mid_run_steering",
+            "child_run_id": str(child_run_id),
+            "message_id": msg_id,
+            "child_status": status,
+            "pending_count": pending_count,
+        }
+
+    def consume_child_messages(self, child_run_id: str) -> list[dict[str, Any]]:
+        """原子消费子任务收件箱中尚未读取的补充指令（标 `consumed_at` 后只返回本次新消费列表）。"""
+
+        now = _store_host._now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT options_json FROM agent_v2_child_runs "
+                "WHERE project_id = ? AND child_run_id = ?",
+                (self.project_id, str(child_run_id)),
+            ).fetchone()
+            if row is None:
+                return []
+            options = _json(row["options_json"], {}) if "options_json" in row.keys() else {}
+            if not isinstance(options, dict):
+                return []
+            inbox = options.get("inbox")
+            if not isinstance(inbox, list) or not inbox:
+                return []
+            consumed: list[dict[str, Any]] = []
+            updated_inbox: list[Any] = []
+            changed = False
+            for item in inbox:
+                if not isinstance(item, Mapping):
+                    updated_inbox.append(item)
+                    continue
+                if not item.get("consumed_at"):
+                    updated = dict(item)
+                    updated["consumed_at"] = now
+                    updated_inbox.append(updated)
+                    consumed.append(updated)
+                    changed = True
+                else:
+                    updated_inbox.append(dict(item))
+            if not changed:
+                return []
+            options["inbox"] = updated_inbox
+            connection.execute(
+                "UPDATE agent_v2_child_runs SET options_json = ?, updated_at = ? "
+                "WHERE project_id = ? AND child_run_id = ?",
+                (
+                    json.dumps(options, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                    now,
+                    self.project_id,
+                    str(child_run_id),
+                ),
+            )
+            return consumed
+
     def reserved_child_budget(self, parent_task_id: str) -> float:
-        """这个父任务已经预留出去的子任务额度（孩子不各自拿一份完整额度）。"""
+        """这个父任务当前活跃（未终态）子任务预留出去的额度（孩子不各自拿一份完整额度）。"""
 
         with self._lock, self._connect() as connection:
             row = connection.execute(
                 "SELECT COALESCE(SUM(budget_reserved), 0) FROM agent_v2_child_runs "
-                "WHERE project_id = ? AND parent_task_id = ?",
+                "WHERE project_id = ? AND parent_task_id = ? AND status IN ('planned', 'running')",
                 (self.project_id, str(parent_task_id)),
             ).fetchone()
         return float(row[0] or 0.0)

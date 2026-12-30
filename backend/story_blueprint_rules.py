@@ -57,6 +57,18 @@ SCENE_BEAT_KIND_LABELS = {
     "reveal": "信息投喂",
     "hook": "章末钩子",
 }
+CONTINUITY_TRANSITION_MODES = ("direct", "time_skip", "pov_shift", "flashback", "parallel")
+CONTINUITY_TRANSITION_MODE_LABELS = {
+    "direct": "直接承接",
+    "time_skip": "时间跳跃",
+    "pov_shift": "视角切换",
+    "flashback": "插叙回溯",
+    "parallel": "支线并行",
+}
+CONTINUITY_LIST_MAX = 16
+CONTINUITY_ITEM_MAX = 400
+CONTINUITY_FIELD_MAX = 500
+CONTINUITY_NOTE_MAX = 600
 CONTENT_BYTES_MAX = 256 * 1024
 PROPOSAL_BYTES_MAX = 30_000
 BLUEPRINT_SCHEMA_VERSION = 1
@@ -462,6 +474,140 @@ def normalize_scene_beats(raw: Any) -> list[dict[str, Any]]:
     return beats
 
 
+def _continuity_text(raw: Any, field: str, *, limit: int = CONTINUITY_FIELD_MAX) -> str:
+    return _text(raw, field, limit=limit).strip()
+
+
+def _continuity_list(raw: Any, field: str) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise BlueprintValidationError("continuity_invalid", f"{field} 必须是数组。")
+    if len(raw) > CONTINUITY_LIST_MAX:
+        raise BlueprintValidationError("field_too_long", f"{field} 最多 {CONTINUITY_LIST_MAX} 项。")
+    items: list[str] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, str):
+            raise BlueprintValidationError("continuity_invalid", f"{field}[{index}] 必须是字符串。")
+        clean = item.strip()
+        if not clean:
+            continue
+        if len(clean) > CONTINUITY_ITEM_MAX:
+            raise BlueprintValidationError(
+                "field_too_long", f"{field}[{index}] 超出长度预算（≤{CONTINUITY_ITEM_MAX}）。"
+            )
+        items.append(clean)
+    return items
+
+
+def _continuity_optional_id(raw: Any, field: str) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise BlueprintValidationError("continuity_invalid", f"{field} 必须是字符串。")
+    clean = raw.strip()
+    if not clean:
+        return None
+    if "\x00" in clean:
+        raise BlueprintValidationError("continuity_invalid", f"{field} 含非法字符。")
+    if len(clean) > SCOPE_ID_MAX:
+        raise BlueprintValidationError("field_too_long", f"{field} 超出长度预算（≤{SCOPE_ID_MAX}）。")
+    return clean
+
+
+def _normalize_continuity_state(
+    raw: Any, field: str, *, include_hook: bool = False
+) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise BlueprintValidationError("continuity_invalid", f"{field} 必须是对象。")
+    state: dict[str, Any] = {
+        "time_anchor": _continuity_text(raw.get("time_anchor"), f"{field}.time_anchor"),
+        "location": _continuity_text(raw.get("location"), f"{field}.location"),
+        "pov_knowledge": _continuity_list(raw.get("pov_knowledge"), f"{field}.pov_knowledge"),
+        "open_threads": _continuity_list(raw.get("open_threads"), f"{field}.open_threads"),
+        "emotional_state": _continuity_text(raw.get("emotional_state"), f"{field}.emotional_state"),
+    }
+    if include_hook:
+        state["hook"] = _continuity_text(raw.get("hook"), f"{field}.hook")
+    has_content = any(bool(value) for value in state.values())
+    return state if has_content else {}
+
+
+def normalize_chapter_continuity(raw: Any) -> dict[str, Any]:
+    """Validate and normalize optional chapter continuity shape.
+
+    Returns ``{}`` when all fields are empty/blank, ``transition_mode`` is
+    ``"direct"``, and no ``inherits_from`` pointers are set so legacy blueprints
+    keep their exact canonical hash.
+    """
+
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise BlueprintValidationError("continuity_invalid", "跨章承接字段必须是对象。")
+
+    raw_mode = raw.get("transition_mode")
+    if raw_mode is None or (isinstance(raw_mode, str) and not raw_mode.strip()):
+        transition_mode = "direct"
+    elif isinstance(raw_mode, str):
+        transition_mode = raw_mode.strip().lower()
+    else:
+        raise BlueprintValidationError("continuity_invalid", "transition_mode 必须是字符串。")
+    if transition_mode not in CONTINUITY_TRANSITION_MODES:
+        raise BlueprintValidationError("continuity_invalid", "不支持的过渡方式选项。")
+
+    transition_note = _continuity_text(
+        raw.get("transition_note"), "continuity.transition_note", limit=CONTINUITY_NOTE_MAX
+    )
+    entry_state = _normalize_continuity_state(raw.get("entry_state"), "continuity.entry_state")
+    exit_state = _normalize_continuity_state(
+        raw.get("exit_state"), "continuity.exit_state", include_hook=True
+    )
+
+    raw_inherits = raw.get("inherits_from")
+    inherits_from: dict[str, str | None] = {}
+    if raw_inherits is not None:
+        if not isinstance(raw_inherits, Mapping):
+            raise BlueprintValidationError("continuity_invalid", "continuity.inherits_from 必须是对象。")
+        parsed_inherits = {
+            "chapter_id": _continuity_optional_id(
+                raw_inherits.get("chapter_id"), "continuity.inherits_from.chapter_id"
+            ),
+            "blueprint_revision_id": _continuity_optional_id(
+                raw_inherits.get("blueprint_revision_id"),
+                "continuity.inherits_from.blueprint_revision_id",
+            ),
+            "settlement_id": _continuity_optional_id(
+                raw_inherits.get("settlement_id"), "continuity.inherits_from.settlement_id"
+            ),
+        }
+        if any(value is not None for value in parsed_inherits.values()):
+            inherits_from = parsed_inherits
+
+    if (
+        not entry_state
+        and not exit_state
+        and not inherits_from
+        and transition_mode == "direct"
+        and not transition_note
+    ):
+        return {}
+
+    result: dict[str, Any] = {
+        "transition_mode": transition_mode,
+        "transition_note": transition_note,
+    }
+    if entry_state:
+        result["entry_state"] = entry_state
+    if exit_state:
+        result["exit_state"] = exit_state
+    if inherits_from:
+        result["inherits_from"] = inherits_from
+    return result
+
+
 def normalize_chapter_content(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     if raw is None:
         raise BlueprintValidationError("content_required", "章节蓝图内容不能为空。")
@@ -498,6 +644,10 @@ def normalize_chapter_content(raw: Mapping[str, Any] | None) -> dict[str, Any]:
         content["summary"] = summary
     if raw.get("scene_beats") is not None:
         content["scene_beats"] = normalize_scene_beats(raw.get("scene_beats"))
+    if raw.get("continuity") is not None:
+        continuity = normalize_chapter_continuity(raw.get("continuity"))
+        if continuity:
+            content["continuity"] = continuity
     if raw.get("style_override") is not None:
         override = normalize_chapter_style_override(raw.get("style_override"))
         if override:
@@ -636,6 +786,13 @@ def chapter_blueprint_projection(
             content["scene_beats"] = normalize_scene_beats(blueprint.get("scene_beats"))
         except BlueprintValidationError as exc:
             diagnostics.append({"code": "invalid_scene_beats", "detail": exc.message})
+    if blueprint.get("continuity") is not None:
+        try:
+            continuity = normalize_chapter_continuity(blueprint.get("continuity"))
+            if continuity:
+                content["continuity"] = continuity
+        except BlueprintValidationError as exc:
+            diagnostics.append({"code": "invalid_continuity", "detail": exc.message})
     return content, diagnostics
 
 
@@ -663,6 +820,10 @@ def chapter_contract_patch(content: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "scene_beats" in content:
         blueprint_block["scene_beats"] = [dict(beat) for beat in content.get("scene_beats", [])]
+    if "continuity" in content and content.get("continuity"):
+        continuity = normalize_chapter_continuity(content.get("continuity"))
+        if continuity:
+            blueprint_block["continuity"] = continuity
     patch: dict[str, Any] = {
         "goals": [dict(goal) for goal in content.get("goals", [])],
         "blueprint": blueprint_block,

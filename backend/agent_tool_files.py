@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from fnmatch import fnmatch
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .agent_skills import project_skill_roots
 from .agent_tool_contracts import AgentToolContext
+from .agent_tool_outcomes import ToolCancelled
 from .agent_tool_schemas import (
     ApplyPatchArgs,
     ListDirectoryArgs,
@@ -28,6 +30,8 @@ from .story_write_coordinator import (
     preflight_rule_document_write,
 )
 
+
+_MAX_SEARCH_FILES = 5_000
 
 ChapterVerdict = Callable[[AgentToolContext, Mapping[str, Any], str], dict[str, Any] | None]
 HashText = Callable[[str], str]
@@ -172,7 +176,12 @@ async def list_directory(
         if chapter is not None and chapter_verdict(ctx, active, str(chapter["id"])) is not None:
             raise StoryStateError(f"workspace path not found: {workspace_path_text(args.path)}")
     target, display = workspace_path(ctx, args.path, must_exist=True, directory=True)
-    candidates = target.rglob("*") if args.recursive else target.iterdir()
+
+    def _scan_dir() -> list[Path]:
+        candidates = target.rglob("*") if args.recursive else target.iterdir()
+        return sorted(candidates, key=lambda item: item.as_posix().casefold())
+
+    sorted_candidates = await asyncio.to_thread(_scan_dir)
     entries: list[dict[str, Any]] = []
     truncated = False
     hidden_roots = hidden_skill_roots(ctx)
@@ -180,7 +189,7 @@ async def list_directory(
     hidden_skill_entries = 0
     hidden_project_text_entries = 0
     withheld_chapters: list[dict[str, Any]] = []
-    for candidate in sorted(candidates, key=lambda item: item.as_posix().casefold()):
+    for candidate in sorted_candidates:
         try:
             resolved, relative = workspace_path(ctx, str(candidate), must_exist=True)
             stat = resolved.stat()
@@ -285,7 +294,7 @@ async def read_document(
             "scope": active,
             "withheld": [blocked],
         }
-    extracted = extract_document(path, args)
+    extracted = await asyncio.to_thread(extract_document, path, args)
     content, content_truncated = bounded_text(
         agent_visible_story_rule_content(display, str(extracted.get("content") or "")), args.max_chars
     )
@@ -322,16 +331,26 @@ async def search_files(
             if blocked is not None:
                 gated[str(resolved)] = blocked
     query = args.query if args.case_sensitive else args.query.casefold()
-    candidates = [target] if target.is_file() else target.rglob("*")
+
+    def _collect_candidates() -> list[Path]:
+        iterable = [target] if target.is_file() else target.rglob("*")
+        return sorted(iterable, key=lambda item: item.as_posix().casefold())
+
+    sorted_candidates = await asyncio.to_thread(_collect_candidates)
     matches: list[dict[str, Any]] = []
     withheld: list[dict[str, Any]] = []
     files_scanned = 0
     truncated = False
     hidden_roots = hidden_project_text_paths(ctx)
     hidden_files = 0
-    for candidate in sorted(candidates, key=lambda item: item.as_posix().casefold()):
+    for candidate in sorted_candidates:
+        if ctx.is_cancelled is not None and ctx.is_cancelled():
+            raise ToolCancelled("The Agent run was cancelled during file search.")
         if not candidate.is_file() or not fnmatch(candidate.name, args.pattern):
             continue
+        if files_scanned >= _MAX_SEARCH_FILES:
+            truncated = True
+            break
         try:
             resolved, relative = workspace_path(ctx, str(candidate), must_exist=True, directory=False)
             if is_inside_hidden_path(resolved, hidden_roots):
@@ -340,9 +359,16 @@ async def search_files(
             if str(resolved.resolve()) in gated:
                 withheld.append(gated[str(resolved.resolve())])
                 continue
-            if resolved.stat().st_size > 1_000_000:
+
+            def _read_bounded_file(file_path: Path = resolved) -> str | None:
+                if file_path.stat().st_size > 1_000_000:
+                    return None
+                return read_utf8_file(file_path)
+
+            raw_text = await asyncio.to_thread(_read_bounded_file)
+            if raw_text is None:
                 continue
-            text = agent_visible_story_rule_content(relative, read_utf8_file(resolved))
+            text = agent_visible_story_rule_content(relative, raw_text)
         except (OSError, StoryStateError):
             continue
         files_scanned += 1
@@ -454,7 +480,7 @@ async def write_file(
             "message": "文件已按作者批准的工具调用写入工作区。",
         }
 
-    current = read_utf8_file(path) if path.exists() else ""
+    current = await asyncio.to_thread(read_utf8_file, path) if path.exists() else ""
     before_hash = sha256_text(current) if path.exists() else None
     if path.exists() and args.expected_hash is None:
         raise StoryStateError("an expected file hash is required for approved writes")
@@ -570,7 +596,7 @@ async def apply_patch(
             "story_commit": replay.get("story_commit"),
             "message": "补丁已按作者批准的工具调用原子写入工作区。",
         }
-    current = read_utf8_file(path)
+    current = await asyncio.to_thread(read_utf8_file, path)
     before_hash = sha256_text(current)
     if args.expected_hash != before_hash:
         raise StoryStateError("file changed since it was read (hash mismatch)")

@@ -215,28 +215,6 @@ def test_deleting_requires_an_archived_finished_session_and_cascades_history(tmp
     with _db(tmp_path) as connection:
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("UPDATE agent_v2_turns SET status = 'completed' WHERE id = 'turn-live'")
-        connection.execute(
-            """INSERT INTO agent_v2_tasks (
-                task_id, project_id, request_id, request_hash, created_at, updated_at
-            ) VALUES ('task-delete', 'alpha', 'req-task-delete', 'hash', ?, ?)""",
-            (_iso(), _iso()),
-        )
-        connection.execute(
-            """INSERT INTO agent_v2_task_summaries (
-                summary_id, project_id, task_id, content_text, source_turn_id,
-                request_id, request_hash, created_at, updated_at
-            ) VALUES ('summary-delete', 'alpha', 'task-delete', '候选内容', 'turn-live',
-                     'req-summary-delete', 'hash', ?, ?)""",
-            (_iso(), _iso()),
-        )
-        connection.execute(
-            """INSERT INTO agent_v2_task_decisions (
-                decision_id, project_id, task_id, content_text, source_turn_id,
-                request_id, request_hash, created_at, updated_at
-            ) VALUES ('decision-delete', 'alpha', 'task-delete', '审阅结论', 'turn-live',
-                     'req-decision-delete', 'hash', ?, ?)""",
-            (_iso(), _iso()),
-        )
     current = store.get_session(session["id"])
     archived = store.update_session_metadata(
         session["id"], archived=True, expected_updated_at=current["updated_at"]
@@ -251,15 +229,6 @@ def test_deleting_requires_an_archived_finished_session_and_cascades_history(tmp
         assert connection.execute(
             "SELECT COUNT(*) FROM agent_v2_turns WHERE session_id = ?", (session["id"],)
         ).fetchone()[0] == 0
-        assert connection.execute(
-            "SELECT COUNT(*) FROM agent_v2_task_summaries WHERE summary_id = 'summary-delete'"
-        ).fetchone()[0] == 0
-        assert connection.execute(
-            "SELECT COUNT(*) FROM agent_v2_task_decisions WHERE decision_id = 'decision-delete'"
-        ).fetchone()[0] == 0
-        assert connection.execute(
-            "SELECT COUNT(*) FROM agent_v2_tasks WHERE task_id = 'task-delete'"
-        ).fetchone()[0] == 1
 
 
 def test_deleting_never_cancels_a_live_turn(tmp_path):
@@ -620,7 +589,8 @@ def test_the_http_session_page_carries_attention_for_every_row(client):
     # 新字段不带走任何 provider 侧的东西：这一页仍然是那份白名单投影。
     assert set(rows["在跑的"]) <= {
         "id", "project_id", "agent_id", "chapter_id", "title", "context",
-        "authorization_mode", "created_at", "updated_at", "archived", "attention",
+        "authorization_mode", "team_collaboration_enabled", "team_collaboration_source",
+        "created_at", "updated_at", "archived", "attention",
     }
 
 

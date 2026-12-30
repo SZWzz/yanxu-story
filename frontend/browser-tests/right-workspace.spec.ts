@@ -264,7 +264,7 @@ test.describe('Agent right workspace control', () => {
     const conversation = page.getByRole('region', { name: '当前任务对话' });
     const dock = page.getByRole('region', { name: '文稿工作区' });
     await conversation.getByRole('button', { name: '更多' }).click();
-    await page.getByRole('menuitem', { name: '多目标任务' }).click();
+    await page.getByRole('menuitem', { name: '项目故事记忆' }).click();
     const inspector = page.getByTestId('agent-inspector-rail');
     await expect(inspector).toBeVisible();
     await expect(dock).toBeHidden();
@@ -281,7 +281,7 @@ test.describe('Agent right workspace control', () => {
     await conversation.getByRole('button', { name: '打开文稿' }).click();
     await expect(dock).toBeVisible();
     await conversation.getByRole('button', { name: '更多' }).click();
-    await page.getByRole('menuitem', { name: '多目标任务' }).click();
+    await page.getByRole('menuitem', { name: '项目故事记忆' }).click();
     await expect(inspector).toBeVisible();
     await expect(dock).toBeHidden();
     await conversation.getByRole('button', { name: '打开文稿' }).click();

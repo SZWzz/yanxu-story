@@ -420,7 +420,8 @@ class EventProjector:
     def _suspension(self, event: ToolExecutionEnd, details: Mapping[str, Any]) -> list[HarnessEvent]:
         metadata = dict(details.get(SUSPEND_KEY) or {})
         args = dict(metadata.get("args") or {}) if isinstance(metadata.get("args"), Mapping) else {}
-        if str(metadata.get("kind") or "") == "approval":
+        kind = str(metadata.get("kind") or "")
+        if kind == "approval":
             return [
                 HarnessEvent(
                     "approval_required",
@@ -436,9 +437,10 @@ class EventProjector:
                     },
                 )
             ]
+        event_type = "child_wait_registered" if kind == "child_wait" else "user_question_required"
         return [
             HarnessEvent(
-                "user_question_required",
+                event_type,
                 "waiting_user",
                 {
                     "calls": [

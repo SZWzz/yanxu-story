@@ -90,7 +90,16 @@ def bounded_changes(changes: Any, *, entity_kind: str | None = None) -> dict[str
         raise StoryStateError("material changes must be an object")
     unknown = sorted({str(key) for key in changes} - set(ALLOWED_CHANGE_KEYS))
     if unknown:
-        raise StoryStateError(f"material_change_unsupported_field: {unknown[0]}")
+        allowed = ", ".join(ALLOWED_CHANGE_KEYS)
+        if any(key.startswith("builtin:") for key in unknown):
+            raise StoryStateError(
+                f"material_change_unsupported_field: {unknown[0]}; "
+                f"place builtin:* fields inside changes.profile (allowed top-level keys: {allowed})"
+            )
+        raise StoryStateError(
+            f"material_change_unsupported_field: {unknown[0]}; "
+            f"allowed top-level keys: {allowed}"
+        )
     bounded: dict[str, Any] = {}
     for key in ("name", "summary"):
         if key not in changes or changes[key] is None:

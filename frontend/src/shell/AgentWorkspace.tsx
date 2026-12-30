@@ -9,6 +9,11 @@ import { Timeline } from '../features/agent/Timeline';
 import { PlanPanel } from '../features/agent/plan/PlanPanel';
 import { GoalPanel } from '../features/agent/GoalPanel';
 import { GoalBar } from '../features/agent/GoalBar';
+import {
+  TeamCollaborationButton,
+  TeamCollaborationPanel,
+  type TeamCollaborationHeaderState,
+} from '../features/agent/TeamCollaborationPanel';
 import { CapabilityGate } from '../components/licensing/CapabilityNotice';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/Button';
@@ -16,6 +21,7 @@ import { WorkspaceTabBar, type WorkspaceTab } from '../components/ui/WorkspaceTa
 import { Group, MoreHoriz, SidebarExpand } from 'iconoir-react';
 import { useAgentStore } from '../state/agent';
 import type { AgentContextSelection } from '../state/agent';
+import { useChildInspectorStore } from '../state/childInspector';
 import { AGENT_WORKFLOW_PRESETS } from '../features/agent/workflowPresets';
 import type { AgentWorkflowPreset } from '../features/agent/workflowPresets';
 import { useArtifactsStore } from '../state/artifacts';
@@ -27,6 +33,7 @@ import { fetchStoryChapter } from '../services/story';
 import { previewAgentContext } from '../services/agent';
 import { isPluginSection, type WorkspaceSection } from '../domain/workspace';
 import { PluginPageHost } from '../features/plugins/PluginPageHost';
+import { AgentInspectorRail } from './AgentInspectorRail';
 import { LazyFeatureLoading, LazyFeatureRegion } from './LazyFeatureRegion';
 
 type DeferredStoryNavigationStore = {
@@ -146,18 +153,6 @@ function createLazyDeliveryPanel() {
   })));
 }
 
-function createLazyTaskContextPanel() {
-  return lazy(() => import('../features/agent/TaskContextPanel').then(({ TaskContextPanel }) => ({
-    default: TaskContextPanel,
-  })));
-}
-
-function createLazyMemoryPanel() {
-  return lazy(() => import('../features/story/MemoryPanel').then(({ MemoryPanel }) => ({
-    default: MemoryPanel,
-  })));
-}
-
 const InitialSimulationStageWorkspace = lazy(() =>
   import('../features/simulation/SimulationStageWorkspace').then(({ SimulationStageWorkspace }) => ({
     default: SimulationStageWorkspace,
@@ -185,8 +180,6 @@ const InitialAgentsWorkspace = lazy(() =>
 const InitialStoryPanel = createLazyStoryPanel();
 const InitialBlueprintWorkspace = createLazyBlueprintWorkspace();
 const InitialDeliveryPanel = createLazyDeliveryPanel();
-const InitialTaskContextPanel = createLazyTaskContextPanel();
-const InitialMemoryPanel = createLazyMemoryPanel();
 
 function WorkflowStarterIcon({ workflow }: { workflow: AgentWorkflowPreset['id'] }) {
   const iconClassName = 'size-[18px]';
@@ -340,27 +333,25 @@ export function AgentWorkspace({
   onRequireProject?: () => boolean;
 }) {
   const loadArtifacts = useArtifactsStore((state) => state.load);
-  const [taskContextOpen, setTaskContextOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
-  const [taskContextMounted, setTaskContextMounted] = useState(false);
+  const [teamCollabOpen, setTeamCollabOpen] = useState(false);
+  const [teamCollabState, setTeamCollabState] = useState<TeamCollaborationHeaderState | null>(null);
+  const selectedChild = useChildInspectorStore((state) => state.selected);
+  const closeChild = useChildInspectorStore((state) => state.closeChild);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [memoryMounted, setMemoryMounted] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const prevDocumentsOpenRef = useRef(documentsOpen);
   const closeInspectors = () => {
     setMemoryOpen(false);
-    setTaskContextOpen(false);
     setDiagnosticsOpen(false);
+    closeChild();
   };
-  const openInspectorFromMore = (which: 'taskContext' | 'memory' | 'diagnostics') => {
+  const openInspectorFromMore = (which: 'memory' | 'diagnostics') => {
     // The document dock and an inspector cannot own the right column at once.
     // More-menu entries still replace an open dock by the normal dock action.
     if (documentsOpen) onCloseDocuments?.();
-    if (which === 'taskContext') {
-      const next = !taskContextOpen;
-      closeInspectors();
-      setTaskContextMounted(true);
-      setTaskContextOpen(next);
-    } else if (which === 'memory') {
+    if (which === 'memory') {
       const next = !memoryOpen;
       closeInspectors();
       setMemoryMounted(true);
@@ -384,14 +375,26 @@ export function AgentWorkspace({
     }
   };
   useEffect(() => {
-    if (documentsOpen) {
-      // The side left-nav/command palette can also open the real dock. Keep
-      // inspectors mutually exclusive with that dock, not just with this state.
+    if (documentsOpen && !prevDocumentsOpenRef.current) {
+      // Keep inspectors mutually exclusive with the document dock.
       setMemoryOpen(false);
-      setTaskContextOpen(false);
       setDiagnosticsOpen(false);
+      closeChild();
     }
-  }, [documentsOpen]);
+    prevDocumentsOpenRef.current = documentsOpen;
+  }, [documentsOpen, closeChild]);
+  useEffect(() => {
+    if (selectedChild && selectedChild.projectId === projectId && selectedChild.sessionId === sessionId) {
+      setMemoryOpen(false);
+      setDiagnosticsOpen(false);
+      if (prevDocumentsOpenRef.current) onCloseDocuments?.();
+    }
+  }, [selectedChild, projectId, sessionId, onCloseDocuments]);
+  useEffect(() => {
+    return () => {
+      closeChild();
+    };
+  }, [projectId, sessionId, closeChild]);
   const [moreOpen, setMoreOpen] = useState(false);
   /** 正在"点一下就跑"的起步卡片；同一时刻只允许一张，避免连点建出两条对话。 */
   const [startingWorkflow, setStartingWorkflow] = useState<string | null>(null);
@@ -489,6 +492,29 @@ export function AgentWorkspace({
       );
     });
   }, [projectId, sessionId, starterPending]);
+
+  const teamCollabPanelId = useId();
+  const teamCollabTriggerRef = useRef<HTMLButtonElement>(null);
+  const teamCollabContainerRef = useRef<HTMLDivElement>(null);
+  const closeTeamCollab = useCallback((returnFocus = false) => {
+    setTeamCollabOpen(false);
+    if (returnFocus) teamCollabTriggerRef.current?.focus();
+  }, []);
+  useEffect(() => {
+    if (!sessionId || groupChatRoom) setTeamCollabOpen(false);
+  }, [groupChatRoom, sessionId]);
+  useEffect(() => {
+    if (!teamCollabOpen) return;
+    const outside = (e: PointerEvent) => {
+      if (e.target instanceof Node && !teamCollabContainerRef.current?.contains(e.target)) setTeamCollabOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeTeamCollab(true); }
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', onKey); };
+  }, [closeTeamCollab, teamCollabOpen]);
 
   const moreMenuId = useId();
   const moreMenuRef = useRef<HTMLDivElement>(null);
@@ -686,9 +712,8 @@ export function AgentWorkspace({
           {config.codeStaleDetail || '后端代码在服务启动之后改过；当前界面跑的不是最新代码，重启服务后才生效。'}
         </p>
       ) : null}
-      {/* 页头（Figma 101/102）：只有任务名（有任务时）与两个动作 —— 文稿 / 更多。
-          应用名、项目 id、「多目标任务」都从这一行拿掉：前两个是轨道那一格的读数，
-          第三个收进「更多」。
+      {/* 页头（Figma 101/102）：只有任务名（有任务时）与动作 —— 团队协作 / 文稿 / 更多。
+          应用名、项目 id 都从这一行拿掉：它们属于轨道那一格的读数。
           Figma 204/205 的中栏里没有这一行（那两帧只有左栏＋中栏，中栏自带页头），
           所以工作面不画它：文稿入口在轨道那一格，交付/故事资料不需要它。 */}
       {(workspaceSection === 'task' || groupChatRoom) ? (
@@ -702,20 +727,33 @@ export function AgentWorkspace({
           actions={
             <>
               {sessionId && !groupChatRoom ? (
-                <Button
-                  variant="quiet"
-                  size="xs"
-                  className={cn('size-7 shrink-0 rounded-control p-0', goalOpen && 'bg-accent-tint text-accent-ink')}
-                  aria-label={goalOpen ? '收起长目标模式' : '长目标模式'}
-                  title={goalOpen ? '收起长目标模式' : '长目标模式：为跨轮次创作设定可追踪的完成目标'}
-                  aria-pressed={goalOpen}
-                  onClick={() => setGoalOpen((open) => !open)}
-                >
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
-                    <circle cx="12" cy="12" r="8" />
-                    <circle cx="12" cy="12" r="3" />
-                  </svg>
-                </Button>
+                <div className="relative" ref={teamCollabContainerRef}>
+                  <TeamCollaborationButton
+                    sessionId={sessionId} open={teamCollabOpen} controlsId={teamCollabPanelId}
+                    triggerRef={teamCollabTriggerRef} override={teamCollabState}
+                    onToggle={() => { setMoreOpen(false); setTeamCollabOpen((open) => !open); }}
+                  />
+                  {teamCollabOpen ? (
+                    <TeamCollaborationPanel
+                      id={teamCollabPanelId} projectId={projectId} sessionId={sessionId}
+                      onClose={() => closeTeamCollab(true)}
+                      onSnapshot={(snap) => setTeamCollabState((prev) => {
+                        const next = {
+                          sessionId: snap.session_id,
+                          enabled: snap.enabled,
+                          source: snap.source,
+                          activeCount: snap.counts.active,
+                        };
+                        return prev?.sessionId === next.sessionId
+                          && prev.enabled === next.enabled
+                          && prev.source === next.source
+                          && prev.activeCount === next.activeCount
+                          ? prev
+                          : next;
+                      })}
+                    />
+                  ) : null}
+                </div>
               ) : null}
               <Button
                 variant="quiet"
@@ -741,10 +779,11 @@ export function AgentWorkspace({
                   aria-expanded={moreOpen}
                   aria-haspopup="menu"
                   aria-controls={moreOpen ? moreMenuId : undefined}
-                  onClick={() => { moreOpenAtEnd.current = false; setMoreOpen((open) => !open); }}
+                  onClick={() => { setTeamCollabOpen(false); moreOpenAtEnd.current = false; setMoreOpen((open) => !open); }}
                   onKeyDown={(event) => {
                     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
                     event.preventDefault();
+                    setTeamCollabOpen(false);
                     moreOpenAtEnd.current = event.key === 'ArrowUp';
                     setMoreOpen(true);
                   }}
@@ -775,32 +814,22 @@ export function AgentWorkspace({
                     }}
                     className="absolute top-8 right-0 z-30 w-56 rounded-control border border-line bg-surface p-1 shadow-overlay"
                   >
-                    <p className="px-2 pt-1 pb-0.5 text-meta font-medium text-ink-3">进阶任务编排</p>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      aria-label={taskContextOpen ? '收起多目标任务' : '多目标任务'}
-                      aria-pressed={taskContextOpen}
-                      onClick={() => { openInspectorFromMore('taskContext'); closeMore(); }}
-                      className="flex w-full flex-col rounded-control px-2 py-1 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
-                    >
-                      <span>{taskContextOpen ? '收起多目标任务' : '多目标任务'}</span>
-                      <span className="text-meta text-ink-3">拆分并追踪跨章节批次任务</span>
-                    </button>
                     {sessionId ? (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        aria-label={diagnosticsOpen ? '收起技术诊断' : '技术诊断'}
-                        aria-pressed={diagnosticsOpen}
-                        onClick={() => { openInspectorFromMore('diagnostics'); closeMore(); }}
-                        className="flex w-full flex-col rounded-control px-2 py-1 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
-                      >
-                        <span>{diagnosticsOpen ? '收起技术诊断' : '技术诊断'}</span>
-                        <span className="text-meta text-ink-3">查看当前会话运行状态与错误</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          aria-label={diagnosticsOpen ? '收起技术诊断' : '技术诊断'}
+                          aria-pressed={diagnosticsOpen}
+                          onClick={() => { openInspectorFromMore('diagnostics'); closeMore(); }}
+                          className="flex w-full flex-col rounded-control px-2 py-1 text-left text-ui text-ink-2 hover:bg-hover hover:text-ink"
+                        >
+                          <span>{diagnosticsOpen ? '收起技术诊断' : '技术诊断'}</span>
+                          <span className="text-meta text-ink-3">查看当前会话运行状态与错误</span>
+                        </button>
+                        <div role="separator" className="my-1 border-t border-line-soft" />
+                      </>
                     ) : null}
-                    <div role="separator" className="my-1 border-t border-line-soft" />
                     <button
                       type="button"
                       role="menuitem"
@@ -1026,43 +1055,14 @@ export function AgentWorkspace({
           />
         </Suspense>
       ) : null}
-      {workspaceSection === 'task' && !groupChatRoom && ((memoryMounted && memoryOpen) || (taskContextMounted && taskContextOpen)) ? (
-        <aside
-          aria-label="任务检查栏"
-          data-testid="agent-inspector-rail"
-          className="flex max-h-[45%] shrink-0 flex-col gap-3 overflow-y-auto border-l border-line bg-page p-3 lg:max-h-none lg:w-80"
-        >
-          {memoryMounted && memoryOpen ? (
-            <div className="rounded-card border border-line bg-surface p-3">
-              <div className="mb-2 flex items-center justify-between border-b border-line-soft pb-2">
-                <div className="min-w-0">
-                  <h2 className="text-ui font-semibold text-ink">项目故事记忆</h2>
-                  <p className="text-meta text-ink-3">全书通用偏好、约定与设定记忆</p>
-                </div>
-                <Button size="xs" variant="quiet" onClick={() => setMemoryOpen(false)}>收起</Button>
-              </div>
-              <LazyFeatureRegion area="记忆" onReturn={() => setMemoryOpen(false)}>
-                <Suspense fallback={<LazyFeatureLoading area="记忆" onReturn={() => setMemoryOpen(false)} />}>
-                  <InitialMemoryPanel projectId={projectId} />
-                </Suspense>
-              </LazyFeatureRegion>
-            </div>
-          ) : null}
-          {taskContextMounted && taskContextOpen ? (
-            <div className="rounded-card border border-line bg-surface p-3">
-              <div className="mb-2 flex items-center justify-between border-b border-line-soft pb-2">
-                <h2 className="text-ui font-semibold text-ink">多目标任务</h2>
-                <Button size="xs" variant="quiet" onClick={() => setTaskContextOpen(false)}>收起</Button>
-              </div>
-              <LazyFeatureRegion area="多目标任务" onReturn={() => setTaskContextOpen(false)}>
-                <Suspense fallback={<LazyFeatureLoading area="多目标任务" onReturn={() => setTaskContextOpen(false)} />}>
-                  <InitialTaskContextPanel projectId={projectId} sessionId={sessionId} />
-                </Suspense>
-              </LazyFeatureRegion>
-            </div>
-          ) : null}
-        </aside>
-      ) : null}
+      <AgentInspectorRail
+        projectId={projectId}
+        sessionId={sessionId}
+        visible={workspaceSection === 'task' && !groupChatRoom}
+        memoryMounted={memoryMounted}
+        memoryOpen={memoryOpen}
+        onCloseMemory={() => setMemoryOpen(false)}
+      />
       </div>
     </section>
   );

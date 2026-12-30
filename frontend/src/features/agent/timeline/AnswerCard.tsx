@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import { cn } from '../../../lib/utils';
 import { Button } from '../../../components/ui/Button';
+import { InlineNotice } from '../../../components/ui/InlineNotice';
 import { renderPreview } from '../../../domain/preview';
 import { parseAppLink, type AppLinkTarget } from '../../../domain/appLinks';
 import { saveAnswerFeedback } from '../../../services/agent';
@@ -578,7 +579,9 @@ export function AnswerFooter({
       </div>
 
       {feedbackError || actionError ? (
-        <p role="alert" className="text-meta text-red">{feedbackError || actionError}</p>
+        <InlineNotice tone="error" role="alert" compact>
+          {feedbackError || actionError}
+        </InlineNotice>
       ) : null}
 
       {sources.length > 0 ? (

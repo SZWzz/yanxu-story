@@ -80,6 +80,7 @@ def test_run_bash_executes_the_parsed_argv_without_bash(tmp_path):
         store=StoryStateStore(tmp_path, project_id="alpha"),
         notes_root=root,
         workspace_root=root,
+        context_snapshot={"scope": "author"},
     )
     definition = build_story_tool_registry().get("run_bash")
     args = definition.args_model.model_validate({"command": "printf '%s' 'agent literal'"})
@@ -105,6 +106,7 @@ def test_run_bash_drains_pipes_without_retaining_unbounded_output(tmp_path):
         store=StoryStateStore(tmp_path, project_id="alpha"),
         notes_root=root,
         workspace_root=root,
+        context_snapshot={"scope": "author"},
     )
     definition = build_story_tool_registry().get("run_bash")
     args = definition.args_model.model_validate(

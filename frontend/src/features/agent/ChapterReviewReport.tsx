@@ -14,6 +14,7 @@ import {
   type StoryReviewFinding,
 } from '../../services/story';
 import { Button } from '../../components/ui/Button';
+import { InlineNotice } from '../../components/ui/InlineNotice';
 import { StatusPill } from '../../components/ui/StatusPill';
 import { DraftCandidateReview } from './DraftCandidateReview';
 import { useDocumentsStore, type EvidenceSelection } from '../../state/documents';
@@ -509,11 +510,18 @@ export function ChapterReviewBody({
   }
   if (loaded.state === 'failed') {
     return (
-      <Shell className="rounded-control border border-red/30 bg-surface px-3 py-2" data-testid="chapter-review-report">
-        <p role="alert" className="text-ui text-red">{loaded.message}</p>
-        <Button className="mt-2 min-h-11" size="sm" variant="quiet" onClick={() => setRetry((value) => value + 1)}>
-          重新读取审稿
-        </Button>
+      <Shell data-testid="chapter-review-report">
+        <InlineNotice
+          tone="error"
+          role="alert"
+          actions={
+            <Button size="xs" variant="secondary" onClick={() => setRetry((value) => value + 1)}>
+              重新读取审稿
+            </Button>
+          }
+        >
+          {loaded.message}
+        </InlineNotice>
       </Shell>
     );
   }
@@ -682,8 +690,7 @@ export function ChapterReviewBody({
 
   return (
     <Shell
-      className="min-w-0 rounded-control border border-line border-l-2 bg-surface px-3 py-2.5"
-      style={{ borderLeftColor: 'var(--color-accent)' }}
+      className="min-w-0 rounded-card border border-line bg-surface px-4 py-3"
       data-testid="chapter-review-report"
       data-review-run={projection.run.id}
     >
@@ -703,22 +710,22 @@ export function ChapterReviewBody({
         {projection.run.error_code ? <span className="ml-1 font-mono">（{projection.run.error_code}）</span> : null}
       </p>
 
-      {freshnessError ? <p className="mt-2 text-ui text-red" role="alert">{freshnessError}</p> : null}
+      {freshnessError ? <InlineNotice tone="error" role="alert" compact className="mt-2">{freshnessError}</InlineNotice> : null}
       {sourceDirty ? (
-        <p className="mt-2 rounded-control bg-orange-tint px-2 py-1.5 text-ui text-orange" role="status">
+        <InlineNotice tone="warning" role="status" compact className="mt-2">
           当前章节有未保存修改；保存后会重新核对报告。
-        </p>
+        </InlineNotice>
       ) : null}
       {sourceRevisionChanged ? (
-        <p className="mt-2 rounded-control bg-orange-tint px-2 py-1.5 text-ui text-orange" role="status">
+        <InlineNotice tone="warning" role="status" compact className="mt-2">
           章节版本已变化，正在重新核对报告。
-        </p>
+        </InlineNotice>
       ) : null}
 
       {report?.freshness.state === 'stale' ? (
-        <p className="mt-2 rounded-control bg-orange-tint px-2 py-1.5 text-ui text-orange" role="status">
+        <InlineNotice tone="warning" role="status" compact className="mt-2">
           章节版本已变化（{report.freshness.reason}）。这份旧报告仍可查看，但证据不定位到当前正文，修稿选择已锁定。
-        </p>
+        </InlineNotice>
       ) : null}
 
       {report?.goal_state === 'unconfigured' || report?.state === 'unconfigured' ? (

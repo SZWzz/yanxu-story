@@ -21,6 +21,7 @@ from ...agent_environment import (
     AgentEnvironment,
     build_agent_runtime_overlay,
     compose_soul_markdown,
+    filter_group_chat_harness_tools,
     list_configured_providers,
     normalize_context_policy,
     normalize_group_policy,
@@ -33,8 +34,10 @@ from ...agent_simulation_runner import GroupChatBusy, GroupChatConflict, Simulat
 from ...agent_simulations import simulation_store_for_runtime
 from ...group_chat_context import (
     build_readonly_project_snapshot,
+    compact_actor_messages,
     effective_group_chat_tools,
     format_roster_prompt,
+    has_read_permission,
 )
 from ...bootstrap.runtime import current_runtime
 from ...project_context import existing_context_for_runtime
@@ -49,6 +52,8 @@ from ...provider_credentials import (
     set_provider_profile,
 )
 from ...provider_openai import OpenAICompatibleProvider, agent_wire_headers
+
+_REAL_OPENAI_PROVIDER = OpenAICompatibleProvider
 from ...story_branch_sandbox import build_branch_context_manifest
 from ...story_simulation_convergence import build_convergence_draft, build_prose_writing_prompt
 from ...story_simulation_rules import (
@@ -220,6 +225,201 @@ def _effective_group_chat_reasoning_effort(
     return str(endpoint_effort or "none").strip().lower()
 
 
+def _is_context_overflow_error(exc: Exception) -> bool:
+    text = str(exc or "").lower()
+    return any(
+        token in text
+        for token in (
+            "provider_context_overflow",
+            "context_length_exceeded",
+            "maximum context length",
+            "prompt is too long",
+            "token limit",
+            "context window",
+        )
+    )
+
+
+def _is_unsupported_tools_error(detail: str) -> bool:
+    text = str(detail or "").lower()
+    return (
+        ("tool" in text or "function" in text)
+        and any(k in text for k in ("not support", "unsupported", "unknown field", "unrecognized", "invalid"))
+    )
+
+
+async def _run_group_chat_harness(
+    *,
+    project_id: str,
+    group_id: str,
+    member: SimulationCastMember,
+    story_store: Any,
+    notes_root: Path,
+    system_prompt: str,
+    wire_messages: list[dict[str, str]],
+    effective_tools: list[str],
+    endpoint: Mapping[str, Any],
+    effective_max_tokens: int | None,
+    max_turns: int,
+    viewer_entity_id: str,
+    chapter_id: str,
+    memory_write_mode: str,
+    custom_stream_fn: Any = None,
+    on_progress: Any = None,
+) -> dict[str, Any] | None:
+    """Run a strictly narrowed ``CoreHarness`` tool loop for authorized group-chat members.
+
+    Returns ``None`` when no safe read/propose tools remain after filtering so
+    callers fall back to the lightweight multi-turn text path.
+    """
+    from ...agent_runtime.provider import OpenAICompatStreamFn
+    from ...agent_runtime.runner import CoreHarness
+    from ...agent_tool_contracts import AgentToolContext
+    from ...agent_tools import build_story_tool_registry
+    from yanxu_harness.core.types import Model
+
+    registry = build_story_tool_registry()
+    safe_tools = filter_group_chat_harness_tools(registry, effective_tools)
+    if not safe_tools:
+        return None
+
+    scope_kind = "pov" if viewer_entity_id else "author"
+    context_snapshot: dict[str, Any] = {
+        "scope": scope_kind,
+        "knowledge_mode": scope_kind,
+        "viewer_entity_id": viewer_entity_id,
+        "chapter_id": chapter_id,
+        "_custom_agent_id": member.actor_id,
+        "_agent_memory_write_mode": memory_write_mode,
+        "_agent_env_root": str(notes_root),
+    }
+    tool_ctx = AgentToolContext(
+        project_id=project_id,
+        session_id=group_id or f"gc_{project_id}",
+        turn_id=f"gc_turn_{int(time.time() * 1000)}_{member.actor_id}",
+        run_id=f"gc_run_{member.actor_id}",
+        attempt_id=f"gc_att_{member.actor_id}",
+        store=story_store,
+        notes_root=notes_root,
+        context_snapshot=context_snapshot,
+        allowed_tool_names=safe_tools,
+        available_tool_names=safe_tools,
+        # Safe read + reviewable propose tools only (zero mutate/author_action/workspace/MCP).
+        authorization_mode="auto",
+        authorization_mode_ceiling="auto",
+        model_provider=str(endpoint.get("provider") or ""),
+        model_id=str(endpoint.get("model") or ""),
+        model_context_window=(
+            int(endpoint["context_window"])
+            if isinstance(endpoint.get("context_window"), int) and endpoint["context_window"] > 0
+            else None
+        ),
+    )
+
+    if callable(custom_stream_fn):
+        base_stream_fn = custom_stream_fn
+    else:
+        base_stream_fn = OpenAICompatStreamFn(
+            base_url=str(endpoint.get("base_url") or ""),
+            provider=str(endpoint.get("provider") or "openai-compatible"),
+            endpoint_kind=str(endpoint.get("endpoint_kind") or "") or None,
+            model_name=str(endpoint.get("model") or ""),
+            api_key=str(endpoint.get("api_key") or ""),
+            timeout_seconds=float(endpoint.get("timeout_seconds") or 90.0),
+            header_builder=lambda _payload: agent_wire_headers(
+                str(endpoint.get("provider") or ""),
+                group_id,
+                project_id,
+            ),
+            session_id=group_id,
+            temperature=endpoint.get("temperature"),
+            top_p=endpoint.get("top_p"),
+            reasoning_effort_override=(
+                str(endpoint.get("reasoning_effort"))
+                if endpoint.get("reasoning_effort")
+                else None
+            ),
+        )
+
+    model_requests_used = 0
+    tool_calls_count = 0
+
+    def _counting_stream_fn(model: Any, context: Any, options: Any = None) -> Any:
+        nonlocal model_requests_used
+        model_requests_used += 1
+        return base_stream_fn(model, context, options)
+
+    bounded_turns = max(1, min(6, int(max_turns or 6)))
+    harness = CoreHarness(
+        registry,
+        stream_fn=_counting_stream_fn,
+        instructions_for=lambda _ctx, _plan=None: system_prompt,
+        model=Model(
+            id=str(endpoint.get("model") or ""),
+            provider=str(endpoint.get("provider") or ""),
+            context_window=tool_ctx.model_context_window,
+            max_output_tokens=(
+                int(effective_max_tokens)
+                if isinstance(effective_max_tokens, int) and effective_max_tokens > 0
+                else None
+            ),
+        ),
+        max_turns=bounded_turns,
+        routing_mode="off",
+    )
+
+    async def _on_event(event: Any) -> None:
+        nonlocal tool_calls_count
+        ev_type = getattr(event, "type", "")
+        if ev_type == "tool_call_started":
+            tool_calls_count += 1
+        if callable(on_progress):
+            if ev_type == "assistant_message_delta":
+                delta = str((getattr(event, "payload", None) or {}).get("delta") or "")
+                if delta:
+                    on_progress("writing", delta)
+            elif ev_type == "tool_call_started":
+                on_progress("thinking", "")
+
+    non_system = [m for m in wire_messages if m.get("role") != "system"]
+    prompt_text = str(non_system[-1]["content"]) if non_system else "请推进当前讨论。"
+    history_msgs = non_system[:-1] if len(non_system) > 1 else None
+    result = await harness.run(
+        prompt=prompt_text,
+        context=tool_ctx,
+        on_event=_on_event,
+        planning_prompt=prompt_text,
+        message_history=history_msgs,
+        provider=str(endpoint.get("provider") or ""),
+        model=str(endpoint.get("model") or ""),
+    )
+    if result.status == "failed":
+        detail = dict(result.detail or {})
+        detail_msg = str(detail.get("message") or detail.get("code") or "harness_failed")
+        return {
+            "failed": True,
+            "error": detail_msg,
+            "unsupported_tools": _is_unsupported_tools_error(detail_msg),
+            "model_requests_used": max(1, model_requests_used),
+        }
+    if result.status == "canceled":
+        raise asyncio.CancelledError("group_chat_harness_cancelled")
+    # Derive request count from assistant turns if event stream didn't count them.
+    if model_requests_used == 0:
+        assistant_turns = sum(
+            1
+            for m in (getattr(result, "messages", None) or ())
+            if (m.get("role") if isinstance(m, Mapping) else getattr(m, "role", "")) == "assistant"
+        )
+        model_requests_used = max(1, assistant_turns)
+    return {
+        "failed": False,
+        "text": str(getattr(result, "output", "") or "").strip(),
+        "model_requests_used": model_requests_used,
+        "tool_calls_count": tool_calls_count,
+    }
+
+
 def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
     async def _invoke(member: SimulationCastMember, messages: list[dict[str, Any]], context: Mapping[str, Any]):
         store = simulation_store_for_runtime()
@@ -259,7 +459,11 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
             or (saved_agent or {}).get("max_output_tokens")
         )
         history_window = int(context_policy.get("history_window") or 24)
+        memory_write_mode = str(context_policy.get("memory_write_mode") or "ask").strip().lower()
         verifier_id = str((saved_agent or {}).get("verifier_id") or "").strip()
+        viewer_entity_id = (
+            "" if member.role_kind == "director" else str(member.entity_id or "").strip()
+        )
 
         effective_name = str((saved_agent or {}).get("name") or member.name).strip() or member.name
         system_lines = [
@@ -307,13 +511,14 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
                 story_store=story_store,
                 query_text=latest_user_text,
                 chapter_id=str(context.get("chapter_id") or ""),
-                manifest=snapshot_manifest,
+                manifest=None if viewer_entity_id else snapshot_manifest,
                 cognition_gaps=(
                     context.get("cognition_gaps")
                     if member.role_kind == "director" and isinstance(context.get("cognition_gaps"), Mapping)
                     else None
                 ),
-                max_section_chars=2600,
+                context_window=endpoint.get("context_window"),
+                viewer_entity_id=viewer_entity_id,
             )
             if snapshot_text:
                 system_lines.append(snapshot_text)
@@ -367,13 +572,23 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
                 "严格遵守视角隔离：仅依据当前可见消息发言，不要泄露未授权的私有信息。"
             )
 
+        system_prompt = "\n".join(system_lines)
+        recent_history = list(messages[-history_window:])
         history_lines: list[str] = []
-        for item in messages[-history_window:]:
+        for item in recent_history:
             role = str(item.get("role") or "user")
             content = str(item.get("content") or "").strip()
             if content:
                 history_lines.append(f"[{role}] {content}")
         prompt = "\n\n".join(history_lines) if history_lines else "请先发表你的开场观点或行动。"
+        wire_messages, compaction_meta = compact_actor_messages(
+            system_prompt,
+            recent_history,
+            context_window=endpoint.get("context_window"),
+            max_output_tokens=effective_max_tokens,
+            provider=endpoint["provider"],
+            model=model_name,
+        )
 
         configured_timeout = float(endpoint["timeout_seconds"] or 30.0)
         effective_timeout = (
@@ -381,50 +596,149 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
             if room_mode in {"collaboration", "group_chat"}
             else configured_timeout
         )
-        provider = OpenAICompatibleProvider(
-            base_url=endpoint["base_url"],
-            model=model_name,
-            api_key=endpoint["api_key"],
-            timeout_seconds=effective_timeout,
-            provider_name=endpoint["provider"],
-            endpoint_kind=endpoint["endpoint_kind"],
-            header_builder=lambda _payload: agent_wire_headers(
-                endpoint["provider"],
-                str(context.get("group_id") or ""),
-                project_id,
-            ),
-            context_window=endpoint.get("context_window"),
-            max_output_tokens=effective_max_tokens,
-            reasoning_effort=_effective_group_chat_reasoning_effort(
-                endpoint.get("reasoning_effort"),
-                model_profile,
-                room_mode,
-            ),
-            temperature=endpoint.get("temperature"),
-            top_p=endpoint.get("top_p"),
-        )
-        system_prompt = "\n".join(system_lines)
         full_prompt = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
-        req = ModelRequest(
-            task="group_chat_turn" if room_mode in {"collaboration", "group_chat"} else "simulation_turn",
-            prompt=full_prompt,
-            max_tokens=effective_max_tokens,
-            project_id=project_id,
+        resource_warnings: list[Any] = []
+        if compaction_meta.get("compacted"):
+            resource_warnings.append(
+                f"已自动压缩 {compaction_meta.get('dropped_count', 0)} 条较早群聊消息以适配模型窗口。"
+            )
+
+        custom_stream_fn = context.get("harness_stream_fn")
+        has_harness_capable_tools = any(
+            t in effective_tools
+            for t in (
+                "read_chapters",
+                "read_story_entities",
+                "read_blueprint",
+                "check_continuity",
+                "propose_story_changes",
+                "propose_blueprint_changes",
+            )
         )
-        if hasattr(provider, "generate_streaming"):
-            progress_cb = context.get("on_progress")
-            result = await asyncio.to_thread(
-                lambda: provider.generate_streaming(
-                    req,
-                    on_progress=progress_cb if callable(progress_cb) else None,
+        use_harness = (
+            room_mode in {"collaboration", "group_chat"}
+            and has_harness_capable_tools
+            and (
+                callable(custom_stream_fn)
+                or (
+                    OpenAICompatibleProvider is _REAL_OPENAI_PROVIDER
+                    and bool(endpoint.get("base_url"))
                 )
             )
-        else:
-            result = await asyncio.to_thread(provider.generate, req)
-        raw_text = str(result.text or "").strip()
+        )
+
+        raw_text = ""
+        model_requests_used = 1
+        harness_used = False
+        if use_harness:
+            notes_root = (
+                Path(getattr(story_store, "vault_root"))
+                if getattr(story_store, "vault_root", None)
+                else (store.path.parent.parent if store.path.parent.name == ".storyide" else store.path.parent)
+            )
+            harness_out = await _run_group_chat_harness(
+                project_id=project_id,
+                group_id=str(context.get("group_id") or ""),
+                member=member,
+                story_store=story_store,
+                notes_root=notes_root,
+                system_prompt=system_prompt,
+                wire_messages=wire_messages,
+                effective_tools=effective_tools,
+                endpoint=endpoint,
+                effective_max_tokens=effective_max_tokens,
+                max_turns=min(6, max(1, int(member.max_requests or 6))),
+                viewer_entity_id=viewer_entity_id,
+                chapter_id=str(context.get("chapter_id") or ""),
+                memory_write_mode=memory_write_mode,
+                custom_stream_fn=custom_stream_fn,
+                on_progress=context.get("on_progress"),
+            )
+            if harness_out is not None:
+                model_requests_used = int(harness_out.get("model_requests_used") or 1)
+                if harness_out.get("failed"):
+                    if harness_out.get("unsupported_tools") and not callable(custom_stream_fn):
+                        resource_warnings.append("当前模型端点不支持工具调用，已回退至多轮纯文本模式。")
+                    else:
+                        raise RuntimeError(str(harness_out.get("error") or "group_chat_harness_failed"))
+                else:
+                    raw_text = str(harness_out.get("text") or "").strip()
+                    harness_used = True
+
+        if not harness_used:
+            provider = OpenAICompatibleProvider(
+                base_url=endpoint["base_url"],
+                model=model_name,
+                api_key=endpoint["api_key"],
+                timeout_seconds=effective_timeout,
+                provider_name=endpoint["provider"],
+                endpoint_kind=endpoint["endpoint_kind"],
+                header_builder=lambda _payload: agent_wire_headers(
+                    endpoint["provider"],
+                    str(context.get("group_id") or ""),
+                    project_id,
+                ),
+                context_window=endpoint.get("context_window"),
+                max_output_tokens=effective_max_tokens,
+                reasoning_effort=_effective_group_chat_reasoning_effort(
+                    endpoint.get("reasoning_effort"),
+                    model_profile,
+                    room_mode,
+                ),
+                temperature=endpoint.get("temperature"),
+                top_p=endpoint.get("top_p"),
+            )
+            req = ModelRequest(
+                task="group_chat_turn" if room_mode in {"collaboration", "group_chat"} else "simulation_turn",
+                prompt=full_prompt,
+                messages=wire_messages,
+                max_tokens=effective_max_tokens,
+                project_id=project_id,
+            )
+
+            async def _call_provider(model_req: ModelRequest) -> Any:
+                if hasattr(provider, "generate_streaming"):
+                    progress_cb = context.get("on_progress")
+                    return await asyncio.to_thread(
+                        lambda: provider.generate_streaming(
+                            model_req,
+                            on_progress=progress_cb if callable(progress_cb) else None,
+                        )
+                    )
+                return await asyncio.to_thread(provider.generate, model_req)
+
+            try:
+                result = await _call_provider(req)
+            except Exception as exc:
+                if not _is_context_overflow_error(exc):
+                    raise
+                forced_messages, forced_meta = compact_actor_messages(
+                    system_prompt,
+                    recent_history,
+                    context_window=endpoint.get("context_window"),
+                    max_output_tokens=effective_max_tokens,
+                    provider=endpoint["provider"],
+                    model=model_name,
+                    force=True,
+                )
+                if not forced_meta.get("compacted"):
+                    raise
+                resource_warnings.append(
+                    f"触发上下文超限，已强制压缩 {forced_meta.get('dropped_count', 0)} 条较早历史并重试。"
+                )
+                retry_req = ModelRequest(
+                    task=req.task,
+                    prompt=full_prompt,
+                    messages=forced_messages,
+                    max_tokens=effective_max_tokens,
+                    project_id=project_id,
+                )
+                result = await _call_provider(retry_req)
+                model_requests_used = 2
+            raw_text = str(result.text or "").strip()
+
         public_text = raw_text
         private_monologue = ""
-        resource_warnings: list[Any] = []
         skipped = False
         handoff_to: Any = None
         handoff_task = ""
@@ -444,7 +758,7 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
         ):
             public_text = str(parsed.get("public_text") or "").strip()
             private_monologue = str(parsed.get("private_monologue") or "").strip()
-            resource_warnings = list(parsed.get("resource_warnings") or ())
+            resource_warnings.extend(list(parsed.get("resource_warnings") or ()))
             skipped = bool(parsed.get("skip", False))
             handoff_to = parsed.get("handoff_to")
             handoff_task = str(parsed.get("handoff_task") or "").strip()
@@ -455,6 +769,16 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
                 next_actors = [str(x).strip() for x in parsed["next_actors"] if str(x).strip()]
             converge = bool(parsed.get("converge", False))
             reason = str(parsed.get("reason") or "").strip()
+            memory_note = str(parsed.get("memory_note") or "").strip()
+            if memory_note:
+                if memory_write_mode == "read_only":
+                    resource_warnings.append("记忆写入已拦截：当前成员处于只读记忆模式（memory_write_mode=read_only）。")
+                elif memory_write_mode == "auto" and saved_agent is not None:
+                    env = _agent_env(store, member.actor_id, project_id)
+                    env.ensure_initialized(None if is_default else saved_agent)
+                    env.add_fact(memory_note, kind="observation")
+                else:
+                    resource_warnings.append("成员提交了记忆笔记，当前模式为 ask，需作者确认后才会写入。")
         if not skipped and verifier_id:
             v_results = run_agent_verifiers(public_text, verifier_id)
             for vr in v_results:
@@ -476,6 +800,8 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
             "next_actors": next_actors,
             "converge": converge,
             "reason": reason,
+            "model_requests_used": model_requests_used,
+            "harness_used": harness_used,
             "resolved_model": f"{endpoint['provider']}/{model_name}",
             "fallback_used": bool(endpoint.get("fallback_used")),
         }

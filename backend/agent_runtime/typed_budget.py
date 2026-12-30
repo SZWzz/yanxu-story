@@ -120,6 +120,7 @@ class TypedBudgetLedger:
         session_id: str,
         limit: float,
         token_bounds: tuple[int, int] | None = None,
+        dispatch_limit: int | None = None,
     ) -> None:
         from yanxu_harness.tasks.types import TaskAdmission
 
@@ -135,22 +136,33 @@ class TypedBudgetLedger:
                 )
             )
         owner = root_budget_owner(self.namespace, root)
+        request_limit = int(max(1.0, float(limit)))
+        effective_dispatch_limit = (
+            request_limit if dispatch_limit is None else int(max(1, int(dispatch_limit)))
+        )
+        policy_version = (
+            f"v1:{request_limit}:"
+            f"{int(token_bounds[0]) if token_bounds else 0}:"
+            f"{int(token_bounds[1]) if token_bounds else 0}"
+            if effective_dispatch_limit == request_limit
+            else (
+                f"v1:{request_limit}:{effective_dispatch_limit}:"
+                f"{int(token_bounds[0]) if token_bounds else 0}:"
+                f"{int(token_bounds[1]) if token_bounds else 0}"
+            )
+        )
         desired = BudgetPolicySnapshot(
             owner=owner,
             session_id=str(session_id or "session"),
             # 版本随上限变化：包的 CAS 要求更新时 version 与 digest 都是新的；
             # 同上限重复 ensure 则 version/digest 相同，是幂等读回而不是重写。
-            policy_version=(
-                f"v1:{int(max(1.0, float(limit)))}:"
-                f"{int(token_bounds[0]) if token_bounds else 0}:"
-                f"{int(token_bounds[1]) if token_bounds else 0}"
-            ),
+            policy_version=policy_version,
             limits=(
                 BudgetLimit(
-                    unit="model_requests", limit=int(max(1.0, float(limit))), mode="hard"
+                    unit="model_requests", limit=request_limit, mode="hard"
                 ),
                 BudgetLimit(
-                    unit="dispatches", limit=int(max(1.0, float(limit))), mode="hard"
+                    unit="dispatches", limit=effective_dispatch_limit, mode="hard"
                 ),
                 *(
                     (
@@ -158,13 +170,13 @@ class TypedBudgetLedger:
                         # 否则一次请求就会把整条根预算吃光，后续真实请求全被拒。
                         BudgetLimit(
                             unit="input_tokens",
-                            limit=int(token_bounds[0]) * int(max(1.0, float(limit))),
+                            limit=int(token_bounds[0]) * request_limit,
                             mode="hard",
                             hard_bound_ref="provider:context_window*agent_root_request_limit",
                         ),
                         BudgetLimit(
                             unit="output_tokens",
-                            limit=int(token_bounds[1]) * int(max(1.0, float(limit))),
+                            limit=int(token_bounds[1]) * request_limit,
                             mode="hard",
                             hard_bound_ref="provider:max_output_tokens*agent_root_request_limit",
                         ),
@@ -346,6 +358,7 @@ class ToolDispatchMeter:
         *,
         root_task_id: str,
         claims: Any = None,
+        limit: int | None = None,
     ) -> None:
         self._ledger = ledger
         self.root_task_id = str(root_task_id)
@@ -353,6 +366,29 @@ class ToolDispatchMeter:
         # 实例内去重，不能声称跨进程互斥；生产控制库有路径，总是有它。
         self._claims = claims if claims is not None else claim_log_for(ledger._port)
         self._seen: set[str] = set()
+        self._default_limit: int | None = None if limit is None else int(max(1, int(limit)))
+        self.last_limit: int | None = self._default_limit
+        self.last_available: int | None = self._default_limit
+        self.exhausted: bool = False
+
+    async def refresh_balance(self, *, limit: float | None = None) -> dict[str, Any]:
+        """刷新 `dispatches` 余额快照，供下一轮提醒或无工具受控收尾使用。"""
+        effective_limit = (
+            float(limit)
+            if limit is not None
+            else float(
+                self._default_limit
+                if self._default_limit is not None
+                else (self.last_limit if self.last_limit is not None else 1)
+            )
+        )
+        snapshot = await self._ledger.balance(
+            root_task_id=self.root_task_id, limit=effective_limit, unit="dispatches"
+        )
+        self.last_limit = int(snapshot["limit"])
+        self.last_available = int(snapshot["available"])
+        self.exhausted = self.last_available <= 0
+        return snapshot
 
     def _authorizes(self, reservation: Any) -> bool:
         """这条读回的预留是否授权**本次**真实工具派发（R-HUP-04）。
@@ -378,7 +414,12 @@ class ToolDispatchMeter:
             amount=1,
             unit="dispatches",
         )
-        if reservation is None or not self._authorizes(reservation):
+        if reservation is None:
+            # 预算不足拒绝：立即标记耗尽，下一轮切入无工具受控收尾。
+            self.exhausted = True
+            self.last_available = 0
+            return None
+        if not self._authorizes(reservation):
             # 重放/已结算/已被别人抢到：不释放、不授权，也不调用外部 handler。
             return None
         self._seen.add(str(dispatch_identity))

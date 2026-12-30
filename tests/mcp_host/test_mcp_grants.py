@@ -171,7 +171,7 @@ def test_an_existing_database_at_the_previous_version_is_upgraded_in_place(tmp_p
     from backend.schema_versions import AGENT_MCP_BINDING_SCHEMA_VERSION
     from backend.schema_versions import AGENT_SCHEMA_VERSION
 
-    assert AGENT_MCP_BINDING_SCHEMA_VERSION == AGENT_SCHEMA_VERSION
+    assert AGENT_MCP_BINDING_SCHEMA_VERSION <= AGENT_SCHEMA_VERSION
     alpha, _beta = _stores(tmp_path)
     session = AgentStore(alpha).create_session()
     connection = sqlite3.connect(alpha.agent_db_path)
@@ -179,7 +179,7 @@ def test_an_existing_database_at_the_previous_version_is_upgraded_in_place(tmp_p
         connection.execute("DROP TABLE agent_v2_mcp_bindings")
         connection.execute(
             "UPDATE agent_v2_schema_meta SET schema_version = ? WHERE id = 1",
-            (AGENT_SCHEMA_VERSION - 1,),
+            (AGENT_MCP_BINDING_SCHEMA_VERSION - 1,),
         )
         connection.commit()
     finally:

@@ -789,6 +789,14 @@ class ApprovedPlanExecutor:
                     additional_sources=await self._material_requests(step),
                     predecessor_steps=tuple(getattr(step, "depends_on", ()) or ()),
                 )
+                logged = self._manifest_log.read(claim.binding.binding_id)
+                expected_digest = (
+                    str(logged[0].get("manifest_digest") or "") if logged else None
+                )
+                # StepContextManifest.digest hashes created_at; reuse the baseline
+                # assembly timestamp so unchanged resumes produce the exact same digest.
+                if logged and logged[0].get("created_at") is not None:
+                    assemble_kwargs["now"] = float(logged[0]["created_at"])
                 manifest, resumed_state = await run_step_with_manifest(
                     self._store,
                     assembler=assembler,
@@ -799,15 +807,8 @@ class ApprovedPlanExecutor:
                     assemble_kwargs=assemble_kwargs,
                     cancellation_token=self._token,
                     expected_run_version=int(run.version),
+                    expected_manifest_digest=expected_digest or None,
                 )
-                logged = self._manifest_log.read(claim.binding.binding_id)
-                if logged and str(manifest.digest) != str(
-                    logged[-1].get("manifest_digest") or ""
-                ):
-                    raise PlanRefused(
-                        "step_context_drift",
-                        "resume would change the frozen step context; refusing to replay",
-                    )
                 resumed_state = {**resumed_state, "planstep_turn_id": turn_id}
                 persisted_pending = getattr(runner, "persisted_pending", None)
                 if persisted_pending:
@@ -976,6 +977,8 @@ class ApprovedPlanExecutor:
         bindings = await self._store.read_plan_bindings(
             self._namespace, plan_id, snapshot.record.current_revision
         )
+        from yanxu_harness.tasks.types import TaskStatus
+
         terminal_run = {"completed", "failed", "cancelled", "rejected", "usage_limited"}
         for binding in bindings:
             # 已经定论的 binding 不再重放：accepted 是完成，rejected 是**等作者决定**
@@ -984,13 +987,78 @@ class ApprovedPlanExecutor:
             if str(getattr(binding, "binding_status", "")) in {"accepted", "rejected"}:
                 continue
             task = await self._store.read_task(binding.task_id)
-            if task is not None and not task.is_terminal:
-                return None
             run = await self._store.load_run(binding.run_id)
-            if run is not None and str((run.state or {}).get("status") or "") not in terminal_run:
-                return None
             if task is None or run is None:
                 # 没有 run 的绑定无法用静止证明结算；保持 cancelling，等待人工核对。
+                return None
+            run_state = dict(run.state or {})
+            run_status = str(run_state.get("status") or "")
+            # 取消时步骤正挂起在 planstep 审批（WAITING / suspended）：显式关闭等待回合、
+            # 推进 Task 与 Run 到 cancelled 终态，避免 cancelling 永久死锁。
+            if run_status == "suspended" and not task.is_terminal:
+                planstep_turn_id = str(run_state.get("planstep_turn_id") or "")
+                if (
+                    planstep_turn_id
+                    and self._planstep is not None
+                    and hasattr(self._planstep, "close_planstep_turn")
+                ):
+                    try:
+                        self._planstep.close_planstep_turn(
+                            self._namespace,
+                            planstep_turn_id,
+                            status="cancelled",
+                            error_code="plan_cancelled",
+                            error_message="plan cancelled while awaiting approval",
+                        )
+                    except Exception:  # noqa: BLE001 - 收敛取消优先
+                        pass
+                now = self._clock()
+                try:
+                    if task.status in {
+                        TaskStatus.WAITING,
+                        TaskStatus.WAITING_MESSAGE,
+                        TaskStatus.QUEUED,
+                        TaskStatus.PAUSED,
+                    }:
+                        task = await self._store.save_task(
+                            task.transition(
+                                TaskStatus.CANCELLING,
+                                reason="cancel_requested",
+                                cancel_requested_at=now,
+                                at=now,
+                            )
+                        )
+                    if not task.is_terminal:
+                        task = await self._store.save_task(
+                            task.transition(
+                                TaskStatus.CANCELLED,
+                                reason="cancellation_settled",
+                                at=now,
+                            )
+                        )
+                except Exception:  # noqa: BLE001 - 终态竞争或非法迁移时保持 cancelling
+                    return None
+                cancelled_state = {
+                    **run_state,
+                    "run_id": str(binding.run_id),
+                    "namespace": self._namespace,
+                    "session_id": str(task.session_id),
+                    "status": "cancelled",
+                    "error_code": "plan_cancelled",
+                }
+                new_version = await self._store.save_run(
+                    binding.run_id,
+                    cancelled_state,
+                    expected_version=int(run.version),
+                )
+                run_state = cancelled_state
+                run_status = "cancelled"
+                run_version = new_version
+            else:
+                run_version = int(run.version)
+            if not task.is_terminal:
+                return None
+            if run_status not in terminal_run:
                 return None
             # 取消落库后验收会被控制层拒绝，绑定可能仍是 admitted/awaiting_validation。
             # 包要求取消收尾前用静止证明结算这些绑定，否则 finalize 会被 active_binding 拒绝。
@@ -1001,11 +1069,12 @@ class ApprovedPlanExecutor:
                     self._store,
                     binding,
                     run_id=binding.run_id,
-                    run_state=dict(run.state or {}),
-                    run_version=run.version,
+                    run_state=run_state,
+                    run_version=run_version,
                     expected_control_version=snapshot.record.control_version,
                     request_id=f"cancel-settle:{binding.binding_id}",
                     principal=self._principal,
+                    task_status=task.status.value,
                 )
             except PlanRefused:
                 return None

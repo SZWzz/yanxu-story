@@ -344,10 +344,12 @@ ARGS = {
     "get_material_extension_properties": {"entity_id": "deng"},
     "get_material_state_at_position": {"entity_id": "deng", "position_id": "early"},
     "read_blueprint": ("scope_key", "book"),
+    "read_chapter_settlement": ("chapter_id", "later"),
     "compile_scene_style": ("chapter_id", "later"),
     "check_prose_style": ("chapter_id", "later"),
     "analyze_style_sample": ("chapter_id", "later"),
     "list_story_chapters": {},
+    "get_story_rules": {},
     "list_story_commits": {},
     "list_story_deliveries": {},
     "list_story_entities": {},
@@ -363,6 +365,10 @@ ARGS = {
     # 不给 `chapter_id`：那会触发「context 工具不能改回合的章节目标」。
     "preview_story_context": {"scene": "chapter_generation"},
     "delegate_readonly_analysis": {"instruction": "读一下这一章"},
+    "define_subagent": {"name": "reviewer", "description": "审校", "system_prompt": "检查连贯性"},
+    "continue_child_run": {"child_run_id": "child-missing", "instruction": "继续"},
+    "send_subagent_message": {"child_run_id": "child-missing", "message": "补充说明"},
+    "manage_subagents": {"action": "list"},
     "get_story_narrative_run": ("run_id", "run"),
     "list_directory": {"path": ".", "recursive": True, "max_entries": 100},
     # 两个暂停面此前"调用直接 ValidationError"，是因为表里根本没给它们参数（片 21 修的是量具）：
@@ -410,7 +416,8 @@ GATED: frozenset[str] = frozenset(
         # Story Commit 的 message 是无范围判据的自由文本，只在作者档返回。
         "list_directory", "list_story_commits",
         # 网关出口移除模型侧的 withheld 身份、被挡 manifest 行及无法判定范围的 notes 自由文本。
-        "get_current_context", "preview_story_context", "read_chapter", "list_story_relationships",
+        "get_current_context", "preview_story_context", "read_chapter", "read_chapter_settlement",
+        "list_story_relationships",
         "list_story_threads", "preview_story_delivery",
         # 片 29：规则原文那一族量到 `[]` 之后搬进来（`read_file` 上一片就在本堆，它这格现在连规则文档也挡）。
         # 判据 `tests/test_agent_tool_scope.py#test_an_author_rule_document_is_not_readable_by_a_pov_run_through_the_direct_faces`。
@@ -490,7 +497,15 @@ INCONCLUSIVE: dict[str, str] = {
 # 控制流工具：本身不读一条记录，产出的是「下一步」（提问、申请声明、把孩子带回来的结论）。
 # 委派工具落这一堆：它自己不读记录；孩子的读走孩子那套只读工具，各自在自己的桶里被判。
 CONTROL_FLOW: frozenset[str] = frozenset(
-    {"ask_story_direction", "delegate_readonly_analysis", "request_tool_capabilities"}
+    {
+        "ask_story_direction",
+        "continue_child_run",
+        "define_subagent",
+        "delegate_readonly_analysis",
+        "manage_subagents",
+        "request_tool_capabilities",
+        "send_subagent_message",
+    }
 )
 GIT = shutil.which("git")
 
@@ -1247,6 +1262,13 @@ def test_pinned_gated_tools_reveal_neither_text_nor_blocked_rows(tmp_path):
             # 2026-09-27 DEC-005/④ 之后技能这一面在 POV 档把「被挡」与「不存在」回成同一个拒答。
             # 拒答就是「这一面没带材料」；它不会顺手放过回归 —— 哪天不拒了，正文标记会重新出现在
             # payload 里，上面那两把尺子当场红。
+            payload = {}
+        except ToolRejected as exc:
+            # 章节连续性结算在 POV/绑定章不匹配时直接拒绝（`settlement_scope_mismatch` /
+            # `settlement_scope_withheld`），同样属于闸门拒答。
+            assert any(
+                code in str(exc) for code in ("settlement_scope_mismatch", "settlement_scope_withheld")
+            ), f"{name} 的拒答理由不是范围拒绝：{exc}"
             payload = {}
         markers = _scan(payload)
         rows = _blocked_rows(payload, blocked)

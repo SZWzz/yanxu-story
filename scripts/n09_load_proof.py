@@ -65,32 +65,14 @@ def _make_files(vault: Path, project_id: str, count: int) -> int:
     return len(list(notes.glob("*.md")))
 
 
-def _create_task_batch(agent: AgentStore, project_id: str) -> tuple[str, str]:
-    task, _created = agent.create_task(
-        request_id=f"n09-load-task-{project_id}",
-        title=f"{project_id} 三目标负载",
-        items=[
-            {
-                "target_kind": "document",
-                "target_id": f"{project_id}-document-{index}",
-                "base_version": f"sha256:{index:064x}",
-                "label": f"目标 {index + 1}",
-            }
-            for index in range(3)
-        ],
-    )
-    batch, _created = agent.create_task_batch(
-        task["task_id"],
-        request_id=f"n09-load-batch-{project_id}",
-        item_ids=[item["item_id"] for item in task["items"]],
-    )
-    return task["task_id"], batch["batch_id"]
+def _create_control_session(agent: AgentStore, project_id: str) -> str:
+    session = agent.create_session(title=f"{project_id} 协作控制负载")
+    return str(session["id"])
 
 
-def _pause_resume_competition(
+def _control_toggle_competition(
     agents: dict[str, AgentStore],
-    task_ids: dict[str, str],
-    batch_ids: dict[str, str],
+    session_ids: dict[str, str],
     cycles: int,
 ) -> dict[str, Any]:
     barrier = threading.Barrier(len(agents))
@@ -101,25 +83,17 @@ def _pause_resume_competition(
         agent = agents[project_id]
         try:
             barrier.wait(timeout=10)
-            for index in range(cycles):
-                current = agent.get_task_batch(task_ids[project_id], batch_ids[project_id])
-                paused, _ = agent.request_task_batch_pause(
-                    task_ids[project_id],
-                    batch_ids[project_id],
-                    request_id=f"n09-load-pause-{project_id}-{index}",
-                    expected_control_version=int(current["control_version"]),
+            for _index in range(cycles):
+                enabled = agent.update_session_team_collaboration(
+                    session_ids[project_id], True, source="author"
                 )
-                if paused["status"] != "paused":
-                    raise RuntimeError(f"{project_id} pause ended in {paused['status']}")
-                resumed, _ = agent.request_task_batch_resume(
-                    task_ids[project_id],
-                    batch_ids[project_id],
-                    request_id=f"n09-load-resume-{project_id}-{index}",
-                    expected_control_version=int(paused["control_version"]),
-                    authorization_modes={},
+                if not enabled.get("team_collaboration_enabled"):
+                    raise RuntimeError(f"{project_id} enable toggle failed")
+                disabled = agent.update_session_team_collaboration(
+                    session_ids[project_id], False, source="none"
                 )
-                if resumed["status"] != "queued":
-                    raise RuntimeError(f"{project_id} resume ended in {resumed['status']}")
+                if disabled.get("team_collaboration_enabled"):
+                    raise RuntimeError(f"{project_id} disable toggle failed")
                 completed[project_id] += 1
         except Exception as exc:  # include a stable report instead of dropping the losing worker
             errors.append(f"{project_id}: {type(exc).__name__}: {exc}")
@@ -161,12 +135,10 @@ def run(file_count_per_project: int, event_count: int, pause_cycles: int) -> dic
         peaks["after_store_open_bytes"] = _rss_bytes()
         database_after_open = _db_bytes(database)
 
-        task_batches = {
-            project_id: _create_task_batch(agent, project_id)
+        control_sessions = {
+            project_id: _create_control_session(agent, project_id)
             for project_id, agent in agents.items()
         }
-        task_ids = {key: value[0] for key, value in task_batches.items()}
-        batch_ids = {key: value[1] for key, value in task_batches.items()}
 
         alpha_agent = agents["alpha"]
         session = alpha_agent.create_session(title="长历史与事件合成负载")
@@ -199,7 +171,7 @@ def run(file_count_per_project: int, event_count: int, pause_cycles: int) -> dic
         peaks["after_history_events_bytes"] = _rss_bytes()
 
         competition, competition_ms = _timed(
-            lambda: _pause_resume_competition(agents, task_ids, batch_ids, pause_cycles)
+            lambda: _control_toggle_competition(agents, control_sessions, pause_cycles)
         )
         competition["elapsed_ms_including_wrapper"] = competition_ms
         peaks["after_competition_bytes"] = _rss_bytes()

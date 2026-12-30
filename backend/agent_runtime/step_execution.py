@@ -26,6 +26,7 @@ from backend.agent_core.messages import content_text
 from backend.agent_core.outcome import RunStatus
 from backend.agent_core.types import AgentContext, AssistantMessage, UserMessage
 from yanxu_harness.context.step_context import StepContextRefused
+from yanxu_harness.plans.types import PlanRefused
 
 from ..context_builder import estimate_context_tokens
 
@@ -562,6 +563,7 @@ async def run_step_with_manifest(
     cancellation_token: Any = None,
     step_runner: Any = None,
     expected_run_version: int | None = None,
+    expected_manifest_digest: str | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """组装 → 渲染（不截断）→ **先落库** → 再执行。
 
@@ -571,6 +573,12 @@ async def run_step_with_manifest(
     """
 
     manifest = await assembler.assemble(**(assemble_kwargs or {}))
+    # 恢复时若基线摘要已漂移，在 publish 和模型/工具派发之前立即拒绝。
+    if expected_manifest_digest and str(manifest.digest) != str(expected_manifest_digest):
+        raise PlanRefused(
+            "step_context_drift",
+            "resume would change the frozen step context; refusing to replay",
+        )
     # 渲染在 publish 之前：放不下就明确拒绝，不留下"已提交但从未派发"的 manifest。
     rendered = render_manifest_prompt(manifest)
     manifest_log.publish(manifest)

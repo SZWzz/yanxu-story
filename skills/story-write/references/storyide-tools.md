@@ -6,8 +6,8 @@
 |---|---|---|
 | 定位项目与章节 | `get_current_context`、`get_story_project`、`list_story_chapters` | 限当前项目与允许知识范围 |
 | 阅读正文与事实 | `read_chapter`、`search_story`、`search_story_context`，再按需读取实体、事实、关系、伏笔详情 | 搜索命中是定位线索；证据不足不补造事实 |
-| 读取规划 | `read_blueprint` | 作用域为 `book` 或 `chapter:<id>`，检查采用与候选的区别；`book` 只用于全书层面规划 |
-| 保存蓝图提案 | `stage_blueprint_proposal` | 原样绑定刚读取的目标指纹/版本；仅暂存，不自动采用；章节蓝图必须用 `chapter:<id>` |
+| 读取规划 | `read_blueprint` | 作用域为 `book` 或 `chapter:<id>`，检查采用与候选的区别；读 `chapter:<id>` 会返回 `predecessor_handoff` 与 `continuity_status`；`book` 只用于全书层面规划 |
+| 保存蓝图提案 | `stage_blueprint_proposal` | 原样绑定刚读取的目标指纹/版本；章节蓝图支持可选 `continuity`；仅暂存，不自动采用；章节蓝图必须用 `chapter:<id>` |
 | 写入现有正文 | `write_chapter` | 本轮重新读全文，传完整 Markdown 与观察到的版本，由宿主预览、授权、提交 |
 | 新建/管理章节 | `manage_chapter` | 沿现有章节生命周期，不直接写规范文件 |
 | 作者要求创建或更新资料 | 相应 `write_entity_change`、`write_relationship_change`、`write_fact_change`、`write_thread_change` 等 | ask/auto/full 由网关判断；auto 中明确请求的普通结构化资料不另加审批 |

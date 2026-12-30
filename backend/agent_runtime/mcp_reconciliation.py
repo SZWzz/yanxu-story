@@ -315,6 +315,7 @@ async def reconcile_external_operation(
         "status": str((reconciled or {}).get("status") or "reconciled"),
         "detail": reading.detail[:MAX_DETAIL_CHARS],
         "evidence": evidence,
+        "event": (reconciled or {}).get("event") if isinstance(reconciled, Mapping) else None,
     }
 
 

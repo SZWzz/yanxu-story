@@ -27,6 +27,7 @@ import { handleFocusTrapKey } from '../lib/focusTrap';
 import { textStats } from '../domain/markdown';
 import { draftRecoveryDecision } from '../domain/recovery';
 import { useDocumentsStore, type DocumentDraft } from '../state/documents';
+import { useQuotedPassagesStore } from '../state/quotedPassages';
 import { recoveryStore } from '../services/recovery';
 import { readDocument } from '../services/documents';
 import { fetchChapterWordTarget, saveChapterWordTarget } from '../services/story';
@@ -651,6 +652,37 @@ export function DocumentDock({
     if (!active?.selection || active.selection.end <= active.selection.start) return null;
     return textStats(active.draft.slice(active.selection.start, active.selection.end));
   }, [active?.draft, active?.selection?.start, active?.selection?.end]);
+  const buildQuotedPassage = useCallback((documentId: string, range: { start: number; end: number }) => {
+    const draft = useDocumentsStore.getDraft(documentId);
+    if (!draft || range.end <= range.start) return null;
+    const text = draft.draft.slice(range.start, range.end);
+    if (!text.trim()) return null;
+    return {
+      documentId: draft.documentId,
+      path: draft.path,
+      fingerprint: draft.baseFingerprint,
+      dirty: draft.dirty,
+      start: range.start,
+      end: range.end,
+      text,
+      characters: textStats(text).characters,
+    };
+  }, []);
+  const handleQuoteSelection = useCallback((range: { start: number; end: number }) => {
+    if (!active) return;
+    const passage = buildQuotedPassage(active.documentId, range);
+    if (!passage) return;
+    const result = useQuotedPassagesStore.getState().addPassage(passage);
+    if (!result.added && result.reason === 'limit') {
+      setFeedback({ tone: 'warn', text: '单次最多引用 12 段文稿。' });
+    }
+  }, [active, buildQuotedPassage]);
+  const handleRewriteSelection = useCallback((range: { start: number; end: number }) => {
+    if (!active) return;
+    const passage = buildQuotedPassage(active.documentId, range);
+    if (!passage) return;
+    useQuotedPassagesStore.getState().quoteForRewrite(passage);
+  }, [active, buildQuotedPassage]);
   const activeTitle = active
     ? chapterForActive?.title || active.path.split('/').pop()?.replace(/\.md$/i, '') || active.path
     : '';
@@ -1304,6 +1336,8 @@ export function DocumentDock({
                       scrollTop={active.scrollTop}
                       onChange={(value, edit) => updateDraft(active.documentId, value, edit)}
                       onSelect={(selection) => setSelection(active.documentId, selection)}
+                      onQuoteSelection={handleQuoteSelection}
+                      onRewriteSelection={handleRewriteSelection}
                       onScrollTop={(scrollTop) => setScrollTop(active.documentId, scrollTop)}
                       onSave={() => void saveNow()}
                       formatRequest={formatRequest}

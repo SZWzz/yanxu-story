@@ -161,7 +161,7 @@ B 下：**103 passed in 14.29s**（vaultguard clean）。
 | `TypeError: AgentLoopConfig.__init__() got an unexpected keyword argument 'project_context'`（`backend/agent_runtime/runner.py:2281`） | 18 次直接抛出 + 60 条 `agent_service.py:7251` `agent_failed` 日志 | **D1** |
 | 回合失败后的下游断言（`status == 'failed'`、缺事件、缺审批行） | 33 | D1 下游 |
 | `Agent context compression failed … TypeError`（`backend/agent_service.py#context_projector`；基线当次记的是行号，改符号名以免漂移） | 9 | D1 下游（`context_projector` 走不到） |
-| `TypeError: 'NoneType' object is not subscriptable`（`tests/test_agent_tasks.py:259/319`） | 5 | **未归因**，HA02 逐条查 |
+| `TypeError: 'NoneType' object is not subscriptable`（已删除的历史文件 `tests/test_agent_tasks.py` 原第 259/319 行） | 5 | **未归因**，HA02 逐条查 |
 | 端点没收到请求 / `compression_failed` / `IndexError` / 正则不匹配 / 空列表断言 | 3/3/2/2/2 | **未归因**，HA02–HA03 逐条查 |
 | `sqlite3.OperationalError: disk I/O error` | 2 | 环境抖动，需复跑确认 |
 | 60s 看门狗的 `TimeoutError` | 2 | 见下 |

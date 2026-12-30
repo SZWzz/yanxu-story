@@ -86,6 +86,7 @@ const RECOVERY_FAILURE_LABEL: Record<string, string> = {
   provider_unavailable: '模型服务不可用',
   canceled: '作者取消',
   service_restarted: '服务重启',
+  lease_expired: '租约过期',
   usage_limit_exceeded: '用量达到上限',
 };
 

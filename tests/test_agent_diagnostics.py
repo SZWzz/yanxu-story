@@ -554,7 +554,48 @@ def test_report_counts_restarted_unknown_attempts_without_relabeling_them_as_suc
     assert report["recovery_count"] == 1
     assert report["attempts"][0]["status"] == "outcome_unknown"
     assert report["attempts"][0]["recovered_after_restart"] is True
+    assert report["attempts"][0]["recovered_after_lease_expiry"] is False
     assert report["attempts"][0]["usage"]["state"] == "unknown"
+
+
+def test_report_distinguishes_lease_expired_from_service_restarted(tmp_path):
+    from backend.agent_diagnostics import AgentDiagnosticsService
+
+    story = StoryStateStore(tmp_path, project_id="alpha")
+    store = AgentStore(story)
+    session = store.create_session()
+    turn_restart = store.create_turn(session["id"], request_id="diag-restart", prompt="restart")
+    attempt_restart = store.claim_attempt(turn_restart["current_attempt_id"], worker_id="w1")
+    assert attempt_restart is not None
+    store.finalize_terminal(
+        attempt_id=attempt_restart["id"],
+        status="outcome_unknown",
+        worker_id="w1",
+        lease_token=attempt_restart["lease_token"],
+        error_code="service_restarted",
+        error_message="service restarted",
+    )
+
+    turn_lease = store.create_turn(session["id"], request_id="diag-lease", prompt="lease")
+    attempt_lease = store.claim_attempt(turn_lease["current_attempt_id"], worker_id="w1")
+    assert attempt_lease is not None
+    store.finalize_terminal(
+        attempt_id=attempt_lease["id"],
+        status="outcome_unknown",
+        worker_id="w1",
+        lease_token=attempt_lease["lease_token"],
+        error_code="lease_expired",
+        error_message="lease expired",
+    )
+
+    report = AgentDiagnosticsService(story).session_report(session["id"])
+    by_attempt = {item["attempt_id"]: item for item in report["attempts"]}
+
+    assert report["recovery_count"] == 2
+    assert by_attempt[attempt_restart["id"]]["recovered_after_restart"] is True
+    assert by_attempt[attempt_restart["id"]]["recovered_after_lease_expiry"] is False
+    assert by_attempt[attempt_lease["id"]]["recovered_after_restart"] is False
+    assert by_attempt[attempt_lease["id"]]["recovered_after_lease_expiry"] is True
 
 
 def test_diagnostics_read_failure_does_not_block_durable_turn_creation(tmp_path, monkeypatch):

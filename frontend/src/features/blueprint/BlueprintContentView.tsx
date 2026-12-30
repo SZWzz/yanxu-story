@@ -3,11 +3,18 @@ import { Button } from '../../components/ui/Button';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import {
   antiAiStrictnessLabel,
+  continuitySourceKindLabel,
+  continuityStatusLabel,
+  continuityTransitionModeLabel,
   povDistanceLabel,
   sceneTypeLabel,
   sentenceRhythmLabel,
 } from '../../lib/authorLabels';
-import type { BlueprintContent } from './types';
+import type {
+  BlueprintContent,
+  BlueprintContinuityStatus,
+  BlueprintPredecessorHandoff,
+} from './types';
 
 export function BlueprintFieldGroup({ name, hint, children, id, sectionRef }: { name: string; hint: string; children: ReactNode; id?: string; sectionRef?: Ref<HTMLElement> }) {
   return (
@@ -62,10 +69,14 @@ export function BlueprintContentView({
   content,
   actors = [],
   threads = [],
+  predecessorHandoff,
+  continuityStatus,
 }: {
   content: BlueprintContent;
   actors?: ReadonlyArray<{ id: string; name: string }>;
   threads?: ReadonlyArray<{ id: string; title: string }>;
+  predecessorHandoff?: BlueprintPredecessorHandoff | null;
+  continuityStatus?: BlueprintContinuityStatus | null;
 }) {
   const id = useId();
   const [mode, setMode] = useState<'overview' | 'full'>('overview');
@@ -177,6 +188,68 @@ export function BlueprintContentView({
                   </li>
                 ))}
               </ol>
+            </Field>
+          ) : null}
+          {content.continuity
+            || continuityStatus?.state === 'predecessor_changed'
+            || continuityStatus?.state === 'settlement_updated' ? (
+            <Field label="跨章承接" full={full}>
+              <div className="grid gap-2 text-ui text-ink-2">
+                {continuityStatus?.state === 'predecessor_changed'
+                  || continuityStatus?.state === 'settlement_updated' ? (
+                  <p role="alert" data-testid="continuity-stale-banner" className="text-meta font-medium text-orange">
+                    {continuityStatusLabel(continuityStatus.state)}：{continuityStatus.reason}
+                  </p>
+                ) : continuityStatus?.state && continuityStatus.state !== 'no_predecessor' ? (
+                  <p className="text-meta text-ink-3">
+                    承接状态：{continuityStatusLabel(continuityStatus.state)}
+                    {predecessorHandoff?.available
+                      ? ` · 上游：${predecessorHandoff.chapter_title || '上一章'}（${continuitySourceKindLabel(predecessorHandoff.source_kind)}）`
+                      : ''}
+                  </p>
+                ) : null}
+                {content.continuity ? (
+                  <>
+                    <p>
+                      过渡方式：{continuityTransitionModeLabel(content.continuity.transition_mode)}
+                      {content.continuity.transition_note ? `（${content.continuity.transition_note}）` : ''}
+                    </p>
+                    {content.continuity.entry_state ? (
+                      <p>
+                        入场：
+                        {[
+                          content.continuity.entry_state.time_anchor ? `时间「${content.continuity.entry_state.time_anchor}」` : '',
+                          content.continuity.entry_state.location ? `地点「${content.continuity.entry_state.location}」` : '',
+                          content.continuity.entry_state.emotional_state ? `情绪「${content.continuity.entry_state.emotional_state}」` : '',
+                          content.continuity.entry_state.pov_knowledge?.length
+                            ? `已知：${content.continuity.entry_state.pov_knowledge.join('；')}`
+                            : '',
+                          content.continuity.entry_state.open_threads?.length
+                            ? `线索：${content.continuity.entry_state.open_threads.join('；')}`
+                            : '',
+                        ].filter(Boolean).join(' · ')}
+                      </p>
+                    ) : null}
+                    {content.continuity.exit_state ? (
+                      <p>
+                        出口：
+                        {[
+                          content.continuity.exit_state.time_anchor ? `时间「${content.continuity.exit_state.time_anchor}」` : '',
+                          content.continuity.exit_state.location ? `地点「${content.continuity.exit_state.location}」` : '',
+                          content.continuity.exit_state.emotional_state ? `情绪「${content.continuity.exit_state.emotional_state}」` : '',
+                          content.continuity.exit_state.hook ? `钩子「${content.continuity.exit_state.hook}」` : '',
+                          content.continuity.exit_state.pov_knowledge?.length
+                            ? `新增已知：${content.continuity.exit_state.pov_knowledge.join('；')}`
+                            : '',
+                          content.continuity.exit_state.open_threads?.length
+                            ? `遗留线索：${content.continuity.exit_state.open_threads.join('；')}`
+                            : '',
+                        ].filter(Boolean).join(' · ')}
+                      </p>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
             </Field>
           ) : null}
         </dl>

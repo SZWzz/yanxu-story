@@ -15,6 +15,9 @@ DEFAULT_SUMMARY_MAX_LEVELS = 3
 DEFAULT_SUMMARY_DEADLINE_SECONDS = 300
 DEFAULT_MAX_REBASE_ATTEMPTS = 2
 DEFAULT_OVERFLOW_RETRY_LIMIT = 1
+DEFAULT_SOFT_COMPACTION_MIN_WINDOW = 100_000
+DEFAULT_SOFT_COMPACTION_RATIO = 0.75
+DEFAULT_SOFT_COMPACTION_MAX_TOKENS = 140_000
 
 _POLICY_FIELDS = frozenset(
     {
@@ -28,6 +31,7 @@ _POLICY_FIELDS = frozenset(
         "summary_deadline_seconds",
         "max_rebase_attempts",
         "overflow_retry_limit",
+        "soft_compaction_tokens",
     }
 )
 _NONNEGATIVE_FIELDS = frozenset(
@@ -61,12 +65,36 @@ class ContextPolicy:
     summary_deadline_seconds: int
     max_rebase_attempts: int
     overflow_retry_limit: int
+    soft_compaction_tokens: int | None = None
 
     @property
     def trigger_threshold(self) -> int | None:
         if self.context_window is None:
             return None
         return self.context_window - self.reserve_tokens - self.safety_tokens
+
+    @property
+    def effective_soft_threshold(self) -> int | None:
+        if not self.enabled or self.trigger_threshold is None:
+            return None
+        if self.soft_compaction_tokens is not None:
+            return min(self.trigger_threshold, self.soft_compaction_tokens)
+        if self.context_window is not None and self.context_window >= DEFAULT_SOFT_COMPACTION_MIN_WINDOW:
+            scaled = max(
+                64_000,
+                min(
+                    DEFAULT_SOFT_COMPACTION_MAX_TOKENS,
+                    int(self.context_window * DEFAULT_SOFT_COMPACTION_RATIO),
+                ),
+            )
+            return min(self.trigger_threshold, scaled)
+        return self.trigger_threshold
+
+    def needs_soft_compaction(self, input_tokens: int) -> bool:
+        if isinstance(input_tokens, bool) or not isinstance(input_tokens, int) or input_tokens < 0:
+            raise ValueError("input_tokens must be a nonnegative integer")
+        threshold = self.effective_soft_threshold
+        return bool(self.enabled and threshold is not None and input_tokens > threshold)
 
     def decide(self, input_tokens: int) -> ContextBudgetDecision:
         if isinstance(input_tokens, bool) or not isinstance(input_tokens, int) or input_tokens < 0:
@@ -112,6 +140,7 @@ def resolve_context_policy(
         "summary_deadline_seconds": DEFAULT_SUMMARY_DEADLINE_SECONDS,
         "max_rebase_attempts": DEFAULT_MAX_REBASE_ATTEMPTS,
         "overflow_retry_limit": DEFAULT_OVERFLOW_RETRY_LIMIT,
+        "soft_compaction_tokens": None,
     }
     global_values = _validated_overrides(global_overrides, "global")
     values.update(global_values)
@@ -151,6 +180,11 @@ def resolve_context_policy(
         summary_deadline_seconds=int(values["summary_deadline_seconds"]),
         max_rebase_attempts=int(values["max_rebase_attempts"]),
         overflow_retry_limit=int(values["overflow_retry_limit"]),
+        soft_compaction_tokens=(
+            int(values["soft_compaction_tokens"])
+            if values["soft_compaction_tokens"] is not None
+            else None
+        ),
     )
 
 
@@ -201,6 +235,9 @@ def _validated_overrides(value: Mapping[str, Any] | None, label: str) -> dict[st
             if not isinstance(raw, bool):
                 raise ContextPolicyError(f"{label} enabled must be a boolean")
             checked[name] = raw
+            continue
+        if name == "soft_compaction_tokens" and raw is None:
+            checked[name] = None
             continue
         if isinstance(raw, bool) or not isinstance(raw, int):
             raise ContextPolicyError(f"{label} {name} must be an integer")

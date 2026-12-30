@@ -791,23 +791,18 @@ class AgentEventStoreMixin:
         # 恢复快照是页面**每次打开/刷新会话**读的那一份（`after` 未给时走它），所以子任务事实
         # 也必须挂在这里：否则只读子任务只在“不刷新”的内存投影里存在，重新打开会话就看不见了
         # （服务端行里一直在，只是没被挂上）。
+        turn_ids = [str(row["id"]) for row in turns_rows]
         child_runs_by_turn = self._child_runs_for_turns(
-            [str(row["id"]) for row in turns_rows]
-        ) if turns_rows else {}
+            turn_ids, connection=connection
+        ) if turn_ids else {}
+        attempts_by_turn = self._attempts_for_turns(
+            turn_ids, connection=connection
+        ) if turn_ids else {}
         for turn_row in turns_rows:
             turn = self._turn_row(turn_row)
             if turn is None:
                 continue
-            attempt_rows = connection.execute(
-                """SELECT * FROM agent_v2_attempts
-                WHERE project_id = ? AND turn_id = ? ORDER BY created_at, id""",
-                (self.project_id, str(turn["id"])),
-            ).fetchall()
-            attempts = [
-                value
-                for row in attempt_rows
-                if (value := self._attempt_row(row)) is not None
-            ]
+            attempts = attempts_by_turn.get(str(turn["id"]), [])
             projected = public_turn(turn) or {}
             public_attempts = []
             for attempt in attempts:
@@ -1035,7 +1030,7 @@ class AgentEventStoreMixin:
                   AND type IN ({placeholders}) ORDER BY sequence""",
                 (self.project_id, session_id, watermark, *sorted(_store_host.COMPRESSIBLE_AGENT_EVENT_TYPES)),
             ).fetchall()
-            storage_before = self._event_storage_stats(connection, self.story_store.db_path)
+            storage_before = self._event_storage_stats(connection, self.story_store.agent_db_path)
             blocked_reason = "active_or_unresolved_turn" if active is not None else None
             candidate_count = 0 if blocked_reason else len(eligible)
             result: dict[str, Any] = {
@@ -1111,7 +1106,7 @@ class AgentEventStoreMixin:
                     (watermark + 1, watermark, _store_host._now(), self.project_id, session_id),
                 )
             connection.commit()
-            storage_after = self._event_storage_stats(connection, self.story_store.db_path)
+            storage_after = self._event_storage_stats(connection, self.story_store.agent_db_path)
             result.update(
                 {
                     "deleted_event_count": deleted_count,
@@ -1146,35 +1141,95 @@ class AgentEventStoreMixin:
         events = [self._event_row(row) for row in rows]
         return [public_event(event) for event in events] if public else events
 
-    def task_id_for_turn(self, turn_id: str) -> str:
-        """这个回合属于哪个通用任务（`agent_v2_tasks.task_id`）；没有绑定就是空串。
+    def list_events_page(
+        self,
+        session_id: str,
+        *,
+        after: int = 0,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        """Lightweight event-only page: verifies session existence and reads events only."""
 
-        「写作任务」用的就是这个 id：它跨 run/attempt 稳定，不能拿某次 run 当永久归属。
-        """
-
-        if not turn_id:
-            return ""
+        bounded_limit = max(1, min(int(limit), 500))
+        normalized_after = max(0, int(after))
         with self._lock, self._connect() as connection:
-            row = connection.execute(
-                "SELECT task_id FROM agent_v2_task_batch_items "
-                "WHERE project_id = ? AND turn_id = ? LIMIT 1",
-                (self.project_id, str(turn_id)),
+            exists = connection.execute(
+                "SELECT 1 FROM agent_v2_sessions WHERE project_id = ? AND id = ?",
+                (self.project_id, session_id),
             ).fetchone()
-        return str(row["task_id"]) if row is not None else ""
+            if exists is None:
+                raise KeyError("agent session not found")
+            rows = connection.execute(
+                """
+                SELECT * FROM agent_v2_events
+                WHERE session_id = ? AND project_id = ? AND sequence > ?
+                ORDER BY sequence
+                LIMIT ?
+                """,
+                (session_id, self.project_id, normalized_after, bounded_limit),
+            ).fetchall()
+        events = [public_event(self._event_row(row)) for row in rows]
+        last_sequence = events[-1]["sequence"] if events else normalized_after
+        return {
+            "session_id": session_id,
+            "events": events,
+            "last_sequence": last_sequence,
+            "has_more": len(events) >= bounded_limit,
+            "next_cursor": last_sequence,
+        }
 
-    def _child_runs_for_turns(self, turn_ids: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
+    def _attempts_for_turns(
+        self,
+        turn_ids: Sequence[str],
+        *,
+        connection: sqlite3.Connection | None = None,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Batch-load attempts for multiple turns in one query (eliminates timeline N+1)."""
+
+        wanted = [str(item) for item in turn_ids if item]
+        if not wanted:
+            return {}
+        placeholders = ", ".join("?" for _ in wanted)
+        sql = (
+            "SELECT * FROM agent_v2_attempts WHERE project_id = ? "
+            f"AND turn_id IN ({placeholders}) ORDER BY turn_id, attempt_no, created_at, id"
+        )
+        params = (self.project_id, *wanted)
+        if connection is not None:
+            rows = connection.execute(sql, params).fetchall()
+        else:
+            with self._lock, self._connect() as own_connection:
+                rows = own_connection.execute(sql, params).fetchall()
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            item = self._attempt_row(row)
+            if item is None:
+                continue
+            grouped.setdefault(str(row["turn_id"]), []).append(item)
+        return grouped
+
+    def _child_runs_for_turns(
+        self,
+        turn_ids: Sequence[str],
+        *,
+        connection: sqlite3.Connection | None = None,
+    ) -> dict[str, list[dict[str, Any]]]:
         """这些回合各自的只读子任务（一次查询分组，避免时间线 N+1）。"""
 
         wanted = [str(item) for item in turn_ids if item]
         if not wanted:
             return {}
         placeholders = ", ".join("?" for _ in wanted)
-        with self._lock, self._connect() as connection:
-            rows = connection.execute(
-                "SELECT * FROM agent_v2_child_runs WHERE project_id = ? "
-                f"AND parent_turn_id IN ({placeholders}) ORDER BY created_at, child_run_id",
-                (self.project_id, *wanted),
-            ).fetchall()
+        sql = (
+            "SELECT * FROM agent_v2_child_runs WHERE project_id = ? "
+            f"AND parent_turn_id IN ({placeholders}) ORDER BY created_at, child_run_id"
+        )
+        params = (self.project_id, *wanted)
+        if connection is not None:
+            rows = connection.execute(sql, params).fetchall()
+        else:
+            with self._lock, self._connect() as own_connection:
+                rows = own_connection.execute(sql, params).fetchall()
         grouped: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
             item = public_child_run(self._child_run_row(row))
@@ -1263,7 +1318,9 @@ class AgentEventStoreMixin:
         latest_turn_id = str(timeline_turns[-1]["id"]) if timeline_turns else ""
         can_regenerate_latest = self.can_regenerate_turn(latest_turn_id) if latest_turn_id else False
         feedback_by_attempt = self.list_answer_feedback(session_id)
-        child_runs_by_turn = self._child_runs_for_turns([str(turn["id"]) for turn in timeline_turns])
+        turn_ids = [str(turn["id"]) for turn in timeline_turns]
+        child_runs_by_turn = self._child_runs_for_turns(turn_ids)
+        attempts_by_turn = self._attempts_for_turns(turn_ids)
         turns = []
         for turn in timeline_turns:
             projected = public_turn(turn) or {}
@@ -1271,7 +1328,7 @@ class AgentEventStoreMixin:
             if children:
                 # 作者侧的只读子任务状态/结果：投影在 `public_child_run` 里定形状，这里只挂上去。
                 projected["child_runs"] = children
-            attempts = self.list_attempts(str(turn["id"]))
+            attempts = attempts_by_turn.get(str(turn["id"]), [])
             public_attempts = []
             for attempt in attempts:
                 safe_attempt = public_attempt(attempt)

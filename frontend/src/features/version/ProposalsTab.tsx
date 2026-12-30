@@ -2,6 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Book, GitCommit } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
+import {
+  approvalFieldLabel,
+  canonProposalKindLabel,
+  formatHumanValue,
+} from '../../lib/authorLabels';
 import { newOperationId } from '../../lib/operationId';
 import { localDateTime } from '../../lib/time';
 import { fetchChapters, fetchEntities } from '../../services/story';
@@ -45,6 +50,83 @@ function sessionIdOfCanonProposal(row: CanonProposal): string | null {
   return null;
 }
 
+type SelectedProposal = { kind: 'blueprint' | 'canon'; id: string } | null;
+
+function canonProposalTargetName(
+  row: CanonProposal,
+  labels: { entityNames: Map<string, string>; chapterTitles: Map<string, string> },
+): string | null {
+  const affected = row.affected ?? {};
+  const after = row.after ?? {};
+  const payload = row.payload ?? {};
+  const changes =
+    payload.changes && typeof payload.changes === 'object' && !Array.isArray(payload.changes)
+      ? (payload.changes as Record<string, unknown>)
+      : {};
+  const directName =
+    (typeof affected.entity_name === 'string' && affected.entity_name.trim()) ||
+    (typeof after.name === 'string' && after.name.trim()) ||
+    (typeof after.title === 'string' && after.title.trim()) ||
+    (typeof changes.name === 'string' && changes.name.trim()) ||
+    (typeof changes.title === 'string' && changes.title.trim());
+  if (directName) return directName;
+  if (typeof affected.entity_id === 'string' && labels.entityNames.has(affected.entity_id)) {
+    return labels.entityNames.get(affected.entity_id) ?? null;
+  }
+  if (typeof affected.chapter_id === 'string' && labels.chapterTitles.has(affected.chapter_id)) {
+    return labels.chapterTitles.get(affected.chapter_id) ?? null;
+  }
+  return null;
+}
+
+function canonPreviewEntries(row: CanonProposal): Array<{
+  key: string;
+  label: string;
+  beforeText: string | null;
+  afterText: string;
+}> {
+  const before = row.before ?? {};
+  const source =
+    row.after && Object.keys(row.after).length > 0
+      ? row.after
+      : row.payload && typeof row.payload.changes === 'object' && row.payload.changes && !Array.isArray(row.payload.changes)
+        ? (row.payload.changes as Record<string, unknown>)
+        : row.payload ?? {};
+  const hiddenKeys = new Set([
+    'expected_revision_id',
+    'expected_updated_at',
+    'expected_source_fingerprint',
+    'expected_profile_revisions',
+    'expected_input_fingerprint',
+    'expected_content_fingerprint',
+    'expected_extension_definition_revisions',
+    'source_fingerprint',
+    'session_id',
+    'source_session_id',
+    'scope',
+  ]);
+  const entries: Array<{ key: string; label: string; beforeText: string | null; afterText: string }> = [];
+  for (const [key, value] of Object.entries(source)) {
+    if (hiddenKeys.has(key)) continue;
+    const afterText = formatHumanValue(value);
+    const hasBefore = Object.prototype.hasOwnProperty.call(before, key) && before[key] !== undefined;
+    const beforeText = hasBefore ? formatHumanValue(before[key]) : null;
+    if (beforeText !== null && beforeText === afterText) continue;
+    entries.push({ key, label: approvalFieldLabel(key), beforeText, afterText });
+    if (entries.length >= 16) break;
+  }
+  return entries;
+}
+
+function firstAvailableSelection(
+  blueprints: PendingProposal[],
+  canonRows: CanonProposal[],
+): SelectedProposal {
+  if (blueprints[0]) return { kind: 'blueprint', id: blueprints[0].id };
+  if (canonRows[0]) return { kind: 'canon', id: canonRows[0].id };
+  return null;
+}
+
 export function ProposalsTab({
   projectId,
   onOpenBlueprint,
@@ -66,7 +148,7 @@ export function ProposalsTab({
   const [view, setView] = useState<'proposals' | 'workflows'>(initialView);
   const [proposals, setProposals] = useState<PendingProposal[]>([]);
   const [canon, setCanon] = useState<CanonProposal[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<SelectedProposal>(null);
   const [detail, setDetail] = useState<{
     draft: BlueprintContent;
     current: BlueprintCurrent;
@@ -93,14 +175,19 @@ export function ProposalsTab({
       setError(blueprints.kind === 'failed' ? blueprints.detail : '提案读取失败');
       return;
     }
+    const canonRows = canonResult.kind === 'ok' ? canonResult.proposals : [];
     setError('');
     setProposals(blueprints.proposals);
-    setCanon(canonResult.kind === 'ok' ? canonResult.proposals : []);
-    setSelected((current) =>
-      current && blueprints.proposals.some((row) => row.id === current)
-        ? current
-        : (blueprints.proposals[0]?.id ?? null),
-    );
+    setCanon(canonRows);
+    setSelected((current) => {
+      if (current?.kind === 'blueprint' && blueprints.proposals.some((row) => row.id === current.id)) {
+        return current;
+      }
+      if (current?.kind === 'canon' && canonRows.some((row) => row.id === current.id)) {
+        return current;
+      }
+      return firstAvailableSelection(blueprints.proposals, canonRows);
+    });
   }, [projectId]);
 
   useEffect(() => {
@@ -135,7 +222,12 @@ export function ProposalsTab({
     };
   }, [projectId]);
 
-  const selectedProposal = proposals.find((row) => row.id === selected) ?? null;
+  const selectedProposal = selected?.kind === 'blueprint'
+    ? (proposals.find((row) => row.id === selected.id) ?? null)
+    : null;
+  const selectedCanon = selected?.kind === 'canon'
+    ? (canon.find((row) => row.id === selected.id) ?? null)
+    : null;
   const selectedId = selectedProposal?.id ?? null;
   const selectedScopeKey = selectedProposal?.scope_key ?? null;
 
@@ -144,30 +236,36 @@ export function ProposalsTab({
       setMissingTargetNotice(null);
       return;
     }
+    setView('proposals');
     if (loading) return;
     const key = `${targetToken ?? 0}:${targetProposalId}`;
     if (handledTarget.current === key) return;
     handledTarget.current = key;
-    if (proposals.some((row) => row.id === targetProposalId)) {
-      setSelected(targetProposalId);
-      setMissingTargetNotice(null);
+    const scrollToSelector = (selector: string) => {
       const scroll = () => {
-        document
-          .querySelector<HTMLElement>(
-            `[data-testid="version-proposal-row"][data-proposal-id="${targetProposalId}"]`,
-          )
-          ?.scrollIntoView?.({ block: 'nearest' });
+        document.querySelector<HTMLElement>(selector)?.scrollIntoView?.({ block: 'nearest' });
       };
       if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
         window.requestAnimationFrame(scroll);
       } else {
         scroll();
       }
+    };
+    if (proposals.some((row) => row.id === targetProposalId)) {
+      setSelected({ kind: 'blueprint', id: targetProposalId });
+      setMissingTargetNotice(null);
+      scrollToSelector(`[data-testid="version-proposal-row"][data-proposal-id="${targetProposalId}"]`);
       return;
     }
-    setMissingTargetNotice('该蓝图提案已采用、已驳回或不存在于当前项目。');
-    setSelected(proposals[0]?.id ?? null);
-  }, [loading, proposals, targetProposalId, targetToken]);
+    if (canon.some((row) => row.id === targetProposalId)) {
+      setSelected({ kind: 'canon', id: targetProposalId });
+      setMissingTargetNotice(null);
+      scrollToSelector(`[data-testid="version-canon-proposal-row"][data-proposal-id="${targetProposalId}"]`);
+      return;
+    }
+    setMissingTargetNotice('该提案已采用、已驳回或不存在于当前项目。');
+    setSelected(firstAvailableSelection(proposals, canon));
+  }, [canon, loading, proposals, targetProposalId, targetToken]);
 
   useEffect(() => {
     if (!selectedId || !selectedScopeKey) {
@@ -303,13 +401,13 @@ export function ProposalsTab({
               role="option"
               data-testid="version-proposal-row"
               data-proposal-id={row.id}
-              aria-selected={row.id === selected}
+              aria-selected={selected?.kind === 'blueprint' && selected.id === row.id}
               onClick={() => {
-                setSelected(row.id);
+                setSelected({ kind: 'blueprint', id: row.id });
                 setMissingTargetNotice(null);
               }}
               className={
-                row.id === selected
+                selected?.kind === 'blueprint' && selected.id === row.id
                   ? 'flex w-full flex-col gap-1 bg-accent-tint px-3 py-2 text-left'
                   : 'flex w-full flex-col gap-1 px-3 py-2 text-left hover:bg-hover'
               }
@@ -341,20 +439,41 @@ export function ProposalsTab({
             const ownerTitle = ownerSessionId
               ? sessions.find((s) => s.id === ownerSessionId)?.title
               : undefined;
+            const isSelected = selected?.kind === 'canon' && selected.id === row.id;
+            const targetName = canonProposalTargetName(row, labels);
+            const kindLabel = canonProposalKindLabel(row.kind);
             return (
               <div
                 key={row.id}
+                role="option"
                 data-testid="version-canon-proposal-row"
-                className="flex flex-col gap-1 px-3 py-2"
+                data-proposal-id={row.id}
+                aria-selected={isSelected}
+                className={
+                  isSelected
+                    ? 'flex flex-col gap-1 bg-accent-tint px-3 py-2'
+                    : 'flex flex-col gap-1 px-3 py-2 hover:bg-hover'
+                }
               >
-                <span className="flex items-center gap-1">
-                  <GitCommit width={12} height={12} aria-hidden="true" className="shrink-0 text-ink-3" />
-                  <span className="truncate text-ui text-ink">{row.kind}</span>
-                </span>
-                <span className="text-meta text-ink-3">
-                  正典提案 · {localDateTime(row.created_at)}
-                  {ownerTitle ? ` · ${ownerTitle}` : ''}
-                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelected({ kind: 'canon', id: row.id });
+                    setMissingTargetNotice(null);
+                  }}
+                  className="flex w-full flex-col gap-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <span className="flex items-center gap-1">
+                    <GitCommit width={12} height={12} aria-hidden="true" className="shrink-0 text-ink-3" />
+                    <span className="truncate text-ui text-ink">
+                      {targetName ? `${kindLabel}：${targetName}` : kindLabel}
+                    </span>
+                  </span>
+                  <span className="text-meta text-ink-3">
+                    正典提案 · {localDateTime(row.created_at)}
+                    {ownerTitle ? ` · ${ownerTitle}` : ''}
+                  </span>
+                </button>
                 {ownerSessionId && ownerInSessions && onSelectTask ? (
                   <Button
                     size="xs"
@@ -420,6 +539,13 @@ export function ProposalsTab({
               </span>
             </div>
           </>
+        ) : selectedCanon ? (
+          <CanonProposalDetail
+            proposal={selectedCanon}
+            labels={labels}
+            sessions={sessions}
+            onSelectTask={onSelectTask}
+          />
         ) : (
           <p className="text-ui text-ink-3">
             {canon.length > 0
@@ -430,6 +556,87 @@ export function ProposalsTab({
       </div>
     </div>
       )}
+    </div>
+  );
+}
+
+function CanonProposalDetail({
+  proposal,
+  labels,
+  sessions,
+  onSelectTask,
+}: {
+  proposal: CanonProposal;
+  labels: { entityNames: Map<string, string>; chapterTitles: Map<string, string> };
+  sessions: readonly { id: string; title?: string }[];
+  onSelectTask?: (sessionId: string) => void;
+}) {
+  const ownerSessionId = sessionIdOfCanonProposal(proposal);
+  const ownerSession = ownerSessionId
+    ? sessions.find((session) => session.id === ownerSessionId) ?? null
+    : null;
+  const kindLabel = canonProposalKindLabel(proposal.kind);
+  const targetName = canonProposalTargetName(proposal, labels);
+  const entries = canonPreviewEntries(proposal);
+  const risks = proposal.risks ?? [];
+
+  return (
+    <div data-testid="version-canon-proposal-detail" className="flex flex-col gap-4">
+      <div className="flex flex-col gap-1">
+        <h2 className="text-body font-semibold text-ink">
+          {targetName ? `${kindLabel}：${targetName}` : kindLabel}
+        </h2>
+        <p className="text-meta text-ink-3">
+          正典提案 · {localDateTime(proposal.created_at)}
+          {ownerSession?.title ? ` · 来自对话「${ownerSession.title}」` : ''}
+        </p>
+      </div>
+      {proposal.commit_message ? (
+        <p className="rounded-control border border-line-soft bg-inset px-3 py-2 text-ui text-ink-2">
+          {proposal.commit_message}
+        </p>
+      ) : null}
+      {entries.length > 0 ? (
+        <section className="flex flex-col gap-2" aria-label="变更内容">
+          <h3 className="text-meta font-medium text-ink-3">变更内容预览</h3>
+          <dl className="flex flex-col divide-y divide-line-soft rounded-control border border-line-soft bg-surface">
+            {entries.map((entry) => (
+              <div key={entry.key} className="flex flex-col gap-1 px-3 py-2 text-ui">
+                <dt className="text-meta font-medium text-ink-3">{entry.label}</dt>
+                <dd className="whitespace-pre-wrap break-words text-ink">
+                  {entry.beforeText !== null ? (
+                    <span className="text-ink-3 line-through">{entry.beforeText}</span>
+                  ) : null}
+                  {entry.beforeText !== null ? <span aria-hidden="true" className="px-2 text-ink-3">→</span> : null}
+                  <span>{entry.afterText}</span>
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      ) : null}
+      {risks.length > 0 ? (
+        <section className="flex flex-col gap-1" aria-label="风险提示">
+          <h3 className="text-meta font-medium text-orange">风险提示</h3>
+          <ul className="flex flex-col gap-1 rounded-control border border-orange/25 bg-orange-tint/40 px-3 py-2 text-ui text-ink-2">
+            {risks.map((risk, index) => (
+              <li key={`${risk.code ?? 'risk'}:${index}`}>
+                {risk.message || risk.code || '请注意核对关联设定'}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-3 pt-2">
+        {ownerSessionId && ownerSession && onSelectTask ? (
+          <Button size="sm" variant="primary" onClick={() => onSelectTask(ownerSessionId)}>
+            前往对应对话确认 →
+          </Button>
+        ) : null}
+        <span className="text-meta text-ink-3">
+          正典提案需在发起它的对话中确认采用；此处可先核对详情，避免遗漏。
+        </span>
+      </div>
     </div>
   );
 }

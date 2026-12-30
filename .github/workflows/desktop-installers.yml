@@ -151,16 +151,17 @@ jobs:
 
       - name: Build the frozen sidecar
         run: |
-          python desktop/scripts/build-sidecar.py --clean
+          python desktop/scripts/build-sidecar.py --clean --require-native-rag
           python - <<'PY'
           import json, pathlib
           info = json.loads(pathlib.Path("desktop/resources/sidecar/build-info.json").read_text(encoding="utf-8"))
-          print("sidecar build info:", info["machine"], info["python"])
+          print("sidecar build info:", info["machine"], info["python"], info.get("native_rag"))
           expected_machine = {"arm64": "arm64", "x64": "x86_64"}["${{ matrix.arch }}"]
           assert info["machine"] == expected_machine, info
+          assert (info.get("native_rag") or {}).get("backend") == "sqlite-vec", info
           assert pathlib.Path("desktop/resources/sidecar/_internal/frontend/dist/index.html").is_file()
           PY
-          python desktop/scripts/smoke-sidecar.py --llama-server desktop/resources/llama/llama-server --require-llama
+          python desktop/scripts/smoke-sidecar.py --llama-server desktop/resources/llama/llama-server --require-llama --require-native-rag
 
       - name: Package and make
         run: |
@@ -269,10 +270,10 @@ jobs:
         run: python desktop/scripts/prepare-llama-server.py --platform win32 --arch x64 --clean
 
       - name: Build the frozen sidecar
-        run: python desktop/scripts/build-sidecar.py --clean
+        run: python desktop/scripts/build-sidecar.py --clean --require-native-rag
 
       - name: Smoke-test the packaged sidecar
-        run: python desktop/scripts/smoke-sidecar.py --llama-server desktop/resources/llama/llama-server.exe --require-llama
+        run: python desktop/scripts/smoke-sidecar.py --llama-server desktop/resources/llama/llama-server.exe --require-llama --require-native-rag
 
       - name: Package and make
         run: |
@@ -358,8 +359,8 @@ jobs:
           python scripts/vendor_assets.py
           npm ci --prefix frontend --no-audit --no-fund
           npm --prefix frontend run build
-          python desktop/scripts/build-sidecar.py --clean
-          python desktop/scripts/smoke-sidecar.py --llama-server desktop/resources/llama/llama-server --require-llama
+          python desktop/scripts/build-sidecar.py --clean --require-native-rag
+          python desktop/scripts/smoke-sidecar.py --llama-server desktop/resources/llama/llama-server --require-llama --require-native-rag
       - name: Package portable archive
         run: |
           npm ci --prefix desktop --no-audit --no-fund

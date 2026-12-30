@@ -423,7 +423,8 @@ def test_prompt_index_filters_agent_disabled_skills_and_orders_soul_after_core(
     )
     prompt = instructions_for(ctx, agent_overlay="[专属指令 SOUL.md]\n语气冷峻克制。")
     assert DEFAULT_INSTRUCTIONS[:40] in prompt
-    assert prompt.index("Authorization mode:") < prompt.index("[专属指令 SOUL.md]")
+    assert prompt.index("Instruction precedence:") < prompt.index("[专属指令 SOUL.md]")
+    assert prompt.index("[专属指令 SOUL.md]") < prompt.index("Authorization mode:")
     assert "never override" in prompt.lower() or "does not override" in prompt.lower()
     assert "keep-skill" in prompt
     assert "blocked-skill" not in prompt
@@ -457,7 +458,8 @@ def test_prompt_preview_api_returns_sections_and_token_estimate(
     assert body["agent_id"] == "default"
     assert "沈主笔" in body["agent_overlay"]
     assert "写出冷峻克制的权谋场景" in body["agent_overlay"]
-    assert body["full_prompt"].index("Authorization mode:") < body["full_prompt"].index("写出冷峻克制的权谋场景")
+    assert body["full_prompt"].index("Instruction precedence:") < body["full_prompt"].index("写出冷峻克制的权谋场景")
+    assert body["full_prompt"].index("写出冷峻克制的权谋场景") < body["full_prompt"].index("Authorization mode:")
     assert body["char_count"] == len(body["full_prompt"])
     assert body["estimated_tokens"] > 0
     assert isinstance(body["sections"], list) and len(body["sections"]) >= 2

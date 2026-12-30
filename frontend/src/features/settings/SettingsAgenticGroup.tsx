@@ -282,7 +282,7 @@ export function AgenticGroup({
         ariaLabel="agentic timeout"
         label="超时（秒）"
         minValue={1}
-        maxValue={120}
+        maxValue={300}
         defaultValue={value.timeoutSeconds}
         onBlur={(event) => {
           const next = Number(event.target.value);

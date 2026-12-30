@@ -3,6 +3,7 @@ import { Book } from 'iconoir-react';
 
 import { fetchAgentContextSuggestions } from '../../services/agent';
 import type { AgentContextSuggestion } from '../../services/agent';
+import { fetchStoryPositions, type StoryPositionRow } from '../../services/story';
 import { COMPOSER_TOOL_CONTROL, COMPOSER_TOOL_ICON } from './composerToolStyles';
 
 type KnowledgeMode = 'author' | 'character' | 'inherit';
@@ -15,6 +16,8 @@ interface KnowledgeScopePickerProps {
   fullLabel: string;
   selectedViewer: AgentContextSuggestion | null;
   onSelect: (choice: KnowledgeScopeChoice) => void;
+  storyPositionId?: string;
+  onStoryPositionChange?: (positionId: string) => void;
 }
 
 type SuggestionStatus = 'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized';
@@ -28,6 +31,8 @@ export function KnowledgeScopePicker({
   fullLabel,
   selectedViewer,
   onSelect,
+  storyPositionId = '',
+  onStoryPositionChange,
 }: KnowledgeScopePickerProps) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
@@ -37,6 +42,35 @@ export function KnowledgeScopePicker({
   const [hasMore, setHasMore] = useState(false);
   const [status, setStatus] = useState<SuggestionStatus>('idle');
   const [retryVersion, setRetryVersion] = useState(0);
+  const [storyPositions, setStoryPositions] = useState<StoryPositionRow[]>([]);
+  const [positionsStatus, setPositionsStatus] = useState<SuggestionStatus>('idle');
+
+  useEffect(() => {
+    if (!open || mode !== 'character' || !onStoryPositionChange) {
+      setStoryPositions([]);
+      setPositionsStatus('idle');
+      return;
+    }
+    let active = true;
+    setPositionsStatus('loading');
+    void fetchStoryPositions(projectId).then((result) => {
+      if (!active) return;
+      if (result.kind !== 'ok') {
+        setStoryPositions([]);
+        setPositionsStatus(result.kind === 'unauthorized' ? 'unauthorized' : 'failed');
+        return;
+      }
+      setStoryPositions(result.positions);
+      setPositionsStatus('ready');
+    }).catch(() => {
+      if (!active) return;
+      setStoryPositions([]);
+      setPositionsStatus('failed');
+    });
+    return () => {
+      active = false;
+    };
+  }, [open, mode, projectId, onStoryPositionChange]);
 
   useEffect(() => {
     if (!open) return;
@@ -119,9 +153,13 @@ export function KnowledgeScopePicker({
             onQueryChange={setQuery}
             onRetry={() => setRetryVersion((version) => version + 1)}
             onSelect={choose}
+            onStoryPositionChange={onStoryPositionChange}
+            positionsStatus={positionsStatus}
             query={query}
             selectedViewer={selectedViewer}
             status={status}
+            storyPositionId={storyPositionId}
+            storyPositions={storyPositions}
           />
         </Suspense>
       ) : null}

@@ -45,8 +45,18 @@ CHILD_SCOPE_FACT_KEYS: frozenset[str] = frozenset(CHILD_SCOPE_FACT_FIELDS) | {
 #: 一份事实的字节上限（超了说明有人在往里夹东西）。
 CHILD_SCOPE_FACT_BYTES = 4096
 
-#: 单条资料进子任务上下文的正文上限。
+#: 单条资料进子任务上下文的正文上限（未知或小窗口保底值）。
 CHILD_MATERIAL_TEXT_LIMIT = 4000
+#: 按模型窗口动态缩放时的单条资料正文上限。
+CHILD_MATERIAL_TEXT_MAX_LIMIT = 64_000
+
+
+def material_text_limit(context_window: int | None = None) -> int:
+    """按模型 `context_window` 动态计算单条资料投影上限，未知/小窗保底 4,000，大窗封顶 64,000。"""
+
+    if not isinstance(context_window, int) or isinstance(context_window, bool) or context_window <= 16_000:
+        return CHILD_MATERIAL_TEXT_LIMIT
+    return min(CHILD_MATERIAL_TEXT_MAX_LIMIT, max(CHILD_MATERIAL_TEXT_LIMIT, context_window // 4))
 
 #: POV 档缺视角人物时的拒绝理由（与 `tool_scope` 同一个码）。
 POV_VIEWER_REQUIRED = "pov_viewer_required"
@@ -136,6 +146,7 @@ class ChildMaterialScope:
 
     store: Any
     fact: Mapping[str, Any]
+    context_window: int | None = None
 
     @property
     def fingerprint(self) -> str:
@@ -247,11 +258,12 @@ class ChildMaterialScope:
         decided: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any] | None:
         fields = _PROJECTED_FIELDS.get(record_type, ())
+        limit = material_text_limit(self.context_window)
         canonical = "；".join(
             _text(payload.get(name))
             for name in fields
             if _text(payload.get(name))
-        )[:CHILD_MATERIAL_TEXT_LIMIT]
+        )[:limit]
         belief: tuple[str, str] | None = None
         if self.scope == "pov" and record_type in COGNITION_BEARING_RECORD_TYPES:
             # 允许读 ≠ 读正典：有认知的断言只能给这个人物那一份（投影不出来就失败关闭）。
@@ -265,12 +277,16 @@ class ChildMaterialScope:
             (_text(payload.get(key)) for key in _VERSION_KEYS if _text(payload.get(key))),
             "unknown",
         )
-        name = (
-            _text(payload.get("name"))
-            or _text(payload.get("title"))
-            or _text(payload.get("predicate"))
-            or ref
-        )
+        if belief is not None:
+            # Never leak canonical title/predicate/name when projecting a character belief.
+            name = belief[0] or ref
+        else:
+            name = (
+                _text(payload.get("name"))
+                or _text(payload.get("title"))
+                or _text(payload.get("predicate"))
+                or ref
+            )
         result: dict[str, Any] = {
             "ref": ref,
             "record_type": record_type,
@@ -347,10 +363,12 @@ __all__ = [
     "CHILD_SCOPE_UNPROVABLE",
     "POV_VIEWER_REQUIRED",
     "CHILD_MATERIAL_TEXT_LIMIT",
+    "CHILD_MATERIAL_TEXT_MAX_LIMIT",
     "ChildMaterialScope",
     "build_scope_fact",
     "child_artifact_scope",
     "material_reader",
+    "material_text_limit",
     "scope_fingerprint",
     "scope_validator",
     "verify_scope_fact",

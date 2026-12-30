@@ -439,6 +439,8 @@ export function BlueprintEditor({
               chapterId={current.scope.kind === 'chapter' ? current.scope.chapter_id : undefined}
               content={buffer.content}
               actors={actors}
+              predecessorHandoff={current.predecessor_handoff}
+              continuityStatus={current.continuity_status}
               disabled={buffer.inFlight}
               onChange={(next) => edit(identity, next as BlueprintContent)}
             />
@@ -451,6 +453,8 @@ export function BlueprintEditor({
           content={current.content}
           actors={actors}
           threads={threadOptions}
+          predecessorHandoff={current.predecessor_handoff}
+          continuityStatus={current.continuity_status}
         />
       ) : null}
       {!editing && dirty ? (

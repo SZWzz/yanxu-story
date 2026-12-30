@@ -1,5 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import { selectAndSwitchProject } from './project-switcher';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
+
+test.beforeAll(async ({ request }) => {
+  await ensureExistingStoryWorkspace(request);
+});
 
 async function openDefaultWorkspace(page: Page) {
   await page.goto('/', { waitUntil: 'domcontentloaded' });
@@ -27,11 +32,6 @@ async function holdNextFeatureScript(page: Page) {
   });
 
   return { requestSeen, release };
-}
-
-async function openTaskContext(page: Page) {
-  await page.getByRole('button', { name: '更多', exact: true }).click();
-  await page.getByRole('menuitem', { name: '多目标任务' }).click();
 }
 
 test('项目管理的脚本与样式只在打开切换器时加载', async ({ page }, testInfo) => {
@@ -171,12 +171,6 @@ const featureFailures = [
     },
     ready: async (page: Page) => expect(page.getByTestId('delivery-panel')).toBeVisible({ timeout: 10_000 }),
   },
-  {
-    name: '多目标任务',
-    errorTestId: '多目标任务-load-error',
-    open: openTaskContext,
-    ready: async (page: Page) => expect(page.getByRole('region', { name: '多目标任务' })).toBeVisible({ timeout: 10_000 }),
-  },
 ] as const;
 
 for (const feature of featureFailures) {
@@ -208,12 +202,7 @@ for (const feature of featureFailures) {
     await expect(page.getByTestId(feature.errorTestId)).toBeVisible({ timeout: 10_000 });
     await expect(page.getByRole('alert')).toContainText('手动刷新');
     await page.getByRole('button', { name: '返回工作区' }).click();
-    if (feature.name === '多目标任务') {
-      await expect(page.getByTestId(feature.errorTestId)).toBeHidden();
-      await expect(page.getByRole('region', { name: '多目标任务' })).toBeHidden();
-    } else {
-      await expect(page.getByTestId(feature.errorTestId)).toHaveCount(0);
-    }
+    await expect(page.getByTestId(feature.errorTestId)).toHaveCount(0);
 
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('workspace-status')).toContainText('项目', { timeout: 10_000 });

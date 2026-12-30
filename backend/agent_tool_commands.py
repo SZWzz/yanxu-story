@@ -19,7 +19,7 @@ from .agent_tool_files import (
     hidden_project_text_paths as _hidden_project_text_paths,
     is_inside_hidden_path as _inside_hidden_path,
 )
-from .agent_tool_outcomes import ToolCancelled
+from .agent_tool_outcomes import ToolCancelled, ToolRejected
 from .agent_tool_schemas import GitDiffArgs, GitStatusArgs, RunBashArgs, _NoArgs
 from .agent_tool_scope import (
     _record_verdict,
@@ -134,12 +134,15 @@ _SAFE_GIT_SUBCOMMAND_OPTIONS: dict[str, frozenset[str]] = {
 }
 
 
-def _validate_workspace_argument(token: str, workspace: Path) -> None:
-    """Prove one command argument cannot resolve outside the workspace."""
+_SAFE_GIT_CONFIG_ARGS: tuple[str, ...] = (
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "diff.external=",
+    "-c", "core.pager=cat",
+)
 
-    if token == "-" or token.startswith("~") or "\x00" in token:
-        raise StoryStateError("workspace path must stay inside the project workspace")
-    normalized_token = token.replace("\\", "/")
+
+def _assert_not_hidden_or_sensitive(part: str) -> None:
     sensitive_names = {
         ".git",
         ".storyide",
@@ -153,27 +156,42 @@ def _validate_workspace_argument(token: str, workspace: Path) -> None:
         "id_ed25519",
         "known_hosts",
     }
+    lowered = part.casefold()
+    if (
+        lowered.startswith(".")
+        or lowered in sensitive_names
+        or lowered.startswith(".env")
+        or lowered.endswith((".pem", ".key", ".p12", ".pfx", ".crt"))
+    ):
+        raise StoryStateError("hidden or sensitive workspace paths are not available to the Agent")
+
+
+def _validate_workspace_argument(token: str, workspace: Path, *, cwd: Path | None = None) -> None:
+    """Prove one command argument cannot resolve outside the workspace."""
+
+    if token == "-" or token.startswith("~") or "\x00" in token:
+        raise StoryStateError("workspace path must stay inside the project workspace")
+    normalized_token = token.replace("\\", "/")
     for part in normalized_token.replace(":", "/").split("/"):
         part = part.strip()
         if not part or part == ".":
             continue
-        lowered = part.casefold()
-        if (
-            lowered.startswith(".")
-            or lowered in sensitive_names
-            or lowered.startswith(".env")
-            or lowered.endswith((".pem", ".key", ".p12", ".pfx", ".crt"))
-        ):
-            raise StoryStateError("hidden or sensitive workspace paths are not available to the Agent")
+        _assert_not_hidden_or_sensitive(part)
     candidate = Path(token)
     if ".." in candidate.parts:
         raise StoryStateError("workspace path must stay inside the project workspace")
-    resolved = candidate.resolve(strict=False) if candidate.is_absolute() else (workspace / candidate).resolve(strict=False)
+    base = cwd if cwd is not None else workspace
+    resolved = candidate.resolve(strict=False) if candidate.is_absolute() else (base / candidate).resolve(strict=False)
     if resolved != workspace and workspace not in resolved.parents:
         raise StoryStateError("workspace path must stay inside the project workspace")
+    if resolved != workspace:
+        for part in resolved.relative_to(workspace).parts:
+            if not part or part == ".":
+                continue
+            _assert_not_hidden_or_sensitive(part)
 
 
-def _validate_git_argv(tokens: list[str], workspace: Path) -> None:
+def _validate_git_argv(tokens: list[str], workspace: Path, *, cwd: Path | None = None) -> None:
     """Allow only read-only Git subcommands without path/config overrides."""
 
     if len(tokens) < 2:
@@ -210,10 +228,15 @@ def _validate_git_argv(tokens: list[str], workspace: Path) -> None:
             if token not in allowed_options:
                 raise StoryStateError("git option is not in the Agent allowlist")
             continue
-        _validate_workspace_argument(token, workspace)
+        _validate_workspace_argument(token, workspace, cwd=cwd)
 
 
-def _reject_high_risk_command(command: str, *, root: Path | None = None) -> list[str]:
+def _reject_high_risk_command(
+    command: str,
+    *,
+    root: Path | None = None,
+    cwd: Path | None = None,
+) -> list[str]:
     """Parse one approved command into safe argv; never hand a shell a string.
 
     The historical function name is retained for callers, but the contract is
@@ -245,11 +268,12 @@ def _reject_high_risk_command(command: str, *, root: Path | None = None) -> list
     if executable not in _SAFE_COMMANDS:
         raise StoryStateError("executable is not in the Agent allowlist")
     workspace = Path(root).resolve() if root is not None else None
+    resolved_cwd = Path(cwd).resolve() if cwd is not None else workspace
 
     if executable == "git":
         if workspace is None:
             raise StoryStateError("git commands require a project workspace")
-        _validate_git_argv(tokens, workspace)
+        _validate_git_argv(tokens, workspace, cwd=resolved_cwd)
         return tokens
 
     allowed_options = _SAFE_COMMAND_OPTIONS[executable]
@@ -263,7 +287,7 @@ def _reject_high_risk_command(command: str, *, root: Path | None = None) -> list
                 raise StoryStateError("command option is not in the Agent allowlist")
             continue
         if workspace is not None:
-            _validate_workspace_argument(token, workspace)
+            _validate_workspace_argument(token, workspace, cwd=resolved_cwd)
 
     if executable == "sleep":
         if len(tokens) != 2:
@@ -411,9 +435,19 @@ def _git_unavailable(
     }
 
 
+def _ensure_run_bash_scope_allowed(ctx: AgentToolContext) -> None:
+    active = _tool_scope(ctx, allow_missing_pov=True)
+    if active.get("filtered") or active.get("missing_viewer"):
+        raise ToolRejected(
+            "run_bash is blocked in POV/filtered scope to avoid bypassing chapter and text visibility boundaries"
+        )
+
+
 def _preview_run_bash(ctx: AgentToolContext, args: RunBashArgs) -> Mapping[str, Any]:
-    argv = _reject_high_risk_command(args.command, root=_workspace_root(ctx))
-    _, display = _workspace_path(ctx, args.cwd, must_exist=True, directory=True)
+    _ensure_run_bash_scope_allowed(ctx)
+    root = _workspace_root(ctx)
+    cwd, display = _workspace_path(ctx, args.cwd, must_exist=True, directory=True)
+    argv = _reject_high_risk_command(args.command, root=root, cwd=cwd)
     return {
         "operation": "run_bash",
         "summary": f"在 {display} 执行一个受 allowlist 限制的直接命令",
@@ -463,34 +497,34 @@ async def _get_agent_runtime(ctx: AgentToolContext, _args: _NoArgs) -> dict[str,
 
 
 async def _run_bash(ctx: AgentToolContext, args: RunBashArgs) -> dict[str, Any]:
+    _ensure_run_bash_scope_allowed(ctx)
     root = _workspace_root(ctx)
-    argv = _reject_high_risk_command(args.command, root=root)
     cwd, display = _workspace_path(ctx, args.cwd, must_exist=True, directory=True)
+    argv = _reject_high_risk_command(args.command, root=root, cwd=cwd)
     executable = _resolve_safe_executable(argv[0], root)
     process_argv = [executable, *argv[1:]]
     if argv[0].casefold() == "git":
-        subcommand = next((token.casefold() for token in argv[1:] if not token.startswith("-")), "")
-        process_argv = [
-            executable,
-            "--no-pager",
-            "-c",
-            "core.pager=cat",
-            "-c",
-            "diff.external=",
-            *argv[1:],
-        ]
-        if subcommand == "diff":
+        subcommand_index = next(
+            (idx for idx in range(1, len(argv)) if not argv[idx].startswith("-")),
+            None,
+        )
+        subcommand = argv[subcommand_index].casefold() if subcommand_index is not None else ""
+        if subcommand in {"diff", "show"} and subcommand_index is not None:
             process_argv = [
                 executable,
                 "--no-pager",
-                "-c",
-                "core.pager=cat",
-                "-c",
-                "diff.external=",
-                "diff",
+                *_SAFE_GIT_CONFIG_ARGS,
+                *argv[1 : subcommand_index + 1],
                 "--no-ext-diff",
                 "--no-textconv",
-                *argv[2:],
+                *argv[subcommand_index + 1 :],
+            ]
+        else:
+            process_argv = [
+                executable,
+                "--no-pager",
+                *_SAFE_GIT_CONFIG_ARGS,
+                *argv[1:],
             ]
     result = await _execute_process(
         process_argv,
@@ -669,11 +703,12 @@ def _filter_git_status_by_scope(
 async def _git_status(ctx: AgentToolContext, args: GitStatusArgs) -> dict[str, Any]:
     root = _workspace_root(ctx)
     _, display = _workspace_path(ctx, args.path, must_exist=True, directory=True)
-    git = shutil.which("git")
-    if not git:
-        return _git_unavailable(ctx, display_path=display, stderr="git is not available on this host")
+    try:
+        git = _resolve_safe_executable("git", root)
+    except StoryStateError as exc:
+        return _git_unavailable(ctx, display_path=display, stderr=str(exc))
     probe = await _execute_process(
-        [git, "-C", str(root), "rev-parse", "--is-inside-work-tree"],
+        [git, *_SAFE_GIT_CONFIG_ARGS, "-C", str(root), "rev-parse", "--is-inside-work-tree"],
         cwd=root,
         timeout_seconds=5,
         max_output_chars=1_000,
@@ -681,7 +716,7 @@ async def _git_status(ctx: AgentToolContext, args: GitStatusArgs) -> dict[str, A
     )
     if probe["exit_code"] != 0:
         return _git_unavailable(ctx, display_path=display, stderr=probe["stderr"], stdout=probe["stdout"])
-    command = [git, "-C", str(root), "status", "--short", "--branch"]
+    command = [git, *_SAFE_GIT_CONFIG_ARGS, "-C", str(root), "status", "--short", "--branch"]
     if display != ".":
         command.extend(["--", display])
     result = await _execute_process(
@@ -709,11 +744,12 @@ async def _git_status(ctx: AgentToolContext, args: GitStatusArgs) -> dict[str, A
 async def _git_diff(ctx: AgentToolContext, args: GitDiffArgs) -> dict[str, Any]:
     root = _workspace_root(ctx)
     _, display = _workspace_path(ctx, args.path, must_exist=True, directory=True)
-    git = shutil.which("git")
-    if not git:
-        return _git_unavailable(ctx, display_path=display, stderr="git is not available on this host")
+    try:
+        git = _resolve_safe_executable("git", root)
+    except StoryStateError as exc:
+        return _git_unavailable(ctx, display_path=display, stderr=str(exc))
     probe = await _execute_process(
-        [git, "-C", str(root), "rev-parse", "--is-inside-work-tree"],
+        [git, *_SAFE_GIT_CONFIG_ARGS, "-C", str(root), "rev-parse", "--is-inside-work-tree"],
         cwd=root,
         timeout_seconds=5,
         max_output_chars=1_000,
@@ -721,7 +757,7 @@ async def _git_diff(ctx: AgentToolContext, args: GitDiffArgs) -> dict[str, Any]:
     )
     if probe["exit_code"] != 0:
         return _git_unavailable(ctx, display_path=display, stderr=probe["stderr"], stdout=probe["stdout"])
-    command = [git, "-C", str(root), "diff", "--no-ext-diff"]
+    command = [git, *_SAFE_GIT_CONFIG_ARGS, "-C", str(root), "diff", "--no-ext-diff", "--no-textconv"]
     if args.cached:
         command.append("--cached")
     if display != ".":

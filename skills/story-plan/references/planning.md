@@ -24,6 +24,8 @@
 
 不要求九个字段或固定文件结构。若缺失会直接导致写错，解决该问题；若只是模板未填满，允许保持简短。只补第 N 章时不顺带扩写整卷，也不为了规划新增正典事实。
 
+暂存章节蓝图提案前必须先调用 `read_blueprint("chapter:<id>")` 读取本章及返回的 `predecessor_handoff` / `continuity_status`。在 `continuity` 字段中填写 `entry_state`（时间锚、地点、POV 已知、未决线索、情绪状态）、`exit_state`（含章末 `hook`）、`inherits_from`、`transition_mode`（`direct` / `time_skip` / `pov_shift` / `flashback` / `parallel`）与 `transition_note`：`entry_state` 须承接上一章出口/结算，若需跳转则显式声明对应过渡模式与说明。规划多章蓝图时必须按章顺序逐章生成并对齐承接状态，不并行盲写互不衔接的细纲。
+
 ## 交付和保存
 
 把能执行的方案与需要作者决定的分歧分开，选项应来自当前故事。不要每个普通情节都请求确认；明确授权范围内自主完成。

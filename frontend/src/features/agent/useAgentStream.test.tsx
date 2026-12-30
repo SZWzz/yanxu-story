@@ -316,4 +316,47 @@ describe('agent stream wiring', () => {
     });
     expect(calls).toHaveLength(2);
   });
+
+  it('backs off and re-syncs instead of tight-looping connect when cursor-expired recovery fails (#7)', async () => {
+    await mount();
+    expect(calls).toHaveLength(1);
+    // Recovery fails (returns failed timeline).
+    vi.mocked(fetchTimeline).mockResolvedValueOnce({ kind: 'failed', detail: 'recovery_down' } as never);
+    act(() => calls[0].onStatus('cursor-expired', 'expired'));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // Must NOT immediately call connect() with the expired cursor.
+    expect(calls).toHaveLength(1);
+    expect(useAgentStore.getState().streams.s1?.status).toBe('retry');
+
+    // Recovery succeeds after backoff timer fires.
+    vi.mocked(fetchTimeline).mockResolvedValueOnce(timeline(12) as never);
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // After successful resync, connect() is called once with the fresh cursor.
+    expect(calls).toHaveLength(2);
+    expect(calls[1].cursor).toBe('cursor-12');
+  });
+
+  it('stops reconnecting when cursor-expired recovery returns unauthorized (#7)', async () => {
+    await mount();
+    expect(calls).toHaveLength(1);
+    vi.mocked(fetchTimeline).mockResolvedValueOnce({ kind: 'unauthorized' } as never);
+    act(() => calls[0].onStatus('cursor-expired', 'expired'));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(useAgentStore.getState().streams.s1?.status).toBe('unauthorized');
+    await act(async () => {
+      vi.advanceTimersByTime(30_000);
+      await Promise.resolve();
+    });
+    expect(calls).toHaveLength(1);
+  });
 });

@@ -300,3 +300,20 @@ test('desktop packaging excludes local state, dev docs, metadata paths, and buil
   );
   assert.match(digestScript, /const target = join\(ROOT,\s*['"]\.src-digest\.json['"]\)/, 'src digest must be written to frontend/.src-digest.json');
 });
+
+test('desktop installers and Docker image bundle sqlite-vec native retrieval by default', () => {
+  const sidecarReqs = fs.readFileSync(path.join(DESKTOP_ROOT, 'requirements-sidecar.txt'), 'utf8');
+  assert.match(sidecarReqs, /^sqlite-vec==0\.1\.9$/m);
+
+  const spec = fs.readFileSync(path.join(DESKTOP_ROOT, 'sidecar', 'yanxu-sidecar.spec'), 'utf8');
+  assert.match(spec, /collect_dynamic_libs\(["']sqlite_vec["']\)/);
+  assert.match(spec, /_clean_metadata\(["']sqlite-vec["']\)/);
+  assert.match(spec, /sqlite_vec/);
+
+  assert.equal((workflow.match(/build-sidecar\.py --clean --require-native-rag/g) || []).length, 3);
+  assert.equal((workflow.match(/smoke-sidecar\.py .*--require-native-rag/g) || []).length, 3);
+
+  const dockerfile = fs.readFileSync(path.join(REPO_ROOT, 'Dockerfile'), 'utf8');
+  assert.match(dockerfile, /^ARG INSTALL_NATIVE_RAG=true$/m);
+  assert.match(dockerfile, /sqlite-vec==0\.1\.9/);
+});

@@ -19,6 +19,7 @@ from .agent_tool_schemas import (
     DeliveryDetailArgs,
     DeliveryPreviewArgs,
     EntityResourcesArgs,
+    GetStoryRulesArgs,
     ListAuditsArgs,
     ListCardSetsArgs,
     ListChaptersArgs,
@@ -76,9 +77,21 @@ from .story_state import StoryStateError
 from .utils import get_note_content
 
 
+_NON_ENTITY_ID_PREFIX_HINTS: tuple[tuple[str, str], ...] = (
+    ("thread_", "use story thread tools instead of get_story_entity"),
+    ("chapter_", "use chapter read tools (list_story_chapters/read_chapter) instead of get_story_entity"),
+    ("fact_", "use story fact tools (list_story_facts/get_story_fact) instead of get_story_entity"),
+    ("rel_", "use story relationship tools (list_story_relationships/get_story_relationship) instead of get_story_entity"),
+)
+
+
 async def _get_story_entity(ctx: AgentToolContext, args: StoryIdArgs) -> dict[str, Any]:
     entity = ctx.store.get_entity(args.id)
     if entity is None:
+        raw_id = str(args.id or "").strip()
+        for prefix, hint in _NON_ENTITY_ID_PREFIX_HINTS:
+            if raw_id.startswith(prefix):
+                raise StoryStateError(f"entity not found (id starts with '{prefix}'; {hint})")
         raise StoryStateError("entity not found")
     active = _tool_scope(ctx)
     blocked = _record_verdict(ctx, active, "entity", str(entity["id"]))
@@ -329,30 +342,57 @@ async def _get_story_project(ctx: AgentToolContext, _args: _NoArgs) -> dict[str,
 
 async def _get_story_rules(
     ctx: AgentToolContext,
-    _args: _NoArgs,
+    args: GetStoryRulesArgs | None = None,
     *,
     read_story_rule_documents_fn: Callable[..., dict[str, Any]] = read_story_rule_documents,
 ) -> dict[str, Any]:
     documents = read_story_rule_documents_fn(ctx.notes_root, ctx.project_id)
-    if not _project_skill_material_hidden(ctx):
+    if _project_skill_material_hidden(ctx):
+        hidden = _hidden_project_text_paths(ctx)
+        workspace = _workspace_root(ctx)
+        withheld = [
+            module
+            for module, document in documents["documents"].items()
+            if document.get("exists")
+            and _inside_hidden_path(workspace / str(document.get("path") or ""), hidden)
+        ]
+        # 不留四行空壳：那会被读成"作者还没写规则"。报"这一趟裁掉了 N 份"，不报名字（DEC-003③/DEC-005）
+        return {
+            "project_id": documents["project_id"],
+            "format_version": documents["format_version"],
+            "documents": {},
+            "summary": {},
+            "excluded": {"rule_documents": len(withheld)},
+            "scope": _tool_scope(ctx),
+        }
+    requested_raw = list(getattr(args, "modules", None) or ())
+    requested: list[str] = []
+    seen: set[str] = set()
+    for item in requested_raw:
+        key = str(item or "").strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            requested.append(key)
+    if not requested:
         return documents
-    hidden = _hidden_project_text_paths(ctx)
-    workspace = _workspace_root(ctx)
-    withheld = [
-        module
-        for module, document in documents["documents"].items()
-        if document.get("exists")
-        and _inside_hidden_path(workspace / str(document.get("path") or ""), hidden)
-    ]
-    # 不留四行空壳：那会被读成"作者还没写规则"。报"这一趟裁掉了 N 份"，不报名字（DEC-003③/DEC-005）
-    return {
-        "project_id": documents["project_id"],
-        "format_version": documents["format_version"],
-        "documents": {},
-        "summary": {},
-        "excluded": {"rule_documents": len(withheld)},
-        "scope": _tool_scope(ctx),
+    all_docs = dict(documents.get("documents") or {})
+    canonical = {str(key).lower(): str(key) for key in all_docs}
+    selected_docs: dict[str, Any] = {}
+    unknown: list[str] = []
+    for key in requested:
+        actual = canonical.get(key)
+        if actual is None:
+            unknown.append(key)
+        else:
+            selected_docs[actual] = all_docs[actual]
+    filtered = {
+        **documents,
+        "documents": selected_docs,
+        "available_modules": list(all_docs.keys()),
     }
+    if unknown:
+        filtered["unknown_modules"] = unknown
+    return filtered
 
 
 async def _analyze_chapter_semantics(ctx: AgentToolContext, args: ChapterSemanticArgs) -> dict[str, Any]:
@@ -714,8 +754,10 @@ async def _get_story_graph(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, A
 
 
 async def _list_story_diagnostics(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
+    from .agent_tool_context import run_in_story_executor
+
     active = _tool_scope(ctx)
-    rows = ctx.store.list_diagnostics(notes_root=ctx.notes_root)
+    rows = await run_in_story_executor(ctx.store, ctx.store.list_diagnostics, notes_root=ctx.notes_root)
     # 诊断行自己写着它说的是哪条记录（`relationship_id` 这类键）：那一格过同一道闸。
     # 2026-09-27 实测：这一面此前一次判定都没跑，被挡那条关系的 id 连同"它缺证据"一起进了模型输入。
     kept, withheld = _scope_window(

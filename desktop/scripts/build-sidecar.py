@@ -17,10 +17,13 @@ vault, credentials, or model weights.
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
+import importlib.util
 import json
 import os
 import platform
 import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -61,7 +64,25 @@ def _check_pyinstaller() -> None:
         )
 
 
-def _write_build_info(output: Path, *, version: str) -> None:
+def _probe_native_rag() -> dict[str, object]:
+    ext_loading = hasattr(sqlite3.Connection, "enable_load_extension")
+    installed = importlib.util.find_spec("sqlite_vec") is not None
+    version: str | None = None
+    if installed:
+        try:
+            version = importlib.metadata.version("sqlite-vec")
+        except importlib.metadata.PackageNotFoundError:
+            version = None
+    return {
+        "backend": "sqlite-vec" if (ext_loading and installed) else "python",
+        "sqlite_vec_installed": installed,
+        "sqlite_vec_version": version,
+        "sqlite_extension_loading": ext_loading,
+        "sqlite_version": sqlite3.sqlite_version,
+    }
+
+
+def _write_build_info(output: Path, *, version: str, native_rag: dict[str, object]) -> None:
     info = {
         "schema": 1,
         "app_version": version,
@@ -69,6 +90,7 @@ def _write_build_info(output: Path, *, version: str) -> None:
         "machine": platform.machine(),
         "platform": platform.system().lower(),
         "frozen": True,
+        "native_rag": native_rag,
         "entry": "desktop/sidecar/main.py",
         "contents": "_internal",
         "includes": [
@@ -104,10 +126,23 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT), help="distpath for the sidecar")
     parser.add_argument("--clean", action="store_true", help="remove the previous sidecar first")
+    parser.add_argument(
+        "--require-native-rag",
+        action="store_true",
+        help="fail if this interpreter cannot bundle and load sqlite-vec native acceleration",
+    )
     args = parser.parse_args()
 
     _check_frontend()
     _check_pyinstaller()
+    native_rag = _probe_native_rag()
+    if args.require_native_rag and native_rag["backend"] != "sqlite-vec":
+        _fail(
+            "native sqlite-vec acceleration required but unavailable in this interpreter "
+            f"(installed={native_rag['sqlite_vec_installed']}, "
+            f"extension_loading={native_rag['sqlite_extension_loading']}, "
+            f"sqlite={native_rag['sqlite_version']})"
+        )
 
     version = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
     output = Path(args.output).resolve()
@@ -141,9 +176,10 @@ def main() -> int:
     if not (target / "_internal" / "frontend" / "dist" / "index.html").is_file():
         _fail(f"packaged UI missing under {target / '_internal' / 'frontend' / 'dist'}")
 
-    _write_build_info(target, version=version)
+    _write_build_info(target, version=version, native_rag=native_rag)
     print(f"build-sidecar: ok -> {executable}")
     print(f"build-sidecar: resources -> {target / '_internal'}")
+    print(f"build-sidecar: native_rag -> {native_rag['backend']} (version={native_rag['sqlite_vec_version']})")
     return 0
 
 

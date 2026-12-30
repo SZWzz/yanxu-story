@@ -122,6 +122,16 @@ def _child_wait_result(
             },
             **outcome_fields,
         }
+        raw_clarification = result.get("clarification")
+        if isinstance(raw_clarification, Mapping):
+            c_question = str(raw_clarification.get("question") or "").strip()[:600]
+            if c_question:
+                c_options = [
+                    str(opt).strip()[:200]
+                    for opt in (raw_clarification.get("options") or ())
+                    if str(opt).strip()
+                ][:6]
+                payload["clarification"] = {"question": c_question, "options": c_options}
         # 部分结果是有来源的材料：带上它，但**不**改变"这一笔没有完整成功"这个事实。
         partial_findings = str(result.get("findings") or "")
         if partial_findings:
@@ -134,6 +144,8 @@ def _child_wait_result(
                 "unverified": outcome_fields["unverified"],
                 "budget": outcome_fields["budget"],
             }
+            if "clarification" in payload:
+                payload["partial"]["clarification"] = payload["clarification"]
         return _json_result(
             call,
             payload,
@@ -321,6 +333,58 @@ def assemble_resume_messages(
             terminal_results[call_id] = child
             continue
         blocked.append(f"tool call {call_id} has an unsupported or incomplete interaction decision")
+
+    child_wait_ids = [
+        call.id
+        for call in calls
+        if call.id in terminal_results
+        and str((interactions_by_call.get(call.id) or {}).get("kind") or "") == "child_wait"
+    ]
+    if len(child_wait_ids) >= 2:
+        _BATCH_INLINE_CAP = 48_000
+        _BATCH_INLINE_FLOOR = 2_000
+        parsed_entries: list[tuple[str, dict[str, Any], str, int]] = []
+        total_inline_chars = 0
+        for cid in child_wait_ids:
+            msg = terminal_results[cid]
+            if not msg.content or not isinstance(msg.content[0], TextContent):
+                continue
+            try:
+                body = json.loads(msg.content[0].text)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(body, dict):
+                continue
+            if body.get("status") == "ok" and isinstance(body.get("findings"), str):
+                target_kind = "ok"
+                length = len(body["findings"])
+            elif isinstance(body.get("partial"), dict) and isinstance(body["partial"].get("findings"), str):
+                target_kind = "partial"
+                length = len(body["partial"]["findings"])
+            else:
+                continue
+            parsed_entries.append((cid, body, target_kind, length))
+            total_inline_chars += length
+        if total_inline_chars > _BATCH_INLINE_CAP and parsed_entries:
+            for cid, body, target_kind, length in parsed_entries:
+                share = max(_BATCH_INLINE_FLOOR, (_BATCH_INLINE_CAP * length) // total_inline_chars)
+                if length <= share:
+                    continue
+                if target_kind == "ok":
+                    body["findings"] = body["findings"][:share]
+                    body["truncated"] = True
+                else:
+                    body["partial"]["findings"] = body["partial"]["findings"][:share]
+                    body["partial"]["truncated"] = True
+                    body["truncated"] = True
+                old_msg = terminal_results[cid]
+                terminal_results[cid] = ToolResultMessage(
+                    tool_call_id=old_msg.tool_call_id,
+                    tool_name=old_msg.tool_name,
+                    content=[TextContent(text=json.dumps(body, ensure_ascii=False, separators=(",", ":"), default=str))],
+                    details=dict(old_msg.details),
+                    is_error=old_msg.is_error,
+                )
 
     return ResumeMessages(
         transcript=tuple(kept_transcript),

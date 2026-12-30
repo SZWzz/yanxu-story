@@ -360,8 +360,9 @@ class AgentArtifactServiceMixin:
         source_prompt: str,
         source_context: Mapping[str, Any],
         config: Mapping[str, Any],
+        store: Any | None = None,
     ) -> dict[str, Any]:
-        store = self._store(project_id)
+        store = store or self._store(project_id)
         session = store.get_session(session_id)
         if session is None:
             raise KeyError("agent session not found")
@@ -399,6 +400,7 @@ class AgentArtifactServiceMixin:
         source_context: Mapping[str, Any],
         config: Mapping[str, Any],
         expected: Mapping[str, Any],
+        store: Any | None = None,
     ) -> None:
         if str(expected.get("availability") or "") != "captured":
             raise _service_host.AgentContextPreviewConflict(
@@ -413,6 +415,7 @@ class AgentArtifactServiceMixin:
                 source_prompt=source_prompt,
                 source_context=source_context,
                 config=config,
+                store=store,
             )
         except Exception as exc:
             raise _service_host.AgentContextPreviewConflict(
@@ -889,6 +892,20 @@ class AgentArtifactServiceMixin:
                 raise AgentConflict("chapter target no longer exists")
             current_revision_id = str(chapter.get("current_revision_id") or "")
             if decision == "applied":
+                if str(operation.get("status") or "") != "outcome_unknown":
+                    raise AgentConflict("only unknown operations can be reconciled")
+                expected_hash = preview.get("after_hash")
+                if expected_hash is None:
+                    hash_matches = current_hash is None
+                else:
+                    hash_matches = str(current_hash or "") == str(expected_hash)
+                if not hash_matches:
+                    raise AgentConflict("current target hash does not prove the requested reconcile decision")
+                expected_revision_id = str(preview.get("expected_revision_id") or "").strip()
+                if not expected_revision_id or not current_revision_id:
+                    raise AgentConflict("chapter revision evidence is required to reconcile write_chapter")
+                if current_revision_id == expected_revision_id:
+                    raise AgentConflict("current chapter revision does not prove write_chapter was applied")
                 marker = f"[agent-operation:{operation_id}]"
                 existing_commit = None
                 for summary in store.story_store.list_commits(limit=200):

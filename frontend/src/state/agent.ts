@@ -4,7 +4,6 @@ import {
   applyEvent,
   emptyProjection,
   noteAcceptedTurn,
-  reduceTimeline,
   type AgentEventPayload,
   type StreamProjection,
 } from '../domain/agentStream';
@@ -17,7 +16,6 @@ import {
   resolveInteraction,
   fetchSessionPage,
   fetchMessageSubmission,
-  fetchTimeline,
   patchSession,
   retryTurn,
   retryMessageSubmission,
@@ -30,13 +28,14 @@ import {
   type SendResult,
   type AgentSkillArchiveAttachment,
   type AgentSkillReference,
-  type AgentTaskBinding,
   type AgentWorkflow,
   type ArchiveFilter,
   type AuthorizationMode,
 } from '../services/agent';
 import { useChatDefaultsStore } from './chatDefaults';
 import type { SelectionContext } from './documents';
+import type { QuotedPassage } from './quotedPassages';
+import { createSessionOpenCoordinator } from './agentSessionOpen';
 
 /**
  * The Agent workspace's own state owner (T14, main plan §8).
@@ -88,6 +87,7 @@ export interface AgentContextSelection {
   chapterId?: string;
   sourceIds: string[];
   excludedSourceIds: string[];
+  mentionedReferences?: ReadonlyArray<{ sourceId: string; kind: string; label: string; detail?: string }>;
   storyPositionId?: string;
   readerPositionId?: string;
   viewerEntityId?: string;
@@ -96,6 +96,7 @@ export interface AgentContextSelection {
   targetSelection?: { kind: 'chapter' | 'document'; id: string };
   reasoningEffort?: string;
   skills?: AgentSkillReference[];
+  quotedPassages?: readonly QuotedPassage[];
 }
 
 interface PendingSubmission {
@@ -105,7 +106,6 @@ interface PendingSubmission {
   originalDraft?: string;
   /** Exact draft text present when this immutable request was created. */
   draftSnapshot?: string;
-  taskBinding: AgentTaskBinding | null;
   workflow?: AgentWorkflow;
   targetSelection?: { kind: 'chapter' | 'document'; id: string };
   reasoningEffort?: string;
@@ -119,6 +119,7 @@ export interface OptimisticAgentMessage {
   prompt: string;
   submittedAt: number;
   status: 'running' | 'checking';
+  quotedPassages?: readonly QuotedPassage[];
 }
 
 const PAGE_SIZE = 20;
@@ -153,8 +154,6 @@ interface AgentState {
   pending: Record<string, PendingSubmission>;
   /** Network activity is separate from a retained idempotency snapshot. */
   submitting: Record<string, boolean>;
-  taskBinding: AgentTaskBinding | null;
-  setTaskBinding: (binding: AgentTaskBinding | null) => void;
   /**
    * 作者在蓝图里选定的来源引用（B10）：只存服务端给出的那份引用对象，原样随下一条消息发送，
    * 本地不算 hash、不改内容。发送被接受后清空；结果未知时保留（重试复用同一份 idempotency 快照）。
@@ -187,7 +186,12 @@ interface AgentState {
   refreshSession: (projectId: string, sessionId: string) => Promise<void>;
 
   setDraft: (sessionId: string, text: string) => void;
-  beginOptimisticMessage: (sessionId: string, prompt: string, submittedAt?: number) => string;
+  beginOptimisticMessage: (
+    sessionId: string,
+    prompt: string,
+    submittedAt?: number,
+    quotedPassages?: readonly QuotedPassage[],
+  ) => string;
   setOptimisticMessageStatus: (sessionId: string, id: string, status: OptimisticAgentMessage['status']) => void;
   clearOptimisticMessage: (sessionId: string, id?: string) => void;
   /** The task selected for the next message; the server applies its matching run policy. */
@@ -353,13 +357,6 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       ? ''
       : currentDraft;
     set({ drafts: { ...get().drafts, [sessionId]: nextDraft }, authorWorkflowSource: null });
-    const selectedBinding = get().taskBinding;
-    if (
-      request.taskBinding && selectedBinding &&
-      request.taskBinding.taskId === selectedBinding.taskId &&
-      request.taskBinding.batchId === selectedBinding.batchId &&
-      request.taskBinding.itemId === selectedBinding.itemId
-    ) set({ taskBinding: null });
     const stream = get().streams[sessionId];
     const optimisticMessage = get().optimisticMessages[sessionId];
     const submittedAt = request.submittedAt ?? optimisticMessage?.submittedAt;
@@ -426,6 +423,17 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
   }
 
   let listGeneration = 0;
+  const sessionOpen = createSessionOpenCoordinator({
+    getGeneration: () => get().generation,
+    getActiveSessionId: () => get().activeSessionId,
+    getStreamProjection: (sessionId) => get().streams[sessionId]?.projection,
+    getStreamKeys: () => Object.keys(get().streams),
+    getSessions: () => get().sessions,
+    setActiveSession: (projectId, sessionId) => set({ activeSessionId: sessionId, projectId }),
+    closeStream: (sessionId) => get().closeStream(sessionId),
+    patchStream,
+    requestAutoTitle,
+  });
 
   return {
     projectId: null,
@@ -447,13 +455,13 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     submissions: {},
     pending: {},
     submitting: {},
-    taskBinding: null,
     authorWorkflowSource: null,
     composerRequest: null,
     workflow: '' as AgentWorkflow,
 
     reset: () => {
       listGeneration += 1;
+      sessionOpen.abortAll();
       set((state) => ({
         projectId: null,
         generation: state.generation + 1,
@@ -474,7 +482,6 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         submissions: {},
         pending: {},
         submitting: {},
-        taskBinding: null,
         authorWorkflowSource: null,
         composerRequest: null,
         workflow: '' as AgentWorkflow,
@@ -494,7 +501,6 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         projectId,
         generation: state.generation,
         archive,
-        taskBinding: state.projectId === projectId ? state.taskBinding : null,
         status: 'loading',
         detail: '',
       }));
@@ -556,52 +562,11 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     },
 
     openSession: async (projectId, sessionId) => {
-      const generation = get().generation;
-      // One visible session, so one live stream: anything else was a background
-      // connection the author cannot see or cancel.
-      for (const other of Object.keys(get().streams)) {
-        if (other !== sessionId) get().closeStream(other);
-      }
-      set({ activeSessionId: sessionId, projectId });
-      patchStream(sessionId, { status: 'connecting', detail: null });
-      const result = await fetchTimeline(projectId, sessionId);
-      if (get().generation !== generation || get().activeSessionId !== sessionId) return;
-      if (result.kind !== 'ok') {
-        patchStream(sessionId, {
-          status: result.kind === 'unauthorized' ? 'unauthorized' : 'failed',
-          detail: result.kind === 'failed' ? result.detail : result.kind,
-        });
-        return;
-      }
-      const currentProjection = get().streams[sessionId]?.projection ?? emptyProjection();
-      const serverEpoch = result.timeline.event_epoch;
-      const epochChanged = Boolean(
-        currentProjection.eventEpoch && serverEpoch && currentProjection.eventEpoch !== serverEpoch,
-      );
-      const restoredBehindCursor = result.timeline.last_sequence < currentProjection.lastSequence;
-      const baseline = epochChanged || restoredBehindCursor ? emptyProjection() : currentProjection;
-      const replayedProjection = reduceTimeline(result.timeline, baseline);
-      patchStream(sessionId, { projection: replayedProjection });
-      const currentSession = get().sessions.find((row) => row.id === sessionId);
-      const firstPrompt = replayedProjection.order
-        .map((turnId) => replayedProjection.turns[turnId]?.prompt.trim())
-        .find((prompt) => Boolean(prompt));
-      const firstMessageFallbackTitle = firstPrompt
-        ? [...firstPrompt].slice(0, 160).join('')
-        : null;
-      const currentTitle = currentSession?.title.trim();
-      if (
-        currentSession &&
-        (currentTitle === '未命名任务' || currentTitle === firstMessageFallbackTitle)
-      ) {
-        // The first message is a display fallback. If its one-shot title request
-        // failed previously, reopening the chat retries it; the server still refuses
-        // to replace an author-renamed title.
-        requestAutoTitle(projectId, sessionId, currentSession.title);
-      }
+      await sessionOpen.open(projectId, sessionId);
     },
 
     closeStream: (sessionId) => {
+      sessionOpen.abort(sessionId);
       patchStream(sessionId, { status: 'closed' });
       if (get().activeSessionId === sessionId) set({ activeSessionId: null });
     },
@@ -627,16 +592,22 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     },
 
     refreshSession: async (projectId, sessionId) => {
-      await get().openSession(projectId, sessionId);
+      await sessionOpen.open(projectId, sessionId, { force: true });
     },
 
     setDraft: (sessionId, text) => set({ drafts: { ...get().drafts, [sessionId]: text } }),
-    beginOptimisticMessage: (sessionId, prompt, submittedAt = Date.now()) => {
+    beginOptimisticMessage: (sessionId, prompt, submittedAt = Date.now(), quotedPassages) => {
       const id = newRequestId();
       set({
         optimisticMessages: {
           ...get().optimisticMessages,
-          [sessionId]: { id, prompt, submittedAt, status: 'running' },
+          [sessionId]: {
+            id,
+            prompt,
+            submittedAt,
+            status: 'running',
+            ...(quotedPassages?.length ? { quotedPassages: quotedPassages.map((item) => ({ ...item })) } : {}),
+          },
         },
       });
       return id;
@@ -667,13 +638,12 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     },
     clearComposerRequest: () => set({ composerRequest: null }),
 
-    setTaskBinding: (taskBinding) => set({ taskBinding }),
-
     setAuthorWorkflowSource: (authorWorkflowSource) => set({ authorWorkflowSource }),
 
     setWorkflow: (workflow) => set({ workflow }),
 
     submit: async (projectId, sessionId, selection = null, contextSelection, skillArchives, options) => {
+      const generation = get().generation;
       const draftSnapshot = get().drafts[sessionId] ?? '';
       const draftContent = (options?.submittedContent ?? draftSnapshot).trim();
       const shouldGenerateTitle = !String(
@@ -715,6 +685,16 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
           : {}),
         source_ids: contextSelection?.sourceIds ?? [],
         excluded_source_ids: contextSelection?.excludedSourceIds ?? [],
+        ...(contextSelection?.mentionedReferences?.length
+          ? {
+              mentioned_references: contextSelection.mentionedReferences.map((item) => ({
+                source_id: item.sourceId,
+                kind: item.kind,
+                label: item.label,
+                ...(item.detail ? { detail: item.detail } : {}),
+              })),
+            }
+          : {}),
         ...(contextSelection?.storyPositionId
           ? { story_position_id: contextSelection.storyPositionId }
           : {}),
@@ -746,6 +726,18 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
               },
             }
           : {}),
+        ...(contextSelection?.quotedPassages?.length
+          ? {
+              quoted_passages: contextSelection.quotedPassages.map((item) => ({
+                document_id: item.documentId,
+                path: item.path,
+                ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}),
+                start: item.start,
+                end: item.end,
+                text: item.text,
+              })),
+            }
+          : {}),
       };
       const request: PendingSubmission = existing ?? {
         requestId: newRequestId(),
@@ -753,7 +745,6 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         submittedAt: options?.submittedAt ?? get().optimisticMessages[sessionId]?.submittedAt ?? Date.now(),
         originalDraft: options?.submittedContent ?? draftSnapshot,
         draftSnapshot: options?.draftSnapshot ?? draftSnapshot,
-        taskBinding: get().taskBinding,
         ...(workflow ? { workflow } : {}),
         ...(contextSelection?.targetSelection ? { targetSelection: { ...contextSelection.targetSelection } } : {}),
         ...(contextSelection?.reasoningEffort
@@ -776,7 +767,6 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         sessionId,
         requestId: request.requestId,
         content: request.content,
-        taskBinding: request.taskBinding,
         // The task type and context are part of the immutable idempotency snapshot.
         ...(request.workflow ? { workflow: request.workflow } : {}),
         ...(request.targetSelection ? { targetSelection: request.targetSelection } : {}),
@@ -792,6 +782,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
           result = await sendSavedRequest();
         } else {
           const reconciled = await fetchMessageSubmission(projectId, sessionId, request.requestId);
+          if (get().generation !== generation) return 'failed';
           if (reconciled.kind === 'ok') {
             const outcome = submissionOutcome(sessionId, reconciled.submission);
             if (outcome === 'accepted' || outcome === 'preparing' || outcome === 'outcome-unknown') return outcome;
@@ -801,15 +792,19 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
             // the server create it if the original request never arrived.
             result = await sendSavedRequest();
           } else if (reconciled.kind === 'unknown' || (reconciled.kind === 'failed' && reconciled.detail === 'network')) {
+            if (get().generation !== generation) return 'outcome-unknown';
             set({ detail: '暂时无法核对请求状态。原始输入与请求编号已保留，请稍后重试。' });
             return 'outcome-unknown';
           } else if (reconciled.kind === 'unauthorized') {
+            if (get().generation !== generation) return 'unauthorized';
             set({ detail: '需要登录后才能核对这条请求。' });
             return 'unauthorized';
           } else if (reconciled.kind === 'conflict') {
+            if (get().generation !== generation) return 'request-conflict';
             set({ detail: reconciled.message });
             return 'request-conflict';
           } else {
+            if (get().generation !== generation) return 'failed';
             set({ detail: '无法核对这条请求的当前状态。' });
             return 'failed';
           }
@@ -818,10 +813,11 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         // 抛出时也要放行：否则一次网络意外就把这个会话永久锁死。
         // 注意这里**不清** `pending` —— 丢了响应的那一笔正是要留着幂等键的那一格。
         submitsInFlight.delete(flight);
-        if (get().pending[sessionId]?.requestId === request.requestId) {
+        if (get().generation === generation && get().pending[sessionId]?.requestId === request.requestId) {
           set({ submitting: { ...get().submitting, [sessionId]: false } });
         }
       }
+      if (get().generation !== generation) return 'failed';
       if (result.kind === 'unknown' || (result.kind === 'failed' && result.detail === 'network')) {
         set({ detail: '提交结果未知。输入已保留；点击“核对并重试原请求”将复用原请求。' });
         const optimisticMessage = get().optimisticMessages[sessionId];
@@ -947,50 +943,37 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     },
 
     requestCancel: async (projectId, sessionId, turnId) => {
+      const generation = get().generation;
       const result = await cancelTurn(projectId, sessionId, turnId);
-      if (result.kind !== 'ok') {
-        set({ detail: result.kind === 'failed' ? result.detail : result.kind });
-        return result.kind === 'not-found' ? 'not-found' : 'failed';
-      }
+      if (get().generation !== generation) return 'failed';
+      if (result.kind !== 'ok') { set({ detail: result.kind === 'failed' ? result.detail : result.kind }); return result.kind === 'not-found' ? 'not-found' : 'failed'; }
       set({ detail: '' });
       return 'ok';
     },
 
     requestInteraction: async (projectId, sessionId, turnId, interaction) => {
+      const generation = get().generation;
       const result = await resolveInteraction(projectId, { sessionId, turnId, ...interaction });
-      if (result.kind !== 'ok') {
-        set({ detail: result.kind === 'failed' ? result.detail : result.kind });
-        return result.kind === 'not-found'
-          ? 'not-found'
-          : result.kind === 'unauthorized'
-            ? 'unauthorized'
-            : 'failed';
-      }
-      // The server's own event says the turn moved on; do not guess it here.
+      if (get().generation !== generation) return 'failed';
+      if (result.kind !== 'ok') { set({ detail: result.kind === 'failed' ? result.detail : result.kind }); return result.kind === 'not-found' ? 'not-found' : result.kind === 'unauthorized' ? 'unauthorized' : 'failed'; }
       set({ detail: '' });
       return 'ok';
     },
 
     requestRetry: async (projectId, sessionId, turnId) => {
+      const generation = get().generation;
       const result = await retryTurn(projectId, sessionId, turnId);
-      if (result.kind !== 'ok') {
-        set({ detail: result.kind === 'failed' ? result.detail : result.kind });
-        return result.kind === 'not-found' ? 'not-found' : 'failed';
-      }
+      if (get().generation !== generation) return 'failed';
+      if (result.kind !== 'ok') { set({ detail: result.kind === 'failed' ? result.detail : result.kind }); return result.kind === 'not-found' ? 'not-found' : 'failed'; }
       set({ detail: '' });
       return 'ok';
     },
 
     requestRegenerate: async (projectId, sessionId, turnId) => {
+      const generation = get().generation;
       const result = await regenerateTurn(projectId, sessionId, turnId);
-      if (result.kind !== 'ok') {
-        set({ detail: result.kind === 'failed' ? result.detail : result.kind });
-        return result.kind === 'not-found'
-          ? 'not-found'
-          : result.kind === 'unauthorized'
-            ? 'unauthorized'
-            : 'failed';
-      }
+      if (get().generation !== generation) return 'failed';
+      if (result.kind !== 'ok') { set({ detail: result.kind === 'failed' ? result.detail : result.kind }); return result.kind === 'not-found' ? 'not-found' : result.kind === 'unauthorized' ? 'unauthorized' : 'failed'; }
       set({ detail: '' });
       await get().refreshSession(projectId, sessionId);
       return 'ok';

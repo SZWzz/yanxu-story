@@ -44,6 +44,13 @@ class _NoArgs(StrictToolArgs):
     """Schema for tools that need no arguments."""
 
 
+class GetStoryRulesArgs(StrictToolArgs):
+    modules: list[str] | None = Field(
+        default=None,
+        description="Optional module filter, e.g. ['world'], ['entities']; omit for all.",
+    )
+
+
 class ListDirectoryArgs(StrictToolArgs):
     path: str = Field(default=".", max_length=400, description="Directory inside the project workspace")
     recursive: bool = Field(default=False, description="Whether to include nested entries")
@@ -532,6 +539,7 @@ class AskUserQuestionArgs(StrictToolArgs):
 
 ToolCapabilityId = Literal[
     "agent.delegation",
+    "agent.delegation.staged",
     "story.context",
     "story.context.preview",
     "chapter.read",
@@ -1132,6 +1140,39 @@ class ReadBlueprintArgs(StrictToolArgs):
     )
 
 
+class ReadChapterSettlementArgs(StrictToolArgs):
+    chapter_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="章节 ID；省略时使用本任务绑定的章节",
+    )
+
+
+class RunChapterSettlementArgs(StrictToolArgs):
+    chapter_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="章节 ID；省略时使用本任务绑定的章节",
+    )
+
+
+class RunChapterSeamReviewArgs(StrictToolArgs):
+    chapter_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="当前章节 ID；省略时使用本任务绑定的章节",
+    )
+    prev_chapter_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="可选：显式指定要比对的上一章 ID；省略时沿用蓝图承接来源或序列上一章",
+    )
+
+
 class StageBlueprintProposalArgs(StrictToolArgs):
     scope_key: str | None = Field(
         default=None,
@@ -1143,7 +1184,8 @@ class StageBlueprintProposalArgs(StrictToolArgs):
             "完整蓝图内容（book 或 chapter 形状）；字段与预算由服务端校验，超限整份拒绝。"
             "全书蓝图支持可选 `style_profile`（pov_distance/sentence_rhythm/default_scene_type/anti_ai_strictness/custom_banned_phrases）"
             "与 `reference_isolation`（forbidden_proper_nouns/template_name）；"
-            "章节蓝图支持可选 `scene_beats`（[{id,title,beat_kind:opening|conflict|reveal|hook,subtext,active_entity_id,hook_label}]）。"
+            "章节蓝图支持可选 `scene_beats`（[{id,title,beat_kind:opening|conflict|reveal|hook,subtext,active_entity_id,hook_label}]）"
+            "与 `continuity`（entry_state/exit_state/inherits_from/transition_mode/transition_note）。"
         ),
     )
     expected_current_hash: str = Field(
@@ -1290,8 +1332,8 @@ class DelegateReadonlyAnalysisArgs(StrictToolArgs):
 
     instruction: str = Field(
         min_length=1,
-        max_length=2_000,
-        description="One or two sentences for the read-only analysis; name what to read first and prefer batched reads.",
+        max_length=16_000,
+        description="Task brief for the read-only analysis; name what to read first and prefer batched reads.",
     )
     material_refs: list[str] = Field(
         default_factory=list,
@@ -1304,13 +1346,14 @@ class DelegateReadonlyAnalysisArgs(StrictToolArgs):
         description="Optional read-only tools; server intersects task read access and adds readback dependencies.",
     )
     budget: float = Field(
-        default=4.0,
+        default=48.0,
         ge=0.5,
-        le=32.0,
+        le=64.0,
         description=(
-            "Requested model requests from this task's allowance; server grants min(requested, policy cap) and "
-            "reports requested/granted/charged. Dispatches including retries are charged; the last grant is for "
-            "a sourced conclusion or gaps, with no new reads."
+            "Requested model requests from this task's allowance (up to 64 for readonly-analysis and "
+            "staged-collaboration, default 48); server grants min(requested, policy cap) and reports "
+            "requested/granted/charged. Dispatches including retries are charged; the last grant is for a "
+            "sourced conclusion or gaps, with no new reads."
         ),
     )
     story_position_id: str = Field(
@@ -1323,6 +1366,173 @@ class DelegateReadonlyAnalysisArgs(StrictToolArgs):
         max_length=200,
         description="Optional narrower viewpoint entity for the child; only narrowing from omniscient is allowed, not switching or widening.",
     )
+    role: str = Field(
+        default="",
+        max_length=80,
+        description="Optional concise role label for this subagent (e.g. '事实核查员', '节奏审校编辑').",
+    )
+    model_tier: Literal["inherit", "fast"] = Field(
+        default="inherit",
+        description="Model tier: 'inherit' uses the parent model/effort; 'fast' lowers reasoning effort for lightweight checks.",
+    )
+    custom_agent_id: str = Field(
+        default="",
+        max_length=120,
+        description="Optional project-scoped custom agent id whose model profile and persona preferences apply (never widens tools or scope).",
+    )
+    target_scope: str = Field(
+        default="",
+        max_length=120,
+        description="Optional target scope key (e.g. 'chapter:<id>', 'entity:<id>', 'blueprint:book') to serialize concurrent staged edits on the same target.",
+    )
+    subagent_type: str = Field(
+        default="",
+        max_length=64,
+        description="Optional session-scoped subagent definition name created via define_subagent.",
+    )
+    wait: bool = Field(
+        default=True,
+        description=(
+            "If true (default), wait synchronously for the child run to finish before continuing this turn. "
+            "If false, dispatch in the background and return immediately; the session wakes up automatically "
+            "with a structured completion notification when the child finishes."
+        ),
+    )
+
+
+class DefineSubagentArgs(StrictToolArgs):
+    """定义会话级可复用的子代理审查/协作角色配置（偏好与工具默认集，不扩大父任务权限）。"""
+
+    name: str = Field(
+        min_length=1,
+        max_length=64,
+        pattern=r"^[a-z0-9_-]+$",
+        description="Slug identifier (1-64 chars, letters/digits/hyphen/underscore), normalized to lowercase.",
+    )
+    description: str = Field(
+        min_length=1,
+        max_length=300,
+        description="Concise description of when to use this subagent definition.",
+    )
+    system_prompt: str = Field(
+        min_length=1,
+        max_length=4_000,
+        description="Preferences and review criteria for this subagent (never grants permissions or overrides safety bounds).",
+    )
+    profile: Literal["readonly-analysis", "staged-collaboration"] = Field(
+        default="readonly-analysis",
+        description="Allowed delegation profile for this definition.",
+    )
+    model_tier: Literal["inherit", "fast"] = Field(
+        default="inherit",
+        description="Default model tier when caller leaves model_tier='inherit'.",
+    )
+    tools: list[str] = Field(
+        default_factory=list,
+        max_length=32,
+        description="Optional default tool subset; always intersected with parent visible tools at dispatch time.",
+    )
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _normalize_subagent_name(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
+
+
+class DelegateStagedTaskArgs(DelegateReadonlyAnalysisArgs):
+    """模型侧委派一次协作子代理（可读取资料并暂存草稿/待审提案，不能写正典或再委派）。"""
+
+    instruction: str = Field(
+        min_length=1,
+        max_length=16_000,
+        description="Task brief for the staged-collaboration subagent; specify what to read and which draft/proposals to stage.",
+    )
+    tools: list[str] = Field(
+        default_factory=list,
+        max_length=32,
+        description="Optional read-only and safe staging tools; server intersects task access, authorization mode, and allowed propose categories.",
+    )
+
+
+class ContinueChildRunArgs(StrictToolArgs):
+    """受控续跑一条已终态（succeeded/failed）的子任务：复用其 RB01 归档与原边界，不改写旧行。"""
+
+    child_run_id: str = Field(
+        min_length=1,
+        max_length=120,
+        description="Terminal child_run_id in the same project and session to continue from.",
+    )
+    instruction: str = Field(
+        min_length=1,
+        max_length=16_000,
+        description="Follow-up brief building on the prior child's findings and archive.",
+    )
+    budget: float = Field(
+        default=24.0,
+        ge=1.0,
+        le=64.0,
+        description="Requested model requests for the continuation run (up to 64, default 24).",
+    )
+    model_tier: Literal["inherit", "fast"] = Field(
+        default="inherit",
+        description="Optional model tier override for the continuation run.",
+    )
+    wait: bool = Field(
+        default=True,
+        description=(
+            "If true (default), wait synchronously for the continuation to finish. "
+            "If false, run in the background and wake up the session automatically when finished."
+        ),
+    )
+
+
+class SendSubagentMessageArgs(StrictToolArgs):
+    """向当前会话中的子代理发送补充指令（运行中实时注入；已终态则无缝续跑）。"""
+
+    child_run_id: str = Field(
+        min_length=1,
+        max_length=120,
+        description="Target child_run_id in the same project and session.",
+    )
+    message: str = Field(
+        min_length=1,
+        max_length=4_000,
+        description="Steering instruction for an active child, or follow-up brief for a succeeded/failed child.",
+    )
+    wait: bool = Field(
+        default=False,
+        description="Only applies when waking a terminal child via continuation (default false = background).",
+    )
+    budget: float = Field(
+        default=24.0,
+        ge=1.0,
+        le=64.0,
+        description="Requested model requests when waking a terminal child (up to 64, default 24).",
+    )
+
+
+class ManageSubagentsArgs(StrictToolArgs):
+    """父代理管理当前会话中的子代理（列出安全投影状态、取消指定子代理或全部活跃子代理）。"""
+
+    action: Literal["list", "cancel", "cancel_all"] = Field(
+        description="Management action scoped to the current project and session.",
+    )
+    child_run_ids: list[str] = Field(
+        default_factory=list,
+        max_length=16,
+        description="Required non-empty list of child_run_id values when action='cancel'.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_child_ids(self) -> "ManageSubagentsArgs":
+        if self.action == "cancel":
+            cleaned = [str(item).strip() for item in self.child_run_ids if str(item).strip()]
+            if not cleaned:
+                raise ValueError("child_run_ids is required when action='cancel'")
+            self.child_run_ids = cleaned
+        return self
 
 
 class StageMaterialChangeArgs(StrictToolArgs):
@@ -1369,10 +1579,13 @@ class WriteMaterialChangeArgs(StageMaterialChangeArgs):
     changes: dict[str, Any] = Field(
         default_factory=dict,
         description=(
-            "Directly update name, summary, built-in profile fields keyed by builtin:<field> IDs from get_material_schema, "
-            "and existing extension_values keyed by field IDs from get_material_extension_properties. Use null to clear an "
-            "extension value. Adding an extension field definition uses create_material_extension_field and its separate "
-            "high-risk approval."
+            "Allowed top-level keys ONLY: name, summary, profile, extension_values. "
+            "Every builtin:<field> ID from get_material_schema MUST be nested inside changes.profile — "
+            "do NOT place builtin:* keys at the top level of changes. "
+            "Example: {\"summary\": \"...\", \"profile\": {\"builtin:goals\": \"...\"}, "
+            "\"extension_values\": {\"<field_id>\": \"...\"}}. "
+            "Use extension_values keyed by field IDs from get_material_extension_properties (null clears an extension value). "
+            "Adding an extension field definition uses create_material_extension_field and its separate high-risk approval."
         ),
     )
 

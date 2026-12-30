@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from typing import Any
 
 from yanxu_harness.core.outcome import RunStatus
@@ -20,6 +21,16 @@ _STATUS_MAP = {
     "cancelled": RunStatus.CANCELLED,
     "waiting_user": RunStatus.SUSPENDED,
 }
+
+
+def _is_cancelled(cancellation: Any) -> bool:
+    return bool(
+        cancellation is not None
+        and (
+            getattr(cancellation, "cancelled", False)
+            or getattr(cancellation, "is_cancelled", False)
+        )
+    )
 
 
 class AgentServiceRoundLauncher:
@@ -41,6 +52,32 @@ class AgentServiceRoundLauncher:
         self._timeout_seconds = timeout_seconds
         self._outcomes: dict[str, GoalRoundOutcome] = {}
 
+    async def _cancel_turn(self, turn_id: str) -> None:
+        if not turn_id:
+            return
+        cancel_fn = getattr(self._service, "cancel", None)
+        if cancel_fn is None:
+            return
+        try:
+            result = cancel_fn(self._project_id, self._session_id, turn_id)
+            if inspect.isawaitable(result):
+                await result
+        except Exception:  # noqa: BLE001 - 取消底层回合失败不阻塞返回 CANCELLED
+            return
+
+    def _outcome_from_turn(self, run_id: str, record: dict[str, Any]) -> GoalRoundOutcome | None:
+        status = str((record or {}).get("status") or "")
+        if status not in _TERMINAL:
+            return None
+        return GoalRoundOutcome(
+            run_id=run_id,
+            status=_STATUS_MAP.get(status, RunStatus.FAILED),
+            stop_code=status,
+            error_code=str((record or {}).get("error_code") or ""),
+            detail=str((record or {}).get("error_message") or ""),
+            turns_used=1,
+        )
+
     async def launch(self, goal: GoalRecord, round: int, run_id: str, *, cancellation: Any) -> GoalRoundOutcome:
         from yanxu_harness.goals import DEFAULT_GOAL_PROMPT
 
@@ -61,6 +98,13 @@ class AgentServiceRoundLauncher:
         turn_id = str(turn.get("id") or "")
         deadline = asyncio.get_running_loop().time() + self._timeout_seconds
         while not turn_id:
+            if _is_cancelled(cancellation):
+                record = self._service._store(self._project_id).find_turn_by_request(self._session_id, run_id)
+                found_id = str((record or {}).get("id") or "")
+                await self._cancel_turn(found_id)
+                outcome = GoalRoundOutcome(run_id=run_id, status=RunStatus.CANCELLED, stop_code="cancelled")
+                self._outcomes[run_id] = outcome
+                return outcome
             record = self._service._store(self._project_id).find_turn_by_request(self._session_id, run_id)
             turn_id = str((record or {}).get("id") or "")
             if turn_id:
@@ -71,21 +115,14 @@ class AgentServiceRoundLauncher:
                 return outcome
             await asyncio.sleep(self._poll_seconds)
         while True:
-            if cancellation is not None and getattr(cancellation, "is_cancelled", False):
+            if _is_cancelled(cancellation):
+                await self._cancel_turn(turn_id)
                 outcome = GoalRoundOutcome(run_id=run_id, status=RunStatus.CANCELLED, stop_code="cancelled")
                 self._outcomes[run_id] = outcome
                 return outcome
             record = self._service._store(self._project_id).get_turn(turn_id)
-            status = str((record or {}).get("status") or "")
-            if status in _TERMINAL:
-                outcome = GoalRoundOutcome(
-                    run_id=run_id,
-                    status=_STATUS_MAP.get(status, RunStatus.FAILED),
-                    stop_code=status,
-                    error_code=str((record or {}).get("error_code") or ""),
-                    detail=str((record or {}).get("error_message") or ""),
-                    turns_used=1,
-                )
+            outcome = self._outcome_from_turn(run_id, record or {})
+            if outcome is not None:
                 self._outcomes[run_id] = outcome
                 return outcome
             if asyncio.get_running_loop().time() >= deadline:
@@ -95,4 +132,13 @@ class AgentServiceRoundLauncher:
             await asyncio.sleep(self._poll_seconds)
 
     async def read_outcome(self, run_id: str) -> GoalRoundOutcome | None:
-        return self._outcomes.get(run_id)
+        cached = self._outcomes.get(run_id)
+        if cached is not None:
+            return cached
+        record = self._service._store(self._project_id).find_turn_by_request(self._session_id, run_id)
+        if not record:
+            return None
+        outcome = self._outcome_from_turn(run_id, record)
+        if outcome is not None:
+            self._outcomes[run_id] = outcome
+        return outcome

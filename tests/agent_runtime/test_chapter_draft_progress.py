@@ -308,39 +308,3 @@ def test_binding_a_legacy_draft_is_explicit_and_dry_run_writes_nothing(tmp_path)
             journal, project_id="alpha", draft_id="draft-long-1", writing_task_id="task-beta"
         )
 
-
-def test_the_turn_task_binding_is_the_writing_task(tmp_path):
-    """通用任务的 id 就是这个回合的写作任务；没有绑定就是空串（不猜）。"""
-
-    import sqlite3
-
-    story, journal, session_id = _store(tmp_path)
-    assert journal.task_id_for_turn("turn-without-task") == ""
-
-    task, _created = journal.create_task(
-        request_id="writing-task-1",
-        title="第一章续写",
-        items=[
-            {
-                "target_kind": "chapter",
-                "target_id": "chapter-1",
-                "base_version": "revision-1",
-                "label": "第一章",
-            }
-        ],
-    )
-    # 产品路径由任务批次创建把回合绑上去；这里只验「绑过就查得回来」这一格。
-    with sqlite3.connect(story.agent_db_path) as connection:
-        connection.execute(
-            "INSERT INTO agent_v2_task_batches"
-            "(batch_id, project_id, task_id, request_id, request_hash, status, control_version, created_at, updated_at) "
-            "VALUES ('batch-1', 'alpha', ?, 'batch-request-1', 'hash', 'planned', 1, 'now', 'now')",
-            (task["task_id"],),
-        )
-        connection.execute(
-            "INSERT INTO agent_v2_task_batch_items"
-            "(batch_item_id, project_id, task_id, batch_id, item_id, ordinal, turn_id, created_at, updated_at) "
-            "VALUES ('bi-1', 'alpha', ?, 'batch-1', 'item-1', 1, 'turn-bound', 'now', 'now')",
-            (task["task_id"],),
-        )
-    assert journal.task_id_for_turn("turn-bound") == task["task_id"]

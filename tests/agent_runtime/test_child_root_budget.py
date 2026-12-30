@@ -412,9 +412,8 @@ def test_the_root_default_is_the_existing_same_caliber_run_limit():
     """
 
     from backend.agent_child_policy import DEFAULT_ROOT_REQUEST_LIMIT
-    from backend.agent_harness import DEFAULT_REQUEST_LIMIT
 
-    assert DEFAULT_ROOT_REQUEST_LIMIT == float(DEFAULT_REQUEST_LIMIT)
+    assert DEFAULT_ROOT_REQUEST_LIMIT == 1000.0
 
 
 def test_a_root_runs_at_most_two_children_at_once(tmp_path):
@@ -459,51 +458,16 @@ def test_a_root_runs_at_most_two_children_at_once(tmp_path):
         for index, child_id in enumerate(child_ids)
     ]
     granted = [item for item in claimed if item is not None]
-    assert len(granted) == 1, "共享执行池是 1，同一时刻只能有一个 attempt 在跑"
+    # 同根兄弟子代理共享同一个根执行槽位，受 DEFAULT_CHILD_CONCURRENCY（6）约束，因此 3 条兄弟可同时领取。
+    assert DEFAULT_CHILD_CONCURRENCY == 6
+    assert len(granted) == 3, "同根兄弟子代理共享根执行槽，3 条应全部并发领取"
 
-    # 把池让开（模拟第一个孩子跑完）：第二条能领到；但根内再有两条时第三条必须被根内上限挡住。
-    first_attempt = str(granted[0]["attempt"]["attempt_id"])
-    with journal._connect() as connection:  # noqa: SLF001
-        connection.execute("BEGIN IMMEDIATE")
-        connection.execute(
-            "UPDATE agent_v2_child_attempts SET status = 'succeeded', lease_expires_at = '' "
-            "WHERE project_id = ? AND attempt_id = ?",
-            (journal.project_id, first_attempt),
-        )
-        connection.execute(
-            "UPDATE agent_v2_child_runs SET status = 'succeeded' WHERE project_id = ? AND child_run_id = ?",
-            (journal.project_id, str(granted[0]["run"]["child_run_id"])),
-        )
-    second = journal.claim_child_attempt(
-        next(child_id for child_id, item in zip(child_ids, claimed) if item is None),
-        worker_id="w-second",
-        lease_seconds=60.0,
-    )
-    assert second is not None
-
-    # 现在根内已有 1 条在跑；把它复制成 2 条在跑（另一条 attempt 直接置 running），第三条就领不到。
-    with journal._connect() as connection:  # noqa: SLF001
-        connection.execute("BEGIN IMMEDIATE")
-        connection.execute(
-            "UPDATE agent_v2_child_attempts SET lease_expires_at = ? WHERE project_id = ? AND status = 'running'",
-            ("2099-01-01T00:00:00+00:00", journal.project_id),
-        )
-        connection.execute(
-            "INSERT INTO agent_v2_child_attempts "
-            "(attempt_id, project_id, child_run_id, attempt_no, status, worker_id, lease_token, "
-            "lease_expires_at, fence, created_at, updated_at) "
-            "SELECT 'attempt-synthetic-running', project_id, 'child-concurrency-2', 1, 'running', 'peer', 'tok', "
-            "? , 1, created_at, updated_at FROM agent_v2_child_runs WHERE project_id = ? AND child_run_id = 'child-concurrency-2'",
-            ("2099-01-01T00:00:00+00:00", journal.project_id),
-        )
-    assert DEFAULT_CHILD_CONCURRENCY == 2
-    blocked = journal.claim_child_attempt(
-        next(
-            child_id
-            for child_id, item in zip(child_ids, claimed)
-            if item is None and child_id != str(second["run"]["child_run_id"])
-        ),
-        worker_id="w-third",
-        lease_seconds=60.0,
-    )
-    assert blocked is None, "根内已到并发上限（2），第三条不应被领取"
+    # 把第 1–3 条保持 running，并补 3 条同根活跃 attempt 凑满根内上限 6，第 7 条必须被挡住。
+    extra_ids = [register(index) for index in range(3, 7)]
+    extra_claimed = [
+        journal.claim_child_attempt(child_id, worker_id=f"w-{index}", lease_seconds=60.0)
+        for index, child_id in enumerate(extra_ids[:3], start=3)
+    ]
+    assert all(item is not None for item in extra_claimed)
+    blocked = journal.claim_child_attempt(extra_ids[3], worker_id="w-blocked", lease_seconds=60.0)
+    assert blocked is None, "根内已到并发上限（6），第 7 条不应被领取"

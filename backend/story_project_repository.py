@@ -286,17 +286,6 @@ def delete_project(store: Any, project_id: str | None=None) -> dict[str, Any]:
             # Agent v2 rows are durable runtime state, but remain project
             # scoped.  Delete children before turns/sessions when foreign-key
             # enforcement is enabled on an existing database.
-            # N02/N03 task projections reference tasks/items/turns/attempts;
-            # remove batch bindings and task children first so deleted_rows
-            # reports each table's actual direct deletion count.
-            "agent_v2_task_batch_controls",
-            "agent_v2_task_batch_items",
-            "agent_v2_task_batches",
-            "agent_v2_task_sessions",
-            "agent_v2_task_summaries",
-            "agent_v2_task_decisions",
-            "agent_v2_task_items",
-            "agent_v2_tasks",
             "agent_v2_event_snapshots",
             "agent_v2_event_state",
             "agent_v2_events",

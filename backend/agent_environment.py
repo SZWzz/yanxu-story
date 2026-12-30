@@ -293,7 +293,7 @@ def normalize_model_profile(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     if max_out not in (None, "", 0, "0"):
         try:
             val = int(max_out)
-            out["max_output_tokens"] = max(64, min(32768, val))
+            out["max_output_tokens"] = max(64, min(65536, val))
         except (TypeError, ValueError):
             out["max_output_tokens"] = None
 
@@ -314,7 +314,7 @@ def normalize_model_profile(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     timeout = src.get("timeout_seconds")
     if timeout not in (None, ""):
         try:
-            out["timeout_seconds"] = round(max(5.0, min(120.0, float(timeout))), 1)
+            out["timeout_seconds"] = round(max(5.0, min(300.0, float(timeout))), 1)
         except (TypeError, ValueError):
             out["timeout_seconds"] = None
 
@@ -526,7 +526,7 @@ class AgentEnvironment:
             "allowed_tools": [],
             "enabled_skills": [],
             "enabled_plugins": [],
-            "max_requests": 24 if self.agent_id == DEFAULT_AGENT_ENV_ID else 8,
+            "max_requests": 64 if self.agent_id == DEFAULT_AGENT_ENV_ID else 32,
             "max_output_tokens": None,
             "max_consecutive_turns": 3,
             "run_deadline_seconds": None,
@@ -1072,7 +1072,7 @@ def list_configured_providers(story_store: Any) -> dict[str, Any]:
                 "disabled": disabled,
                 "is_project_default": pid == active_provider,
                 "is_global_default": pid == active_provider,
-                "timeout_seconds": float(profile.get("timeout_seconds") or 30.0),
+                "timeout_seconds": float(profile.get("timeout_seconds") or 120.0),
                 "reasoning_effort": str(profile.get("reasoning_effort") or "none"),
                 "context_window": profile.get("context_window"),
                 "max_output_tokens": profile.get("max_output_tokens"),
@@ -1129,14 +1129,14 @@ def _resolve_single_provider_endpoint(
         profile_overrides.get("reasoning_effort") or prof.get("reasoning_effort") or "none"
     ).strip().lower()
     timeout_seconds = float(
-        profile_overrides.get("timeout_seconds") or prof.get("timeout_seconds") or 30.0
+        profile_overrides.get("timeout_seconds") or prof.get("timeout_seconds") or 120.0
     )
     return {
         "provider": pid,
         "model": resolved_model,
         "base_url": base_url,
         "api_key": api_key,
-        "timeout_seconds": max(5.0, min(120.0, timeout_seconds)),
+        "timeout_seconds": max(5.0, min(300.0, timeout_seconds)),
         "reasoning_effort": reasoning_effort,
         "context_window": ctx_window,
         "context_window_source": ctx_source,
@@ -1284,75 +1284,60 @@ def build_agent_runtime_overlay(
     return "\n\n".join(parts)
 
 
+def _tools_for_capabilities(
+    *capability_ids: str,
+    include: Sequence[str] = (),
+    exclude: Sequence[str] = (),
+) -> frozenset[str]:
+    """Derive a custom-agent capability bundle from `ROUTING_CAPABILITIES`."""
+    from .agent_tool_routing import ROUTING_CAPABILITIES
+
+    by_id = {cap.id: cap.tool_names for cap in ROUTING_CAPABILITIES}
+    names: set[str] = set()
+    for cap_id in capability_ids:
+        names.update(by_id.get(cap_id, ()))
+    names.update(include)
+    names.difference_update(exclude)
+    return frozenset(names)
+
+
 AGENT_CAPABILITY_TOOL_MAP: dict[str, frozenset[str]] = {
-    "read_chapters": frozenset({
-        "list_story_chapters",
-        "read_chapter",
-        "read_document",
-        "read_file",
-        "search_files",
-        "list_directory",
-        "analyze_chapter_semantics",
-        "find_story_semantic_references",
-        "list_story_draft_candidates",
-    }),
-    "read_story_entities": frozenset({
-        "list_story_entities",
-        "get_story_entity",
-        "get_material_schema",
-        "get_material_detail",
-        "get_entity_resources",
-        "get_material_extension_properties",
-        "get_story_time_model",
-        "get_material_state_at_position",
-        "list_story_relationships",
-        "list_story_relation_types",
-        "get_story_relationship",
-        "list_story_facts",
-        "get_story_fact",
-        "list_story_threads",
-        "get_story_thread",
-        "get_story_graph",
-        "search_story",
-        "search_story_context",
-        "open_story_knowledge",
-        "get_story_project",
-        "get_story_rules",
-        "query_story_state",
-        "trace_story_evidence",
-    }),
-    "read_blueprint": frozenset({
-        "read_blueprint",
-        "get_story_project",
-        "get_story_rules",
-        "list_story_chapters",
-    }),
-    "check_continuity": frozenset({
-        "list_story_audits",
-        "list_story_findings",
-        "list_story_diagnostics",
-        "analyze_story_change",
-        "preview_story_context",
-        "list_story_commits",
-        "diff_story_commit",
-        "check_prose_style",
-    }),
+    "read_chapters": _tools_for_capabilities(
+        "chapter.read",
+        "story.semantics",
+        "workspace.read",
+    ),
+    "read_story_entities": _tools_for_capabilities(
+        "story.context",
+        "materials.read",
+        "materials.read.entities",
+        "materials.read.relationships",
+        "materials.read.timeline",
+        "materials.read.plot",
+        "materials.read.resources",
+        exclude=("get_current_context", "list_pending_proposals", "analyze_story_change"),
+    ),
+    "read_blueprint": _tools_for_capabilities(
+        "story.blueprint",
+        include=("get_story_project", "get_story_rules", "list_story_chapters"),
+    ),
+    "check_continuity": _tools_for_capabilities(
+        "story.context.preview",
+        "story.history",
+        "story.diagnostics",
+        include=(
+            "list_story_audits",
+            "list_story_findings",
+            "analyze_story_change",
+            "check_prose_style",
+        ),
+    ),
     "blackboard_post": frozenset(),
-    "propose_story_changes": frozenset({
-        "stage_entity_change",
-        "stage_relationship_change",
-        "stage_fact_change",
-        "stage_material_change",
-        "stage_thread_change",
-        "stage_chapter_change",
-        "stage_story_change",
-        "stage_story_changeset",
-        "validate_story_changeset",
-    }),
-    "propose_blueprint_changes": frozenset({
-        "stage_blueprint_proposal",
-        "stage_style_profile",
-    }),
+    "propose_story_changes": _tools_for_capabilities("materials.propose"),
+    "propose_blueprint_changes": _tools_for_capabilities(
+        "story.blueprint.propose",
+        "story.style.propose",
+    ),
 }
 
 _ALWAYS_ALLOWED_META_TOOLS: frozenset[str] = frozenset({
@@ -1386,6 +1371,72 @@ def filter_visible_tools_for_agent(
         else:
             permitted.add(token)
     return frozenset(name for name in visible_tool_names if name in permitted)
+
+
+_GROUP_CHAT_FORBIDDEN_WORKSPACE_TOOLS: frozenset[str] = frozenset({
+    "list_directory",
+    "read_file",
+    "read_document",
+    "search_files",
+    "write_file",
+    "apply_patch",
+    "git_status",
+    "git_diff",
+    "run_bash",
+})
+
+_GROUP_CHAT_FORBIDDEN_META_TOOLS: frozenset[str] = frozenset({
+    "ask_user_question",
+    "ask_story_direction",
+    "draw_cards",
+    "show_cards",
+    "delegate_readonly_analysis",
+    "delegate_staged_task",
+    "propose_agent_memory",
+    "forget_agent_memory",
+    "manage_skill",
+})
+
+
+def filter_group_chat_harness_tools(
+    registry: Any,
+    allowed_tools: Sequence[str] | None,
+) -> frozenset[str]:
+    """Strictly narrow a tool registry for group-chat ``CoreHarness`` execution.
+
+    Only authorized read-only story tools and reviewable ``propose`` tools are
+    permitted. Never exposes ``mutate``/``author_action``, raw workspace file
+    access, external MCP/plugin tools, delegation tools, ``conversation.question*``,
+    or memory mutation tools.
+    """
+    cleaned = [str(item).strip() for item in (allowed_tools or ()) if str(item).strip()]
+    if not cleaned:
+        return frozenset()
+    definitions = list(registry.definitions())
+    all_names = frozenset(str(defn.name) for defn in definitions)
+    narrowed = filter_visible_tools_for_agent(all_names, cleaned, is_default=False)
+    safe: set[str] = set()
+    for defn in definitions:
+        name = str(defn.name)
+        if name not in narrowed:
+            continue
+        if name in _GROUP_CHAT_FORBIDDEN_WORKSPACE_TOOLS or name in _GROUP_CHAT_FORBIDDEN_META_TOOLS:
+            continue
+        if name.startswith("mcp_") or name.startswith("delegate_"):
+            continue
+        category = str(getattr(defn, "category", "") or "").lower()
+        if category in {"mcp.external", "plugin", "workspace.command", "workspace.read", "workspace.write", "workspace.git", "skills.write", "conversation.question", "agent.memory"}:
+            continue
+        if category.startswith("conversation.question") or category.startswith("agent.child"):
+            continue
+        effects = {str(e) for e in (getattr(defn, "side_effects", ()) or ())}
+        if "mcp_external" in effects or "workspace_write" in effects or "canon_write" in effects:
+            continue
+        access = str(getattr(defn, "access", "read") or "read").lower()
+        if access not in {"read", "propose"}:
+            continue
+        safe.add(name)
+    return frozenset(safe)
 
 
 def apply_history_window(

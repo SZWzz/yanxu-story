@@ -1031,6 +1031,151 @@ def test_failed_turn_strips_orphaned_trailing_user_frame(tmp_path):
     assert t3_attempt["base_history"][-1]["role"] == "assistant"
 
 
+def test_new_turn_after_outcome_unknown_inherits_durable_runtime_tool_batches(tmp_path):
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session()
+    claim1, _ = store.begin_submission(
+        session["id"],
+        request_id="u1",
+        request_hash="a" * 64,
+        worker_id="w1",
+    )
+    t1 = store.create_turn(
+        session["id"],
+        request_id="u1",
+        prompt="你好呀，评审下项目整体情况呢",
+        submission_id=claim1["submission_id"],
+        submission_lease_token=claim1["lease_token"],
+    )
+    c1 = store.claim_attempt(t1["current_attempt_id"], worker_id="w1")
+    assert c1 is not None
+    store.append_runtime_tool_batch(
+        c1["id"],
+        [
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "toolCall",
+                        "id": "call-cap-1",
+                        "name": "request_tool_capabilities",
+                        "arguments": {"groups": ["story.context"]},
+                    }
+                ],
+            },
+            {
+                "role": "toolResult",
+                "tool_call_id": "call-cap-1",
+                "tool_name": "request_tool_capabilities",
+                "content": [{"type": "text", "text": "{\"granted\":[\"story.context\"]}"}],
+            },
+        ],
+        worker_id="w1",
+        lease_token=c1["lease_token"],
+    )
+    with store._connect() as connection:
+        connection.execute(
+            "UPDATE agent_v2_attempts SET lease_expires_at = '2000-01-01T00:00:00Z' WHERE id = ? AND project_id = ?",
+            (c1["id"], "alpha"),
+        )
+    recovered = store.recover_incomplete_turns(current_worker_id="w1")
+    assert len(recovered) == 1
+    assert recovered[0]["status"] == "outcome_unknown"
+
+    claim2, _ = store.begin_submission(
+        session["id"],
+        request_id="u2",
+        request_hash="b" * 64,
+        worker_id="w1",
+    )
+    t2 = store.create_turn(
+        session["id"],
+        request_id="u2",
+        prompt="继续",
+        submission_id=claim2["submission_id"],
+        submission_lease_token=claim2["lease_token"],
+    )
+    t2_attempt = store.get_attempt(t2["current_attempt_id"])
+    assert t2_attempt is not None
+    base = t2_attempt["base_history"]
+    assert [m.get("role") for m in base] == ["user", "assistant", "toolResult"]
+    assert base[0]["content"] == "你好呀，评审下项目整体情况呢"
+    assert base[2]["tool_call_id"] == "call-cap-1"
+
+
+def test_multi_turn_outcome_unknown_preserves_prior_succeeded_and_mid_turn_batches(tmp_path):
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session()
+    t1 = store.create_turn(session["id"], request_id="m1", prompt="先看第一章")
+    c1 = store.claim_attempt(t1["current_attempt_id"], worker_id="w1")
+    assert c1 is not None
+    t1_history = [
+        {"role": "user", "content": "先看第一章"},
+        {"role": "assistant", "content": [{"type": "text", "text": "第一章结构清晰。"}]},
+    ]
+    store.finalize_success(
+        attempt_id=c1["id"],
+        assistant_text="第一章结构清晰。",
+        result_history=t1_history,
+        worker_id="w1",
+        lease_token=c1["lease_token"],
+    )
+
+    claim2, _ = store.begin_submission(
+        session["id"], request_id="m2", request_hash="c" * 64, worker_id="w1"
+    )
+    t2 = store.create_turn(
+        session["id"],
+        request_id="m2",
+        prompt="再评审整体情况",
+        submission_id=claim2["submission_id"],
+        submission_lease_token=claim2["lease_token"],
+    )
+    c2 = store.claim_attempt(t2["current_attempt_id"], worker_id="w1")
+    assert c2 is not None
+    store.append_runtime_tool_batch(
+        c2["id"],
+        [
+            {
+                "role": "assistant",
+                "content": [{"type": "toolCall", "id": "call-m2", "name": "list_story_diagnostics", "arguments": {}}],
+            },
+            {
+                "role": "toolResult",
+                "tool_call_id": "call-m2",
+                "tool_name": "list_story_diagnostics",
+                "content": [{"type": "text", "text": "{\"diagnostics\":[]}"}],
+            },
+        ],
+        worker_id="w1",
+        lease_token=c2["lease_token"],
+    )
+    with store._connect() as connection:
+        connection.execute(
+            "UPDATE agent_v2_attempts SET lease_expires_at = '2000-01-01T00:00:00Z' WHERE id = ? AND project_id = ?",
+            (c2["id"], "alpha"),
+        )
+    assert len(store.recover_incomplete_turns(current_worker_id="w1")) == 1
+
+    claim3, _ = store.begin_submission(
+        session["id"], request_id="m3", request_hash="d" * 64, worker_id="w1"
+    )
+    t3 = store.create_turn(
+        session["id"],
+        request_id="m3",
+        prompt="继续",
+        submission_id=claim3["submission_id"],
+        submission_lease_token=claim3["lease_token"],
+    )
+    t3_attempt = store.get_attempt(t3["current_attempt_id"])
+    assert t3_attempt is not None
+    base = t3_attempt["base_history"]
+    assert base[:2] == t1_history
+    assert [m.get("role") for m in base[2:]] == ["user", "assistant", "toolResult"]
+    assert base[2]["content"] == "再评审整体情况"
+    assert base[4]["tool_call_id"] == "call-m2"
+
+
 def test_confirmed_compression_after_failed_turn_preserves_checkpoint_prefix(tmp_path):
     import hashlib
 

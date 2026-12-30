@@ -88,6 +88,7 @@ describe('SharedProviderPool', () => {
     await waitFor(() => expect(saveSpy).toHaveBeenCalledWith(expect.objectContaining({
       provider: 'deepseek',
       model: 'deepseek-chat',
+      timeoutSeconds: 45,
     })));
     saveSpy.mockRestore();
   });

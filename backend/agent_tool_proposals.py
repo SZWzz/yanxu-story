@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from .agent_limits import serialized_size
+from .agent_links import proposal_link
 from .agent_tool_contracts import AgentToolContext
 from .agent_tool_scope import _record_verdict, tool_scope as _tool_scope
 from .agent_tool_schemas import (
@@ -500,7 +501,7 @@ def _stage_typed_proposal(
         actor="agent",
         operation_id=f"{ctx.session_id}:{ctx.turn_id}:{ctx.tool_call_id or kind}",
     )
-    return {
+    result = {
         "project_id": ctx.project_id,
         "proposal_id": proposal["id"],
         "kind": proposal["kind"],
@@ -509,6 +510,9 @@ def _stage_typed_proposal(
         "affected": proposal.get("affected", {}),
         "message": "已生成候选变更，尚未修改正典。需要写入正典时会在授权边界内记录 Story Commit。",
     }
+    if (link := proposal_link(str(proposal["id"]))) is not None:
+        result["link"] = link
+    return result
 
 
 async def _stage_entity_change(ctx: AgentToolContext, args: StageEntityChangeArgs) -> dict[str, Any]:
@@ -546,7 +550,8 @@ async def _stage_entity_change(ctx: AgentToolContext, args: StageEntityChangeArg
     if args.profile is not None:
         raise StoryStateError(
             "structured profiles can only be included when creating an entity; "
-            "use stage_material_change for existing entities"
+            "use write_material_change (direct author-requested edit) or "
+            "stage_material_change (reviewable proposal) for existing entities"
         )
     if action == "delete":
         return _stage_typed_proposal(
@@ -737,7 +742,10 @@ async def _stage_material_change(
         # A pending candidate is a durable proposal, not a canon write. Its database readback
         # verifies the intended stage action and lets the Agent report that it awaits the author.
         ctx.loop_guard.mark_server_verification()
-    return material_candidate_result(proposal, project_id=ctx.project_id)
+    result = material_candidate_result(proposal, project_id=ctx.project_id)
+    if (link := proposal_link(str(proposal["id"]))) is not None:
+        result["link"] = link
+    return result
 
 
 async def _read_story_time_model(ctx: AgentToolContext, _args: Any) -> dict[str, Any]:
@@ -1084,9 +1092,12 @@ async def _stage_story_change(ctx: AgentToolContext, args: StageStoryChangeArgs)
         actor="agent",
         operation_id=f"{ctx.session_id}:{ctx.turn_id}:{ctx.tool_call_id or 'tool'}",
     )
-    return {
+    result = {
         "proposal_id": proposal["id"],
         "status": proposal["status"],
         "kind": proposal["kind"],
         "message": "已生成候选变更，尚未修改正典。",
     }
+    if (link := proposal_link(str(proposal["id"]))) is not None:
+        result["link"] = link
+    return result

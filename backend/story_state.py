@@ -3572,6 +3572,8 @@ class StoryStateStore:
         snapshot_json = item.pop("snapshot_json", None)
         encoding = str(item.pop("snapshot_encoding", "json") or "json")
         if include_snapshot and snapshot_json is not None:
+            if encoding == "zlib+delta+json":
+                raise StoryStateError("delta commit snapshot requires chain resolution via get_commit")
             raw: Any = snapshot_json
             if encoding == "zlib+json":
                 try:

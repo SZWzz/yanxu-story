@@ -9,10 +9,16 @@ resources (`frontend/dist`, themes, locales, skills) as ordinary files under
 to run without a built `frontend/dist` so a package can never ship an empty UI.
 """
 
+import importlib.util
 import os
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
+from PyInstaller.utils.hooks import (
+    collect_data_files,
+    collect_dynamic_libs,
+    collect_submodules,
+    copy_metadata,
+)
 
 REPO_ROOT = Path(os.environ["YANXU_REPO_ROOT"]).resolve()
 FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
@@ -100,10 +106,21 @@ datas += collect_data_files("yanxu_harness")
 # 打包产物里仍然有效（不是把门关掉），但剔除含构建机绝对路径的 direct_url.json。
 datas += _clean_metadata("yanxu-harness")
 
+# 可选原生向量加速（sqlite-vec）：backend/story_rag_native.py 通过 importlib 懒加载，
+# PyInstaller 静态分析扫不到它；打包解释器已安装时显式收集动态库、元数据与隐藏模块，
+# 让桌面发行版默认开箱启用 sqlite-vec，同时不破坏未装 extra 的本地轻量构建。
+binaries = []
+_native_rag_hiddenimports = []
+if importlib.util.find_spec("sqlite_vec") is not None:
+    binaries += collect_dynamic_libs("sqlite_vec")
+    datas += _clean_metadata("sqlite-vec")
+    _native_rag_hiddenimports.append("sqlite_vec")
+
 hiddenimports = (
     collect_submodules("backend")
     + collect_submodules("yanxu_harness")
     + collect_submodules("uvicorn")
+    + _native_rag_hiddenimports
     + [
         "uvicorn.logging",
         "uvicorn.loops.auto",
@@ -116,7 +133,7 @@ hiddenimports = (
 a = Analysis(
     [str(REPO_ROOT / "desktop" / "sidecar" / "main.py")],
     pathex=[str(REPO_ROOT)],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

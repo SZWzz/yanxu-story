@@ -25,6 +25,8 @@ export interface ModelSettings {
   effectiveReasoningEffort: string;
   reasoningEffortFallback: string | null;
   reasoningEffortOptions: { value: string; label: string }[];
+  subagentFastProvider?: string;
+  subagentFastModel?: string;
   hasApiKey: boolean;
   secretStorage: string;
   status: string;
@@ -86,7 +88,7 @@ function settingsOf(payload: unknown): ModelSettings | null {
     provider: body.provider,
     baseUrl: typeof body.base_url === 'string' ? body.base_url : '',
     model: typeof body.model === 'string' ? body.model : '',
-    timeoutSeconds: typeof body.timeout_seconds === 'number' ? body.timeout_seconds : 30,
+    timeoutSeconds: typeof body.timeout_seconds === 'number' ? body.timeout_seconds : 120,
     contextWindow: typeof body.context_window === 'number' ? body.context_window : null,
     contextWindowSource: typeof body.context_window_source === 'string' ? body.context_window_source : '',
     reasoningEffort: typeof body.reasoning_effort === 'string' ? body.reasoning_effort : 'none',
@@ -95,6 +97,8 @@ function settingsOf(payload: unknown): ModelSettings | null {
     reasoningEffortFallback:
       typeof body.reasoning_effort_fallback === 'string' ? body.reasoning_effort_fallback : null,
     reasoningEffortOptions: effortOptionsOf(body.reasoning_effort_options),
+    subagentFastProvider: typeof body.subagent_fast_provider === 'string' ? body.subagent_fast_provider : '',
+    subagentFastModel: typeof body.subagent_fast_model === 'string' ? body.subagent_fast_model : '',
     hasApiKey: body.has_api_key === true,
     secretStorage: typeof body.secret_storage === 'string' ? body.secret_storage : 'none',
     status: typeof body.status === 'string' ? body.status : 'offline',
@@ -126,6 +130,8 @@ export async function saveModelSettings(
     timeoutSeconds?: number;
     contextWindow?: number | null;
     reasoningEffort?: string;
+    subagentFastProvider?: string;
+    subagentFastModel?: string;
     apiKey?: string;
     clearApiKey?: boolean;
   },
@@ -140,6 +146,8 @@ export async function saveModelSettings(
     if (patch.contextWindow === null) body.clear_context_window_override = true;
   }
   if (patch.reasoningEffort !== undefined) body.reasoning_effort = patch.reasoningEffort;
+  if (patch.subagentFastProvider !== undefined) body.subagent_fast_provider = patch.subagentFastProvider;
+  if (patch.subagentFastModel !== undefined) body.subagent_fast_model = patch.subagentFastModel;
   if (patch.apiKey) body.api_key = patch.apiKey;
   if (patch.clearApiKey) body.clear_api_key = true;
 

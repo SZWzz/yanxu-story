@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import uuid
 from typing import Any
 
@@ -53,12 +55,14 @@ async def update_goal(context: AgentToolContext, args: UpdateGoalArgs) -> dict[s
         # Completion is an author decision with evidence; the model may propose it
         # in text but cannot close the goal by itself.
         raise ToolRejected("goal_completion_requires_author: use the goal panel to complete or cancel")
-    version = args.expected_version if args.expected_version is not None else live.control_version
-    # A model-supplied expected_version is still bound to the approved baseline
-    # when the gateway supplies one; the goal service enforces the live CAS.
     baseline_version = (getattr(context, "approval_baseline", None) or {}).get("expected_version")
-    if baseline_version is not None and args.expected_version is not None and args.expected_version != int(baseline_version):
-        raise ToolRejected("goal_version_mismatch: approved baseline version changed")
+    if baseline_version is not None:
+        frozen_version = int(baseline_version)
+        if args.expected_version is not None and int(args.expected_version) != frozen_version:
+            raise ToolRejected("goal_version_mismatch: approved baseline version changed")
+        version = frozen_version
+    else:
+        version = args.expected_version if args.expected_version is not None else live.control_version
     try:
         record = await service.update_goal(
             context.project_id,
@@ -99,14 +103,31 @@ def preview_create_goal(ctx: AgentToolContext, args: CreateGoalArgs) -> dict[str
     }
 
 
+def _read_live_goal_sync(project_id: str, session_id: str) -> Any | None:
+    """Read the live goal synchronously for tool preview CAS baselining."""
+    service = goal_service_for_runtime()
+    coro = service.read_live_goal(project_id, session_id)
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result(timeout=5.0)
+
+
 def preview_update_goal(ctx: AgentToolContext, args: UpdateGoalArgs) -> dict[str, Any]:
     """Preview a goal control change and freeze the expected control version."""
 
     requested_version = args.expected_version
+    if requested_version is not None:
+        frozen_version = int(requested_version)
+    else:
+        live = _read_live_goal_sync(ctx.project_id, ctx.session_id)
+        frozen_version = int(live.control_version) if live is not None else 0
     baseline: dict[str, Any] = {
         "target_id": f"agent.goal:{ctx.project_id}:{ctx.session_id}",
         "action": str(args.action),
-        "expected_version": requested_version if requested_version is not None else 0,
+        "expected_version": frozen_version,
     }
     return {
         "operation": "update_goal",

@@ -64,7 +64,7 @@ class CreateAgentBody(BaseModel):
     allowed_tools: list[str] = Field(default_factory=list)
     enabled_skills: list[str] = Field(default_factory=list)
     enabled_plugins: list[str] = Field(default_factory=list)
-    max_requests: int = Field(8, ge=1, le=64)
+    max_requests: int = Field(8, ge=1, le=128)
     max_output_tokens: int | None = Field(None, ge=64, le=32768)
     max_consecutive_turns: int = Field(3, ge=1, le=16)
     run_deadline_seconds: int | None = Field(None, ge=5, le=600)
@@ -91,7 +91,7 @@ class UpdateAgentBody(BaseModel):
     allowed_tools: list[str] | None = None
     enabled_skills: list[str] | None = None
     enabled_plugins: list[str] | None = None
-    max_requests: int | None = Field(None, ge=1, le=64)
+    max_requests: int | None = Field(None, ge=1, le=128)
     max_output_tokens: int | None = Field(None, ge=64, le=32768)
     clear_max_output_tokens: bool = False
     max_consecutive_turns: int | None = Field(None, ge=1, le=16)
@@ -109,7 +109,7 @@ class ProviderPoolUpdateBody(BaseModel):
     base_url: str | None = None
     default_model: str | None = None
     disabled: bool | None = None
-    timeout_seconds: float | None = Field(None, ge=5.0, le=120.0)
+    timeout_seconds: float | None = Field(None, ge=5.0, le=300.0)
     reasoning_effort: str | None = None
 
 
@@ -117,7 +117,7 @@ class ProviderPoolModelsBody(BaseModel):
     base_url: str | None = None
     model: str | None = None
     api_key: str | None = None
-    timeout_seconds: float | None = Field(None, ge=5.0, le=120.0)
+    timeout_seconds: float | None = Field(None, ge=5.0, le=300.0)
 
 
 class ProviderPoolTestBody(BaseModel):
@@ -125,7 +125,7 @@ class ProviderPoolTestBody(BaseModel):
     base_url: str | None = None
     api_key: str | None = None
     reasoning_effort: str | None = None
-    timeout_seconds: float | None = Field(None, ge=5.0, le=120.0)
+    timeout_seconds: float | None = Field(None, ge=5.0, le=300.0)
 
 
 class AgentTestBody(BaseModel):

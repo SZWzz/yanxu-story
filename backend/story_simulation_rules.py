@@ -227,8 +227,8 @@ def normalize_cast_members(raw_cast: Sequence[Mapping[str, Any]]) -> tuple[Simul
             max_requests = int(item.get("max_requests") or DEFAULT_ACTOR_MAX_REQUESTS)
         except (TypeError, ValueError) as exc:
             raise SimulationValidationError("invalid_max_requests", f"成员 {actor_id} 的 max_requests 无效") from exc
-        if max_requests < 1 or max_requests > 64:
-            raise SimulationValidationError("invalid_max_requests", f"成员 {actor_id} 的 max_requests 须在 1–64 之间")
+        if max_requests < 1 or max_requests > 128:
+            raise SimulationValidationError("invalid_max_requests", f"成员 {actor_id} 的 max_requests 须在 1–128 之间")
 
         raw_out = item.get("max_output_tokens")
         try:

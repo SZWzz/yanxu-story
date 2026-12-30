@@ -125,6 +125,8 @@ def view_skill(ctx: AgentToolContext, args: ViewSkillArgs) -> dict[str, Any]:
 
 
 def preview_manage_skill(ctx: AgentToolContext, args: ManageSkillArgs) -> Mapping[str, Any]:
+    if project_skill_material_hidden(ctx):
+        raise SkillError("project skill management is unavailable in the current scope")
     return skill_runtime(ctx).preview_manage(
         action=args.action,
         name=args.name,
@@ -143,6 +145,8 @@ def preview_manage_skill(ctx: AgentToolContext, args: ManageSkillArgs) -> Mappin
 
 
 def manage_skill(ctx: AgentToolContext, args: ManageSkillArgs) -> dict[str, Any]:
+    if project_skill_material_hidden(ctx):
+        raise SkillError("project skill management is unavailable in the current scope")
     result = skill_runtime(ctx).apply_manage(
         action=args.action,
         name=args.name,

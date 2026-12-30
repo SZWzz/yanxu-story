@@ -108,9 +108,9 @@ def test_context_policy_overrides_persist_in_settings_and_agent_snapshot(tmp_pat
 def test_agent_usage_budget_expands_to_known_provider_window_without_unbounded_growth():
     input_budget, output_reserve = context_token_budget(131072)
 
-    # 请求数那一格换了引擎也没消失：旧引擎 `UsageLimits(request=48)`，core 是
-    # `AgentLoopConfig.max_turns`（服务层派单时把 DEFAULT_REQUEST_LIMIT 递进去）。
-    assert DEFAULT_REQUEST_LIMIT == 48
+    # 请求数那一格换了引擎也没消失：core 是 `AgentLoopConfig.max_turns`
+    # （服务层派单时把 DEFAULT_REQUEST_LIMIT 递进去）。
+    assert DEFAULT_REQUEST_LIMIT == 64
     assert 40_000 < input_budget < 131_072
     assert output_reserve < input_budget
 

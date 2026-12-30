@@ -841,7 +841,7 @@ MUTATIONS = [
     (
         "P13 超时下限被摘掉（0 秒变成一个永不超时的连接）",
         PROVIDER,
-        "        self.timeout_seconds = max(1.0, min(float(timeout_seconds), 120.0))",
+        "        self.timeout_seconds = max(1.0, min(float(timeout_seconds), 300.0))",
         "        self.timeout_seconds = float(timeout_seconds)",
         "tests/agent_runtime/test_provider_openai_compat.py::test_timeout_is_clamped_into_a_bounded_range",
     ),
@@ -1104,7 +1104,7 @@ MUTATIONS = [
     (
         "E7 挂起一律按审批发（问题卡片永远等不到）",
         RUNTIME_PROJECTION,
-        "        if str(metadata.get(\"kind\") or \"\") == \"approval\":",
+        "        if kind == \"approval\":",
         "        if True:",
         "tests/agent_runtime/test_event_projection.py::test_a_suspension_becomes_the_right_waiting_event",
     ),
@@ -1496,8 +1496,8 @@ MUTATIONS = [
     (
         "N3 没批过的写在 core 路上被拒而不是挂起",
         AGENT_TOOLS,
-        "                    if tool_context.defer_unapproved:",
-        "                    if False:  # 变异：没批过的写不再挂起，被直接拒",
+        "            if authorization.requires_user_approval and confirmation_baseline is None:\n                if not binding or binding.get(\"status\") != \"resolved\":\n                    if tool_context.defer_unapproved:",
+        "            if authorization.requires_user_approval and confirmation_baseline is None:\n                if not binding or binding.get(\"status\") != \"resolved\":\n                    if False:  # 变异：没批过的写不再挂起，被直接拒",
         "tests/agent_runtime/test_core_runner.py::test_an_unapproved_write_suspends_with_a_neutral_pending_batch",
     ),
     (

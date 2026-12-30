@@ -52,6 +52,10 @@ ARTIFACT_READ_CATEGORY = "context.artifact"
 #: 等于原文丢了而且是静默丢。这里给窗口外加一段余量。
 ARTIFACT_READ_RESULT_HEADROOM = 4_000
 
+#: 生产会话 `artifact.read` 的单次读取窗口（138 KB 规则包约 3–4 次翻页即可读完）。
+#: `artifact_read_tool(..., max_chars=DEFAULT_MAX_CHARS)` 的显式默认保持 20_000 以兼容既有契约测试。
+SESSION_ARTIFACT_READ_MAX_CHARS = 40_000
+
 
 class ArtifactReadArgs(BaseModel):
     """`artifact.read` 的两个参数（形状与包的 validator 一致）。"""
@@ -129,7 +133,11 @@ def _store_for(context: Any) -> Any:
 def _session_artifact_read_handler(context: AgentToolContext, arguments: ArtifactReadArgs) -> Any:
     """模块级 handler —— 目录每次重建时拿到的仍是**同一个**函数对象（声明比较靠这一点）。"""
 
-    return artifact_read_tool(_store_for(context), name=ARTIFACT_READ_TOOL_NAME).handler(context, arguments)
+    return artifact_read_tool(
+        _store_for(context),
+        name=ARTIFACT_READ_TOOL_NAME,
+        max_chars=SESSION_ARTIFACT_READ_MAX_CHARS,
+    ).handler(context, arguments)
 
 
 def session_artifact_read_tool() -> ToolDefinition:
@@ -155,5 +163,5 @@ def session_artifact_read_tool() -> ToolDefinition:
         category=ARTIFACT_READ_CATEGORY,
         access="read",
         handler=_session_artifact_read_handler,
-        max_result_chars=DEFAULT_MAX_CHARS + ARTIFACT_READ_RESULT_HEADROOM,
+        max_result_chars=SESSION_ARTIFACT_READ_MAX_CHARS + ARTIFACT_READ_RESULT_HEADROOM,
     )

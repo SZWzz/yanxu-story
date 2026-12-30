@@ -112,7 +112,7 @@ def test_the_store_facade_delegates_to_the_schema_module(monkeypatch, tmp_path, 
     # The facade calls the name from *its own* module globals (that is what an import
     # binds), so the spy goes there -- patching the schema module would only prove the
     # schema module calls itself.
-    import backend.agent_store_tasks as store_tasks_module
+    import backend.agent_store as store_module
 
     module = _module()
     original = getattr(module, module_name)
@@ -122,7 +122,7 @@ def test_the_store_facade_delegates_to_the_schema_module(monkeypatch, tmp_path, 
         calls.append(args)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(store_tasks_module, module_name, spy)
+    monkeypatch.setattr(store_module, module_name, spy)
     store = StoryStateStore(tmp_path, project_id="alpha")
     agent = AgentStore(store)
     connection = agent._connect()
@@ -137,18 +137,45 @@ def test_the_store_facade_delegates_to_the_schema_module(monkeypatch, tmp_path, 
 
 
 def test_initialisation_routes_through_the_module_and_is_idempotent(monkeypatch, tmp_path) -> None:
-    import backend.agent_store_tasks as store_tasks_module
+    import backend.agent_store as store_module
 
-    original = store_tasks_module.initialize_agent_schema
+    original = store_module.initialize_agent_schema
     seen: list[int] = []
 
     def spy(connection, project_id):
         seen.append(1)
         return original(connection, project_id)
 
-    monkeypatch.setattr(store_tasks_module, "initialize_agent_schema", spy)
+    monkeypatch.setattr(store_module, "initialize_agent_schema", spy)
     store = StoryStateStore(tmp_path, project_id="alpha")
     agent = AgentStore(store)  # __init__ -> _initialize
     assert seen, "构建 store 没有走 schema 模块的初始化"
     agent._initialize()  # second pass must stay a no-op rather than fail
     assert AgentStore.get_agent_schema_version(store) == GOLDEN["schema_version"]
+
+
+def test_upgraded_vault_missing_child_runs_dependency_tools_column_is_repaired(tmp_path) -> None:
+    """Legacy upgraded vaults missed `dependency_tools_json` on `agent_v2_child_runs`
+    because RB02 altered `agent_v2_child_attempts` instead; re-opening must self-heal."""
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    agent = AgentStore(store)
+    connection = agent._connect()
+    try:
+        connection.execute("ALTER TABLE agent_v2_child_runs DROP COLUMN dependency_tools_json")
+        connection.commit()
+        cols_before = {
+            str(r[1]) for r in connection.execute('PRAGMA table_info("agent_v2_child_runs")').fetchall()
+        }
+        assert "dependency_tools_json" not in cols_before
+    finally:
+        connection.close()
+
+    reopened = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    conn2 = reopened._connect()
+    try:
+        cols_after = {
+            str(r[1]) for r in conn2.execute('PRAGMA table_info("agent_v2_child_runs")').fetchall()
+        }
+        assert "dependency_tools_json" in cols_after
+    finally:
+        conn2.close()

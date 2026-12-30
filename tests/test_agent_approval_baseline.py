@@ -31,6 +31,7 @@ def _context(story: StoryStateStore, notes, request_id: str) -> AgentToolContext
         workspace_root=notes,
         operation_journal=journal,
         authorization_mode="ask",
+        context_snapshot={"scope": "author"},
     )
 
 

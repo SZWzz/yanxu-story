@@ -133,8 +133,8 @@ async function reopenSession(page: Page, title: string) {
 }
 
 function expandChildren(page: Page) {
-  // 只取面板自己的那颗折叠按钮：侧边栏的会话行也带「只读子任务面板」这个标题。
-  return page.getByTestId('child-runs').getByRole('button', { name: /只读子任务/ });
+  // 只取面板自己的那颗折叠按钮：侧边栏的会话行也可能带相同的标题文字。
+  return page.getByTestId('child-runs').getByRole('button', { name: /子代理任务/ });
 }
 
 test('只读子任务在时间线上有可读状态、结果与来源，刷新不重复', async ({ page }) => {
@@ -189,7 +189,7 @@ test('只读子任务在时间线上有可读状态、结果与来源，刷新�
   // 再刷新一次：SSE 重放/重新读取之后不重复渲染同一个孩子。
   await page.reload();
   await reopenSession(page, TITLE);
-  const reopened = page.getByTestId('child-runs').getByRole('button', { name: /只读子任务/ });
+  const reopened = page.getByTestId('child-runs').getByRole('button', { name: /子代理任务/ });
   await expect(reopened).toBeVisible({ timeout: 90_000 });
   await reopened.focus();
   await page.keyboard.press('Enter');
@@ -225,7 +225,7 @@ test('每个孩子可以单独取消，另一个照常跑完，父任务收尾',
     await expect(children.filter({ hasText: '已完成' })).toHaveCount(1, { timeout: 120_000 });
 
     // 第二个孩子正在跑：单独取消它。
-    const cancelOne = page.getByRole('button', { name: /取消这一个只读子任务/ }).last();
+    const cancelOne = page.getByRole('button', { name: /取消这一个子代理任务/ }).last();
     await expect(cancelOne).toBeVisible({ timeout: 120_000 });
     const cancelResponse = page.waitForResponse(
       (res) => /\/child-runs\/[^/]+\/cancel$/.test(new URL(res.url()).pathname),
@@ -310,7 +310,8 @@ test('额度用尽的子任务在界面上显示部分结论与缺项，刷新�
     // 完成度与停止原因分开显示：失败不等于没有结论，也不许被说成服务商冷却。
     await expect(children.first().getByTestId('child-run-completion')).toContainText('部分结论');
     await expect(children.first().getByTestId('child-run-completion')).toContainText('请求次数用完');
-    await expect(children.first().getByTestId('child-run-budget')).toContainText('已用 1 / 获批 1 次请求');
+    await expect(children.first().getByTestId('child-run-budget')).toContainText('1/1 步');
+    await expect(children.first().getByTestId('child-run-budget')).toHaveAttribute('title', /已用 1 \/ 获批 1 次请求/);
     await expect(children.first().getByTestId('child-run-unverified')).toContainText('收尾');
     await expect(children.first()).not.toContainText('冷却');
 
@@ -335,5 +336,135 @@ test('额度用尽的子任务在界面上显示部分结论与缺项，刷新�
     expect(await childRequests()).toBe(first);
   } finally {
     stub.kill('SIGTERM');
+  }
+});
+
+test('后台子代理显示后台徽标、可展开执行过程，并渲染自动唤醒横幅', async ({ page }) => {
+  test.setTimeout(240_000);
+  const bgCall = (id: string, instruction: string, role: string): Record<string, unknown> => ({
+    id,
+    function: {
+      name: 'delegate_readonly_analysis',
+      arguments: {
+        instruction,
+        role,
+        material_refs: [factId],
+        tools: ['get_story_fact'],
+        budget: 2,
+        wait: false,
+      },
+    },
+  });
+  const stub = await startStubFor(
+    STUB_PORT + 3,
+    [
+      [
+        bgCall('delegate-bg-1', '后台核对第一条资料', '时间线核查'),
+        bgCall('delegate-bg-2', '后台核对第二条资料', '伏笔核查'),
+      ],
+      null,
+      null,
+      null,
+      null,
+    ],
+    0,
+  );
+  try {
+    await openSession(page, `${TITLE} 后台唤醒`);
+
+    await page.getByLabel('创作要求').fill('请后台核查这两条资料');
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+
+    await expect
+      .poll(
+        async () => {
+          const body = (await (await backend.api.get(`/api/agent/sessions/${sessionId}?project_id=${scoped}`)).json()) as any;
+          const turns = (body.turns ?? []) as any[];
+          const parentTurn = turns.find((item) => (item.child_runs ?? []).length > 0);
+          if (!parentTurn) return 'waiting-parent';
+          const children = (parentTurn.child_runs ?? []) as any[];
+          const allBgDone = children.length === 2
+            && children.every((item) => item.execution_mode === 'background' && item.status === 'succeeded');
+          const wakeDone = turns.some(
+            (item) => item.context?.trigger === 'subagent_wakeup' && item.status === 'succeeded',
+          );
+          return `${parentTurn.status}:${allBgDone}:${wakeDone}`;
+        },
+        { timeout: 180_000, intervals: [1000] },
+      )
+      .toBe('succeeded:true:true');
+
+    await page.reload();
+    await reopenSession(page, `${TITLE} 后台唤醒`);
+
+    const toggle = expandChildren(page);
+    await expect(toggle).toBeVisible({ timeout: 90_000 });
+    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+
+    await expect(page.getByTestId('child-run-background')).toHaveCount(2);
+
+    // 懒加载执行过程抽屉，并在收起后隐藏明细。
+    const transcriptToggle = page.getByTestId('child-run').first().getByTestId('child-run-transcript-toggle');
+    await expect(transcriptToggle).toHaveText('查看过程');
+    await transcriptToggle.click();
+    const transcript = page.getByTestId('child-run').first().getByTestId('child-run-transcript');
+    await expect(transcript).toBeVisible({ timeout: 30_000 });
+    await expect(transcript).toContainText('任务');
+    await expect(transcriptToggle).toHaveText('收起过程');
+    await transcriptToggle.click();
+    await expect(transcript).toBeHidden();
+
+    // 点击「推理与详情」在右侧打开子代理检查栏，验证推理过程与结论标签页切换。
+    await page.getByTestId('child-run').first().getByTestId('child-run-inspect-button').click();
+    const inspector = page.getByTestId('child-run-inspector');
+    await expect(inspector).toBeVisible({ timeout: 30_000 });
+    await expect(inspector.getByTestId('child-inspector-tab-trace')).toHaveAttribute('aria-selected', 'true');
+    await inspector.getByTestId('child-inspector-tab-result').click();
+    await expect(inspector.getByTestId('child-inspector-tab-result')).toHaveAttribute('aria-selected', 'true');
+    await inspector.getByRole('button', { name: '收起子代理详情' }).click();
+    await expect(inspector).toBeHidden();
+
+    // 自动唤醒横幅默认折叠载荷，展开与收起都工作正常。
+    const banner = page.getByTestId('subagent-wakeup-banner').first();
+    await expect(banner).toBeVisible({ timeout: 30_000 });
+    await expect(banner).toContainText('子代理回报自动唤醒');
+    const detailToggle = banner.getByRole('button', { name: '查看详情' });
+    await detailToggle.click();
+    await expect(page.getByTestId('subagent-wakeup-payload')).toBeVisible();
+    await banner.getByRole('button', { name: '收起详情' }).click();
+    await expect(page.getByTestId('subagent-wakeup-payload')).toBeHidden();
+  } finally {
+    stub.kill('SIGTERM');
+  }
+});
+
+test('设置面板可保存快速子代理模型配置并在刷新后保留', async ({ page }) => {
+  test.setTimeout(120_000);
+  try {
+    await page.goto(`${backend.origin}/`);
+    await expect(page.getByTestId('workspace-status')).toBeVisible();
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+
+    const section = page.getByTestId('fast-subagent-settings');
+    await expect(section).toBeVisible({ timeout: 30_000 });
+
+    const modelInput = section.getByLabel('快速子代理模型名称');
+    await modelInput.fill('stub-fast-model');
+    await section.getByRole('button', { name: '保存快速子代理设置' }).click();
+    await expect(section.getByRole('status')).toContainText('已保存快速子代理设置。');
+
+    await page.reload();
+    await expect(page.getByTestId('workspace-status')).toBeVisible();
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    await expect(page.getByTestId('fast-subagent-settings').getByLabel('快速子代理模型名称')).toHaveValue(
+      'stub-fast-model',
+    );
+  } finally {
+    await backend.api.put(`/api/story/model-settings?project_id=${scoped}`, {
+      data: {
+        subagent_fast_provider: '',
+        subagent_fast_model: '',
+      },
+    });
   }
 });

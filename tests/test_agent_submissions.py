@@ -536,6 +536,14 @@ def test_submission_predecessor_blocks_until_prior_preparation_or_turn_is_termin
         )
     assert store.get_blocking_submission_predecessor(session["id"], "fifo-3") is None
 
+    for terminal_status in ("outcome_unknown", "expired"):
+        with store._connect() as connection:  # noqa: SLF001 - terminal turns must not permanently block follow-up submissions
+            connection.execute(
+                "UPDATE agent_v2_turns SET status = ? WHERE id = ? AND project_id = ?",
+                (terminal_status, first_turn["id"], "alpha"),
+            )
+        assert store.get_blocking_submission_predecessor(session["id"], "fifo-3") is None
+
     other_session = store.create_session(title="independent submission fifo")
     independent, _created = store.begin_submission(
         other_session["id"], request_id="fifo-independent",

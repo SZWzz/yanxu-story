@@ -283,6 +283,7 @@ def _running_counts(
     project_id: str | None = None,
     session_id: str | None = None,
     exclude_agent_attempt_id: str | None = None,
+    root_task_id: str | None = None,
 ) -> int:
     now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     count = 0
@@ -318,6 +319,11 @@ def _running_counts(
                 "run.parent_turn_id IN (SELECT id FROM agent_v2_turns WHERE session_id = ? AND project_id = ?)"
             )
             values.extend((session_id, project_id))
+        if root_task_id:
+            # 同根兄弟子代理共享同一个根执行槽位，改由 DEFAULT_CHILD_CONCURRENCY 约束根内并发；
+            # 不同 root_task_id / 不同回合 / 不同项目仍严格受 MAX_ACTIVE_RUNS_GLOBAL 互斥保护。
+            clauses.append("COALESCE(run.root_task_id, '') != ?")
+            values.append(str(root_task_id))
         row = agent_db.execute(
             f"SELECT COUNT(*) FROM agent_v2_child_attempts AS attempt "
             f"JOIN agent_v2_child_runs AS run "
@@ -410,6 +416,7 @@ def has_execution_slot(
     session_id: str | None = None,
     parent_attempt_id: str | None = None,
     parent_lease_token: str | None = None,
+    root_task_id: str | None = None,
     agent_connection: Any | None = None,
     story_connection: Any | None = None,
 ) -> bool:
@@ -442,6 +449,7 @@ def has_execution_slot(
             agent_connection=agent_db,
             story_connection=story_db,
             exclude_agent_attempt_id=excluded_parent,
+            root_task_id=root_task_id,
         ) < MAX_ACTIVE_RUNS_GLOBAL
         and _running_counts(
             connection,
@@ -449,6 +457,7 @@ def has_execution_slot(
             story_connection=story_db,
             project_id=project_id,
             exclude_agent_attempt_id=excluded_parent,
+            root_task_id=root_task_id,
         ) < MAX_ACTIVE_RUNS_PER_PROJECT
         and (
             session_id is None
@@ -459,6 +468,7 @@ def has_execution_slot(
                 project_id=project_id,
                 session_id=session_id,
                 exclude_agent_attempt_id=excluded_parent,
+                root_task_id=root_task_id,
             )
             < MAX_ACTIVE_RUNS_PER_SESSION
         )

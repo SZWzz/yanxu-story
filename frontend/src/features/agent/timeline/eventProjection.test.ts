@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { memoryScopeNotice, runningActivityLabel, toolChipSummary } from './eventProjection';
+import { resolveToolLabel } from './toolLabels';
 
 const memoryEvent = (payload: Record<string, unknown>) => ({
   type: 'memory_scope',
@@ -123,5 +124,36 @@ describe('toolChipSummary and runningActivityLabel', () => {
         { type: 'assistant_message_delta', sequence: 2, payload: { text_delta: '正文' } },
       ] as never),
     ).toBe('正在运行 · 正在生成回答');
+  });
+
+  it('defines a friendly Chinese label for continue_child_run', () => {
+    expect(resolveToolLabel('continue_child_run')).toMatchObject({
+      detail: '继续追问子代理',
+      running: '正在继续追问子代理',
+    });
+  });
+
+  it('defines a friendly Chinese label for define_subagent', () => {
+    expect(resolveToolLabel('define_subagent')).toEqual({
+      label: '定义子代理',
+      detail: '定义会话内专用子代理角色',
+      running: '正在定义专用子代理',
+      icon: 'tool',
+    });
+  });
+
+  it('defines friendly Chinese labels for manage_subagents and send_subagent_message', () => {
+    expect(resolveToolLabel('manage_subagents')).toEqual({
+      label: '管理子代理',
+      detail: '查看或终止运行中的子代理',
+      running: '正在管理子代理',
+      icon: 'tool',
+    });
+    expect(resolveToolLabel('send_subagent_message')).toEqual({
+      label: '子代理通信',
+      detail: '向子代理发送补充指令或续聊消息',
+      running: '正在向子代理发送消息',
+      icon: 'tool',
+    });
   });
 });

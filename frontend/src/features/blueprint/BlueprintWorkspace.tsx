@@ -11,6 +11,8 @@ import { BlueprintAgentActions } from './BlueprintAgentActions';
 import { BookOutlineView } from './BookOutlineView';
 import { BlueprintEditor } from './BlueprintEditor';
 import { ChapterStatusAction } from '../chapters/ChapterStatusAction';
+import { ChapterSettlementPanel } from './ChapterSettlementPanel';
+import { ChapterSeamReviewPanel } from './ChapterSeamReviewPanel';
 import { ChapterWorkflowPanel } from './ChapterWorkflowPanel';
 import { ChapterReviewBody } from '../agent/ChapterReviewReport';
 import { WorkflowSourceSelection } from './WorkflowSourceSelection';
@@ -598,6 +600,15 @@ export function BlueprintWorkspace({
                   selectedKey={authorSourceKey}
                   onSelect={(source) => { useAgentStore.getState().setAuthorWorkflowSource(source); }}
                   onPrefill={handlePrefill}
+                />
+                <ChapterSettlementPanel
+                  projectId={projectId}
+                  chapterId={chapterId}
+                  onSettled={refreshBlueprint}
+                />
+                <ChapterSeamReviewPanel
+                  projectId={projectId}
+                  chapterId={chapterId}
                 />
                 <ChapterWorkflowPanel
                   projectId={projectId}

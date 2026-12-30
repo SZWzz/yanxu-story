@@ -50,6 +50,46 @@ _OPENCODE_KIMI_EFFORTS = ("low", "medium", "high")
 _OPENCODE_GLM_EFFORTS = ("high", "max")
 
 
+def _request_messages(request: ModelRequest) -> list[dict[str, str]]:
+    """Return normalized multi-turn messages when supplied, else a single user message."""
+    raw = getattr(request, "messages", None)
+    if raw:
+        normalized: list[dict[str, str]] = []
+        for item in raw:
+            if not isinstance(item, Mapping):
+                continue
+            role = str(item.get("role") or "user").strip().lower()
+            if role not in {"system", "user", "assistant"}:
+                role = "user"
+            content = str(item.get("content") or "").strip()
+            if not content:
+                continue
+            normalized.append({"role": role, "content": content})
+        if normalized:
+            return normalized
+    return [{"role": "user", "content": request.prompt}]
+
+
+def _split_system_messages(messages: list[dict[str, str]]) -> tuple[str, list[dict[str, str]]]:
+    """Separate system instructions from conversational turns for Anthropic/Responses APIs."""
+    system_parts: list[str] = []
+    turns: list[dict[str, str]] = []
+    for msg in messages:
+        if msg["role"] == "system":
+            system_parts.append(msg["content"])
+        else:
+            turns.append(msg)
+    if not turns:
+        turns = [{"role": "user", "content": system_parts[0] if system_parts else ""}]
+    return "\n\n".join(system_parts), turns
+
+
+def _estimate_request_input_tokens(request: ModelRequest) -> int:
+    msgs = _request_messages(request)
+    total_chars = sum(len(m["content"]) for m in msgs)
+    return max(1, total_chars // 3)
+
+
 def _clamp_reasoning_effort(
     requested: str,
     supported: tuple[str, ...],
@@ -464,7 +504,7 @@ class OpenAICompatibleProvider:
         endpoint = f"{api_base_url(self.base_url)}{self.endpoint_path}"
         max_tokens = request.max_tokens
         if self.context_window:
-            estimated_input_tokens = max(1, len(request.prompt) // 3)
+            estimated_input_tokens = _estimate_request_input_tokens(request)
             available_tokens = max(1, self.context_window - estimated_input_tokens - 256)
             max_tokens = min(max_tokens, available_tokens) if max_tokens is not None else available_tokens
         if self.max_output_tokens:
@@ -502,11 +542,22 @@ class OpenAICompatibleProvider:
             headers.update(_command_code_headers(request))
 
         def build_payload(*, include_reasoning: bool, include_response_format: bool) -> dict[str, Any]:
+            wire_messages = _request_messages(request)
+            has_structured_messages = bool(getattr(request, "messages", None))
             if self.endpoint_kind == OPENAI_RESPONSES:
-                payload: dict[str, Any] = {
-                    "model": self.model,
-                    "input": request.prompt,
-                }
+                if has_structured_messages:
+                    system_text, turn_messages = _split_system_messages(wire_messages)
+                    payload: dict[str, Any] = {
+                        "model": self.model,
+                        "input": turn_messages,
+                    }
+                    if system_text:
+                        payload["instructions"] = system_text
+                else:
+                    payload = {
+                        "model": self.model,
+                        "input": request.prompt,
+                    }
                 if max_tokens is not None:
                     payload["max_output_tokens"] = max_tokens
                 if include_response_format and request.output_mode == "json":
@@ -514,15 +565,18 @@ class OpenAICompatibleProvider:
                 if include_reasoning and reasoning_effort and reasoning_effort != "none":
                     payload["reasoning"] = {"effort": reasoning_effort}
             elif self.endpoint_kind == ANTHROPIC_MESSAGES:
+                system_text, turn_messages = _split_system_messages(wire_messages)
                 payload = {
                     "model": self.model,
-                    "messages": [{"role": "user", "content": request.prompt}],
+                    "messages": turn_messages,
                     "max_tokens": max_tokens or 8192,
                 }
+                if system_text:
+                    payload["system"] = system_text
             else:
                 payload = {
                     "model": self.model,
-                    "messages": [{"role": "user", "content": request.prompt}],
+                    "messages": wire_messages,
                 }
                 if max_tokens is not None:
                     payload["max_tokens"] = max_tokens
@@ -653,7 +707,19 @@ class OpenAICompatibleProvider:
                 "Do not include Markdown fences, explanations, reasoning, or extra characters."
             )
             retry_payload = build_payload(include_reasoning=False, include_response_format=False)
-            retry_payload["messages"] = [{"role": "user", "content": retry_prompt}]
+            if isinstance(retry_payload.get("messages"), list):
+                retry_payload["messages"] = [
+                    *retry_payload["messages"],
+                    {
+                        "role": "user",
+                        "content": (
+                            "Return exactly one valid JSON object or array. "
+                            "Do not include Markdown fences, explanations, reasoning, or extra characters."
+                        ),
+                    },
+                ]
+            else:
+                retry_payload["messages"] = [{"role": "user", "content": retry_prompt}]
             retry_request = urllib_request.Request(
                 endpoint,
                 data=json.dumps(retry_payload, ensure_ascii=False).encode("utf-8"),
@@ -715,7 +781,7 @@ class OpenAICompatibleProvider:
         endpoint = f"{api_base_url(self.base_url)}{self.endpoint_path}"
         max_tokens = request.max_tokens
         if self.context_window:
-            estimated_input_tokens = max(1, len(request.prompt) // 3)
+            estimated_input_tokens = _estimate_request_input_tokens(request)
             available_tokens = max(1, self.context_window - estimated_input_tokens - 256)
             max_tokens = min(max_tokens, available_tokens) if max_tokens is not None else available_tokens
         if self.max_output_tokens:
@@ -746,27 +812,42 @@ class OpenAICompatibleProvider:
         ):
             headers.update(_command_code_headers(request))
 
+        wire_messages = _request_messages(request)
+        has_structured_messages = bool(getattr(request, "messages", None))
         if self.endpoint_kind == OPENAI_RESPONSES:
-            payload: dict[str, Any] = {
-                "model": self.model,
-                "input": request.prompt,
-                "stream": True,
-            }
+            if has_structured_messages:
+                system_text, turn_messages = _split_system_messages(wire_messages)
+                payload: dict[str, Any] = {
+                    "model": self.model,
+                    "input": turn_messages,
+                    "stream": True,
+                }
+                if system_text:
+                    payload["instructions"] = system_text
+            else:
+                payload = {
+                    "model": self.model,
+                    "input": request.prompt,
+                    "stream": True,
+                }
             if max_tokens is not None:
                 payload["max_output_tokens"] = max_tokens
             if reasoning_effort and reasoning_effort != "none":
                 payload["reasoning"] = {"effort": reasoning_effort}
         elif self.endpoint_kind == ANTHROPIC_MESSAGES:
+            system_text, turn_messages = _split_system_messages(wire_messages)
             payload = {
                 "model": self.model,
-                "messages": [{"role": "user", "content": request.prompt}],
+                "messages": turn_messages,
                 "max_tokens": max_tokens or 8192,
                 "stream": True,
             }
+            if system_text:
+                payload["system"] = system_text
         else:
             payload = {
                 "model": self.model,
-                "messages": [{"role": "user", "content": request.prompt}],
+                "messages": wire_messages,
                 "stream": True,
             }
             if max_tokens is not None:

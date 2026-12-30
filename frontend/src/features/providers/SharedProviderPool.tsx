@@ -51,7 +51,7 @@ export function SharedProviderPool({
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
   const [defaultModel, setDefaultModel] = useState('');
-  const [timeoutSec, setTimeoutSec] = useState('30');
+  const [timeoutSec, setTimeoutSec] = useState('120');
   const [reasoningEffort, setReasoningEffort] = useState('none');
   const [contextWindowOverride, setContextWindowOverride] = useState('');
   const [setAsDefault, setSetAsDefault] = useState(false);
@@ -116,7 +116,7 @@ export function SharedProviderPool({
     setSelectedId((cur) => cur || active.id);
     setBaseUrl(active.base_url || '');
     setDefaultModel(active.default_model || '');
-    setTimeoutSec(String(active.timeout_seconds ?? 30));
+    setTimeoutSec(String(active.timeout_seconds ?? 120));
     const isDefault = Boolean(active.is_global_default || active.is_project_default);
     setReasoningEffort(
       active.reasoning_effort
@@ -147,7 +147,7 @@ export function SharedProviderPool({
     apiKey.trim() !== ''
     || (baseUrl !== (active.base_url || ''))
     || (defaultModel !== (active.default_model || ''))
-    || (timeoutSec !== String(active.timeout_seconds ?? 30))
+    || (timeoutSec !== String(active.timeout_seconds ?? 120))
   );
 
   useEffect(() => {
@@ -159,7 +159,7 @@ export function SharedProviderPool({
     setApiKey('');
     setBaseUrl(active.base_url || '');
     setDefaultModel(active.default_model || '');
-    setTimeoutSec(String(active.timeout_seconds ?? 30));
+    setTimeoutSec(String(active.timeout_seconds ?? 120));
     setTestVerdict(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [discardToken]);
@@ -169,7 +169,7 @@ export function SharedProviderPool({
     setApiKey('');
     setBaseUrl(item.base_url || '');
     setDefaultModel(item.default_model || '');
-    setTimeoutSec(String(item.timeout_seconds ?? 30));
+    setTimeoutSec(String(item.timeout_seconds ?? 120));
     setReasoningEffort(item.reasoning_effort || 'none');
     setContextWindowOverride(item.context_window && item.context_window > 0 ? String(item.context_window) : '');
     setSetAsDefault(!hasGlobalDefault);
@@ -191,12 +191,13 @@ export function SharedProviderPool({
     const shouldPromoteDefault = allowSetGlobalDefault && (!hasGlobalDefault || setAsDefault || isGlobalDefault(active));
     const parsedWindow = contextWindowOverride.trim() ? Number(contextWindowOverride.trim()) : null;
     const validWindow = parsedWindow !== null && Number.isInteger(parsedWindow) && parsedWindow >= 1024 ? parsedWindow : undefined;
+    const nextTimeout = Math.max(5, Math.min(300, Number(timeoutSec) || 120));
     const res = await updateProviderPoolEntry(projectId, active.id, {
       ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
       ...(baseUrl.trim() ? { base_url: baseUrl.trim() } : {}),
       ...(defaultModel.trim() ? { default_model: defaultModel.trim() } : {}),
       ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-      timeout_seconds: Math.max(5, Math.min(120, Number(timeoutSec) || 30)),
+      timeout_seconds: nextTimeout,
     });
     if (res.kind !== 'ok') {
       setBusy(false);
@@ -210,6 +211,7 @@ export function SharedProviderPool({
         ...(defaultModel.trim() ? { model: defaultModel.trim() } : {}),
         ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
+        timeoutSeconds: nextTimeout,
         ...(validWindow !== undefined ? { contextWindow: validWindow } : contextWindowOverride.trim() === '' ? { contextWindow: null } : {}),
       });
       setBusy(false);
@@ -237,11 +239,13 @@ export function SharedProviderPool({
   const handleSetGlobalDefault = async () => {
     if (!active) return;
     setBusy(true);
+    const nextTimeout = Math.max(5, Math.min(300, Number(timeoutSec) || 120));
     const outcome = await useSettingsStore.getState().save({
       provider: active.id,
       ...(baseUrl.trim() ? { baseUrl: baseUrl.trim() } : {}),
       ...(defaultModel.trim() ? { model: defaultModel.trim() } : {}),
       ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+      timeoutSeconds: nextTimeout,
     });
     setBusy(false);
     if (outcome === 'ok') {
@@ -515,7 +519,7 @@ export function SharedProviderPool({
               <input
                 type="number"
                 min={5}
-                max={120}
+                max={300}
                 value={timeoutSec}
                 onChange={(e) => setTimeoutSec(e.target.value)}
                 className="h-9 rounded-control border border-line-strong bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"

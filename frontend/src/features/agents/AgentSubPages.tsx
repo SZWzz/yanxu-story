@@ -169,7 +169,7 @@ export function AgentModelSubPage({
     const res = await testProviderPoolEntry(projectId, provider, {
       model: model.trim() || activeItem?.default_model || '',
       ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
-      ...(timeoutSec.trim() ? { timeout_seconds: Number(timeoutSec) || 30 } : {}),
+      ...(timeoutSec.trim() ? { timeout_seconds: Number(timeoutSec) || 120 } : {}),
     });
     setProbeBusy(false);
     if (res.kind !== 'ok') {
@@ -189,7 +189,7 @@ export function AgentModelSubPage({
     max_output_tokens: maxOutputTokens.trim() ? Math.max(64, Math.min(32768, Math.round(Number(maxOutputTokens)))) : null,
     temperature: temperature.trim() ? Math.max(0, Math.min(2, Number(temperature))) : null,
     top_p: topP.trim() ? Math.max(0.05, Math.min(1, Number(topP))) : null,
-    timeout_seconds: timeoutSec.trim() ? Math.max(5, Math.min(120, Number(timeoutSec))) : null,
+    timeout_seconds: timeoutSec.trim() ? Math.max(5, Math.min(300, Number(timeoutSec))) : null,
     max_retries: Math.max(0, Math.min(3, Number(maxRetries) || 0)),
     fallback_policy: fallbackPolicy,
     fallback_models: fallbackPolicy === 'chain' ? fallbackModels.filter((f) => f.provider && f.model) : [],
@@ -519,8 +519,8 @@ export function AgentModelSubPage({
                 <input
                   type="number"
                   min={5}
-                  max={120}
-                  placeholder="默认 30"
+                  max={300}
+                  placeholder="默认 120"
                   value={timeoutSec}
                   onChange={(e) => setTimeoutSec(e.target.value)}
                   className="h-8 rounded-control border border-line bg-field px-2 font-mono text-meta text-ink"

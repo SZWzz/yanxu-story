@@ -343,9 +343,23 @@ class AgentPlanServiceMixin:
     ) -> dict[str, Any]:
         """作者对 Plan 步骤里的具体工具审批做决定：写交互事实并唤醒计划驱动。"""
 
+        def _matches_interaction(candidate_turn: str) -> bool:
+            try:
+                candidate_items = store.list_interactions(candidate_turn)
+            except Exception:  # noqa: BLE001
+                return False
+            if interaction_id or tool_call_id:
+                return any(
+                    (interaction_id and str(item.get("id")) == str(interaction_id))
+                    or (tool_call_id and str(item.get("tool_call_id")) == str(tool_call_id))
+                    for item in candidate_items
+                )
+            return any(str(item.get("status") or "") == "pending" for item in candidate_items)
+
         store = self._store(project_id)
         turn_id = ""
-        for (candidate_project, candidate_turn), meta in list(self._planstep_turns.items()):
+        fallback_turn_id = ""
+        for (candidate_project, candidate_turn), meta in reversed(list(self._planstep_turns.items())):
             if candidate_project != project_id:
                 continue
             turn = store.get_turn(candidate_turn) or {}
@@ -354,10 +368,14 @@ class AgentPlanServiceMixin:
                 str(context.get("plan_id") or "") == str(plan_id)
                 and str(context.get("step_id") or "") == str(step_id)
             ):
-                turn_id = candidate_turn
-                break
+                if _matches_interaction(candidate_turn) or str(turn.get("status") or "") == "waiting_user":
+                    turn_id = candidate_turn
+                    break
+                if not fallback_turn_id:
+                    fallback_turn_id = candidate_turn
         if not turn_id:
             # 进程重启后内存映射为空：从计划 run 快照里的 planstep_turn_id 找回。
+            # 优先最新且非终结（非 rejected/accepted）的 binding，避免命中历史已拒绝 binding。
             try:
                 from .agent_control_store import AgentControlStore
 
@@ -368,12 +386,40 @@ class AgentPlanServiceMixin:
                 )
                 try:
                     port = control.require_orchestration()
-                    for binding in await port.read_plan_bindings(project_id, plan_id):
-                        if str(binding.step_id) != str(step_id):
-                            continue
+                    bindings = [
+                        b
+                        for b in await port.read_plan_bindings(project_id, plan_id)
+                        if str(b.step_id) == str(step_id)
+                    ]
+                    active_bindings = [
+                        b
+                        for b in reversed(bindings)
+                        if str(getattr(b, "binding_status", "")) not in {"accepted", "rejected"}
+                    ]
+                    ordered_bindings = active_bindings + [
+                        b
+                        for b in reversed(bindings)
+                        if b not in active_bindings
+                    ]
+                    first_existing = ""
+                    first_existing_run = ""
+                    for binding in ordered_bindings:
                         run = await port.load_run(str(binding.run_id))
                         candidate = str((run.state or {}).get("planstep_turn_id") or "") if run else ""
-                        if candidate and store.get_turn(candidate) is not None:
+                        if not candidate:
+                            continue
+                        turn = store.get_turn(candidate)
+                        if turn is None:
+                            continue
+                        if not first_existing:
+                            first_existing = candidate
+                            first_existing_run = str(binding.run_id)
+                        run_status = str((run.state or {}).get("status") or "") if run else ""
+                        if (
+                            run_status == "suspended"
+                            or str(turn.get("status") or "") == "waiting_user"
+                            or _matches_interaction(candidate)
+                        ):
                             turn_id = candidate
                             self._planstep_turns[(project_id, candidate)] = {
                                 "attempt_id": "",
@@ -381,10 +427,19 @@ class AgentPlanServiceMixin:
                                 "run_id": str(binding.run_id),
                             }
                             break
+                    if not turn_id and first_existing:
+                        turn_id = first_existing
+                        self._planstep_turns[(project_id, first_existing)] = {
+                            "attempt_id": "",
+                            "lease_token": "",
+                            "run_id": first_existing_run,
+                        }
                 finally:
                     control.close()
             except Exception:  # noqa: BLE001 - 找不到就是显式的 not found
-                turn_id = ""
+                turn_id = fallback_turn_id
+        if not turn_id:
+            turn_id = fallback_turn_id
         if not turn_id:
             raise KeyError("plan step interaction not found")
         items = store.list_interactions(turn_id)
@@ -570,7 +625,7 @@ class AgentPlanServiceMixin:
                             task.transition(
                                 TaskStatus.COMPLETED if succeeded else TaskStatus.FAILED,
                                 reason="work_completed" if succeeded else "work_failed",
-                                at=time.time(),
+                                at=time(),
                             )
                         )
                 finally:
@@ -612,7 +667,12 @@ class AgentPlanServiceMixin:
                 await self._record_plan_dispatch_failure(project, plan, exc)
                 return None
 
-        return self._task_host.schedule_plan(project_id, plan_id, run_plan=run)
+        return self._task_host.schedule_plan(project_id, plan_id, run_plan=run, token=token)
+
+    def cancel_plan_execution(self, project_id: str, plan_id: str) -> bool:
+        """触发指定计划的在途执行取消令牌（若存在）。"""
+
+        return self._task_host.cancel_plan(project_id, plan_id)
 
     async def _record_plan_dispatch_failure(self, project_id: str, plan_id: str, exc: Exception) -> None:
         """派发前失败（Provider 不可用、部署漂移…）：暂停计划并写明原因。

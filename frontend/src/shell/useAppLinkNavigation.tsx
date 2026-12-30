@@ -188,11 +188,14 @@ export function useAppLinkNavigation({
   const openVersionDocked = useCallback((
     tab: VersionTab = 'proposals',
     proposalsView: ProposalsView = 'proposals',
+    proposalId: string | null = null,
   ) => {
     setVersionTab(tab);
     setVersionProposalsView(proposalsView);
+    setVersionTargetProposalId(proposalId);
+    setVersionNavToken((value) => value + 1);
     openDockedTarget('version');
-  }, [openDockedTarget, setVersionProposalsView, setVersionTab]);
+  }, [openDockedTarget, setVersionNavToken, setVersionProposalsView, setVersionTab, setVersionTargetProposalId]);
 
   const openBlueprintDockedScope = useCallback((scopeKey: string) => {
     const store = useBlueprintStore.getState();

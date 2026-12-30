@@ -9,20 +9,44 @@ from backend.agent_links import (
     canon_proposal_session_id,
     conversation_link,
     delivery_link,
+    proposal_link,
     proposals_inbox_link,
 )
 from backend.agent_harness import canonical_instructions_for_fingerprint, instructions_for
 from backend.agent_tool_contracts import AgentToolContext
+from backend.agent_tool_proposals import (
+    _stage_entity_change,
+    _stage_fact_change,
+    _stage_material_change,
+    _stage_relationship_change,
+    _stage_story_change,
+    _stage_thread_change,
+)
+from backend.agent_tool_schemas import (
+    StageEntityChangeArgs,
+    StageFactChangeArgs,
+    StageMaterialChangeArgs,
+    StageRelationshipChangeArgs,
+    StageStoryChangeArgs,
+    StageStoryChangesetArgs,
+    StageThreadChangeArgs,
+)
+from backend.agent_tool_story_engine import stage_story_changeset
 from backend.story_creation_guidance import creation_guidance_instructions
 from backend.story_state import StoryStateStore
+import pytest
 
 
 def test_blueprint_proposal_link_only_accepts_a_safe_id():
+    assert proposal_link("prop_abc") == "yanxu://version/proposals?proposal=prop_abc"
+    assert proposal_link("a:b") == "yanxu://version/proposals?proposal=a:b"
+    assert blueprint_proposal_link("blueprint_draft_abc") == proposal_link("blueprint_draft_abc")
     assert blueprint_proposal_link("blueprint_draft_abc") == (
         "yanxu://version/proposals?proposal=blueprint_draft_abc"
     )
     assert blueprint_proposal_link("a:b") == "yanxu://version/proposals?proposal=a:b"
     for bad in (None, "", "has space", "a/b", "a?b", "a#b", "a%2fb", "a\\b", "x" * 129):
+        assert proposal_link(bad) is None
         assert blueprint_proposal_link(bad) is None
 
 
@@ -116,11 +140,98 @@ def test_instructions_teach_verbatim_controlled_links_without_changing_fingerpri
         assert "yanxu://" in text
         assert "Never invent, guess, modify, or construct yanxu:// links or IDs" in text
         assert "stage_blueprint_proposal" in text
-        assert "canonical story-material proposals staged in this conversation" in text
+        assert "stage_entity_change" in text
+        assert "stage_story_changeset" in text
+        assert "version/proposals" in text
+        assert "not sent to Version Management" not in text
     fingerprints = {
         canonical_instructions_for_fingerprint(text) for text in texts.values()
     }
     assert len(fingerprints) == 1
+
+
+@pytest.mark.asyncio
+async def test_all_canon_proposal_tools_return_controlled_version_link(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    ent_a = store.create_entity(kind="character", name="顾宁", summary="主角")
+    ent_b = store.create_entity(kind="character", name="陆沉", summary="对手")
+    ctx = AgentToolContext(
+        project_id="alpha",
+        session_id="session-1",
+        turn_id="turn-1",
+        run_id="run-1",
+        attempt_id="attempt-1",
+        tool_call_id="call-1",
+        store=store,
+        notes_root=tmp_path,
+        context_snapshot={"scope": "author"},
+        authorization_mode="ask",
+    )
+
+    entity_res = await _stage_entity_change(
+        ctx,
+        StageEntityChangeArgs(action="create", kind="character", name="沈照", summary="配角"),
+    )
+    assert entity_res["link"] == f"yanxu://version/proposals?proposal={entity_res['proposal_id']}"
+
+    rel_res = await _stage_relationship_change(
+        AgentToolContext(**{**ctx.__dict__, "tool_call_id": "call-2"}),
+        StageRelationshipChangeArgs(
+            action="create",
+            source_entity_id=ent_a["id"],
+            target_entity_id=ent_b["id"],
+            relation_type="rival",
+        ),
+    )
+    assert rel_res["link"] == f"yanxu://version/proposals?proposal={rel_res['proposal_id']}"
+
+    fact_res = await _stage_fact_change(
+        AgentToolContext(**{**ctx.__dict__, "tool_call_id": "call-3"}),
+        StageFactChangeArgs(
+            action="create",
+            subject_entity_id=ent_a["id"],
+            predicate="holds",
+            object_value="玉佩",
+        ),
+    )
+    assert fact_res["link"] == f"yanxu://version/proposals?proposal={fact_res['proposal_id']}"
+
+    thread_res = await _stage_thread_change(
+        AgentToolContext(**{**ctx.__dict__, "tool_call_id": "call-4"}),
+        StageThreadChangeArgs(action="create", title="玉佩之谜"),
+    )
+    assert thread_res["link"] == f"yanxu://version/proposals?proposal={thread_res['proposal_id']}"
+
+    story_res = await _stage_story_change(
+        AgentToolContext(**{**ctx.__dict__, "tool_call_id": "call-5"}),
+        StageStoryChangeArgs(kind="entity_update", payload={"note": "draft"}),
+    )
+    assert story_res["link"] == f"yanxu://version/proposals?proposal={story_res['proposal_id']}"
+
+    mat_res = await _stage_material_change(
+        AgentToolContext(**{**ctx.__dict__, "tool_call_id": "call-6"}),
+        StageMaterialChangeArgs(
+            entity_id=ent_a["id"],
+            source_revision=ent_a["revision_id"],
+            changes={"summary": "修订简介"},
+        ),
+    )
+    assert mat_res["link"] == f"yanxu://version/proposals?proposal={mat_res['proposal_id']}"
+
+    changeset_res = await stage_story_changeset(
+        AgentToolContext(**{**ctx.__dict__, "tool_call_id": "call-7"}),
+        StageStoryChangesetArgs(
+            actions=[
+                {
+                    "action_id": "update-summary",
+                    "type": "set_material_fields",
+                    "entity_id": ent_a["id"],
+                    "core": {"summary": "渡口受伤"},
+                }
+            ]
+        ),
+    )
+    assert changeset_res["link"] == f"yanxu://version/proposals?proposal={changeset_res['proposal_id']}"
 
 
 def test_creation_guidance_points_to_the_returned_blueprint_link():

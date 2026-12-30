@@ -104,11 +104,10 @@ def test_small_window_prioritizes_required_read_chain_over_optional_delegation(r
     assert {"read_chapter", "list_story_relationships", "get_story_relationship"} <= names
     assert "delegate_readonly_analysis" not in names
     assert manifest.discovery_calls == 0
-    # 3_525 (was 3_592 before get_entity_resources moved to optional
-    # materials.read.resources and request_tool_capabilities description was
-    # tightened to keep story.style/story.style.propose inside the small window);
+    # 3_574 (was 3_525 before GetStoryRulesArgs.modules and agent.delegation.staged
+    # in ToolCapabilityId, tightened to fit the small window; originally 3_592);
     # the 3600 ceiling is unchanged and still enforced.
-    assert manifest.schema_estimated_tokens == 3_525
+    assert manifest.schema_estimated_tokens == 3_574
     assert manifest.schema_estimated_tokens <= exposed.context_snapshot[
         "_tool_routing_capacity"
     ]["max_schema_estimated_tokens"] == 3_600

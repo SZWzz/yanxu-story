@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -21,10 +22,14 @@ from ...story_semantics import (
 from ...story_state import StoryStateError
 from ...story_blueprint_rules import BlueprintCursorStale, BlueprintValidationError
 from ...story_chapter_workflow import BUDGET_BYTES, ChapterWorkflowService, ChapterWorkflowNotFound
+from ...story_continuity_service import ChapterSettlementService, SettlementError
+from ...story_seam_review import SeamReviewError, get_latest_seam_review, run_seam_review
 from ...utils import get_note_content
 from ...author_chapter_status import change_author_chapter_status
 from ...story_material_operations import get_operation
 from ...story_model_call import ModelCallError, call_configured_model_text
+
+logger = logging.getLogger(__name__)
 
 CHAPTER_SUMMARY_MAX_CHARS = 500
 
@@ -288,6 +293,17 @@ async def update_story_chapter(
         )
         if chapter is None:
             raise HTTPException(status_code=404, detail="chapter not found")
+        if "content" in data and str(data.get("content") or "").strip():
+            try:
+                context = get_project_context(project_id)
+                notes_dir = get_project_notes_dir(project_id, create=False)
+                ChapterSettlementService(context.story_store, notes_root=notes_dir).record_pending_settlement(
+                    chapter_id,
+                    chapter_revision_id=str(chapter.get("current_revision_id") or ""),
+                )
+            except Exception:
+                # Best-effort marker only: never block or fail a committed chapter write.
+                logger.warning("Chapter updated via HTTP but pending settlement marking failed", exc_info=True)
         return chapter
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
@@ -615,6 +631,164 @@ async def find_story_semantic_references(
         raise workflow_http_error(exc) from exc
     except ValueError as exc:
         raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/chapters/settlements/batch", tags=["Story"])
+async def run_story_chapter_settlements_batch(
+    data: dict | None = None,
+    project_id: str | None = None,
+):
+    """Run chapter continuity settlements across chapters sequentially (default: missing/stale only)."""
+    try:
+        payload = data if isinstance(data, dict) else {}
+        only_missing = bool(payload.get("only_missing", True))
+        raw_limit = payload.get("limit", 6)
+        raw_ids = payload.get("chapter_ids")
+        chapter_ids = (
+            [str(cid).strip() for cid in raw_ids if str(cid).strip()]
+            if isinstance(raw_ids, list) and raw_ids
+            else None
+        )
+        context = get_project_context(project_id)
+        notes_dir = get_project_notes_dir(project_id, create=True)
+        service = ChapterSettlementService(context.story_store, notes_root=notes_dir)
+        return await asyncio.to_thread(
+            service.run_settlements_batch,
+            chapter_ids=chapter_ids,
+            only_missing=only_missing,
+            limit=raw_limit,
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/chapters/{chapter_id}/settlement", tags=["Story"])
+async def get_story_chapter_settlement(
+    chapter_id: str,
+    limit: int = 20,
+    project_id: str | None = None,
+):
+    try:
+        context = get_project_context(project_id)
+        if context.story_store.get_chapter(chapter_id) is None:
+            raise HTTPException(status_code=404, detail="chapter not found")
+        notes_dir = get_project_notes_dir(project_id, create=False)
+        service = ChapterSettlementService(context.story_store, notes_root=notes_dir)
+        return {
+            "project_id": context.story_store.project_id,
+            "chapter_id": chapter_id,
+            "effective_settlement": service.get_effective_settlement(chapter_id),
+            "latest_settlement": service.get_latest_settlement(chapter_id),
+            "history": service.list_settlements(chapter_id, limit=limit),
+        }
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/chapters/{chapter_id}/settlement/run", tags=["Story"])
+async def run_story_chapter_settlement(
+    chapter_id: str,
+    project_id: str | None = None,
+):
+    try:
+        context = get_project_context(project_id)
+        notes_dir = get_project_notes_dir(project_id, create=True)
+        service = ChapterSettlementService(context.story_store, notes_root=notes_dir)
+        settlement = await asyncio.to_thread(service.run_chapter_settlement, chapter_id)
+        return {
+            "project_id": context.story_store.project_id,
+            "chapter_id": chapter_id,
+            "settlement": settlement,
+        }
+    except SettlementError as exc:
+        raise HTTPException(
+            status_code=exc.http_status,
+            detail={"code": exc.code, "message": exc.message, "settlement": exc.record},
+        ) from exc
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.put("/story/chapters/{chapter_id}/settlement", tags=["Story"])
+async def save_story_chapter_author_settlement(
+    chapter_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        context = get_project_context(project_id)
+        notes_dir = get_project_notes_dir(project_id, create=False)
+        service = ChapterSettlementService(context.story_store, notes_root=notes_dir)
+        settlement = service.save_author_settlement(chapter_id, data)
+        return {
+            "project_id": context.story_store.project_id,
+            "chapter_id": chapter_id,
+            "settlement": settlement,
+        }
+    except SettlementError as exc:
+        raise HTTPException(
+            status_code=exc.http_status,
+            detail={"code": exc.code, "message": exc.message, "settlement": exc.record},
+        ) from exc
+    except BlueprintValidationError as exc:
+        raise blueprint_http_error(exc) from exc
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/chapters/{chapter_id}/seam-review", tags=["Story"])
+async def run_story_chapter_seam_review(
+    chapter_id: str,
+    data: dict | None = None,
+    project_id: str | None = None,
+):
+    """Run an LLM chapter seam review against the predecessor chapter boundary."""
+    try:
+        payload = data if isinstance(data, dict) else {}
+        raw_prev = payload.get("prev_chapter_id")
+        prev_chapter_id = str(raw_prev).strip() if isinstance(raw_prev, str) and raw_prev.strip() else None
+        context = get_project_context(project_id)
+        notes_dir = get_project_notes_dir(project_id, create=True)
+        result = await asyncio.to_thread(
+            run_seam_review,
+            context.story_store,
+            notes_dir,
+            chapter_id=chapter_id,
+            prev_chapter_id=prev_chapter_id,
+        )
+        return {"project_id": context.story_store.project_id, **result}
+    except SeamReviewError as exc:
+        raise HTTPException(
+            status_code=exc.http_status,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/chapters/{chapter_id}/seam-review/latest", tags=["Story"])
+async def get_latest_story_chapter_seam_review(
+    chapter_id: str,
+    project_id: str | None = None,
+):
+    """Return the latest persisted seam review for a chapter (null if never run)."""
+    try:
+        context = get_project_context(project_id)
+        if context.story_store.get_chapter(chapter_id) is None:
+            raise HTTPException(status_code=404, detail="chapter not found")
+        notes_dir = get_project_notes_dir(project_id, create=False)
+        seam_review = get_latest_seam_review(
+            context.story_store,
+            notes_dir,
+            chapter_id=chapter_id,
+        )
+        return {
+            "project_id": context.story_store.project_id,
+            "chapter_id": chapter_id,
+            "seam_review": seam_review,
+        }
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
 
 
 # 投影用 64 KiB 上限：共享同一个预算 owner，只换参数。注册放在文件末尾，

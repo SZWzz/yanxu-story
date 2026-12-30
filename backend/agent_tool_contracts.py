@@ -53,6 +53,11 @@ class AgentToolContext:
     # deployment fact; unlike ``available_tool_names`` it does not narrow to
     # the current provider request or grant execution authority.
     deployable_tool_names: frozenset[str] | None = None
+    # Optional deployment-level upper bound (for example, a custom agent's
+    # allowed_tools). Unlike ``available_tool_names`` (which changes across
+    # routing and expansion), this ceiling only restricts visibility and is
+    # never widened by routing or plugin filtering.
+    allowed_tool_names: frozenset[str] | None = None
     # Tool schemas declared to the current model batch. Tool execution remains
     # bound to the signed exposure manifest and authorization gateway.
     available_tool_names: frozenset[str] | None = None
@@ -76,6 +81,7 @@ class AgentToolContext:
     # stay inside the provider adapter and are never part of tool context.
     model_provider: str = ""
     model_id: str = ""
+    model_context_window: int | None = None
     agent_store: Any | None = None
     # HA05 S3：只在**父任务**的上下文里存在。子任务的上下文里它是 None —— 这就是「只允许一层」
     # 的执行面落点（孩子拿不到委派器，也就发不出第二次委派）。

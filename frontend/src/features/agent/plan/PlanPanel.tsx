@@ -377,11 +377,16 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
   const [expandedHistory, setExpandedHistory] = useState<Record<string, boolean>>({});
   const mounted = useRef(true);
   const refreshSeqRef = useRef(0);
+  const refreshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -846,7 +851,13 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                           );
                         }
                         // 执行是异步的：稍后再读一次，让作者看到"暂停 + 原因"这类真实事实。
-                        window.setTimeout(() => void refresh(), 800);
+                        if (refreshTimerRef.current !== null) {
+                          window.clearTimeout(refreshTimerRef.current);
+                        }
+                        refreshTimerRef.current = window.setTimeout(() => {
+                          refreshTimerRef.current = null;
+                          void refresh();
+                        }, 800);
                       })
                     }
                   >

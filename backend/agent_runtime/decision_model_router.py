@@ -149,8 +149,43 @@ async def _wait_for_cancellation(token: Any) -> None:
         await asyncio.sleep(0.01)
 
 
+def _prefilter_profiles_for_budget(
+    profiles: tuple[Any, ...],
+    *,
+    domains: set[str],
+    phase: str,
+    max_questions: int,
+) -> tuple[tuple[Any, ...], bool]:
+    """Deterministically trim oversized catalogs only when domain clues exist.
+
+    Catalogs without object-domain clues keep the strict `catalog_budget_exceeded`
+    failure path so misconfigured/synthetic over-budget catalogs are not guessed.
+    """
+
+    if len(profiles) <= max_questions:
+        return profiles, False
+    if not domains:
+        return profiles, False
+    domain_keys = set(domains)
+    ranked = sorted(
+        profiles,
+        key=lambda row: (
+            0 if set(getattr(row, "object_domains", ()) or ()) & domain_keys else 1,
+            0 if getattr(row, "phase", "") == phase else 1,
+            int(getattr(row, "context_priority", 50)),
+            str(getattr(row, "id", "")),
+        ),
+    )
+    selected = tuple(sorted(ranked[:max_questions], key=lambda row: str(getattr(row, "id", ""))))
+    return selected, True
+
+
 class DecisionModelSemanticRouter:
-    """Ask Jev to choose among eligible, object-matched read profiles only."""
+    """Ask Jev to choose among catalogued workflow profiles across all phases.
+
+    Covers ``read``, ``generate``, ``propose``, and ``apply`` task profiles;
+    authorization always remains enforced by the execution gateway.
+    """
 
     respects_semantic_priority = True
 
@@ -241,7 +276,13 @@ class DecisionModelSemanticRouter:
                 },
             )
         domains = _present_object_domains(text.casefold())
-        profiles = tuple(sorted(ROUTING_PROFILES, key=lambda row: row.id))
+        all_profiles = tuple(sorted(ROUTING_PROFILES, key=lambda row: row.id))
+        profiles, candidates_truncated = _prefilter_profiles_for_budget(
+            all_profiles,
+            domains=domains,
+            phase=phase,
+            max_questions=MAX_PROFILE_QUESTIONS,
+        )
         profile_ids = [profile.id for profile in profiles]
         trace = {
             "author_phase": phase,
@@ -249,7 +290,7 @@ class DecisionModelSemanticRouter:
             "catalog_version": DECISION_CATALOG_VERSION,
             "candidate_count": len(profiles),
             "candidate_profile_ids": profile_ids,
-            "candidates_truncated": False,
+            "candidates_truncated": candidates_truncated,
             "question_count": len(profiles),
             "input_truncated": input_truncated,
             "multi_intent_questions": True,

@@ -621,8 +621,8 @@ class SimulationStore:
         style = self._validate_choice(response_style, RESPONSE_STYLES, "invalid_response_style", "对话风格", "default")
         approval = self._validate_choice(approval_mode, APPROVAL_MODES, "invalid_approval_mode", "审批模式", "inherit")
         req_limit = int(max_requests or DEFAULT_ACTOR_MAX_REQUESTS)
-        if req_limit < 1 or req_limit > 64:
-            raise SimulationValidationError("invalid_max_requests", "max_requests 须在 1–64 之间")
+        if req_limit < 1 or req_limit > 128:
+            raise SimulationValidationError("invalid_max_requests", "max_requests 须在 1–128 之间")
         consec = int(max_consecutive_turns or 3)
         if consec < 1 or consec > 16:
             raise SimulationValidationError("invalid_max_consecutive_turns", "max_consecutive_turns 须在 1–16 之间")
@@ -773,8 +773,8 @@ class SimulationStore:
             params.append(json.dumps(self._normalize_str_list(enabled_plugins), ensure_ascii=False))
         if max_requests is not None:
             req_limit = int(max_requests)
-            if req_limit < 1 or req_limit > 64:
-                raise SimulationValidationError("invalid_max_requests", "max_requests 须在 1–64 之间")
+            if req_limit < 1 or req_limit > 128:
+                raise SimulationValidationError("invalid_max_requests", "max_requests 须在 1–128 之间")
             sets.append("max_requests = ?")
             params.append(req_limit)
         if clear_max_output_tokens:

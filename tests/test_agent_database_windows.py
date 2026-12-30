@@ -79,9 +79,6 @@ def test_new_workspace_tasks_and_sessions_load_with_windows_file_sync(tmp_path, 
         config = client.get('/api/config').json()
         project = config['story']['projectId']
         scope = f'?project_id={project}'
-        tasks = client.get('/api/agent/tasks' + scope)
-        assert tasks.status_code == 200, tasks.text
-        assert tasks.json()['tasks'] == []
         sessions = client.get('/api/agent/sessions' + scope)
         assert sessions.status_code == 200, sessions.text
         created = client.post('/api/agent/sessions' + scope, json={'title': 'new workspace'})

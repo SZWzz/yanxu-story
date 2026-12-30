@@ -32,7 +32,8 @@ spec.loader.exec_module(gate)
 import backend.story_rag as story_rag
 import backend.story_rag_index_repository as repository
 import backend.story_rag_index_service as service
-from backend.story_state import StoryStateStore, _ClosingConnection
+from backend.knowledge_store import KnowledgeStore, _ClosingConnection as _KnowledgeClosingConnection
+from backend.story_state import StoryStateStore
 
 PHASES = (
     "walk_dense", "walk_reconcile", "reconcile_other", "query_embed",
@@ -86,7 +87,7 @@ def instrument_query(store, recorder):
             with recorder.phase("candidate_sql", count=False):
                 return self.cursor.fetchall()
 
-    class MeasuredConnection(_ClosingConnection):
+    class MeasuredConnection(_KnowledgeClosingConnection):
         def execute(self, sql, *args, **kwargs):
             if sql == repository.DENSE_CANDIDATE_NATIVE_SQL:
                 with recorder.phase("candidate_sql"):
@@ -106,9 +107,9 @@ def instrument_query(store, recorder):
                     return super().executemany(sql, *args, **kwargs)
             return super().executemany(sql, *args, **kwargs)
 
-    def open_connection():
-        # Same setup/closing policy as StoryStateStore._open_connection.
-        connection = sqlite3.connect(store.db_path, factory=MeasuredConnection)
+    def open_connection(self):
+        # Same setup/closing policy as KnowledgeStore._open_connection.
+        connection = sqlite3.connect(self.db_path, timeout=10, factory=MeasuredConnection)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
@@ -124,7 +125,7 @@ def instrument_query(store, recorder):
         (story_rag, "_read_note_text", "snippet_read", None),
     )
     with ExitStack() as stack:
-        stack.enter_context(patch.object(store, "_open_connection", open_connection))
+        stack.enter_context(patch.object(KnowledgeStore, "_open_connection", open_connection))
         for owner, name, phase, call_name in owners:
             stack.enter_context(patch.object(owner, name, observed(getattr(owner, name), phase, call_name)))
         yield

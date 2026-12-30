@@ -3,14 +3,10 @@ import { lazy } from 'react';
 import type { AgentContextPreview, AgentContextSuggestionKind, AgentWorkflow } from '../../services/agent';
 import type { ImportItemResult } from '../../services/documents';
 import type { GuideBlueprintTarget } from '../creation-guidance/service';
-import { storyRelationTypeLabel } from '../story/storyLabels';
 import { AGENT_WORKFLOW_PRESETS } from './workflowPresets';
 
 export const LazyModelPickerDialog = lazy(() => import('./ModelPickerDialog').then(({ ModelPickerDialog }) => ({
   default: ModelPickerDialog,
-})));
-export const LazyReferenceProgressControls = lazy(() => import('./ReferenceProgressControls').then(({ ReferenceProgressControls }) => ({
-  default: ReferenceProgressControls,
 })));
 
 export type ReferencePreviewState = {
@@ -80,18 +76,6 @@ export type ComposerTarget = {
   label: string;
 };
 
-export type ReferencePanelPosition = {
-  left: number;
-  top: number;
-  width: number;
-  maxHeight: number;
-};
-
-export const REFERENCE_PANEL_EDGE = 8;
-export const REFERENCE_PANEL_GAP = 8;
-export const REFERENCE_PANEL_WIDTH = 360;
-export const REFERENCE_PANEL_MAX_HEIGHT = 560;
-
 /** Existing slash-menu tasks plus the guided tasks shared with the home screen. */
 export const WORKFLOWS: ReadonlyArray<{
   key: string;
@@ -129,27 +113,6 @@ export const WORKFLOWS: ReadonlyArray<{
     needsSelection: true,
   },
 ];
-
-export function contextSourceLabel(
-  row: Pick<AgentContextPreview['manifest'][number], 'type' | 'label' | 'excerpt'>,
-): string {
-  const label = row.label.trim() || '未命名资料';
-  if (row.type !== 'relationship' || !row.label.trim() || !row.excerpt) return label;
-
-  // Relationship excerpts are generated as “source name + relation ID + target name”.
-  // Keep that concise index shape instead of exposing the excerpt/body in the UI.
-  const relationSeparator = ` ${row.label} `;
-  const relationIndex = row.excerpt.indexOf(relationSeparator);
-  if (relationIndex <= 0) return label;
-
-  const sourceName = row.excerpt.slice(0, relationIndex).trim();
-  const targetName = row.excerpt.slice(relationIndex + relationSeparator.length).trim();
-  if (!sourceName || !targetName) return label;
-
-  const localizedRelation = storyRelationTypeLabel(row.label);
-  const relationLabel = localizedRelation === '其他关系' ? row.label : localizedRelation;
-  return `${sourceName} → ${targetName} · ${relationLabel}`;
-}
 
 export type ComposerProps = {
   projectId: string;

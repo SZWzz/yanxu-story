@@ -278,20 +278,28 @@ def _write_layered_memory(ctx: AgentToolContext, args: ProposeAgentMemoryArgs) -
 
     from .agent_memory_layers import LayeredMemoryOverCapacity
 
+    active = _tool_scope(ctx, allow_missing_pov=True)
+    is_restricted_scope = bool(active.get("filtered") or active.get("missing_viewer"))
+    if args.layer == "project" and is_restricted_scope:
+        raise StoryStateError(
+            "project layered memory cannot be written from a filtered POV or missing-POV scope"
+        )
     store = _layered_store(ctx, args.layer)
     try:
         written = store.add(args.content)
     except LayeredMemoryOverCapacity as exc:
+        usage: dict[str, Any] = {
+            "used_chars": exc.used_chars,
+            "max_chars": exc.max_chars,
+        }
+        if not is_restricted_scope:
+            usage["entries"] = exc.entries
         return {
             "project_id": ctx.project_id,
             "layer": args.layer,
             "status": "over_capacity",
             "message": "这一层已经写满；先合并或删掉一条再写。",
-            "usage": {
-                "used_chars": exc.used_chars,
-                "max_chars": exc.max_chars,
-                "entries": exc.entries,
-            },
+            "usage": usage,
         }
     entries = written["entries"]
     return {
@@ -312,10 +320,56 @@ def _write_layered_memory(ctx: AgentToolContext, args: ProposeAgentMemoryArgs) -
     }
 
 
+def _custom_agent_env(ctx: AgentToolContext):
+    """Return the isolated ``AgentEnvironment`` for an active custom agent, else ``None``."""
+    from pathlib import Path
+    from .agent_environment import AgentEnvironment
+
+    custom_agent_id = str(ctx.context_snapshot.get("_custom_agent_id") or "").strip()
+    if not custom_agent_id:
+        return None
+    env_root = str(ctx.context_snapshot.get("_agent_env_root") or "").strip()
+    root = Path(env_root) if env_root else Path(ctx.notes_root)
+    env = AgentEnvironment(root, custom_agent_id)
+    env.ensure_initialized()
+    return env
+
+
 async def _propose_agent_memory(
     ctx: AgentToolContext,
     args: ProposeAgentMemoryArgs,
 ) -> dict[str, Any]:
+    mem_write_mode = str(ctx.context_snapshot.get("_agent_memory_write_mode") or "").strip().lower()
+    if mem_write_mode == "read_only":
+        raise StoryStateError("memory_read_only: 当前智能体处于只读记忆模式，禁止写入记忆。")
+    custom_env = _custom_agent_env(ctx)
+    if custom_env is not None:
+        # Strictly isolate custom-agent memory writes inside that agent's own
+        # AgentEnvironment (facts.json / working.md); never bleed into global memory.
+        text = str(args.content or "").strip()
+        if not text:
+            raise StoryStateError("记忆内容不能为空")
+        if str(args.kind or "").strip().lower() == "working":
+            existing = custom_env.read_working_memory().strip()
+            merged = f"{existing}\n\n{text}".strip() if existing else text
+            custom_env.write_working_memory(merged)
+            return {
+                "project_id": ctx.project_id,
+                "agent_id": custom_env.agent_id,
+                "memory": {"kind": "working", "text": text},
+                "status": "saved",
+                "isolated": True,
+                "message": "已写入该智能体独立工作记忆（不影响全局或其他智能体）。",
+            }
+        fact = custom_env.add_fact(text, kind=str(args.kind or "constraint"))
+        return {
+            "project_id": ctx.project_id,
+            "agent_id": custom_env.agent_id,
+            "memory": fact,
+            "status": "saved",
+            "isolated": True,
+            "message": "已写入该智能体独立记忆（不影响全局或其他智能体）。",
+        }
     if args.layer in {"author", "project"}:
         return _write_layered_memory(ctx, args)
     # 情节层必须指明它讲的是哪条记录：没有可判引用的笔记在 POV 档里只能被裁掉，
@@ -387,6 +441,21 @@ async def _forget_agent_memory(
     ctx: AgentToolContext,
     args: ForgetAgentMemoryArgs,
 ) -> dict[str, Any]:
+    mem_write_mode = str(ctx.context_snapshot.get("_agent_memory_write_mode") or "").strip().lower()
+    if mem_write_mode == "read_only":
+        raise StoryStateError("memory_read_only: 当前智能体处于只读记忆模式，禁止删除记忆。")
+    custom_env = _custom_agent_env(ctx)
+    if custom_env is not None:
+        deleted = custom_env.delete_fact(args.memory_id)
+        if not deleted:
+            raise StoryStateError("Agent memory not found")
+        return {
+            "project_id": ctx.project_id,
+            "agent_id": custom_env.agent_id,
+            "memory": {"id": args.memory_id},
+            "status": "deleted",
+            "isolated": True,
+        }
     memory = AgentMemoryStore(ctx.store)
     item = memory.delete_long_term(args.memory_id, expected_revision=args.expected_revision)
     return {

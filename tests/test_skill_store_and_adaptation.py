@@ -510,6 +510,7 @@ def test_agent_manage_skill_tool_persists_adaptation_metadata(tmp_path):
     ctx = AgentToolContext(
         project_id="alpha", session_id="s", turn_id="t", run_id="r", attempt_id="a",
         store=story, notes_root=tmp_path, workspace_root=tmp_path,
+        context_snapshot={"scope": "author"},
     )
     content = _skill("agent-made")
     args = ManageSkillArgs(

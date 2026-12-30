@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 import shutil
 import tempfile
 import zipfile
-from typing import Any
+from typing import Any, Mapping
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -242,6 +242,8 @@ _OPTIONAL_COUNTED_TABLES = (
     "story_resource_deltas",
     # 只读分支沙盒推演记录：作者在采纳前可保留/对比的 What-If 推演卡片，归入可选对账表。
     "story_branch_sandboxes",
+    # 章节连续性结算观察流水（追加写，不改写正典）：恢复后丢失会清空已生成的结算观测与作者修正。
+    "story_chapter_settlements",
     "notifications",
 )
 
@@ -409,7 +411,7 @@ def _strip_legacy_agent_tables(database: Path) -> None:
         connection.close()
 
 
-def _scope_agent_snapshot(database: Path, project_id: str) -> None:
+def _scope_agent_snapshot(database: Path, project_id: str, *, _run_vacuum: bool = True) -> None:
     """Keep one project's Agent and Harness control-plane rows (fail-closed)."""
 
     connection = sqlite3.connect(database)
@@ -640,7 +642,8 @@ def _scope_agent_snapshot(database: Path, project_id: str) -> None:
         integrity = connection.execute("PRAGMA quick_check").fetchone()
         if integrity is None or str(integrity[0]).lower() != "ok":
             raise BackupError("Agent backup failed its database integrity check")
-        connection.execute("VACUUM")
+        if _run_vacuum:
+            connection.execute("VACUUM")
     finally:
         connection.close()
 
@@ -752,8 +755,24 @@ def backup_is_stale(
 
 
 #: 默认保留份数与总量上限。"份数"优先：最新 N 份永远在，总量上限只在**多出来的旧份**里裁。
-DEFAULT_BACKUP_KEEP = 14
-DEFAULT_BACKUP_MAX_BYTES = 10 * 1024 * 1024 * 1024
+DEFAULT_BACKUP_KEEP = 7
+DEFAULT_BACKUP_MAX_BYTES = 1536 * 1024 * 1024
+
+
+def storage_backup_limits(config: Mapping[str, Any] | None) -> tuple[int, int]:
+    """Resolve backup retention limits from optional ``config['storage']`` overrides."""
+
+    storage = (config or {}).get("storage") if isinstance(config, Mapping) else None
+    keep = DEFAULT_BACKUP_KEEP
+    max_bytes = DEFAULT_BACKUP_MAX_BYTES
+    if isinstance(storage, Mapping):
+        raw_keep = storage.get("backup_keep")
+        if isinstance(raw_keep, int) and not isinstance(raw_keep, bool) and raw_keep >= 1:
+            keep = raw_keep
+        raw_max = storage.get("backup_max_bytes")
+        if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 0:
+            max_bytes = raw_max
+    return keep, max_bytes
 
 
 def _is_readable_backup(path: Path) -> bool:
@@ -834,6 +853,8 @@ def ensure_fresh_backup(
     notes_root: str | Path,
     *,
     max_age_seconds: float = 24 * 3600,
+    keep: int = DEFAULT_BACKUP_KEEP,
+    max_total_bytes: int = DEFAULT_BACKUP_MAX_BYTES,
 ) -> bool:
     """备份过期就补一次；返回「这次有没有真的备份」。
 
@@ -845,6 +866,11 @@ def ensure_fresh_backup(
     """
 
     if not backup_is_stale(store, notes_root, max_age_seconds=max_age_seconds):
+        # Even when fresh, trim any excess auto backups left behind by older defaults.
+        try:
+            prune_story_backups(store, notes_root, keep=keep, max_total_bytes=max_total_bytes)
+        except Exception:  # noqa: BLE001
+            logger.warning("backup prune failed on non-stale vault", exc_info=True)
         return False
     stamp = time.strftime("%Y%m%d-%H%M%S")
     destination = backup_directory(store, notes_root) / f"auto-{stamp}.zip"
@@ -854,7 +880,7 @@ def ensure_fresh_backup(
         return False
     # 备份成功之后再清旧的：清理失败只记日志，不把"备份成功"降级成失败。
     try:
-        prune_story_backups(store, notes_root)
+        prune_story_backups(store, notes_root, keep=keep, max_total_bytes=max_total_bytes)
     except Exception:  # noqa: BLE001
         logger.warning("backup prune failed after a fresh backup", exc_info=True)
     return True
@@ -1140,7 +1166,21 @@ def create_story_backup(
                         connection.close()
             _scope_snapshot(database, store.project_id)
             _strip_legacy_agent_tables(database)
-            _scope_agent_snapshot(agent_database, store.project_id)
+            _scope_agent_snapshot(agent_database, store.project_id, _run_vacuum=False)
+            # Strip regenerable runtime noise on the *snapshot copy only* before
+            # VACUUM and manifest counting so counts match restored DBs 100%.
+            # Leave inline transcripts uncompressed here so ZIP_DEFLATED achieves
+            # best compression ratio without base64 expansion.
+            from .agent_store_compaction import compact_agent_sqlite_file
+
+            compact_agent_sqlite_file(
+                agent_database,
+                project_id=store.project_id,
+                keep_recent_turns_per_session=3,
+                compress_transcripts=False,
+                vacuum=True,
+                dry_run=False,
+            )
             _scope_snapshot(knowledge_database, store.project_id)
         except StoryStateError as exc:
             raise BackupError(str(exc)) from exc

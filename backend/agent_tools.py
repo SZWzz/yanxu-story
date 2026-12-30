@@ -77,6 +77,7 @@ from .agent_tool_schemas import (
     StrictToolArgs,
     _validate_nested_payload,
     _NoArgs,
+    GetStoryRulesArgs,
     ListDirectoryArgs,
     ReadFileArgs,
     SearchFilesArgs,
@@ -368,6 +369,11 @@ from .agent_tool_history import (
     open_agent_history as _open_agent_history,
     search_agent_history as _search_agent_history,
 )
+from .agent_tool_continuity import (
+    _read_chapter_settlement,
+    _run_chapter_settlement,
+    _run_chapter_seam_review,
+)
 from .agent_tool_style import (
     _analyze_style_sample,
     _check_prose_style,
@@ -448,7 +454,7 @@ async def _get_current_context(ctx: AgentToolContext, args: _NoArgs) -> dict[str
     return await _get_current_context_impl(ctx, args, build_context_fn=build_context)
 
 
-async def _get_story_rules(ctx: AgentToolContext, args: _NoArgs) -> dict[str, Any]:
+async def _get_story_rules(ctx: AgentToolContext, args: GetStoryRulesArgs | None = None) -> dict[str, Any]:
     """Preserve the facade's injectable rule reader while delegating policy."""
 
     return await _get_story_rules_impl(
@@ -545,6 +551,61 @@ def _empty_tool_result(value: Any) -> bool:
     return False
 
 
+_TOOL_NOT_FOUND_RE = re.compile(
+    r"(?:tool\s+.+?\s+not\s+found|tool_not_found|未知工具)",
+    re.IGNORECASE,
+)
+_WRITE_TOOL_PREFIXES = (
+    "write_",
+    "edit_",
+    "update_",
+    "delete_",
+    "create_",
+    "stage_",
+    "commit_",
+    "apply_",
+    "manage_",
+    "remove_",
+    "set_",
+    "put_",
+    "patch_",
+    "post_",
+    "move_",
+    "rename_",
+    "save_",
+    "record_",
+    "append_",
+    "insert_",
+)
+
+
+def _extract_result_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, Sequence) and not isinstance(content, (bytes, bytearray)):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, Mapping):
+                if block.get("text") is not None:
+                    parts.append(str(block.get("text") or ""))
+            elif getattr(block, "text", None) is not None:
+                parts.append(str(getattr(block, "text") or ""))
+        return "\n".join(parts)
+    return "" if content is None else str(content)
+
+
+def _looks_like_write_tool(tool_name: str, details: Mapping[str, Any]) -> bool:
+    access = str(details.get("access") or "").strip().lower()
+    if access in {"write", "mutate", "propose", "author_action"}:
+        return True
+    if access == "read":
+        return False
+    lowered = str(tool_name or "").strip().lower()
+    return lowered.startswith(_WRITE_TOOL_PREFIXES)
+
+
 @dataclass
 class ToolLoopGuard:
     """Small deterministic guard for repeated or fruitless tool calls.
@@ -558,6 +619,13 @@ class ToolLoopGuard:
     max_identical_state_consecutive: int = 2
     max_mutations: int | None = None
     require_inspection: bool = False
+    max_batch_error_consecutive: int = 5
+    max_failed_turns_consecutive: int = 3
+    max_same_tool_error_consecutive: int = 4
+    max_identical_error_consecutive: int = 2
+    max_tool_not_found_consecutive: int = 3
+    readonly_window_size: int = 16
+    max_readonly_window_repeats: int = 3
     _last_signature: str = field(default="", init=False, repr=False)
     _identical_consecutive: int = field(default=0, init=False, repr=False)
     _empty_consecutive: int = field(default=0, init=False, repr=False)
@@ -565,6 +633,14 @@ class ToolLoopGuard:
     _last_state_fingerprint: str = field(default="", init=False, repr=False)
     _state_history: list[str] = field(default_factory=list, init=False, repr=False)
     _error_consecutive: int = field(default=0, init=False, repr=False)
+    _batch_error_consecutive: int = field(default=0, init=False, repr=False)
+    _failed_turns_consecutive: int = field(default=0, init=False, repr=False)
+    _last_error_tool_name: str = field(default="", init=False, repr=False)
+    _same_tool_error_consecutive: int = field(default=0, init=False, repr=False)
+    _last_error_signature: str = field(default="", init=False, repr=False)
+    _identical_error_consecutive: int = field(default=0, init=False, repr=False)
+    _tool_not_found_consecutive: int = field(default=0, init=False, repr=False)
+    _readonly_call_window: list[str] = field(default_factory=list, init=False, repr=False)
     _mutation_count: int = field(default=0, init=False, repr=False)
     _inspection_complete: bool = field(default=False, init=False, repr=False)
     _verification_complete: bool = field(default=False, init=False, repr=False)
@@ -626,6 +702,7 @@ class ToolLoopGuard:
         self._last_state_fingerprint = ""
         self._identical_state_consecutive = 0
         self._state_history.clear()
+        self._readonly_call_window.clear()
 
     def before_call(self, tool_name: str, raw_args: Any, *, mutating: bool = False) -> None:
         signature = f"{str(tool_name).strip()}:{_tool_args_hash(raw_args)}"
@@ -744,6 +821,166 @@ class ToolLoopGuard:
                 f"Agent 连续收到 {self._error_consecutive} 次工具错误，已停止以避免发散。",
             )
 
+    def observe_batch(
+        self,
+        assistant_message: Any,
+        tool_results: Sequence[Any],
+        *,
+        tool_access_resolver: Callable[[str], str] | None = None,
+    ) -> None:
+        """Observe one completed tool batch across all error paths and non-adjacent loops.
+
+        Covers:
+        - R1: cross-turn consecutive tool failures (default 5, excluding budget_refused).
+        - R2: consecutive all-failed turns (default 3, 0 successes and >=1 non-budget error).
+        - R3: same tool consecutive failures even with tweaked arguments (default 4).
+        - R4: consecutive identical error (default 2) or tool-not-found streak (default 3).
+        - R5: sliding window non-adjacent readonly repeats (default >=3 in last 16), reset by writes.
+        """
+        calls_by_id: dict[str, tuple[str, Any]] = {}
+        msg_content = (
+            assistant_message.get("content")
+            if isinstance(assistant_message, Mapping)
+            else getattr(assistant_message, "content", None)
+        )
+        if isinstance(msg_content, Sequence) and not isinstance(msg_content, (str, bytes, bytearray)):
+            for block in msg_content:
+                if isinstance(block, Mapping):
+                    btype = str(block.get("type") or "")
+                    cid = str(block.get("id") or "")
+                    cname = str(block.get("name") or "")
+                    cargs = block.get("arguments")
+                    if cid and (btype in {"toolCall", "tool_call"} or (cname and cargs is not None)):
+                        calls_by_id[cid] = (cname, cargs if cargs is not None else {})
+                else:
+                    cid = str(getattr(block, "id", "") or "")
+                    cname = str(getattr(block, "name", "") or "")
+                    if cid and cname and hasattr(block, "arguments"):
+                        cargs = getattr(block, "arguments", None)
+                        calls_by_id[cid] = (cname, cargs if cargs is not None else {})
+
+        turn_successes = 0
+        turn_errors = 0
+
+        for result in tool_results:
+            if isinstance(result, Mapping):
+                details = result.get("details")
+                call_id = str(result.get("tool_call_id") or result.get("toolCallId") or "")
+                tool_name = str(result.get("tool_name") or result.get("toolName") or "")
+                is_error = bool(result.get("is_error") or result.get("isError"))
+                content = result.get("content")
+            else:
+                details = getattr(result, "details", None)
+                call_id = str(getattr(result, "tool_call_id", "") or "")
+                tool_name = str(getattr(result, "tool_name", "") or "")
+                is_error = bool(getattr(result, "is_error", False))
+                content = getattr(result, "content", None)
+
+            details_map = details if isinstance(details, Mapping) else {}
+            # Skip normal control-flow signals (deferral / explicit stop / unknown outcome)
+            if (
+                details_map.get("storyide_suspend") is not None
+                or details_map.get("storyide_stop_run") is not None
+                or details_map.get("storyide_outcome_unknown") is not None
+            ):
+                continue
+
+            call_name, call_args = calls_by_id.get(call_id, (tool_name, {}))
+            effective_name = str(tool_name or call_name or "").strip()
+
+            # Skip successful capability expansion requests
+            if effective_name == "request_tool_capabilities" and not is_error:
+                continue
+
+            text = _extract_result_text(content)
+            # Exclude budget_refused: controlled finalization handles exhausted dispatches
+            if is_error and (
+                "budget_refused" in text.lower()
+                or str(details_map.get("code") or "") == "budget_refused"
+            ):
+                continue
+
+            signature = f"{effective_name}:{_tool_args_hash(call_args)}"
+            if is_error:
+                turn_errors += 1
+                self._batch_error_consecutive += 1
+                is_not_found = bool(_TOOL_NOT_FOUND_RE.search(text))
+                if is_not_found:
+                    self._tool_not_found_consecutive += 1
+                else:
+                    self._tool_not_found_consecutive = 0
+
+                if signature == self._last_error_signature:
+                    self._identical_error_consecutive += 1
+                else:
+                    self._last_error_signature = signature
+                    self._identical_error_consecutive = 1
+
+                if effective_name and effective_name == self._last_error_tool_name:
+                    self._same_tool_error_consecutive += 1
+                else:
+                    self._last_error_tool_name = effective_name
+                    self._same_tool_error_consecutive = 1
+
+                if self._identical_error_consecutive >= max(2, int(self.max_identical_error_consecutive)):
+                    raise AgentLoopCircuitOpen(
+                        "duplicate_tool_call",
+                        f"Agent 连续 {self._identical_error_consecutive} 次触发相同的工具错误（{effective_name}），已停止以避免死循环。",
+                    )
+                if self._tool_not_found_consecutive >= max(2, int(self.max_tool_not_found_consecutive)):
+                    raise AgentLoopCircuitOpen(
+                        "repeated_tool_error",
+                        f"Agent 连续 {self._tool_not_found_consecutive} 次调用不存在的工具（{effective_name}），已停止以避免无效循环。",
+                    )
+                if self._same_tool_error_consecutive >= max(2, int(self.max_same_tool_error_consecutive)):
+                    raise AgentLoopCircuitOpen(
+                        "repeated_tool_error",
+                        f"Agent 对工具 {effective_name} 连续失败 {self._same_tool_error_consecutive} 次（即使参数微调），已停止以避免硬试循环。",
+                    )
+                if self._batch_error_consecutive >= max(2, int(self.max_batch_error_consecutive)):
+                    raise AgentLoopCircuitOpen(
+                        "repeated_tool_error",
+                        f"Agent 跨轮连续 {self._batch_error_consecutive} 次工具调用失败，已停止以避免死循环。",
+                    )
+            else:
+                turn_successes += 1
+                self._batch_error_consecutive = 0
+                self._last_error_tool_name = ""
+                self._same_tool_error_consecutive = 0
+                self._last_error_signature = ""
+                self._identical_error_consecutive = 0
+                self._tool_not_found_consecutive = 0
+
+                if tool_access_resolver is not None:
+                    access = str(tool_access_resolver(effective_name) or "read").strip().lower()
+                    is_write = access in {"write", "mutate", "propose", "author_action"}
+                else:
+                    is_write = _looks_like_write_tool(effective_name, details_map)
+
+                if is_write:
+                    self._readonly_call_window.clear()
+                else:
+                    window_cap = max(2, int(self.readonly_window_size))
+                    self._readonly_call_window.append(signature)
+                    if len(self._readonly_call_window) > window_cap:
+                        self._readonly_call_window = self._readonly_call_window[-window_cap:]
+                    repeat_count = self._readonly_call_window.count(signature)
+                    if repeat_count >= max(2, int(self.max_readonly_window_repeats)):
+                        raise AgentLoopCircuitOpen(
+                            "duplicate_tool_call",
+                            f"Agent 在最近 {len(self._readonly_call_window)} 次只读调用中重复查询相同内容 {repeat_count} 次（{effective_name}），已停止以避免循环。",
+                        )
+
+        if turn_successes > 0:
+            self._failed_turns_consecutive = 0
+        elif turn_errors > 0:
+            self._failed_turns_consecutive += 1
+            if self._failed_turns_consecutive >= max(2, int(self.max_failed_turns_consecutive)):
+                raise AgentLoopCircuitOpen(
+                    "repeated_tool_error",
+                    f"Agent 已连续 {self._failed_turns_consecutive} 轮工具调用全部失败，已停止以避免死循环。",
+                )
+
 
 def _offloaded_tool_result(
     result: Any,
@@ -766,31 +1003,49 @@ def _offloaded_tool_result(
     from .agent_child_scope import child_artifact_scope
     from .agent_runtime.tool_output_store import bounded_view_for_result
     content = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
-    try:
-        view = bounded_view_for_result(
-            content,
-            journal=journal,
-            session_id=tool_context.session_id,
-            turn_id=tool_context.turn_id,
-            call_id=str(tool_call_id or definition.name),
-            tool_name=definition.name,
-            result_cap=definition.max_result_chars,
-            # RB02：孩子那一跑的原文签给**这一个孩子**（同一事务里落签发记录），
-            # 父任务自己的结果签给会话。
-            child=child_artifact_scope(tool_context),
-        )
-    except Exception:  # noqa: BLE001 - "存不进去"是这条结果的失败，不是回合的失败
-        return None
-    payload = {
-        "content": [{"type": "text", "text": view.text}],
-        "details": {
-            "tool": definition.name,
-            "bounded_output": dict(view.as_dict()),
-        },
-    }
-    if serialized_size(payload) > definition.max_result_chars:
-        return None
-    return payload
+    limit = int(definition.max_result_chars)
+    # 二次 JSON 转义（content 里的双引号/反斜杠/换行放进 payload["content"][0]["text"] 后会膨胀 15%–30%）
+    # 可能导致初次视图超限；先按转义比例估算初始上限，若仍超限则最多自适应收紧 3 次。
+    escaped_len = len(json.dumps(content, ensure_ascii=False))
+    escape_ratio = max(1.0, escaped_len / max(1, len(content)))
+    effective_cap = limit if escape_ratio <= 1.02 else int((limit / escape_ratio) * 0.96)
+    child_scope = child_artifact_scope(tool_context)
+    call_id = str(tool_call_id or definition.name)
+    context_window = getattr(tool_context, "model_context_window", None)
+    for _attempt in range(4):
+        if effective_cap <= 0:
+            return None
+        try:
+            view = bounded_view_for_result(
+                content,
+                journal=journal,
+                session_id=tool_context.session_id,
+                turn_id=tool_context.turn_id,
+                call_id=call_id,
+                tool_name=definition.name,
+                result_cap=effective_cap,
+                # RB02：孩子那一跑的原文签给**这一个孩子**（同一事务里落签发记录），
+                # 父任务自己的结果签给会话。
+                child=child_scope,
+                context_window=context_window,
+            )
+        except Exception:  # noqa: BLE001 - "存不进去"是这条结果的失败，不是回合的失败
+            return None
+        payload = {
+            "content": [{"type": "text", "text": view.text}],
+            "details": {
+                "tool": definition.name,
+                "bounded_output": dict(view.as_dict()),
+            },
+        }
+        actual_size = serialized_size(payload)
+        if actual_size <= limit:
+            return payload
+        next_cap = int(effective_cap * (limit / actual_size) * 0.9)
+        if next_cap >= effective_cap:
+            next_cap = effective_cap - 1
+        effective_cap = next_cap
+    return None
 
 
 def _bounded(value: Any, max_chars: int) -> Any:
@@ -864,6 +1119,10 @@ def _freeze_approval_baseline(preview: Mapping[str, Any], raw_args: Any) -> dict
                 )
                 if key in frozen
             },
+            "mcp_binding": frozen.get("mcp_binding"),
+            "server": frozen.get("server"),
+            "remote_tool": frozen.get("remote_tool"),
+            "effects": frozen.get("effects"),
         }
     )
     baseline["preview_hash"] = digest
@@ -1289,6 +1548,46 @@ class AgentToolRegistry:
             _definition,
             live_authorization_mode(tool_context),
         )
+        # Custom-agent memory_write_mode enforcement (read_only / ask / auto).
+        if _definition.name in {"propose_agent_memory", "forget_agent_memory"}:
+            mem_write_mode = str(
+                tool_context.context_snapshot.get("_agent_memory_write_mode") or ""
+            ).strip().lower()
+            custom_agent_id = str(
+                tool_context.context_snapshot.get("_custom_agent_id") or ""
+            ).strip()
+            if mem_write_mode == "read_only":
+                raise ToolRejected(
+                    "memory_read_only: 当前智能体处于只读记忆模式（memory_write_mode=read_only），禁止写入或删除记忆。"
+                )
+            if custom_agent_id and mem_write_mode == "ask":
+                authorization = replace(
+                    authorization,
+                    allowed=False,
+                    requires_user_approval=True,
+                    reason="agent_memory_ask_requires_approval",
+                )
+            elif custom_agent_id and mem_write_mode == "auto":
+                authorization = replace(
+                    authorization,
+                    allowed=True,
+                    requires_user_approval=False,
+                    reason="agent_memory_auto_isolated",
+                )
+            if (
+                custom_agent_id
+                and mem_write_mode == "ask"
+                and tool_context.operation_journal is None
+                and authorization.requires_user_approval
+            ):
+                binding = tool_context.approved_interactions.get(tool_call_id)
+                if not binding or binding.get("status") != "resolved":
+                    if tool_context.defer_unapproved:
+                        raise ToolDeferred(
+                            "approved interaction is missing or stale",
+                            metadata={"kind": "approval", "reason": "agent_memory_ask_requires_approval"},
+                        )
+                    raise ToolRejected("approved interaction is missing or stale")
         constraint_rejection = _author_constraint_rejection(
             _definition, _author_constraints(tool_context)
         )
@@ -1300,7 +1599,7 @@ class AgentToolRegistry:
         # 服务端记录「模型被允许看见什么」的唯一凭据。**外部工具（MCP）读写都受这条约束**：
         # 远端调用即使只读也带着凭据与网络成本，未声明就不该发出去；本地读工具维持既有行为
         # （它们不改变授权面，且历史回合里被裁剪的声明不应让已发生的读无法重放）。
-        enforce_declaration = _definition.access != "read" or _definition.category == "mcp.external"
+        enforce_declaration = _definition.access != "read" or _definition.category in {"mcp.external", "plugin"}
         if enforce_declaration:
             declared = tool_context.context_snapshot.get("tool_exposure_manifest")
             selected = declared.get("selected_tool_names") if isinstance(declared, Mapping) else None
@@ -1512,9 +1811,20 @@ class AgentToolRegistry:
                 and isinstance(prior_result, Mapping)
                 and prior_result.get("reconciled_as") == "not_applied"
             ):
-                # A proven non-application is safe to execute as a new attempt,
-                # but the old terminal journal row remains immutable. Scope the
-                # new identity to this retry attempt and refresh its preview.
+                if authorization.requires_user_approval:
+                    # A prior approval covered the original preview/baseline only.
+                    # Never replay it silently or refresh its preview/baseline on
+                    # a retry after reconciliation proved non-application.
+                    reason = (
+                        "reconciled_not_applied_reapproval_required: prior operation "
+                        "was reconciled as not_applied; reapproval with a fresh preview is required"
+                    )
+                    if bool(tool_context.defer_unapproved):
+                        raise ToolDeferred(reason, metadata=approval_metadata())
+                    raise ToolRejected(reason)
+                # In session-grant (auto/full) mode, a proven non-application is
+                # safe to execute as a new attempt while keeping the old terminal
+                # journal row immutable.
                 operation_id = operation_identity(
                     session_id=tool_context.session_id,
                     turn_id=tool_context.turn_id,
@@ -1531,20 +1841,74 @@ class AgentToolRegistry:
                     **dict(approval_preview),
                     "authorization_mode": authorization.mode,
                     "authorization_reason": authorization.reason,
-                    "authorization_grant": "session" if not authorization.requires_user_approval else "author",
+                    "authorization_grant": "session",
                 }
             binding_metadata = dict(getattr(_definition, "binding_metadata", None) or {})
-            if binding_metadata:
+            existing_binding = approval_preview.get("mcp_binding")
+            if isinstance(existing_binding, Mapping):
+                if binding_metadata:
+                    compare_keys = (
+                        "server_id",
+                        "remote_tool",
+                        "alias",
+                        "tool_version",
+                        "config_revision",
+                        "secret_revision",
+                        "policy_revision",
+                        "authorization_scope",
+                        "effects",
+                    )
+                    mismatched = [
+                        key
+                        for key in compare_keys
+                        if existing_binding.get(key) != binding_metadata.get(key)
+                    ]
+                    if mismatched:
+                        stale_reason = (
+                            f"approval_stale: mcp_binding changed ({', '.join(mismatched)}); "
+                            "reapproval required"
+                        )
+                        try:
+                            if journal.get_operation(operation_id) is not None:
+                                journal.update_operation(
+                                    operation_id,
+                                    status="stale",
+                                    error={"code": "approval_stale", "message": stale_reason},
+                                    expected_statuses=("planned",),
+                                    **lease_kwargs(),
+                                )
+                        except Exception:
+                            pass
+                        raise ToolRejected(stale_reason)
+                elif authorization.requires_user_approval and existing_binding:
+                    stale_reason = "approval_stale: mcp_binding is no longer present; reapproval required"
+                    try:
+                        if journal.get_operation(operation_id) is not None:
+                            journal.update_operation(
+                                operation_id,
+                                status="stale",
+                                error={"code": "approval_stale", "message": stale_reason},
+                                expected_statuses=("planned",),
+                                **lease_kwargs(),
+                            )
+                    except Exception:
+                        pass
+                    raise ToolRejected(stale_reason)
+            elif binding_metadata:
                 # 冻结绑定进 operation metadata（不含任何凭据/连接句柄）：恢复时拿它和当前
                 # 目录/配置/授权 scope 逐项比对，不一致就结构化拒绝，而不是沿用旧审批。
                 approval_preview = {
                     **dict(approval_preview),
                     "mcp_binding": binding_metadata,
                 }
+            operation_attempt_id = str(
+                (tool_context.context_snapshot or {}).get("_operation_attempt_id")
+                or tool_context.attempt_id
+            )
             operation = journal.create_operation(
                 operation_id=operation_id,
                 turn_id=tool_context.turn_id,
-                attempt_id=tool_context.attempt_id,
+                attempt_id=operation_attempt_id,
                 tool_call_id=tool_call_id,
                 tool_name=_definition.name,
                 args_hash=expected_args_hash,
@@ -1580,7 +1944,7 @@ class AgentToolRegistry:
                 tool_context.loop_guard.before_call(
                     _definition.name,
                     raw_args,
-                    mutating=_definition.access != "read",
+                    mutating=_definition.access != "read" and _definition.category != "agent.delegation",
                 )
             except (AgentLoopCircuitOpen, AgentPlanBudgetExceeded, AgentPlanPhaseViolation) as stop:
                 if journal is not None and operation_id and lease_is_valid():
@@ -1855,8 +2219,11 @@ class AgentToolRegistry:
         两边各自成立、合起来漏权的形状就没有人负责了。
         """
 
+        allowed_names = getattr(context, "allowed_tool_names", None) if context is not None else None
         visible: list[ToolDefinition] = []
         for definition in self._definitions.values():
+            if allowed_names is not None and definition.name not in allowed_names:
+                continue
             authorization = decide_tool_authorization(
                 definition,
                 normalize_authorization_mode(getattr(context, "authorization_mode", "auto")),
@@ -2331,15 +2698,8 @@ async def _stage_chapter_draft_segment(
         raise StoryStateError("chapter not found")
     current = str(chapter.get("content") or "")
     draft_store = _chapter_draft_store(ctx)
-    # 写作任务 = 这个回合绑定的通用任务（跨 run 稳定）。有它才允许跨会话续写；
-    # 普通新会话没有任务 → 不接管属于某个写作任务的草稿。
+    # 普通新会话没有跨会话写作任务归属。
     writing_task_id = ""
-    task_lookup = getattr(draft_store, "task_id_for_turn", None)
-    if callable(task_lookup):
-        try:
-            writing_task_id = str(task_lookup(ctx.turn_id) or "")
-        except Exception:  # noqa: BLE001 - 查不到任务就当没有（不猜）
-            writing_task_id = ""
     staged = _stage_chapter_draft_segment_store(
         draft_store,
         project_id=ctx.project_id,
@@ -2509,6 +2869,20 @@ async def _write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> dict[
         # server-owned postflight evidence. A second model read would not add
         # confidence after this readback and can trigger an unnecessary loop.
         ctx.loop_guard.mark_server_verification()
+    after_hash = str(stored_result.get("content_fingerprint") or _sha256_text(content))
+    settlement_status = "skipped"
+    try:
+        from .story_continuity_service import ChapterSettlementService
+
+        ChapterSettlementService(ctx.store, notes_root=ctx.notes_root).record_pending_settlement(
+            args.chapter_id,
+            chapter_revision_id=str(updated.get("current_revision_id") or ""),
+            content_hash=after_hash,
+        )
+        settlement_status = "pending"
+    except Exception:
+        # Post-write settlement marking is best-effort and must never fail a committed write.
+        logger.warning("Chapter committed but pending settlement marking failed", exc_info=True)
     base_revision = next(
         (
             revision
@@ -2524,7 +2898,8 @@ async def _write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> dict[
         "commit": _bounded(commit, 24_000),
         "operation_id": operation_id,
         "before_hash": str((base_revision or {}).get("content_hash") or _sha256_text(old_content or "")),
-        "after_hash": str(stored_result.get("content_fingerprint") or _sha256_text(content)),
+        "after_hash": after_hash,
+        "settlement_status": settlement_status,
         "message": "作者已确认，章节正文已写入正典并记录 Story Commit。",
     }
 
@@ -2786,7 +3161,7 @@ async def _request_tool_capabilities(
         if not isinstance(policy, Mapping):
             return "needs_clarification"
         approval_modes = set(policy.get("approval_modes") or ())
-        if normalize_authorization_mode(ctx.authorization_mode) in approval_modes:
+        if live_authorization_mode(ctx) in approval_modes:
             return "needs_approval"
         if status in {"already_available", "requested"}:
             return "available"
@@ -2817,7 +3192,7 @@ async def _request_tool_capabilities(
         approval_modes = set(policy.get("approval_modes") or ())
         return (
             "required_by_mode"
-            if normalize_authorization_mode(ctx.authorization_mode) in approval_modes
+            if live_authorization_mode(ctx) in approval_modes
             else "none_by_mode"
         )
 
@@ -3106,8 +3481,15 @@ async def _request_tool_capabilities(
 
 
 
-async def _delegate_readonly_analysis(tool_context: AgentToolContext, args: Any) -> Any:
-    """把一次只读分析委派给子任务：登记 + 挂起父任务，结果回来之后再继续（HA05 首版）。
+async def _delegate_child_task(
+    tool_context: AgentToolContext,
+    args: Any,
+    *,
+    profile: str,
+    unavailable_message: str,
+    waiting_message: str,
+) -> Any:
+    """登记子任务并挂起父任务，结果回来之后再继续。
 
     它不自己跑孩子：登记由这里做，执行由驱动在自己的执行槽里做（`AgentService.run_pending_child_runs`），
     于是父任务在等待期间**释放掉自己的执行槽**。挂起的载荷里带着 `child_run_id`，父任务恢复时
@@ -3116,15 +3498,26 @@ async def _delegate_readonly_analysis(tool_context: AgentToolContext, args: Any)
 
     delegator = getattr(tool_context, "child_delegator", None)
     if delegator is None:
-        raise ToolRejected("子任务委派在当前运行里不可用（这一跑没有配置只读子任务）。")
+        raise ToolRejected(unavailable_message)
+    raw_budget = getattr(args, "budget", None)
+    budget = 48.0 if raw_budget is None else float(raw_budget)
+    wait = bool(getattr(args, "wait", True))
+    execution_mode = "sync" if wait else "background"
     started = await delegator.start(
         {
+            "profile": profile,
             "instruction": str(getattr(args, "instruction", "") or ""),
             "material_refs": tuple(str(item) for item in (getattr(args, "material_refs", None) or ())),
             "tools": tuple(str(item) for item in (getattr(args, "tools", None) or ())),
             "viewer_entity_id": str(getattr(args, "viewer_entity_id", "") or ""),
             "story_position_id": str(getattr(args, "story_position_id", "") or ""),
-            "budget": float(getattr(args, "budget", 4.0) or 4.0),
+            "role": str(getattr(args, "role", "") or ""),
+            "model_tier": str(getattr(args, "model_tier", "inherit") or "inherit"),
+            "custom_agent_id": str(getattr(args, "custom_agent_id", "") or ""),
+            "target_scope": str(getattr(args, "target_scope", "") or ""),
+            "subagent_type": str(getattr(args, "subagent_type", "") or ""),
+            "execution_mode": execution_mode,
+            "budget": budget,
             # 这一笔调用的身份与它所在的模型动作批次：委派身份（spawn）要它们才分得开
             # 「同一段文字出现在另一个动作里」。
             "call_id": str(getattr(tool_context, "tool_call_id", "") or ""),
@@ -3150,8 +3543,24 @@ async def _delegate_readonly_analysis(tool_context: AgentToolContext, args: Any)
         }
     if status != "waiting":
         raise ToolRejected(f"委派没有登记成功：{status or '未知状态'}")
+    if not wait:
+        scheduler = getattr(delegator, "schedule_background_driver", None)
+        if callable(scheduler):
+            scheduler()
+        return {
+            "status": "dispatched",
+            "execution_mode": "background",
+            "child_run_id": str(started.get("child_run_id") or ""),
+            "role": str(getattr(args, "role", "") or ""),
+            "model_tier": str(getattr(args, "model_tier", "inherit") or "inherit"),
+            "target_scope": str(getattr(args, "target_scope", "") or ""),
+            "continued_from_child_run_id": "",
+            "authorization": dict(started.get("authorization") or {}),
+            "budget": dict(started.get("budget") or {}),
+            "note": "子代理已在后台启动；完成后系统会自动唤醒本会话并带回结果。你可以继续处理其他工作或结束本轮等待通知。",
+        }
     raise ToolDeferred(
-        "只读子任务已经登记，等它回来之后继续。",
+        waiting_message,
         metadata={
             "kind": "child_wait",
             "child_run_id": str(started.get("child_run_id") or ""),
@@ -3159,6 +3568,320 @@ async def _delegate_readonly_analysis(tool_context: AgentToolContext, args: Any)
             "budget": dict(started.get("budget") or {}),
         },
     )
+
+
+async def _delegate_readonly_analysis(tool_context: AgentToolContext, args: Any) -> Any:
+    """把一次只读分析委派给子任务（HA05 首版）。"""
+
+    return await _delegate_child_task(
+        tool_context,
+        args,
+        profile="readonly-analysis",
+        unavailable_message="子任务委派在当前运行里不可用（这一跑没有配置只读子任务）。",
+        waiting_message="子代理任务已经登记，等它回来之后继续。",
+    )
+
+
+async def _delegate_staged_task(tool_context: AgentToolContext, args: Any) -> Any:
+    """把一次暂存草案/提案协作任务委派给子代理。"""
+
+    return await _delegate_child_task(
+        tool_context,
+        args,
+        profile="staged-collaboration",
+        unavailable_message="协作子代理委派在当前运行里不可用（这一跑没有配置子任务执行器）。",
+        waiting_message="协作子代理任务已经登记，等它回来之后继续。",
+    )
+
+
+async def _define_subagent(tool_context: AgentToolContext, args: Any) -> Any:
+    """定义会话级可复用的子代理配置（不扩大权限、不写正典、禁止子代理调用）。"""
+
+    snapshot = tool_context.context_snapshot if isinstance(tool_context.context_snapshot, Mapping) else {}
+    if snapshot.get("child_run_id") or snapshot.get("_child_artifact_scope"):
+        raise ToolRejected("子代理不能定义新的子代理角色（max_depth=1）。")
+    agent_store = getattr(tool_context, "agent_store", None)
+    if agent_store is None or not hasattr(agent_store, "save_session_subagent_definition"):
+        raise ToolRejected("当前运行不支持会话级子代理定义。")
+    try:
+        saved = agent_store.save_session_subagent_definition(
+            str(tool_context.session_id or ""),
+            {
+                "name": str(getattr(args, "name", "") or ""),
+                "description": str(getattr(args, "description", "") or ""),
+                "system_prompt": str(getattr(args, "system_prompt", "") or ""),
+                "profile": str(getattr(args, "profile", "readonly-analysis") or "readonly-analysis"),
+                "model_tier": str(getattr(args, "model_tier", "inherit") or "inherit"),
+                "tools": [str(item) for item in (getattr(args, "tools", None) or ())],
+            },
+        )
+    except (KeyError, ValueError) as exc:
+        raise ToolRejected(str(exc)) from exc
+    total = (
+        len(agent_store.list_session_subagent_definitions(str(tool_context.session_id or "")))
+        if hasattr(agent_store, "list_session_subagent_definitions")
+        else 1
+    )
+    return {
+        "status": "ok",
+        "definition": saved,
+        "total": total,
+    }
+
+
+async def _continue_child_run(tool_context: AgentToolContext, args: Any) -> Any:
+    """受控续跑一条已终态（succeeded/failed）的子任务，复用其 RB01 归档。"""
+
+    delegator = getattr(tool_context, "child_delegator", None)
+    if delegator is None or not hasattr(delegator, "continue_from"):
+        raise ToolRejected("子任务续跑在当前运行里不可用（这一跑没有配置子任务执行器）。")
+    raw_budget = getattr(args, "budget", None)
+    budget = 24.0 if raw_budget is None else float(raw_budget)
+    wait = bool(getattr(args, "wait", True))
+    execution_mode = "sync" if wait else "background"
+    started = await delegator.continue_from(
+        {
+            "child_run_id": str(getattr(args, "child_run_id", "") or ""),
+            "instruction": str(getattr(args, "instruction", "") or ""),
+            "budget": budget,
+            "model_tier": str(getattr(args, "model_tier", "inherit") or "inherit"),
+            "execution_mode": execution_mode,
+            "call_id": str(getattr(tool_context, "tool_call_id", "") or ""),
+            "model_action_id": str(getattr(tool_context, "model_action_id", "") or ""),
+        }
+    )
+    status = str(started.get("status") or "")
+    if status == "refused":
+        raise ToolRejected(str(started.get("reason") or "这次子任务续跑被服务端拒绝。"))
+    if status == "succeeded":
+        return {
+            "status": "ok",
+            "findings": str(started.get("findings") or ""),
+            "sources": list(started.get("sources") or []),
+            "source": dict(started.get("source") or {}),
+            "version": dict(started.get("version") or {}),
+            "completion": str(started.get("completion") or "unknown"),
+            "stop_reason": str(started.get("stop_reason") or ""),
+            "checked": list(started.get("checked") or []),
+            "unverified": list(started.get("unverified") or []),
+            "budget": dict(started.get("budget") or {}),
+        }
+    if status != "waiting":
+        raise ToolRejected(f"子任务续跑没有登记成功：{status or '未知状态'}")
+    if not wait:
+        scheduler = getattr(delegator, "schedule_background_driver", None)
+        if callable(scheduler):
+            scheduler()
+        return {
+            "status": "dispatched",
+            "execution_mode": "background",
+            "child_run_id": str(started.get("child_run_id") or ""),
+            "continued_from_child_run_id": str(
+                started.get("continued_from_child_run_id") or getattr(args, "child_run_id", "") or ""
+            ),
+            "authorization": dict(started.get("authorization") or {}),
+            "budget": dict(started.get("budget") or {}),
+            "note": "续跑子代理已在后台启动；完成后系统会自动唤醒本会话并带回结果。",
+        }
+    raise ToolDeferred(
+        "子任务续跑已经登记，等它回来之后继续。",
+        metadata={
+            "kind": "child_wait",
+            "child_run_id": str(started.get("child_run_id") or ""),
+            "authorization": dict(started.get("authorization") or {}),
+            "budget": dict(started.get("budget") or {}),
+        },
+    )
+
+
+def _ensure_parent_context_for_subagent_control(tool_context: AgentToolContext) -> None:
+    snapshot = tool_context.context_snapshot if isinstance(tool_context.context_snapshot, Mapping) else {}
+    if snapshot.get("child_run_id") or snapshot.get("_child_artifact_scope"):
+        raise ToolRejected("子代理不能管理或给其他子代理发消息（max_depth=1）。")
+
+
+async def _send_subagent_message(tool_context: AgentToolContext, args: Any) -> Any:
+    """向当前会话的子代理发消息：活跃时写入持久化收件箱（实时转向），终态时无缝续跑。"""
+
+    _ensure_parent_context_for_subagent_control(tool_context)
+    target_id = str(getattr(args, "child_run_id", "") or "").strip()
+    message = str(getattr(args, "message", "") or "").strip()
+    wait = bool(getattr(args, "wait", False))
+    raw_budget = getattr(args, "budget", None)
+    budget = 24.0 if raw_budget is None else float(raw_budget)
+    agent_store = getattr(tool_context, "agent_store", None)
+    if agent_store is None or not hasattr(agent_store, "get_child_run"):
+        raise ToolRejected("当前运行不支持子代理消息通道。")
+    row = agent_store.get_child_run(target_id)
+    if row is None:
+        raise ToolRejected(f"child-run-not-found: 当前项目里找不到子任务 {target_id}")
+    parent_turn_id = str(row.get("parent_turn_id") or "")
+    parent_turn = agent_store.get_turn(parent_turn_id) if parent_turn_id else None
+    if parent_turn is None or str(parent_turn.get("session_id") or "") != str(
+        tool_context.session_id or ""
+    ):
+        raise ToolRejected(f"child-run-not-found: 子任务不在当前会话内：{target_id}")
+    child_status = str(row.get("status") or "")
+    if child_status in {"planned", "running"}:
+        if not hasattr(agent_store, "enqueue_child_message"):
+            raise ToolRejected("当前存储不支持运行中子代理收件箱。")
+        try:
+            delivered = agent_store.enqueue_child_message(target_id, message, sender="parent")
+        except (KeyError, ValueError) as exc:
+            raise ToolRejected(str(exc)) from exc
+        if str(delivered.get("status") or "") == "delivered":
+            return delivered
+        if (
+            str(delivered.get("code") or "") == "child-not-active"
+            and str(delivered.get("child_status") or "") in {"succeeded", "failed"}
+        ):
+            child_status = str(delivered.get("child_status") or "")
+        else:
+            raise ToolRejected(str(delivered.get("reason") or delivered.get("code") or "发送补充指令失败。"))
+    if child_status in {"cancelled", "outcome_unknown"}:
+        raise ToolRejected(f"子任务处于终态 {child_status}，无法发送消息或续跑。")
+    if child_status not in {"succeeded", "failed"}:
+        raise ToolRejected(f"子任务状态异常（{child_status or 'unknown'}），无法发送消息。")
+
+    delegator = getattr(tool_context, "child_delegator", None)
+    if delegator is None or not hasattr(delegator, "continue_from"):
+        raise ToolRejected("子任务续跑在当前运行里不可用（这一跑没有配置子任务执行器）。")
+    started = await delegator.continue_from(
+        {
+            "child_run_id": target_id,
+            "instruction": message,
+            "budget": budget,
+            "execution_mode": "sync" if wait else "background",
+            "call_id": str(getattr(tool_context, "tool_call_id", "") or ""),
+            "model_action_id": str(getattr(tool_context, "model_action_id", "") or ""),
+        }
+    )
+    status = str(started.get("status") or "")
+    if status == "refused":
+        raise ToolRejected(str(started.get("reason") or "这次子任务续跑被服务端拒绝。"))
+    if status == "succeeded":
+        return {
+            "status": "ok",
+            "findings": str(started.get("findings") or ""),
+            "sources": list(started.get("sources") or []),
+            "source": dict(started.get("source") or {}),
+            "version": dict(started.get("version") or {}),
+            "completion": str(started.get("completion") or "unknown"),
+            "stop_reason": str(started.get("stop_reason") or ""),
+            "checked": list(started.get("checked") or []),
+            "unverified": list(started.get("unverified") or []),
+            "budget": dict(started.get("budget") or {}),
+        }
+    if status != "waiting":
+        raise ToolRejected(f"子任务续跑没有登记成功：{status or '未知状态'}")
+    if not wait:
+        scheduler = getattr(delegator, "schedule_background_driver", None)
+        if callable(scheduler):
+            scheduler()
+        return {
+            "status": "dispatched",
+            "execution_mode": "background",
+            "child_run_id": str(started.get("child_run_id") or ""),
+            "continued_from_child_run_id": str(started.get("continued_from_child_run_id") or target_id),
+            "authorization": dict(started.get("authorization") or {}),
+            "budget": dict(started.get("budget") or {}),
+            "note": "原终态子任务已发起后台续跑；完成后系统会自动唤醒本会话并带回结果。",
+        }
+    raise ToolDeferred(
+        "子任务续跑已经登记，等它回来之后继续。",
+        metadata={
+            "kind": "child_wait",
+            "child_run_id": str(started.get("child_run_id") or ""),
+            "authorization": dict(started.get("authorization") or {}),
+            "budget": dict(started.get("budget") or {}),
+        },
+    )
+
+
+async def _manage_subagents(tool_context: AgentToolContext, args: Any) -> Any:
+    """父代理管理当前会话中的子代理（list / cancel / cancel_all）。"""
+
+    from .agent_contracts import public_child_run
+
+    _ensure_parent_context_for_subagent_control(tool_context)
+    agent_store = getattr(tool_context, "agent_store", None)
+    if agent_store is None or not hasattr(agent_store, "list_session_child_runs"):
+        raise ToolRejected("当前运行不支持会话子代理管理。")
+    session_id = str(tool_context.session_id or "")
+    action = str(getattr(args, "action", "") or "").strip()
+    if action == "list":
+        rows = agent_store.list_session_child_runs(session_id, limit=24)
+        projected = [item for item in (public_child_run(row) for row in rows) if item is not None]
+        delegator = getattr(tool_context, "child_delegator", None)
+        lookup = getattr(delegator, "live_progress_lookup", None) if delegator is not None else None
+        if callable(lookup):
+            for item in projected:
+                if str(item.get("status") or "") != "running":
+                    continue
+                cid = str(item.get("child_run_id") or "")
+                if not cid:
+                    continue
+                progress = lookup(cid)
+                if isinstance(progress, Mapping) and progress:
+                    item["progress"] = dict(progress)
+        return {
+            "status": "ok",
+            "action": "list",
+            "subagents": projected,
+            "count": len(projected),
+        }
+
+    delegator = getattr(tool_context, "child_delegator", None)
+    cancel_cb = getattr(delegator, "cancel_child", None) if delegator is not None else None
+
+    async def _cancel_one(cid: str, row: Mapping[str, Any] | None) -> dict[str, Any]:
+        if row is None:
+            return {"child_run_id": cid, "outcome": "not_found"}
+        parent_turn_id = str(row.get("parent_turn_id") or "")
+        parent_turn = agent_store.get_turn(parent_turn_id) if parent_turn_id else None
+        if parent_turn is None or str(parent_turn.get("session_id") or "") != session_id:
+            return {"child_run_id": cid, "outcome": "not_found"}
+        current_status = str(row.get("status") or "")
+        if current_status in {"succeeded", "failed", "cancelled", "outcome_unknown"}:
+            return {"child_run_id": cid, "outcome": "already_terminal", "status": current_status}
+        if callable(cancel_cb):
+            await cancel_cb(parent_turn_id, cid)
+        else:
+            agent_store.cancel_child_run(cid, error_code="author_cancelled")
+        return {"child_run_id": cid, "outcome": "cancelled", "status": "cancelled"}
+
+    if action == "cancel":
+        seen: set[str] = set()
+        results: list[dict[str, Any]] = []
+        for raw_id in list(getattr(args, "child_run_ids", None) or ()):
+            cid = str(raw_id).strip()
+            if not cid or cid in seen:
+                continue
+            seen.add(cid)
+            results.append(await _cancel_one(cid, agent_store.get_child_run(cid)))
+        return {
+            "status": "ok",
+            "action": "cancel",
+            "results": results,
+            "cancelled_count": sum(1 for item in results if item.get("outcome") == "cancelled"),
+        }
+
+    if action == "cancel_all":
+        rows = agent_store.list_session_child_runs(session_id, limit=100)
+        results = []
+        for row in rows:
+            if str(row.get("status") or "") not in {"planned", "running"}:
+                continue
+            cid = str(row.get("child_run_id") or "")
+            results.append(await _cancel_one(cid, row))
+        return {
+            "status": "ok",
+            "action": "cancel_all",
+            "results": results,
+            "cancelled_count": sum(1 for item in results if item.get("outcome") == "cancelled"),
+        }
+
+    raise ToolRejected(f"不支持的 manage_subagents 操作：{action}")
 
 
 def _story_tool_handlers() -> dict[str, ToolHandler]:
@@ -3175,6 +3898,11 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_calculate', _calculate),
         ('_create_story_audit', _create_story_audit),
         ('_delegate_readonly_analysis', _delegate_readonly_analysis),
+        ('_delegate_staged_task', _delegate_staged_task),
+        ('_define_subagent', _define_subagent),
+        ('_continue_child_run', _continue_child_run),
+        ('_send_subagent_message', _send_subagent_message),
+        ('_manage_subagents', _manage_subagents),
         ('_create_story_card_set', _create_story_card_set),
         ('_create_story_delivery', _create_story_delivery),
         ('_create_story_narrative_run', _create_story_narrative_run),
@@ -3254,6 +3982,9 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_open_agent_history', _open_agent_history),
         ('_open_story_knowledge', _open_story_knowledge),
         ('_read_blueprint', _read_blueprint),
+        ('_read_chapter_settlement', _read_chapter_settlement),
+        ('_run_chapter_settlement', _run_chapter_settlement),
+        ('_run_chapter_seam_review', _run_chapter_seam_review),
         ('_read_story_time_model', _read_story_time_model),
         ('_read_material_state_at_position', _read_material_state_at_position),
         ('_query_story_state', _query_story_state),

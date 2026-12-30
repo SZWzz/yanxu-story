@@ -7,7 +7,7 @@ from typing import Any, Callable, Mapping
 
 from .agent_links import blueprint_link, delivery_link
 from .agent_limits import bounded_value as _bounded
-from .agent_tool_context import _context_bundle
+from .agent_tool_context import _context_bundle_async, run_in_story_executor
 from .agent_tool_contracts import AgentToolContext, _agent_idempotency_key
 from .agent_tool_outcomes import ToolDeferred, ToolRejected
 from .agent_tool_schemas import (
@@ -129,7 +129,7 @@ def _agent_visible_run(run: Any) -> Any:
 
 async def _create_story_card_set(ctx: AgentToolContext, args: CreateCardSetArgs) -> dict[str, Any]:
     narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
-    context = _context_bundle(ctx, args)
+    context = await _context_bundle_async(ctx, args)
     card_set = narrative.create_card_set(
         chapter_id=args.chapter_id,
         expected_revision_id=args.expected_revision_id,
@@ -195,7 +195,7 @@ def _frozen_author_source(ctx: AgentToolContext, chapter_id: str | None) -> dict
 
 async def _create_story_narrative_run(ctx: AgentToolContext, args: CreateNarrativeRunArgs) -> dict[str, Any]:
     narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
-    context = _context_bundle(
+    context = await _context_bundle_async(
         ctx,
         args,
         include_context_options=True,
@@ -255,7 +255,9 @@ async def _run_story_narrative(
         lease_seconds=120,
         notes_root=ctx.notes_root,
     )
-    result = worker.run_once(
+    result = await run_in_story_executor(
+        ctx.store,
+        worker.run_once,
         str(job["id"]),
         parent_attempt_id=ctx.attempt_id,
         parent_lease_token=ctx.lease_token,
@@ -280,7 +282,7 @@ async def _run_story_narrative(
 
 async def _create_story_setting_run(ctx: AgentToolContext, args: CreateSettingRunArgs) -> dict[str, Any]:
     narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
-    context = _context_bundle(
+    context = await _context_bundle_async(
         ctx,
         args,
         include_context_options=True,

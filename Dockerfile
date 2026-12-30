@@ -80,6 +80,12 @@ RUN if [ "$INSTALL_MCP_EXTRA" = "true" ]; then \
       HARNESS_VERSION="$(python -c 'import sys; sys.path.insert(0, "scripts"); from harness_artifact_pins import HARNESS_VERSION as v; print(v)')" && \
       pip install --no-cache-dir --prefix=/install --find-links /wheelhouse "yanxu-harness[mcp]==${HARNESS_VERSION}"; \
     fi
+# 原生向量检索加速（sqlite-vec）：官方镜像默认启用，与 pyproject.toml#[retrieval-native] 同 pin；
+# 若需纯 Python 回退镜像，构建时传 `--build-arg INSTALL_NATIVE_RAG=false`。
+ARG INSTALL_NATIVE_RAG=true
+RUN if [ "$INSTALL_NATIVE_RAG" = "true" ]; then \
+      pip install --no-cache-dir --prefix=/install "sqlite-vec==0.1.9"; \
+    fi
 # Clean up unnecessary files to reduce image size (failures here are non-fatal)
 RUN find /install -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true && \
     find /install -type f -name "*.pyc" -delete 2>/dev/null || true && \

@@ -1725,7 +1725,7 @@ export function ProjectShell({
               onCloseDocuments={closeDock}
               onSelectTask={selectTask}
               onOpenSettings={openSettings}
-              onOpenVersion={openVersion}
+              onOpenVersion={openVersionDocked}
               onOpenNarrativeTarget={openNarrativeTarget}
               onOpenAppLink={handleOpenAppLink}
               onWorkspaceSelect={activateWorkspace}

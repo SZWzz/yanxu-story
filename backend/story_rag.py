@@ -2461,6 +2461,7 @@ def retrieve_story_context(
     include_story_data: bool = True,
     exclude_paths: Iterable[Path] = (),
     provider_session_id: str = "",
+    allow_agentic_rag: bool = True,
 ) -> dict[str, Any]:
     settings = _rag_values(store)
     excluded_counter: dict[str, int] = {}
@@ -2509,28 +2510,40 @@ def retrieve_story_context(
             "trace": {"mode": mode, "channels": ["lexical"], "lexical": {"status": "succeeded", "result_count": len(notes)}},
         }
     structured = store.search_story(query, limit=effective_limit) if include_story_data else []
-    agentic = _agentic_rag_expand(
-        notes_root,
-        store,
-        query,
-        notes=notes,
-        graph_results=hybrid["graph_results"],
-        story_results=structured,
-        limit=effective_limit,
-        include_story_data=include_story_data,
-        retrieval_mode=mode,
-        rag_settings=settings,
-        provider_session_id=provider_session_id,
-    )
-    notes = agentic["results"]
+    if allow_agentic_rag:
+        agentic = _agentic_rag_expand(
+            notes_root,
+            store,
+            query,
+            notes=notes,
+            graph_results=hybrid["graph_results"],
+            story_results=structured,
+            limit=effective_limit,
+            include_story_data=include_story_data,
+            retrieval_mode=mode,
+            rag_settings=settings,
+            provider_session_id=provider_session_id,
+        )
+        notes = agentic["results"]
+        structured = agentic["story_results"]
+        hybrid["graph_results"] = agentic["graph_results"]
+        agentic_trace = agentic["trace"]
+    else:
+        agentic_trace = {
+            "enabled": False,
+            "status": "skipped",
+            "reason": "interactive_preview",
+            "fallback": False,
+            "rounds": 0,
+        }
+        notes = notes[:effective_limit]
+        structured = structured[:effective_limit]
     # The local index can contain raw Markdown from before this read boundary
     # hid examples; sanitize again in case another retrieval path is added.
     notes = _agent_visible_note_results(notes)
-    structured = agentic["story_results"]
-    hybrid["graph_results"] = agentic["graph_results"]
     hybrid["trace"] = {
         **dict(hybrid.get("trace") or {}),
-        "agentic_rag": agentic["trace"],
+        "agentic_rag": agentic_trace,
     }
     fingerprint = hashlib.sha256(
         (store.project_id + "\0" + query + "\0" + repr(notes) + "\0" + repr(structured)).encode("utf-8")
@@ -2547,7 +2560,7 @@ def retrieve_story_context(
         "reranker": hybrid["reranker"],
         "index": hybrid["index"],
         "trace": hybrid["trace"],
-        "agentic_rag": agentic["trace"],
+        "agentic_rag": agentic_trace,
         "embedding_provider": str(_embedding_values(store).get("provider") or "builtin-local"),
         # 裁掉了多少**要说**（不留名字）：否则模型会把"这一趟没带"读成"项目里没有这份材料"
         "excluded": dict(excluded_counter),

@@ -1640,12 +1640,20 @@ class SkillRuntime:
                 tofile=".storyide-routing.json (after)",
             ))
         elif operation == "write_file":
+            target_parts = Path(target_relative.replace("\\", "/")).parts
             if target_relative == "SKILL.md":
                 raise SkillError("use update to replace SKILL.md")
+            if target_relative == SKILL_ROUTING_SIDECAR or any(part.startswith(".") for part in target_parts):
+                raise SkillError("skill support files cannot modify dotfiles or routing sidecars")
             if not isinstance(file_content, str) or len(file_content) > self.max_resource_chars:
                 raise SkillError("skill support file exceeds the configured limit")
             after = file_content
         elif operation == "remove_file":
+            target_parts = Path(target_relative.replace("\\", "/")).parts
+            if target_relative == "SKILL.md":
+                raise SkillError("use delete to remove a Skill instead of removing SKILL.md")
+            if target_relative == SKILL_ROUTING_SIDECAR or any(part.startswith(".") for part in target_parts):
+                raise SkillError("skill support files cannot remove dotfiles or routing sidecars")
             after = None
             if not target.is_file():
                 raise SkillError("skill support file does not exist")

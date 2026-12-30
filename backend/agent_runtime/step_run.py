@@ -57,6 +57,7 @@ async def settle_after_run(
     expected_control_version: int,
     request_id: str,
     principal: str,
+    task_status: str | None = None,
 ) -> Any:
     """用 run 事实构造成静止证明并结算绑定。"""
 
@@ -68,7 +69,7 @@ async def settle_after_run(
         binding_id=binding.binding_id,
         task_id=str(getattr(binding, "task_id", "") or ""),
         run_id=run_id,
-        task_status=str(TaskStatus.COMPLETED.value),
+        task_status=str(task_status or TaskStatus.COMPLETED.value),
         run_status=str(run_state.get("status") or ""),
         run_version=int(run_version),
         source_snapshot_digest=_digest(run_state),

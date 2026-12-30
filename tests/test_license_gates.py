@@ -95,7 +95,6 @@ def client(monkeypatch, tmp_path):
 CAPABILITY_PATHS = {
     "agent.plans": "/api/projects/alpha/agent/plans",
     "agent.child_runs": "/api/agent/sessions/s/turns/t/child-runs/c/result",
-    "agent.long_tasks": "/api/agent/tasks",
     "agent.memory": "/api/agent/memory/long-term",
     "retrieval.local_rag": "/api/story/rag/index/status",
     "tools.mcp": "/api/mcp/servers",
@@ -170,8 +169,8 @@ def test_data_surfaces_stay_available_when_enforced(client, enforced) -> None:
 
 
 def test_an_active_license_opens_only_its_features(client, enforced, env) -> None:
-    env(["agent.long_tasks"])
-    assert client.get("/api/agent/tasks").status_code != 403
+    env(["agent.memory"])
+    assert client.get("/api/agent/memory/long-term").status_code != 403
     blocked = client.get("/api/mcp/servers")
     assert blocked.status_code == 403
     assert blocked.json()["detail"]["capability"] == "tools.mcp"

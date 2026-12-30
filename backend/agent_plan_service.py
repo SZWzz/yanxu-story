@@ -495,6 +495,7 @@ class AgentPlanService:
         run_version = int(max(1, int(getattr(run, "version", 0) or 0)))
         stamp_ms = int(time.time() * 1000)
         reason_code = str(reason or "").strip() or "author_rejected"
+        current_version = int(snapshot.record.control_version)
         for criterion in step.acceptance_criteria:
             record = AcceptanceRecord(
                 acceptance_id=(
@@ -521,9 +522,11 @@ class AgentPlanService:
             )
             await port.record_acceptance(
                 record,
-                expected_control_version=int(snapshot.record.control_version),
+                expected_control_version=current_version,
                 principal=self._actor.principal,
             )
+            latest = await self.read(plan_id)
+            current_version = int(latest.record.control_version)
         rejected = await self.read(plan_id)
         self._notify(rejected, "step_rejected")
         return rejected

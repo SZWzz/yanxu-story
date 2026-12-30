@@ -247,7 +247,10 @@ def classify_tool_sources(
     payload = dict(result) if isinstance(result, Mapping) else result
     policy = policy_for_context(context)
     name = str(tool_name or "").strip()
-    relative_path = _relative_path(context, (payload or {}).get("path") if isinstance(payload, Mapping) else args.get("path"))
+    raw_path = payload.get("path") if isinstance(payload, Mapping) else None
+    if not raw_path:
+        raw_path = args.get("path")
+    relative_path = _relative_path(context, raw_path)
     note_index = {
         str(path).replace("\\", "/"): str(chapter_id)
         for path, chapter_id in context.store.chapter_id_by_note_path().items()

@@ -502,6 +502,11 @@ class ReviewService:
                     },
                 }
             )
+        from .story_seam_review import deterministic_seam_findings
+
+        findings.extend(
+            deterministic_seam_findings(self.store, chapter_id=str(context["chapter_id"]))
+        )
         if self.notes_root is not None:
             chapter = self.store.get_chapter(str(context["chapter_id"]))
             body = get_note_content(str(self.notes_root), chapter["note_path"]) if chapter else ""

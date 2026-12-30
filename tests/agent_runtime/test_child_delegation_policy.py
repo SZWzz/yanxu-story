@@ -48,7 +48,7 @@ PARENT_VISIBLE = (*READ_ONLY_TOOLS, *NON_READ_ONLY_TOOLS, READONLY_DELEGATION_TO
 def _plan(**overrides):
     kwargs = {
         "registry": REGISTRY,
-        "request": ChildRequest(instruction="整理两条资料的冲突点"),
+        "request": ChildRequest(instruction="整理两条资料的冲突点", budget_amount=8.0),
         "parent_visible_tools": PARENT_VISIBLE,
         "parent_scope": ("entity-1", "entity-2"),
         "parent_remaining": 8.0,
@@ -110,7 +110,7 @@ def test_the_budget_is_reserved_out_of_the_parents_remaining_allowance():
 
     # 请求超过策略上限时按上限预留，而不是按请求额度。
     amount, _ = remaining_child_budget(
-        DEFAULT_CHILD_POLICY, parent_remaining=10.0, already_reserved=0.0, requested=99.0
+        DEFAULT_CHILD_POLICY, parent_remaining=80.0, already_reserved=0.0, requested=99.0
     )
     assert amount == float(DEFAULT_CHILD_POLICY.budget_units[BudgetUnit.MODEL_REQUESTS.value])
 
@@ -124,6 +124,7 @@ def test_the_plan_carries_limits_dropped_tools_and_a_stable_spawn_identity():
             instruction="整理冲突",
             material_refs=("entity-1",),
             requested_tools=("get_material_detail", "write_chapter", "run_command"),
+            budget_amount=8.0,
         )
     )
     assert outcome.allowed is True, outcome.reason
@@ -135,14 +136,14 @@ def test_the_plan_carries_limits_dropped_tools_and_a_stable_spawn_identity():
     assert plan.material_refs == ("entity-1",)
     assert plan.max_depth == 1
     assert plan.authorization.max_depth == 1
-    assert plan.authorization.budget_amount == plan.budget_amount == 4.0
+    assert plan.authorization.budget_amount == plan.budget_amount == 8.0
     assert plan.dropped_tools == ("run_command", "write_chapter")
 
     payload = authorization_payload(plan)
     # RB02：授权载荷里的工具是**闭包**（业务集 + 服务端装配的读回依赖），依赖单独可读。
     assert payload["tools"] == ["artifact.read", "get_material_detail"]
     assert payload["dependency_tools"] == {"artifact.read": "bounded-tool-result-readback"}
-    assert payload["budget_amount"] == 4.0
+    assert payload["budget_amount"] == 8.0
     assert payload["dropped_tools"] == ["run_command", "write_chapter"]
     assert not any("key" in str(field).lower() or "secret" in str(field).lower() for field in payload)
 
@@ -152,6 +153,7 @@ def test_the_plan_carries_limits_dropped_tools_and_a_stable_spawn_identity():
             instruction="整理冲突",
             material_refs=("entity-1",),
             requested_tools=("get_material_detail", "write_chapter", "run_command"),
+            budget_amount=8.0,
         )
     )
     assert repeat.plan is not None and repeat.plan.spawn_identity == plan.spawn_identity
@@ -179,6 +181,7 @@ def test_a_raw_workspace_reader_is_never_offered_even_when_requested():
         request=ChildRequest(
             instruction="读一下文件",
             requested_tools=("read_document", "get_material_detail"),
+            budget_amount=8.0,
         )
     )
     assert outcome.plan is not None

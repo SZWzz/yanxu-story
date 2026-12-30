@@ -114,9 +114,9 @@ test('手机放大文稿后的设置可点击，任务更多菜单可以用键�
   await trigger.focus();
   await trigger.press('ArrowDown');
   const menu = page.getByRole('menu', { name: '更多', exact: true });
-  await expect(menu.getByRole('menuitem', { name: '多目标任务', exact: true })).toBeFocused();
-  await page.keyboard.press('ArrowDown');
   await expect(menu.getByRole('menuitem', { name: '技术诊断', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(menu.getByRole('menuitem', { name: '项目故事记忆', exact: true })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);
   await expect(trigger).toBeFocused();
