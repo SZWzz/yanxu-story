@@ -110,7 +110,7 @@ def test_a_real_turn_with_trusted_settings_spends_the_token_ceiling(tmp_path: Pa
     original = service._provider_snapshot
     service._provider_snapshot = lambda project_id, **kwargs: {  # type: ignore[method-assign]
         **original(project_id, **kwargs),
-        "context_window": 12000,
+        "context_window": 16000,
         "max_output_tokens": 256,
     }
 
@@ -151,6 +151,6 @@ def test_a_real_turn_with_trusted_settings_spends_the_token_ceiling(tmp_path: Pa
 
     result = asyncio.run(asyncio.wait_for(run(), timeout=60))
     assert result["turn"]["status"] == "succeeded", result["turn"]
-    assert result["inputs"]["used"] == 12000, result["inputs"]
+    assert result["inputs"]["used"] == 16000, result["inputs"]
     assert result["outputs"]["used"] == 256, result["outputs"]
     assert result["inputs"]["reserved"] == 0 and result["outputs"]["reserved"] == 0, result

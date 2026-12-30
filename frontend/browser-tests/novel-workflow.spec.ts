@@ -165,7 +165,8 @@ test.describe('T20 §10.1 必跑链路', () => {
     await page.keyboard.down('Shift');
     await page.keyboard.press('End');
     await page.keyboard.up('Shift');
-    await expect(page.getByText(`选段：${path} 第 ${start + 1}–${end} 字`, { exact: false })).toBeVisible({
+    await page.getByTestId('bubble-quote-selection').click();
+    await expect(page.getByTestId('composer-quoted-passage')).toContainText(`${fileName} 第 ${start + 1}–${end} 字`, {
       timeout: 10_000,
     });
 

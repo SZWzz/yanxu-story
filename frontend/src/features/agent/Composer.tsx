@@ -524,7 +524,10 @@ export function Composer({
       : (targetSelection?.kind === 'chapter' || workflow) && policyChapterId
         ? 'chapter'
         : 'project';
-  const contextFor = useCallback((queryOverride = contextQuery): Record<string, unknown> => ({
+  const contextFor = useCallback((
+    queryOverride = contextQuery,
+    passagesOverride = quotedPassages,
+  ): Record<string, unknown> => ({
     context_version: 2,
     work_scope: workScope,
     knowledge_mode: knowledgeMode,
@@ -537,6 +540,16 @@ export function Composer({
     query: queryOverride,
     source_ids: selectedReferences.map((item) => item.sourceId),
     excluded_source_ids: [],
+    ...(selectedReferences.length
+      ? {
+          mentioned_references: selectedReferences.map((item) => ({
+            source_id: item.sourceId,
+            kind: item.kind,
+            label: item.label,
+            ...(item.detail ? { detail: item.detail } : {}),
+          })),
+        }
+      : {}),
     ...(knowledgeMode === 'character' && viewerEntityId ? { viewer_entity_id: viewerEntityId } : {}),
     ...(knowledgeMode === 'character' && storyPositionId ? { story_position_id: storyPositionId } : {}),
     ...(rewriteSelection
@@ -552,6 +565,18 @@ export function Composer({
           },
         }
       : {}),
+    ...(workflow !== 'rewrite_selection' && passagesOverride.length > 0
+      ? {
+          quoted_passages: passagesOverride.map((item) => ({
+            document_id: item.documentId,
+            path: item.path,
+            ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}),
+            start: item.start,
+            end: item.end,
+            text: item.text,
+          })),
+        }
+      : {}),
   }), [
     workScope,
     knowledgeMode,
@@ -564,6 +589,7 @@ export function Composer({
     viewerEntityId,
     storyPositionId,
     rewriteSelection,
+    quotedPassages,
   ]);
   const chapterReferenceState = chapterReference?.status ?? 'idle';
   const chapterReferencePreview =
@@ -1660,7 +1686,7 @@ export function Composer({
       const fresh = await previewAgentContext(
         projectId,
         targetSessionId,
-        contextFor(submittedDraft),
+        contextFor(submittedDraft, submittedPassages),
       );
       if (request !== referenceRequest.current) {
         settleOptimisticMessage('failed');

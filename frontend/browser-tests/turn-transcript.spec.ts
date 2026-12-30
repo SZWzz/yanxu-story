@@ -49,6 +49,15 @@ for (const viewport of [{ width: 745, height: 836 }, { width: 1280, height: 900 
         await route.fulfill({ contentType: 'text/event-stream', body: body || ': heartbeat\n\n' });
       } else if (url.pathname.endsWith('/events/recovery')) {
         await route.fulfill({ json: { ...recovery, watermark: finished ? 11 : 8, timeline: timeline() } });
+      } else if (url.pathname.endsWith('/events')) {
+        const after = Number(url.searchParams.get('after') ?? 0);
+        await route.fulfill({
+          json: {
+            events: events().filter(e => e.sequence > after),
+            last_sequence: finished ? 11 : 8,
+            has_more: false,
+          },
+        });
       } else if (url.pathname === `/api/agent/sessions/${session.id}`) {
         await route.fulfill({ json: timeline() });
       } else await route.continue();

@@ -377,9 +377,11 @@ async function startRewrite(page: import('@playwright/test').Page, stamp: string
   await page.keyboard.press('End');
   await page.keyboard.up('Shift');
   const start = ORIGINAL.indexOf(PASSAGE);
-  await expect(
-    page.getByText(`选段：${path} 第 ${start + 1}–${start + PASSAGE.length} 字`, { exact: false }),
-  ).toBeVisible();
+  await page.getByTestId('bubble-quote-selection').click();
+  const stem = path.split('/').pop()?.replace(/\.md$/i, '') ?? path;
+  await expect(page.getByTestId('composer-quoted-passage')).toContainText(
+    `${stem} 第 ${start + 1}–${start + PASSAGE.length} 字`,
+  );
 
   await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(对话|创作任务|任务)/ }).click();
   // Wait for the new conversation to become the active session before typing the

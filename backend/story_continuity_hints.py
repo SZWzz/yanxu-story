@@ -27,10 +27,13 @@ def previous_chapter_in_sequence(store: Any, chapter_id: str) -> dict[str, Any] 
     if not target_id:
         return None
     trashed = trashed_document_paths(store)
-    rows = [row for row in store.chapter_sequence() if row.get("note_path") not in trashed]
+    rows = store.chapter_sequence()
     for index, row in enumerate(rows):
         if str(row.get("id") or "") == target_id:
-            return dict(rows[index - 1]) if index > 0 else None
+            for prev in reversed(rows[:index]):
+                if prev.get("note_path") not in trashed:
+                    return dict(prev)
+            return None
     return None
 
 
