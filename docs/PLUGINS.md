@@ -324,6 +324,7 @@ def overview(self, args):
 
 ## 相关文档
 
+- [官方插件索引与独立插件仓库](https://github.com/SZWzz/yanxu-story-plugins)（`yanxu-story-plugin-*`；含男频系统流 / 悬疑反转与商业短篇两套题材包）
 - [使用指南：插件与技能](guide/plugins.md)
 - [Agent 技能](agent-skills.md)
 - [插件分发 ADR](architecture/adr-plugin-packages-and-sandbox.md)

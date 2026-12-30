@@ -157,7 +157,7 @@ For deeper workflows, signed `.yxplugin` packages run inside an isolated child-p
 | **Scoped model credentials** | Read an allowlisted provider's API key when explicitly approved during install | `provider:read` (local RPC only, never logged) |
 
 - **Security model**: only signed `.yxplugin` packages are accepted; first-time installation displays the publisher and public-key fingerprint, and unknown permissions are rejected. Plugins cannot touch SQLite directly or bypass author approval. Install manually in **Settings → Plugins** (examples in `plugins/contrib/`, developer guide in [docs/PLUGINS.md](docs/PLUGINS.md)).
-- **Platform note**: macOS and Linux enforce OS-level subprocess sandboxing; Windows AppContainer sandboxing is still in progress, so plugins currently refuse to run on Windows.
+- **Platform note**: macOS and Linux enforce OS-level subprocess sandboxing; Windows AppContainer sandboxing is still in progress, so code plugins currently refuse to run on Windows (zero-permission, process-free declarative plugins work on all platforms).
 
 ## Documentation
 

@@ -157,7 +157,7 @@ docker compose up --build
 | **受控调用模型凭据** | 仅允许在安装时明确告知的前提下读取白名单模型的 API Key | `provider:read`（仅内部安全通道传递，不落日志） |
 
 - **安全底线**：只接受带数字签名的 `.yxplugin` 包，首次安装会展示发布者与公钥指纹，未知权限直接拒绝；插件无法直接篡改数据库或绕过作者确认。可在 **设置 → 插件** 手动安装（示例见 `plugins/contrib/`，详细开发说明见 [docs/PLUGINS.md](docs/PLUGINS.md)）。
-- **当前平台限制**：macOS 与 Linux 已启用系统级子进程沙箱；Windows 的系统沙箱适配尚未完成，因此目前 Windows 端暂不允许运行插件。
+- **当前平台限制**：macOS 与 Linux 已启用系统级子进程沙箱；Windows 的系统沙箱适配尚未完成，因此目前 Windows 端暂不允许运行 Python 代码插件（零权限、无进程的纯声明式插件可全平台即装即用）。
 
 ## 文档导航
 
@@ -267,6 +267,7 @@ npm --prefix desktop run make
 ## 相关项目
 
 - [Yanxu Harness](https://github.com/SZWzz/yanxu-harness)：本项目使用的独立 MIT 开源 Agent 运行时，零第三方基础依赖，支持持久执行、审批追溯、受管上下文、技能与 MCP 扩展。
+- [Yanxu Story 插件索引](https://github.com/SZWzz/yanxu-story-plugins)：官方第一方插件目录；每个插件（含男频系统流 / 悬疑反转与商业短篇题材包）维护在独立仓库，拥有独立测试、CI 与 GitHub Release。
 
 ## 参与项目
 

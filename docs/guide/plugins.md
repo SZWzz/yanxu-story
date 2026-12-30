@@ -32,6 +32,8 @@
 
 ## 插件安装
 
+官方第一方插件（含两套题材扩展包）维护在各自的独立仓库，索引见 [Yanxu Story 插件索引](https://github.com/SZWzz/yanxu-story-plugins)：从对应仓库的 Releases 下载 `.yxplugin` 与 `SHA256SUMS`。
+
 1. 准备一个签名 `.yxplugin` 包。
 2. 打开 **设置 → 插件**，点击 **安装插件**。
 3. 选择 `.yxplugin` 包；应用先验签并显示插件名、版本、发布者、公钥指纹、申请权限。

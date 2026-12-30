@@ -15,10 +15,34 @@
         "label": "短篇选题与开局对比卡",
         "base_kind": "generic",
         "fields": [
-          {"key": "title_candidates", "label": "标题候选", "type": "text", "max_length": 300},
-          {"key": "lead_hook", "label": "导语钩子", "type": "text", "max_length": 300},
-          {"key": "four_dim_score", "label": "四维评分", "type": "number"},
-          {"key": "chosen_ending", "label": "选定结局", "type": "select", "options": ["HE", "BE", "OE", "开放反转"]}
+          {
+            "key": "title_candidates",
+            "label": "标题候选",
+            "type": "text",
+            "max_length": 300
+          },
+          {
+            "key": "lead_hook",
+            "label": "导语钩子",
+            "type": "text",
+            "max_length": 300
+          },
+          {
+            "key": "four_dim_score",
+            "label": "四维评分",
+            "type": "number"
+          },
+          {
+            "key": "chosen_ending",
+            "label": "选定结局",
+            "type": "select",
+            "options": [
+              "HE",
+              "BE",
+              "OE",
+              "开放反转"
+            ]
+          }
         ]
       },
       {
@@ -26,24 +50,77 @@
         "label": "发后数据复盘卡",
         "base_kind": "generic",
         "fields": [
-          {"key": "observe_24h", "label": "24h 观察", "type": "text", "max_length": 500},
-          {"key": "observe_72h", "label": "72h 观察", "type": "text", "max_length": 500},
-          {"key": "observe_7d", "label": "7d 观察", "type": "text", "max_length": 500},
-          {"key": "read_through_conversion", "label": "完读与转化", "type": "number"}
+          {
+            "key": "observe_24h",
+            "label": "24h 观察",
+            "type": "text",
+            "max_length": 500
+          },
+          {
+            "key": "observe_72h",
+            "label": "72h 观察",
+            "type": "text",
+            "max_length": 500
+          },
+          {
+            "key": "observe_7d",
+            "label": "7d 观察",
+            "type": "text",
+            "max_length": 500
+          },
+          {
+            "key": "read_through_conversion",
+            "label": "完读与转化",
+            "type": "number"
+          }
         ]
       }
     ],
     "blueprint_fields": [
-      {"key": "opening_variant_id", "label": "选定开局版本", "type": "text"},
-      {"key": "paywall_hook", "label": "付费卡点钩子", "type": "text"},
-      {"key": "emotion_target", "label": "情绪目标", "type": "text"}
+      {
+        "key": "opening_variant_id",
+        "label": "选定开局版本",
+        "type": "text"
+      },
+      {
+        "key": "paywall_hook",
+        "label": "付费卡点钩子",
+        "type": "text"
+      },
+      {
+        "key": "emotion_target",
+        "label": "情绪目标",
+        "type": "text"
+      }
     ],
     "skills": [
-      {"name": "short-commercial-flow", "path": "skills/short-commercial-flow/SKILL.md", "title": "商业短篇结构化生产流程"}
+      {
+        "name": "short-commercial-flow",
+        "path": "skills/short-commercial-flow/SKILL.md",
+        "title": "商业短篇结构化生产流程"
+      }
     ],
     "knowledge": [
-      {"name": "short-commercial-playbook", "path": "knowledge/playbook.md", "title": "番茄短篇与知乎盐言写法"},
-      {"name": "short-commercial-checklist", "path": "knowledge/checklist.json", "title": "发布前核对清单"}
+      {
+        "name": "short-commercial-playbook",
+        "path": "knowledge/playbook.md",
+        "title": "番茄短篇与知乎盐言写法"
+      },
+      {
+        "name": "short-commercial-checklist",
+        "path": "knowledge/checklist.json",
+        "title": "发布前核对清单"
+      }
     ]
+  },
+  "marketplace": {
+    "categories": [
+      "writing",
+      "genre"
+    ],
+    "license": "MIT",
+    "min_app_version": "0.6.4",
+    "official": true,
+    "summary": "女频商业短篇生产包：选题与开局对比卡、发后数据复盘卡、只读结构与复盘方法论；零权限、无 Python 进程。"
   }
 }

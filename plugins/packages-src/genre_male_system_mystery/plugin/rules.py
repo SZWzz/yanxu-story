@@ -7,8 +7,8 @@ snapshot and returns advisory findings; it never edits prose or canon.
 
 from __future__ import annotations
 
-import re
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 _ACTIVE_TRIGGERS = ("系统面板", "金手指", "激活系统", "面板觉醒", "签到成功", "副本结算")
 _REVERSAL_REVEAL = ("揭示", "揭晓", "真相大白", "反转落地")
