@@ -1,9 +1,11 @@
 import { expect, test } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 // Only public Timeline/SSE fixtures are supplied to the real built workspace.
 // The Playwright backend uses a throwaway vault; no model or author task is run.
 for (const viewport of [{ width: 745, height: 836 }, { width: 1280, height: 900 }]) {
   test(`thinking, answers and tools remain chronological at ${viewport.width}px`, async ({ page, request }, testInfo) => {
+    await ensureExistingStoryWorkspace(request);
     await page.setViewportSize(viewport);
     const project = (await (await request.get('/api/config')).json()).story.projectId;
     const title = `分段展示 ${viewport.width}`;
@@ -47,6 +49,15 @@ for (const viewport of [{ width: 745, height: 836 }, { width: 1280, height: 900 
         await route.fulfill({ contentType: 'text/event-stream', body: body || ': heartbeat\n\n' });
       } else if (url.pathname.endsWith('/events/recovery')) {
         await route.fulfill({ json: { ...recovery, watermark: finished ? 11 : 8, timeline: timeline() } });
+      } else if (url.pathname.endsWith('/events')) {
+        const after = Number(url.searchParams.get('after') ?? 0);
+        await route.fulfill({
+          json: {
+            events: events().filter(e => e.sequence > after),
+            last_sequence: finished ? 11 : 8,
+            has_more: false,
+          },
+        });
       } else if (url.pathname === `/api/agent/sessions/${session.id}`) {
         await route.fulfill({ json: timeline() });
       } else await route.continue();
@@ -64,20 +75,30 @@ for (const viewport of [{ width: 745, height: 836 }, { width: 1280, height: 900 
     await page.goto('/');
     await openSession();
     const row = page.locator('[data-turn="transcript-turn"]');
-    await expect(row.getByTestId('execution-log')).toHaveCount(2);
+    await expect(row.getByTestId('execution-log')).toHaveCount(1);
+    await expect(row.getByTestId('execution-process-group')).toHaveCount(1);
     await expect(row.getByTestId('answer-body')).toHaveCount(1);
-    await expect(row.getByTestId('tool-call-chips')).toHaveCount(1);
+    await expect(row.getByTestId('tool-call-chips')).toHaveCount(0);
     expect(await row.locator('[data-transcript-kind]').evaluateAll(nodes => nodes.map(n => n.getAttribute('data-transcript-kind'))))
-      .toEqual(['thinking', 'answer', 'tools', 'thinking']);
-    const thoughts = row.getByTestId('execution-log');
-    await expect(thoughts.first().getByRole('button')).toHaveAttribute('aria-expanded', 'false');
-    await expect(thoughts.last().getByRole('button')).toHaveAttribute('aria-expanded', 'true');
-    await expect(thoughts.last().locator('[aria-hidden="false"]')).toHaveCSS('opacity', '1');
-    await expect(thoughts.last().locator('[aria-label="模型思考过程"] p')).toHaveCSS('opacity', '1');
-    await expect(thoughts.last().getByText('资料已读到，继续核对两人的关系。', { exact: true })).toBeVisible();
+      .toEqual(['thinking', 'answer', 'process']);
+    const firstThought = row.getByTestId('execution-log');
+    const processGroup = row.getByTestId('execution-process-group');
+    await expect(firstThought.getByRole('button')).toHaveAttribute('aria-expanded', 'false');
+    await expect(processGroup.getByRole('button')).toHaveAttribute('aria-expanded', 'false');
+    await expect(processGroup.getByRole('button')).toContainText('正在思考 · 已调用 1 次工具');
+    const firstThoughtPanelId = await firstThought.getByRole('button').getAttribute('aria-controls');
+    expect(firstThoughtPanelId).toBeTruthy();
+    await expect(page.locator(`#${firstThoughtPanelId}`)).toHaveCSS('display', 'none');
+
+    // Expand the process group and confirm both the tool row and the live thinking text appear directly.
+    await processGroup.getByRole('button').click();
+    await expect(processGroup.getByRole('button').first()).toHaveAttribute('aria-expanded', 'true');
+    await expect(processGroup.getByRole('list', { name: '工具步骤' }).getByRole('button', { name: /读取/ })).toBeVisible();
+    await expect(processGroup.getByText('资料已读到，继续核对两人的关系。', { exact: true })).toBeVisible();
     const activity = await row.getByTestId('agent-activity').boundingBox();
-    const firstThought = await thoughts.first().boundingBox();
-    expect(activity!.y).toBeLessThan(firstThought!.y);
+    const firstThoughtBox = await firstThought.boundingBox();
+    expect(activity!.y).toBeLessThan(firstThoughtBox!.y);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath('segments-running.png'), fullPage: true });
 
     finished = true;
@@ -85,13 +106,18 @@ for (const viewport of [{ width: 745, height: 836 }, { width: 1280, height: 900 
     await expect(row.getByText('我先读取关系资料。', { exact: true })).toHaveCount(1);
     await expect(row.getByText('关系已经核对，接下来可以整理结论。', { exact: true })).toHaveCount(1);
     await expect(row.getByTestId('agent-activity')).toHaveCount(0);
-    await expect(thoughts.last().getByRole('button')).toHaveAttribute('aria-expanded', 'false');
+    await expect(processGroup.getByRole('button').first()).toContainText('执行过程 · 1 次工具调用');
+    expect(await row.textContent()).not.toContain('思考中…');
 
     await page.reload();
     await openSession();
     await expect(row.getByTestId('answer-body')).toHaveCount(2);
-    await expect(row.getByTestId('execution-log')).toHaveCount(2);
-    await expect(row.getByTestId('tool-call-chips')).toHaveCount(1);
+    await expect(row.getByTestId('execution-log')).toHaveCount(1);
+    await expect(row.getByTestId('execution-process-group')).toHaveCount(1);
+    await expect(row.getByTestId('tool-call-chips')).toHaveCount(0);
+    await expect(row.getByTestId('execution-process-group').getByRole('button')).toHaveAttribute('aria-expanded', 'false');
+    await expect(row.getByTestId('execution-process-group').getByRole('button')).toContainText('执行过程 · 1 次工具调用');
+    expect(await row.textContent()).not.toContain('思考中…');
     await expect(row.getByText('关系已经核对，接下来可以整理结论。', { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath('segments-restored.png'), fullPage: true });

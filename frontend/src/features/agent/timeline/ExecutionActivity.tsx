@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { AgentEventPayload, TurnView } from '../../../domain/agentStream';
 import { executionCalls, thinkingText } from './eventProjection';
 import { cn } from '../../../lib/utils';
@@ -212,21 +212,43 @@ export function AgentActivity({ startedAt, label = '正在运行' }: { startedAt
   );
 }
 
-const THOUGHT_AUTO_OPEN_DELAY_MS = 800;
 const THOUGHT_PARAGRAPH_STAGGER_LIMIT = 3;
 
+export function eventSpanDurationMs(events: AgentEventPayload[]): number | null {
+  let minTs = Infinity;
+  let maxTs = -Infinity;
+  let count = 0;
+  for (const event of events) {
+    const timestamp = Date.parse(event.created_at ?? '');
+    if (!Number.isFinite(timestamp)) continue;
+    if (timestamp < minTs) minTs = timestamp;
+    if (timestamp > maxTs) maxTs = timestamp;
+    count += 1;
+  }
+  if (count < 2 || maxTs < minTs) return null;
+  return maxTs - minTs;
+}
+
+export function formatCompactDuration(durationMs: number | null): string | null {
+  if (durationMs === null || !Number.isFinite(durationMs) || durationMs < 0) return null;
+  const totalSeconds = Math.max(0, Math.round(durationMs / 1_000));
+  if (totalSeconds < 60) return `${totalSeconds} 秒`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return seconds === 0 ? `${minutes} 分钟` : `${minutes} 分 ${seconds} 秒`;
+}
+
 function thinkingDuration(durationMs: number | null): string {
-  // 以前完成态叫「思考完成」，每个回合留一行已经结束的状态；作者读到的是
-  // 一串没有信息量的"完成"。现在它是一个可展开的过程标题 + 耗时（2026-12-13 评审 P3）。
-  if (durationMs === null) return '思考中…';
-  const seconds = Math.max(0, Math.round(durationMs / 1_000));
-  return `思考过程 · ${seconds} 秒`;
+  // 已结束的思考步骤不再显示「思考中…」，能算出耗时则附带耗时，否则只显示「思考过程」。
+  const formatted = formatCompactDuration(durationMs);
+  return formatted ? `思考过程 · ${formatted}` : '思考过程';
 }
 
 function thinkingLabel(
   running: boolean,
   outcome: TurnView['outcome'],
-  events: AgentEventPayload[],
+  durationEvents: AgentEventPayload[],
+  stepEvents: AgentEventPayload[],
   answerStarted = false,
 ): string {
   if (outcome === 'waiting') return '等待输入';
@@ -234,8 +256,11 @@ function thinkingLabel(
   if (outcome === 'canceled') return '已取消';
   if (outcome === 'expired') return '已过期';
   if (outcome === 'unknown') return '状态未知';
-  if (answerStarted) return running ? thinkingDuration(null) : thinkingDuration(completedRunDurationMs(events));
-  return running || outcome !== 'succeeded' ? '思考' : thinkingDuration(completedRunDurationMs(events));
+  if (running && !answerStarted) return '思考';
+  const runDuration = completedRunDurationMs(durationEvents);
+  const spanDuration = eventSpanDurationMs(stepEvents);
+  const effectiveDuration = runDuration ?? (spanDuration !== null && spanDuration >= 1_000 ? spanDuration : null);
+  return thinkingDuration(effectiveDuration);
 }
 
 /** Expandable execution/reasoning log section inside a turn row. */
@@ -267,35 +292,17 @@ export function ExecutionLog({
       && event.payload.text.length > 0;
   });
   const thoughtRunning = running && !answerStarted;
-  const label = thinkingLabel(running, outcome, durationEvents, answerStarted);
+  const label = thinkingLabel(running, outcome, durationEvents, events, answerStarted);
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
-  const [autoExpanded, setAutoExpanded] = useState(false);
-  const open = manualExpanded ?? (autoExpanded && thoughtRunning);
-  const traceRef = useRef<HTMLDivElement | null>(null);
-  const [lineHeight, setLineHeight] = useState(0);
+  const open = manualExpanded ?? false;
   const panelId = `agent-thinking-${useId().replace(/:/g, '')}`;
-
-  useEffect(() => {
-    if (thoughtRunning) {
-      if (autoExpanded) return;
-      const timer = window.setTimeout(() => setAutoExpanded(true), THOUGHT_AUTO_OPEN_DELAY_MS);
-      return () => window.clearTimeout(timer);
-    }
-    if (!autoExpanded) return;
-    setAutoExpanded(false);
-  }, [autoExpanded, thoughtRunning]);
-
-  const lastEventSequence = events.at(-1)?.sequence;
-  useLayoutEffect(() => {
-    if (traceRef.current) setLineHeight(traceRef.current.offsetHeight);
-  }, [events.length, lastEventSequence, open, reasoning, running]);
 
   if (calls.length === 0 && !reasoning && !hasThinkingActivity && !running) return null;
   const expandable = Boolean(reasoning) || (running && calls.length === 0);
   return (
     <div
       data-testid="execution-log"
-      className="w-full max-w-[23.75rem] px-1 text-meta text-ink-2"
+      className="w-full max-w-[var(--answer-max)] px-1 text-meta text-ink-2"
     >
       {expandable ? (
         <button
@@ -322,6 +329,7 @@ export function ExecutionLog({
           inert={!open}
           className="grid transition-[grid-template-rows,opacity] duration-400 motion-reduce:transition-none"
           style={{
+            display: open ? 'grid' : 'none',
             gridTemplateRows: open ? '1fr' : '0fr',
             opacity: open ? 1 : 0,
             transitionTimingFunction: 'cubic-bezier(0.23, 1, 0.32, 1)',
@@ -332,15 +340,14 @@ export function ExecutionLog({
               {reasoning || thoughtRunning ? (
                 <span
                   aria-hidden="true"
-                  className="absolute left-[3px] w-px bg-line"
+                  className="absolute top-0 bottom-1 left-[3px] w-px origin-top bg-line"
                   style={{
-                    top: -8,
-                    height: lineHeight ? Math.max(0, lineHeight - 2) : 0,
-                    transition: 'height 500ms cubic-bezier(0.23, 1, 0.32, 1)',
+                    transform: open ? 'scaleY(1)' : 'scaleY(0)',
+                    transition: 'transform 500ms cubic-bezier(0.23, 1, 0.32, 1)',
                   }}
                 />
               ) : null}
-              <div ref={traceRef} className="flex flex-col gap-1 py-1">
+              <div className="flex flex-col gap-1 py-1">
                 {reasoning ? (
                   <div className="flex flex-col gap-1" aria-label="模型思考过程">
                     {reasoning.split(/\n{2,}/).filter(Boolean).map((paragraph, index) => (
@@ -362,7 +369,7 @@ export function ExecutionLog({
   );
 }
 
-function ThinkingMark({ running }: { running: boolean }) {
+export function ThinkingMark({ running }: { running: boolean }) {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill={running ? 'var(--ink-2)' : 'var(--ink-3)'} aria-hidden="true" className="shrink-0" style={{ transition: 'fill 200ms ease-out' }}>
       <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z" />
@@ -382,7 +389,7 @@ function ThinkingLabel({ label, running }: { label: string; running: boolean }) 
   );
 }
 
-function DisclosureChevron({ open }: { open: boolean }) {
+export function DisclosureChevron({ open }: { open: boolean }) {
   return (
     <svg
       width="14"

@@ -106,7 +106,7 @@ def test_deleting_a_project_removes_its_grant_rows(tmp_path) -> None:
 
 
 def test_child_tool_subset_never_inherits_external_writes(tmp_path) -> None:
-    """孩子沿用既有只读政策：外部读可以按请求下放，外部写永远不进孩子。"""
+    """孩子沿用既有只读隔离政策：外部 MCP（无论读写）都不进子任务工具集。"""
 
     _record(tmp_path)
     contract = RawArgumentContract(
@@ -141,7 +141,8 @@ def test_child_tool_subset_never_inherits_external_writes(tmp_path) -> None:
         requested_tools=[read_tool.name, write_tool.name],
     )
 
-    assert subset == (read_tool.name,)
+    assert subset == ()
+    assert read_tool.name not in subset
     assert write_tool.name not in subset
 
 

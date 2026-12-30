@@ -428,6 +428,12 @@ def scope_history_for_turn(
     chapter_id: str | None = None,
     notes_root: str | None = None,
     workspace_root: str | None = None,
+    context_version: int | None = None,
+    work_scope: str | None = None,
+    knowledge_mode: str | None = None,
+    narration: str | None = None,
+    task_policy_fingerprint: str | None = None,
+    context: Mapping[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """把上一回合读进来的资料按**本回合**的视角重判一遍（§6 K06：旧历史不许把秘密带回本轮）。
 
@@ -439,6 +445,18 @@ def scope_history_for_turn(
     这里不扫描正文关键词，也不碰作者主动输入的用户文字。
     """
 
+    if isinstance(context, Mapping):
+        if context_version is None and context.get("context_version") is not None:
+            context_version = context.get("context_version")
+        if work_scope is None:
+            work_scope = context.get("work_scope")
+        if knowledge_mode is None:
+            knowledge_mode = context.get("resolved_knowledge_mode") or context.get("knowledge_mode")
+        if narration is None:
+            narration = context.get("narration")
+        if task_policy_fingerprint is None:
+            task_policy_fingerprint = context.get("policy_fingerprint")
+
     current_policy = policy_descriptor(
         purpose_applied=purpose_applied,
         viewer_entity_id=viewer_entity_id,
@@ -446,6 +464,11 @@ def scope_history_for_turn(
         reader_position_id=reader_position_id,
         scope=scope,
         chapter_id=chapter_id,
+        context_version=context_version,
+        work_scope=work_scope,
+        knowledge_mode=knowledge_mode,
+        narration=narration,
+        task_policy_fingerprint=task_policy_fingerprint,
     )
     current_fingerprint = policy_fingerprint(current_policy)
     actions: list[dict[str, Any]] = []
@@ -519,7 +542,94 @@ def scope_history_for_turn(
             actions.append({"kind": "history_withheld", "note": "POV 未设置，本轮保留同范围对话文本，移除历史工具调用与结果"})
         return kept, actions
     if purpose_applied != "pov_generation" or not viewer_entity_id:
-        return [dict(item) for item in history], []
+        # Author tier still enforces DEC-007 (private/unrecognized visibility never
+        # enters model input) and neutralizes stale source results and dependent prose.
+        kept_author: list[dict[str, Any]] = []
+        note_index: dict[str, str] | None = None
+        for index, item in enumerate(history):
+            message = dict(item)
+            role = str(message.get("role") or "")
+            if role == "assistant":
+                dependencies = message.get("storyide_source_dependency_call_ids")
+                if isinstance(dependencies, list) and stale_source_call_ids.intersection(
+                    str(dep) for dep in dependencies
+                ):
+                    message, changed = _assistant_for_stale_sources(message)
+                    if changed:
+                        actions.append(
+                            {
+                                "kind": "history_prose_withheld",
+                                "index": index,
+                                "note": "上一回合的助手正文依赖已变化的来源版本，已替换为中立占位",
+                            }
+                        )
+                kept_author.append(message)
+                continue
+            if role not in {"toolResult", "tool"}:
+                kept_author.append(message)
+                continue
+            provenance = provenance_from_message(message)
+            call_id = str(
+                message.get("tool_call_id")
+                or (provenance.get("tool_call_id") if isinstance(provenance, Mapping) else "")
+                or ""
+            )
+            if call_id and call_id in stale_source_call_ids:
+                kept_author.append(_neutral_history_result(message, reason="来源版本已变化"))
+                actions.append({"kind": "history_withheld", "index": index, "reason": "历史来源版本已变化"})
+                continue
+            payloads = _history_payloads_of(message)
+            identity_ids = [ident for payload in payloads for ident in _identity_ids(payload)]
+            bare_types = store.record_types_for_ids(identity_ids) if identity_ids else {}
+            if note_index is None:
+                note_index = {
+                    str(path).replace("\\", "/"): str(ch_id)
+                    for path, ch_id in store.chapter_id_by_note_path().items()
+                }
+            records = _message_records(message, note_index=note_index, bare_types=bare_types)
+            if isinstance(provenance, Mapping):
+                identity = provenance.get("source_identity")
+                if isinstance(identity, Mapping):
+                    refs = identity.get("records")
+                    if isinstance(refs, list):
+                        records.extend(
+                            (str(row.get("record_type") or ""), str(row.get("record_id") or ""))
+                            for row in refs
+                            if isinstance(row, Mapping)
+                        )
+            records = list(dict.fromkeys(records))
+            if records:
+                try:
+                    verdicts = store.filter_records_for_scope(
+                        _judgeable(store, records),
+                        viewer_entity_id=None,
+                    )
+                except StoryStateError:
+                    kept_author.append(_neutral_history_result(message))
+                    actions.append({"kind": "history_withheld", "index": index, "reason": "历史来源无法重判"})
+                    continue
+                blocked = [
+                    row
+                    for row in verdicts["excluded"]
+                    if "visibility" in str(row.get("reason") or "")
+                ]
+                if blocked:
+                    reason = "；".join(
+                        dict.fromkeys(str(row.get("reason") or "") for row in blocked if row.get("reason"))
+                    ) or "visibility is private"
+                    kept_author.append(_neutral_history_result(message, reason=reason))
+                    actions.append(
+                        {
+                            "kind": "history_withheld",
+                            "index": index,
+                            "tool_name": str(message.get("tool_name") or ""),
+                            "records": [f"{row['record_type']}:{row['record_id']}" for row in blocked],
+                            "reason": reason,
+                        }
+                    )
+                    continue
+            kept_author.append(message)
+        return kept_author, actions
     kept: list[dict[str, Any]] = []
     position = story_position_id or None
     reader_position = reader_position_id or position

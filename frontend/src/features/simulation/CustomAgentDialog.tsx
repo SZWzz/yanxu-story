@@ -327,7 +327,7 @@ export function CustomAgentDialog({
       max_output_tokens: parsedMaxOut,
       temperature: temperature.trim() ? Math.max(0, Math.min(2, Number(temperature))) : null,
       top_p: topP.trim() ? Math.max(0.05, Math.min(1, Number(topP))) : null,
-      timeout_seconds: timeoutSeconds.trim() ? Math.max(5, Math.min(120, Number(timeoutSeconds))) : null,
+      timeout_seconds: timeoutSeconds.trim() ? Math.max(5, Math.min(300, Number(timeoutSeconds))) : null,
       max_retries: Math.max(0, Math.min(3, Number(maxRetries) || 0)),
       fallback_policy: fallbackPolicy,
       fallback_models: fallbackPolicy === 'chain' ? fallbackModels.filter((f) => f.provider && f.model) : [],
@@ -349,7 +349,7 @@ export function CustomAgentDialog({
       group_policy: groupPolicy,
       approval_mode: approvalMode,
       allowed_tools: allowedTools,
-      max_requests: Math.max(1, Math.min(64, Number(maxRequests) || 8)),
+      max_requests: Math.max(1, Math.min(128, Number(maxRequests) || 32)),
       max_output_tokens: parsedMaxOut,
       max_consecutive_turns: Math.max(1, Math.min(16, Number(maxConsecutiveTurns) || 3)),
       run_deadline_seconds: parsedDeadline,
@@ -1121,14 +1121,14 @@ export function CustomAgentDialog({
             <div className="flex flex-col gap-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="flex flex-col gap-1">
-                  <span className="text-meta font-medium text-ink-2">单场请求上限（1–64）</span>
+                  <span className="text-meta font-medium text-ink-2">单场请求上限（1–128）</span>
                   <input
                     aria-label="单场请求上限"
                     type="number"
                     min={1}
-                    max={64}
+                    max={128}
                     value={maxRequests}
-                    onChange={(e) => setMaxRequests(Math.max(1, Math.min(64, Number(e.target.value) || 8)))}
+                    onChange={(e) => setMaxRequests(Math.max(1, Math.min(128, Number(e.target.value) || 32)))}
                     className="h-9 rounded-control border border-line bg-field px-3 font-mono text-ui text-ink"
                   />
                 </label>

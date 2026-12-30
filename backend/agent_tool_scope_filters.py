@@ -658,8 +658,12 @@ def _scope_filter_tree(
                 continue
             taken, kept_value, inner = _filter_record_id_refs(ctx, active, key, value, ids)
             if taken:
-                out[key] = kept_value
                 inner_withheld.extend(inner)
+                cleaned_value, nested_inner = _scope_filter_tree(
+                    ctx, active, kept_value, ids, judge_rows=judge_rows
+                )
+                out[key] = cleaned_value
+                inner_withheld.extend(nested_inner)
                 continue
             cleaned, inner = _scope_filter_tree(ctx, active, value, ids, judge_rows=judge_rows)
             out[key] = cleaned
@@ -727,9 +731,10 @@ def _filter_embedded_json(
             return node, []
         inner_cleaned, _inner_withheld = _filter_embedded_json(ctx, active, parsed)
         filtered, withheld = _scope_filter_tree(ctx, active, inner_cleaned)
-        if not withheld:
+        all_withheld = _unique_withheld([*_inner_withheld, *withheld])
+        if not all_withheld:
             return node, []
-        return json.dumps(filtered, ensure_ascii=False, default=str, separators=(",", ":")), withheld
+        return json.dumps(filtered, ensure_ascii=False, default=str, separators=(",", ":")), all_withheld
     if isinstance(node, Mapping):
         out: dict[str, Any] = {}
         found: list[dict[str, Any]] = []

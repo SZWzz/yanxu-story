@@ -11,7 +11,7 @@ import { Button } from '../../components/ui/Button';
 import { fetchProviderModels, fetchProviderOptions, type ModelMetadata, type ProviderOption } from '../../services/retrieval';
 import { TEST_LABEL, useSettingsStore, type ModelSettings } from '../../state/settings';
 import { SharedProviderPool } from '../providers/SharedProviderPool';
-import { notifySimulationsChanged } from '../../services/simulations';
+import { notifySimulationsChanged, type ProviderPoolItem } from '../../services/simulations';
 
 type ReasoningEffortOption = { value: string; label?: string };
 
@@ -155,6 +155,12 @@ export function SettingsPanel({
   const [draft, setDraft] = useState({ provider: '', baseUrl: '', model: '', apiKey: '', reasoningEffort: '' });
   const [draftLoaded, setDraftLoaded] = useState(false);
   const previousSettingsRef = useRef<ModelSettings | null>(null);
+  const [poolProviders, setPoolProviders] = useState<ProviderPoolItem[]>([]);
+  const [poolDirty, setPoolDirty] = useState(false);
+  const [fastProvider, setFastProvider] = useState('');
+  const [fastModel, setFastModel] = useState('');
+  const [fastNotice, setFastNotice] = useState<string | null>(null);
+  const previousFastRef = useRef<{ provider: string; model: string } | null>(null);
   const [contextWindowOverride, setContextWindowOverride] = useState('');
   const [providerCatalog, setProviderCatalog] = useState<{
     kind: 'loading' | 'ready' | 'failed'; providers: ProviderOption[]; message: string;
@@ -458,21 +464,131 @@ export function SettingsPanel({
     }
   };
 
+  useEffect(() => {
+    if (!settings) return;
+    const nextSavedFast = {
+      provider: settings.subagentFastProvider ?? '',
+      model: settings.subagentFastModel ?? '',
+    };
+    const prevFast = previousFastRef.current;
+    previousFastRef.current = nextSavedFast;
+    setFastProvider((current) => (!prevFast || current === prevFast.provider ? nextSavedFast.provider : current));
+    setFastModel((current) => (!prevFast || current === prevFast.model ? nextSavedFast.model : current));
+  }, [settings]);
+
+  const savedFastProvider = settings?.subagentFastProvider ?? '';
+  const savedFastModel = settings?.subagentFastModel ?? '';
+  const fastDirty = !setupOnly && Boolean(settings) && (
+    fastProvider.trim() !== savedFastProvider
+    || fastModel.trim() !== savedFastModel
+  );
+  useEffect(() => {
+    if (setupOnly) return;
+    onDirtyChange?.(poolDirty || fastDirty);
+  }, [setupOnly, poolDirty, fastDirty, onDirtyChange]);
+  useEffect(() => {
+    if (setupOnly || discardToken === undefined) return;
+    setFastProvider(savedFastProvider);
+    setFastModel(savedFastModel);
+    setFastNotice(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [discardToken, setupOnly]);
+
+  const submitFastSubagent = async () => {
+    setFastNotice(null);
+    const outcome = await save({
+      subagentFastProvider: fastProvider.trim(),
+      subagentFastModel: fastModel.trim(),
+    });
+    if (outcome === 'ok') {
+      setFastNotice('已保存快速子代理设置。');
+      return;
+    }
+    setFastNotice(useSettingsStore.getState().notice || '保存快速子代理设置失败。');
+  };
+
   if (!setupOnly) {
+    const enabledPoolProviders = poolProviders.filter((item) => !item.disabled);
+    const hasCurrentFastProvider = fastProvider !== ''
+      && enabledPoolProviders.some((item) => item.id === fastProvider);
     return (
       <section
         aria-label="模型与连接设置"
         ref={ref}
-        className="flex w-full flex-col text-ui"
+        className="flex w-full flex-col gap-4 text-ui"
         data-testid="settings-panel"
       >
         <SharedProviderPool
           projectId={projectId}
           allowSetGlobalDefault
-          onDirtyChange={onDirtyChange}
+          onProvidersUpdated={setPoolProviders}
+          onDirtyChange={setPoolDirty}
           discardToken={discardToken}
           onOpenAgents={onOpenAgents}
         />
+        <div
+          className="rounded-card border border-line bg-surface p-4"
+          data-testid="fast-subagent-settings"
+        >
+          <h3 className="text-ui font-semibold text-ink">快速子代理模型（可选）</h3>
+          <p className="mt-1 text-meta text-ink-3">
+            供快速档位子代理使用；留空则跟随主模型并仅关闭深度推理。
+          </p>
+          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-meta font-medium text-ink-2">供应商</span>
+              <select
+                aria-label="快速子代理供应商"
+                value={fastProvider}
+                onChange={(event) => {
+                  setFastProvider(event.target.value);
+                  setFastNotice(null);
+                }}
+                className="h-9 rounded-control border border-line-strong bg-field px-3 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <option value="">跟随主模型（仅关闭深度推理）</option>
+                {!hasCurrentFastProvider && fastProvider ? (
+                  <option value={fastProvider}>{fastProvider}（当前）</option>
+                ) : null}
+                {enabledPoolProviders.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}（{item.id}）
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-meta font-medium text-ink-2">模型名称（可选）</span>
+              <input
+                aria-label="快速子代理模型名称"
+                value={fastModel}
+                onChange={(event) => {
+                  setFastModel(event.target.value);
+                  setFastNotice(null);
+                }}
+                placeholder="留空则使用所选供应商默认模型"
+                className="h-9 rounded-control border border-line-strong bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              />
+            </label>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            {fastNotice ? (
+              <span role="status" className="text-meta text-ink-2">
+                {fastNotice}
+              </span>
+            ) : (
+              <span />
+            )}
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={saving || !fastDirty}
+              onClick={() => void submitFastSubagent()}
+            >
+              {saving ? '保存中…' : '保存快速子代理设置'}
+            </Button>
+          </div>
+        </div>
       </section>
     );
   }

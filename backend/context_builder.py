@@ -838,6 +838,7 @@ def collect_context_candidates(
     include_agent_working_memory_candidates: bool = False,
     agent_memory_sources_override: list[dict[str, Any]] | None = None,
     provider_session_id: str = "",
+    allow_agentic_rag: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """发现候选资料 —— **只有一个所有者**。
 
@@ -856,6 +857,7 @@ def collect_context_candidates(
         limit=100,
         include_story_data=False,
         provider_session_id=provider_session_id,
+        allow_agentic_rag=allow_agentic_rag,
     )
 
     candidates: list[dict[str, Any]] = []
@@ -1235,6 +1237,7 @@ def build_context(
     include_agent_working_memory_candidates: bool = False,
     agent_memory_sources_override: list[dict[str, Any]] | None = None,
     provider_session_id: str = "",
+    allow_agentic_rag: bool = True,
 ) -> dict[str, Any]:
     """Build a bounded, traceable and author-reviewable ContextBundle."""
 
@@ -1303,6 +1306,7 @@ def build_context(
         agent_memory_sources_sink=agent_memory_sources,
         agent_memory_source_count_sink=agent_memory_source_count,
         provider_session_id=provider_session_id,
+        allow_agentic_rag=allow_agentic_rag,
     )
     rag_context = artifact.get("retrieval_source") or {}
 

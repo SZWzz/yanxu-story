@@ -6,4 +6,7 @@
 STORY_SCHEMA_VERSION = 13
 #: 33：项目级 MCP grant 表（`agent_v2_mcp_bindings`，YMC01）。纯增量表，不改既有列。
 AGENT_MCP_BINDING_SCHEMA_VERSION = 33
-AGENT_SCHEMA_VERSION = 33
+#: 34：会话级智能体团队协作状态（`team_collaboration_enabled`/`team_collaboration_source`）
+#: 并下线 8 张历史多目标任务表（`agent_v2_task*`）。
+AGENT_TEAM_COLLABORATION_SCHEMA_VERSION = 34
+AGENT_SCHEMA_VERSION = 34

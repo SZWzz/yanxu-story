@@ -158,6 +158,19 @@ TOOL_OUTPUT_MAX_CHARS = 18_000
 _VIEW_OVERHEAD_CHARS = 600
 
 
+def scaled_tool_output_limits(context_window: int | None = None) -> tuple[int, int, int]:
+    """按模型窗口动态放大工具输出卸载阈值与保留量；未知或 <=64K 保持作者选定的 C4 默认值。"""
+
+    if not isinstance(context_window, int) or isinstance(context_window, bool) or context_window <= 64_000:
+        return (TOOL_OUTPUT_HEAD_CHARS, TOOL_OUTPUT_TAIL_CHARS, TOOL_OUTPUT_MAX_CHARS)
+    factor = min(4.0, max(1.0, context_window / 64_000))
+    return (
+        int(TOOL_OUTPUT_HEAD_CHARS * factor),
+        int(TOOL_OUTPUT_TAIL_CHARS * factor),
+        int(TOOL_OUTPUT_MAX_CHARS * factor),
+    )
+
+
 def bounded_view_for_result(
     content: str,
     *,
@@ -168,12 +181,14 @@ def bounded_view_for_result(
     tool_name: str,
     result_cap: int,
     child: Mapping[str, Any] | None = None,
+    context_window: int | None = None,
 ) -> Any:
-    """按这个工具**自己的**上限缩放保留量，再生成包的视图；放不下就抛 `ContractError`。
+    """按这个工具**自己的**上限与模型窗口缩放保留量，再生成包的视图；放不下就抛 `ContractError`。
 
     为什么要缩放：宿主的 `max_result_chars` 因工具而异（默认 20,000，待审提案 2,400，
     上下文/规则文档 80,000）。固定用 18,000 去截一个上限 2,400 的工具，视图本身就会越过那道
-    闸门 —— 而被砍掉的是**最后一行引用**，等于原文静默丢失。所以按比例缩，并且**生成后再量一次**。
+    闸门 —— 而被砍掉的是**最后一行引用**，等于原文静默丢失；而在大窗模型 + 大上限工具上，
+    按窗口放大保留量可避免不必要的激进截断。所以按比例缩，并且**生成后再量一次**。
     """
 
     store = AgentToolOutputStore(
@@ -195,9 +210,10 @@ def bounded_view_for_result(
             f"{tool_name}: 这个工具的结果上限只有 {cap} 字符，放不下\"头 + 尾 + 引用\"，"
             "保持宿主原来的截断"
         )
-    scale = min(1.0, allowance / (TOOL_OUTPUT_MAX_CHARS + _VIEW_OVERHEAD_CHARS))
-    head = max(1, int(TOOL_OUTPUT_HEAD_CHARS * scale))
-    tail = max(0, int(TOOL_OUTPUT_TAIL_CHARS * scale))
+    base_head, base_tail, base_max = scaled_tool_output_limits(context_window)
+    scale = min(1.0, allowance / (base_max + _VIEW_OVERHEAD_CHARS))
+    head = max(1, int(base_head * scale))
+    tail = max(0, int(base_tail * scale))
     max_chars = head + tail + 400
     if len(content) <= max_chars:
         raise ContractError(

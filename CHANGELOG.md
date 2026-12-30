@@ -2,9 +2,12 @@
 
 本文件记录用户可见的变化。版本号来自根目录 `VERSION`；标题中的状态与日期为发布记录，尚未发布的功能条目可能继续调整。
 
-## 0.6.4a2（开发中，未发布）
+## 0.6.4a2（预发布，2026-12-30）
 
 ### 新增
+
+- **章节连贯性三阶段闭环（蓝图交接 + 正文结算 + 接缝审稿）**：章节蓝图新增 `continuity`（`entry_state` / `exit_state` / `inherits_from` / `transition_mode` / `transition_note`，向后兼容且不改变旧蓝图 hash），`read_blueprint` 自动附带只读 `predecessor_handoff` 与动态 `continuity_status`，`_draft_freshness` 检测上游改版/结算过期，写作时通过 `chapter_continuity_prompt` 冻结注入；新增 append-only 正文结算表 `story_chapter_settlements`（接入 Story Commit 快照恢复与项目备份对账），按「作者修正结算 > 自动结算 > 上一章蓝图出口」解析承接状态并支持单章/批量补结算与作者修正；新增章界接缝审稿（确定性结构规则 + LLM 章末/章首 800 字四维跳变审稿，显式区分悬念留白与状态丢失），带双端原文证据落入 `story_audits` / `story_findings` 并复用 `story_waivers` 抑制有意跳跃重复告警。
+- **提案对话双保险链接与右侧展开栏定位**：蓝图提案与全部正典/资料提案工具（`stage_*_change`、`stage_story_changeset` 等）统一返回受控 `yanxu://version/proposals?proposal=<id>` 短链并强化模型嵌入指引；前端在对话回答下方确定性渲染提案直达链接条，对话内联链接、底部提案条及工具卡片按钮统一在右侧展开栏打开「版本管理 → 待审提案」并精准高亮蓝图或正典提案（支持正典提案详情预览与直达确认对话），中栏对话不被打断。
 
 - **交付封面与出版信息**：封面选择器按项目 `notes_root` 隔离，新增上传封面（PNG/JPEG/WebP 魔数校验、≤5 MiB、禁符号链接）与项目图片下拉/刷新/清除/缩略图预览；书名、作者、简介、语言、封面持久化到 `story.sqlite3` 并随项目备份恢复，旧 `localStorage` 出版信息自动回填一次。
 - **本地 RAG 运行设置**：持久化 `runtime-settings.json`（HTTPS 镜像源与空闲卸载时间），新增 `PATCH /api/story/local-rag-models/runtime` 与 `POST /api/story/local-rag-models/stop-all`；设置页提供 `huggingface.co` / `hf-mirror.com` 预设、自定义 HTTPS 镜像、空闲卸载时间与「释放全部内存」；空闲态停止 1200ms 轮询，切到高级模型前先内联确认下载与内存需求。
@@ -33,7 +36,7 @@
 
 ### 已知限制
 
-- 桌面安装包仍是未签名 / macOS ad-hoc 签名构建；Windows AppContainer 插件沙箱尚未完成；`0.6.4a2` 为开发中版本，接口、数据形状与界面仍可能变化；真实 Provider 调用需要作者授权，默认测试使用本机 stub。
+- 桌面安装包仍是未签名 / macOS ad-hoc 签名构建；Windows AppContainer 插件沙箱尚未完成；`0.6.4a2` 为预发布版本，接口、数据形状与界面在正式版前仍可能调整；真实 Provider 调用需要作者授权，默认测试使用本机 stub。
 
 ## 0.6.4a1（开发中，未发布）
 

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import { undo, isolateHistory } from '@codemirror/commands';
 import { ChangeSet, Text } from '@codemirror/state';
@@ -643,5 +643,40 @@ describe('中文写作的输入与排版', () => {
       />,
     );
     expect(view.contentDOM.getAttribute('spellcheck')).toBe('true');
+  });
+
+  it('shows a floating selection bubble for non-empty ranges, hides on collapse, and supports Mod-l', () => {
+    const onQuoteSelection = vi.fn();
+    const onRewriteSelection = vi.fn();
+    const { view } = mountEditor({
+      documentId: 'd1',
+      value: '风从江面吹来，灯塔亮起。',
+      onQuoteSelection,
+      onRewriteSelection,
+    });
+
+    expect(screen.queryByTestId('editor-selection-bubble')).toBeNull();
+
+    act(() => view.dispatch({ selection: { anchor: 0, head: 6 } }));
+    expect(screen.getByTestId('editor-selection-bubble')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('bubble-quote-selection'));
+    expect(onQuoteSelection).toHaveBeenCalledWith({ start: 0, end: 6 });
+    expect(screen.queryByTestId('editor-selection-bubble')).toBeNull();
+
+    act(() => view.dispatch({ selection: { anchor: 7, head: 11 } }));
+    fireEvent.click(screen.getByTestId('bubble-rewrite-selection'));
+    expect(onRewriteSelection).toHaveBeenCalledWith({ start: 7, end: 11 });
+    expect(screen.queryByTestId('editor-selection-bubble')).toBeNull();
+
+    act(() => view.dispatch({ selection: { anchor: 0, head: 4 } }));
+    expect(screen.getByTestId('editor-selection-bubble')).toBeTruthy();
+    act(() => view.dispatch({ selection: { anchor: 2 } }));
+    expect(screen.queryByTestId('editor-selection-bubble')).toBeNull();
+
+    act(() => view.dispatch({ selection: { anchor: 0, head: 3 } }));
+    press(view, 'l', { ctrlKey: true });
+    expect(onQuoteSelection).toHaveBeenCalledWith({ start: 0, end: 3 });
+    expect(screen.queryByTestId('editor-selection-bubble')).toBeNull();
   });
 });

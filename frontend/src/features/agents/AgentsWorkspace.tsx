@@ -104,7 +104,7 @@ const FALLBACK_DEFAULT_AGENT: CustomAgent = {
   provider_route: '',
   approval_mode: 'inherit',
   allowed_tools: [],
-  max_requests: 24,
+  max_requests: 64,
   max_output_tokens: null,
   max_consecutive_turns: 3,
   run_deadline_seconds: null,
@@ -1272,9 +1272,9 @@ function BudgetEditor({
         <input
           type="number"
           min={1}
-          max={64}
+          max={128}
           value={req}
-          onChange={(e) => setReq(Math.max(1, Math.min(64, Number(e.target.value) || 8)))}
+          onChange={(e) => setReq(Math.max(1, Math.min(128, Number(e.target.value) || 32)))}
           className="h-9 rounded-control border border-line bg-field px-2 font-mono text-ui text-ink"
         />
       </label>

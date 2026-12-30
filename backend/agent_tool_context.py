@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from functools import partial
-from typing import Any, Callable, Mapping
+import logging
+import time
+from typing import Any, Callable, Mapping, TypeVar
 
 from .agent_tool_contracts import AgentToolContext
 from .agent_tool_schemas import (
@@ -25,6 +27,37 @@ from .context_builder import build_context
 from .knowledge_mount import KnowledgeMount
 from .story_rule_documents import agent_visible_story_rule_content
 from .story_state import StoryStateError
+
+
+logger = logging.getLogger("storyide.agent")
+_SLOW_CONTEXT_BUILD_SECONDS = 3.0
+_T = TypeVar("_T")
+
+
+async def run_in_story_executor(
+    store: Any,
+    fn: Callable[..., _T],
+    /,
+    *args: Any,
+    **kwargs: Any,
+) -> _T:
+    """Run a blocking story-store callable on the default thread pool.
+
+    ``run_in_executor`` intentionally does not copy ``ContextVar`` state from
+    the calling thread so a SQLite connection owned by the event-loop thread
+    (``check_same_thread=True``) never crosses threads. Inside the worker
+    thread, open ``store.connection_scope()`` when available so the blocking
+    work reuses one thread-local connection.
+    """
+
+    def _run() -> _T:
+        connection_scope = getattr(store, "connection_scope", None)
+        if callable(connection_scope):
+            with connection_scope():
+                return fn(*args, **kwargs)
+        return fn(*args, **kwargs)
+
+    return await asyncio.get_running_loop().run_in_executor(None, _run)
 
 
 async def get_current_context(
@@ -87,7 +120,10 @@ async def get_current_context(
         bundle = dict(prepared)
     else:
         build_bundle = build_context_fn or build_context
-        bundle = build_bundle(
+        started = time.monotonic()
+        bundle = await run_in_story_executor(
+            ctx.store,
+            build_bundle,
             ctx.notes_root,
             ctx.store,
             scene=str(ctx.context_snapshot.get("scene") or "chapter_generation"),
@@ -104,6 +140,14 @@ async def get_current_context(
             # 选段进包，而不是拼在包外：交出去的字节必须就是清单与指纹描述的那一份
             editor_selection={"text": selection} if selection else None,
         )
+        elapsed_seconds = time.monotonic() - started
+        if elapsed_seconds >= _SLOW_CONTEXT_BUILD_SECONDS:
+            logger.warning(
+                "slow get_current_context build project_id=%s elapsed_ms=%d scope=%s",
+                ctx.project_id,
+                int(elapsed_seconds * 1000),
+                active["scope"],
+            )
     model_input = str(bundle["model_input"] or "")
     return {
         "project_id": ctx.project_id,
@@ -305,6 +349,23 @@ def _context_bundle(
 
 
 
+async def _context_bundle_async(
+    ctx: AgentToolContext,
+    args: PreviewStoryContextArgs | CreateCardSetArgs | CreateNarrativeRunArgs | CreateSettingRunArgs,
+    *,
+    include_context_options: bool = False,
+    include_agent_working_memory_candidates: bool = True,
+) -> dict[str, Any]:
+    return await run_in_story_executor(
+        ctx.store,
+        _context_bundle,
+        ctx,
+        args,
+        include_context_options=include_context_options,
+        include_agent_working_memory_candidates=include_agent_working_memory_candidates,
+    )
+
+
 async def _search_story(ctx: AgentToolContext, args: SearchStoryArgs) -> dict[str, Any]:
 
     active = _tool_scope(ctx)
@@ -447,4 +508,4 @@ async def _open_story_knowledge(ctx: AgentToolContext, args: OpenStoryKnowledgeA
 
 async def _preview_story_context(ctx: AgentToolContext, args: PreviewStoryContextArgs) -> dict[str, Any]:
 
-    return _bounded(_context_bundle(ctx, args), 32_000)
+    return _bounded(await _context_bundle_async(ctx, args), 32_000)

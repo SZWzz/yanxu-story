@@ -83,6 +83,9 @@ def read_blueprint(context: AgentToolContext, args: Any) -> Mapping[str, Any]:
             "book_revision_id": target["book_revision_id"],
         },
     }
+    if scope_key.startswith("chapter:"):
+        result["predecessor_handoff"] = current.get("predecessor_handoff")
+        result["continuity_status"] = current.get("continuity_status")
     link = blueprint_link(scope_key)
     if link is not None:
         result["link"] = link

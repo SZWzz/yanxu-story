@@ -21,11 +21,20 @@ from .tools import core_tools
 
 __all__ = [
     "EXTENSIONS",
+    "HOST_MANAGED_EXTERNAL_CATEGORIES",
     "extension_of",
     "tool_names_for",
     "core_tools_for",
     "base_only",
 ]
+
+
+# 外部扩展（插件工具与 MCP 外部工具）不由 core `EXTENSIONS` 开关表管理；
+# 其可见性由插件启停开关、MCP 项目 grant 与自定义智能体 `allowed_tools` 统一控制。
+HOST_MANAGED_EXTERNAL_CATEGORIES: frozenset[str] = frozenset({
+    "plugin",
+    "mcp.external",
+})
 
 
 @dataclass(frozen=True)

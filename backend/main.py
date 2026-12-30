@@ -1731,12 +1731,13 @@ async def _start_story_agents() -> None:
 def _ensure_startup_backup(runtime: AppRuntime) -> None:
     """启动时补一次过期备份；失败只记日志，不让应用起不来。"""
 
-    from .story_backup import ensure_fresh_backup
+    from .story_backup import ensure_fresh_backup, storage_backup_limits
     from .story_state import StoryStateStore
 
     notes_root = Path(runtime.config["storage"]["notes_dir"]).expanduser().resolve()
     store = StoryStateStore(notes_root, project_id=runtime.project_id)
-    created = ensure_fresh_backup(store, notes_root)
+    keep, max_bytes = storage_backup_limits(runtime.config)
+    created = ensure_fresh_backup(store, notes_root, keep=keep, max_total_bytes=max_bytes)
     if created:
         logger.info("Startup backup created under %s", notes_root / ".storyide" / "backups")
 

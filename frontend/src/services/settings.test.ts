@@ -162,4 +162,42 @@ describe('provider settings client', () => {
     const result = await fetchModelSettings('alpha');
     expect(result).toEqual({ kind: 'failed', detail: 'settings store offline' });
   });
+
+  it('maps optional fast subagent provider and model between camelCase and snake_case', async () => {
+    respond(200, {
+      ...DTO,
+      subagent_fast_provider: 'deepseek',
+      subagent_fast_model: 'deepseek-chat',
+    });
+    const fetched = await fetchModelSettings('alpha');
+    expect(fetched.kind).toBe('ok');
+    if (fetched.kind === 'ok') {
+      expect(fetched.settings.subagentFastProvider).toBe('deepseek');
+      expect(fetched.settings.subagentFastModel).toBe('deepseek-chat');
+    }
+
+    respond(200, {
+      ...DTO,
+      subagent_fast_provider: 'qwen',
+      subagent_fast_model: 'qwen-turbo',
+    });
+    await saveModelSettings('alpha', {
+      subagentFastProvider: 'qwen',
+      subagentFastModel: 'qwen-turbo',
+    });
+    expect(calls[1].body).toEqual({
+      subagent_fast_provider: 'qwen',
+      subagent_fast_model: 'qwen-turbo',
+    });
+
+    respond(200, { ...DTO, subagent_fast_provider: '', subagent_fast_model: '' });
+    await saveModelSettings('alpha', {
+      subagentFastProvider: '',
+      subagentFastModel: '',
+    });
+    expect(calls[2].body).toEqual({
+      subagent_fast_provider: '',
+      subagent_fast_model: '',
+    });
+  });
 });

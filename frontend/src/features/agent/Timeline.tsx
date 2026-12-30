@@ -9,7 +9,7 @@ import type { AppLinkTarget } from '../../domain/appLinks';
 import { fetchTurnOperations } from '../../services/agent';
 import type { AgentOperationRow } from '../../services/agent';
 import { ArtifactList } from './Artifacts';
-import { CHILD_WAIT_NOTE, ChildRuns, waitingHeading } from './ChildRuns';
+import { childRunStatusLabel, ChildRuns, waitingHeading } from './ChildRuns';
 import { ChapterReviewReport } from './ChapterReviewReport';
 import {
   answerSources,
@@ -18,6 +18,7 @@ import {
   runningActivityLabel,
   toolDisplayLabel,
 } from './timeline/eventProjection';
+import { extractTurnProposalLinks } from './timeline/proposalLinks';
 import {
   AgentActivity,
   completedRunDurationMs,
@@ -27,15 +28,19 @@ import {
   taskStartAt,
   turnTokenUsageLabel,
 } from './timeline/ExecutionActivity';
-import { ToolCallChips } from './timeline/ToolCalls';
+import { ExecutionProcessGroup, groupTranscriptParts } from './timeline/ExecutionProcessGroup';
 import { ApprovalItem } from './timeline/ApprovalCard';
 import { APPROVAL_ACTION_LABELS } from './timeline/argLine';
 import { UnknownRecovery } from './timeline/UnknownRecovery';
+import { TurnOutcomeCard } from './timeline/TurnOutcomeCard';
 import { AnswerBody, AnswerFooter } from './timeline/AnswerCard';
-import { classifyTurnFailure, formatTurnFailureMessage, isProviderConfigFailure } from './timeline/errorClassification';
+import { isProviderConfigFailure } from './timeline/errorClassification';
 import { requestCompressionDialog } from './composerCompressionRequest';
 import { triggerAgentStreamReconnect } from './useAgentStream';
+import { extractTurnQuotedPassages, UserMessageQuotes } from './UserMessageQuotes';
+import type { QuotedPassage } from '../../state/quotedPassages';
 import { Button } from '../../components/ui/Button';
+import { InlineNotice } from '../../components/ui/InlineNotice';
 import { cn } from '../../lib/utils';
 
 /**
@@ -47,10 +52,6 @@ import { cn } from '../../lib/utils';
 /** 失败卡的可行动作：模型没配好时"再试一次"解决不了问题（UI-08）。 */
 export function isProviderRecoveryFailure(code: string | null | undefined): boolean {
   return isProviderConfigFailure(code);
-}
-
-function isConflictFailure(code: string | null | undefined): boolean {
-  return classifyTurnFailure(code) === 'conflict';
 }
 
 export function Timeline({
@@ -72,7 +73,7 @@ export function Timeline({
   hideDiagnosticsTrigger?: boolean;
   /** 就近「配置模型」：不取消已写的要求，也不重发。 */
   onOpenSettings?: () => void;
-  onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint') => void;
+  onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint', proposalsView?: 'proposals' | 'workflows', proposalId?: string | null) => void;
   onOpenNarrativeTarget?: (target: 'threads' | 'book-blueprint') => void;
   onOpenDocument?: (path: string) => void;
   onOpenAppLink?: (target: AppLinkTarget) => void;
@@ -101,6 +102,7 @@ export function Timeline({
       prompt: pendingRequest.content,
       submittedAt: pendingRequest.submittedAt ?? null,
       status: submissionStatusOfSession === 'outcome_unknown' || !active ? 'checking' as const : 'running' as const,
+      context: pendingRequest.context,
     };
   }, [optimisticMessage, pendingRequest, sessionId, submissionStatusOfSession, submittingSession]);
   const submittedAtByTurn = useAgentStore((state) => state.submittedAtByTurn);
@@ -178,7 +180,7 @@ export function Timeline({
           className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1 pb-2"
           aria-label="任务记录"
         >
-          <PendingMessageRow message={pendingMessage} />
+          <PendingMessageRow message={pendingMessage} onOpenDocument={onOpenDocument} />
         </ol>
       );
     }
@@ -187,6 +189,7 @@ export function Timeline({
 
   const status = streamStatus(stream.projection);
   const statusText = streamLabel(stream.status, status);
+  const hideStatusVisually = stream.status === 'live' || stream.status === 'connecting';
   const turns = stream.projection.order.map((id) => stream.projection.turns[id]);
   const activeWaitingTurnId = turns.find((turn) => turn.outcome === 'waiting')?.turnId ?? null;
   const reviewRefreshKey = turns.map((turn) => `${turn.turnId}:${turn.outcome}`).join('|') || 'empty';
@@ -206,33 +209,60 @@ export function Timeline({
           <span
             data-testid="stream-status"
             className={cn(
-              statusTone(stream.status),
-              statusText === '已连接' && 'sr-only',
+              hideStatusVisually
+                ? cn(statusTone(stream.status), 'sr-only')
+                : cn(
+                    'inline-flex items-center gap-2 rounded-full border px-2.5 py-0.5 font-medium',
+                    stream.status === 'failed' || stream.status === 'unauthorized'
+                      ? 'border-red/25 bg-red-tint/60 text-red'
+                      : 'border-orange/25 bg-orange-tint/60 text-orange',
+                  ),
             )}
           >
+            {!hideStatusVisually ? (
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'size-1.5 shrink-0 rounded-full',
+                  stream.status === 'failed' || stream.status === 'unauthorized'
+                    ? 'bg-red'
+                    : 'bg-orange animate-pulse',
+                )}
+              />
+            ) : null}
             {statusText}
           </span>
         ) : null}
         {stream.status === 'retry' || stream.status === 'failed' ? (
           <Button
             size="xs"
-            variant="quiet"
+            variant="secondary"
             onClick={() => triggerAgentStreamReconnect(projectId, sessionId)}
           >
             立即重连
           </Button>
         ) : null}
         {stream.projection.missingFrom !== null && (
-          <span role="status" className="text-orange">
+          <span
+            role="status"
+            className="inline-flex items-center rounded-chip border border-orange/25 bg-orange-tint/55 px-2 py-0.5 text-orange"
+          >
             第 {stream.projection.missingFrom}–{stream.projection.missingTo} 条事件缺失，正在从持久记录补齐
           </span>
         )}
         {stream.projection.historyTruncated ? (
-          <span role="status" className="text-orange">
+          <span
+            role="status"
+            className="inline-flex items-center rounded-chip border border-orange/25 bg-orange-tint/55 px-2 py-0.5 text-orange"
+          >
             历史过程记录未完整恢复，可展开技术诊断查看。
           </span>
         ) : null}
-        {session?.chapter_id ? <span>章节 {session.chapter_id}</span> : null}
+        {session?.chapter_id ? (
+          <span className="inline-flex items-center rounded-chip bg-inset px-2 py-0.5 text-ink-2">
+            章节 {session.chapter_id}
+          </span>
+        ) : null}
         {!hideDiagnosticsTrigger ? (
           <Button
             size="xs"
@@ -247,16 +277,30 @@ export function Timeline({
       </div>
 
       {diagnosticsOpen ? (
-        <div id={diagnosticsId} data-testid="stream-diagnostics" className="rounded-control bg-inset px-2 py-1 font-mono text-meta text-ink-2">
-          游标 #{stream.projection.lastSequence} · {stream.projection.events.length} 条事件 ·{' '}
-          {turns.length} 个回合 · 项目 {projectId} · 任务 {sessionId}
+        <div
+          id={diagnosticsId}
+          data-testid="stream-diagnostics"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line-soft bg-inset px-3 py-2 font-mono text-meta text-ink-2 tabular-nums"
+        >
+          <span className="min-w-0 break-all">
+            游标 #{stream.projection.lastSequence} · {stream.projection.events.length} 条事件 ·{' '}
+            {turns.length} 个回合 · 项目 {projectId} · 任务 {sessionId}
+          </span>
+          <button
+            type="button"
+            aria-label="收起技术诊断"
+            onClick={() => setDiagnosticsOpen(false)}
+            className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            ×
+          </button>
         </div>
       ) : null}
 
       {detail ? (
-        <p role="alert" className="rounded-control border border-red/40 bg-red-tint px-2 py-1 text-ui text-red">
+        <InlineNotice tone="error" role="alert">
           {detail}
-        </p>
+        </InlineNotice>
       ) : null}
 
       <div className="relative flex min-h-0 flex-1 flex-col">
@@ -268,13 +312,30 @@ export function Timeline({
             shouldAutoFollow.current = atBottom;
             setAwayFromBottom(!atBottom);
           }}
-          className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1 pb-2"
+          className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto py-1 pr-1 pb-3"
           aria-label="任务记录"
         >
           {turns.length === 0 && !pendingMessage ? (
-            <li className="my-auto flex flex-col items-center justify-center gap-2 py-8 text-center">
-              <p className="text-ui text-ink-2">这个任务还没有开始。在下面写下你想要的。</p>
-              <p className="text-meta text-ink-3">输入 @ 可引用角色、设定与章节，输入 / 可切换创作任务模式</p>
+            <li className="my-auto flex flex-col items-center justify-center gap-3 py-10 text-center">
+              <span
+                aria-hidden="true"
+                className="flex size-10 items-center justify-center rounded-card border border-line-soft bg-inset text-ink-3"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 20h9" />
+                  <path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                </svg>
+              </span>
+              <div className="flex flex-col gap-1">
+                <p className="text-ui font-medium text-ink-2">这个任务还没有开始。在下面写下你想要的。</p>
+                <p className="flex flex-wrap items-center justify-center gap-1 text-meta text-ink-3">
+                  <span>输入</span>
+                  <kbd className="rounded-chip border border-line-soft bg-inset px-1.5 py-0.5 font-mono text-meta text-ink-2">@</kbd>
+                  <span>可引用角色、设定与章节，输入</span>
+                  <kbd className="rounded-chip border border-line-soft bg-inset px-1.5 py-0.5 font-mono text-meta text-ink-2">/</kbd>
+                  <span>可切换创作任务模式</span>
+                </p>
+              </div>
             </li>
           ) : (
             <>
@@ -295,7 +356,7 @@ export function Timeline({
                   onOpenAppLink={onOpenAppLink}
                 />
               ))}
-              {pendingMessage ? <PendingMessageRow key={pendingMessage.id} message={pendingMessage} /> : null}
+              {pendingMessage ? <PendingMessageRow key={pendingMessage.id} message={pendingMessage} onOpenDocument={onOpenDocument} /> : null}
             </>
           )}
           {session?.chapter_id ? (
@@ -361,7 +422,7 @@ const TurnRow = memo(function TurnRow({
   approvalHost: HTMLDivElement | null;
   events: AgentEventPayload[];
   onOpenSettings?: () => void;
-  onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint') => void;
+  onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint', proposalsView?: 'proposals' | 'workflows', proposalId?: string | null) => void;
   onOpenNarrativeTarget?: (target: 'threads' | 'book-blueprint') => void;
   onOpenDocument?: (path: string) => void;
   onOpenAppLink?: (target: AppLinkTarget) => void;
@@ -406,7 +467,12 @@ const TurnRow = memo(function TurnRow({
     () => projectTurnTranscript(events, turn),
     [events, turn.assistantText, turn.answerFinal, turn.outcome],
   );
+  const renderItems = useMemo(() => groupTranscriptParts(transcript), [transcript]);
   const thoughtCount = transcript.filter(part => part.kind === 'thinking').length;
+  const hasProcessGroup = renderItems.some(item => item.kind === 'process');
+  const nonAnswerGroupCount = renderItems.filter(item => item.kind !== 'answer').length;
+  const turnCalls = useMemo(() => executionCalls(events), [events]);
+  const proposalLinks = useMemo(() => extractTurnProposalLinks(turnCalls), [turnCalls]);
 
   async function requestRetry() {
     const result = await retry(projectId, sessionId, turn.turnId);
@@ -465,10 +531,27 @@ const TurnRow = memo(function TurnRow({
     }
   };
 
+  const isSubagentWakeup = turn.context?.trigger === 'subagent_wakeup';
+  const turnQuotes = useMemo(
+    () => (isSubagentWakeup ? [] : extractTurnQuotedPassages(turn.context)),
+    [isSubagentWakeup, turn.context],
+  );
+
   return (
     <li className="flex flex-col gap-2" data-turn={turn.turnId} data-outcome={turn.outcome}>
-      {turn.prompt ? (
-        <p className="max-w-[var(--answer-max)] self-end rounded-card bg-accent-tint px-4 py-3 text-body whitespace-pre-wrap break-words text-ink">
+      {isSubagentWakeup ? (
+        <SubagentWakeupBanner context={turn.context ?? {}} prompt={turn.prompt} />
+      ) : turnQuotes.length > 0 ? (
+        <div className="flex flex-col items-end gap-1">
+          <UserMessageQuotes quotes={turnQuotes} onOpenDocument={onOpenDocument} />
+          {turn.prompt ? (
+            <p className="max-w-[min(var(--answer-max),88%)] self-end rounded-card border border-accent-ring/35 bg-accent-tint/85 px-4 py-3 text-body whitespace-pre-wrap break-words text-ink">
+              {turn.prompt}
+            </p>
+          ) : null}
+        </div>
+      ) : turn.prompt ? (
+        <p className="max-w-[min(var(--answer-max),88%)] self-end rounded-card border border-accent-ring/35 bg-accent-tint/85 px-4 py-3 text-body whitespace-pre-wrap break-words text-ink">
           {turn.prompt}
         </p>
       ) : null}
@@ -477,30 +560,37 @@ const TurnRow = memo(function TurnRow({
         <AgentActivity startedAt={startedAt} label={runningActivityLabel(events)} />
       ) : null}
 
-      {thoughtCount === 0 ? <ExecutionLog events={events} running={running} outcome={turn.outcome} /> : null}
+      {thoughtCount === 0 && !hasProcessGroup ? <ExecutionLog events={events} running={running} outcome={turn.outcome} /> : null}
       <div data-testid="turn-transcript" className="flex w-full flex-col gap-3">
-        {transcript.map((part, index) => (
-          <div key={part.key} data-transcript-kind={part.kind} className="min-w-0">
-            {part.kind === 'thinking' ? (
+        {renderItems.map((item) => (
+          <div key={item.key} data-transcript-kind={item.kind} className="min-w-0">
+            {item.kind === 'thinking' ? (
               <ExecutionLog
-                events={part.events}
-                durationEvents={thoughtCount === 1 ? events : undefined}
-                running={running && !part.closed}
-                outcome={part.closed && index < transcript.length - 1 ? 'succeeded' : turn.outcome}
+                events={item.part.events}
+                durationEvents={nonAnswerGroupCount === 1 ? events : undefined}
+                running={running && !item.part.closed}
+                outcome={item.part.closed && item.partIndex < transcript.length - 1 ? 'succeeded' : turn.outcome}
               />
-            ) : part.kind === 'tools' ? (
-              <ToolCallChips
-                calls={executionCalls(part.events)}
+            ) : item.kind === 'process' ? (
+              <ExecutionProcessGroup
+                steps={item.steps}
+                callsCount={item.callsCount}
+                thinkingCount={item.thinkingCount}
+                durationEvents={nonAnswerGroupCount === 1 ? events : undefined}
+                running={running && !item.closed}
+                outcome={turn.outcome}
+                isLast={item.isLast}
                 childRuns={turn.childRuns}
                 onOpenVersion={onOpenVersion}
                 onOpenNarrativeTarget={onOpenNarrativeTarget}
+                onOpenAppLink={onOpenAppLink}
               />
             ) : (
               <div className="max-w-[var(--answer-max)]">
                 <AnswerBody
                   projectId={projectId}
-                  text={part.text}
-                  streaming={running && !part.closed}
+                  text={item.part.text}
+                  streaming={running && !item.part.closed}
                   onOpenDocument={onOpenDocument}
                   onOpenAppLink={onOpenAppLink}
                 />
@@ -509,6 +599,27 @@ const TurnRow = memo(function TurnRow({
           </div>
         ))}
       </div>
+      {proposalLinks.length > 0 ? (
+        <div
+          data-testid="turn-proposal-links"
+          aria-label="本轮已暂存提案"
+          className="flex max-w-[var(--answer-max)] flex-wrap items-center gap-2 px-1"
+        >
+          {proposalLinks.map((item) => (
+            <button
+              key={item.proposalId}
+              type="button"
+              onClick={() => {
+                if (onOpenAppLink) onOpenAppLink(item.target);
+                else onOpenVersion?.('proposals', 'proposals', item.proposalId);
+              }}
+              className="inline-flex items-center gap-1 rounded-control border border-line bg-surface px-2.5 py-1 text-ui text-accent-ink transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              查看提案 · {item.label} →
+            </button>
+          ))}
+        </div>
+      ) : null}
       {turn.assistantText ? (
         <div className="max-w-[var(--answer-max)]">
           {processedDurationMs !== null ? (
@@ -548,7 +659,7 @@ const TurnRow = memo(function TurnRow({
         </div>
       ) : null}
 
-      {turn.outcome === 'waiting' && approvalHost ? createPortal(
+      {turn.outcome === 'waiting' && approvalHost && !isChildWaitOnly(turn.waiting) ? createPortal(
         <InteractionDetail
           waiting={turn.waiting}
           onAction={resolveItem}
@@ -563,58 +674,24 @@ const TurnRow = memo(function TurnRow({
         <AppliedOperationReview projectId={projectId} sessionId={sessionId} turnId={turn.turnId} />
       ) : null}
 
-      {turn.outcome !== 'running' && turn.outcome !== 'succeeded' ? (
-        <div
-          className={cn(
-            'flex max-w-[var(--answer-max)] min-w-0 flex-wrap items-start gap-2 rounded-card border px-3 py-2 text-ui',
-            turn.outcome === 'failed' || turn.outcome === 'expired'
-              ? 'border-red/30 bg-red-tint/60 text-red'
-              : turn.outcome === 'unknown' || turn.outcome === 'waiting'
-                ? 'border-orange/30 bg-orange-tint/60 text-orange'
-                : 'border-line bg-inset text-ink-2',
-          )}
+      {turn.outcome !== 'running' && turn.outcome !== 'succeeded' && !isChildWaitOnly(turn.waiting) ? (
+        <TurnOutcomeCard
+          projectId={projectId}
+          sessionId={sessionId}
+          turn={turn}
+          finished={finished}
+          retryNeedsReview={retryNeedsReview}
+          onCompressContext={() => requestCompressionDialog(projectId, sessionId)}
+          onOpenSettings={onOpenSettings}
+          onRetry={() => void requestRetry()}
         >
-          <span className="font-medium">{outcomeLabel(turn.outcome)}</span>
-          {(() => {
-            const displayError = formatTurnFailureMessage(turn.errorCode, turn.errorMessage);
-            return displayError ? (
-              <span className="min-w-0 flex-1 basis-40 whitespace-pre-wrap break-words">
-                {displayError}
-              </span>
-            ) : null;
-          })()}
-          {turn.attemptCount > 1 ? <span>第 {turn.attemptCount} 次尝试</span> : null}
-
-          <span className="ml-auto flex items-center gap-1">
-            {classifyTurnFailure(turn.errorCode) === 'context_overflow' ? (
-              <Button size="xs" variant="secondary" onClick={() => requestCompressionDialog(projectId, sessionId)}>
-                压缩上下文
-              </Button>
-            ) : null}
-            {isProviderRecoveryFailure(turn.errorCode) && onOpenSettings ? (
-              <Button size="xs" variant="secondary" onClick={onOpenSettings}>
-                配置模型
-              </Button>
-            ) : null}
-            {finished && turn.outcome !== 'unknown' && !retryNeedsReview && !isConflictFailure(turn.errorCode) ? (
-              <Button size="xs" variant="quiet" onClick={() => void requestRetry()}>
-                重试
-              </Button>
-            ) : null}
-          </span>
-          {turn.errorCode || turn.errorMessage ? <details className="basis-full text-meta text-ink-3">
-            <summary className="w-fit cursor-pointer rounded-control py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">错误诊断</summary>
-            <p className="mt-1 break-words font-mono">{turn.errorCode}</p>
-            {turn.errorMessage && (turn.errorMessage.includes('provider=') || turn.errorMessage.includes('诊断：')) ? <p className="mt-1 whitespace-pre-wrap break-words">{turn.errorMessage}</p> : null}
-          </details> : null}
-        </div>
-      ) : null}
-
-      {/* unknown 不是"失败了再试一次"：那一笔可能已经落地，重试就是第二次写入。
-          RTK §4 写明 outcome_unknown 不得被普通 retry 覆盖，所以这里既不给重试，
-          也不许把它写成成功 —— 出口是服务端那一笔 operation 的账。 */}
-      {turn.outcome === 'unknown' ? (
-        <UnknownRecovery projectId={projectId} sessionId={sessionId} turn={turn} />
+          {/* unknown 不是"失败了再试一次"：那一笔可能已经落地，重试就是第二次写入。
+              RTK §4 写明 outcome_unknown 不得被普通 retry 覆盖，所以这里既不给重试，
+              也不许把它写成成功 —— 出口是服务端那一笔 operation 的账。 */}
+          {turn.outcome === 'unknown' ? (
+            <UnknownRecovery embedded projectId={projectId} sessionId={sessionId} turn={turn} />
+          ) : null}
+        </TurnOutcomeCard>
       ) : null}
 
       <ChildRuns
@@ -628,6 +705,143 @@ const TurnRow = memo(function TurnRow({
     </li>
   );
 });
+
+function SubagentWakeupBanner({
+  context,
+  prompt,
+}: {
+  context: Record<string, unknown>;
+  prompt: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const payloadId = `subagent-wakeup-${useId().replace(/:/g, '')}`;
+  const childRole = typeof context.child_role === 'string' && context.child_role.trim()
+    ? context.child_role.trim()
+    : '';
+  const childRunId = typeof context.child_run_id === 'string' && context.child_run_id.trim()
+    ? context.child_run_id.trim()
+    : '';
+  const childStatus = typeof context.child_status === 'string' && context.child_status.trim()
+    ? context.child_status.trim()
+    : '';
+  const childRunIds = Array.isArray(context.child_run_ids)
+    ? context.child_run_ids
+      .map((item) => (typeof item === 'string' ? item.trim() : ''))
+      .filter((item) => item.length > 0)
+    : [];
+  const childSummaries = Array.isArray(context.child_summaries)
+    ? context.child_summaries
+      .map((entry) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+        const row = entry as Record<string, unknown>;
+        const id = typeof row.child_run_id === 'string' ? row.child_run_id.trim() : '';
+        if (!id) return null;
+        return {
+          child_run_id: id,
+          role: typeof row.role === 'string' && row.role.trim() ? row.role.trim() : '',
+          status: typeof row.status === 'string' && row.status.trim() ? row.status.trim() : '',
+          completion: typeof row.completion === 'string' && row.completion.trim() ? row.completion.trim() : '',
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+    : [];
+  const declaredCount = typeof context.child_count === 'number' && Number.isFinite(context.child_count) && context.child_count > 0
+    ? Math.floor(context.child_count)
+    : 0;
+  const childCount = declaredCount || Math.max(childRunIds.length, childSummaries.length);
+  const isMultiChild = childCount > 1;
+  const summaryItems = childSummaries.length > 0
+    ? childSummaries
+    : childRunIds.map((id) => ({ child_run_id: id, role: '', status: '', completion: '' }));
+  const visibleSummaries = summaryItems.slice(0, 4);
+  const overflowCount = Math.max(0, Math.max(childCount, summaryItems.length) - visibleSummaries.length);
+
+  const dotClass = isMultiChild
+    ? summaryItems.some((item) => item.status === 'running' || item.status === 'planned')
+      ? 'bg-orange'
+      : summaryItems.some((item) => item.status === 'failed' || item.status === 'outcome_unknown')
+        ? 'bg-red'
+        : summaryItems.length > 0 && summaryItems.every((item) => item.status === 'succeeded')
+          ? 'bg-green'
+          : 'bg-ink-3'
+    : childStatus === 'succeeded'
+      ? 'bg-green'
+      : childStatus === 'running' || childStatus === 'planned'
+        ? 'bg-orange'
+        : childStatus === 'failed' || childStatus === 'outcome_unknown'
+          ? 'bg-red'
+          : 'bg-ink-3';
+
+  return (
+    <div
+      data-testid="subagent-wakeup-banner"
+      className="max-w-[var(--answer-max)] rounded-card border border-line-soft bg-inset/70 px-3 py-2 text-meta text-ink-2"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={cn('size-2 shrink-0 rounded-full', dotClass)} aria-hidden />
+        <span className="font-medium text-ink">
+          {isMultiChild ? `子代理回报自动唤醒（${childCount} 个完成）` : '子代理回报自动唤醒'}
+        </span>
+        {isMultiChild ? (
+          <>
+            {visibleSummaries.map((item) => (
+              <span
+                key={item.child_run_id}
+                className="inline-flex items-center gap-1 rounded-chip bg-surface px-1.5 py-0.5 text-meta text-ink-2"
+              >
+                <span className={item.role ? 'font-medium' : 'font-mono'}>
+                  {item.role || item.child_run_id.slice(0, 12)}
+                </span>
+                {item.status ? (
+                  <span className="text-ink-3">{childRunStatusLabel(item.status)}</span>
+                ) : null}
+              </span>
+            ))}
+            {overflowCount > 0 ? (
+              <span className="rounded-chip bg-surface px-1.5 py-0.5 text-meta font-medium text-ink-3">
+                +{overflowCount}
+              </span>
+            ) : null}
+          </>
+        ) : (
+          <>
+            {childRole ? (
+              <span className="rounded-chip bg-surface px-1.5 py-0.5 text-meta font-medium text-ink-2">
+                {childRole}
+              </span>
+            ) : null}
+            {childRunId ? (
+              <span className="font-mono text-ink-3">{childRunId}</span>
+            ) : null}
+            {childStatus ? (
+              <span className="text-ink-3">{childRunStatusLabel(childStatus)}</span>
+            ) : null}
+          </>
+        )}
+        {prompt ? (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={payloadId}
+            onClick={() => setOpen((value) => !value)}
+            className="ml-auto text-meta text-ink-3 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            {open ? '收起详情' : '查看详情'}
+          </button>
+        ) : null}
+      </div>
+      {open && prompt ? (
+        <pre
+          id={payloadId}
+          data-testid="subagent-wakeup-payload"
+          className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-control border border-line-soft bg-surface p-2 text-meta text-ink-2"
+        >
+          {prompt}
+        </pre>
+      ) : null}
+    </div>
+  );
+}
 
 function AppliedOperationReview({
   projectId,
@@ -669,19 +883,29 @@ function AppliedOperationReview({
   return (
     <section
       data-testid="applied-operation-review"
-      className="flex flex-col gap-1 rounded-control bg-orange-tint px-2 py-1.5 text-ui text-ink"
+      className="flex max-w-[var(--answer-max)] flex-col gap-3 rounded-card border border-orange/25 bg-orange-tint/35 px-4 py-3 text-ui text-ink"
     >
-      <p role="status">这个旧回合缺少安全的继续记录。核对已落地的结果后，请新建请求继续。</p>
-      {phase === 'loading' ? <p className="text-ink-2">正在读取已落地内容…</p> : null}
+      <p role="status" className="leading-relaxed text-ink">
+        这个旧回合缺少安全的继续记录。核对已落地的结果后，请新建请求继续。
+      </p>
+      {phase === 'loading' ? <p className="text-meta text-ink-2">正在读取已落地内容…</p> : null}
       {phase === 'failed' ? (
-        <p role="alert" className="text-red">
-          读取已落地内容失败：{error}{' '}
-          <Button size="xs" variant="quiet" onClick={() => void load()}>重新读取</Button>
-        </p>
+        <InlineNotice
+          tone="error"
+          role="alert"
+          compact
+          actions={
+            <Button size="xs" variant="secondary" onClick={() => void load()}>
+              重新读取
+            </Button>
+          }
+        >
+          读取已落地内容失败：{error}
+        </InlineNotice>
       ) : null}
       {phase === 'ready' ? (
         applied.length === 0 ? (
-          <p className="text-ink-2">账本中没有已确认落地的操作。</p>
+          <p className="text-meta text-ink-2">账本中没有已确认落地的操作。</p>
         ) : (
           <ol className="flex flex-col gap-2" aria-label="已落地的操作结果">
             {applied.map((operation) => {
@@ -689,11 +913,27 @@ function AppliedOperationReview({
                 ? operation.result
                 : JSON.stringify(operation.result ?? null, null, 2);
               return (
-                <li key={operation.operation_id} className="flex flex-col gap-1 border-t border-ink/10 pt-1">
-                  <span className="font-medium text-ink">{toolDisplayLabel(operation.tool_name)} · 已落地</span>
-                  {operation.preview?.target ? <span className="break-all">目标：{operation.preview.target}</span> : null}
-                  {operation.preview?.summary ? <span className="text-ink-2">{operation.preview.summary}</span> : null}
-                  {result ? <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-meta">{result.slice(0, 8_000)}{result.length > 8_000 ? '…（已截断）' : ''}</pre> : null}
+                <li
+                  key={operation.operation_id}
+                  className="flex flex-col gap-2 rounded-control border border-line-soft bg-surface/90 p-3"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-ink">{toolDisplayLabel(operation.tool_name)}</span>
+                    <span className="rounded-chip bg-green-tint px-1.5 py-0.5 text-meta font-medium text-green">
+                      已落地
+                    </span>
+                  </div>
+                  {operation.preview?.target ? (
+                    <span className="break-all font-mono text-meta text-ink-2">目标：{operation.preview.target}</span>
+                  ) : null}
+                  {operation.preview?.summary ? (
+                    <span className="text-meta text-ink-2">{operation.preview.summary}</span>
+                  ) : null}
+                  {result ? (
+                    <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-chip border border-line-soft bg-inset p-2 font-mono text-meta text-ink-2">
+                      {result.slice(0, 8_000)}{result.length > 8_000 ? '…（已截断）' : ''}
+                    </pre>
+                  ) : null}
                 </li>
               );
             })}
@@ -706,13 +946,35 @@ function AppliedOperationReview({
 
 function PendingMessageRow({
   message,
+  onOpenDocument,
 }: {
-  message: { id: string; prompt: string; submittedAt: number | null; status: 'running' | 'checking' };
+  message: {
+    id: string;
+    prompt: string;
+    submittedAt: number | null;
+    status: 'running' | 'checking';
+    quotedPassages?: readonly QuotedPassage[];
+    context?: Record<string, unknown> | null;
+  };
+  onOpenDocument?: (path: string) => void;
 }) {
+  const quotes = useMemo(
+    () => extractTurnQuotedPassages(message.context, message.quotedPassages),
+    [message.context, message.quotedPassages],
+  );
   return (
     <li className="flex flex-col gap-2" data-testid="pending-message" data-submission-status={message.status}>
-      {message.prompt ? (
-        <p className="max-w-[var(--answer-max)] self-end rounded-card bg-accent-tint px-4 py-3 text-body whitespace-pre-wrap break-words text-ink">
+      {quotes.length > 0 ? (
+        <div className="flex flex-col items-end gap-1">
+          <UserMessageQuotes quotes={quotes} onOpenDocument={onOpenDocument} />
+          {message.prompt ? (
+            <p className="max-w-[min(var(--answer-max),88%)] self-end rounded-card border border-accent-ring/35 bg-accent-tint/85 px-4 py-3 text-body whitespace-pre-wrap break-words text-ink">
+              {message.prompt}
+            </p>
+          ) : null}
+        </div>
+      ) : message.prompt ? (
+        <p className="max-w-[min(var(--answer-max),88%)] self-end rounded-card border border-accent-ring/35 bg-accent-tint/85 px-4 py-3 text-body whitespace-pre-wrap break-words text-ink">
           {message.prompt}
         </p>
       ) : null}
@@ -767,19 +1029,9 @@ function InteractionDetail({
   const heading = waitingHeading(activeKind, toolName);
 
   if (activeKind === 'child_wait') {
-    // 只读子任务：作者答不了这一笔（孩子跑完由服务端结算），所以这里不给输入框/批准按钮，
-    // 只说明在等什么，并把作者能做的事指向对话里的「只读子任务」块（那里有取消）。
-    return (
-      <section
-        role="region"
-        aria-label={heading}
-        className="approval-card-enter flex w-full max-w-80 flex-col gap-1 rounded-card bg-surface px-3 py-2 text-ui text-ink shadow-card"
-        data-testid="child-wait-detail"
-      >
-        <p className="font-medium">{heading}</p>
-        <p className="text-ink-3">{CHILD_WAIT_NOTE}</p>
-      </section>
-    );
+    // 子代理任务无需作者回复或批准；进度与取消入口直接在时间线内的「子代理任务」条呈现，
+    // 不在输入框上方重复弹出占位的浮空卡片。
+    return null;
   }
 
   return (
@@ -837,25 +1089,11 @@ function InteractionDetail({
   );
 }
 
-function outcomeLabel(outcome: TurnView['outcome']): string {
-  switch (outcome) {
-    case 'running':
-      return '正在执行';
-    case 'waiting':
-      return '等待你的确认';
-    case 'succeeded':
-      return '已完成';
-    case 'failed':
-      return '失败';
-    case 'canceled':
-      return '已取消';
-    case 'expired':
-      return '确认已过期';
-    case 'unknown':
-      return '结果未确认（服务端没有确认这一版已落地）';
-    default:
-      return '排队中';
-  }
+function isChildWaitOnly(waiting: TurnView['waiting']): boolean {
+  if (!waiting) return false;
+  const items = Array.isArray(waiting.items) ? (waiting.items as Array<Record<string, unknown>>) : [];
+  if (items.length === 0) return waiting.kind === 'child_wait';
+  return items.every((item) => String(item.kind ?? waiting.kind) === 'child_wait');
 }
 
 export function streamLabel(status: string, _sessionState = ''): string {

@@ -172,9 +172,9 @@ def test_output_cap_accounts_for_tool_schemas_before_final_budget_gate() -> None
     with pytest.raises(RequestBudgetExceeded) as raised:
         stream_fn.build_payload(model, transcript, {})
 
-    # The planned cap is bounded by the small model window, but it is not
-    # reduced again just because this tool schema pushes the request over budget.
-    assert raised.value.report["output_reserve"] == 409
+    # The planned cap is bounded by the small model window (window // 4), and is
+    # not reduced again just because this tool schema pushes the request over budget.
+    assert raised.value.report["output_reserve"] == 512
     assert raised.value.report["safety_reserve"] == 512
 
 

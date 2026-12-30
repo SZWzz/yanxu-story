@@ -298,9 +298,9 @@ def test_command_code_anthropic_route_builds_messages_payload_and_parses_tool_ca
     assert "x-opencode-session" not in sent["headers"]
     assert sent["body"]["system"] == "请使用工具"
     assert sent["body"]["messages"] == [{"role": "user", "content": "写下一章"}]
-    # The model advertises 64k, but the shared context policy intentionally
-    # reserves the default 16k output budget for this 200k input window.
-    assert sent["body"]["max_tokens"] == 16_384
+    # Explicit max_output_tokens=64k is no longer clamped to the default 16k
+    # reserve, only safety-clamped to window // 4 (50k for a 200k window).
+    assert sent["body"]["max_tokens"] == 50_000
     assert sent["body"]["stream"] is True
     assert sent["body"]["tools"][0]["name"] == "stage"
     assert "toolcall_delta" in kinds
@@ -1055,8 +1055,10 @@ def test_command_code_selected_reasoning_effort_reaches_the_chat_completions_wir
 def test_timeout_is_clamped_into_a_bounded_range() -> None:
     """计划 §4.4 的「有界清理」在这里的下限：0 秒/负数不能变成一个永不超时的连接。"""
     with WireFixture([]) as fixture:
+        assert OpenAICompatStreamFn(base_url=fixture.base_url).timeout_seconds == 120.0
         assert OpenAICompatStreamFn(base_url=fixture.base_url, timeout_seconds=0.0).timeout_seconds == 1.0
-        assert OpenAICompatStreamFn(base_url=fixture.base_url, timeout_seconds=9999).timeout_seconds == 120.0
+        assert OpenAICompatStreamFn(base_url=fixture.base_url, timeout_seconds=180.0).timeout_seconds == 180.0
+        assert OpenAICompatStreamFn(base_url=fixture.base_url, timeout_seconds=9999).timeout_seconds == 300.0
         with pytest.raises(ValueError):
             OpenAICompatStreamFn(base_url="", timeout_seconds=5)
 

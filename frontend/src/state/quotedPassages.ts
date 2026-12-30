@@ -1,0 +1,120 @@
+import { create } from 'zustand';
+
+export const MAX_QUOTED_PASSAGES = 12;
+
+export interface QuotedPassage {
+  id: string;
+  documentId: string;
+  path: string;
+  fingerprint: string | null;
+  dirty: boolean;
+  start: number;
+  end: number;
+  text: string;
+  characters: number;
+}
+
+export type AddQuotedPassageResult =
+  | { added: true; passage: QuotedPassage }
+  | { added: false; reason: 'empty' | 'duplicate' | 'limit' };
+
+interface QuotedPassagesState {
+  passages: QuotedPassage[];
+  focusToken: number;
+  pendingWorkflow: 'rewrite_selection' | null;
+  addPassage: (input: Omit<QuotedPassage, 'id'>) => AddQuotedPassageResult;
+  quoteForRewrite: (input: Omit<QuotedPassage, 'id'>) => QuotedPassage | null;
+  removePassage: (id: string) => void;
+  clearPassages: () => void;
+  restorePassages: (items: readonly QuotedPassage[]) => void;
+  consumePendingWorkflow: () => 'rewrite_selection' | null;
+  reset: () => void;
+}
+
+let quoteSequence = 0;
+
+function makePassage(input: Omit<QuotedPassage, 'id'>): QuotedPassage {
+  quoteSequence += 1;
+  return {
+    id: `quote-${quoteSequence}`,
+    documentId: input.documentId,
+    path: input.path,
+    fingerprint: input.fingerprint,
+    dirty: input.dirty,
+    start: input.start,
+    end: input.end,
+    text: input.text,
+    characters: input.characters,
+  };
+}
+
+export const useQuotedPassagesStore = create<QuotedPassagesState>()((set, get) => ({
+  passages: [],
+  focusToken: 0,
+  pendingWorkflow: null,
+
+  addPassage: (input) => {
+    if (!input.text.trim()) return { added: false, reason: 'empty' };
+    const state = get();
+    const duplicate = state.passages.some(
+      (item) =>
+        item.documentId === input.documentId &&
+        item.start === input.start &&
+        item.end === input.end &&
+        item.text === input.text,
+    );
+    if (duplicate) {
+      set({ focusToken: state.focusToken + 1 });
+      return { added: false, reason: 'duplicate' };
+    }
+    if (state.passages.length >= MAX_QUOTED_PASSAGES) {
+      return { added: false, reason: 'limit' };
+    }
+    const passage = makePassage(input);
+    set({
+      passages: [...state.passages, passage],
+      focusToken: state.focusToken + 1,
+    });
+    return { added: true, passage };
+  },
+
+  quoteForRewrite: (input) => {
+    if (!input.text.trim()) return null;
+    const passage = makePassage(input);
+    set((state) => ({
+      passages: [passage],
+      pendingWorkflow: 'rewrite_selection',
+      focusToken: state.focusToken + 1,
+    }));
+    return passage;
+  },
+
+  removePassage: (id) =>
+    set((state) => ({
+      passages: state.passages.filter((item) => item.id !== id),
+    })),
+
+  clearPassages: () =>
+    set((state) => (state.passages.length === 0 && state.pendingWorkflow === null ? state : {
+      passages: [],
+      pendingWorkflow: null,
+    })),
+
+  restorePassages: (items) => {
+    if (items.length === 0) return;
+    set((state) => {
+      if (state.passages.length > 0) return state;
+      return {
+        passages: items.slice(0, MAX_QUOTED_PASSAGES).map((item) => ({ ...item })),
+      };
+    });
+  },
+
+  consumePendingWorkflow: () => {
+    const workflow = get().pendingWorkflow;
+    if (workflow !== null) set({ pendingWorkflow: null });
+    return workflow;
+  },
+
+  reset: () => set({ passages: [], focusToken: 0, pendingWorkflow: null }),
+}));

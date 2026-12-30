@@ -114,6 +114,59 @@ def _actor_task_id(group_id: str, actor_id: str) -> str:
     return f"{group_id}:actor:{actor_id}"
 
 
+_FANOUT_CONCURRENCY_LIMIT = 4
+
+
+def _effective_actor_max_requests(
+    member: SimulationCastMember,
+    saved_meta: Mapping[str, Any] | None,
+) -> int:
+    """Return the strictest positive max_requests cap across room cast and saved agent."""
+    room_limit = int(member.max_requests or 8)
+    raw_saved = saved_meta.get("max_requests") if isinstance(saved_meta, Mapping) else None
+    try:
+        saved_limit = int(raw_saved) if raw_saved not in (None, "") else 0
+    except (TypeError, ValueError):
+        saved_limit = 0
+    if saved_limit > 0 and room_limit > 0:
+        return min(room_limit, saved_limit)
+    return max(1, saved_limit or room_limit)
+
+
+def _count_actor_requests_from_events(
+    events: Sequence[Mapping[str, Any]],
+    *,
+    actor_id: str,
+) -> int:
+    """Count durable model requests already consumed by ``actor_id`` in this room."""
+    total = 0
+    for entry in events:
+        if not isinstance(entry, Mapping):
+            continue
+        key = str(entry.get("key") or "")
+        val = entry.get("value")
+        if not isinstance(val, Mapping):
+            continue
+        if str(val.get("actor_id") or "") != actor_id:
+            continue
+        etype = str(val.get("event_type") or "")
+        if etype == "actor_budget_exhausted":
+            continue
+        is_counted = (
+            etype in {"actor_message", "member_skipped", "run_failed", "actor_failed"}
+            or key.startswith("turn:")
+        )
+        if not is_counted:
+            continue
+        raw_used = val.get("requests_used")
+        try:
+            used = int(raw_used) if raw_used not in (None, "") else 1
+        except (TypeError, ValueError):
+            used = 1
+        total += max(1, used)
+    return total
+
+
 class SimulationRunner:
     """Thin narrative adapter around yanxu_harness 0.8.0a1 GroupDriver & GroupController."""
 
@@ -531,12 +584,22 @@ class SimulationRunner:
         causation_event_id = f"ev_{uuid.uuid4().hex[:10]}"
         all_warnings: list[str] = []
         scope_facts_by_actor: dict[str, dict[str, Any]] = {}
+        failed_actors: list[dict[str, str]] = []
+        budget_exhausted_flag = False
+        existing_events = await self.read_stage_events(project_id=project_id, group_id=group_id)
+        meta_by_id: dict[str, Mapping[str, Any] | None] = {
+            m.actor_id: (
+                self.agent_meta_loader(project_id, m.actor_id)
+                if self.agent_meta_loader
+                else None
+            )
+            for m in cast
+        }
 
-        for actor_id in pending_actors:
+        async def _build_actor_messages(actor_id: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
             member = cast_by_id[actor_id]
             is_coord = member.role_kind == "director"
             scope_fact = self._build_actor_scope_fact(member, chapter_id=str(binding.get("chapter_id") or ""))
-            scope_facts_by_actor[actor_id] = scope_fact
             visible_bb = await self.store.blackboard.list_entries(
                 namespace=project_id,
                 group_id=group_id,
@@ -624,82 +687,287 @@ class SimulationRunner:
                 metadata_by_index=metadata_by_index,
                 allow_drop_instructions=False,
             )
-            messages_for_actor = list(projected.messages)
+            return list(projected.messages), scope_fact
 
-            if cancel_event is not None and cancel_event.is_set():
-                await self._record_chat_event(
-                    project_id=project_id, group_id=group_id,
-                    key=f"cancel:simulation:{group_id}:{uuid.uuid4().hex[:10]}",
-                    actor_id="author",
-                    payload={"event_type": "run_cancelled", "actor_id": "author", "public_text": "",
-                             "visibility": EventVisibility.PUBLIC.value, "created_at": time.time()},
-                )
-                return {"status": "cancelled", "group_id": group_id, "group_status": "cancelled",
-                        "actor_id": actor_id, "public_text": "", "turn_seq": snapshot.turn_seq,
-                        "resource_warnings": []}
-            try:
-                invocation = self.actor_invoker(
-                    member,
-                    messages_for_actor,
-                    {
-                        "project_id": project_id,
-                        "group_id": group_id,
-                        "room_mode": binding.get("room_mode", "simulation"),
-                        "title": binding.get("title", ""),
-                        "scene_goal": binding.get("scene_goal", ""),
-                        "director_rules": binding.get("director_rules", ""),
-                        "chapter_id": binding["chapter_id"],
-                        "entity_id": member.entity_id,
-                        "round_index": round_index,
-                        "manifest": manifest,
-                        "scope_fact": scope_fact,
-                        "cognition_gaps": cognition_gaps if is_coord else None,
-                    },
-                )
-                reply = (
-                    await self._await_with_cancel(invocation, cancel_event)
-                    if cancel_event is not None else await invocation
-                )
-            except _Cancelled:
+        async def _record_budget_exhausted(actor_id: str, used: int, limit: int) -> None:
+            member = cast_by_id[actor_id]
+            owner = actor_budget_owner(project_id, group_id, actor_id)
+            await self._record_chat_event(
+                project_id=project_id,
+                group_id=group_id,
+                key=f"budget:{snapshot.turn_seq}:{actor_id}:{uuid.uuid4().hex[:6]}",
+                actor_id=actor_id,
+                payload={
+                    "event_type": "actor_budget_exhausted",
+                    "actor_id": actor_id,
+                    "name": member.name,
+                    "role_kind": member.role_kind,
+                    "round_index": round_index,
+                    "used_requests": used,
+                    "max_requests": limit,
+                    "budget_owner": owner.owner_id,
+                    "public_text": "",
+                    "visibility": EventVisibility.PUBLIC.value,
+                    "created_at": time.time(),
+                },
+            )
+
+        is_parallel_fanout = (
+            binding["topology_kind"] == "fanout_gather"
+            and str(topo_state.get("phase") or "") != "gather"
+            and len(pending_actors) > 1
+        )
+
+        # Invoke pending actors: parallel bounded gather for fanout phase, serial otherwise.
+        actor_results: list[tuple[str, list[dict[str, Any]], dict[str, Any] | None, Exception | None, bool]] = []
+        if is_parallel_fanout:
+            prepared_inputs: dict[str, tuple[list[dict[str, Any]], dict[str, Any], int, int]] = {}
+            for actor_id in pending_actors:
+                msgs, sfact = await _build_actor_messages(actor_id)
+                scope_facts_by_actor[actor_id] = sfact
+                used = _count_actor_requests_from_events(existing_events, actor_id=actor_id)
+                limit = _effective_actor_max_requests(cast_by_id[actor_id], meta_by_id.get(actor_id))
+                prepared_inputs[actor_id] = (msgs, sfact, used, limit)
+
+            semaphore = asyncio.Semaphore(_FANOUT_CONCURRENCY_LIMIT)
+
+            async def _run_one_fanout(aid: str) -> tuple[str, list[dict[str, Any]], dict[str, Any] | None, Exception | None, bool]:
+                msgs, sfact, used, limit = prepared_inputs[aid]
+                if used >= limit:
+                    await _record_budget_exhausted(aid, used, limit)
+                    return (aid, msgs, None, RuntimeError(f"actor_budget_exhausted: {aid} ({used}/{limit})"), True)
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _Cancelled()
+                member = cast_by_id[aid]
+                is_coord = member.role_kind == "director"
+                async with semaphore:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise _Cancelled()
+                    invocation = self.actor_invoker(
+                        member,
+                        msgs,
+                        {
+                            "project_id": project_id,
+                            "group_id": group_id,
+                            "room_mode": binding.get("room_mode", "simulation"),
+                            "title": binding.get("title", ""),
+                            "scene_goal": binding.get("scene_goal", ""),
+                            "director_rules": binding.get("director_rules", ""),
+                            "chapter_id": binding["chapter_id"],
+                            "entity_id": member.entity_id,
+                            "round_index": round_index,
+                            "manifest": manifest,
+                            "scope_fact": sfact,
+                            "cognition_gaps": cognition_gaps if is_coord else None,
+                        },
+                    )
+                    try:
+                        rep = (
+                            await self._await_with_cancel(invocation, cancel_event)
+                            if cancel_event is not None
+                            else await invocation
+                        )
+                        return (aid, msgs, rep, None, False)
+                    except _Cancelled:
+                        raise
+                    except Exception as exc:
+                        return (aid, msgs, None, exc, False)
+
+            gathered = await asyncio.gather(
+                *(_run_one_fanout(aid) for aid in pending_actors),
+                return_exceptions=True,
+            )
+            if any(isinstance(item, _Cancelled) for item in gathered) or (cancel_event is not None and cancel_event.is_set()):
                 self.store.update_binding(project_id, group_id, status="cancelled", last_error="")
                 await self._record_chat_event(
-                    project_id=project_id, group_id=group_id,
+                    project_id=project_id,
+                    group_id=group_id,
                     key=f"cancel:simulation:{group_id}:{uuid.uuid4().hex[:10]}",
                     actor_id="author",
-                    payload={"event_type": "run_cancelled", "actor_id": "author", "public_text": "",
-                             "visibility": EventVisibility.PUBLIC.value, "created_at": time.time()},
-                )
-                return {"status": "cancelled", "group_id": group_id, "group_status": "cancelled",
-                        "actor_id": actor_id, "public_text": "", "turn_seq": snapshot.turn_seq,
-                        "resource_warnings": []}
-            except Exception as exc:
-                primary_status = "failed"
-                primary_error = str(exc) or type(exc).__name__
-                self.store.update_binding(project_id, group_id, status="failed", last_error=primary_error)
-                outcomes.append(
-                    TurnOutcome(
-                        actor_id=actor_id,
-                        status=TurnStatus.FAILED,
-                        round_index=snapshot.turn_seq,
-                        summary=primary_error,
-                    )
+                    payload={
+                        "event_type": "run_cancelled",
+                        "actor_id": "author",
+                        "public_text": "",
+                        "visibility": EventVisibility.PUBLIC.value,
+                        "created_at": time.time(),
+                    },
                 )
                 return {
-                    "status": "failed",
-                    "error": primary_error,
+                    "status": "cancelled",
                     "group_id": group_id,
-                    "actor_id": actor_id,
+                    "group_status": "cancelled",
+                    "actor_id": pending_actors[0],
                     "public_text": "",
                     "turn_seq": snapshot.turn_seq,
                     "resource_warnings": [],
                 }
+            for aid, item in zip(pending_actors, gathered):
+                if isinstance(item, Exception):
+                    msgs, _sf, _u, _l = prepared_inputs[aid]
+                    actor_results.append((aid, msgs, None, item, False))
+                else:
+                    actor_results.append(item)
+        else:
+            for actor_id in pending_actors:
+                member = cast_by_id[actor_id]
+                is_coord = member.role_kind == "director"
+                messages_for_actor, scope_fact = await _build_actor_messages(actor_id)
+                scope_facts_by_actor[actor_id] = scope_fact
+                used = _count_actor_requests_from_events(existing_events, actor_id=actor_id)
+                limit = _effective_actor_max_requests(member, meta_by_id.get(actor_id))
+                if used >= limit:
+                    budget_exhausted_flag = True
+                    await _record_budget_exhausted(actor_id, used, limit)
+                    err_msg = f"actor_budget_exhausted: {actor_id} ({used}/{limit})"
+                    self.store.update_binding(project_id, group_id, status="failed", last_error=err_msg)
+                    return {
+                        "status": "failed",
+                        "error": err_msg,
+                        "budget_exhausted": True,
+                        "group_id": group_id,
+                        "actor_id": actor_id,
+                        "public_text": "",
+                        "turn_seq": snapshot.turn_seq,
+                        "resource_warnings": [],
+                    }
+                if cancel_event is not None and cancel_event.is_set():
+                    await self._record_chat_event(
+                        project_id=project_id,
+                        group_id=group_id,
+                        key=f"cancel:simulation:{group_id}:{uuid.uuid4().hex[:10]}",
+                        actor_id="author",
+                        payload={
+                            "event_type": "run_cancelled",
+                            "actor_id": "author",
+                            "public_text": "",
+                            "visibility": EventVisibility.PUBLIC.value,
+                            "created_at": time.time(),
+                        },
+                    )
+                    return {
+                        "status": "cancelled",
+                        "group_id": group_id,
+                        "group_status": "cancelled",
+                        "actor_id": actor_id,
+                        "public_text": "",
+                        "turn_seq": snapshot.turn_seq,
+                        "resource_warnings": [],
+                    }
+                try:
+                    invocation = self.actor_invoker(
+                        member,
+                        messages_for_actor,
+                        {
+                            "project_id": project_id,
+                            "group_id": group_id,
+                            "room_mode": binding.get("room_mode", "simulation"),
+                            "title": binding.get("title", ""),
+                            "scene_goal": binding.get("scene_goal", ""),
+                            "director_rules": binding.get("director_rules", ""),
+                            "chapter_id": binding["chapter_id"],
+                            "entity_id": member.entity_id,
+                            "round_index": round_index,
+                            "manifest": manifest,
+                            "scope_fact": scope_fact,
+                            "cognition_gaps": cognition_gaps if is_coord else None,
+                        },
+                    )
+                    reply = (
+                        await self._await_with_cancel(invocation, cancel_event)
+                        if cancel_event is not None
+                        else await invocation
+                    )
+                    actor_results.append((actor_id, messages_for_actor, reply, None, False))
+                except _Cancelled:
+                    self.store.update_binding(project_id, group_id, status="cancelled", last_error="")
+                    await self._record_chat_event(
+                        project_id=project_id,
+                        group_id=group_id,
+                        key=f"cancel:simulation:{group_id}:{uuid.uuid4().hex[:10]}",
+                        actor_id="author",
+                        payload={
+                            "event_type": "run_cancelled",
+                            "actor_id": "author",
+                            "public_text": "",
+                            "visibility": EventVisibility.PUBLIC.value,
+                            "created_at": time.time(),
+                        },
+                    )
+                    return {
+                        "status": "cancelled",
+                        "group_id": group_id,
+                        "group_status": "cancelled",
+                        "actor_id": actor_id,
+                        "public_text": "",
+                        "turn_seq": snapshot.turn_seq,
+                        "resource_warnings": [],
+                    }
+                except Exception as exc:
+                    primary_status = "failed"
+                    primary_error = str(exc) or type(exc).__name__
+                    self.store.update_binding(project_id, group_id, status="failed", last_error=primary_error)
+                    outcomes.append(
+                        TurnOutcome(
+                            actor_id=actor_id,
+                            status=TurnStatus.FAILED,
+                            round_index=snapshot.turn_seq,
+                            summary=primary_error,
+                        )
+                    )
+                    return {
+                        "status": "failed",
+                        "error": primary_error,
+                        "group_id": group_id,
+                        "actor_id": actor_id,
+                        "public_text": "",
+                        "turn_seq": snapshot.turn_seq,
+                        "resource_warnings": [],
+                    }
 
+        succeeded_count = 0
+        for actor_id, messages_for_actor, reply, err, is_budget_hit in actor_results:
+            member = cast_by_id[actor_id]
+            if err is not None or reply is None:
+                err_text = str(err) or type(err).__name__ if err is not None else "empty_reply"
+                failed_actors.append({"actor_id": actor_id, "error": err_text})
+                if is_budget_hit:
+                    budget_exhausted_flag = True
+                all_warnings.append(f"成员 {member.name}（{actor_id}）失败：{err_text}")
+                await self._record_chat_event(
+                    project_id=project_id,
+                    group_id=group_id,
+                    key=f"alert:fail:{snapshot.turn_seq}:{actor_id}",
+                    actor_id=actor_id,
+                    payload={
+                        "event_type": "actor_failed",
+                        "actor_id": actor_id,
+                        "name": member.name,
+                        "role_kind": member.role_kind,
+                        "round_index": round_index,
+                        "error": err_text,
+                        "public_text": "",
+                        "visibility": EventVisibility.PUBLIC.value,
+                        "created_at": time.time(),
+                    },
+                )
+                outcomes.append(
+                    TurnOutcome(
+                        actor_id=actor_id,
+                        status=TurnStatus.FAILED,
+                        round_index=round_index,
+                        summary=err_text,
+                    )
+                )
+                continue
+
+            succeeded_count += 1
             public_text = str(reply.get("public_text") or "").strip()
             private_monologue = str(reply.get("private_monologue") or "").strip()
             proposals = list(reply.get("resource_deltas") or ())
             handoff_to = str(reply.get("handoff_to") or "").strip()
             handoff_reason = str(reply.get("handoff_reason") or "").strip()
             converge = bool(reply.get("converge", False))
+            requests_used = max(1, int(reply.get("model_requests_used") or 1))
             warnings = check_resource_delta_proposals(
                 actor_id=actor_id,
                 entity_id=member.entity_id,
@@ -731,9 +999,15 @@ class SimulationRunner:
                 )
 
             if cancel_event is not None and cancel_event.is_set():
-                return {"status": "cancelled", "group_id": group_id, "group_status": "cancelled",
-                        "actor_id": actor_id, "public_text": "", "turn_seq": snapshot.turn_seq,
-                        "resource_warnings": []}
+                return {
+                    "status": "cancelled",
+                    "group_id": group_id,
+                    "group_status": "cancelled",
+                    "actor_id": actor_id,
+                    "public_text": "",
+                    "turn_seq": snapshot.turn_seq,
+                    "resource_warnings": [],
+                }
             others = [m.actor_id for m in cast if m.actor_id != actor_id]
             entry_payload = {
                 "actor_id": actor_id,
@@ -742,6 +1016,8 @@ class SimulationRunner:
                 "round_index": round_index,
                 "public_text": public_text,
                 "resource_warnings": warnings,
+                "requests_used": requests_used,
+                "budget_owner": actor_budget_owner(project_id, group_id, actor_id).owner_id,
                 "causation_event_id": causation_event_id,
                 "visibility": EventVisibility.PUBLIC.value,
                 "created_at": time.time(),
@@ -804,6 +1080,24 @@ class SimulationRunner:
                 )
             )
 
+        if failed_actors and succeeded_count == 0:
+            summary_err = "; ".join(f"{f['actor_id']}: {f['error']}" for f in failed_actors)
+            self.store.update_binding(project_id, group_id, status="failed", last_error=summary_err)
+            return {
+                "status": "failed",
+                "error": summary_err,
+                "budget_exhausted": budget_exhausted_flag,
+                "failed_actors": failed_actors,
+                "group_id": group_id,
+                "actor_ids": list(pending_actors),
+                "public_text": "",
+                "turn_seq": snapshot.turn_seq,
+                "resource_warnings": all_warnings,
+            }
+        if failed_actors:
+            primary_status = "partial"
+            primary_error = "; ".join(f"{f['actor_id']}: {f['error']}" for f in failed_actors)
+
         if binding["topology_kind"] == "router" and routing_decision is None:
             max_rounds = int(binding.get("max_rounds") or 1)
             if round_index + 1 >= max_rounds:
@@ -852,6 +1146,9 @@ class SimulationRunner:
         self.store.update_binding(project_id, group_id, status=new_status, last_error="")
         return {
             "status": primary_status,
+            "error": primary_error,
+            "failed_actors": failed_actors,
+            "budget_exhausted": budget_exhausted_flag,
             "group_id": group_id,
             "group_status": new_status,
             "actor_ids": list(pending_actors),
@@ -1077,6 +1374,12 @@ class SimulationRunner:
         pending_handoffs: dict[str, dict[str, str]] = {}
         handoff_edges_used: set[tuple[str, str]] = set()
         calls_per_actor: dict[str, int] = {}
+        budget_exhausted_actors: list[str] = []
+        prior_stage_events = await self.read_stage_events(project_id=project_id, group_id=group_id)
+        durable_requests_per_actor: dict[str, int] = {
+            m.actor_id: _count_actor_requests_from_events(prior_stage_events, actor_id=m.actor_id)
+            for m in cast
+        }
         round_index = start_round_index
         causation_event_id = f"ev_{run_id}"
         key = _runner_key(self.store, project_id, group_id)
@@ -1112,8 +1415,35 @@ class SimulationRunner:
                     if calls_made >= GROUP_CHAT_MAX_CALLS:
                         break
                     member = cast_by_id[actor_id]
-                    is_coord = member.role_kind == "director"
                     saved_meta = meta_by_id.get(actor_id)
+                    actor_req_limit = _effective_actor_max_requests(member, saved_meta)
+                    actor_req_used = durable_requests_per_actor.get(actor_id, 0)
+                    if actor_req_used >= actor_req_limit:
+                        if actor_id not in budget_exhausted_actors:
+                            budget_exhausted_actors.append(actor_id)
+                        already_done.add((round_index, actor_id))
+                        await self._record_chat_event(
+                            project_id=project_id,
+                            group_id=group_id,
+                            key=f"chat:{run_id}:budget:{round_index}:{actor_id}",
+                            actor_id=actor_id,
+                            payload={
+                                "event_type": "actor_budget_exhausted",
+                                "run_id": run_id,
+                                "round_index": round_index,
+                                "actor_id": actor_id,
+                                "name": member.name,
+                                "role_kind": member.role_kind,
+                                "used_requests": actor_req_used,
+                                "max_requests": actor_req_limit,
+                                "budget_owner": actor_budget_owner(project_id, group_id, actor_id).owner_id,
+                                "public_text": "",
+                                "visibility": EventVisibility.PUBLIC.value,
+                                "created_at": time.time(),
+                            },
+                        )
+                        continue
+                    is_coord = member.role_kind == "director"
                     is_default = bool((saved_meta or {}).get("is_default")) or actor_id == "default"
                     effective_tools = effective_group_chat_tools(
                         member.allowed_tools, saved_meta, is_default=is_default
@@ -1316,6 +1646,8 @@ class SimulationRunner:
 
                     public_text = str(reply.get("public_text") or "").strip()
                     skip = bool(reply.get("skip", False)) or not public_text
+                    requests_used = max(1, int(reply.get("model_requests_used") or 1))
+                    durable_requests_per_actor[actor_id] = durable_requests_per_actor.get(actor_id, 0) + requests_used
                     already_done.add((round_index, actor_id))
                     if skip:
                         await self._record_chat_event(
@@ -1330,6 +1662,8 @@ class SimulationRunner:
                                 "actor_id": actor_id,
                                 "name": member.name,
                                 "role_kind": member.role_kind,
+                                "requests_used": requests_used,
+                                "budget_owner": actor_budget_owner(project_id, group_id, actor_id).owner_id,
                                 "public_text": "",
                                 "causation_event_id": causation_event_id,
                                 "visibility": EventVisibility.PUBLIC.value,
@@ -1436,6 +1770,8 @@ class SimulationRunner:
                             "handoff_task": handoff_task,
                             "handoff_from": (incoming_handoff or {}).get("from_name", ""),
                             "staged_proposals": staged_proposals,
+                            "requests_used": requests_used,
+                            "budget_owner": actor_budget_owner(project_id, group_id, actor_id).owner_id,
                             "causation_event_id": causation_event_id,
                             "visibility": EventVisibility.PUBLIC.value,
                             "created_at": time.time(),
@@ -1473,6 +1809,7 @@ class SimulationRunner:
                 "rounds": rounds_run,
                 "calls": calls_made,
                 "quiet": all_silent_overall,
+                "budget_exhausted_actors": budget_exhausted_actors,
             }
         except _Cancelled:
             self.store.update_binding(project_id, group_id, status="cancelled", last_error="")

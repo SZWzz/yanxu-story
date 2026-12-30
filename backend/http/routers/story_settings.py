@@ -137,6 +137,8 @@ async def update_story_model_settings(data: dict, project_id: str | None = None)
             context_window_override=data.get("context_window_override"),
             clear_context_window_override=bool(data.get("clear_context_window_override", False)),
             reasoning_effort=data.get("reasoning_effort"),
+            subagent_fast_provider=data.get("subagent_fast_provider"),
+            subagent_fast_model=data.get("subagent_fast_model"),
             context_policy_options=data.get("context_policy_options"),
         )
     except (StoryStateError, ValueError) as exc:

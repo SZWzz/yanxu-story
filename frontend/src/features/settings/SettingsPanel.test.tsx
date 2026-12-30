@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchProviderModels, fetchProviderOptions } from '../../services/retrieval';
 import { fetchModelSettings, saveModelSettings, testConnection, type ModelSettings } from '../../services/settings';
+import { fetchProvidersPool } from '../../services/simulations';
 import { useSettingsStore } from '../../state/settings';
 import { SettingsPanel } from './SettingsPanel';
 
@@ -16,6 +17,14 @@ vi.mock('../../services/settings', () => ({
   saveModelSettings: vi.fn(),
   testConnection: vi.fn(),
 }));
+
+vi.mock('../../services/simulations', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../services/simulations')>();
+  return {
+    ...actual,
+    fetchProvidersPool: vi.fn(),
+  };
+});
 
 const settings: ModelSettings = {
   provider: 'openai',
@@ -71,6 +80,40 @@ beforeEach(() => {
   vi.mocked(fetchProviderModels).mockResolvedValue({
     kind: 'ok',
     catalog: { status: 'succeeded', provider: 'openai', models: ['gpt-x'], source: 'builtin', metadataSource: 'unknown' },
+  });
+  vi.mocked(fetchProvidersPool).mockResolvedValue({
+    kind: 'ok',
+    value: {
+      project_id: 'alpha',
+      default_provider: 'openai',
+      default_model: 'gpt-x',
+      providers: [
+        {
+          id: 'openai',
+          label: 'OpenAI',
+          base_url: 'https://api.openai.com/v1',
+          default_model: 'gpt-x',
+          configured: true,
+          has_api_key: true,
+          disabled: false,
+          timeout_seconds: 30,
+          is_global_default: true,
+          is_project_default: false,
+        },
+        {
+          id: 'deepseek',
+          label: 'DeepSeek',
+          base_url: 'https://api.deepseek.com',
+          default_model: 'deepseek-chat',
+          configured: true,
+          has_api_key: true,
+          disabled: false,
+          timeout_seconds: 45,
+          is_global_default: false,
+          is_project_default: false,
+        },
+      ],
+    },
   });
 });
 
@@ -166,6 +209,47 @@ describe('settings panel', () => {
     render(<SettingsPanel projectId="alpha" onClose={() => {}} embedded />);
     await screen.findByRole('heading', { name: '模型供应商', level: 2 });
     expect(screen.queryByRole('button', { name: /^关闭$/ })).toBeNull();
+  });
+
+  it('renders and saves optional fast subagent provider and model from the shared provider pool', async () => {
+    vi.mocked(fetchModelSettings).mockResolvedValueOnce({
+      kind: 'ok',
+      settings: {
+        ...settings,
+        subagentFastProvider: '',
+        subagentFastModel: '',
+      },
+    });
+    vi.mocked(saveModelSettings).mockResolvedValueOnce({
+      kind: 'ok',
+      settings: {
+        ...settings,
+        subagentFastProvider: 'deepseek',
+        subagentFastModel: 'deepseek-chat',
+      },
+    });
+
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} embedded />);
+    expect(await screen.findByRole('heading', { name: '快速子代理模型（可选）' })).toBeTruthy();
+
+    const providerSelect = screen.getByLabelText('快速子代理供应商') as HTMLSelectElement;
+    expect(providerSelect.value).toBe('');
+    expect(within(providerSelect).getByRole('option', { name: '跟随主模型（仅关闭深度推理）' })).toBeTruthy();
+    await waitFor(() =>
+      expect(within(providerSelect).getByRole('option', { name: /DeepSeek（deepseek）/ })).toBeTruthy(),
+    );
+
+    const modelInput = screen.getByLabelText('快速子代理模型名称') as HTMLInputElement;
+    fireEvent.change(providerSelect, { target: { value: 'deepseek' } });
+    fireEvent.change(modelInput, { target: { value: 'deepseek-chat' } });
+
+    const saveBtn = screen.getByRole('button', { name: '保存快速子代理设置' });
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => expect(saveModelSettings).toHaveBeenCalledWith('alpha', {
+      subagentFastProvider: 'deepseek',
+      subagentFastModel: 'deepseek-chat',
+    }));
   });
 
   it('uses a keyboard-accessible component provider picker', async () => {

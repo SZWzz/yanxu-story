@@ -25,7 +25,12 @@ import type {
   BranchAdoptResponse,
   BranchContextManifest,
   BranchSandboxResponse,
+  BatchSettlementResponse,
   ChapterCognitionGapsResponse,
+  ChapterSeamReviewResult,
+  ChapterSettlementPayload,
+  ChapterSettlementRecord,
+  ChapterSettlementSnapshot,
 } from './types';
 
 import { isTransportFailure, sendJson as send, type HttpTransportResult as Transport } from '../../services/httpClient';
@@ -459,4 +464,227 @@ export async function adoptBranchSandbox(
       beats_mode: payload.beatsMode ?? 'append',
     },
   );
+}
+
+// --- 章节连续性结算（Phase 2） ----------------------------------------------------
+
+function chapterEndpoint(
+  path: string,
+  projectId: string,
+  extra: Record<string, string | number | undefined> = {},
+): string {
+  const params = new URLSearchParams({ project_id: projectId });
+  for (const [key, value] of Object.entries(extra)) {
+    if (value !== undefined && value !== '') params.set(key, String(value));
+  }
+  return `/api/story/chapters${path}?${params.toString()}`;
+}
+
+export async function fetchChapterSettlement(
+  projectId: string,
+  chapterId: string,
+  signal?: AbortSignal,
+): Promise<BlueprintResult<ChapterSettlementSnapshot>> {
+  const url = chapterEndpoint(`/${encodeURIComponent(chapterId)}/settlement`, projectId);
+  const result = await send('GET', url, undefined, signal);
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed', detail: result.detail };
+  }
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'refused', message: detailOf(result.payload) };
+  return { kind: 'ok', value: result.payload as ChapterSettlementSnapshot };
+}
+
+export async function runChapterSettlement(
+  projectId: string,
+  chapterId: string,
+): Promise<
+  | { kind: 'ok'; settlement: ChapterSettlementRecord }
+  | { kind: 'failed'; code: string; message: string; settlement?: ChapterSettlementRecord }
+  | { kind: 'unauthorized' }
+> {
+  let result: Transport;
+  try {
+    result = await send(
+      'POST',
+      chapterEndpoint(`/${encodeURIComponent(chapterId)}/settlement/run`, projectId),
+      {},
+    );
+  } catch {
+    return { kind: 'failed', code: 'network_error', message: '网络请求失败，请检查服务是否在线。' };
+  }
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized'
+      ? { kind: 'unauthorized' }
+      : { kind: 'failed', code: 'network_error', message: result.detail || '网络请求失败。' };
+  }
+  if (result.response.status === 401 || result.response.status === 403) return { kind: 'unauthorized' };
+  if (result.response.ok) {
+    const body = (result.payload ?? {}) as { settlement: ChapterSettlementRecord };
+    return { kind: 'ok', settlement: body.settlement };
+  }
+  const detail = (result.payload as { detail?: unknown } | null)?.detail;
+  if (detail && typeof detail === 'object') {
+    const typed = detail as { code?: unknown; message?: unknown; settlement?: ChapterSettlementRecord };
+    return {
+      kind: 'failed',
+      code: typeof typed.code === 'string' ? typed.code : 'settlement_failed',
+      message: typeof typed.message === 'string' ? typed.message : `结算失败（HTTP ${result.response.status}）`,
+      settlement: typed.settlement,
+    };
+  }
+  return {
+    kind: 'failed',
+    code: 'settlement_failed',
+    message: typeof detail === 'string' && detail ? detail : `结算失败（HTTP ${result.response.status}）`,
+  };
+}
+
+export async function saveAuthorSettlement(
+  projectId: string,
+  chapterId: string,
+  payload: ChapterSettlementPayload,
+): Promise<
+  | { kind: 'ok'; settlement: ChapterSettlementRecord }
+  | { kind: 'failed'; code: string; message: string }
+  | { kind: 'unauthorized' }
+> {
+  let result: Transport;
+  try {
+    result = await send(
+      'PUT',
+      chapterEndpoint(`/${encodeURIComponent(chapterId)}/settlement`, projectId),
+      payload,
+    );
+  } catch {
+    return { kind: 'failed', code: 'network_error', message: '网络请求失败，请检查服务是否在线。' };
+  }
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized'
+      ? { kind: 'unauthorized' }
+      : { kind: 'failed', code: 'network_error', message: result.detail || '网络请求失败。' };
+  }
+  if (result.response.status === 401 || result.response.status === 403) return { kind: 'unauthorized' };
+  if (result.response.ok) {
+    const body = (result.payload ?? {}) as { settlement: ChapterSettlementRecord };
+    return { kind: 'ok', settlement: body.settlement };
+  }
+  return { kind: 'failed', code: errorCode(result.payload), message: detailOf(result.payload) };
+}
+
+export async function runBatchSettlements(
+  projectId: string,
+  options: { chapterIds?: string[]; onlyMissing?: boolean; limit?: number } = {},
+): Promise<BlueprintResult<BatchSettlementResponse>> {
+  const result = await send(
+    'POST',
+    chapterEndpoint('/settlements/batch', projectId),
+    {
+      only_missing: options.onlyMissing ?? true,
+      limit: options.limit ?? 6,
+      ...(options.chapterIds?.length ? { chapter_ids: options.chapterIds } : {}),
+    },
+  );
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed', detail: result.detail };
+  }
+  if (!result.response.ok) return { kind: 'refused', message: detailOf(result.payload) };
+  return { kind: 'ok', value: result.payload as BatchSettlementResponse };
+}
+
+// --- 章界接缝审稿（Phase 3） ------------------------------------------------------
+
+export async function fetchLatestSeamReview(
+  projectId: string,
+  chapterId: string,
+  signal?: AbortSignal,
+): Promise<BlueprintResult<{ seam_review: ChapterSeamReviewResult | null }>> {
+  const url = chapterEndpoint(`/${encodeURIComponent(chapterId)}/seam-review/latest`, projectId);
+  const result = await send('GET', url, undefined, signal);
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed', detail: result.detail };
+  }
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'refused', message: detailOf(result.payload) };
+  const payload = (result.payload ?? {}) as { seam_review?: ChapterSeamReviewResult | null };
+  return { kind: 'ok', value: { seam_review: payload.seam_review ?? null } };
+}
+
+export async function runChapterSeamReview(
+  projectId: string,
+  chapterId: string,
+  options: { prevChapterId?: string } = {},
+): Promise<
+  | { kind: 'ok'; seamReview: ChapterSeamReviewResult }
+  | { kind: 'failed'; code: string; message: string }
+  | { kind: 'unauthorized' }
+> {
+  let result: Transport;
+  try {
+    result = await send(
+      'POST',
+      chapterEndpoint(`/${encodeURIComponent(chapterId)}/seam-review`, projectId),
+      options.prevChapterId ? { prev_chapter_id: options.prevChapterId } : {},
+    );
+  } catch {
+    return { kind: 'failed', code: 'network_error', message: '网络请求失败，请检查服务是否在线。' };
+  }
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized'
+      ? { kind: 'unauthorized' }
+      : { kind: 'failed', code: 'network_error', message: result.detail || '网络请求失败。' };
+  }
+  if (result.response.status === 401 || result.response.status === 403) return { kind: 'unauthorized' };
+  if (result.response.ok) {
+    return { kind: 'ok', seamReview: result.payload as ChapterSeamReviewResult };
+  }
+  const detail = (result.payload as { detail?: unknown } | null)?.detail;
+  if (detail && typeof detail === 'object') {
+    const typed = detail as { code?: unknown; message?: unknown };
+    return {
+      kind: 'failed',
+      code: typeof typed.code === 'string' ? typed.code : 'seam_review_failed',
+      message: typeof typed.message === 'string' ? typed.message : `接缝审稿失败（HTTP ${result.response.status}）`,
+    };
+  }
+  return {
+    kind: 'failed',
+    code: 'seam_review_failed',
+    message: typeof detail === 'string' && detail ? detail : `接缝审稿失败（HTTP ${result.response.status}）`,
+  };
+}
+
+export async function waiveSeamFinding(
+  projectId: string,
+  findingId: string,
+  reason = '有意跳跃/悬念留白',
+): Promise<
+  | { kind: 'ok'; waiver: { id: string; finding_id: string; reason: string; scope: string } }
+  | { kind: 'failed'; message: string }
+  | { kind: 'unauthorized' }
+> {
+  const params = new URLSearchParams({ project_id: projectId });
+  let result: Transport;
+  try {
+    result = await send(
+      'POST',
+      `/api/story/findings/${encodeURIComponent(findingId)}/waive?${params.toString()}`,
+      { reason, scope: 'chapter' },
+    );
+  } catch {
+    return { kind: 'failed', message: '网络请求失败，请检查服务是否在线。' };
+  }
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized'
+      ? { kind: 'unauthorized' }
+      : { kind: 'failed', message: result.detail || '网络请求失败。' };
+  }
+  if (result.response.status === 401 || result.response.status === 403) return { kind: 'unauthorized' };
+  if (result.response.ok) {
+    return {
+      kind: 'ok',
+      waiver: result.payload as { id: string; finding_id: string; reason: string; scope: string },
+    };
+  }
+  return { kind: 'failed', message: detailOf(result.payload) };
 }

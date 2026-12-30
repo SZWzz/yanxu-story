@@ -9,6 +9,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from ...licensing import license_path, license_status, license_summary
 from ...licensing_gate import enforce_enabled
@@ -248,3 +249,50 @@ async def health_ready(request: Request):
     if not payload["ready"]:
         return JSONResponse(status_code=503, content=payload)
     return payload
+
+
+class StorageMaintenanceRequest(BaseModel):
+    project_id: str | None = None
+    dry_run: bool = False
+    prune_backups: bool = True
+    compact_agent: bool = True
+    compact_commits: bool = True
+    vacuum: bool = True
+    keep_backups: int | None = Field(default=None, ge=1, le=200)
+    max_backup_bytes: int | None = Field(default=None, ge=0)
+    keep_recent_turns_per_session: int = Field(default=3, ge=0, le=100)
+    keyframe_interval: int = Field(default=20, ge=1, le=200)
+
+
+@api_router.get("/system/storage-stats", tags=["System"])
+async def get_storage_stats(request: Request, project_id: str | None = None):
+    """Read-only report of vault storage usage across backups, agent DB, and commits."""
+
+    from ...vault_maintenance import inspect_vault_storage
+
+    runtime: AppRuntime = request.app.state.runtime
+    resolved_project = str(project_id or runtime.project_id).strip() or runtime.project_id
+    return inspect_vault_storage(runtime, project_id=resolved_project)
+
+
+@api_router.post("/system/storage-maintenance", tags=["System"])
+async def post_storage_maintenance(request: Request, body: StorageMaintenanceRequest):
+    """Safely prune excess auto backups, compact agent runtime noise, and repack commits."""
+
+    from ...vault_maintenance import run_vault_maintenance
+
+    runtime: AppRuntime = request.app.state.runtime
+    resolved_project = str(body.project_id or runtime.project_id).strip() or runtime.project_id
+    return run_vault_maintenance(
+        runtime,
+        project_id=resolved_project,
+        prune_backups=body.prune_backups,
+        compact_agent=body.compact_agent,
+        compact_commits=body.compact_commits,
+        vacuum=body.vacuum,
+        dry_run=body.dry_run,
+        keep_backups=body.keep_backups,
+        max_backup_bytes=body.max_backup_bytes,
+        keep_recent_turns_per_session=body.keep_recent_turns_per_session,
+        keyframe_interval=body.keyframe_interval,
+    )

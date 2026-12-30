@@ -885,7 +885,8 @@ def test_opencode_go_retries_invalid_json_with_strict_plain_json_prompt(tmp_path
     assert len(calls) == 2
     assert "response_format" not in calls[1]
     assert "reasoning_effort" not in calls[1]
-    assert "exactly one valid JSON object or array" in calls[1]["messages"][0]["content"]
+    assert calls[1]["messages"][0]["content"] == '{"task":"cards"}'
+    assert "exactly one valid JSON object or array" in calls[1]["messages"][-1]["content"]
 
 
 def test_opencode_go_retries_json_without_response_format_when_reasoning_is_none(tmp_path):

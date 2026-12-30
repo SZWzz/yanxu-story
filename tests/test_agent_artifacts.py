@@ -39,9 +39,6 @@ def _finalize(
     run_id,
     artifact=None,
     kind="assistant_answer",
-    task_id=None,
-    batch_id=None,
-    item_id=None,
     **extra,
 ):
     """One complete turn, driven the way the service drives it: claim → finalize."""
@@ -49,9 +46,6 @@ def _finalize(
         session_id,
         request_id=f"req-{run_id}",
         prompt=prompt,
-        task_id=task_id,
-        batch_id=batch_id,
-        item_id=item_id,
     )
     claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
     assert claimed is not None
@@ -273,43 +267,15 @@ def test_project_artifact_source_picker_pages_newest_first(tmp_path):
     assert [item["artifact_id"] for item in second["artifacts"]] == [ids[0]]
 
 
-def test_artifact_lineage_links_distinct_tasks_in_the_same_project(tmp_path):
+def test_artifact_lineage_links_distinct_sessions_in_the_same_project(tmp_path):
     store = _store(tmp_path)
-    parent_task, _ = store.create_task(
-        request_id="lineage-task-parent",
-        title="首稿任务",
-        items=[{"target_kind": "document", "target_id": "doc-parent", "base_version": "fp-1", "label": "首稿"}],
-    )
-    child_task, _ = store.create_task(
-        request_id="lineage-task-child",
-        title="续写任务",
-        items=[{"target_kind": "document", "target_id": "doc-child", "base_version": "fp-2", "label": "续写"}],
-    )
-    parent_item = parent_task["items"][0]["item_id"]
-    child_item = child_task["items"][0]["item_id"]
-    parent_batch, _ = store.create_task_batch(
-        parent_task["task_id"], request_id="lineage-batch-parent", item_ids=[parent_item]
-    )
-    child_batch, _ = store.create_task_batch(
-        child_task["task_id"], request_id="lineage-batch-child", item_ids=[child_item]
-    )
     parent_session = store.create_session(title="首稿会话")
     child_session = store.create_session(title="续写会话")
-    store.link_task_session(
-        parent_task["task_id"], request_id="lineage-link-parent", session_id=parent_session["id"],
-        item_id=parent_item, relation="item_work",
-    )
-    store.link_task_session(
-        child_task["task_id"], request_id="lineage-link-child", session_id=child_session["id"],
-        item_id=child_item, relation="item_work",
-    )
     _turn, parent = _finalize(
         store, parent_session["id"], prompt="首稿", text="旧成果", run_id="task-parent",
-        task_id=parent_task["task_id"], batch_id=parent_batch["batch_id"], item_id=parent_item,
     )
     _turn, child = _finalize(
         store, child_session["id"], prompt="续写", text="新成果", run_id="task-child",
-        task_id=child_task["task_id"], batch_id=child_batch["batch_id"], item_id=child_item,
     )
 
     linked = store.revise_artifact(
@@ -317,13 +283,12 @@ def test_artifact_lineage_links_distinct_tasks_in_the_same_project(tmp_path):
         patch={"parent_artifact_id": parent["artifact"]["artifact_id"]},
     )
 
-    assert parent_task["task_id"] != child_task["task_id"]
     assert linked["parent_artifact_id"] == parent["artifact"]["artifact_id"]
     parent_detail = store.get_artifact(parent["artifact"]["artifact_id"])
     child_summary = store.list_project_artifacts(limit=10)["artifacts"][0]
     assert parent_detail["content"] == "旧成果"
-    assert (parent_detail["task_id"], parent_detail["item_id"]) == (parent_task["task_id"], parent_item)
-    assert (child_summary["task_id"], child_summary["item_id"]) == (child_task["task_id"], child_item)
+    assert (parent_detail["task_id"], parent_detail["item_id"]) == (None, None)
+    assert (child_summary["task_id"], child_summary["item_id"]) == (None, None)
 
 
 def test_artifact_lineage_rejects_a_parent_from_another_project_as_not_found(tmp_path):

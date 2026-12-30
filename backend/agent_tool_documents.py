@@ -87,7 +87,18 @@ def _extract_docx(path: Path) -> str:
             document = archive.getinfo("word/document.xml")
             if document.file_size > _MAX_DOCX_XML_BYTES:
                 raise StoryStateError("DOCX 正文过大，无法安全读取")
-            xml = archive.read(document)
+            chunks: list[bytes] = []
+            total_bytes = 0
+            with archive.open(document, "r") as stream:
+                while True:
+                    chunk = stream.read(64 * 1024)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > _MAX_DOCX_XML_BYTES:
+                        raise StoryStateError("DOCX 正文过大，无法安全读取")
+                    chunks.append(chunk)
+            xml = b"".join(chunks)
     except StoryStateError:
         raise
     except (OSError, KeyError, RuntimeError, zipfile.BadZipFile) as exc:

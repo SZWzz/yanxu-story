@@ -71,6 +71,7 @@ def snapshot_workflow(store: Any) -> dict[str, Any]:
         "proposal_meta": workflow_snapshot_rows(store, "story_proposal_meta"),
         "jobs": workflow_snapshot_rows(store, "story_jobs"),
         "job_events": workflow_snapshot_rows(store, "story_job_events"),
+        "settlements": workflow_snapshot_rows(store, "story_chapter_settlements"),
     }
 
 
@@ -357,7 +358,7 @@ def _restore_entity_profiles(
 
 
 SNAPSHOT_DOMAINS: tuple[SnapshotDomain, ...] = (
-    SnapshotDomain("workflow", ("audits", "findings", "waivers", "proposal_meta", "jobs", "job_events"), snapshot_workflow, _restore_workflow),
+    SnapshotDomain("workflow", ("audits", "findings", "waivers", "proposal_meta", "jobs", "job_events", "settlements"), snapshot_workflow, _restore_workflow),
     SnapshotDomain("catalog", ("catalogs", "catalog_members"), snapshot_catalog, _restore_plain("restore_catalog_rows")),
     SnapshotDomain("story_phase", ("positions", "position_edges", "relationship_episodes", "events", "thread_nodes"), snapshot_story_phase, _restore_plain("restore_story_phase_rows")),
     SnapshotDomain("cognition", ("cognitions", "disclosures"), snapshot_cognition, _restore_plain("restore_cognition_rows")),
@@ -1093,6 +1094,61 @@ def restore_workflow_rows(store: Any, connection: sqlite3.Connection, snapshot: 
                     ),
                 )
 
+        if store._table_exists(connection, "story_chapter_settlements"):
+            if "settlements" in snapshot:
+                connection.execute(
+                    "DELETE FROM story_chapter_settlements WHERE project_id = ?",
+                    (store.project_id,),
+                )
+                for settlement in snapshot.get("settlements", []) or []:
+                    if settlement.get("project_id") != store.project_id:
+                        raise StoryStateError("commit contains a cross-project settlement")
+                    chapter_id = str(settlement.get("chapter_id") or "")
+                    if chapter_id not in chapter_ids:
+                        continue
+                    settlement_id = store._required_text(settlement.get("id"), "settlement.id")
+                    payload_value = settlement.get("payload")
+                    if payload_value is None and isinstance(settlement.get("payload_json"), str):
+                        payload_json = settlement["payload_json"]
+                    else:
+                        payload_json = json.dumps(payload_value or {}, ensure_ascii=False)
+                    connection.execute(
+                        """
+                        INSERT INTO story_chapter_settlements (
+                            id, project_id, chapter_id, chapter_revision_id, based_on_content_hash,
+                            origin, status, payload_json, error_code, error_message,
+                            model, provider, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            settlement_id,
+                            store.project_id,
+                            chapter_id,
+                            str(settlement.get("chapter_revision_id") or ""),
+                            str(settlement.get("based_on_content_hash") or ""),
+                            str(settlement.get("origin") or "auto"),
+                            str(settlement.get("status") or "pending"),
+                            payload_json,
+                            str(settlement.get("error_code") or ""),
+                            str(settlement.get("error_message") or ""),
+                            str(settlement.get("model") or ""),
+                            str(settlement.get("provider") or ""),
+                            settlement.get("created_at", _now()),
+                            settlement.get("updated_at", _now()),
+                        ),
+                    )
+            elif chapter_ids:
+                placeholders = ", ".join("?" for _ in chapter_ids)
+                connection.execute(
+                    f"DELETE FROM story_chapter_settlements WHERE project_id = ? AND chapter_id NOT IN ({placeholders})",
+                    (store.project_id, *sorted(chapter_ids)),
+                )
+            else:
+                connection.execute(
+                    "DELETE FROM story_chapter_settlements WHERE project_id = ?",
+                    (store.project_id,),
+                )
+
 
 def workflow_snapshot_rows(store: Any, table: str) -> list[dict[str, Any]]:
         """Read optional review/job tables without making them core schema."""
@@ -1101,6 +1157,7 @@ def workflow_snapshot_rows(store: Any, table: str) -> list[dict[str, Any]]:
             "story_findings": ("source_json", "source"),
             "story_jobs": ("input_json", "input", "result_json", "result", "error_json", "error"),
             "story_job_events": ("payload_json", "payload"),
+            "story_chapter_settlements": ("payload_json", "payload"),
         }
         with store._connect() as connection:
             if not store._table_exists(connection, table):

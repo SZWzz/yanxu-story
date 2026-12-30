@@ -5,6 +5,36 @@
  * `close_third`、`action_short`、`provider_unavailable`、`[object Object]` 等工程术语。
  */
 
+export const CANON_PROPOSAL_KIND_LABELS: Record<string, string> = {
+  entity_create: '新建设定',
+  entity_update: '更新设定',
+  entity_delete: '删除设定',
+  relationship_create: '新建关系',
+  relationship_update: '更新关系',
+  relationship_delete: '删除关系',
+  fact_create: '新建事实',
+  fact_update: '更新事实',
+  fact_delete: '删除事实',
+  thread_create: '新建故事线',
+  thread_update: '更新故事线',
+  thread_delete: '删除故事线',
+  material_update: '资料变更',
+  material_change: '资料变更',
+  chapter_create: '新建章节',
+  chapter_update: '章节元数据变更',
+  semantic_refactor: '语义重构',
+  story_changeset: '故事变更集',
+  story_change: '正典变更',
+  story_time_model_update: '时间模型变更',
+  story_position_create: '新建故事位置',
+  story_position_precedence_create: '位置先后关系变更',
+};
+
+export function canonProposalKindLabel(kind?: string | null): string {
+  if (!kind) return '正典提案';
+  return CANON_PROPOSAL_KIND_LABELS[kind] ?? kind;
+}
+
 export const MEMORY_KIND_LABELS: Record<string, string> = {
   preference: '偏好',
   workflow: '流程',
@@ -67,6 +97,96 @@ export function antiAiStrictnessLabel(value?: string | null): string {
   return ANTI_AI_LABELS[value] ?? value;
 }
 
+export const CONTINUITY_TRANSITION_MODE_LABELS: Record<string, string> = {
+  direct: '直接承接',
+  time_skip: '时间跳跃',
+  pov_shift: '视角切换',
+  flashback: '插叙回溯',
+  parallel: '支线并行',
+};
+
+export function continuityTransitionModeLabel(value?: string | null): string {
+  if (!value) return '直接承接';
+  return CONTINUITY_TRANSITION_MODE_LABELS[value] ?? value;
+}
+
+export const CONTINUITY_STATUS_LABELS: Record<string, string> = {
+  no_predecessor: '首章无上游',
+  aligned: '已对齐上游',
+  unlinked: '待填写入场状态',
+  explicit_jump: '显式过渡跳转',
+  entry_drift: '入场锚点有缺漏',
+  predecessor_changed: '上游蓝图已改版',
+  settlement_updated: '上游结算已更新',
+};
+
+export function continuityStatusLabel(value?: string | null): string {
+  if (!value) return '未知状态';
+  return CONTINUITY_STATUS_LABELS[value] ?? value;
+}
+
+export const CONTINUITY_SOURCE_KIND_LABELS: Record<string, string> = {
+  author_settlement: '作者修正结算',
+  auto_settlement: '自动结算（系统观察）',
+  author_edited: '作者修订结算',
+  auto_settled: '自动结算',
+  blueprint_exit: '蓝图计划出口',
+  blueprint_empty: '上游暂无出口',
+  none: '无上游',
+};
+
+export function continuitySourceKindLabel(value?: string | null): string {
+  if (!value) return '蓝图出口';
+  return CONTINUITY_SOURCE_KIND_LABELS[value] ?? value;
+}
+
+export const SETTLEMENT_STATUS_LABELS: Record<string, string> = {
+  pending: '待结算',
+  settled: '已自动结算',
+  author_edited: '作者修正结算',
+  failed: '结算失败',
+};
+
+export function settlementStatusLabel(value?: string | null): string {
+  if (!value) return '未结算';
+  return SETTLEMENT_STATUS_LABELS[value] ?? value;
+}
+
+export const SETTLEMENT_ORIGIN_LABELS: Record<string, string> = {
+  auto: '系统观察',
+  author: '作者修正',
+};
+
+export function settlementOriginLabel(value?: string | null): string {
+  if (!value) return '系统观察';
+  return SETTLEMENT_ORIGIN_LABELS[value] ?? value;
+}
+
+export const SEAM_RULE_LABELS: Record<string, string> = {
+  'seam.time_jump': '时间锚跳变',
+  'seam.location_jump': '地点瞬移',
+  'seam.state_mismatch': '状态或认知矛盾',
+  'seam.emotion_reset': '情绪张力重置',
+  'seam.predecessor_stale': '上游承接已过期',
+  'seam.entry_missing_anchors': '入场锚点缺失',
+};
+
+export function seamRuleLabel(ruleId?: string | null): string {
+  if (!ruleId) return '章界提示';
+  return SEAM_RULE_LABELS[ruleId] ?? ruleId;
+}
+
+export const FINDING_SEVERITY_LABELS: Record<string, string> = {
+  error: '严重',
+  warning: '警告',
+  info: '提示',
+};
+
+export function findingSeverityLabel(severity?: string | null): string {
+  if (!severity) return '提示';
+  return FINDING_SEVERITY_LABELS[severity] ?? severity;
+}
+
 export const RUN_STATUS_LABELS: Record<string, string> = {
   queued: '排队中',
   running: '运行中',
@@ -113,6 +233,10 @@ export const ERROR_CODE_LABELS: Record<string, string> = {
   forbidden: '没有权限',
   timeout: '操作超时',
   network_error: '网络连接失败',
+  no_predecessor_chapter: '没有可对比的上一章',
+  prev_chapter_not_found: '上一章不存在',
+  chapter_content_empty: '章节正文为空',
+  seam_review_invalid_output: '接缝审稿结果格式无效',
 };
 
 export function errorCodeLabel(code?: string | null): string {
@@ -189,23 +313,32 @@ export const APPROVAL_FIELD_LABELS: Record<string, string> = {
   confirmed: '已确认',
   conflict_and_emotion: '冲突与情绪',
   content: '正文',
+  continuity: '跨章承接',
   default_scene_type: '默认场景',
   anti_ai_strictness: 'AI 腔抑制',
   description: '说明',
   direction: '走向',
+  emotional_state: '情绪与关系状态',
   entity_id: '设定条目',
+  entry_state: '入场状态',
+  exit_state: '出口状态',
   fact: '事实',
   goals: '章节目标',
+  hook: '章末钩子',
+  inherits_from: '承接来源',
   kind: '类型',
+  location: '地点',
   message: '说明',
   meta: '元数据',
   metadata: '补充资料',
   name: '名称',
+  open_threads: '未决线索',
   outline: '大纲',
   participant_entity_ids: '出场人物',
   path: '路径',
   pov_distance: '视角距离',
   pov_entity_id: '视角人物',
+  pov_knowledge: '视角已知信息',
   premise: '创作前提',
   priority: '优先级',
   purpose: '本章目的',
@@ -214,6 +347,8 @@ export const APPROVAL_FIELD_LABELS: Record<string, string> = {
   relation_type: '关系类型',
   scene_beats: '场景节拍',
   sentence_rhythm: '句式节奏',
+  settlement_id: '结算版本',
+  blueprint_revision_id: '蓝图版本',
   status: '状态',
   structure: '整体结构',
   style_profile: '文风设置',
@@ -223,7 +358,10 @@ export const APPROVAL_FIELD_LABELS: Record<string, string> = {
   tags: '标签',
   themes: '主题',
   thread_plans: '故事线计划',
+  time_anchor: '时间锚',
   title: '标题',
+  transition_mode: '过渡方式',
+  transition_note: '过渡说明',
   value: '值',
 };
 
@@ -236,6 +374,7 @@ const VALUE_ENUM_LABELS: Record<string, string> = {
   ...SENTENCE_RHYTHM_LABELS,
   ...SCENE_TYPE_LABELS,
   ...ANTI_AI_LABELS,
+  ...CONTINUITY_TRANSITION_MODE_LABELS,
   ...MEMORY_KIND_LABELS,
   ...RUN_STATUS_LABELS,
   high: '高',

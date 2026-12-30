@@ -1205,6 +1205,7 @@ def test_mutating_tools_expose_server_owned_approval_previews(tmp_path):
         store=store,
         notes_root=tmp_path,
         workspace_root=tmp_path,
+        context_snapshot={"scope": "author"},
     )
 
     write_preview = registry.preview_call(
@@ -1653,6 +1654,7 @@ def test_bash_cancellation_terminates_the_child_process(tmp_path):
         notes_root=root,
         workspace_root=root,
         is_cancelled=is_cancelled,
+        context_snapshot={"scope": "author"},
     )
     definition = build_story_tool_registry().get("run_bash")
     args = definition.args_model.model_validate(

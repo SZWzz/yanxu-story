@@ -1,4 +1,9 @@
 import { expect, test, type Page, type APIRequestContext } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
+
+test.beforeEach(async ({ request }) => {
+  await ensureExistingStoryWorkspace(request);
+});
 
 async function openBlueprint(page: Page) {
   await page.goto('/');

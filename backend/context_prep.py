@@ -79,6 +79,8 @@ RANKING_KEYS = ("required", "bucket", "proximity", "relevance", "authority", "so
 OUTPUT_RESERVE_RATIO = 0.08
 CONTINUATION_TAIL_CHARS = 1200
 REWRITE_WINDOW_CHARS = 1600
+MAX_CONTINUATION_TAIL_CHARS = 3200
+MAX_REWRITE_WINDOW_CHARS = 3600
 AUTHORITY = {
     "chapter": 4,
     "chapter_text": 3,
@@ -386,6 +388,20 @@ def _editor_selection_candidate(
     )
 
 
+def _effective_scene_window_chars(
+    task_type: str,
+    *,
+    max_chars: int,
+    max_tokens: int | None,
+) -> int:
+    base = REWRITE_WINDOW_CHARS if task_type == "rewrite" else CONTINUATION_TAIL_CHARS
+    if max_chars < 20_000 or (max_tokens is not None and max_tokens < 12_000):
+        return base
+    if task_type == "rewrite":
+        return min(MAX_REWRITE_WINDOW_CHARS, max(REWRITE_WINDOW_CHARS, int(max_chars * 0.14)))
+    return min(MAX_CONTINUATION_TAIL_CHARS, max(CONTINUATION_TAIL_CHARS, int(max_chars * 0.12)))
+
+
 def _current_text_candidates(
     store: StoryStateStore,
     *,
@@ -395,6 +411,8 @@ def _current_text_candidates(
     selection: Mapping[str, Any] | None,
     terms: list[str],
     include_scene_window: bool = True,
+    max_chars: int = 0,
+    max_tokens: int | None = None,
 ) -> list[dict[str, Any]]:
     if chapter is None or not include_scene_window:
         return []
@@ -424,7 +442,12 @@ def _current_text_candidates(
         ]
 
     if task_type in {"continue", "plan"}:
-        tail = body[-CONTINUATION_TAIL_CHARS:]
+        window_chars = _effective_scene_window_chars(
+            task_type,
+            max_chars=max_chars,
+            max_tokens=max_tokens,
+        )
+        tail = body[-window_chars:]
         start = len(body) - len(tail)
         return [
             _candidate(
@@ -444,7 +467,11 @@ def _current_text_candidates(
                 f"selection.start is past the chapter: start={start} 本章 {len(body)} 字"
             )
         if end is None:
-            end = start + REWRITE_WINDOW_CHARS
+            end = start + _effective_scene_window_chars(
+                task_type,
+                max_chars=max_chars,
+                max_tokens=max_tokens,
+            )
         if end <= start:
             raise ContextRequestError(
                 f"selection must move forwards: start={start} end={end}"
@@ -1428,6 +1455,7 @@ def prepare_task_context(
     include_agent_working_memory_candidates: bool = False,
     agent_memory_sources_override: list[dict[str, Any]] | None = None,
     provider_session_id: str = "",
+    allow_agentic_rag: bool = True,
 ) -> dict[str, Any]:
     """§5.1 的唯一入口：把一次任务请求准备成"真正发给模型的那一版"产物。
 
@@ -1515,6 +1543,7 @@ def prepare_task_context(
         include_agent_working_memory_candidates=include_agent_working_memory_candidates,
         agent_memory_sources_override=agent_memory_sources_override,
         provider_session_id=provider_session_id,
+        allow_agentic_rag=allow_agentic_rag,
     )
     rows: list[dict[str, Any]] = []
     rows += _current_text_candidates(
@@ -1525,6 +1554,8 @@ def prepare_task_context(
         selection=clean_selection or None,
         terms=terms,
         include_scene_window=include_scene_window,
+        max_chars=max_chars,
+        max_tokens=max_tokens,
     )
     # 作者的选段是一条来源，不是一段贴在包外的裸文本（见 `#_editor_selection_candidate`）
     selected_row = _editor_selection_candidate(chapter, editor_selection)

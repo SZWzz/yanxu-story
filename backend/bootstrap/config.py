@@ -166,6 +166,14 @@ def _validate_and_default(config: Any) -> dict[str, Any]:
         if not isinstance(value, (str, os.PathLike)) or not str(value).strip():
             raise ConfigError(f"storage.{key} must be a non-empty path")
         storage[key] = str(value)
+    if "backup_keep" in storage:
+        raw_keep = storage["backup_keep"]
+        if isinstance(raw_keep, bool) or not isinstance(raw_keep, int) or raw_keep < 1:
+            raise ConfigError("storage.backup_keep must be a positive integer")
+    if "backup_max_bytes" in storage:
+        raw_max = storage["backup_max_bytes"]
+        if isinstance(raw_max, bool) or not isinstance(raw_max, int) or raw_max < 0:
+            raise ConfigError("storage.backup_max_bytes must be a non-negative integer")
 
     enabled = authentication.setdefault("enabled", False)
     if not isinstance(enabled, bool):

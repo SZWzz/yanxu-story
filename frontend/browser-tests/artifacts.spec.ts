@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
 import { chooseWorkflow } from './composerCommands';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 import { fillSidebarSearch } from './sidebar';
 
 /**
@@ -21,6 +22,7 @@ import { fillSidebarSearch } from './sidebar';
 let project = '';
 
 test.beforeEach(async ({ request }) => {
+  await ensureExistingStoryWorkspace(request);
   project = (await (await request.get('/api/config')).json()).story.projectId;
 });
 
@@ -168,6 +170,10 @@ test.describe('一次成功的回答之后的那张成果卡', () => {
     await page.getByRole('button', { name: '刷新', exact: true }).click();
     await expect(row).toBeVisible();
     await row.click();
+    const returnToTask = page.getByRole('button', { name: '返回任务', exact: true });
+    if (await returnToTask.isVisible().catch(() => false)) {
+      await returnToTask.click();
+    }
     await expect(page.getByRole('textbox', { name: '文档正文' })).toBeVisible();
 
     await page.locator('.cm-line', { hasText: PASSAGE }).click();
@@ -175,7 +181,11 @@ test.describe('一次成功的回答之后的那张成果卡', () => {
     await page.keyboard.down('Shift');
     await page.keyboard.press('End');
     await page.keyboard.up('Shift');
+    await page.getByTestId('bubble-quote-selection').click();
+    await expect(page.getByTestId('composer-quoted-passage')).toBeVisible();
     await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(对话|创作任务|任务)/ }).click();
+    await expect(page.getByRole('button', { name: '正在创建对话' })).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: '创作要求' })).toBeEditable({ timeout: 30_000 });
     await chooseWorkflow(page, '局部重写');
     await page.getByLabel('创作要求').fill('把这一句改得更有声音。');
     const sent = page.waitForRequest(

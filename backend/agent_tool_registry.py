@@ -34,10 +34,18 @@ from .agent_tool_schemas import (
     ValidateStoryChangesetArgs,
     WriteStoryTimeModelArgs,
     DelegateReadonlyAnalysisArgs,
+    DelegateStagedTaskArgs,
+    ContinueChildRunArgs,
+    DefineSubagentArgs,
+    ManageSubagentsArgs,
+    SendSubagentMessageArgs,
     RequestToolCapabilitiesArgs,
     CreateNarrativeRunArgs,
     CreateSettingRunArgs,
     ReadBlueprintArgs,
+    ReadChapterSettlementArgs,
+    RunChapterSettlementArgs,
+    RunChapterSeamReviewArgs,
     StageBlueprintProposalArgs,
     DeliveryDetailArgs,
     DeliveryPreviewArgs,
@@ -46,6 +54,7 @@ from .agent_tool_schemas import (
     FinalizeChapterDraftArgs,
     ForgetAgentMemoryArgs,
     GetAgentMemoryArgs,
+    GetStoryRulesArgs,
     GitDiffArgs,
     GitStatusArgs,
     ListAuditsArgs,
@@ -175,7 +184,10 @@ _TOOL_SIDE_EFFECTS: dict[str, tuple[str, ...]] = {
     "create_story_delivery": ("delivery_write",),
     "stage_story_change": ("candidate_write",),
     "stage_blueprint_proposal": ("candidate_write",),
+    "run_chapter_settlement": ("candidate_write",),
+    "run_chapter_seam_review": ("audit_write",),
     "stage_style_profile": ("candidate_write",),
+    "delegate_staged_task": ("candidate_write",),
 }
 
 
@@ -551,8 +563,8 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
     definitions.append(
         ToolDefinition(
             name="get_story_rules",
-            description="Read the four author-facing Yanxu rule documents and their status.",
-            args_model=_NoArgs,
+            description="Read the author-facing Yanxu rule documents and status; optionally filter by modules.",
+            args_model=GetStoryRulesArgs,
             category="story.rules",
             access="read",
             max_result_chars=MAX_STORY_RULES_TOOL_RESULT_CHARS,
@@ -758,6 +770,7 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             category="story.chapters",
             access="read",
             handler=handlers['_list_story_chapters'],
+            max_result_chars=48_000,
         )
     )
     definitions.append(
@@ -768,6 +781,7 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             category="story.entities",
             access="read",
             handler=handlers['_list_story_entities'],
+            max_result_chars=48_000,
         )
     )
     definitions.append(
@@ -934,6 +948,7 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             category="story.relationships",
             access="read",
             handler=handlers['_list_story_relationships'],
+            max_result_chars=48_000,
         )
     )
     definitions.append(
@@ -1011,6 +1026,7 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             category="story.facts",
             access="read",
             handler=handlers['_list_story_facts'],
+            max_result_chars=48_000,
         )
     )
     definitions.append(
@@ -1031,6 +1047,7 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             category="story.threads",
             access="read",
             handler=handlers['_list_story_threads'],
+            max_result_chars=48_000,
         )
     )
     definitions.append(
@@ -1824,21 +1841,112 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
                 "Delegate one read-only analysis to a child run and wait for its result. The child sees only the "
                 "material and read-only tools this task may already read; it cannot write canon, change permissions, "
                 "run commands, or delegate further. Use it for focused analysis (conflict checks, inventories, "
-                "reviews). The result reports completion (complete/partial/none/unknown), the sources it actually "
-                "read, the gaps it could not check, why it stopped, and the requested/granted/charged requests. A "
-                "partial result still carries its sources and must not be reported to the author as a finished "
-                "verification; a budget stop is this child's own request count, not a provider cooldown. Delegating "
-                "the same task again does not restore the child's allowance."
+                "reviews). Budget allows up to 64 model requests per child (default 48) and up to 12 children per "
+                "parent; for large book-wide audits, split the work into focused child tasks by module or chapter. "
+                "The result reports completion (complete/partial/none/unknown), delivery_state, the sources it "
+                "actually read, the gaps it could not check, why it stopped, and the requested/granted/charged "
+                "requests. A partial result still carries its sources and must not be reported to the author as a "
+                "finished verification; a budget stop is this child's own request count, not a provider cooldown. "
+                "Delegating the same task again does not restore the child's allowance."
             ),
             args_model=DelegateReadonlyAnalysisArgs,
             category="agent.delegation",
             access="read",
-            # 委派是**串行**的：同一模型动作批次里只派一个孩子。为什么不做成并行：挂起会在
-            # 第一个 ToolDeferred 处结束这一批（包的 suspension 语义），并行批次里后续调用会被
-            # 截断，续跑时只能报「工具不存在」——把「还没轮到」记成「不存在」。同一个回合可以先后
-            # 派多个孩子（每次一个动作一个），孩子的并发上限由服务端策略与共享执行池共同约束。
+            # 同批多委派会按源顺序逐个登记，并把全部 `ToolDeferred` 聚合成同一次 `child_wait`
+            # 挂起批次；全部子任务终态后父任务只续跑一次并收齐全部结果。保持 `sequential=True`
+            # 可确保登记顺序、名额/预算准入与幂等冲突判定完全确定。
             sequential=True,
             handler=handlers['_delegate_readonly_analysis'],
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="delegate_staged_task",
+            description=(
+                "Delegate one staged-collaboration task to a child run and wait for its result. The child sees only "
+                "the material, read-only tools, and safe staging tools (chapter draft segments/finalize, story/blueprint/"
+                "style proposals) allowed under the active authorization mode without extra approval prompts. All outputs "
+                "remain staged and reviewable: it cannot overwrite canon, apply or reject proposals, change permissions, "
+                "run commands, or delegate further. Budget allows up to 64 model requests per child (default 48) and up "
+                "to 12 children per parent; for large book-wide tasks, split into focused child tasks by module or "
+                "chapter. Use it to offload chapter drafting or batching pending proposals."
+            ),
+            args_model=DelegateStagedTaskArgs,
+            category="agent.delegation",
+            access="propose",
+            requires_approval=False,
+            risk_level="low",
+            side_effects=("candidate_write",),
+            sequential=True,
+            handler=handlers['_delegate_staged_task'],
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="define_subagent",
+            description=(
+                "Define a reusable session-scoped subagent configuration (preferences, review criteria, default "
+                "profile, model_tier, and default tool subset) stored on the current session (max 16 per session). "
+                "Invoke it later via subagent_type on delegate_readonly_analysis or delegate_staged_task. "
+                "Definitions never widen parent permissions, tools, or POV scope, and cannot be called from "
+                "inside a child run (max_depth=1)."
+            ),
+            args_model=DefineSubagentArgs,
+            category="agent.delegation",
+            access="read",
+            sequential=True,
+            handler=handlers['_define_subagent'],
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="continue_child_run",
+            description=(
+                "Continue a terminal (succeeded/failed) child run in the same project and session by reusing its "
+                "durable RB01 transcript archive. The continuation creates a NEW child run row linked via "
+                "continued_from_child_run_id (the original row and attempts stay immutable), inherits the prior "
+                "child's exact profile, tools, material_refs, role, custom agent, target scope, and scope_fact "
+                "(cannot widen scope or escalate tools), and cannot be called from inside a child run (max_depth=1)."
+            ),
+            args_model=ContinueChildRunArgs,
+            category="agent.delegation",
+            access="read",
+            sequential=True,
+            handler=handlers['_continue_child_run'],
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="send_subagent_message",
+            description=(
+                "Send a message to a subagent in the current project and session. If the target child is "
+                "planned or running, the message is durably queued and injected into its next model turn "
+                "without blocking the parent (mid-run steering). If it is terminal (succeeded/failed), "
+                "starts a continuation from its archive (non-blocking background by default, or pass "
+                "wait=true to wait synchronously). Cannot target cancelled/outcome_unknown children, "
+                "cross-session children, or be called from inside a child run (max_depth=1)."
+            ),
+            args_model=SendSubagentMessageArgs,
+            category="agent.delegation",
+            access="read",
+            sequential=True,
+            handler=handlers['_send_subagent_message'],
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="manage_subagents",
+            description=(
+                "List or cancel subagents scoped strictly to the current project and session. "
+                "action='list' returns safe public projections; action='cancel' cancels the named "
+                "child_run_ids; action='cancel_all' cancels all active (planned/running) children in "
+                "this session. Cannot be called from inside a child run (max_depth=1)."
+            ),
+            args_model=ManageSubagentsArgs,
+            category="agent.delegation",
+            access="read",
+            sequential=True,
+            handler=handlers['_manage_subagents'],
         )
     )
     # 蓝图（B09）：读当前规划 + 暂存提案。目录里**没有** adopt 工具：采用只属于作者。
@@ -1855,6 +1963,55 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             category="blueprint.read",
             access="read",
             handler=handlers['_read_blueprint'],
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="read_chapter_settlement",
+            description=(
+                "Read the effective and latest continuity settlement observations for a chapter "
+                "(actual exit state, deviations from planned blueprint exit, new facts, resolved threads, "
+                "and dynamic freshness). Read-only and chapter/POV-scope protected."
+            ),
+            args_model=ReadChapterSettlementArgs,
+            category="blueprint.read",
+            access="read",
+            handler=handlers["_read_chapter_settlement"],
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="run_chapter_settlement",
+            description=(
+                "Generate an append-only chapter continuity settlement observation from written prose "
+                "using the configured model. Never mutates canon entities, facts, threads, prose, or "
+                "adopted blueprints. Returns explicit failure status when the provider fails or is unavailable."
+            ),
+            args_model=RunChapterSettlementArgs,
+            category="blueprint.read",
+            access="propose",
+            requires_approval=False,
+            sequential=True,
+            handler=handlers["_run_chapter_settlement"],
+            risk_level="low",
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="run_chapter_seam_review",
+            description=(
+                "Run an LLM chapter seam review across the boundary between the previous chapter tail "
+                "and current chapter head (time, location, state/cognition, emotion/relationship). "
+                "Never edits chapter prose; persists findings in story_audits/story_findings with "
+                "waiver deduplication. Returns explicit failure status when the provider fails or is unavailable."
+            ),
+            args_model=RunChapterSeamReviewArgs,
+            category="story.review",
+            access="propose",
+            requires_approval=False,
+            sequential=True,
+            handler=handlers["_run_chapter_seam_review"],
+            risk_level="low",
         )
     )
     definitions.append(

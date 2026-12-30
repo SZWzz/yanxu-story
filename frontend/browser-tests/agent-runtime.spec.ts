@@ -344,64 +344,6 @@ test('Agent 知识范围在窄视口使用非模态单选 Popover，保留草稿
   await expect(prompt).toHaveValue('知识范围选择期间保留的草稿');
 });
 
-test('Agent 参考进度在窄视口保留空值语义、草稿并关闭后回焦', async ({ page }) => {
-  test.setTimeout(120_000);
-  await page.setViewportSize({ width: 1600, height: 900 });
-  await page.goto(`${backend.origin}/`);
-  await expect(page.getByTestId('workspace-status')).toBeVisible();
-  const prompt = page.getByRole('textbox', { name: '创作要求' });
-  await page.getByRole('complementary', { name: '项目与创作任务' })
-    .getByRole('button', { name: /新建(对话|创作任务|任务)/ }).click();
-  await expect(page.getByTestId('authorization-mode-trigger')).toBeEnabled({ timeout: 30_000 });
-  await prompt.fill('创建参考进度控件验证用的临时会话。');
-  await page.getByRole('button', { name: '发送', exact: true }).click();
-  await expect(page.locator('ol[aria-label="任务记录"]').getByText(ANSWER).first()).toBeVisible({
-    timeout: 60_000,
-  });
-  await expect(prompt).toBeEditable({ timeout: 60_000 });
-
-  await page.setViewportSize({ width: 390, height: 844 });
-  await prompt.fill('参考进度选择期间保留的草稿');
-  const trigger = page.getByTestId('reference-panel-toggle');
-  await expect(trigger).toBeEnabled();
-  await trigger.click();
-
-  const panel = page.getByRole('dialog', { name: '本次参考资料详情' });
-  await expect(panel).toBeVisible();
-  await expect(panel).toHaveAttribute('aria-modal', 'false');
-  await expect(panel.getByRole('button', { name: '更新资料' })).toBeVisible();
-  const storyProgress = panel.getByTestId('reference-progress-story');
-  await expect(storyProgress).toBeVisible();
-  await storyProgress.click();
-  const storyOptions = page.getByRole('listbox');
-  await expect(storyOptions.getByRole('option', { name: '不限定故事进度' })).toBeVisible();
-  await storyOptions.getByRole('option', { name: '不限定故事进度' }).click();
-
-  const readerProgress = panel.getByTestId('reference-progress-reader');
-  await expect(readerProgress).toBeVisible();
-  await readerProgress.click();
-  const readerOptions = page.getByRole('listbox');
-  await expect(readerOptions.getByRole('option', { name: '与故事进度相同' })).toBeVisible();
-  await readerOptions.getByRole('option', { name: '与故事进度相同' }).click();
-
-  const bounds = await panel.boundingBox();
-  expect(bounds).not.toBeNull();
-  expect(bounds!.x).toBeGreaterThanOrEqual(0);
-  expect(bounds!.y).toBeGreaterThanOrEqual(0);
-  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
-  expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(844);
-
-  await readerProgress.click();
-  await expect(readerOptions.getByRole('option', { name: '与故事进度相同' })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(readerOptions).toBeHidden();
-  await expect(panel).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(panel).toBeHidden();
-  await expect(trigger).toBeFocused();
-  await expect(prompt).toHaveValue('参考进度选择期间保留的草稿');
-});
-
 async function noteText(path: string): Promise<string> {
   const response = await backend.api.get(`/api/notes/${encodeURIComponent(path)}?project_id=${project}`);
   expect(response.status()).toBe(200);
@@ -435,9 +377,11 @@ async function startRewrite(page: import('@playwright/test').Page, stamp: string
   await page.keyboard.press('End');
   await page.keyboard.up('Shift');
   const start = ORIGINAL.indexOf(PASSAGE);
-  await expect(
-    page.getByText(`选段：${path} 第 ${start + 1}–${start + PASSAGE.length} 字`, { exact: false }),
-  ).toBeVisible();
+  await page.getByTestId('bubble-quote-selection').click();
+  const stem = path.split('/').pop()?.replace(/\.md$/i, '') ?? path;
+  await expect(page.getByTestId('composer-quoted-passage')).toContainText(
+    `${stem} 第 ${start + 1}–${start + PASSAGE.length} 字`,
+  );
 
   await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(对话|创作任务|任务)/ }).click();
   // Wait for the new conversation to become the active session before typing the

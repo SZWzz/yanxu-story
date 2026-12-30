@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 from typing import Any, Mapping, Sequence
 
 from yanxu_harness.tasks import (
@@ -28,8 +29,39 @@ from yanxu_harness.tasks import (
     derive_spawn_identity,
 )
 
-#: 委派工具自己的名字。孩子**不**持有它 —— 这就是「只允许一层」的落点。
+#: 委派工具自己的名字。孩子**不**持有它们 —— 这就是「只允许一层」的落点。
 READONLY_DELEGATION_TOOL = "delegate_readonly_analysis"
+STAGED_DELEGATION_TOOL = "delegate_staged_task"
+CONTINUE_CHILD_TOOL = "continue_child_run"
+DEFINE_SUBAGENT_TOOL = "define_subagent"
+SEND_SUBAGENT_MESSAGE_TOOL = "send_subagent_message"
+MANAGE_SUBAGENTS_TOOL = "manage_subagents"
+DELEGATION_TOOLS = (
+    READONLY_DELEGATION_TOOL,
+    STAGED_DELEGATION_TOOL,
+    CONTINUE_CHILD_TOOL,
+    DEFINE_SUBAGENT_TOOL,
+    SEND_SUBAGENT_MESSAGE_TOOL,
+    MANAGE_SUBAGENTS_TOOL,
+)
+
+MODEL_TIERS = ("inherit", "fast")
+EXECUTION_MODES = ("sync", "background")
+MAX_SESSION_SUBAGENT_DEFINITIONS = 16
+DEFAULT_CHILD_DEADLINE_SECONDS = 300.0
+CHILD_SOFT_FINALIZATION_SECONDS = 20.0
+
+CHILD_PROFILE_READONLY = "readonly-analysis"
+CHILD_PROFILE_STAGED = "staged-collaboration"
+CHILD_PROFILES = (CHILD_PROFILE_READONLY, CHILD_PROFILE_STAGED)
+
+#: 协作子代理允许暂存的安全 `propose` 类别（全部保持 staged/reviewable，不直接写正典）。
+STAGED_CHILD_PROPOSE_CATEGORIES = (
+    "story.propose",
+    "story.chapter.drafts",
+    "blueprint.propose",
+    "story.style.propose",
+)
 
 #: 孩子永远拿不到的访问类别：写正典、改权限、执行命令。
 FORBIDDEN_CHILD_ACCESS = ("propose", "mutate", "author_action")
@@ -39,6 +71,9 @@ FORBIDDEN_CHILD_ACCESS = ("propose", "mutate", "author_action")
 #: 首版只读分析走故事记录与投影，不给孩子开文件读取。
 RAW_WORKSPACE_READ_CATEGORIES = ("workspace.read", "workspace.git")
 
+#: 孩子拿不到的**外部**类别：外部 MCP 与插件工具不受故事范围仓库约束，首版禁止进入子任务工具集。
+EXTERNAL_CHILD_FORBIDDEN_CATEGORIES = ("mcp.external", "plugin")
+
 #: 孩子拿不到的对话类工具：它们会**打断作者**（提问、要方向、申请能力声明）。子任务不是作者对话
 #: 里的发言人，首版不允许它把问题推给作者 —— 它只能带着「缺什么」结束，由父任务决定要不要问。
 CHILD_FORBIDDEN_CATEGORIES = (
@@ -47,11 +82,11 @@ CHILD_FORBIDDEN_CATEGORIES = (
     "conversation.story_direction",
 )
 
-#: 首版的默认上限：每个父任务最多 4 个只读孩子，每个孩子 4 次模型请求。
+#: 默认上限：每个父任务最多 12 个子任务，只读分析每个孩子 64 次模型请求。
 DEFAULT_CHILD_POLICY = ChildPolicy(
     max_depth=1,
-    max_children_per_parent=4,
-    budget_units={BudgetUnit.MODEL_REQUESTS.value: 4.0},
+    max_children_per_parent=12,
+    budget_units={BudgetUnit.MODEL_REQUESTS.value: 64.0},
     result_schema={
         "type": "object",
         "required": ["findings", "sources"],
@@ -61,6 +96,22 @@ DEFAULT_CHILD_POLICY = ChildPolicy(
         },
     },
 )
+
+#: 协作子代理默认上限：可读取资料并暂存草稿/待审提案，单子默认上限 64 次模型请求。
+STAGED_CHILD_POLICY = ChildPolicy(
+    max_depth=1,
+    max_children_per_parent=12,
+    budget_units={BudgetUnit.MODEL_REQUESTS.value: 64.0},
+    result_schema=dict(DEFAULT_CHILD_POLICY.result_schema),
+)
+
+
+def policy_for_child_profile(profile: str) -> ChildPolicy:
+    """按子任务 profile 取默认策略（staged-collaboration 拥有更高的暂存协作额度）。"""
+
+    if str(profile or "").strip() == CHILD_PROFILE_STAGED:
+        return STAGED_CHILD_POLICY
+    return DEFAULT_CHILD_POLICY
 
 REFUSAL_CHILD_OF_CHILD = "child-may-not-delegate"
 REFUSAL_NO_READONLY_TOOLS = "no-readonly-tools-available"
@@ -79,20 +130,94 @@ REFUSAL_SCOPE_NOT_NARROWER = "child-scope-not-narrower"
 #: 收窄视角但没有给出可核验的知识时点时的拒绝码。
 REFUSAL_POSITION_REQUIRED = "child-scope-position-required"
 
-#: 根任务默认请求额度：**复用既有同口径的有限上限**（`agent_harness.DEFAULT_REQUEST_LIMIT = 48`，
-#: 单跑循环的真实请求上限）。父自身、全部孩子、重试/恢复/摘要共享这一个余额。
-#: 为什么不是计划初稿的 32：32 < 既有单次压缩摘要上限（32）本身，一轮大上下文自动整理就会把根额度
-#: 吃光，实测打红了 `test_core_service_flow` 的 1M CJK 流程（跟 “不静默降低既有能力” 相冲）。
-#: 已有更低部署上限时取交集，不静默提高。
-DEFAULT_ROOT_REQUEST_LIMIT = 48.0
+#: 自定义智能体不存在或已禁用时的拒绝码。
+REFUSAL_CUSTOM_AGENT_UNAVAILABLE = "child-custom-agent-unavailable"
+
+#: 续跑子任务相关的拒绝码。
+REFUSAL_CHILD_NOT_FOUND = "child-run-not-found"
+REFUSAL_CHILD_NOT_TERMINAL = "child-not-terminal"
+REFUSAL_CHILD_SCOPE_WIDENED = "child-continuation-scope-widened"
+
+#: 会话级子代理定义相关的拒绝码。
+REFUSAL_SUBAGENT_TYPE_UNKNOWN = "child-subagent-type-unknown"
+REFUSAL_SUBAGENT_PROFILE_ESCALATION = "child-subagent-profile-escalation"
+
+
+def normalize_target_scope(
+    raw_scope: str,
+    *,
+    profile: str = "",
+    material_refs: Sequence[str] = (),
+    scope_fact: Mapping[str, Any] | None = None,
+) -> str:
+    """规范化 `target_scope`；未显式指定时为 `staged-collaboration` 推导确定性互斥锁键。"""
+
+    cleaned = re.sub(r"\s+", " ", str(raw_scope or "").strip())
+    if cleaned:
+        if ":" in cleaned:
+            prefix_raw, value_raw = cleaned.split(":", 1)
+            prefix = prefix_raw.strip().lower()
+            if prefix == "ch":
+                prefix = "chapter"
+            value = value_raw.strip()
+            normalized = f"{prefix}:{value}" if value else prefix
+        else:
+            normalized = cleaned.lower()
+        return normalized[:120]
+    if str(profile or "").strip() == CHILD_PROFILE_STAGED:
+        refs = sorted({str(ref).strip() for ref in material_refs if str(ref).strip()})
+        if refs:
+            return ("refs:" + ",".join(refs[:4]))[:120]
+        if isinstance(scope_fact, Mapping):
+            chapter_id = str(scope_fact.get("chapter_id") or "").strip()
+            if chapter_id:
+                return f"chapter:{chapter_id}"[:120]
+        return "staged:project"
+    return ""
+
+
+def normalize_child_options(raw: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """规范化子任务可选扩展字段：只保留非空/非默认的安全字段，用于幂等身份与落库。"""
+
+    source = raw if isinstance(raw, Mapping) else {}
+    out: dict[str, Any] = {}
+    role = str(source.get("role") or "").strip()[:80]
+    if role:
+        out["role"] = role
+    tier = str(source.get("model_tier") or "inherit").strip().lower()
+    if tier in MODEL_TIERS and tier != "inherit":
+        out["model_tier"] = tier
+    custom_agent_id = str(source.get("custom_agent_id") or "").strip()[:120]
+    if custom_agent_id:
+        out["custom_agent_id"] = custom_agent_id
+    target_scope = normalize_target_scope(str(source.get("target_scope") or ""))
+    if target_scope:
+        out["target_scope"] = target_scope
+    continued_from = str(source.get("continued_from_child_run_id") or "").strip()[:120]
+    if continued_from:
+        out["continued_from_child_run_id"] = continued_from
+    subagent_type = str(source.get("subagent_type") or "").strip().lower()[:64]
+    if subagent_type:
+        out["subagent_type"] = subagent_type
+    execution_mode = str(source.get("execution_mode") or "sync").strip().lower()
+    if execution_mode == "background":
+        out["execution_mode"] = "background"
+    return out
+
+#: 根任务默认请求额度：无感防呆保险丝（1000 次），避免多子代理刚派发就撞上 root_budget_exhausted。
+DEFAULT_ROOT_REQUEST_LIMIT = 1000.0
+
+#: 工具派发额度相对模型请求额度的默认倍率与基础下限（与 `model_requests` 解耦）。
+DEFAULT_ROOT_DISPATCH_MULTIPLIER = 4
+DEFAULT_ROOT_DISPATCH_LIMIT = 256
 
 #: 首版服务端策略的**版本标识**：任务接纳时绑定到关系行上，之后改策略不会追溯改写历史孩子。
 #: 改任何默认值（深度/名额/额度/并发/只读集合）都要同时 +1。
-CHILD_POLICY_VERSION = "child-policy-v1"
+CHILD_POLICY_VERSION = "child-policy-v5"
 
-#: 同一根任务下**同时活动**的只读子运行上限（计划 §3.4 初值）。
-#: 它和共享执行池是两层约束：池说「整个部署同时能跑几个」，这里说「一个根最多几个孩子一起跑」。
-DEFAULT_CHILD_CONCURRENCY = 2
+#: 同一根任务下**同时活动**的子运行上限（同根兄弟共享根执行槽位，受此上限约束）。
+#: 它和共享执行池是两层约束：池说「整个部署同时能跑几个根」，这里说「一个根最多几个孩子一起跑」。
+DEFAULT_CHILD_CONCURRENCY = 6
 
 
 @dataclasses.dataclass(frozen=True)
@@ -102,11 +227,19 @@ class ChildRequest:
     instruction: str
     material_refs: tuple[str, ...] = ()
     requested_tools: tuple[str, ...] = ()
-    budget_amount: float = 4.0
+    budget_amount: float = 48.0
     #: SA03：请求把孩子的可见性收窄到某个视角人物（自带项目/父范围校验）。
     viewer_entity_id: str = ""
     #: SA03：收窄视角时的知识时点；父任务没有时点时必填（不静默用「最新」）。
     story_position_id: str = ""
+    #: P1/P2 可选扩展：角色分工、模型档位、自定义智能体桥接、暂存目标隔离与受控续跑来源。
+    role: str = ""
+    model_tier: str = "inherit"
+    custom_agent_id: str = ""
+    target_scope: str = ""
+    continued_from_child_run_id: str = ""
+    subagent_type: str = ""
+    execution_mode: str = "sync"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -127,6 +260,13 @@ class ChildPlan:
     #: 服务端**自动装配**的依赖工具（不是业务读权限）：目前只有有界结果的读回依赖。
     #: 值是机器可读的来源理由（`READBACK_DEPENDENCY_REASON`），不能只写在提示词里。
     dependency_tools: Mapping[str, str] = dataclasses.field(default_factory=dict)
+    role: str = ""
+    model_tier: str = "inherit"
+    custom_agent_id: str = ""
+    target_scope: str = ""
+    continued_from_child_run_id: str = ""
+    subagent_type: str = ""
+    execution_mode: str = "sync"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -146,12 +286,12 @@ def readonly_tool_subset(
     *,
     requested_tools: Sequence[str] = (),
 ) -> tuple[str, ...]:
-    """孩子的工具集：父任务可见 ∩ 请求的工具 ∩ **只读**，并去掉委派工具本身。"""
+    """孩子的工具集：父任务可见 ∩ 请求的工具 ∩ **只读**，并去掉所有委派工具本身。"""
 
     known = {definition.name: definition for definition in registry.definitions()}
     available: list[str] = []
     for name in parent_visible_tools:
-        if name == READONLY_DELEGATION_TOOL:
+        if name in DELEGATION_TOOLS:
             continue
         if requested_tools and name not in requested_tools:
             continue
@@ -166,7 +306,56 @@ def readonly_tool_subset(
             # 原始工作区字节读取绕过故事范围判定（POV/时点/可见性/正文版本），不进孩子工具集；
             # 请求过它会出现在 `dropped_tools` 里，不会被误读成「被允许过」。
             continue
+        if category in EXTERNAL_CHILD_FORBIDDEN_CATEGORIES:
+            # 外部 MCP 与插件工具绕过故事范围与只读隔离，不进孩子工具集。
+            continue
         available.append(name)
+    return tuple(sorted(set(available)))
+
+
+def staged_tool_subset(
+    registry: Any,
+    parent_visible_tools: Sequence[str],
+    *,
+    requested_tools: Sequence[str] = (),
+    authorization_mode: str = "auto",
+) -> tuple[str, ...]:
+    """协作子代理工具集：父任务可见 ∩ 请求工具 ∩ (安全只读 ∪ 无需额外审批的安全暂存提案)。
+
+    严禁任何 `mutate`、`author_action`、`story.proposals`（如驳回提案）、原始工作区读取、
+    外部 MCP/插件、对话打断工具以及委派工具本身。
+    """
+
+    from .agent_authorization import decide_tool_authorization, normalize_authorization_mode
+
+    known = {definition.name: definition for definition in registry.definitions()}
+    mode = normalize_authorization_mode(authorization_mode)
+    available: list[str] = []
+    for name in parent_visible_tools:
+        if name in DELEGATION_TOOLS:
+            continue
+        if requested_tools and name not in requested_tools:
+            continue
+        definition = known.get(name)
+        if definition is None:
+            continue
+        category = str(getattr(definition, "category", ""))
+        if category in CHILD_FORBIDDEN_CATEGORIES:
+            continue
+        if category in RAW_WORKSPACE_READ_CATEGORIES:
+            continue
+        if category in EXTERNAL_CHILD_FORBIDDEN_CATEGORIES:
+            continue
+        access = str(getattr(definition, "access", ""))
+        if access == "read":
+            available.append(name)
+            continue
+        if (
+            access == "propose"
+            and category in STAGED_CHILD_PROPOSE_CATEGORIES
+            and not decide_tool_authorization(definition, mode).requires_user_approval
+        ):
+            available.append(name)
     return tuple(sorted(set(available)))
 
 
@@ -234,7 +423,8 @@ def plan_child_delegation(
     namespace: str = "",
     session_id: str = "",
     policy: ChildPolicy = DEFAULT_CHILD_POLICY,
-    profile: str = "readonly-analysis",
+    profile: str = CHILD_PROFILE_READONLY,
+    authorization_mode: str = "auto",
 ) -> ChildPlanOutcome:
     """把作者定的语义判成一份可执行的授权计划，或者一条明确的拒绝。"""
 
@@ -247,7 +437,19 @@ def plan_child_delegation(
             f"父任务已有的孩子数达到上限 {policy.max_children_per_parent}",
         )
 
-    tools = readonly_tool_subset(registry, parent_visible_tools, requested_tools=request.requested_tools)
+    if profile == CHILD_PROFILE_STAGED:
+        tools = staged_tool_subset(
+            registry,
+            parent_visible_tools,
+            requested_tools=request.requested_tools,
+            authorization_mode=authorization_mode,
+        )
+    else:
+        tools = readonly_tool_subset(
+            registry,
+            parent_visible_tools,
+            requested_tools=request.requested_tools,
+        )
     if not tools:
         return ChildPlanOutcome(None, REFUSAL_NO_READONLY_TOOLS, "交集为空：这个父任务下没有可用的只读工具")
 
@@ -311,12 +513,27 @@ def plan_child_delegation(
                 {
                     str(name)
                     for name in request.requested_tools
-                    if str(name) not in tools and str(name) != READONLY_DELEGATION_TOOL
+                    if str(name) not in tools and str(name) not in DELEGATION_TOOLS
                 }
             )
         ),
         # 服务端加的依赖：来源理由机器可读，且不因此扩大业务读范围。
         dependency_tools=dict(dependencies),
+        role=str(request.role or "").strip()[:80],
+        model_tier=(
+            str(request.model_tier or "inherit").strip().lower()
+            if str(request.model_tier or "inherit").strip().lower() in MODEL_TIERS
+            else "inherit"
+        ),
+        custom_agent_id=str(request.custom_agent_id or "").strip()[:120],
+        target_scope=normalize_target_scope(request.target_scope),
+        continued_from_child_run_id=str(request.continued_from_child_run_id or "").strip()[:120],
+        subagent_type=str(request.subagent_type or "").strip().lower()[:64],
+        execution_mode=(
+            "background"
+            if str(request.execution_mode or "sync").strip().lower() == "background"
+            else "sync"
+        ),
     )
     return ChildPlanOutcome(plan)
 
@@ -324,7 +541,7 @@ def plan_child_delegation(
 def authorization_payload(plan: ChildPlan) -> Mapping[str, Any]:
     """落库/回传用的中立形状：工具、预算、深度与资料引用（不含任何凭据）。"""
 
-    return {
+    payload: dict[str, Any] = {
         "profile": plan.profile,
         "tools": list(plan.tools),
         "material_refs": list(plan.material_refs),
@@ -335,3 +552,16 @@ def authorization_payload(plan: ChildPlan) -> Mapping[str, Any]:
         "dropped_tools": list(plan.dropped_tools),
         "dependency_tools": dict(plan.dependency_tools),
     }
+    if plan.role:
+        payload["role"] = plan.role
+    if plan.model_tier and plan.model_tier != "inherit":
+        payload["model_tier"] = plan.model_tier
+    if plan.target_scope:
+        payload["target_scope"] = plan.target_scope
+    if plan.continued_from_child_run_id:
+        payload["continued_from_child_run_id"] = plan.continued_from_child_run_id
+    if plan.subagent_type:
+        payload["subagent_type"] = plan.subagent_type
+    if plan.execution_mode == "background":
+        payload["execution_mode"] = "background"
+    return payload

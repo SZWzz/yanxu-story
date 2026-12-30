@@ -876,6 +876,8 @@ def test_only_the_persistence_layer_opens_a_database_connection() -> None:
     """
     allowed = {
         "backend/agent_database.py",
+        # agent.sqlite3 离线压缩与维护属于持久层（备份快照与 CLI 共用）。
+        "backend/agent_store_compaction.py",
         # A0-4/A0-5：会话、审计与登录冷却住在 <vault>/.storyide/auth.sqlite3，
         # 与故事库分开；它是持久层，不是业务层。
         "backend/auth/store.py",
@@ -889,6 +891,8 @@ def test_only_the_persistence_layer_opens_a_database_connection() -> None:
         "backend/knowledge_store.py",
         "backend/sqlite_support.py",
         "backend/upgrade.py",
+        # Vault 只读存储体检（?mode=ro）直接检查各 SQLite 库的大小与行数；属于维护持久层。
+        "backend/vault_maintenance.py",
     }
     for name in sorted(allowed):
         assert (REPO_ROOT / name).is_file(), f"白名单里的持久层文件不在了：{name}（这条守卫就变成空转）"

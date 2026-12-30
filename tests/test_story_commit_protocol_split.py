@@ -172,6 +172,7 @@ GOLDEN: dict[str, Any] = json.loads(
   "proposal_meta",
   "relationship_episodes",
   "relationships",
+  "settlements",
   "state_changes",
   "story_entity_profiles",
   "story_entity_resources",

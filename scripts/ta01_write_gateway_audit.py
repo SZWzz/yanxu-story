@@ -47,6 +47,15 @@ STAGING_EXEMPTIONS = {
         "candidate staging is non-canonical; the pending proposal carries its own "
         "operation_id/session:turn:tool_call_id idempotency key and never writes canon"
     ),
+    "delegate_staged_task": (
+        "delegates a staged-collaboration child run whose outputs remain staged/reviewable and never write canon"
+    ),
+    "run_chapter_settlement": (
+        "appends a continuity settlement observation row from prose without mutating canon, prose, or adopted blueprints"
+    ),
+    "run_chapter_seam_review": (
+        "persists non-canonical seam review findings into story_audits/story_findings with waiver deduplication"
+    ),
 }
 
 

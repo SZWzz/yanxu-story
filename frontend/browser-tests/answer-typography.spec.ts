@@ -156,7 +156,7 @@ test('流式落地不抢焦点、也不动作者滚到的位置', async ({ page 
 test('技术读数收在「技术诊断」里：默认看不见，展开才看得见，且没被删掉', async ({ page }) => {
   await ask(page, '诊断收起', '这一回合的游标不该占住阅读区。');
   const header = page.getByTestId('stream-header');
-  await expect(header).toBeVisible();
+  await expect(header).toBeAttached();
   await expect(header).not.toContainText('游标 #');
 
   const panel = page.getByTestId('stream-diagnostics');

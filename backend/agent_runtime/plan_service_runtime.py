@@ -213,7 +213,7 @@ def make_plan_step_runner_factory(
             registry,
             stream_fn=stream_fn,
             model=model,
-            max_turns=getattr(service, "plan_step_max_turns", None) or 12,
+            max_turns=getattr(service, "plan_step_max_turns", None) or 24,
             dispatch_guard=guard,
             dispatch_meter=meter,
             run_deadline_seconds=getattr(service, "agent_run_deadline_seconds", None),
@@ -306,19 +306,28 @@ def make_plan_step_runner_factory(
 
 
 def _owner_policies(
-    *, namespace: str, plan_id: str, task_id: str, session_id: str, limit: int
+    *,
+    namespace: str,
+    plan_id: str,
+    task_id: str,
+    session_id: str,
+    limit: int,
+    dispatch_limit: int | None = None,
 ) -> tuple[BudgetPolicySnapshot, BudgetPolicySnapshot]:
+    effective_dispatch_limit = (
+        max(1, int(limit)) if dispatch_limit is None else max(1, int(dispatch_limit))
+    )
+
     def policy(owner: BudgetOwnerRef) -> BudgetPolicySnapshot:
         return BudgetPolicySnapshot(
             owner=owner,
             session_id=session_id,
             policy_version=PLAN_BUDGET_POLICY_VERSION,
             limits=(
-            BudgetLimit(unit="model_requests", limit=limit, mode="hard"),
-            # AC32：计划步骤里的工具派发也走 typed 账；没有这个 unit 时工具会被
-            # `reserve_checked` 以“没有预算政策”拒绝，批准之后的写入根本执行不了。
-            BudgetLimit(unit="dispatches", limit=limit, mode="hard"),
-        ),
+                BudgetLimit(unit="model_requests", limit=limit, mode="hard"),
+                # AC32：计划步骤里的工具派发也走 typed 账；与模型请求额度解耦。
+                BudgetLimit(unit="dispatches", limit=effective_dispatch_limit, mode="hard"),
+            ),
         )
 
     return (
@@ -332,6 +341,7 @@ def make_plan_budget_factory(
     store: Any,
     namespace: str,
     limit: int,
+    dispatch_limit: int | None = None,
 ) -> Callable[..., Any]:
     async def factory(*, task: Any, plan_id: str, run_id: str) -> TypedDispatchMeter:
         root_policy, plan_policy = _owner_policies(
@@ -340,6 +350,7 @@ def make_plan_budget_factory(
             task_id=str(task.task_id),
             session_id=str(task.session_id),
             limit=max(1, int(limit)),
+            dispatch_limit=dispatch_limit,
         )
         # 预算**不刷新**：已有 policy 就读回沿用，只有第一次执行才建立。
         for policy in (root_policy, plan_policy):
@@ -394,7 +405,13 @@ def build_plan_step_executor(
     cancellation_token: Any = None,
     max_steps: int = 8,
 ) -> ApprovedPlanExecutor:
-    budget_limit = getattr(service, "agent_root_request_limit", None) or 32
+    budget_limit = getattr(service, "agent_root_request_limit", None) or 64
+    configured_dispatch_limit = getattr(service, "agent_root_dispatch_limit", None)
+    dispatch_limit = (
+        int(configured_dispatch_limit)
+        if configured_dispatch_limit is not None
+        else max(256, int(budget_limit) * 4)
+    )
     manifest_log = StepManifestLog(store.story_store.agent_db_path)
 
     def artifact_writer(**kwargs: Any) -> Mapping[str, Any]:
@@ -470,7 +487,10 @@ def build_plan_step_executor(
         evidence_reader=_evidence_reader(store),
         artifact_writer=artifact_writer,
         budget_factory=make_plan_budget_factory(
-            store=control_port, namespace=wiring.namespace, limit=int(budget_limit)
+            store=control_port,
+            namespace=wiring.namespace,
+            limit=int(budget_limit),
+            dispatch_limit=int(dispatch_limit),
         ),
         max_steps=max_steps,
         cancellation_token=cancellation_token,

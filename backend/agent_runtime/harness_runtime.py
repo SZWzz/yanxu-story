@@ -35,6 +35,7 @@ HARNESS_REQUIRED_VERSION = "0.8.0a1"
 HARNESS_IMPORT_MODULES: tuple[str, ...] = (
     "yanxu_harness",
     "yanxu_harness.core.outcome",
+    "yanxu_harness.core.types",
     "yanxu_harness.goals",
     "yanxu_harness.context",
     "yanxu_harness.context.artifacts",
@@ -78,6 +79,7 @@ HARNESS_IMPORT_MODULES: tuple[str, ...] = (
 HARNESS_REQUIRED_SYMBOLS: tuple[tuple[str, str], ...] = (
     # HA03 C3：请求前的投影钩子（宿主把投影搬到这里）。
     ("yanxu_harness.core.loop_config", "AgentLoopConfig"),
+    ("yanxu_harness.core.types", "Model"),
     # HA02：宿主账本要实现的协议（observe/admit）与工具网关入口。
     ("yanxu_harness.tools.execution", "RecoverableLedger"),
     ("yanxu_harness.tools.gateway", "ToolGateway"),

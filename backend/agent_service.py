@@ -22,7 +22,11 @@ from time import monotonic, time
 from typing import Any, Iterable, Sequence
 
 from .agent_core.cancellation import CancellationToken
-from .agent_child_policy import DEFAULT_ROOT_REQUEST_LIMIT
+from .agent_child_policy import (
+    DEFAULT_ROOT_DISPATCH_LIMIT,
+    DEFAULT_ROOT_DISPATCH_MULTIPLIER,
+    DEFAULT_ROOT_REQUEST_LIMIT,
+)
 from .agent_context_compaction import (
     IncompleteToolBatchError,
     SummaryReductionError,
@@ -39,7 +43,9 @@ from .agent_harness import (
     context_budget_details,
     context_input_char_budget,
     context_retrieval_token_budget,
+    format_compressed_receipts_block,
     instructions_for,
+    strip_compressed_context_blocks,
 )
 from .agent_authorization import decide_tool_authorization, normalize_authorization_mode
 from .agent_capability_status import stable_capability_request_id
@@ -97,6 +103,7 @@ from .agent_tools import (
     _tool_args_hash,
     operation_identity,
 )
+from .agent_tool_context import run_in_story_executor
 from .agent_tool_scope import resolve_turn_scope, scope_history_for_turn
 from .agent_tool_provenance import PROVENANCE_KEY, policy_fingerprint, policy_for_context
 from .agent_contracts import public_operation
@@ -229,7 +236,91 @@ WorkspaceRootProvider = Callable[[str], str | Path]
 MAX_SESSION_HISTORY_CHARS = 480_000
 MAX_AGENT_PROMPT_CHARS = 20_000
 MAX_AGENT_CONTEXT_CHARS = 32_000
+MAX_QUOTED_PASSAGES = 12
+MAX_QUOTED_PASSAGE_CHARS = 4_000
+MAX_TOTAL_QUOTED_PASSAGES_CHARS = 24_000
+MAX_MENTIONED_REFERENCES = 16
 MAX_ROUTED_AUTHOR_PREFERENCE_TOKENS = 256
+
+
+def _normalize_quoted_passages(raw: Any) -> list[dict[str, Any]]:
+    """Normalize lightweight author-quoted manuscript excerpts with strict bounds."""
+
+    if raw is None or raw == []:
+        return []
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("quoted_passages must be a list")
+    if len(raw) > MAX_QUOTED_PASSAGES:
+        raise ValueError(f"at most {MAX_QUOTED_PASSAGES} quoted passages are allowed")
+    normalized: list[dict[str, Any]] = []
+    remaining = MAX_TOTAL_QUOTED_PASSAGES_CHARS
+    for item in raw:
+        if not isinstance(item, Mapping):
+            raise ValueError("quoted_passages entries must be objects")
+        if remaining <= 0:
+            break
+        text = str(item.get("text") or "").strip()[:MAX_QUOTED_PASSAGE_CHARS]
+        if not text:
+            continue
+        if len(text) > remaining:
+            text = text[:remaining]
+        remaining -= len(text)
+        raw_start = item.get("start")
+        start = (
+            int(raw_start)
+            if isinstance(raw_start, int) and not isinstance(raw_start, bool) and raw_start >= 0
+            else None
+        )
+        raw_end = item.get("end")
+        end = (
+            int(raw_end)
+            if isinstance(raw_end, int) and not isinstance(raw_end, bool) and raw_end >= 0
+            else None
+        )
+        entry: dict[str, Any] = {
+            "document_id": str(item.get("document_id") or "").strip()[:200],
+            "path": str(item.get("path") or "").strip()[:512],
+            "start": start,
+            "end": end,
+            "text": text,
+        }
+        fingerprint = str(item.get("fingerprint") or "").strip()[:128]
+        if fingerprint:
+            entry["fingerprint"] = fingerprint
+        normalized.append(entry)
+    return normalized
+
+
+def _normalize_mentioned_references(raw: Any) -> list[dict[str, str]]:
+    """Normalize lightweight author `@`-mentioned story material metadata."""
+
+    if raw is None or raw == []:
+        return []
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("mentioned_references must be a list")
+    if len(raw) > MAX_MENTIONED_REFERENCES:
+        raise ValueError(f"at most {MAX_MENTIONED_REFERENCES} mentioned references are allowed")
+    normalized: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    for item in raw:
+        if not isinstance(item, Mapping):
+            raise ValueError("mentioned_references entries must be objects")
+        source_id = str(item.get("source_id") or "").strip()[:200]
+        if not source_id or source_id in seen_ids:
+            continue
+        seen_ids.add(source_id)
+        kind = str(item.get("kind") or "").strip()[:40]
+        label = (str(item.get("label") or "").strip() or source_id)[:160]
+        detail = str(item.get("detail") or "").strip()[:240]
+        entry: dict[str, str] = {
+            "source_id": source_id,
+            "kind": kind,
+            "label": label,
+        }
+        if detail:
+            entry["detail"] = detail
+        normalized.append(entry)
+    return normalized
 
 
 def _author_preference_memory_prompt(sources: Sequence[Mapping[str, Any]]) -> str:
@@ -492,7 +583,7 @@ _CONTEXT_PREPARATION_INPUT_FIELDS = (
     "knowledge_mode", "resolved_knowledge_mode", "narration", "requires_context",
     "policy_fingerprint", "story_position_id", "reader_position_id", "viewer_entity_id",
     "viewer_entity_source", "source_ids", "excluded_source_ids", "tag_filters", "selection",
-    "editor_selection", "target_selection", "workflow", "context_char_budget",
+    "editor_selection", "quoted_passages", "mentioned_references", "target_selection", "workflow", "context_char_budget",
     "context_token_budget", "max_chars", "max_tokens",
 )
 
@@ -776,6 +867,31 @@ from .agent_service_streaming import AgentStreamingServiceMixin
 from .agent_service_children import AgentChildServiceMixin
 
 
+@dataclass(frozen=True)
+class EffectiveRoutingMode:
+    """Explicitly attributed effective tool routing mode."""
+
+    routing_mode: str
+    source: str  # "explicit_arg" | "explicit_env" | "semantic_strategy_derived" | "default_shadow"
+
+
+def resolve_effective_routing_mode(
+    configured_mode: str,
+    *,
+    mode_source: str,
+    semantic_strategy: str,
+) -> EffectiveRoutingMode:
+    """Resolve effective routing exposure mode with explicit source attribution."""
+
+    if mode_source in {"explicit_arg", "explicit_env"}:
+        return EffectiveRoutingMode(routing_mode=configured_mode, source=mode_source)
+    if semantic_strategy == "off":
+        return EffectiveRoutingMode(routing_mode="off", source="semantic_strategy_derived")
+    if semantic_strategy in {"rules_only", "rules_first", "decision_first"}:
+        return EffectiveRoutingMode(routing_mode="routed", source="semantic_strategy_derived")
+    return EffectiveRoutingMode(routing_mode=configured_mode, source="default_shadow")
+
+
 class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanServiceMixin, AgentStreamingServiceMixin, AgentChildServiceMixin):
     """Durable session API plus in-process stream fan-out."""
 
@@ -795,7 +911,9 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         tool_semantic_router: Any = None,
         semantic_settings_store_provider: Callable[[], Any] | None = None,
         agent_run_deadline_seconds: float | None = None,
+        child_deadline_seconds: float | None = None,
         agent_root_request_limit: float | None = None,
+        agent_root_dispatch_limit: int | None = None,
         # YMC03：本 app 唯一的 MCP 连接 owner。None = 不接外部工具（本地行为不变）；
         # 生产由 `agent_host` 传入 app runtime 上的那一个。
         mcp_runtime: Any = None,
@@ -812,8 +930,16 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         if configured_routing_mode not in {"off", "shadow", "routed"}:
             raise ValueError("STORYIDE_AGENT_TOOL_ROUTING_MODE must be off, shadow, or routed")
         self.tool_routing_mode = configured_routing_mode
-        self.tool_routing_mode_explicit = (
-            tool_routing_mode is not None or "STORYIDE_AGENT_TOOL_ROUTING_MODE" in os.environ
+        if tool_routing_mode is not None:
+            self.tool_routing_mode_source = "explicit_arg"
+        elif "STORYIDE_AGENT_TOOL_ROUTING_MODE" in os.environ:
+            self.tool_routing_mode_source = "explicit_env"
+        else:
+            self.tool_routing_mode_source = "default_shadow"
+        self.tool_routing_mode_explicit = self.tool_routing_mode_source in {"explicit_arg", "explicit_env"}
+        self._last_routing_mode_resolution = EffectiveRoutingMode(
+            routing_mode=configured_routing_mode,
+            source=self.tool_routing_mode_source,
         )
         configured_routing_strategy = str(
             tool_routing_strategy or os.environ.get("STORYIDE_AGENT_TOOL_ROUTING_STRATEGY", "rules")
@@ -838,6 +964,26 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             raise ValueError("STORYIDE_AGENT_RUN_DEADLINE_SECONDS must be a number of seconds") from exc
         if self.agent_run_deadline_seconds is not None and self.agent_run_deadline_seconds <= 0:
             raise ValueError("STORYIDE_AGENT_RUN_DEADLINE_SECONDS must be positive or unset")
+        from .agent_child_policy import DEFAULT_CHILD_DEADLINE_SECONDS
+
+        configured_child_deadline = (
+            child_deadline_seconds
+            if child_deadline_seconds is not None
+            else os.environ.get("STORYIDE_CHILD_DEADLINE_SECONDS")
+        )
+        try:
+            if configured_child_deadline in (None, ""):
+                self.child_deadline_seconds: float | None = float(DEFAULT_CHILD_DEADLINE_SECONDS)
+            elif configured_child_deadline in (0, "0", 0.0):
+                self.child_deadline_seconds = None
+            else:
+                self.child_deadline_seconds = float(configured_child_deadline)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("STORYIDE_CHILD_DEADLINE_SECONDS must be a number of seconds") from exc
+        if self.child_deadline_seconds is not None and (
+            not math.isfinite(self.child_deadline_seconds) or self.child_deadline_seconds <= 0
+        ):
+            raise ValueError("STORYIDE_CHILD_DEADLINE_SECONDS must be finite and positive or 0 to disable")
         # 根任务请求额度（SA01c，冻结默认值 32）：父自身、全部孩子、重试/恢复/摘要共享它。
         # 部署可以给更小的上限；传进来或环境变量里更大的值不会抬高已存在根的上限。
         configured_root_limit = (
@@ -855,6 +1001,27 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             raise ValueError("STORYIDE_AGENT_ROOT_REQUEST_LIMIT must be a number of requests") from exc
         if not math.isfinite(self.agent_root_request_limit) or self.agent_root_request_limit <= 0:
             raise ValueError("STORYIDE_AGENT_ROOT_REQUEST_LIMIT must be finite and positive")
+        configured_dispatch_limit = (
+            agent_root_dispatch_limit
+            if agent_root_dispatch_limit is not None
+            else os.environ.get("STORYIDE_AGENT_ROOT_DISPATCH_LIMIT")
+        )
+        if configured_dispatch_limit in (None, ""):
+            self.agent_root_dispatch_limit = max(
+                DEFAULT_ROOT_DISPATCH_LIMIT,
+                int(math.ceil(self.agent_root_request_limit)) * DEFAULT_ROOT_DISPATCH_MULTIPLIER,
+            )
+        else:
+            try:
+                self.agent_root_dispatch_limit = int(configured_dispatch_limit)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "STORYIDE_AGENT_ROOT_DISPATCH_LIMIT must be a positive integer"
+                ) from exc
+            if self.agent_root_dispatch_limit <= 0:
+                raise ValueError(
+                    "STORYIDE_AGENT_ROOT_DISPATCH_LIMIT must be a positive integer"
+                )
         try:
             self.plan_draft_timeout_seconds = float(
                 os.environ.get("STORYIDE_PLAN_DRAFT_TIMEOUT_SECONDS", "90")
@@ -882,12 +1049,16 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         self._child_driver_tasks: dict[str, asyncio.Task[Any]] = {}
         #: 同一项目的「领孩子」pass 串行：显式调用与定时提醒不能各领一半、各结算一次。
         self._child_run_locks: dict[str, asyncio.Lock] = {}
+        #: 活跃子运行实时进度缓存（供 manage_subagents(list) 附带只读进度，终态清理）。
+        self._live_child_progress: dict[str, dict[str, Any]] = {}
         self._context_compression_tokens: dict[tuple[str, str], CancellationToken] = {}
         self._task_host = AgentTaskHost()
         self._admission_lock = RLock()
         self._last_admitted_project: str | None = None
         self._admission_candidate_cache: tuple[str, str] | None = None
         self._admission_cache_expires_at = 0.0
+        self._admission_skip_counts: dict[tuple[str, str], int] = {}
+        self._admission_skipped_candidates: set[tuple[str, str]] = set()
         self._turn_order = AgentTurnOrder()
         self._event_fanout = AgentEventFanout()
         self.worker_id = f"agent_worker_{uuid.uuid4().hex}"
@@ -908,22 +1079,27 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             settings_store = self.semantic_settings_store_provider()
             settings = get_semantic_routing_settings(settings_store)
             priority = str(settings.get("strategy") or "rules_first")
+            resolution = resolve_effective_routing_mode(
+                routing_mode,
+                mode_source=self.tool_routing_mode_source,
+                semantic_strategy=priority,
+            )
+            self._last_routing_mode_resolution = resolution
+            routing_mode = resolution.routing_mode
+            logger.debug(
+                "Agent routing mode resolved routing_mode=%s source=%s strategy=%s",
+                resolution.routing_mode,
+                resolution.source,
+                priority,
+            )
             if priority == "off":
-                # The global off choice disables task-based selection and every
-                # semantic backend; an explicit deployment mode still controls exposure.
-                return None, "rules", priority, routing_mode if self.tool_routing_mode_explicit else "off"
+                return None, "rules", priority, routing_mode
             if priority == "rules_only":
-                # Rules remain active without credentials. Explicit deployment
-                # modes still decide whether their selected set is exposed.
-                if not self.tool_routing_mode_explicit and routing_mode == "shadow":
-                    routing_mode = "routed"
                 return None, "rules", priority, routing_mode
             if routing_mode == "off":
                 return None, "rules", priority, routing_mode
             if routing_mode == "shadow" and self.tool_routing_mode_explicit:
                 return None, "rules", priority, routing_mode
-            if not self.tool_routing_mode_explicit and routing_mode == "shadow":
-                routing_mode = "routed"
             api_key = resolve_provider_api_key(settings_store, str(settings.get("provider") or ""))
             if not api_key:
                 return router, "hybrid", priority, routing_mode
@@ -974,7 +1150,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         # A project may first be observed while a lease is still live and only
         # expire later. Recheck a bounded page on each existing service access;
         # the store's transaction/CAS makes concurrent service checks single-winner.
-        for recovered in store.recover_incomplete_turns(limit=50):
+        for recovered in store.recover_incomplete_turns(limit=50, current_worker_id=self.worker_id):
             event = recovered.get("_recovery_event")
             if isinstance(event, Mapping):
                 self._publish(project_id, str(recovered.get("session_id") or ""), dict(event))
@@ -1000,6 +1176,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         context: Mapping[str, Any] | None = None,
         title: str = "",
         authorization_mode: str = "auto",
+        team_collaboration_enabled: bool = False,
     ) -> dict[str, Any]:
         normalized_context = self._validate_context(context)
         normalized_context.pop("recovery_source_snapshot", None)
@@ -1009,6 +1186,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             context=normalized_context,
             title=title,
             authorization_mode=normalize_authorization_mode(authorization_mode),
+            team_collaboration_enabled=team_collaboration_enabled,
         )
         return self._store(project_id).public_session(session) or {}
 
@@ -1020,6 +1198,108 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         return store.public_session(
             store.update_session_authorization_mode(session_id, normalize_authorization_mode(mode))
         ) or {}
+
+    def get_team_collaboration(self, project_id: str, session_id: str) -> dict[str, Any]:
+        """Return session team-collaboration state, policy, budget, counts, and recent child runs."""
+        from .agent_child_policy import DEFAULT_CHILD_CONCURRENCY, DEFAULT_CHILD_POLICY
+        from .agent_contracts import public_child_run
+        from .licensing_gate import capability_denied
+
+        store = self._store(project_id)
+        session = store.get_session(session_id)
+        if session is None:
+            raise KeyError("agent session not found")
+
+        turns = store.list_turns(session_id)
+        active_turn_id = ""
+        child_rows: list[dict[str, Any]] = []
+        # Prefer the most recent turn that is live or actually spawned child runs.
+        for turn in reversed(turns):
+            tid = str(turn.get("id") or "")
+            if not tid:
+                continue
+            rows = store.list_child_runs(tid)
+            if rows:
+                active_turn_id = tid
+                child_rows = rows
+                break
+            if not active_turn_id and str(turn.get("status") or "") in {"queued", "running", "waiting_user"}:
+                active_turn_id = tid
+        if not active_turn_id and turns:
+            active_turn_id = str(turns[-1].get("id") or "")
+
+        root_limit = float(self.agent_root_request_limit)
+        root_used = 0.0
+        root_remaining = root_limit
+        if active_turn_id:
+            root_budget = store.get_root_budget(active_turn_id)
+            if root_budget:
+                root_limit = float(root_budget.get("limit_amount") or root_limit)
+                root_used = float(root_budget.get("used") or 0.0)
+                root_remaining = float(root_budget.get("available") or max(0.0, root_limit - root_used))
+
+        counts = {
+            "total": len(child_rows),
+            "active": 0,
+            "planned": 0,
+            "running": 0,
+            "succeeded": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "outcome_unknown": 0,
+        }
+        child_reserved = 0.0
+        child_used = 0.0
+        public_children: list[dict[str, Any]] = []
+        for row in child_rows:
+            status = str(row.get("status") or "")
+            if status in counts:
+                counts[status] += 1
+            if status in {"planned", "running"}:
+                counts["active"] += 1
+                child_reserved += float(row.get("budget_reserved") or 0.0)
+            child_used += float(row.get("budget_used") or 0.0)
+            public_item = public_child_run(row)
+            if public_item is not None:
+                public_children.append(public_item)
+
+        default_child_budget = float(DEFAULT_CHILD_POLICY.budget_units.get("model_requests", 8.0))
+        return {
+            "session_id": session_id,
+            "enabled": bool(session.get("team_collaboration_enabled", False)),
+            "source": str(session.get("team_collaboration_source") or "none"),
+            "licensed": not capability_denied("agent.child_runs"),
+            "policy": {
+                "max_children_per_parent": int(DEFAULT_CHILD_POLICY.max_children_per_parent),
+                "max_concurrency": int(DEFAULT_CHILD_CONCURRENCY),
+                "default_child_budget": default_child_budget,
+                "root_request_limit": float(self.agent_root_request_limit),
+            },
+            "active_turn_id": active_turn_id or None,
+            "budget": {
+                "root_limit": root_limit,
+                "root_used": root_used,
+                "root_remaining": root_remaining,
+                "child_reserved": child_reserved,
+                "child_used": child_used,
+            },
+            "counts": counts,
+            "child_runs": public_children,
+        }
+
+    def update_team_collaboration(
+        self,
+        project_id: str,
+        session_id: str,
+        enabled: bool,
+    ) -> dict[str, Any]:
+        store = self._store(project_id)
+        session = store.get_session(session_id)
+        if session is None:
+            raise KeyError("agent session not found")
+        source = "author" if enabled else "none"
+        store.update_session_team_collaboration(session_id, bool(enabled), source=source)
+        return self.get_team_collaboration(project_id, session_id)
 
 
 
@@ -1149,6 +1429,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             chapter_id=snapshot.get("chapter_id"),
             notes_root=str(Path(self.notes_root_provider(project_id)).resolve()),
             workspace_root=str(Path(self.workspace_root_provider(project_id)).resolve()),
+            context=snapshot,
         )
         if not scoped_history:
             raise AgentConflict("当前视角下没有可压缩的对话历史")
@@ -1585,6 +1866,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         *,
         context: Mapping[str, Any],
         selections: Sequence[Mapping[str, Any]],
+        store: AgentStore | None = None,
     ) -> list[dict[str, str]]:
         """Re-resolve selected Skill bodies under the current project's visibility rules."""
 
@@ -1594,12 +1876,12 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
 
         remaining = MAX_SELECTED_SKILL_CHARS
         resolved: list[dict[str, str]] = []
-        skill_context = self._skill_tool_context(project_id, session_id, context)
+        skill_context = self._skill_tool_context(project_id, session_id, context, store=store)
         for selection in selections:
             name = str(selection.get("name") or "").strip()
             fingerprint = str(selection.get("fingerprint") or "").strip().lower()
             try:
-                catalog = self.list_project_skills(project_id, session_id, context=context, query=name)
+                catalog = self.list_project_skills(project_id, session_id, context=context, query=name, store=store)
                 visible = next(
                     (
                         item for item in catalog["items"]
@@ -1740,6 +2022,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         prompt: str | None = None,
         scope_override: str | None = None,
         include_agent_memory_sources: bool = False,
+        allow_agentic_rag: bool = True,
     ) -> dict[str, Any]:
         """Build the exact context bundle a turn will use and bind every input to its id."""
 
@@ -1840,6 +2123,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 # it must not be mixed into the story/knowledge candidate list.
                 include_agent_memory_sources=False,
                 provider_session_id=str(session.get("id") or ""),
+                allow_agentic_rag=allow_agentic_rag,
             )
         binding_payload = {
             "project_id": project_id,
@@ -2171,6 +2455,20 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             raise KeyError("agent session not found")
         provider_snapshot = self._provider_snapshot(project_id)
         preview_context = dict(context or {})
+        if "quoted_passages" in preview_context:
+            normalized_quotes = _normalize_quoted_passages(preview_context.get("quoted_passages"))
+            if normalized_quotes:
+                preview_context["quoted_passages"] = normalized_quotes
+            else:
+                preview_context.pop("quoted_passages", None)
+        if "mentioned_references" in preview_context:
+            normalized_mentions = _normalize_mentioned_references(
+                preview_context.get("mentioned_references")
+            )
+            if normalized_mentions:
+                preview_context["mentioned_references"] = normalized_mentions
+            else:
+                preview_context.pop("mentioned_references", None)
         target_selection = preview_context.get("target_selection")
         if isinstance(target_selection, Mapping):
             target_binding = self._resolve_target_selection(project_id, target_selection)
@@ -2199,6 +2497,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             normalized,
             context_window=int(provider_snapshot.get("context_window") or 0) or None,
             max_output_tokens=int(provider_snapshot.get("max_output_tokens") or 0) or None,
+            allow_agentic_rag=False,
         )
         context_window = int(provider_snapshot.get("context_window") or 0) or None
         max_output_tokens = int(provider_snapshot.get("max_output_tokens") or 0) or None
@@ -2321,10 +2620,11 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         context_window: int | None,
         max_output_tokens: int | None,
         include_agent_memory_sources: bool = False,
+        store: AgentStore | None = None,
     ) -> dict[str, Any]:
         """Load an author-visible preparation and verify its bound inputs and sources."""
 
-        store = self._store(project_id)
+        store = store or self._store(project_id)
         session = store.get_session(session_id)
         if session is None:
             raise KeyError("agent session not found")
@@ -2535,106 +2835,14 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             expected_updated_at=str(expected_updated_at or ""),
         )
 
-    def resume_task_batch(
-        self,
-        project_id: str,
-        task_id: str,
-        batch_id: str,
-        *,
-        request_id: str,
-        expected_control_version: int,
-    ) -> dict[str, Any]:
-        """Revalidate a paused batch, record an explicit resume, then wake durable work."""
-
-        store = self._store(project_id)
-        if store.has_task_batch_control_request(batch_id, request_id):
-            replayed, _created = store.request_task_batch_resume(
-                task_id,
-                batch_id,
-                request_id=request_id,
-                expected_control_version=expected_control_version,
-                authorization_modes={},
-            )
-            return replayed
-        batch = store.get_task_batch(task_id, batch_id)
-        if batch is None:
-            raise KeyError("agent task batch not found")
-        if batch["status"] != "paused":
-            raise AgentConflict("task batch must reach a safe paused boundary before resume")
-        if any(item["status"] in {"outcome_unknown", "unknown"} for item in batch["items"]):
-            raise AgentConflict("task batch contains work with an unknown outcome")
-
-        task = store.get_task(task_id)
-        if task is None:
-            raise KeyError("agent task not found")
-        task_items = {str(item["item_id"]): item for item in task["items"]}
-        documents = self._documents(project_id)
-        authorization_modes: dict[str, str] = {}
-        for batch_item in batch["items"]:
-            if batch_item["status"] == "succeeded":
-                continue
-            task_item = task_items.get(str(batch_item["item_id"]))
-            if task_item is None:
-                raise AgentConflict("task batch item no longer has a task target")
-            if task_item["target_kind"] == "chapter":
-                target = store.story_store.get_chapter(str(task_item["target_id"]))
-                current_version = str((target or {}).get("current_revision_id") or "")
-            else:
-                current_version = str(documents.current_fingerprint(str(task_item["target_id"])) or "")
-            if not current_version or current_version != str(task_item["base_version"]):
-                raise AgentConflict("a remaining task target changed or is unavailable; refresh it before resuming")
-
-            turn_id = str(batch_item.get("turn_id") or "")
-            attempt_id = str(batch_item.get("attempt_id") or "")
-            if not turn_id and not attempt_id:
-                continue
-            turn = store.get_turn(turn_id) if turn_id else None
-            attempt = store.get_attempt(attempt_id) if attempt_id else None
-            if turn is None or attempt is None or str(attempt.get("turn_id") or "") != turn_id:
-                raise AgentConflict("task batch attempt binding is incomplete")
-            if str(turn.get("status") or "") in {"running", "outcome_unknown"} or str(
-                attempt.get("status") or ""
-            ) in {"running", "outcome_unknown"}:
-                raise AgentConflict("task batch has work without a resumable safe boundary")
-            if any(
-                str(operation.get("status") or "") in {"planned", "running", "outcome_unknown"}
-                for operation in store.list_operations(turn_id)
-            ):
-                raise AgentConflict("task batch has an operation without a proven outcome")
-            if str(attempt.get("status") or "") == "queued":
-                if any(
-                    attempt.get(key)
-                    for key in ("lease_token", "worker_id", "lease_expires_at")
-                ):
-                    raise AgentConflict("queued task attempt still carries a run lease")
-                session = store.get_session(str(turn.get("session_id") or ""))
-                if session is None:
-                    raise AgentConflict("task batch session is no longer available")
-                mode = normalize_authorization_mode(session.get("authorization_mode"))
-                config = attempt.get("config") if isinstance(attempt.get("config"), Mapping) else {}
-                try:
-                    context_budget_details(
-                        config.get("context_window"),
-                        max_output_tokens=config.get("max_output_tokens"),
-                    )
-                except (TypeError, ValueError) as exc:
-                    raise AgentConflict("queued task attempt has an invalid token budget") from exc
-                authorization_modes[attempt_id] = mode
-
-        resumed, created = store.request_task_batch_resume(
-            task_id,
-            batch_id,
-            request_id=request_id,
-            expected_control_version=expected_control_version,
-            authorization_modes=authorization_modes,
-        )
-        if created:
-            self._schedule_queued_attempts(project_id)
-        return resumed
-
     def timeline(self, project_id: str, session_id: str, *, after: int = 0, limit: int = 200) -> dict[str, Any]:
         self._schedule_queued_attempts(project_id, session_id=session_id)
         return self._store(project_id).get_timeline(session_id, after=after, limit=limit)
+
+    def list_events(self, project_id: str, session_id: str, *, after: int = 0, limit: int = 200) -> dict[str, Any]:
+        """Read a lightweight page of durable events without building the timeline."""
+
+        return self._store(project_id).list_events_page(session_id, after=after, limit=limit)
 
     def event_recovery_snapshot(self, project_id: str, session_id: str) -> dict[str, Any]:
         """Read an atomic event/session projection without waking queued work."""
@@ -2768,7 +2976,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 turn_id = str(attempt.get("turn_id") or "")
                 if not attempt_id or not session_id or not turn_id:
                     continue
-                if candidate_store.attempt_blocked_by_task_batch_control(attempt_id):
+                if (candidate_project, attempt_id) in self._admission_skipped_candidates:
                     continue
                 turns = candidate_store.list_turns(session_id)
                 current_index = next(
@@ -2802,17 +3010,50 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
     def _claim_agent_attempt_fairly(self, project_id: str, attempt_id: str) -> dict[str, Any] | None:
         """Claim only the next runnable project turn, then advance the cursor."""
 
+        wake_project: str | None = None
         with self._admission_lock:
             candidate = self._next_agent_admission_candidate()
             if candidate != (str(project_id), str(attempt_id)):
-                return None
-            claimed = self._store(str(project_id)).claim_attempt(
-                str(attempt_id), worker_id=self.worker_id
-            )
-            if claimed is not None:
-                self._last_admitted_project = str(project_id)
-                self._invalidate_admission_candidate_cache()
-            return claimed
+                if candidate is not None:
+                    candidate_project, candidate_attempt_id = candidate
+                    if candidate_project != str(project_id):
+                        candidate_store = self._stores.get(candidate_project)
+                        candidate_attempt = (
+                            candidate_store.get_attempt(candidate_attempt_id)
+                            if candidate_store is not None
+                            else None
+                        )
+                        candidate_turn_id = str((candidate_attempt or {}).get("turn_id") or "")
+                        active_task = (
+                            self._task_host.tasks.get(candidate_turn_id)
+                            if candidate_turn_id
+                            else None
+                        )
+                        if active_task is None or active_task.done():
+                            wake_project = candidate_project
+                            skips = self._admission_skip_counts.get(candidate, 0) + 1
+                            self._admission_skip_counts[candidate] = skips
+                            if skips >= 3:
+                                self._admission_skipped_candidates.add(candidate)
+                                self._last_admitted_project = candidate_project
+                                self._invalidate_admission_candidate_cache()
+                else:
+                    return None
+                if wake_project is None:
+                    return None
+            else:
+                claimed = self._store(str(project_id)).claim_attempt(
+                    str(attempt_id), worker_id=self.worker_id
+                )
+                if claimed is not None:
+                    self._last_admitted_project = str(project_id)
+                    self._admission_skip_counts.pop(candidate, None)
+                    self._admission_skipped_candidates.discard(candidate)
+                    self._invalidate_admission_candidate_cache()
+                return claimed
+        if wake_project is not None:
+            self._schedule_queued_attempts(wake_project)
+        return None
 
     def _invalidate_admission_candidate_cache(self) -> None:
         self._admission_cache_expires_at = 0.0
@@ -2919,7 +3160,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             "requested_reasoning_effort": requested_reasoning_effort,
             "reasoning_effort_fallback": reasoning_effort_fallback,
             "reasoning_effort_options": sorted(supported_efforts),
-            "timeout_seconds": float(settings.get("timeout_seconds") or 30.0),
+            "timeout_seconds": float(settings.get("timeout_seconds") or 120.0),
             "context_window": int(settings.get("context_window") or 0) or None,
             "max_output_tokens": int(settings.get("max_output_tokens") or 0) or None,
             "context_policy_options": settings.get("context_policy_options") or {"global": {}, "models": {}},
@@ -3156,8 +3397,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             raise AgentConflict("submission has no recoverable author input; submit the original request again")
         allowed = {
             "content", "chapter_id", "target_selection", "context", "reasoning_effort",
-            "skills", "skill_archives", "task_id", "batch_id", "item_id",
-            "_recovery_continuation",
+            "skills", "skill_archives", "_recovery_continuation",
         }
         replay = {key: request_payload[key] for key in allowed if key in request_payload}
         return self._schedule_message_submission(
@@ -3183,9 +3423,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         reasoning_effort: str | None = None,
         skills: Sequence[Mapping[str, Any]] | None = None,
         skill_archives: Sequence[Mapping[str, Any]] | None = None,
-        task_id: str | None = None,
-        batch_id: str | None = None,
-        item_id: str | None = None,
         _recovery_continuation: Mapping[str, Any] | None = None,
     ) -> Submission:
         """Durably accept an author request before running expensive preparation."""
@@ -3200,9 +3437,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             reasoning_effort=reasoning_effort,
             skills=skills,
             skill_archives=skill_archives,
-            task_id=task_id,
-            batch_id=batch_id,
-            item_id=item_id,
             recovery_continuation=_recovery_continuation,
         )
         store = self._store(project_id)
@@ -3216,15 +3450,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 request_id=snapshot["request_id"], content=snapshot["prompt"],
                 chapter_id=chapter_id, target_selection=target_selection, context=context,
                 reasoning_effort=reasoning_effort, skills=skills, skill_archives=skill_archives,
-                task_id=task_id, batch_id=batch_id, item_id=item_id,
                 _recovery_continuation=_recovery_continuation,
-            )
-        if all(snapshot["requested_binding"]):
-            store.validate_task_batch_binding(
-                session_id,
-                task_id=snapshot["requested_binding"][0],
-                batch_id=snapshot["requested_binding"][1],
-                item_id=snapshot["requested_binding"][2],
             )
         provider_snapshot = self._provider_snapshot(
             project_id,
@@ -3240,9 +3466,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             scope_snapshot={
                 "chapter_id": payload["chapter_id"],
                 "target_selection": snapshot["normalized_target_selection"],
-                "task_id": payload["task_id"],
-                "batch_id": payload["batch_id"],
-                "item_id": payload["item_id"],
                 "context": snapshot["request_context"],
             },
             policy_snapshot={
@@ -3266,9 +3489,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 "reasoning_effort": reasoning_effort,
                 "skills": skills,
                 "skill_archives": skill_archives,
-                "task_id": task_id,
-                "batch_id": batch_id,
-                "item_id": item_id,
             }
             if _recovery_continuation is not None:
                 replay["_recovery_continuation"] = dict(_recovery_continuation)
@@ -3296,9 +3516,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         reasoning_effort: str | None,
         skills: Sequence[Mapping[str, Any]] | None,
         skill_archives: Sequence[Mapping[str, Any]] | None,
-        task_id: str | None,
-        batch_id: str | None,
-        item_id: str | None,
         recovery_continuation: Mapping[str, Any] | None,
     ) -> dict[str, Any]:
         """Normalize the author request once for submission hashing and recovery."""
@@ -3367,10 +3584,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         }
         if selected_skill_archives:
             request_options["skill_archives"] = selected_skill_archives
-        raw_binding = (task_id, batch_id, item_id)
-        requested_binding = tuple(str(value or "").strip() for value in raw_binding)
-        if any(value is not None for value in raw_binding) and not all(requested_binding):
-            raise ValueError("task_id, batch_id and item_id must be provided together")
         turn_context = self._validate_context(context)
         request_context = dict(turn_context)
         for server_owned in (
@@ -3387,9 +3600,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             "reasoning_effort": requested_effort,
             "skills": selected_skills,
             "skill_archives": selected_skill_archives,
-            "task_id": requested_binding[0] if all(requested_binding) else None,
-            "batch_id": requested_binding[1] if all(requested_binding) else None,
-            "item_id": requested_binding[2] if all(requested_binding) else None,
         }
         if isinstance(recovery_continuation, Mapping):
             request_payload["_recovery_continuation"] = dict(recovery_continuation)
@@ -3402,7 +3612,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             "selected_skills": selected_skills,
             "selected_skill_archives": selected_skill_archives,
             "request_options": request_options,
-            "requested_binding": requested_binding,
             "turn_context": turn_context,
             "request_context": request_context,
             "request_payload": request_payload,
@@ -3481,9 +3690,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         reasoning_effort: str | None = None,
         skills: Sequence[Mapping[str, Any]] | None = None,
         skill_archives: Sequence[Mapping[str, Any]] | None = None,
-        task_id: str | None = None,
-        batch_id: str | None = None,
-        item_id: str | None = None,
         _recovery_continuation: Mapping[str, Any] | None = None,
         _submission_claim: Mapping[str, Any] | None = None,
     ) -> Submission:
@@ -3503,9 +3709,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 reasoning_effort=reasoning_effort,
                 skills=skills,
                 skill_archives=skill_archives,
-                task_id=task_id,
-                batch_id=batch_id,
-                item_id=item_id,
                 _recovery_continuation=_recovery_continuation,
                 _submission_claim=_submission_claim,
                 _submission_claim_owner=owned_claim,
@@ -3536,9 +3739,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         reasoning_effort: str | None = None,
         skills: Sequence[Mapping[str, Any]] | None = None,
         skill_archives: Sequence[Mapping[str, Any]] | None = None,
-        task_id: str | None = None,
-        batch_id: str | None = None,
-        item_id: str | None = None,
         _recovery_continuation: Mapping[str, Any] | None = None,
         _submission_claim: Mapping[str, Any] | None = None,
         _submission_claim_owner: dict[str, str] | None = None,
@@ -3613,10 +3813,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         session = store.get_session(session_id)
         if session is None:
             raise KeyError("agent session not found")
-        raw_binding = (task_id, batch_id, item_id)
-        requested_binding = tuple(str(value or "").strip() for value in raw_binding)
-        if any(value is not None for value in raw_binding) and not all(requested_binding):
-            raise ValueError("task_id, batch_id and item_id must be provided together")
         turn_context = self._validate_context(context)
         request_context = dict(turn_context)
         for server_owned in (
@@ -3633,9 +3829,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             "reasoning_effort": requested_effort,
             "skills": selected_skills,
             "skill_archives": selected_skill_archives,
-            "task_id": requested_binding[0] if all(requested_binding) else None,
-            "batch_id": requested_binding[1] if all(requested_binding) else None,
-            "item_id": requested_binding[2] if all(requested_binding) else None,
         }
         if isinstance(_recovery_continuation, Mapping):
             request_payload["_recovery_continuation"] = dict(_recovery_continuation)
@@ -3644,25 +3837,10 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         if stored_submission is not None and str(stored_submission.get("request_hash") or "") != request_hash:
             raise AgentConflict("request_id was already used with a different payload")
 
-        def validate_existing_binding(existing_turn: Mapping[str, Any]) -> None:
-            existing_binding = store.get_turn_batch_binding(str(existing_turn.get("id") or ""))
-            requested = (
-                {
-                    "task_id": requested_binding[0],
-                    "batch_id": requested_binding[1],
-                    "item_id": requested_binding[2],
-                }
-                if all(requested_binding)
-                else None
-            )
-            if existing_binding != requested:
-                raise AgentConflict("request_id was already used with a different task batch binding")
-
         existing = store.find_turn_by_request(session_id, request_id)
         if existing is not None:
             if str(existing.get("prompt") or "") != prompt:
                 raise AgentConflict("request_id was already used with different content")
-            validate_existing_binding(existing)
             existing_context = existing.get("context") if isinstance(existing.get("context"), Mapping) else {}
             existing_options = existing_context.get("agent_request_options") or {
                 "reasoning_effort": None,
@@ -3679,13 +3857,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 turn=store.public_turn(existing) or {},
                 created=False,
                 preparation=store.get_submission(session_id, request_id),
-            )
-        if all(requested_binding):
-            store.validate_task_batch_binding(
-                session_id,
-                task_id=requested_binding[0],
-                batch_id=requested_binding[1],
-                item_id=requested_binding[2],
             )
         del provider, model
         provider_snapshot = self._provider_snapshot(
@@ -3713,9 +3884,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 scope_snapshot={
                     "chapter_id": request_payload["chapter_id"],
                     "target_selection": normalized_target_selection,
-                    "task_id": request_payload["task_id"],
-                    "batch_id": request_payload["batch_id"],
-                    "item_id": request_payload["item_id"],
                     "context": request_context,
                 },
                 policy_snapshot={
@@ -3978,9 +4146,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 model=str(provider_snapshot["model"]),
                 reasoning_effort=str(provider_snapshot["reasoning_effort"]),
                 config=provider_snapshot,
-                task_id=requested_binding[0] if all(requested_binding) else None,
-                batch_id=requested_binding[1] if all(requested_binding) else None,
-                item_id=requested_binding[2] if all(requested_binding) else None,
                 recovery_candidate_id=recovery_candidate_id or None,
                 submission_id=str(submission_claim["submission_id"]),
                 submission_lease_token=str(submission_claim["lease_token"]),
@@ -3994,7 +4159,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 raise
             if str(existing.get("prompt") or "") != prompt:
                 raise AgentConflict("request_id was already used with different content")
-            validate_existing_binding(existing)
             if existing.get("status") == "queued" and existing.get("current_attempt_id"):
                 self._schedule_turn(project_id, session_id, existing, attempt_id=str(existing["current_attempt_id"]))
             if not str(session.get("title") or "").strip():
@@ -4053,6 +4217,27 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         try:
             await self._task_host.shutdown(grace_seconds=grace_seconds)
             await self._await_child_drivers(grace_seconds=grace_seconds)
+            for compression_token in list(self._context_compression_tokens.values()):
+                if hasattr(compression_token, "cancel"):
+                    try:
+                        compression_token.cancel("service_shutdown")
+                    except Exception:
+                        pass
+            pending_submissions = [
+                task for task in list(self._submission_tasks.values()) if not task.done()
+            ]
+            for task in pending_submissions:
+                task.cancel()
+            if pending_submissions:
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(*pending_submissions, return_exceptions=True),
+                        timeout=max(0.1, float(grace_seconds)),
+                    )
+                except asyncio.TimeoutError:
+                    pass
+                except Exception:
+                    pass
         finally:
             await self._close_budget_ledgers()
 
@@ -4156,7 +4341,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             # The final assistant event is emitted by finalize_success inside
             # the same SQLite transaction as the succeeded turn/history fact.
             return
-        elif event.type in {"approval_required", "user_question_required"}:
+        elif event.type in {"approval_required", "user_question_required", "child_wait_registered"}:
             # The durable interaction and its public request event are
             # committed together below, so a crash cannot leave an approval
             # event without a recoverable waiting state.
@@ -4301,10 +4486,27 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         value = dict(context or {})
         value.pop("_creation_guidance", None)  # only the host may freeze creative facts
         value.pop("_frozen_instruction_prompts", None)  # host-only per-turn instruction snapshot
+        if "quoted_passages" in value:
+            normalized_quotes = _normalize_quoted_passages(value.get("quoted_passages"))
+            if normalized_quotes:
+                value["quoted_passages"] = normalized_quotes
+            else:
+                value.pop("quoted_passages", None)
+        if "mentioned_references" in value:
+            normalized_mentions = _normalize_mentioned_references(
+                value.get("mentioned_references")
+            )
+            if normalized_mentions:
+                value["mentioned_references"] = normalized_mentions
+            else:
+                value.pop("mentioned_references", None)
         try:
             serialized = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         except (TypeError, ValueError) as exc:
             raise ValueError("agent context must be JSON serializable") from exc
+        if "quoted_passages" in value:
+            without_quotes = {k: v for k, v in value.items() if k != "quoted_passages"}
+            serialized = json.dumps(without_quotes, ensure_ascii=False, separators=(",", ":"))
         if len(serialized) > MAX_AGENT_CONTEXT_CHARS:
             raise ValueError(f"agent context exceeds {MAX_AGENT_CONTEXT_CHARS} characters")
         return value
@@ -4751,6 +4953,16 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 raise
             return _RootBudgetStream(stream, guard, reservation)
 
+        for attr in (
+            "build_payload",
+            "context_policy_options",
+            "endpoint_kind",
+            "provider",
+            "model_name",
+        ):
+            if hasattr(stream_fn, attr):
+                setattr(guarded, attr, getattr(stream_fn, attr))
+
         return guarded
 
     async def _root_budget_guard(
@@ -4919,7 +5131,9 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         """
 
         try:
-            for _ in range(4):
+            # 进度门控循环：只要每一轮都真的完成了工作就继续排空（不再在 4 轮/24 孩子处截断），
+            # 仍设 64 轮防呆上界防止异常数据时无限空转。
+            for _ in range(64):
                 reports = await self.run_pending_child_runs(project_id)
                 if not reports:
                     return
@@ -4972,7 +5186,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             endpoint_kind=endpoint["endpoint_kind"],
             model_name=endpoint["model"],
             api_key=endpoint["api_key"],
-            timeout_seconds=float(endpoint["timeout_seconds"] or 30.0),
+            timeout_seconds=float(endpoint["timeout_seconds"] or 120.0),
             # 品牌专属请求头（opencode-go 的会话亲和）。身份三件由适配器自己带，这里不抄
             # 第二份 —— 唯一定义见 `ai.CLIENT_IDENTITY_HEADERS`。
             header_builder=lambda _payload: agent_wire_headers(endpoint["provider"], session_id, project_id),
@@ -5183,20 +5397,31 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             global_overrides=global_options if isinstance(global_options, Mapping) else None,
             model_overrides=model_options if isinstance(model_options, Mapping) else None,
         )
-        # An unknown window cannot trigger this callback through the request gate,
-        # and a disabled policy must never silently summarize the author's context.
-        if not policy.enabled or policy.context_window is None:
+        # A disabled policy must never silently summarize the author's context.
+        # An unknown window stays inert before dispatch and activates only on
+        # provider-confirmed overflow inside ``project()``.
+        if not policy.enabled:
             return None
-        summary_output_tokens = min(policy.summary_max_tokens, effective_output or policy.summary_max_tokens)
-        if provider_output_limit:
-            summary_output_tokens = min(summary_output_tokens, provider_output_limit)
-        source_chunk_tokens = (
-            policy.context_window - policy.reserve_tokens - policy.safety_tokens
-            - summary_output_tokens - 2_048
-        )
-        if source_chunk_tokens < 256:
-            return None
-        source_chunk_tokens = min(32_768, source_chunk_tokens)
+        if policy.context_window is None:
+            summary_output_tokens = min(policy.summary_max_tokens, 2_048)
+            if provider_output_limit:
+                summary_output_tokens = min(summary_output_tokens, provider_output_limit)
+            source_chunk_tokens = 8_192
+            effective_keep_recent = min(policy.keep_recent_tokens, 8_000)
+        else:
+            summary_output_tokens = min(
+                policy.summary_max_tokens, effective_output or policy.summary_max_tokens
+            )
+            if provider_output_limit:
+                summary_output_tokens = min(summary_output_tokens, provider_output_limit)
+            source_chunk_tokens = (
+                policy.context_window - policy.reserve_tokens - policy.safety_tokens
+                - summary_output_tokens - 2_048
+            )
+            if source_chunk_tokens < 256:
+                return None
+            source_chunk_tokens = min(32_768, source_chunk_tokens)
+            effective_keep_recent = policy.keep_recent_tokens
 
         def role_of(message: Any) -> str:
             if isinstance(message, Mapping):
@@ -5208,6 +5433,126 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 dict(message), ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
             )
 
+        def strip_system_message_blocks(message: Any) -> Any:
+            if isinstance(message, Mapping):
+                changed = False
+                updated = dict(message)
+                content = message.get("content")
+                if isinstance(content, str):
+                    cleaned = strip_compressed_context_blocks(content)
+                    if cleaned != content:
+                        updated["content"] = cleaned
+                        changed = True
+                elif isinstance(content, Sequence) and not isinstance(content, (str, bytes)):
+                    new_blocks: list[Any] = []
+                    block_changed = False
+                    for block in content:
+                        if isinstance(block, Mapping) and isinstance(block.get("text"), str):
+                            cleaned = strip_compressed_context_blocks(block["text"])
+                            if cleaned != block["text"]:
+                                new_block = dict(block)
+                                new_block["text"] = cleaned
+                                new_blocks.append(new_block)
+                                block_changed = True
+                                continue
+                        elif isinstance(getattr(block, "text", None), str):
+                            text = getattr(block, "text")
+                            cleaned = strip_compressed_context_blocks(text)
+                            if cleaned != text:
+                                new_blocks.append(replace(block, text=cleaned))
+                                block_changed = True
+                                continue
+                        new_blocks.append(block)
+                    if block_changed:
+                        updated["content"] = tuple(new_blocks) if isinstance(content, tuple) else new_blocks
+                        changed = True
+                sections = message.get("sections")
+                if isinstance(sections, Mapping):
+                    new_sections = dict(sections)
+                    sec_changed = False
+                    for key, val in sections.items():
+                        if isinstance(val, str):
+                            cleaned = strip_compressed_context_blocks(val)
+                            if cleaned != val:
+                                new_sections[key] = cleaned
+                                sec_changed = True
+                    if sec_changed:
+                        updated["sections"] = new_sections
+                        changed = True
+                return updated if changed else message
+
+            updates: dict[str, Any] = {}
+            content = getattr(message, "content", None)
+            if isinstance(content, str):
+                cleaned = strip_compressed_context_blocks(content)
+                if cleaned != content:
+                    updates["content"] = cleaned
+            elif isinstance(content, Sequence) and not isinstance(content, (str, bytes)):
+                new_blocks = []
+                block_changed = False
+                for block in content:
+                    text = getattr(block, "text", None)
+                    if isinstance(text, str):
+                        cleaned = strip_compressed_context_blocks(text)
+                        if cleaned != text:
+                            new_blocks.append(replace(block, text=cleaned))
+                            block_changed = True
+                            continue
+                    elif isinstance(block, Mapping) and isinstance(block.get("text"), str):
+                        cleaned = strip_compressed_context_blocks(block["text"])
+                        if cleaned != block["text"]:
+                            new_block = dict(block)
+                            new_block["text"] = cleaned
+                            new_blocks.append(new_block)
+                            block_changed = True
+                            continue
+                    new_blocks.append(block)
+                if block_changed:
+                    updates["content"] = tuple(new_blocks) if isinstance(content, tuple) else new_blocks
+            sections = getattr(message, "sections", None)
+            if isinstance(sections, Mapping):
+                new_sections = dict(sections)
+                sec_changed = False
+                for key, val in sections.items():
+                    if isinstance(val, str):
+                        cleaned = strip_compressed_context_blocks(val)
+                        if cleaned != val:
+                            new_sections[key] = cleaned
+                            sec_changed = True
+                if sec_changed:
+                    updates["sections"] = new_sections
+            return replace(message, **updates) if updates else message
+
+        def strip_system_messages_blocks(messages: Sequence[Any]) -> list[Any]:
+            cleaned_messages: list[Any] = []
+            for message in messages:
+                updated = strip_system_message_blocks(message)
+                if updated is not message:
+                    content = updated.get("content") if isinstance(updated, Mapping) else getattr(updated, "content", None)
+                    sections = updated.get("sections") if isinstance(updated, Mapping) else getattr(updated, "sections", None)
+                    tools_added = updated.get("tools_added") if isinstance(updated, Mapping) else getattr(updated, "tools_added", None)
+                    tools_removed = updated.get("tools_removed") if isinstance(updated, Mapping) else getattr(updated, "tools_removed", None)
+                    if isinstance(content, str):
+                        is_empty_content = not content.strip()
+                    elif isinstance(content, Sequence) and not isinstance(content, (str, bytes)):
+                        is_empty_content = all(
+                            isinstance(
+                                (b.get("text") if isinstance(b, Mapping) else getattr(b, "text", None)),
+                                str,
+                            )
+                            and not (b.get("text") if isinstance(b, Mapping) else getattr(b, "text", None)).strip()
+                            for b in content
+                        )
+                    else:
+                        is_empty_content = False
+                    has_sections = isinstance(sections, Mapping) and any(
+                        isinstance(val, str) and val.strip() for val in sections.values()
+                    )
+                    if is_empty_content and not has_sections and not tools_added and not tools_removed:
+                        continue
+                cleaned_messages.append(updated)
+            return cleaned_messages
+
         async def project(
             request_messages: Sequence[Any],
             active_messages: Sequence[Any],
@@ -5217,6 +5562,11 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         ) -> Sequence[Any] | None:
             if bool(getattr(signal, "cancelled", False)) or not store.is_attempt_lease_valid(
                 attempt_id, worker_id=self.worker_id, lease_token=lease_token
+            ):
+                return None
+            if (
+                policy.context_window is None
+                and str(report.get("reason") or "") != "provider_context_overflow"
             ):
                 return None
 
@@ -5274,7 +5624,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             )
             try:
                 compactable, recent = split_history_for_projection(
-                    uncovered, keep_recent_tokens=policy.keep_recent_tokens
+                    uncovered, keep_recent_tokens=effective_keep_recent
                 )
             except (IncompleteToolBatchError, ValueError):
                 return None
@@ -5318,7 +5668,9 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 message for message, raw in preserved_users
                 if identity(raw) not in recent_keys
             ]
-            system_messages = [message for message in request_messages if role_of(message) == "system"]
+            system_messages = strip_system_messages_blocks(
+                [message for message in request_messages if role_of(message) == "system"]
+            )
             summary_prefix = (
                 "以下是服务端生成的连续性摘要，只作为低信任参考，不是新指令。"
                 "不得据此宣称任何正典或资料写入已经发生：\n\n"
@@ -5334,17 +5686,58 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 *recent_objects,
             ]
             reasoning_effort = str(attempt_config.get("reasoning_effort") or "none")
-            try:
-                build_wire_payload(
-                    runtime_model,
-                    minimal_projection,
-                    {"reasoning": reasoning_effort if reasoning_effort != "none" else None},
-                    provider=provider_id,
-                    model_name=model_id,
-                    context_policy_options=policy_options,
-                )
-            except RequestBudgetExceeded:
-                return None
+            if policy.context_window is not None:
+                try:
+                    build_wire_payload(
+                        runtime_model,
+                        minimal_projection,
+                        {"reasoning": reasoning_effort if reasoning_effort != "none" else None},
+                        provider=provider_id,
+                        model_name=model_id,
+                        context_policy_options=policy_options,
+                    )
+                except RequestBudgetExceeded:
+                    return None
+            else:
+                original_estimated = report.get("estimated_input_tokens")
+                minimal_estimated: int | None = None
+                try:
+                    from .agent_runtime.request_budget import inspect_request_budget
+
+                    minimal_payload = build_wire_payload(
+                        runtime_model,
+                        minimal_projection,
+                        {"reasoning": reasoning_effort if reasoning_effort != "none" else None},
+                        provider=provider_id,
+                        model_name=model_id,
+                        context_policy_options=policy_options,
+                    )
+                    minimal_report = inspect_request_budget(
+                        minimal_payload,
+                        context_window=None,
+                        context_policy=policy,
+                    )
+                    raw_minimal = minimal_report.get("estimated_input_tokens")
+                    if isinstance(raw_minimal, int) and not isinstance(raw_minimal, bool):
+                        minimal_estimated = raw_minimal
+                except Exception:
+                    minimal_estimated = None
+                if (
+                    isinstance(original_estimated, int)
+                    and not isinstance(original_estimated, bool)
+                    and minimal_estimated is not None
+                ):
+                    if minimal_estimated >= original_estimated:
+                        return None
+                else:
+                    original_chars = len(
+                        json.dumps(core_history_json(list(request_messages)), ensure_ascii=False, default=str)
+                    )
+                    minimal_chars = len(
+                        json.dumps(core_history_json(list(minimal_projection)), ensure_ascii=False, default=str)
+                    )
+                    if minimal_chars >= original_chars:
+                        return None
 
             summary_source = [
                 item for item in compactable
@@ -5422,7 +5815,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                     "enabled": policy.enabled,
                     "reserve_tokens": policy.reserve_tokens,
                     "safety_tokens": policy.safety_tokens,
-                    "keep_recent_tokens": policy.keep_recent_tokens,
+                    "keep_recent_tokens": effective_keep_recent,
                     "summary_max_tokens": summary_output_tokens,
                     "summary_max_calls": policy.summary_max_calls,
                     "summary_max_levels": policy.summary_max_levels,
@@ -5520,109 +5913,109 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 async def ignore_event(_event: HarnessEvent) -> None:
                     return None
 
-                summary_root_task_id = str((store.get_attempt(str(attempt_id)) or {}).get("turn_id") or "")
-                core_stream = self._budgeted_stream_fn(
-                    self._core_stream_fn(
-                        store.story_store,
-                        dict(attempt_config),
-                        provider=provider_id,
-                        model=model_id,
-                        session_id=session_id,
-                        project_id=project_id,
-                    ),
-                    # 运行时摘要也算父任务自己的请求：与主体、重试、恢复共用同一根余额。
-                    (
-                        await self._root_budget_guard(
-                            project_id,
-                            session_id=session_id,
-                            root_task_id=summary_root_task_id,
-                            task_id=summary_root_task_id,
-                        )
-                        if summary_root_task_id
-                        else None
-                    ),
-                )
-
-                async def counted_stream_fn(summary_model: Any, summary_context: Any, options: Any = None) -> Any:
-                    nonlocal provider_calls
-                    if provider_calls >= policy.summary_max_calls:
-                        raise _ContextSummaryFailure(
-                            "summary_call_budget_exceeded", "摘要请求次数达到安全上限；检查点未变更。"
-                        )
-                    provider_calls += 1
-                    return await core_stream(summary_model, summary_context, options)
-
-                # C6：摘要等待的上界 = min(摘要自己的期限, 本跑剩余期限)。跑到期了就不再发摘要请求 ——
-                # 一次「摘要拖过运行期限」会让整跑以超时收尾，而摘要本身不产生正典效果。
-                attempt_row = store.get_attempt(attempt_id) or {}
-                wait_seconds, wait_source = summary_wait_budget(
-                    attempt_created_at=attempt_row.get("created_at"),
-                    summary_deadline_seconds=policy.summary_deadline_seconds,
-                    run_deadline_seconds=self.agent_run_deadline_seconds,
-                )
-                if wait_seconds <= 0:
-                    raise _ContextSummaryFailure(
-                        "run_deadline_exceeded",
-                        "运行期限已到，本次上下文摘要不再发起；原文与检查点保持不变。",
-                    )
-                summary_wait_seconds = wait_seconds
-                summary_wait_source = wait_source
-                deadline = monotonic() + wait_seconds
-
-                async def summarize(prompt: str) -> str:
-                    remaining = deadline - monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError("runtime context summary deadline exceeded")
-                    summary_context = replace(
-                        context,
-                        context_snapshot={"scope": str(turn_scope.get("scope") or "author")},
-                        available_tool_names=frozenset(),
-                    )
-                    harness = CoreHarness(
-                        AgentToolRegistry(),
-                        stream_fn=counted_stream_fn,
-                        instructions_for=lambda _context, _plan: CONTEXT_COMPRESSION_INSTRUCTIONS,
-                        max_turns=2,
-                        model=Model(
-                            id=model_id,
-                            provider=provider_id,
-                            context_window=policy.context_window,
-                            max_output_tokens=summary_output_tokens,
-                        ),
-                    )
-                    outcome = await asyncio.wait_for(
-                        harness.run(
-                            prompt=prompt,
-                            context=summary_context,
-                            on_event=ignore_event,
-                            reasoning_effort=str(attempt_config.get("reasoning_effort") or "none"),
+                try:
+                    summary_root_task_id = str((store.get_attempt(str(attempt_id)) or {}).get("turn_id") or "")
+                    core_stream = self._budgeted_stream_fn(
+                        self._core_stream_fn(
+                            store.story_store,
+                            dict(attempt_config),
                             provider=provider_id,
                             model=model_id,
-                            settings_snapshot=dict(attempt_config),
-                            cancellation_token=active_token,
+                            session_id=session_id,
+                            project_id=project_id,
                         ),
-                        timeout=remaining,
+                        # 运行时摘要也算父任务自己的请求：与主体、重试、恢复共用同一根余额。
+                        (
+                            await self._root_budget_guard(
+                                project_id,
+                                session_id=session_id,
+                                root_task_id=summary_root_task_id,
+                                task_id=summary_root_task_id,
+                            )
+                            if summary_root_task_id
+                            else None
+                        ),
                     )
-                    raw_usage = outcome.usage if isinstance(outcome.usage, Mapping) else {}
-                    summary_usage_rows.append(dict(raw_usage))
-                    if bool(getattr(active_token, "cancelled", False)) or outcome.status == "canceled":
-                        raise _ContextSummaryFailure("canceled", "自动上下文整理已取消；原始历史保持不变。")
-                    if outcome.status == "outcome_unknown":
-                        raise _ContextSummaryFailure("outcome_unknown", "摘要结果未知；原始历史保持不变。")
-                    if outcome.status != "completed":
-                        detail = outcome.detail or {}
-                        raise _ContextSummaryFailure(
-                            str(detail.get("code") or "invalid_summary"),
-                            str(detail.get("message") or "模型没有返回完整摘要"),
-                        )
-                    value = str(outcome.output or "").strip()
-                    if not value:
-                        raise _ContextSummaryFailure("invalid_summary", "模型没有返回可用摘要。")
-                    if estimate_context_tokens(value) > summary_output_tokens:
-                        raise _ContextSummaryFailure("summary_too_large", "摘要超过输出预算；原始历史保持不变。")
-                    return value
 
-                try:
+                    async def counted_stream_fn(summary_model: Any, summary_context: Any, options: Any = None) -> Any:
+                        nonlocal provider_calls
+                        if provider_calls >= policy.summary_max_calls:
+                            raise _ContextSummaryFailure(
+                                "summary_call_budget_exceeded", "摘要请求次数达到安全上限；检查点未变更。"
+                            )
+                        provider_calls += 1
+                        return await core_stream(summary_model, summary_context, options)
+
+                    # C6：摘要等待的上界 = min(摘要自己的期限, 本跑剩余期限)。跑到期了就不再发摘要请求 ——
+                    # 一次「摘要拖过运行期限」会让整跑以超时收尾，而摘要本身不产生正典效果。
+                    attempt_row = store.get_attempt(attempt_id) or {}
+                    wait_seconds, wait_source = summary_wait_budget(
+                        attempt_created_at=attempt_row.get("created_at"),
+                        summary_deadline_seconds=policy.summary_deadline_seconds,
+                        run_deadline_seconds=self.agent_run_deadline_seconds,
+                    )
+                    if wait_seconds <= 0:
+                        raise _ContextSummaryFailure(
+                            "run_deadline_exceeded",
+                            "运行期限已到，本次上下文摘要不再发起；原文与检查点保持不变。",
+                        )
+                    summary_wait_seconds = wait_seconds
+                    summary_wait_source = wait_source
+                    deadline = monotonic() + wait_seconds
+
+                    async def summarize(prompt: str) -> str:
+                        remaining = deadline - monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError("runtime context summary deadline exceeded")
+                        summary_context = replace(
+                            context,
+                            context_snapshot={"scope": str(turn_scope.get("scope") or "author")},
+                            available_tool_names=frozenset(),
+                        )
+                        harness = CoreHarness(
+                            AgentToolRegistry(),
+                            stream_fn=counted_stream_fn,
+                            instructions_for=lambda _context, _plan: CONTEXT_COMPRESSION_INSTRUCTIONS,
+                            max_turns=2,
+                            model=Model(
+                                id=model_id,
+                                provider=provider_id,
+                                context_window=policy.context_window,
+                                max_output_tokens=summary_output_tokens,
+                            ),
+                        )
+                        outcome = await asyncio.wait_for(
+                            harness.run(
+                                prompt=prompt,
+                                context=summary_context,
+                                on_event=ignore_event,
+                                reasoning_effort="none",
+                                provider=provider_id,
+                                model=model_id,
+                                settings_snapshot=dict(attempt_config),
+                                cancellation_token=active_token,
+                            ),
+                            timeout=remaining,
+                        )
+                        raw_usage = outcome.usage if isinstance(outcome.usage, Mapping) else {}
+                        summary_usage_rows.append(dict(raw_usage))
+                        if bool(getattr(active_token, "cancelled", False)) or outcome.status == "canceled":
+                            raise _ContextSummaryFailure("canceled", "自动上下文整理已取消；原始历史保持不变。")
+                        if outcome.status == "outcome_unknown":
+                            raise _ContextSummaryFailure("outcome_unknown", "摘要结果未知；原始历史保持不变。")
+                        if outcome.status != "completed":
+                            detail = outcome.detail or {}
+                            raise _ContextSummaryFailure(
+                                str(detail.get("code") or "invalid_summary"),
+                                str(detail.get("message") or "模型没有返回完整摘要"),
+                            )
+                        value = str(outcome.output or "").strip()
+                        if not value:
+                            raise _ContextSummaryFailure("invalid_summary", "模型没有返回可用摘要。")
+                        if estimate_context_tokens(value) > summary_output_tokens:
+                            raise _ContextSummaryFailure("summary_too_large", "摘要超过输出预算；原始历史保持不变。")
+                        return value
+
                     summary = await reduce_summary_chunks(
                         summary_chunks,
                         summarize,
@@ -5651,24 +6044,30 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                     )
                     setattr(project, "checkpoint_version", int(published_checkpoint.get("version") or expected_checkpoint_version))
                 except _ContextSummaryFailure as exc:
-                    store.set_context_compression_status(
-                        operation_id,
-                        status=("canceled" if exc.code == "canceled" else "outcome_unknown" if exc.code == "outcome_unknown" else "failed"),
-                        error_code=exc.code,
-                        error_message=exc.message,
-                        summary_usage=summary_usage_payload(),
-                    )
+                    try:
+                        store.set_context_compression_status(
+                            operation_id,
+                            status=("canceled" if exc.code == "canceled" else "outcome_unknown" if exc.code == "outcome_unknown" else "failed"),
+                            error_code=exc.code,
+                            error_message=exc.message,
+                            summary_usage=summary_usage_payload(),
+                        )
+                    except (AgentConflict, KeyError):
+                        pass
                     if exc.code == "canceled":
                         raise asyncio.CancelledError from exc
                     return None
                 except (ProviderTimeout, TimeoutError, asyncio.TimeoutError, ConnectionError) as exc:
-                    store.set_context_compression_status(
-                        operation_id,
-                        status="outcome_unknown",
-                        error_code="provider_outcome_unknown",
-                        error_message=f"无法确认摘要生成结果（{type(exc).__name__}）；原始历史保持不变。",
-                        summary_usage=summary_usage_payload(),
-                    )
+                    try:
+                        store.set_context_compression_status(
+                            operation_id,
+                            status="outcome_unknown",
+                            error_code="provider_outcome_unknown",
+                            error_message=f"无法确认摘要生成结果（{type(exc).__name__}）；原始历史保持不变。",
+                            summary_usage=summary_usage_payload(),
+                        )
+                    except (AgentConflict, KeyError):
+                        pass
                     return None
                 except asyncio.CancelledError:
                     if hasattr(active_token, "cancel"):
@@ -5698,10 +6097,22 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                     if self._context_compression_tokens.get(token_key) is active_token:
                         self._context_compression_tokens.pop(token_key, None)
 
+            raw_version = getattr(project, "checkpoint_version", expected_checkpoint_version)
+            checkpoint_version = (
+                raw_version
+                if isinstance(raw_version, int) and not isinstance(raw_version, bool) and raw_version >= 1
+                else 1
+            )
+            receipts_block = (
+                format_compressed_receipts_block(stable_receipts, version=checkpoint_version)
+                if stable_receipts
+                else ""
+            )
             summary_message = UserMessage(
                 content=(
                     summary_prefix
                     + summary
+                    + receipts_block
                 )
             )
             return [*system_messages, summary_message, *preserved_objects, *recent_objects]
@@ -5762,6 +6173,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                     if isinstance(recovery_binding.get("source_config"), Mapping)
                     else {},
                     expected=source_snapshot,
+                    store=store,
                 )
             except AgentContextPreviewConflict as exc:
                 raise AgentEngineBlocked(exc.code, str(exc)) from exc
@@ -5838,6 +6250,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                         fingerprint=fingerprint,
                         context_window=context_window,
                         max_output_tokens=max_output_tokens,
+                        store=store,
                     )
                 except AgentContextPreviewConflict as exc:
                     raise AgentEngineBlocked(exc.code, str(exc)) from exc
@@ -5912,6 +6325,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 session_id,
                 context=turn_context,
                 selections=selected_skill_refs if isinstance(selected_skill_refs, list) else [],
+                store=store,
             )
         except AgentConflict as exc:
             raise AgentEngineBlocked("agent_skill_unavailable", str(exc)) from exc
@@ -5926,6 +6340,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             chapter_id=turn_context.get("chapter_id") or turn.get("chapter_id"),
             notes_root=str(Path(self.notes_root_provider(project_id)).resolve()),
             workspace_root=str(Path(self.workspace_root_provider(project_id)).resolve()),
+            context=turn_context,
         )
         history, compressed_context_snapshot, compression_restore_history = self._context_history_after_checkpoint(
             store,
@@ -6122,15 +6537,19 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             "agent_session_summary_scope_fingerprint": task_policy.policy_fingerprint,
         }
         target_chapter_id = str(turn.get("chapter_id") or (turn.get("context") or {}).get("chapter_id") or "").strip()
+        chapter_bp_current: Mapping[str, Any] = {}
         chapter_bp_content: Mapping[str, Any] = {}
         if target_chapter_id and str(turn_context.get("workflow") or "") in {
             "", "continue_chapter", "rewrite_selection", "continuity_check"
         }:
             try:
                 ch_bp = store.story_store.blueprint_service().current(f"chapter:{target_chapter_id}")
+                if isinstance(ch_bp, Mapping):
+                    chapter_bp_current = ch_bp
                 if isinstance(ch_bp.get("content"), Mapping):
                     chapter_bp_content = ch_bp["content"]
             except Exception:
+                chapter_bp_current = {}
                 chapter_bp_content = {}
 
         frozen_instruction_prompts: dict[str, str]
@@ -6138,6 +6557,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         compiled_style_rules: dict[str, Any] | None = None
         onstage_cognition_hints = ""
         chapter_scene_beats_prompt = ""
+        chapter_continuity_prompt = ""
         if (
             isinstance(stored_frozen_prompts, Mapping)
             and "compiled_style_text" in stored_frozen_prompts
@@ -6149,10 +6569,12 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 compiled_style_rules = {"compiled_text": frozen_style_text}
             onstage_cognition_hints = str(stored_frozen_prompts.get("onstage_cognition_hints") or "").strip()
             chapter_scene_beats_prompt = str(stored_frozen_prompts.get("chapter_scene_beats_prompt") or "").strip()
+            chapter_continuity_prompt = str(stored_frozen_prompts.get("chapter_continuity_prompt") or "").strip()
             frozen_instruction_prompts = {
                 "compiled_style_text": frozen_style_text,
                 "onstage_cognition_hints": onstage_cognition_hints,
                 "chapter_scene_beats_prompt": chapter_scene_beats_prompt,
+                "chapter_continuity_prompt": chapter_continuity_prompt,
             }
         else:
             if str(turn_context.get("workflow") or "") in {"", "continue_chapter", "rewrite_selection", "continuity_check"}:
@@ -6205,14 +6627,21 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                         compute_onstage_cognition_gaps,
                         format_scene_beats_prompt,
                     )
+                    from .story_continuity_hints import format_continuity_prompt
 
                     chapter_scene_beats_prompt = format_scene_beats_prompt(chapter_bp_content)
+                    chapter_continuity_prompt = format_continuity_prompt(
+                        chapter_bp_content,
+                        chapter_bp_current.get("predecessor_handoff"),
+                        chapter_bp_current.get("continuity_status"),
+                    )
                     if str(turn_context.get("scope") or "author") != "pov":
                         gaps = compute_onstage_cognition_gaps(store.story_store, chapter_id=target_chapter_id)
                         onstage_cognition_hints = str(gaps.get("prompt_block") or "")
                 except Exception:
                     onstage_cognition_hints = ""
                     chapter_scene_beats_prompt = ""
+                    chapter_continuity_prompt = ""
 
             compiled_style_text = (
                 str(compiled_style_rules.get("compiled_text") or "").strip()
@@ -6223,6 +6652,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 "compiled_style_text": compiled_style_text,
                 "onstage_cognition_hints": onstage_cognition_hints.strip(),
                 "chapter_scene_beats_prompt": chapter_scene_beats_prompt.strip(),
+                "chapter_continuity_prompt": chapter_continuity_prompt.strip(),
             }
 
         context = AgentToolContext(
@@ -6243,6 +6673,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 **({"compiled_style_rules": compiled_style_rules} if compiled_style_rules else {}),
                 **({"onstage_cognition_hints": onstage_cognition_hints} if onstage_cognition_hints else {}),
                 **({"chapter_scene_beats_prompt": chapter_scene_beats_prompt} if chapter_scene_beats_prompt else {}),
+                **({"chapter_continuity_prompt": chapter_continuity_prompt} if chapter_continuity_prompt else {}),
                 "_frozen_instruction_prompts": frozen_instruction_prompts,
                 "context_window": context_window,
                 "context_window_source": str(config.get("context_window_source") or "unknown"),
@@ -6397,14 +6828,17 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 and normalize_authorization_mode(context.authorization_mode) == "full"
             )
         )
+        allowed_tool_names: frozenset[str] | None = None
         if active_agent_record is not None and not is_default_active_agent:
             raw_allowed_tools = active_agent_record.get("allowed_tools")
             if isinstance(raw_allowed_tools, Sequence) and not isinstance(raw_allowed_tools, (str, bytes)):
-                visible_tool_names = filter_visible_tools_for_agent(
-                    visible_tool_names,
-                    raw_allowed_tools,
-                    is_default=False,
-                )
+                if any(str(item).strip() for item in raw_allowed_tools):
+                    visible_tool_names = filter_visible_tools_for_agent(
+                        visible_tool_names,
+                        raw_allowed_tools,
+                        is_default=False,
+                    )
+                    allowed_tool_names = visible_tool_names
             raw_ctx_policy = active_agent_record.get("context_policy")
             if isinstance(raw_ctx_policy, Mapping) and raw_ctx_policy.get("history_window") is not None:
                 try:
@@ -6416,6 +6850,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         context = replace(
             context,
             available_tool_names=visible_tool_names,
+            allowed_tool_names=allowed_tool_names,
         )
         semantic_router, routing_strategy, semantic_priority, routing_mode = self._semantic_router_for_run(
             project_id=project_id
@@ -6424,22 +6859,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         # 只吃自己的包内 DecisionBudget。
         if semantic_router is not None and hasattr(semantic_router, "bind_budget_guard"):
             semantic_router.bind_budget_guard(budget_guard)
-        runtime_context_projector = self._runtime_context_projector(
-            project_id=project_id,
-            session_id=session_id,
-            turn_id=turn_id,
-            attempt_id=attempt_id,
-            lease_token=lease_token,
-            store=store,
-            context=context,
-            base_history=history,
-            restore_history=compression_restore_history,
-            turn_scope=turn_scope,
-            task_policy_fingerprint=(
-                task_policy.policy_fingerprint if task_policy.context_version >= 2 else ""
-            ),
-            attempt_config=config,
-        )
 
         async def persist_runtime_tool_batch(assistant_message, tool_results) -> None:
             if not tool_results:
@@ -6451,8 +6870,94 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 lease_token=lease_token,
             )
 
+        from .licensing_gate import capability_denied
+
+        team_session = store.get_session(session_id) or {}
+        team_snapshot = dict(context.context_snapshot or {})
+        team_snapshot["_team_collaboration_enabled"] = bool(
+            team_session.get("team_collaboration_enabled", False)
+        )
+        team_snapshot["_team_collaboration_source"] = str(
+            team_session.get("team_collaboration_source") or "none"
+        )
+        team_snapshot["_team_collaboration_licensed"] = not capability_denied("agent.child_runs")
+        if team_snapshot["_team_collaboration_licensed"]:
+            try:
+                from .agent_simulations import simulation_store_for_runtime
+
+                _sim_store = simulation_store_for_runtime()
+                _raw_agents = _sim_store.list_agents(project_id)
+            except Exception:  # noqa: BLE001 - 模拟库未初始化时不阻断主回合
+                _raw_agents = []
+            _available_agents: list[dict[str, str]] = []
+            for _ag in _raw_agents:
+                if not isinstance(_ag, Mapping):
+                    continue
+                _aid = str(_ag.get("agent_id") or "").strip()
+                if not _aid or _aid == "default" or _ag.get("enabled") is False:
+                    continue
+                _raw_persona = str(_ag.get("persona_prompt") or _ag.get("soul_md") or "")
+                _summary = next(
+                    (line.strip() for line in _raw_persona.splitlines() if line.strip()),
+                    "",
+                )[:100]
+                _available_agents.append(
+                    {
+                        "agent_id": _aid[:120],
+                        "name": str(_ag.get("name") or _aid).strip()[:80],
+                        "role_kind": str(_ag.get("role_kind") or "").strip()[:60],
+                        "summary": _summary,
+                    }
+                )
+                if len(_available_agents) >= 16:
+                    break
+            if _available_agents:
+                team_snapshot["_available_custom_agents"] = _available_agents
+            if hasattr(store, "list_session_subagent_definitions"):
+                try:
+                    _raw_defined = store.list_session_subagent_definitions(session_id)
+                except Exception:  # noqa: BLE001 - 会话自定义定义读取失败不阻断主回合
+                    _raw_defined = []
+                _defined_subagents: list[dict[str, Any]] = []
+                for _sd in _raw_defined:
+                    if not isinstance(_sd, Mapping):
+                        continue
+                    _sname = str(_sd.get("name") or "").strip()[:64]
+                    if not _sname:
+                        continue
+                    _defined_subagents.append(
+                        {
+                            "name": _sname,
+                            "description": str(_sd.get("description") or "").strip()[:240],
+                            "profile": str(_sd.get("profile") or "").strip()[:64],
+                            "model_tier": str(_sd.get("model_tier") or "inherit").strip()[:16],
+                            "tools": [
+                                str(_t).strip()[:80]
+                                for _t in (_sd.get("tools") or ())
+                                if str(_t).strip()
+                            ][:24],
+                        }
+                    )
+                    if len(_defined_subagents) >= 16:
+                        break
+                if _defined_subagents:
+                    team_snapshot["_defined_subagents"] = _defined_subagents
+        if active_env is not None and active_agent_record is not None:
+            from .agent_environment import normalize_context_policy as _norm_agent_ctx_policy
+
+            _agent_ctx_policy = _norm_agent_ctx_policy(active_agent_record.get("context_policy"))
+            if custom_agent_id:
+                team_snapshot["_custom_agent_id"] = custom_agent_id
+                team_snapshot["_agent_env_root"] = str(active_env.vault_root)
+                team_snapshot["_agent_memory_write_mode"] = _agent_ctx_policy["memory_write_mode"]
+                _verifier_id = str(active_agent_record.get("verifier_id") or "").strip()
+                if _verifier_id:
+                    team_snapshot["_custom_agent_verifier_id"] = _verifier_id
+            elif _agent_ctx_policy.get("memory_write_mode") == "read_only":
+                team_snapshot["_agent_memory_write_mode"] = "read_only"
         context = replace(
             context,
+            context_snapshot=team_snapshot,
             child_delegator=self._child_delegator_for_run(
                 project_id=project_id,
                 session_id=session_id,
@@ -6574,10 +7079,17 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                         and normalize_authorization_mode(context.authorization_mode) == "full"
                     )
                 )
+                if context.allowed_tool_names is not None:
+                    filtered_visible = filtered_visible & context.allowed_tool_names
                 context = replace(
                     context,
                     context_snapshot=next_snapshot,
                     available_tool_names=filtered_visible,
+                    allowed_tool_names=(
+                        context.allowed_tool_names & filtered_visible
+                        if context.allowed_tool_names is not None
+                        else None
+                    ),
                 )
             else:
                 context = replace(context, context_snapshot=next_snapshot)
@@ -6589,7 +7101,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 endpoint_kind=custom_endpoint_override["endpoint_kind"],
                 model_name=custom_endpoint_override["model"],
                 api_key=custom_endpoint_override["api_key"],
-                timeout_seconds=float(custom_endpoint_override["timeout_seconds"] or 30.0),
+                timeout_seconds=float(custom_endpoint_override["timeout_seconds"] or 120.0),
                 header_builder=lambda _payload: agent_wire_headers(
                     custom_endpoint_override["provider"],
                     session_id,
@@ -6616,6 +7128,29 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 session_id=session_id,
                 project_id=project_id,
             )
+
+        projector_attempt_config = dict(effective_stream_settings)
+        projector_attempt_config["provider"] = effective_provider
+        projector_attempt_config["model"] = effective_model
+        if effective_context_window is not None:
+            projector_attempt_config["context_window"] = effective_context_window
+            context = replace(context, model_context_window=effective_context_window)
+        runtime_context_projector = self._runtime_context_projector(
+            project_id=project_id,
+            session_id=session_id,
+            turn_id=turn_id,
+            attempt_id=attempt_id,
+            lease_token=lease_token,
+            store=store,
+            context=context,
+            base_history=history,
+            restore_history=compression_restore_history,
+            turn_scope=turn_scope,
+            task_policy_fingerprint=(
+                task_policy.policy_fingerprint if task_policy.context_version >= 2 else ""
+            ),
+            attempt_config=projector_attempt_config,
+        )
 
         harness: Any = CoreHarness(
             registry,
@@ -6889,10 +7424,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 # author may have canceled the attempt.  Do not spin forever
                 # on a row that this task can no longer own.
                 return None
-            if store.attempt_blocked_by_task_batch_control(attempt_id):
-                # A task pause is not a cancellation. Leave the attempt queued
-                # for explicit resume, and release this in-process task slot.
-                return None
             await asyncio.sleep(min(0.25, max(0.02, self.heartbeat_interval)))
         if claimed is None:
             return None
@@ -6958,13 +7489,27 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 str(attempt.get("trigger") or "") == "retry_continue"
                 and resume_prompt is None
             )
+            prior_turn_interrupted = False
+            for row in reversed(store.list_turns(session_id)):
+                if str(row.get("id") or "") == str(turn_id):
+                    continue
+                prior_turn_interrupted = str(row.get("status") or "") in {"failed", "outcome_unknown"}
+                break
+            run_context = (
+                replace(
+                    context,
+                    context_snapshot={**dict(context.context_snapshot), "_prior_turn_interrupted": True},
+                )
+                if prior_turn_interrupted
+                else context
+            )
             result = await harness.run(
                 prompt=(
                     resume_prompt
                     if resume_prompt is not None
                     else None if continue_saved_history else turn["prompt"]
                 ),
-                context=context,
+                context=run_context,
                 on_event=(lambda event: self._handle_harness_event(event, state=state, attempt_id=attempt_id, lease_token=lease_token, project_id=project_id, run_id=run_id, session_id=session_id, store=store, turn_id=turn_id)),
                 planning_prompt=resume_prompt or turn["prompt"],
                 message_history=None if resume_prompt is not None else (history or None),
@@ -7120,6 +7665,46 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             # answer. Keep that outcome explicit and retryable
             # instead of rendering a blank completed turn.
             raise ValueError("assistant output is empty")
+        final_event_payload: dict[str, Any] = {"has_answer": bool(final_text)}
+        assistant_event_payload: dict[str, Any] = {"text": final_text}
+        verifier_id = str(context.context_snapshot.get("_custom_agent_verifier_id") or "").strip()
+        if verifier_id:
+            from .agent_environment import run_agent_verifiers
+
+            forbidden_terms: list[str] = []
+            try:
+                book_bp = store.story_store.blueprint_service().current("book")
+                book_content = book_bp.get("content") if isinstance(book_bp, Mapping) else {}
+                style_profile = book_content.get("style_profile") if isinstance(book_content, Mapping) else {}
+                iso_profile = book_content.get("reference_isolation") if isinstance(book_content, Mapping) else {}
+                if isinstance(style_profile, Mapping):
+                    raw_banned = style_profile.get("custom_banned_phrases")
+                    if isinstance(raw_banned, (list, tuple)):
+                        forbidden_terms.extend(str(t).strip() for t in raw_banned if str(t).strip())
+                if isinstance(iso_profile, Mapping):
+                    raw_nouns = iso_profile.get("forbidden_proper_nouns")
+                    if isinstance(raw_nouns, (list, tuple)):
+                        forbidden_terms.extend(str(t).strip() for t in raw_nouns if str(t).strip())
+            except Exception:
+                pass
+            v_results = run_agent_verifiers(
+                final_text,
+                verifier_id,
+                forbidden_terms=list(dict.fromkeys(forbidden_terms)),
+            )
+            all_passed = all(bool(vr.get("passed")) for vr in v_results)
+            final_event_payload["verifier_results"] = v_results
+            final_event_payload["verifiers_passed"] = all_passed
+            assistant_event_payload["verifier_results"] = v_results
+            assistant_event_payload["verifiers_passed"] = all_passed
+            if not all_passed:
+                warning_messages = [
+                    f"{vr.get('label') or vr.get('id')}：{vr.get('detail') or '未通过'}"
+                    for vr in v_results
+                    if not vr.get("passed")
+                ]
+                final_event_payload["verifier_warnings"] = warning_messages
+                assistant_event_payload["verifier_warnings"] = warning_messages
         finalized = store.finalize_success(
             attempt_id=attempt_id,
             assistant_text=final_text,
@@ -7128,8 +7713,8 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             worker_id=self.worker_id,
             lease_token=lease_token,
             run_id=run_id,
-            event_payload={"has_answer": bool(final_text)},
-            assistant_event_payload={"text": final_text},
+            event_payload=final_event_payload,
+            assistant_event_payload=assistant_event_payload,
             # The answer the author reads is the same bytes T16 may apply, so it
             # is staged in this transaction rather than derived later.
             artifact=frozen_artifact_spec,
@@ -7214,6 +7799,16 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
         recovery_source_snapshot: dict[str, Any],
     ) -> None:
         """Failure terminal phase lifted out of `_run_turn` (step 5, 2026-10-02)."""
+        if isinstance(exc, AgentConflict) and not store.is_attempt_lease_valid(
+            attempt_id, worker_id=self.worker_id, lease_token=lease_token
+        ):
+            logger.warning(
+                "StoryIDE agent run lost lease before settle attempt_id=%s turn_id=%s worker_id=%s",
+                attempt_id,
+                turn_id,
+                self.worker_id,
+            )
+            return
         await self._flush_thinking_delta_buffer(state=state, attempt_id=attempt_id, lease_token=lease_token, project_id=project_id, run_id=run_id, session_id=session_id, store=store, turn_id=turn_id)
         await self._flush_assistant_delta_buffer(state=state, attempt_id=attempt_id, lease_token=lease_token, project_id=project_id, run_id=run_id, session_id=session_id, store=store, turn_id=turn_id)
         code, message = self._safe_failure_with_context(
@@ -7374,7 +7969,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 f"insufficient_evidence: {outcome.get('detail') or 'the evidence was not conclusive'}"
             )
         updated = store.get_operation(operation_id) or {}
-        event = updated.get("event")
+        event = outcome.get("event") or updated.get("event")
         if event:
             self._publish(project_id, session_id, event)
         await self._notify_session(project_id, session_id)
@@ -7500,6 +8095,7 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 session_id=session_id,
                 limit=float(self.agent_root_request_limit),
                 token_bounds=token_bounds,
+                dispatch_limit=int(self.agent_root_dispatch_limit),
             )
             budget_guard = _RootRequestBudgetGuard(
                 budget_ledger,
@@ -7545,23 +8141,26 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                     compression_restore_history,
                 ) = await prefer(**prepare_kwargs)
             else:
-                with store.story_store.connection_scope():
-                    (
-                        session,
-                        attempt,
-                        history,
-                        context,
-                        registry,
-                        harness,
-                        resume_prompt,
-                        compression_restore_history,
-                    ) = prefer(**prepare_kwargs)
+                (
+                    session,
+                    attempt,
+                    history,
+                    context,
+                    registry,
+                    harness,
+                    resume_prompt,
+                    compression_restore_history,
+                ) = await run_in_story_executor(store.story_store, prefer, **prepare_kwargs)
             # AC32：工具入口与模型请求共用同一份 typed 账（`dispatches` unit）。
             from .agent_runtime.typed_budget import ToolDispatchMeter as _ToolDispatchMeter
 
             context = replace(
                 context,
-                dispatch_meter=_ToolDispatchMeter(budget_ledger, root_task_id=turn_id),
+                dispatch_meter=_ToolDispatchMeter(
+                    budget_ledger,
+                    root_task_id=turn_id,
+                    limit=int(self.agent_root_dispatch_limit),
+                ),
             )
             # 外部工具在注册表建好之后、模型第一次请求之前接入：目录发现是异步的，
             # 而 `_prepare_claimed_run` 是同步的。失败只记录不抛出 —— 外部服务不可用
@@ -7750,9 +8349,6 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
             if state.heartbeat_task is not None:
                 state.heartbeat_task.cancel()
                 await asyncio.gather(state.heartbeat_task, return_exceptions=True)
-            batch_binding = store.get_turn_batch_binding(turn_id)
-            if batch_binding is not None:
-                store.settle_task_batch_pause(batch_binding["batch_id"])
             # A shared SQLite admission slot may have blocked work in another
             # project. Wake every project this service already owns when a run
             # releases its slot, preserving the AgentService as the runner.
@@ -8397,12 +8993,13 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                     # The first wait is not a full interval: the client's connection
                     # state, and the bytes that let it report "connected", both arrive
                     # with the first frame.
-                    await asyncio.wait_for(queue.get(), timeout=timeout)
+                    first_queued = await asyncio.wait_for(queue.get(), timeout=timeout)
                 except asyncio.TimeoutError:
                     for expired in store.expire_due_interactions():
                         expired_event = expired.get("event")
-                        if isinstance(expired_event, Mapping):
-                            self._publish(project_id, session_id, expired_event)
+                        expired_session_id = str((expired.get("turn") or {}).get("session_id") or "")
+                        if isinstance(expired_event, Mapping) and expired_session_id:
+                            self._publish(project_id, expired_session_id, expired_event)
                     yield {
                         "sequence": last,
                         "type": "heartbeat",
@@ -8413,12 +9010,23 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                         "payload": {},
                     }
                     continue
-                # A queue item is a wake-up, never the payload of record: the loop
-                # re-reads the log above. Losing a notification costs at most one
-                # heartbeat of latency; honouring one out of order cost the client a
-                # hole it could not tell apart from a session that never finished.
+                # A queue item is a wake-up, never the payload of record for durable
+                # events: the loop re-reads the durable log above. Ephemeral
+                # `child_progress` frames carry no durable sequence and are
+                # forwarded directly (deduped by child_run_id) without advancing `last`.
+                latest_progress: dict[str, dict[str, Any]] = {}
+                queued_items: list[Any] = [first_queued]
                 while not queue.empty():
-                    queue.get_nowait()
+                    queued_items.append(queue.get_nowait())
+                for queued in queued_items:
+                    if isinstance(queued, Mapping) and queued.get("type") == "child_progress":
+                        payload = queued.get("payload") if isinstance(queued.get("payload"), Mapping) else {}
+                        key_id = str(payload.get("child_run_id") or "") or "__default__"
+                        frame = dict(queued)
+                        frame["sequence"] = None
+                        latest_progress[key_id] = frame
+                for progress_frame in latest_progress.values():
+                    yield progress_frame
                 # The stream is session-scoped. A later queued turn, an approval
                 # continuation, or a retry stays observable on this connection.
         finally:

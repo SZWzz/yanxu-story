@@ -111,26 +111,29 @@ def _rows(scene):
 
 
 def test_a_replay_after_the_children_limit_is_reached_returns_the_same_child(tmp_path):
+    from backend.agent_child_policy import DEFAULT_CHILD_POLICY
+
+    cap = int(DEFAULT_CHILD_POLICY.max_children_per_parent)
     scene = _scene(tmp_path)
-    runner, _stream = _runner(scene)
-    requests = [_req(scene, call_id=f"call-{index}") for index in range(4)]
+    runner, _stream = _runner(scene, parent_remaining_budget=float(cap * 2))
+    requests = [_req(scene, call_id=f"call-{index}") for index in range(cap)]
     first = None
     for request in requests:
         started = _run(runner.start(request))
         assert started["status"] == "waiting", started
         first = first or started
-    assert len(_rows(scene)) == 4
+    assert len(_rows(scene)) == cap
 
     replay = _run(runner.start(requests[0]))
     assert replay["status"] == "waiting", replay
     assert replay["child_run_id"] == first["child_run_id"]
-    assert len(_rows(scene)) == 4, "重复启动不该新增孩子"
+    assert len(_rows(scene)) == cap, "重复启动不该新增孩子"
 
-    # 第五个**新**委派仍然被拒（不能把上限调成无限来换绿灯）。
-    fifth = _run(runner.start(_req(scene, call_id="call-5")))
-    assert fifth["status"] == "refused", fifth
-    assert fifth["code"] == "too-many-children-for-parent"
-    assert len(_rows(scene)) == 4
+    # 超过上限的**新**委派仍然被拒（不能把上限调成无限来换绿灯）。
+    extra = _run(runner.start(_req(scene, call_id=f"call-{cap + 1}")))
+    assert extra["status"] == "refused", extra
+    assert extra["code"] == "too-many-children-for-parent"
+    assert len(_rows(scene)) == cap
 
 
 def test_a_replay_after_the_budget_is_exactly_used_returns_the_same_child(tmp_path):
@@ -167,15 +170,15 @@ def test_a_finished_child_replays_its_terminal_result_after_the_budget_is_releas
 
 
 def test_a_request_beyond_the_cap_replays_without_a_false_conflict(tmp_path):
-    """预算请求 10、上限 4：批准 4。重放**同一个请求**不能被当成「参数变了」。"""
+    """预算请求 80、上限 64：批准 64。重放**同一个请求**不能被当成「参数变了」。"""
 
     scene = _scene(tmp_path)
-    runner, _stream = _runner(scene, parent_remaining_budget=10.0)
-    request = _req(scene, call_id="call-cap", budget=10.0)
+    runner, _stream = _runner(scene, parent_remaining_budget=80.0)
+    request = _req(scene, call_id="call-cap", budget=80.0)
     started = _run(runner.start(request))
     assert started["status"] == "waiting", started
     row = _rows(scene)[0]
-    assert float(row["budget_reserved"]) == pytest.approx(4.0), row
+    assert float(row["budget_reserved"]) == pytest.approx(64.0), row
 
     replay = _run(runner.start(request))
     assert replay["status"] == "waiting", replay

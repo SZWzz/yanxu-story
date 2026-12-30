@@ -68,7 +68,7 @@ def counted_repository(tmp_path, monkeypatch):
     _publish(repo, documents)
     other = RagIndexRepository(StoryStateStore(tmp_path / "vault", project_id="beta"))
     _publish(other, {"a.md": [(3, [10, 0, 0, 0], ["common", "foreign"])]})
-    with store.transaction(immediate=True) as connection:
+    with repo.store.transaction(immediate=True) as connection:
         connection.execute(
             "UPDATE story_rag_index_documents SET state = 'dirty' WHERE project_id = 'alpha' AND path = 'dirty.md'"
         )

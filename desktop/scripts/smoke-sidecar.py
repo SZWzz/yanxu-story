@@ -239,6 +239,11 @@ def main() -> int:
         action="store_true",
         help="require /api/story/local-rag-models to report engine.available == True and llama-server --version to exit 0",
     )
+    parser.add_argument(
+        "--require-native-rag",
+        action="store_true",
+        help="require /api/story/rag/index/status to report backend == 'sqlite-vec' with no fallback reason",
+    )
     args = parser.parse_args()
 
     if args.python:
@@ -378,6 +383,15 @@ def main() -> int:
             if not engine.get("available"):
                 raise SystemExit(f"local llama-server engine not available: {engine!r}")
             print(f"smoke: local-rag-models engine ok source={engine.get('binary_source')}")
+
+        if args.require_native_rag:
+            status, body = _get(f"{base}/api/story/rag/index/status?project_id=default")
+            if status != 200:
+                raise SystemExit(f"/api/story/rag/index/status returned {status}")
+            rag_payload = json.loads(body)
+            if rag_payload.get("backend") != "sqlite-vec" or rag_payload.get("backend_reason") is not None:
+                raise SystemExit(f"native sqlite-vec backend not active in packaged sidecar: {rag_payload!r}")
+            print(f"smoke: rag native backend ok backend={rag_payload.get('backend')}")
 
         if args.plan_loop:
             _plan_loop(base, workspace)

@@ -730,3 +730,129 @@ def test_stream_rejects_an_expired_cursor_with_a_snapshot_recovery_dto(recovery_
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "event_cursor_expired"
     assert response.json()["detail"]["recovery"]["timeline"]["last_sequence"] == event["sequence"]
+
+
+def test_list_agent_events_skips_timeline_and_turn_queries(recovery_api, monkeypatch):
+    client, provider = recovery_api
+    store = AgentStore(provider("alpha"))
+    session = store.create_session()
+    turn = store.create_turn(session["id"], request_id="events-only-1", prompt="一")
+    attempt = store.get_attempt(turn["current_attempt_id"])
+    assert attempt is not None
+    ev1 = _append(store, session, turn, attempt, "run_started")
+    ev2 = _append(store, session, turn, attempt, "model_started")
+    ev3 = _append(store, session, turn, attempt, "run_finished")
+    _finish_turn(store, turn)
+
+    def forbidden_timeline(*_args, **_kwargs):
+        raise AssertionError("GET /events must not call get_timeline()")
+
+    monkeypatch.setattr(AgentStore, "get_timeline", forbidden_timeline)
+    monkeypatch.setattr(
+        AgentStore,
+        "_timeline_at_connection",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("GET /events must not build timeline")),
+    )
+
+    executed_sql: list[str] = []
+    orig_connect = store._connect
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def tracing_connect():
+        with orig_connect() as conn:
+            conn.set_trace_callback(executed_sql.append)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(store, "_connect", tracing_connect)
+
+    page1 = client.get(
+        f"/api/agent/sessions/{session['id']}/events?project_id=alpha&after=0&limit=2"
+    )
+    assert page1.status_code == 200, page1.text
+    body1 = page1.json()
+    assert set(body1.keys()) == {"session_id", "events", "last_sequence", "has_more", "next_cursor"}
+    assert body1["session_id"] == session["id"]
+    assert [e["sequence"] for e in body1["events"]] == [ev1["sequence"], ev2["sequence"]]
+    assert body1["last_sequence"] == ev2["sequence"]
+    assert body1["has_more"] is True
+    assert body1["next_cursor"] == ev2["sequence"]
+
+    page2 = client.get(
+        f"/api/agent/sessions/{session['id']}/events?project_id=alpha&after={body1['next_cursor']}&limit=2"
+    )
+    assert page2.status_code == 200, page2.text
+    body2 = page2.json()
+    assert [e["sequence"] for e in body2["events"]] == [ev3["sequence"]]
+    assert body2["last_sequence"] == ev3["sequence"]
+    assert body2["has_more"] is False
+    assert body2["next_cursor"] == ev3["sequence"]
+
+    foreign = client.get(
+        f"/api/agent/sessions/{session['id']}/events?project_id=beta&after=0&limit=2"
+    )
+    assert foreign.status_code == 404
+
+    for table in ("agent_v2_turns", "agent_v2_attempts", "agent_v2_child_runs", "agent_v2_answer_feedback"):
+        assert not any(table in sql for sql in executed_sql), f"unexpected query against {table}: {executed_sql}"
+
+
+def test_get_timeline_and_recovery_batch_attempts_without_n_plus_one(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    store, session, first_turn, _ = _event_world(tmp_path)
+    _finish_turn(store, first_turn, "回答 0")
+    turns = [first_turn]
+    for idx in range(1, 10):
+        turn = store.create_turn(session["id"], request_id=f"batch-turn-{idx}", prompt=f"问题 {idx}")
+        _finish_turn(store, turn, f"回答 {idx}")
+        turns.append(turn)
+
+    def forbidden_list_attempts(*_args, **_kwargs):
+        raise AssertionError("timeline must batch attempts instead of calling list_attempts per turn")
+
+    monkeypatch.setattr(store, "list_attempts", forbidden_list_attempts)
+
+    orig_connect = store._connect
+    executed_sql: list[str] = []
+
+    @contextmanager
+    def tracing_connect():
+        with orig_connect() as conn:
+            conn.set_trace_callback(executed_sql.append)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(store, "_connect", tracing_connect)
+
+    timeline = store.get_timeline(session["id"])
+    attempt_queries_timeline = [
+        sql for sql in executed_sql if "agent_v2_attempts" in sql and "SELECT * FROM" in sql.upper()
+    ]
+    assert len(attempt_queries_timeline) == 1, attempt_queries_timeline
+    assert "IN (" in attempt_queries_timeline[0].upper()
+    total_attempt_selects = [sql for sql in executed_sql if "agent_v2_attempts" in sql and "SELECT" in sql.upper()]
+    assert len(total_attempt_selects) <= 2, total_attempt_selects
+    assert len(timeline["turns"]) == 10
+    for turn in timeline["turns"]:
+        assert len(turn["attempts"]) == 1
+
+    executed_sql.clear()
+    snapshot = store.get_event_recovery_snapshot(session["id"])
+    attempt_queries_recovery = [
+        sql for sql in executed_sql if "agent_v2_attempts" in sql and "SELECT * FROM" in sql.upper()
+    ]
+    assert len(attempt_queries_recovery) == 1, attempt_queries_recovery
+    assert "IN (" in attempt_queries_recovery[0].upper()
+    total_recovery_selects = [sql for sql in executed_sql if "agent_v2_attempts" in sql and "SELECT" in sql.upper()]
+    assert len(total_recovery_selects) <= 2, total_recovery_selects
+    assert len(snapshot["timeline"]["turns"]) == 10
+    for turn in snapshot["timeline"]["turns"]:
+        assert len(turn["attempts"]) == 1
+

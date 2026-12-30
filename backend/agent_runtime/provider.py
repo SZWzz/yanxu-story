@@ -33,6 +33,7 @@ from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 from backend.agent_core.messages import content_text, get_current_tools
+from backend.agent_harness import PROMPT_CACHE_BOUNDARY_MARKER
 from backend.agent_limits import redact_secrets
 from backend.agent_core.types import (
     AssistantMessage,
@@ -59,7 +60,12 @@ from backend.provider_protocols import (
     endpoint_path_for_kind,
     normalize_endpoint_kind,
 )
-from ..agent_context_policy import ContextPolicy, DEFAULT_RESERVE_TOKENS, resolve_context_policy
+from ..agent_context_policy import (
+    ContextPolicy,
+    DEFAULT_RESERVE_TOKENS,
+    DEFAULT_SAFETY_TOKENS,
+    resolve_context_policy,
+)
 from .request_budget import BudgetRejectedStream, RequestBudgetExceeded, inspect_request_budget
 from .stream_diagnostics import StreamDiagnostics
 
@@ -392,11 +398,14 @@ def _usage_from(raw: Mapping[str, Any]) -> Usage:
         value = source.get(key)
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
+    cache_read = optional_int(prompt_details, "cached_tokens")
+    if cache_read is None:
+        cache_read = number("cache_read_input_tokens")
     return Usage(
         input=number("prompt_tokens", "input_tokens"),
         output=number("completion_tokens", "output_tokens"),
-        cache_read=optional_int(prompt_details, "cached_tokens"),
-        cache_write=None,
+        cache_read=cache_read,
+        cache_write=number("cache_creation_input_tokens"),
         reasoning=optional_int(details, "reasoning_tokens"),
         total_tokens=number("total_tokens"),
         cost=None,
@@ -444,7 +453,18 @@ class OpenAICompatStream:
         self._final: AssistantMessage | None = None
         self._emitted_start = False
         self._thread: threading.Thread | None = None
+        self._connection_lock = threading.Lock()
+        self._connection: Any = None
         self._transport = StreamDiagnostics()
+
+    def _set_connection(self, connection: Any) -> None:
+        with self._connection_lock:
+            self._connection = connection
+
+    def _clear_connection(self, connection: Any) -> None:
+        with self._connection_lock:
+            if self._connection is connection:
+                self._connection = None
 
     @property
     def transport_diagnostics(self) -> dict[str, Any]:
@@ -662,8 +682,9 @@ class OpenAICompatStream:
                 try:
                     await asyncio.wait_for(self._wake.wait(), timeout=0.25)
                 except asyncio.TimeoutError:
-                    if self._stop.is_set():
-                        return ("stop", None)
+                    if self.cancel_requested():
+                        self.request_stop()
+                        return ("error", self._aborted())
 
     def _aborted(self) -> AssistantMessage:
         self._transport.finish("cancelled", self._parser)
@@ -685,6 +706,14 @@ class OpenAICompatStream:
         """宿主取消时调用：让读取线程在处理完当前行后收手。"""
         self._stop.set()
         self._finished = True
+        with self._connection_lock:
+            connection = self._connection
+            self._connection = None
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
         self._schedule_wake()
 
     async def result(self) -> AssistantMessage:
@@ -705,7 +734,7 @@ class OpenAICompatStreamFn:
         model_name: str = "",
         api_key: str = "",
         get_api_key: Callable[[str], Any] | None = None,
-        timeout_seconds: float = 30.0,
+        timeout_seconds: float = 120.0,
         endpoint_path: str | None = None,
         header_builder: Callable[[dict[str, Any]], Mapping[str, str]] | None = None,
         session_id: str = "",
@@ -715,6 +744,7 @@ class OpenAICompatStreamFn:
         temperature: float | None = None,
         top_p: float | None = None,
         reasoning_effort_override: str | None = None,
+        enable_prompt_cache: bool = True,
     ) -> None:
         self.base_url = _validate_base_url(base_url)
         self.provider = normalize_provider_name(provider) if provider else provider
@@ -736,7 +766,7 @@ class OpenAICompatStreamFn:
         self.endpoint_kind = normalize_endpoint_kind(endpoint_kind, fallback=inferred_endpoint_kind)
         self.api_key = str(api_key or "")
         self.get_api_key = get_api_key
-        self.timeout_seconds = max(1.0, min(float(timeout_seconds), 120.0))
+        self.timeout_seconds = max(1.0, min(float(timeout_seconds), 300.0))
         self.endpoint_path = endpoint_path_for_kind(self.endpoint_kind)
         self.header_builder = header_builder
         # Conversation identity is only sent on the wire for brands whose
@@ -752,6 +782,7 @@ class OpenAICompatStreamFn:
             if reasoning_effort_override not in (None, "")
             else None
         )
+        self.enable_prompt_cache = bool(enable_prompt_cache)
         self.text_delta_batch_chars = max(0, int(text_delta_batch_chars))
         self.text_delta_batch_max_wait_seconds = max(
             0.001, min(float(text_delta_batch_max_wait_seconds), 5.0)
@@ -773,7 +804,11 @@ class OpenAICompatStreamFn:
         if self.endpoint_kind == OPENAI_RESPONSES:
             payload = _responses_payload(model_id, transcript, options)
         elif self.endpoint_kind == ANTHROPIC_MESSAGES:
-            payload = _anthropic_messages_payload(model_id, transcript)
+            payload = _anthropic_messages_payload(
+                model_id,
+                transcript,
+                enable_prompt_cache=self.enable_prompt_cache,
+            )
         else:
             payload = {"model": model_id, "messages": messages, "stream": True}
             tools = [
@@ -789,6 +824,13 @@ class OpenAICompatStreamFn:
             ]
             if tools:
                 payload["tools"] = tools
+        if (
+            self.enable_prompt_cache
+            and self.session_id
+            and self.endpoint_kind in {OPENAI_CHAT_COMPLETIONS, OPENAI_RESPONSES}
+            and _is_official_openai_endpoint(self.provider, self.base_url)
+        ):
+            payload["prompt_cache_key"] = f"yanxu:{self.session_id}"[:64]
         context_policy = _context_policy_for_model(
             model,
             provider=self.provider,
@@ -813,10 +855,12 @@ class OpenAICompatStreamFn:
                     payload["temperature"] = max(0.0, min(2.0, self.temperature))
                 if self.top_p is not None:
                     payload["top_p"] = max(0.05, min(1.0, self.top_p))
+        calibration_factor = (options or {}).get("token_calibration_factor", 1.0)
         report = inspect_request_budget(
             payload,
             context_window=getattr(model, "context_window", None),
             context_policy=context_policy,
+            calibration_factor=calibration_factor,
         )
         if report["fit"] is False:
             raise RequestBudgetExceeded(report)
@@ -916,6 +960,7 @@ class OpenAICompatStreamFn:
         connection = (HTTPSConnection if parts.scheme == "https" else HTTPConnection)(
             parts.hostname, port, timeout=self.timeout_seconds
         )
+        stream._set_connection(connection)
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         stream._transport.begin()
         try:
@@ -940,12 +985,19 @@ class OpenAICompatStreamFn:
                 return
             self._pump_sse(stream, response, token)
         except (TimeoutError, socket.timeout) as exc:
-            stream._fail(f"模型服务超时，请稍后重试。（provider request timed out: {exc}）",
-                         code="provider_timeout")
+            if stream.cancel_requested():
+                stream._fail("cancelled while reading the provider stream", aborted=True)
+            else:
+                stream._fail(f"模型服务超时，请稍后重试。（provider request timed out: {exc}）",
+                             code="provider_timeout")
         except (OSError, http_error_types()) as exc:  # 连接被重置 / DNS / 半路断
-            stream._fail(f"模型服务连接失败，请检查模型配置。（provider stream interrupted: "
-                         f"{type(exc).__name__}: {exc}）", code="provider_unavailable")
+            if stream.cancel_requested():
+                stream._fail("cancelled while reading the provider stream", aborted=True)
+            else:
+                stream._fail(f"模型服务连接失败，请检查模型配置。（provider stream interrupted: "
+                             f"{type(exc).__name__}: {exc}）", code="provider_unavailable")
         finally:
+            stream._clear_connection(connection)
             try:
                 connection.close()
             except OSError:
@@ -967,8 +1019,11 @@ class OpenAICompatStreamFn:
                 )
                 return
             except Exception as exc:  # socket 层任何异常都要变成终态，不能抛给循环
-                stream._fail(f"模型服务连接失败，请检查模型配置。（provider stream interrupted: "
-                                         f"{type(exc).__name__}: {exc}）", code="provider_unavailable")
+                if stream.cancel_requested():
+                    stream._fail("cancelled while reading the provider stream", aborted=True)
+                else:
+                    stream._fail(f"模型服务连接失败，请检查模型配置。（provider stream interrupted: "
+                                             f"{type(exc).__name__}: {exc}）", code="provider_unavailable")
                 return
             if not raw:
                 # EOF 也要发**终态帧**，不能只是让迭代结束：core 与宿主都按
@@ -1207,7 +1262,14 @@ class OpenAICompatStreamFn:
                 if isinstance(arguments, Mapping):
                     arguments = json.dumps(arguments, ensure_ascii=False)
                 if isinstance(arguments, str) and arguments and not slot.get("arguments"):
-                    patch["tool_calls"] = [_responses_tool_fragment(index, item)]
+                    if slot:
+                        patch["tool_calls"] = [{
+                            "index": index,
+                            "id": str(item.get("call_id") or item.get("id") or slot.get("id") or ""),
+                            "function": {"arguments": arguments},
+                        }]
+                    else:
+                        patch["tool_calls"] = [_responses_tool_fragment(index, item)]
             elif frame_type == "response.output_item.done" and item_type == "reasoning":
                 completed_text = _responses_reasoning_text(item) or _responses_reasoning_summary(item)
                 missing_text = _missing_reasoning_suffix(parser, completed_text)
@@ -1243,7 +1305,8 @@ class OpenAICompatStreamFn:
                                 "index": output_index,
                                 "function": {"arguments": arguments},
                             })
-                    finish_reason = "tool_calls"
+                    if not incomplete:
+                        finish_reason = "tool_calls"
                 elif item_type == "message" and not parser.text:
                     content = item.get("content") if isinstance(item.get("content"), list) else []
                     text = "".join(
@@ -1393,10 +1456,12 @@ def build_wire_payload(
     max_tokens = context_policy.output_tokens
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
+    calibration_factor = (options or {}).get("token_calibration_factor", 1.0)
     report = inspect_request_budget(
         payload,
         context_window=getattr(model, "context_window", None),
         context_policy=context_policy,
+        calibration_factor=calibration_factor,
     )
     if report["fit"] is False:
         raise RequestBudgetExceeded(report)
@@ -1490,9 +1555,39 @@ def _responses_payload(model_id: str, transcript: list[Any], options: Mapping[st
     return payload
 
 
-def _anthropic_messages_payload(model_id: str, transcript: list[Any]) -> dict[str, Any]:
+def _is_official_openai_endpoint(provider: str, base_url: str) -> bool:
+    if normalize_provider_name(provider) != "openai":
+        return False
+    host = (urlsplit(str(base_url or "")).hostname or "").strip().lower()
+    return host == "api.openai.com"
+
+
+_EPHEMERAL_CACHE_CONTROL: dict[str, str] = {"type": "ephemeral"}
+
+
+def _anthropic_messages_payload(
+    model_id: str,
+    transcript: list[Any],
+    *,
+    enable_prompt_cache: bool = True,
+) -> dict[str, Any]:
     systems: list[str] = []
     messages: list[dict[str, Any]] = []
+    def _append_user_content(content_value: Any) -> None:
+        if messages and messages[-1].get("role") == "user":
+            prev = messages[-1]["content"]
+            prev_blocks = (
+                list(prev) if isinstance(prev, list)
+                else ([{"type": "text", "text": prev}] if prev else [])
+            )
+            new_blocks = (
+                list(content_value) if isinstance(content_value, list)
+                else ([{"type": "text", "text": content_value}] if content_value else [])
+            )
+            messages[-1]["content"] = [*prev_blocks, *new_blocks]
+        else:
+            messages.append({"role": "user", "content": content_value})
+
     for message in transcript:
         role = getattr(message, "role", None)
         if role == "system":
@@ -1500,10 +1595,7 @@ def _anthropic_messages_payload(model_id: str, transcript: list[Any]) -> dict[st
             if text.strip():
                 systems.append(text)
         elif role == "user":
-            messages.append({
-                "role": "user",
-                "content": content_text(getattr(message, "content", "") or ""),
-            })
+            _append_user_content(content_text(getattr(message, "content", "") or ""))
         elif role == "assistant":
             content: list[dict[str, Any]] = []
             for block in list(getattr(message, "content", []) or []):
@@ -1521,20 +1613,53 @@ def _anthropic_messages_payload(model_id: str, transcript: list[Any]) -> dict[st
             if content:
                 messages.append({"role": "assistant", "content": content})
         elif role == "toolResult":
-            messages.append({
-                "role": "user",
-                "content": [{
-                    "type": "tool_result",
-                    "tool_use_id": str(getattr(message, "tool_call_id", "") or ""),
-                    "content": content_text(getattr(message, "content", "") or ""),
-                }],
-            })
+            _append_user_content([{
+                "type": "tool_result",
+                "tool_use_id": str(getattr(message, "tool_call_id", "") or ""),
+                "content": content_text(getattr(message, "content", "") or ""),
+            }])
         else:
             raise ValueError(f"Anthropic Messages Adapter 不认识 role {role!r}")
 
+    joined_system = "\n\n".join(systems) if systems else ""
+    cache_active = bool(
+        enable_prompt_cache
+        and joined_system
+        and (
+            PROMPT_CACHE_BOUNDARY_MARKER in joined_system
+            or len(joined_system) >= 1024
+        )
+    )
+
     payload: dict[str, Any] = {"model": model_id, "messages": messages, "stream": True}
-    if systems:
-        payload["system"] = "\n\n".join(systems)
+    if joined_system:
+        if cache_active:
+            if PROMPT_CACHE_BOUNDARY_MARKER in joined_system:
+                static_raw, dynamic_raw = joined_system.split(PROMPT_CACHE_BOUNDARY_MARKER, 1)
+                static_part = static_raw.rstrip()
+                dynamic_part = dynamic_raw.lstrip()
+                system_blocks: list[dict[str, Any]] = []
+                if static_part.strip():
+                    system_blocks.append({
+                        "type": "text",
+                        "text": static_part,
+                        "cache_control": dict(_EPHEMERAL_CACHE_CONTROL),
+                    })
+                if dynamic_part.strip():
+                    system_blocks.append({
+                        "type": "text",
+                        "text": dynamic_part,
+                    })
+                if system_blocks:
+                    payload["system"] = system_blocks
+            else:
+                payload["system"] = [{
+                    "type": "text",
+                    "text": joined_system,
+                    "cache_control": dict(_EPHEMERAL_CACHE_CONTROL),
+                }]
+        else:
+            payload["system"] = joined_system
     tools = [
         {
             "name": _wire_tool_name(declaration.name),
@@ -1544,7 +1669,26 @@ def _anthropic_messages_payload(model_id: str, transcript: list[Any]) -> dict[st
         for declaration in get_current_tools(transcript)
     ]
     if tools:
+        if cache_active:
+            tools[-1] = {**tools[-1], "cache_control": dict(_EPHEMERAL_CACHE_CONTROL)}
         payload["tools"] = tools
+    if cache_active and len(messages) >= 2:
+        penultimate = messages[-2]
+        content_val = penultimate.get("content")
+        if isinstance(content_val, str):
+            if content_val.strip():
+                penultimate["content"] = [{
+                    "type": "text",
+                    "text": content_val,
+                    "cache_control": dict(_EPHEMERAL_CACHE_CONTROL),
+                }]
+        elif isinstance(content_val, list) and content_val:
+            last_block = content_val[-1]
+            if isinstance(last_block, Mapping):
+                penultimate["content"] = [
+                    *content_val[:-1],
+                    {**last_block, "cache_control": dict(_EPHEMERAL_CACHE_CONTROL)},
+                ]
     return payload
 
 
@@ -1581,13 +1725,18 @@ def _context_policy_for_model(
 ) -> ContextPolicy:
     window = _positive_int(getattr(model, "context_window", None))
     output_limit = _positive_int(getattr(model, "max_output_tokens", None))
-    planned_cap = (
-        min(DEFAULT_RESERVE_TOKENS, max(256, window // 5))
-        if window is not None
-        else DEFAULT_RESERVE_TOKENS
-    )
     if output_limit is not None:
-        planned_cap = min(planned_cap, output_limit)
+        if window is not None:
+            safe_upper = max(1, window - DEFAULT_SAFETY_TOKENS - 1)
+            planned_cap = min(output_limit, max(256, window // 4), safe_upper)
+        else:
+            planned_cap = output_limit
+    else:
+        planned_cap = (
+            min(DEFAULT_RESERVE_TOKENS, max(256, window // 5))
+            if window is not None
+            else DEFAULT_RESERVE_TOKENS
+        )
     policy_options = (
         context_policy_options
         if context_policy_options is not None

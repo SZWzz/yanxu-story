@@ -17,6 +17,7 @@ from typing import Any, Mapping
 
 from .agent_store_util import _attempt_usage_json, _json, _now
 from .schema_versions import AGENT_MCP_BINDING_SCHEMA_VERSION
+from .schema_versions import AGENT_TEAM_COLLABORATION_SCHEMA_VERSION
 from .schema_versions import AGENT_SCHEMA_VERSION as CURRENT_AGENT_SCHEMA_VERSION
 from .story_state import StoryStateError, StoryStateStore
 
@@ -134,6 +135,21 @@ AGENT_CHILD_ARCHIVE_SCHEMA_VERSION = 32
 
 #: 33：项目级 MCP grant。表只存授权与冻结的绑定事实，不存任何调用结果或秘密。
 AGENT_MCP_BINDING_SCHEMA_VERSION = AGENT_MCP_BINDING_SCHEMA_VERSION
+
+#: 34：会话级智能体团队协作状态与下线 8 张废弃多目标任务表。
+AGENT_TEAM_COLLABORATION_SCHEMA_VERSION = AGENT_TEAM_COLLABORATION_SCHEMA_VERSION
+
+#: 已废弃的多目标任务表，按外键依赖逆序清理。
+OBSOLETE_TASK_TABLES: tuple[str, ...] = (
+    "agent_v2_task_batch_controls",
+    "agent_v2_task_batch_items",
+    "agent_v2_task_batches",
+    "agent_v2_task_sessions",
+    "agent_v2_task_summaries",
+    "agent_v2_task_decisions",
+    "agent_v2_task_items",
+    "agent_v2_tasks",
+)
 
 
 AGENT_SCHEMA_VERSION = CURRENT_AGENT_SCHEMA_VERSION
@@ -277,6 +293,7 @@ def create_child_run_tables(connection: sqlite3.Connection) -> None:
             dropped_tools_json TEXT NOT NULL DEFAULT '[]',
             dependency_tools_json TEXT NOT NULL DEFAULT '{}',
             result_schema_json TEXT NOT NULL DEFAULT '{}',
+            options_json TEXT NOT NULL DEFAULT '{}',
             scope_fact_json TEXT NOT NULL DEFAULT '',
             scope_fingerprint TEXT NOT NULL DEFAULT '',
             run_id TEXT NOT NULL DEFAULT '',
@@ -456,6 +473,7 @@ def migrate_child_archive(connection: sqlite3.Connection) -> None:
     for name, ddl in additions.items():
         if name not in attempt_columns:
             connection.execute(f"ALTER TABLE agent_v2_child_attempts ADD COLUMN {name} {ddl}")
+    _ensure_child_runs_dependency_tools_column(connection)
     connection.execute(
         """UPDATE agent_v2_child_attempts
         SET archive_complete = 0,
@@ -507,6 +525,27 @@ def migrate_mcp_binding(connection: sqlite3.Connection) -> None:
     """32 → 33：只建新表，不改既有列、不重写旧行。"""
 
     create_mcp_binding_tables(connection)
+
+
+def migrate_team_collaboration_and_drop_legacy_tasks(connection: sqlite3.Connection) -> None:
+    """33 → 34：为会话表补上团队协作开关与来源列，并清理 8 张废弃多目标任务表。"""
+
+    session_columns = {
+        str(row[1])
+        for row in connection.execute("PRAGMA table_info(agent_v2_sessions)").fetchall()
+    }
+    if "team_collaboration_enabled" not in session_columns:
+        connection.execute(
+            "ALTER TABLE agent_v2_sessions "
+            "ADD COLUMN team_collaboration_enabled INTEGER NOT NULL DEFAULT 0"
+        )
+    if "team_collaboration_source" not in session_columns:
+        connection.execute(
+            "ALTER TABLE agent_v2_sessions "
+            "ADD COLUMN team_collaboration_source TEXT NOT NULL DEFAULT 'none'"
+        )
+    for table in OBSOLETE_TASK_TABLES:
+        connection.execute(f'DROP TABLE IF EXISTS "{table}"')
 
 
 def migrate_child_run_identity(connection: sqlite3.Connection) -> None:
@@ -751,10 +790,11 @@ def create_context_compression_tables(connection: sqlite3.Connection) -> None:
         )"""
     )
 
-    connection.execute(
-        "CREATE INDEX IF NOT EXISTS idx_agent_v2_task_batch_controls_batch "
-        "ON agent_v2_task_batch_controls(project_id, batch_id, created_at, control_id)"
-    )
+    if "agent_v2_task_batch_controls" in agent_task_tables(connection):
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_agent_v2_task_batch_controls_batch "
+            "ON agent_v2_task_batch_controls(project_id, batch_id, created_at, control_id)"
+        )
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_agent_v2_context_compressions_session "
         "ON agent_v2_context_compressions(project_id, session_id, created_at, operation_id)"
@@ -1346,39 +1386,55 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
     if version == 1 and (task_tables | batch_tables | {batch_control_table}) & tables:
         raise StoryStateError("Agent task schema is partially upgraded; refusing to modify this database")
     if version >= 2:
-        missing = task_tables - tables
-        if missing:
-            raise StoryStateError(
-                "Agent task schema is incomplete: " + ", ".join(sorted(missing))
+        required_columns: dict[str, set[str]] = {}
+        session_cols_for_preflight = {
+            str(row[1])
+            for row in connection.execute('PRAGMA table_info("agent_v2_sessions")').fetchall()
+        } if "agent_v2_sessions" in tables else set()
+        legacy_tasks_already_retired = (
+            "team_collaboration_enabled" in session_cols_for_preflight
+            and not ((task_tables | batch_tables | {batch_control_table}) & tables)
+        )
+        check_legacy_tasks = (
+            version < AGENT_TEAM_COLLABORATION_SCHEMA_VERSION
+            and not legacy_tasks_already_retired
+        )
+        if check_legacy_tasks:
+            missing = task_tables - tables
+            if missing:
+                raise StoryStateError(
+                    "Agent task schema is incomplete: " + ", ".join(sorted(missing))
+                )
+            required_columns.update(
+                {
+                    "agent_v2_tasks": {
+                        "task_id", "project_id", "request_id", "request_hash", "title",
+                        "status", "control_version", "created_at", "updated_at",
+                    },
+                    "agent_v2_task_items": {
+                        "item_id", "project_id", "task_id", "target_kind", "target_id",
+                        "base_version", "label", "ordinal", "status", "version",
+                        "created_at", "updated_at",
+                    },
+                    "agent_v2_task_sessions": {
+                        "link_id", "project_id", "task_id", "item_id", "session_id",
+                        "relation", "created_at",
+                    },
+                    "agent_v2_task_summaries": {
+                        "summary_id", "project_id", "task_id", "item_id", "revision",
+                        "status", "content_text", "source_turn_id", "source_artifact_id",
+                        "source_version", "version", "created_at", "updated_at",
+                    },
+                    "agent_v2_task_decisions": {
+                        "decision_id", "project_id", "task_id", "item_id", "revision",
+                        "status", "content_text", "source_turn_id", "source_artifact_id",
+                        "source_version", "accepted_at", "version", "created_at", "updated_at",
+                    },
+                }
             )
-        required_columns = {
-            "agent_v2_tasks": {
-                "task_id", "project_id", "request_id", "request_hash", "title",
-                "status", "control_version", "created_at", "updated_at",
-            },
-            "agent_v2_task_items": {
-                "item_id", "project_id", "task_id", "target_kind", "target_id",
-                "base_version", "label", "ordinal", "status", "version",
-                "created_at", "updated_at",
-            },
-            "agent_v2_task_sessions": {
-                "link_id", "project_id", "task_id", "item_id", "session_id",
-                "relation", "created_at",
-            },
-            "agent_v2_task_summaries": {
-                "summary_id", "project_id", "task_id", "item_id", "revision",
-                "status", "content_text", "source_turn_id", "source_artifact_id",
-                "source_version", "version", "created_at", "updated_at",
-            },
-            "agent_v2_task_decisions": {
-                "decision_id", "project_id", "task_id", "item_id", "revision",
-                "status", "content_text", "source_turn_id", "source_artifact_id",
-                "source_version", "accepted_at", "version", "created_at", "updated_at",
-            },
-        }
-        if version >= 3:
+        if 3 <= version and check_legacy_tasks:
             required_columns["agent_v2_task_sessions"].update({"request_id", "request_hash"})
-        if version >= 4:
+        if 4 <= version and check_legacy_tasks:
             required_columns["agent_v2_task_summaries"].update(
                 {"request_id", "request_hash", "stale_reason"}
             )
@@ -1388,7 +1444,7 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
                     "accept_request_hash", "source_summary_id", "stale_reason",
                 }
             )
-        if version >= 5:
+        if 5 <= version and check_legacy_tasks:
             missing_batches = batch_tables - tables
             if missing_batches:
                 raise StoryStateError(
@@ -1403,7 +1459,7 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
                 "batch_item_id", "project_id", "task_id", "batch_id", "item_id",
                 "ordinal", "turn_id", "attempt_id", "run_id", "created_at", "updated_at",
             }
-        if version >= 6:
+        if 6 <= version and check_legacy_tasks:
             if batch_control_table not in tables:
                 raise StoryStateError("Agent task batch control schema is incomplete")
             required_columns[batch_control_table] = {
@@ -1643,6 +1699,10 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
                 "project_id", "server_id", "enabled", "revision",
                 "policy_revision", "bindings_json", "created_at", "updated_at",
             }
+        if version >= AGENT_TEAM_COLLABORATION_SCHEMA_VERSION:
+            required_columns.setdefault("agent_v2_sessions", set()).update(
+                {"team_collaboration_enabled", "team_collaboration_source"}
+            )
         incomplete = []
         for table, required in required_columns.items():
             present = {
@@ -1657,11 +1717,50 @@ def preflight_task_schema(connection: sqlite3.Connection) -> int:
     return version
 
 
+def _ensure_child_runs_dependency_tools_column(connection: sqlite3.Connection) -> bool:
+    """Repair legacy upgraded vaults where RB02 added `dependency_tools_json` to
+    `agent_v2_child_attempts` instead of `agent_v2_child_runs`."""
+    tables = agent_task_tables(connection)
+    if "agent_v2_child_runs" not in tables:
+        return False
+    columns = {
+        str(row[1])
+        for row in connection.execute('PRAGMA table_info("agent_v2_child_runs")').fetchall()
+    }
+    if "dependency_tools_json" in columns:
+        return False
+    connection.execute(
+        "ALTER TABLE agent_v2_child_runs ADD COLUMN dependency_tools_json TEXT NOT NULL DEFAULT '{}'"
+    )
+    return True
+
+
+def _ensure_child_runs_options_column(connection: sqlite3.Connection) -> bool:
+    """Idempotently add `options_json` to `agent_v2_child_runs` for P1-P2 child options."""
+    tables = agent_task_tables(connection)
+    if "agent_v2_child_runs" not in tables:
+        return False
+    columns = {
+        str(row[1])
+        for row in connection.execute('PRAGMA table_info("agent_v2_child_runs")').fetchall()
+    }
+    if "options_json" in columns:
+        return False
+    connection.execute(
+        "ALTER TABLE agent_v2_child_runs ADD COLUMN options_json TEXT NOT NULL DEFAULT '{}'"
+    )
+    return True
+
+
 def initialize_task_schema(connection: sqlite3.Connection) -> None:
     """Install the additive N02 schema and marker as one SQLite transaction."""
 
     version = preflight_task_schema(connection)
     if version == AGENT_SCHEMA_VERSION:
+        repaired_dep = _ensure_child_runs_dependency_tools_column(connection)
+        repaired_opt = _ensure_child_runs_options_column(connection)
+        if repaired_dep or repaired_opt:
+            connection.commit()
         return
     # The legacy Agent tables/columns above are idempotently prepared first.
     # Commit that compatibility step, then keep every N table and its version
@@ -2071,6 +2170,15 @@ def initialize_task_schema(connection: sqlite3.Connection) -> None:
             preflight_task_schema(connection)
             connection.commit()
             return initialize_task_schema(connection)
+        if current_version == AGENT_MCP_BINDING_SCHEMA_VERSION:
+            migrate_team_collaboration_and_drop_legacy_tasks(connection)
+            connection.execute(
+                "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                (AGENT_TEAM_COLLABORATION_SCHEMA_VERSION, _now()),
+            )
+            preflight_task_schema(connection)
+            connection.commit()
+            return initialize_task_schema(connection)
         if current_version == AGENT_EVENT_RECOVERY_SCHEMA_VERSION:
             create_context_compression_tables(connection)
             connection.execute(
@@ -2411,6 +2519,8 @@ def initialize_agent_schema(connection: sqlite3.Connection, project_id: str) -> 
                 context_json TEXT NOT NULL DEFAULT '{}',
                 title TEXT NOT NULL DEFAULT '',
                 authorization_mode TEXT NOT NULL DEFAULT 'ask',
+                team_collaboration_enabled INTEGER NOT NULL DEFAULT 0,
+                team_collaboration_source TEXT NOT NULL DEFAULT 'none',
                 message_history_json TEXT NOT NULL DEFAULT '[]',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
@@ -2696,6 +2806,8 @@ def initialize_agent_schema(connection: sqlite3.Connection, project_id: str) -> 
             ("transcript_head_sha256", "TEXT NOT NULL DEFAULT ''"),
             ("transcript_legacy_incomplete", "INTEGER NOT NULL DEFAULT 0"),
             ("transcript_legacy_migrated", "INTEGER NOT NULL DEFAULT 0"),
+            ("team_collaboration_enabled", "INTEGER NOT NULL DEFAULT 0"),
+            ("team_collaboration_source", "TEXT NOT NULL DEFAULT 'none'"),
         ):
             if name not in columns:
                 connection.execute(f"ALTER TABLE agent_v2_sessions ADD COLUMN {name} {definition}")

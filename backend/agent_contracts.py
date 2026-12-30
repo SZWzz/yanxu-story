@@ -29,6 +29,11 @@ class AgentSessionRequest(AgentRequestModel):
     context: dict[str, Any] = Field(default_factory=dict)
     title: str = Field(default="", max_length=160)
     authorization_mode: Literal["ask", "auto", "full"] = "auto"
+    team_collaboration_enabled: bool = False
+
+
+class AgentTeamCollaborationUpdateRequest(AgentRequestModel):
+    enabled: bool
 
 
 class AgentSessionUpdateRequest(AgentRequestModel):
@@ -97,17 +102,9 @@ class AgentMessageRequest(AgentRequestModel):
     reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
     skills: list[AgentSkillSelectionRequest] = Field(default_factory=list, max_length=8)
     skill_archives: list[AgentSkillArchiveAttachmentRequest] = Field(default_factory=list, max_length=1)
-    task_id: str | None = Field(default=None, max_length=160)
-    batch_id: str | None = Field(default=None, max_length=160)
-    item_id: str | None = Field(default=None, max_length=160)
 
     @model_validator(mode="after")
-    def validate_task_batch_binding(self) -> "AgentMessageRequest":
-        binding = (self.task_id, self.batch_id, self.item_id)
-        if any(value is not None for value in binding) and not all(
-            str(value or "").strip() for value in binding
-        ):
-            raise ValueError("task_id, batch_id and item_id must be provided together")
+    def validate_skill_selections(self) -> "AgentMessageRequest":
         skill_names = [skill.name for skill in self.skills]
         if len(skill_names) != len(set(skill_names)):
             raise ValueError("skills must not contain duplicate names")
@@ -136,77 +133,6 @@ class AgentContextCompressionConfirmRequest(AgentRequestModel):
 
 class AgentContextCompressionCancelRequest(AgentRequestModel):
     """An empty body keeps cancellation free of client-owned operation options."""
-
-
-class AgentTaskItemRequest(AgentRequestModel):
-    """One stable, version-bound target in a durable author task."""
-
-    target_kind: Literal["chapter", "document"]
-    target_id: str = Field(min_length=1, max_length=128)
-    base_version: str = Field(min_length=1, max_length=128)
-    label: str = Field(default="", max_length=160)
-
-
-class AgentTaskCreateRequest(AgentRequestModel):
-    """Plan a task; this endpoint does not start a model run or grant authority."""
-
-    request_id: str = Field(min_length=1, max_length=160)
-    title: str = Field(min_length=1, max_length=160)
-    items: list[AgentTaskItemRequest] = Field(min_length=1, max_length=32)
-
-
-class AgentTaskBatchCreateRequest(AgentRequestModel):
-    """Create an ordered batch from stable items already owned by a task."""
-
-    request_id: str = Field(min_length=1, max_length=160)
-    item_ids: list[str] = Field(min_length=1, max_length=32)
-
-
-class AgentTaskBatchPauseRequest(AgentRequestModel):
-    request_id: str = Field(min_length=1, max_length=160)
-    expected_control_version: int = Field(ge=1, le=1_000_000)
-
-
-class AgentTaskBatchResumeRequest(AgentRequestModel):
-    request_id: str = Field(min_length=1, max_length=160)
-    expected_control_version: int = Field(ge=1, le=1_000_000)
-
-
-class AgentTaskSessionLinkRequest(AgentRequestModel):
-    """Associate an existing same-project session without copying its authority."""
-
-    request_id: str = Field(min_length=1, max_length=160)
-    session_id: str = Field(min_length=1, max_length=160)
-    item_id: str | None = Field(default=None, max_length=160)
-    relation: Literal["continuation", "item_work", "review"] = "continuation"
-
-
-class AgentTaskSummaryCreateRequest(AgentRequestModel):
-    """Create a reviewable summary, optionally bound to one linked source revision."""
-
-    request_id: str = Field(min_length=1, max_length=160)
-    content_text: str = Field(min_length=1, max_length=20_000)
-    item_id: str | None = Field(default=None, max_length=160)
-    source_turn_id: str | None = Field(default=None, max_length=160)
-    source_artifact_id: str | None = Field(default=None, max_length=160)
-    source_version: int | None = Field(default=None, ge=1, le=1_000_000)
-
-
-class AgentTaskSummaryEditRequest(AgentRequestModel):
-    request_id: str = Field(min_length=1, max_length=160)
-    expected_version: int = Field(ge=1, le=1_000_000)
-    content_text: str = Field(min_length=1, max_length=20_000)
-
-
-class AgentTaskDecisionEditRequest(AgentRequestModel):
-    request_id: str = Field(min_length=1, max_length=160)
-    expected_version: int = Field(ge=1, le=1_000_000)
-    content_text: str = Field(min_length=1, max_length=20_000)
-
-
-class AgentTaskActionRequest(AgentRequestModel):
-    request_id: str = Field(min_length=1, max_length=160)
-    expected_version: int = Field(ge=1, le=1_000_000)
 
 
 class AgentInteractionRequest(AgentRequestModel):
@@ -357,6 +283,7 @@ def public_session(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
         return None
     allowed = (
         "id", "project_id", "agent_id", "chapter_id", "title", "context", "authorization_mode",
+        "team_collaboration_enabled", "team_collaboration_source",
         "created_at", "updated_at", "archived", "attention",
     )
     return bounded_value({key: value[key] for key in allowed if key in value}, 32_000)
@@ -432,6 +359,22 @@ def public_child_run(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
         projected["unverified"] = [
             str(item)[:400] for item in (result.get("unverified") or ())
         ][:CHILD_RUN_MAX_GAP_ITEMS]
+        status_value = str(value.get("status") or "")
+        has_partial = bool(result.get("partial")) or (bool(findings) and status_value not in {"", "succeeded"})
+        projected["partial"] = has_partial
+        delivery_state = str(result.get("delivery_state") or "")
+        if not delivery_state:
+            if status_value == "succeeded" and projected["completion"] == "complete":
+                delivery_state = "complete"
+            elif has_partial and result.get("cited_evidence"):
+                delivery_state = "partial_with_evidence"
+            elif has_partial:
+                delivery_state = "partial"
+            elif status_value in {"cancelled", "outcome_unknown"}:
+                delivery_state = status_value
+            else:
+                delivery_state = "failed"
+        projected["delivery_state"] = delivery_state
         # 已读证据：只带"读了哪个工具/哪条引用/读回了几段"这类身份，不带任何正文副本。
         checked: list[dict[str, Any]] = []
         for item in list(result.get("checked") or ())[:CHILD_RUN_MAX_GAP_ITEMS]:
@@ -450,13 +393,45 @@ def public_child_run(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
         projected["completion_downgrades"] = [
             str(item)[:120] for item in (result.get("completion_downgrades") or ())
         ][:8]
+        raw_clarification = result.get("clarification")
+        if isinstance(raw_clarification, Mapping):
+            c_question = str(raw_clarification.get("question") or "").strip()[:600]
+            if c_question:
+                c_options = [
+                    str(opt).strip()[:200]
+                    for opt in (raw_clarification.get("options") or ())
+                    if str(opt).strip()
+                ][:6]
+                projected["clarification"] = {"question": c_question, "options": c_options}
     else:
         # 旧记录 / 还没写结果：完成度如实未知。
         projected.setdefault("completion", "unknown")
         projected.setdefault("stop_reason", "")
         projected.setdefault("unverified", [])
         projected.setdefault("checked", [])
+        projected.setdefault("partial", False)
+        projected.setdefault("delivery_state", str(value.get("status") or "unknown"))
     projected["budget"] = _child_run_budget(value, result if isinstance(result, Mapping) else {})
+    options = value.get("options") if isinstance(value.get("options"), Mapping) else {}
+    role = str(options.get("role") or value.get("role") or "").strip()[:80]
+    if role:
+        projected["role"] = role
+    raw_tier = str(options.get("model_tier") or value.get("model_tier") or "").strip().lower()
+    if raw_tier in {"inherit", "fast"}:
+        projected["model_tier"] = raw_tier
+    target_scope = str(options.get("target_scope") or value.get("target_scope") or "").strip()[:120]
+    if target_scope:
+        projected["target_scope"] = target_scope
+    continued_from = str(
+        options.get("continued_from_child_run_id") or value.get("continued_from_child_run_id") or ""
+    ).strip()[:120]
+    if continued_from:
+        projected["continued_from_child_run_id"] = continued_from
+    subagent_type = str(options.get("subagent_type") or value.get("subagent_type") or "").strip()[:64]
+    if subagent_type:
+        projected["subagent_type"] = subagent_type
+    raw_exec_mode = str(options.get("execution_mode") or value.get("execution_mode") or "").strip().lower()
+    projected["execution_mode"] = "background" if raw_exec_mode == "background" else "sync"
     instruction = str(value.get("instruction") or "")
     projected["instruction"] = instruction[:CHILD_RUN_MAX_TEXT_CHARS]
     projected.setdefault("status", "")
@@ -478,7 +453,7 @@ def public_turn(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if isinstance(children, (list, tuple)) and children:
         projected_children = [
             item
-            for item in (public_child_run(child) for child in children[:8] if isinstance(child, Mapping))
+            for item in (public_child_run(child) for child in children[:12] if isinstance(child, Mapping))
             if item is not None
         ]
         if projected_children:

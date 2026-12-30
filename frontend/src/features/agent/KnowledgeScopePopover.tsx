@@ -10,6 +10,7 @@ import {
 import { Book } from 'iconoir-react';
 
 import type { AgentContextSuggestion } from '../../services/agent';
+import type { StoryPositionRow } from '../../services/story';
 import { COMPOSER_TOOL_CONTROL, COMPOSER_TOOL_ICON } from './composerToolStyles';
 import './composer-popovers.css';
 
@@ -27,9 +28,13 @@ export default function KnowledgeScopePopover({
   onQueryChange,
   onRetry,
   onSelect,
+  onStoryPositionChange,
+  positionsStatus = 'idle',
   query,
   selectedViewer,
   status,
+  storyPositionId = '',
+  storyPositions = [],
 }: {
   characters: AgentContextSuggestion[];
   compactLabel?: string;
@@ -40,9 +45,13 @@ export default function KnowledgeScopePopover({
   onQueryChange: (value: string) => void;
   onRetry: () => void;
   onSelect: (choice: KnowledgeScopeChoice) => void;
+  onStoryPositionChange?: (positionId: string) => void;
+  positionsStatus?: SuggestionStatus;
   query: string;
   selectedViewer: AgentContextSuggestion | null;
   status: SuggestionStatus;
+  storyPositionId?: string;
+  storyPositions?: StoryPositionRow[];
 }) {
   const searchRef = useRef<HTMLInputElement>(null);
   const selectedValue = mode === 'author'
@@ -253,6 +262,48 @@ export default function KnowledgeScopePopover({
                   ) : null}
                 </div>
               </section>
+
+              {mode === 'character' && onStoryPositionChange ? (
+                <section
+                  data-testid="pov-time-position-section"
+                  className="mt-3 border-t border-line-soft px-1 pt-3"
+                >
+                  <label
+                    htmlFor="pov-story-position-select"
+                    className="mb-2 block text-meta font-medium text-ink-3"
+                  >
+                    故事时间点（可选）
+                  </label>
+                  <select
+                    id="pov-story-position-select"
+                    aria-label="人物视角故事时间点"
+                    data-testid="pov-story-position-select"
+                    value={storyPositionId}
+                    disabled={positionsStatus === 'loading' || positionsStatus === 'unauthorized' || positionsStatus === 'failed'}
+                    onChange={(event) => onStoryPositionChange(event.target.value)}
+                    className="h-9 w-full rounded-control border border-line bg-field px-2.5 text-ui text-ink outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 disabled:opacity-60"
+                  >
+                    <option value="">不限时间点（全部已发生）</option>
+                    {storyPositions.map((position) => {
+                      const label = position.label || position.id;
+                      return (
+                        <option key={position.id} value={position.id}>
+                          {position.ordinal !== null ? `${position.ordinal} · ${label}` : label}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  {positionsStatus === 'loading' ? (
+                    <p role="status" className="mt-2 text-meta text-ink-3">正在读取故事时间点…</p>
+                  ) : null}
+                  {positionsStatus === 'unauthorized' ? (
+                    <p role="status" className="mt-2 text-meta text-ink-2">登录后才能选择故事时间点。</p>
+                  ) : null}
+                  {positionsStatus === 'failed' ? (
+                    <p role="status" className="mt-2 text-meta text-orange">故事时间点暂时读不到，不影响人物视角选择。</p>
+                  ) : null}
+                </section>
+              ) : null}
             </div>
           </Popover.Dialog>
         </Popover.Content>

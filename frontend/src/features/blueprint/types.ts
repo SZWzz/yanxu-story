@@ -121,6 +121,189 @@ export interface ChapterCognitionGapsResponse {
   prompt_block: string;
 }
 
+export type BlueprintContinuityTransitionMode =
+  | 'direct'
+  | 'time_skip'
+  | 'pov_shift'
+  | 'flashback'
+  | 'parallel';
+
+export interface BlueprintContinuityEntryState {
+  time_anchor?: string;
+  location?: string;
+  pov_knowledge?: string[];
+  open_threads?: string[];
+  emotional_state?: string;
+}
+
+export interface BlueprintContinuityExitState extends BlueprintContinuityEntryState {
+  hook?: string;
+}
+
+export interface BlueprintContinuityInheritsFrom {
+  chapter_id?: string | null;
+  blueprint_revision_id?: string | null;
+  settlement_id?: string | null;
+}
+
+export interface BlueprintContinuity {
+  entry_state?: BlueprintContinuityEntryState;
+  exit_state?: BlueprintContinuityExitState;
+  inherits_from?: BlueprintContinuityInheritsFrom;
+  transition_mode?: BlueprintContinuityTransitionMode | string;
+  transition_note?: string;
+}
+
+export interface BlueprintPredecessorHandoff {
+  available: boolean;
+  source_kind:
+    | 'none'
+    | 'blueprint_empty'
+    | 'blueprint_exit'
+    | 'auto_settled'
+    | 'author_edited'
+    | 'auto_settlement'
+    | 'author_settlement'
+    | string;
+  chapter_id: string | null;
+  chapter_title: string;
+  blueprint_revision_id: string | null;
+  settlement_id: string | null;
+  settlement_freshness?: { state: 'fresh' | 'stale' | string; reason?: string };
+  settlement_stale?: boolean;
+  exit_state: BlueprintContinuityExitState | null;
+  deviations?: string[];
+  new_facts?: string[];
+  resolved_threads?: string[];
+  explicit_target?: boolean;
+}
+
+export interface ChapterSettlementPayload {
+  actual_exit_state: BlueprintContinuityExitState;
+  deviations: string[];
+  new_facts: string[];
+  resolved_threads: string[];
+}
+
+export interface ChapterSettlementRecord {
+  id: string;
+  project_id: string;
+  chapter_id: string;
+  chapter_revision_id: string;
+  based_on_content_hash: string;
+  origin: 'auto' | 'author' | string;
+  status: 'pending' | 'settled' | 'author_edited' | 'failed' | string;
+  payload: ChapterSettlementPayload;
+  error_code: string;
+  error_message: string;
+  model: string;
+  provider: string;
+  created_at: string;
+  updated_at: string;
+  freshness: { state: 'fresh' | 'stale' | string; reason?: string };
+}
+
+export interface ChapterSettlementSnapshot {
+  project_id: string;
+  chapter_id: string;
+  effective_settlement: ChapterSettlementRecord | null;
+  latest_settlement: ChapterSettlementRecord | null;
+  history: ChapterSettlementRecord[];
+}
+
+export interface BatchSettlementItem {
+  chapter_id: string;
+  title: string;
+  revision_id: string | null;
+  status: 'settled' | 'skipped' | 'failed';
+  reason?: string;
+  code?: string;
+  message?: string;
+  settlement?: ChapterSettlementRecord;
+}
+
+export interface BatchSettlementResponse {
+  items: BatchSettlementItem[];
+  total_settled: number;
+  total_skipped: number;
+  total_failed: number;
+  limit: number;
+}
+
+export interface ChapterSeamFindingWaiver {
+  id: string;
+  reason: string;
+  scope: string;
+  created_at: string;
+}
+
+export interface ChapterSeamFindingSource {
+  kind?: string;
+  prev_chapter_id?: string;
+  prev_chapter_title?: string;
+  prev_chapter_revision_id?: string;
+  curr_chapter_id?: string;
+  curr_chapter_revision_id?: string;
+  prev_quote?: string;
+  curr_quote?: string;
+  suggestion?: string;
+}
+
+export interface ChapterSeamFinding {
+  id: string;
+  audit_id: string;
+  rule_id: string;
+  severity: 'error' | 'warning' | 'info' | string;
+  message: string;
+  status: string;
+  source: ChapterSeamFindingSource;
+  waived: boolean;
+  waivers: ChapterSeamFindingWaiver[];
+}
+
+export interface ChapterSeamSuppressedFinding {
+  rule_id: string;
+  severity: string;
+  message: string;
+  prev_quote?: string;
+  curr_quote?: string;
+  suggestion?: string;
+  waiver_id: string;
+  waiver_reason: string;
+}
+
+export interface ChapterSeamReviewResult {
+  audit_id: string;
+  chapter_id: string;
+  chapter_revision_id: string;
+  prev_chapter_id: string | null;
+  prev_chapter_title: string;
+  prev_chapter_revision_id: string | null;
+  curr_chapter_revision_id: string;
+  transition_mode: string;
+  summary: string;
+  model: string;
+  provider: string;
+  findings: ChapterSeamFinding[];
+  suppressed_findings: ChapterSeamSuppressedFinding[];
+  freshness?: { state: 'fresh' | 'stale' | string; reason?: string };
+  created_at?: string;
+}
+
+export interface BlueprintContinuityStatus {
+  state:
+    | 'no_predecessor'
+    | 'aligned'
+    | 'unlinked'
+    | 'explicit_jump'
+    | 'entry_drift'
+    | 'predecessor_changed'
+    | 'settlement_updated'
+    | string;
+  reason: string;
+  warnings: string[];
+}
+
 export interface ChapterBlueprintContent {
   kind: 'chapter';
   title: string;
@@ -129,6 +312,7 @@ export interface ChapterBlueprintContent {
   direction: string;
   outline: BlueprintBeat[];
   scene_beats?: BlueprintSceneBeat[];
+  continuity?: BlueprintContinuity;
   conflict_and_emotion: string;
   author_notes: string;
   summary?: string;
@@ -165,6 +349,8 @@ export interface BlueprintCurrent {
   chapter_revision_id: string | null;
   chapter_updated_at: string | null;
   target_ref: AuthorBlueprintTarget;
+  predecessor_handoff?: BlueprintPredecessorHandoff | null;
+  continuity_status?: BlueprintContinuityStatus | null;
   /** B10 前恒为 null：不能假装「已支持起草」。 */
   draft_source: null;
   diagnostics: BlueprintDiagnostic[];

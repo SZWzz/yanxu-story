@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Annotation, ChangeSet, Compartment, EditorSelection, EditorState, Transaction, type Extension } from '@codemirror/state';
 import { EditorView, highlightActiveLine, highlightActiveLineGutter, lineNumbers, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
@@ -48,6 +48,8 @@ export interface MarkdownEditorProps {
    */
   onChange: (value: string, edit: DocumentEdit) => void;
   onSelect: (selection: { start: number; end: number }) => void;
+  onQuoteSelection?: (range: { start: number; end: number }) => void;
+  onRewriteSelection?: (range: { start: number; end: number }) => void;
   onScrollTop: (scrollTop: number) => void;
   onSave: () => void;
   selectionRequest?: { start: number; end: number; line?: number; token: number } | null;
@@ -237,10 +239,67 @@ const presentationConfig = new Compartment();
 const contentAttrsConfig = new Compartment();
 const readOnlyConfig = new Compartment();
 
+interface SelectionBubbleState {
+  top: number;
+  left: number;
+  start: number;
+  end: number;
+  placement: 'above' | 'below';
+}
+
 interface EditorSyncState {
   lastEmittedDoc: string;
   composingChanged: boolean;
   isLiveView: (view: EditorView) => boolean;
+  updateBubble: (view: EditorView) => void;
+  hideBubble: () => void;
+}
+
+function computeSelectionBubble(
+  view: EditorView,
+  host: HTMLElement | null,
+  enabled: boolean,
+): SelectionBubbleState | null {
+  if (!enabled || view.composing) return null;
+  const range = view.state.selection.main;
+  if (range.from >= range.to) return null;
+  const fallback: SelectionBubbleState = {
+    top: 8,
+    left: 16,
+    start: range.from,
+    end: range.to,
+    placement: 'below',
+  };
+  if (!host) return fallback;
+  try {
+    const startCoords = view.coordsAtPos(range.from);
+    const endCoords = view.coordsAtPos(range.to);
+    if (!startCoords || !endCoords) return fallback;
+    const hostRect = host.getBoundingClientRect();
+    const bubbleWidth = 176;
+    const bubbleHeight = 36;
+    const gap = 8;
+    const pad = 8;
+    const aboveSpace = startCoords.top - hostRect.top;
+    const placement: 'above' | 'below' = aboveSpace >= bubbleHeight + gap ? 'above' : 'below';
+    const rawTop = placement === 'above'
+      ? startCoords.top - hostRect.top - bubbleHeight - gap
+      : endCoords.bottom - hostRect.top + gap;
+    const anchorX = startCoords.top === endCoords.top
+      ? (startCoords.left + endCoords.right) / 2
+      : startCoords.left + bubbleWidth / 2;
+    const rawLeft = anchorX - hostRect.left - bubbleWidth / 2;
+    const maxLeft = Math.max(pad, hostRect.width - bubbleWidth - pad);
+    return {
+      top: Math.max(pad, rawTop),
+      left: Math.min(maxLeft, Math.max(pad, rawLeft)),
+      start: range.from,
+      end: range.to,
+      placement,
+    };
+  } catch {
+    return fallback;
+  }
 }
 
 /** 阅读/写作偏好里影响整块画布的几项，映射成编辑器根节点上的 class。 */
@@ -344,6 +403,16 @@ function buildCallbacks(handlers: { current: MarkdownEditorProps }, sync: Editor
         },
       },
       { key: 'Mod-f', run: openSearchPanel, preventDefault: true },
+      {
+        key: 'Mod-l',
+        run: (view) => {
+          const range = view.state.selection.main;
+          if (range.from === range.to || !handlers.current.onQuoteSelection) return false;
+          handlers.current.onQuoteSelection({ start: range.from, end: range.to });
+          sync.hideBubble();
+          return true;
+        },
+      },
     ]),
     keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap]),
     EditorView.updateListener.of((update) => {
@@ -387,9 +456,15 @@ function buildCallbacks(handlers: { current: MarkdownEditorProps }, sync: Editor
           keepCaretCentered(update.view);
         }
       }
+      if (update.selectionSet || update.docChanged) {
+        sync.updateBubble(update.view);
+      }
     }),
     EditorView.domEventHandlers({
-      scroll: (_event, view) => handlers.current.onScrollTop(view.scrollDOM.scrollTop),
+      scroll: (_event, view) => {
+        handlers.current.onScrollTop(view.scrollDOM.scrollTop);
+        sync.updateBubble(view);
+      },
       compositionend: (_event, view) => {
         queueMicrotask(() => {
           if (!sync.isLiveView(view)) return;
@@ -425,14 +500,40 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   const viewRef = useRef<EditorView | null>(null);
   const handlers = useRef(props);
   handlers.current = props;
+  const [bubble, setBubble] = useState<SelectionBubbleState | null>(null);
   const syncRef = useRef<EditorSyncState | null>(null);
   if (!syncRef.current) {
     syncRef.current = {
       lastEmittedDoc: props.value,
       composingChanged: false,
       isLiveView: (view) => viewRef.current === view,
+      updateBubble: () => {},
+      hideBubble: () => {},
     };
   }
+  syncRef.current.updateBubble = (view: EditorView) => {
+    const enabled = Boolean(handlers.current.onQuoteSelection || handlers.current.onRewriteSelection);
+    const next = computeSelectionBubble(view, hostRef.current, enabled);
+    setBubble((prev) => {
+      if (prev === null && next === null) return prev;
+      if (
+        prev && next &&
+        prev.top === next.top &&
+        prev.left === next.left &&
+        prev.start === next.start &&
+        prev.end === next.end &&
+        prev.placement === next.placement
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  };
+  syncRef.current.hideBubble = () => setBubble((prev) => (prev === null ? prev : null));
+  const { documentId, onQuoteSelection, onRewriteSelection } = props;
+  useEffect(() => {
+    setBubble(null);
+  }, [documentId]);
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -462,7 +563,6 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     };
   }, []);
 
-  const { documentId } = props;
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -571,7 +671,49 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     handlers.current.onFormatRequestHandled?.(formatRequest.token);
   }, [documentId, formatRequest?.token]);
 
-  return <div ref={hostRef} id="document-editor" className="min-h-0 flex-1 overflow-hidden text-manuscript" />;
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div ref={hostRef} id="document-editor" className="min-h-0 flex-1 overflow-hidden text-manuscript" />
+      {bubble && (onQuoteSelection || onRewriteSelection) ? (
+        <div
+          role="toolbar"
+          aria-label="选区快捷操作"
+          data-testid="editor-selection-bubble"
+          data-placement={bubble.placement}
+          style={{ top: `${bubble.top}px`, left: `${bubble.left}px` }}
+          onMouseDown={(event) => event.preventDefault()}
+          className="absolute z-30 flex items-center gap-1 rounded-full border border-line bg-surface p-1 shadow-overlay"
+        >
+          {onQuoteSelection ? (
+            <button
+              type="button"
+              data-testid="bubble-quote-selection"
+              onClick={() => {
+                onQuoteSelection({ start: bubble.start, end: bubble.end });
+                setBubble(null);
+              }}
+              className="rounded-full bg-accent-tint px-2.5 py-1 text-meta font-medium text-accent-ink transition-colors hover:bg-hover"
+            >
+              引用到对话
+            </button>
+          ) : null}
+          {onRewriteSelection ? (
+            <button
+              type="button"
+              data-testid="bubble-rewrite-selection"
+              onClick={() => {
+                onRewriteSelection({ start: bubble.start, end: bubble.end });
+                setBubble(null);
+              }}
+              className="rounded-full px-2.5 py-1 text-meta text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+            >
+              局部重写
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function stateFor(props: MarkdownEditorProps, handlers: { current: MarkdownEditorProps }, sync: EditorSyncState) {

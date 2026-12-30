@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import is_dataclass, replace
 from typing import Any
 
 from .context_builder import estimate_context_tokens
@@ -320,3 +321,156 @@ async def reduce_summary_chunks(
             )
         current_sources = [str(chunk["content"]) for chunk in merge_chunks]
     raise SummaryReductionError("invalid_summary", "没有形成完整摘要；检查点未变更。")
+
+
+_ARTIFACT_POINTER_MARKERS = ("artifact_ref", "artifact_id", "read_tool_output")
+
+
+def _is_tool_result_entry(message: Any) -> bool:
+    if isinstance(message, Mapping):
+        return str(message.get("role") or "") in {"tool", "toolResult"}
+    return str(getattr(message, "role", "") or "") in {"tool", "toolResult"}
+
+
+def _tool_result_name(message: Any) -> str:
+    if isinstance(message, Mapping):
+        return str(message.get("toolName") or message.get("tool_name") or "unknown")
+    return str(getattr(message, "tool_name", "") or "unknown")
+
+
+def _extract_tool_content_parts(content: Any) -> tuple[str, list[Any], str]:
+    """Return (joined_text, non_text_blocks, shape) without mutating inputs."""
+    if isinstance(content, str):
+        return content, [], "str"
+    if isinstance(content, (list, tuple)):
+        text_parts: list[str] = []
+        non_text_blocks: list[Any] = []
+        for block in content:
+            if isinstance(block, Mapping) and str(block.get("type") or "") == "text":
+                text_parts.append(str(block.get("text") or ""))
+            elif getattr(block, "type", None) == "text":
+                text_parts.append(str(getattr(block, "text", "") or ""))
+            else:
+                non_text_blocks.append(block)
+        return "\n".join(text_parts), non_text_blocks, "blocks"
+    return "", [], "empty"
+
+
+def _extract_artifact_pointer_lines(text: str, details: Any) -> list[str]:
+    pointers: list[str] = []
+    seen: set[str] = set()
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if any(marker in line for marker in _ARTIFACT_POINTER_MARKERS):
+            if line not in seen:
+                seen.add(line)
+                pointers.append(line)
+    if isinstance(details, Mapping):
+        for key in ("artifact_ref", "artifact_id"):
+            value = details.get(key)
+            if isinstance(value, (str, int)) and not isinstance(value, bool):
+                text_value = str(value).strip()
+                if text_value and not any(text_value in existing for existing in pointers):
+                    entry = f"{key}: {text_value}"
+                    if entry not in seen:
+                        seen.add(entry)
+                        pointers.append(entry)
+    return pointers
+
+
+def microcompact_core_messages(
+    messages: Sequence[Any],
+    *,
+    keep_recent_tool_results: int = 6,
+    min_chars_to_fold: int = 2_000,
+    head_chars: int = 400,
+    tail_chars: int = 200,
+) -> tuple[list[Any], dict[str, Any]]:
+    """Fold older oversized toolResult entries in-memory without mutating inputs.
+
+    Preserves ``tool_call_id``, ``tool_name``, ``details``, and any
+    ``artifact_ref`` / ``artifact_id`` / ``read_tool_output`` pointer lines so
+    full raw output remains recoverable from durable storage.
+    """
+
+    projected = list(messages)
+    tool_indices = [
+        index for index, message in enumerate(projected) if _is_tool_result_entry(message)
+    ]
+    if keep_recent_tool_results > 0:
+        eligible = set(tool_indices[:-keep_recent_tool_results])
+    else:
+        eligible = set(tool_indices)
+    if not eligible:
+        return projected, {"folded_count": 0, "chars_saved": 0, "applied": False}
+
+    folded_count = 0
+    chars_saved = 0
+    safe_head = max(0, int(head_chars))
+    safe_tail = max(0, int(tail_chars))
+    text_content_cls: type[Any] | None = None
+
+    for index in sorted(eligible):
+        message = projected[index]
+        is_mapping = isinstance(message, Mapping)
+        content = message.get("content") if is_mapping else getattr(message, "content", None)
+        details = message.get("details") if is_mapping else getattr(message, "details", None)
+        orig_text, non_text_blocks, shape = _extract_tool_content_parts(content)
+        orig_len = len(orig_text)
+        if orig_len < min_chars_to_fold or shape == "empty":
+            continue
+
+        tool_name = _tool_result_name(message)
+        pointer_lines = _extract_artifact_pointer_lines(orig_text, details)
+        header = (
+            f"[早期工具结果已微折叠: tool={tool_name}, original_chars={orig_len}; "
+            "原文已保留在会话归档中]"
+        )
+        parts = [header, *pointer_lines]
+        head = orig_text[:safe_head]
+        tail = orig_text[-safe_tail:] if safe_tail > 0 else ""
+        omitted = max(0, orig_len - len(head) - len(tail))
+        if omitted <= 0:
+            continue
+        preview = (
+            f"{head}\n...（省略 {omitted} 字符）...\n{tail}"
+            if tail
+            else f"{head}\n...（省略 {omitted} 字符）..."
+        )
+        parts.append(preview)
+        folded_text = "\n".join(parts)
+        if len(folded_text) >= orig_len:
+            continue
+
+        if is_mapping:
+            copied = dict(message)
+            if shape == "str":
+                copied["content"] = folded_text
+            else:
+                copied["content"] = [{"type": "text", "text": folded_text}, *non_text_blocks]
+            projected[index] = copied
+        elif is_dataclass(message) and not isinstance(message, type):
+            if shape == "str":
+                projected[index] = replace(message, content=folded_text)
+            else:
+                if text_content_cls is None:
+                    from .agent_core.types import TextContent
+
+                    text_content_cls = TextContent
+                projected[index] = replace(
+                    message,
+                    content=[text_content_cls(text=folded_text), *non_text_blocks],
+                )
+        else:
+            continue
+
+        folded_count += 1
+        chars_saved += orig_len - len(folded_text)
+
+    return projected, {
+        "folded_count": folded_count,
+        "chars_saved": chars_saved,
+        "applied": folded_count > 0,
+    }

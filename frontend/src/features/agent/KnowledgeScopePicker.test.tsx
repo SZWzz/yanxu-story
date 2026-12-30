@@ -2,10 +2,15 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchAgentContextSuggestions } from '../../services/agent';
+import { fetchStoryPositions } from '../../services/story';
 import { KnowledgeScopePicker } from './KnowledgeScopePicker';
 
 vi.mock('../../services/agent', () => ({
   fetchAgentContextSuggestions: vi.fn(),
+}));
+
+vi.mock('../../services/story', () => ({
+  fetchStoryPositions: vi.fn(async () => ({ kind: 'ok', positions: [], hasMore: false })),
 }));
 
 const selectableCharacter = {
@@ -96,5 +101,87 @@ describe('KnowledgeScopePicker HeroUI selection semantics', () => {
     expect(onSelect).toHaveBeenCalledWith('inherit');
     expect(screen.queryByRole('dialog', { name: '选择本次知识范围' })).toBeNull();
     expect(dialog).toBeTruthy();
+  });
+
+  it('作者与跟随任务默认模式不渲染故事时间点选择，也不请求时间点列表', async () => {
+    vi.mocked(fetchAgentContextSuggestions).mockResolvedValue({ kind: 'ok', items: [selectableCharacter], hasMore: false });
+    const onStoryPositionChange = vi.fn();
+    const { rerender } = render(
+      <KnowledgeScopePicker
+        projectId="project-1"
+        mode="author"
+        compactLabel="作者"
+        fullLabel="作者"
+        selectedViewer={null}
+        storyPositionId=""
+        onStoryPositionChange={onStoryPositionChange}
+        onSelect={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('pov-status'));
+    await screen.findByRole('dialog', { name: '选择本次知识范围' });
+    expect(screen.queryByTestId('pov-story-position-select')).toBeNull();
+    expect(fetchStoryPositions).not.toHaveBeenCalled();
+
+    rerender(
+      <KnowledgeScopePicker
+        projectId="project-1"
+        mode="inherit"
+        compactLabel="任务默认"
+        fullLabel="跟随任务默认视角"
+        selectedViewer={null}
+        storyPositionId=""
+        onStoryPositionChange={onStoryPositionChange}
+        onSelect={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId('pov-story-position-select')).toBeNull();
+    expect(fetchStoryPositions).not.toHaveBeenCalled();
+  });
+
+  it('人物视角模式下懒加载故事时间点并回调 onStoryPositionChange', async () => {
+    vi.mocked(fetchAgentContextSuggestions).mockResolvedValue({ kind: 'ok', items: [selectableCharacter], hasMore: false });
+    vi.mocked(fetchStoryPositions).mockResolvedValue({
+      kind: 'ok',
+      positions: [
+        {
+          id: 'pos-1', project_id: 'project-1', label: '灯塔初见', chapter_id: 'ch-1', ordinal: 1,
+          calendar_label: '', revision_id: 'rev-1', metadata: {}, created_at: '', updated_at: '',
+        },
+        {
+          id: 'pos-2', project_id: 'project-1', label: '夜渡归来', chapter_id: 'ch-2', ordinal: null,
+          calendar_label: '', revision_id: 'rev-2', metadata: {}, created_at: '', updated_at: '',
+        },
+      ],
+      hasMore: false,
+    });
+    const onStoryPositionChange = vi.fn();
+    render(
+      <KnowledgeScopePicker
+        projectId="project-1"
+        mode="character"
+        compactLabel="林晚"
+        fullLabel="人物 · 林晚"
+        selectedViewer={selectableCharacter}
+        storyPositionId=""
+        onStoryPositionChange={onStoryPositionChange}
+        onSelect={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('pov-status'));
+    const select = await screen.findByTestId('pov-story-position-select') as HTMLSelectElement;
+    expect(fetchStoryPositions).toHaveBeenCalledWith('project-1');
+    await waitFor(() => expect(select.disabled).toBe(false));
+    expect(screen.getByRole('option', { name: '不限时间点（全部已发生）' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: '1 · 灯塔初见' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: '夜渡归来' })).toBeTruthy();
+
+    fireEvent.change(select, { target: { value: 'pos-1' } });
+    expect(onStoryPositionChange).toHaveBeenCalledWith('pos-1');
+
+    fireEvent.change(select, { target: { value: '' } });
+    expect(onStoryPositionChange).toHaveBeenLastCalledWith('');
   });
 });

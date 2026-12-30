@@ -104,16 +104,30 @@ export type TurnOutcome =
   | 'expired'
   | 'unknown';
 
+export interface AgentChildRunProgress {
+  charged?: number;
+  granted?: number;
+  current_tool?: string;
+  activity?: string;
+}
+
 /**
- * 一次只读子任务给作者看的形状（服务端 `public_child_run` 的投影）。只带已经公开的工具调用关联键，
- * 用于把子 Agent 放到发起它的工具下；spawn、父 run、model action 等内部身份仍不对作者公开。
+ * 一次子代理任务给作者看的形状（服务端 `public_child_run` 的投影）。只带已经公开的工具调用关联键，
+ * 用于把子代理放到发起它的工具下；spawn、父 run、model action 等内部身份仍不对作者公开。
  */
 export interface AgentChildRunView {
   child_run_id: string;
   tool_call_id?: string;
   status: string;
-  profile: string;
+  profile: 'readonly-analysis' | 'staged-collaboration' | string;
   instruction: string;
+  role?: string;
+  subagent_type?: string;
+  model_tier?: 'inherit' | 'fast' | string;
+  execution_mode?: 'sync' | 'background' | string;
+  target_scope?: string;
+  continued_from_child_run_id?: string;
+  progress?: AgentChildRunProgress | null;
   tools: string[];
   material_refs: string[];
   budget_unit: string;
@@ -136,10 +150,19 @@ export interface AgentChildRunView {
   } | null;
   /** 完成度与执行终态**分开**：complete / partial / none / unknown（旧记录）。 */
   completion?: string;
+  /** 交付状态：complete / partial_with_evidence / failed … */
+  delivery_state?: string;
+  /** 是否携带部分结论。 */
+  partial?: boolean;
   /** 为什么停：child_request_budget_exhausted / parent_cancelled / provider_* … */
   stop_reason?: string;
   /** 未核部分（缺项）。 */
   unverified?: string[];
+  /** 当子代理遇到需澄清歧义而暂停时，携带给主代理或作者的问题与可选选项。 */
+  clarification?: {
+    question: string;
+    options?: string[];
+  } | null;
   /** 实际读到了什么（工具 / 引用 / 区间 / 资料版本），不是请求清单的拷贝。 */
   checked?: Array<{
     kind?: string;
@@ -171,6 +194,8 @@ export interface TurnView {
   turnId: string;
   outcome: TurnOutcome;
   prompt: string;
+  /** Optional turn context metadata (e.g. `trigger: 'subagent_wakeup'`, `child_run_id`, `child_run_ids`, `child_count`, `child_summaries`, `child_role`, `child_status`). */
+  context?: Record<string, unknown> | null;
   assistantText: string;
   /** True once a completed answer arrived; late deltas must not rewrite it. */
   answerFinal: boolean;
@@ -190,7 +215,7 @@ export interface TurnView {
   canRegenerate: boolean;
   capabilityStatuses: Record<string, AgentCapabilityStatusV1>;
   /**
-   * 这一回合名下的只读子任务（HA05）。空数组 = 没有子任务；服务端投影只给作者看的字段，
+   * 这一回合名下的子代理任务（HA05）。空数组 = 没有子代理；服务端投影只给作者看的字段，
    * 内部身份（spawn/父 run/model action）不在里面。
    */
   childRuns: AgentChildRunView[];
@@ -368,7 +393,229 @@ function insideRecordedHole(state: StreamProjection, sequence: number): boolean 
   return state.missingFrom !== null && state.missingTo !== null && sequence >= state.missingFrom && sequence <= state.missingTo;
 }
 
+const TERMINAL_CHILD_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'outcome_unknown']);
+
+function isTerminalChildStatus(status: string): boolean {
+  return TERMINAL_CHILD_STATUSES.has(status);
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+function plainRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function extractTurnContext(payload: Record<string, unknown> | undefined): Record<string, unknown> | null {
+  if (!payload) return null;
+  const nested = plainRecord(payload.context);
+  if (nested) return { ...nested };
+  if (payload.trigger === 'subagent_wakeup') {
+    const childRunId = nonEmptyString(payload.child_run_id);
+    const childRole = nonEmptyString(payload.child_role);
+    const childStatus = nonEmptyString(payload.child_status);
+    const childRunIds = Array.isArray(payload.child_run_ids)
+      ? payload.child_run_ids
+        .map((item) => nonEmptyString(item))
+        .filter((item): item is string => Boolean(item))
+      : [];
+    const childCount = finiteNumber(payload.child_count);
+    const childSummaries = Array.isArray(payload.child_summaries)
+      ? payload.child_summaries
+        .map((entry) => {
+          const row = plainRecord(entry);
+          const id = nonEmptyString(row?.child_run_id);
+          if (!id) return null;
+          const role = nonEmptyString(row?.role);
+          const status = nonEmptyString(row?.status);
+          const completion = nonEmptyString(row?.completion);
+          return {
+            child_run_id: id,
+            ...(role ? { role } : {}),
+            ...(status ? { status } : {}),
+            ...(completion ? { completion } : {}),
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+      : [];
+    return {
+      trigger: 'subagent_wakeup',
+      ...(childRunId ? { child_run_id: childRunId } : {}),
+      ...(childRunIds.length > 0 ? { child_run_ids: childRunIds } : {}),
+      ...(childCount !== undefined ? { child_count: childCount } : {}),
+      ...(childRole ? { child_role: childRole } : {}),
+      ...(childStatus ? { child_status: childStatus } : {}),
+      ...(childSummaries.length > 0 ? { child_summaries: childSummaries } : {}),
+    };
+  }
+  return null;
+}
+
+function applyChildProgress(state: StreamProjection, event: AgentEventPayload): StreamProjection {
+  const turnId = String(event.turn_id ?? '');
+  const payload = event.payload && typeof event.payload === 'object' ? event.payload : {};
+  const childRunId = nonEmptyString(payload.child_run_id);
+  if (!turnId || !childRunId) return state;
+
+  const known = turnOf(state, turnId);
+  const existingIndex = known.childRuns.findIndex((item) => item.child_run_id === childRunId);
+  const existing = existingIndex >= 0 ? known.childRuns[existingIndex] : undefined;
+  if (existing && isTerminalChildStatus(existing.status)) return state;
+
+  const charged = finiteNumber(payload.charged);
+  const granted = finiteNumber(payload.granted);
+  const currentTool = nonEmptyString(payload.current_tool);
+  const activity = nonEmptyString(payload.activity);
+  const role = nonEmptyString(payload.role);
+  const subagentType = nonEmptyString(payload.subagent_type);
+  const modelTier = nonEmptyString(payload.model_tier);
+  const executionMode = nonEmptyString(payload.execution_mode);
+  const targetScope = nonEmptyString(payload.target_scope);
+  const continuedFrom = nonEmptyString(payload.continued_from_child_run_id);
+  const toolCallId = nonEmptyString(payload.tool_call_id);
+  const incomingStatus = nonEmptyString(payload.status) ?? nonEmptyString(event.status) ?? 'running';
+
+  const hasToolField = 'current_tool' in payload;
+  const hasActivityField = 'activity' in payload;
+  const keepPreviousTool = !hasToolField && activity === undefined && Boolean(existing?.progress?.current_tool);
+  const keepPreviousActivity = !hasActivityField && currentTool === undefined && Boolean(existing?.progress?.activity);
+  const nextProgress: AgentChildRunProgress = {
+    ...(charged !== undefined
+      ? { charged }
+      : existing?.progress?.charged !== undefined
+        ? { charged: existing.progress.charged }
+        : {}),
+    ...(granted !== undefined
+      ? { granted }
+      : existing?.progress?.granted !== undefined
+        ? { granted: existing.progress.granted }
+        : {}),
+    ...(currentTool !== undefined
+      ? { current_tool: currentTool }
+      : keepPreviousTool
+        ? { current_tool: existing!.progress!.current_tool }
+        : {}),
+    ...(activity !== undefined
+      ? { activity }
+      : keepPreviousActivity
+        ? { activity: existing!.progress!.activity }
+        : {}),
+  };
+
+  if (existing) {
+    const nextStatus = existing.status === 'running' && incomingStatus === 'planned' ? 'running' : incomingStatus;
+    const nextBudgetUsed = charged ?? existing.budget_used;
+    const nextBudget = charged !== undefined || granted !== undefined
+      ? (() => {
+          const nextCharged = charged ?? existing.budget?.charged ?? existing.budget_used ?? 0;
+          const nextGranted = granted ?? existing.budget?.granted ?? Math.max(nextCharged, existing.budget_reserved ?? 0);
+          return {
+            unit: existing.budget?.unit ?? existing.budget_unit ?? 'model_requests',
+            requested: existing.budget?.requested ?? nextGranted,
+            granted: nextGranted,
+            charged: nextCharged,
+            remaining: Math.max(0, nextGranted - nextCharged),
+            limited_by_cap: existing.budget?.limited_by_cap ?? false,
+            finalization_used: existing.budget?.finalization_used ?? false,
+          };
+        })()
+      : existing.budget;
+    const updated: AgentChildRunView = {
+      ...existing,
+      status: nextStatus,
+      budget_used: nextBudgetUsed,
+      ...(nextBudget !== undefined ? { budget: nextBudget } : {}),
+      ...(toolCallId && !existing.tool_call_id ? { tool_call_id: toolCallId } : {}),
+      ...(role ? { role } : {}),
+      ...(subagentType ? { subagent_type: subagentType } : {}),
+      ...(modelTier ? { model_tier: modelTier } : {}),
+      ...(executionMode ? { execution_mode: executionMode } : {}),
+      ...(targetScope ? { target_scope: targetScope } : {}),
+      ...(continuedFrom ? { continued_from_child_run_id: continuedFrom } : {}),
+      ...(!existing.instruction && typeof payload.instruction === 'string' && payload.instruction
+        ? { instruction: payload.instruction }
+        : {}),
+      progress: nextProgress,
+    };
+    const nextChildRuns = [...known.childRuns];
+    nextChildRuns[existingIndex] = updated;
+    return withTurn(state, turnId, { childRuns: nextChildRuns });
+  }
+
+  if (known.childRuns.length >= 12) return state;
+  const createdBudget = charged !== undefined || granted !== undefined
+    ? (() => {
+        const nextCharged = charged ?? 0;
+        const nextGranted = granted ?? nextCharged;
+        return {
+          unit: 'model_requests',
+          requested: nextGranted,
+          granted: nextGranted,
+          charged: nextCharged,
+          remaining: Math.max(0, nextGranted - nextCharged),
+          limited_by_cap: false,
+          finalization_used: false,
+        };
+      })()
+    : null;
+  const created: AgentChildRunView = {
+    child_run_id: childRunId,
+    ...(toolCallId ? { tool_call_id: toolCallId } : {}),
+    status: incomingStatus,
+    profile: nonEmptyString(payload.profile) ?? 'readonly-analysis',
+    instruction: typeof payload.instruction === 'string' ? payload.instruction : '',
+    ...(role ? { role } : {}),
+    ...(subagentType ? { subagent_type: subagentType } : {}),
+    ...(modelTier ? { model_tier: modelTier } : {}),
+    ...(executionMode ? { execution_mode: executionMode } : {}),
+    ...(targetScope ? { target_scope: targetScope } : {}),
+    ...(continuedFrom ? { continued_from_child_run_id: continuedFrom } : {}),
+    progress: nextProgress,
+    tools: [],
+    material_refs: [],
+    budget_unit: 'model_requests',
+    budget_reserved: granted ?? 0,
+    budget_used: charged ?? 0,
+    budget: createdBudget,
+    result: null,
+  };
+  return withTurn(state, turnId, { childRuns: [...known.childRuns, created] });
+}
+
+function mergeChildRuns(
+  existing: AgentChildRunView[],
+  incoming: AgentChildRunView[],
+): AgentChildRunView[] {
+  const existingById = new Map(existing.map((item) => [item.child_run_id, item]));
+  return incoming.slice(0, 12).map((row) => {
+    const previous = existingById.get(row.child_run_id);
+    const withMode = !row.execution_mode && previous?.execution_mode
+      ? { ...row, execution_mode: previous.execution_mode }
+      : row;
+    if (isTerminalChildStatus(withMode.status)) {
+      return { ...withMode, progress: null };
+    }
+    if (withMode.progress) return withMode;
+    if (previous && !isTerminalChildStatus(previous.status) && previous.progress) {
+      return { ...withMode, progress: previous.progress };
+    }
+    return withMode;
+  });
+}
+
 export function applyEvent(state: StreamProjection, event: AgentEventPayload): StreamProjection {
+  // Ephemeral progress frames carry sequence=0 and must never advance lastSequence,
+  // touch eventCursor, enter durable events, or trigger gap markers.
+  if (event.type === 'child_progress') {
+    return applyChildProgress(state, event);
+  }
   const sequence = Number(event.sequence);
   if (!Number.isFinite(sequence)) return state;
   if (state.events.some((item) => item.sequence === sequence)) {
@@ -426,6 +673,23 @@ export function applyEvent(state: StreamProjection, event: AgentEventPayload): S
   const turnId = String(event.turn_id ?? '');
   if (!turnId) return next;
 
+  if (event.type === 'child_result') {
+    const childRunId = nonEmptyString(event.payload?.child_run_id);
+    if (!childRunId) return next;
+    const known = turnOf(next, turnId);
+    const index = known.childRuns.findIndex((item) => item.child_run_id === childRunId);
+    if (index === -1) return next;
+    const existing = known.childRuns[index];
+    const incomingStatus = nonEmptyString(event.payload?.status);
+    const nextChildRuns = [...known.childRuns];
+    nextChildRuns[index] = {
+      ...existing,
+      ...(incomingStatus && isTerminalChildStatus(incomingStatus) ? { status: incomingStatus } : {}),
+      progress: null,
+    };
+    return withTurn(next, turnId, { childRuns: nextChildRuns }, sequence);
+  }
+
   if (event.type === 'capability_status_changed') {
     const known = turnOf(next, turnId);
     const capabilityStatus = capabilityStatusV1(event.payload, sequence);
@@ -481,6 +745,44 @@ export function applyEvent(state: StreamProjection, event: AgentEventPayload): S
     return withTurn(next, turnId, {
       outcome: 'waiting',
       waiting,
+    }, sequence);
+  }
+
+  if (event.type === 'child_wait_registered') {
+    const known = turnOf(next, turnId);
+    const calls = Array.isArray(event.payload?.calls) ? event.payload.calls : [];
+    const existingItems = Array.isArray(known.waiting?.items)
+      ? known.waiting.items.filter(
+          (item): item is Record<string, unknown> => typeof item === 'object' && item !== null,
+        )
+      : [];
+    const items = [...existingItems];
+    for (const value of calls) {
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
+      const call = value as Record<string, unknown>;
+      if (typeof call.tool_call_id !== 'string' || !call.tool_call_id) continue;
+      const args = typeof call.args === 'object' && call.args !== null && !Array.isArray(call.args)
+        ? call.args as Record<string, unknown>
+        : {};
+      const metadata = typeof call.metadata === 'object' && call.metadata !== null && !Array.isArray(call.metadata)
+        ? call.metadata as Record<string, unknown>
+        : {};
+      const item: Record<string, unknown> = {
+        kind: 'child_wait',
+        tool_name: typeof call.tool_name === 'string' ? call.tool_name : 'delegate_readonly_analysis',
+        tool_call_id: call.tool_call_id,
+        args,
+      };
+      if (typeof metadata.child_run_id === 'string') item.child_run_id = metadata.child_run_id;
+      if (typeof call.interaction_id === 'string') item.interaction_id = call.interaction_id;
+      if (typeof call.version === 'number') item.version = call.version;
+      const existingIndex = items.findIndex((candidate) => candidate.tool_call_id === call.tool_call_id);
+      if (existingIndex === -1) items.push(item);
+      else items[existingIndex] = item;
+    }
+    return withTurn(next, turnId, {
+      outcome: 'waiting',
+      waiting: { ...(known.waiting ?? {}), kind: 'child_wait', items },
     }, sequence);
   }
 
@@ -571,6 +873,11 @@ export function applyEvent(state: StreamProjection, event: AgentEventPayload): S
     }
     const prompt = String((event.payload ?? {}).prompt ?? '');
     if (prompt) patch.prompt = prompt;
+    const eventContext = extractTurnContext(event.payload);
+    if (eventContext) {
+      const known = turnOf(next, turnId);
+      patch.context = { ...(known.context ?? {}), ...eventContext };
+    }
     return withTurn(next, turnId, patch, sequence);
   }
 
@@ -579,6 +886,101 @@ export function applyEvent(state: StreamProjection, event: AgentEventPayload): S
 
 export function applyEvents(state: StreamProjection, events: AgentEventPayload[]): StreamProjection {
   return events.reduce((current, event) => applyEvent(current, event), state);
+}
+
+/**
+ * Merge backfilled historical events behind an already-hydrated authoritative
+ * snapshot without rewinding cursors, locking the composer, or clobbering
+ * authoritative turn fields (`outcome`, `assistantText`, `attempts`, etc.).
+ */
+export function mergeReplayEvents(state: StreamProjection, incoming: AgentEventPayload[]): StreamProjection {
+  if (incoming.length === 0) return state;
+  const seen = new Set(state.events.map((item) => item.sequence));
+  const added: AgentEventPayload[] = [];
+  for (const event of incoming) {
+    const sequence = Number(event.sequence);
+    if (!Number.isFinite(sequence) || seen.has(sequence)) continue;
+    seen.add(sequence);
+    added.push({ ...event, sequence });
+  }
+  if (added.length === 0) return state;
+
+  const events = [...state.events, ...added].sort((left, right) => left.sequence - right.sequence);
+  let lastSequence = state.lastSequence;
+  let contextState = state.contextState;
+  let turns = state.turns;
+  let turnsChanged = false;
+  let orderChanged = false;
+
+  for (const event of added) {
+    if (event.sequence > lastSequence) lastSequence = event.sequence;
+    const carriesContextState =
+      (event.type === 'request_budget' && event.status === 'accepted') ||
+      (event.type === 'context_dispatched' && event.status === 'dispatched') ||
+      (event.type === 'context_usage' && event.status === 'corrected');
+    const eventContextState = carriesContextState ? contextStateOf(event.payload?.context_state) : null;
+    if (
+      eventContextState &&
+      (!contextState || eventContextState.revision >= contextState.revision)
+    ) {
+      contextState = eventContextState;
+    }
+
+    const turnId = String(event.turn_id ?? '');
+    if (!turnId || !turns[turnId]) continue;
+    const known = turns[turnId];
+    let nextTurn = known;
+
+    if (known.firstSequence === null || event.sequence < known.firstSequence) {
+      nextTurn = { ...nextTurn, firstSequence: event.sequence };
+      orderChanged = true;
+    }
+    if (event.type === 'capability_status_changed') {
+      const mergedCaps = mergeCapabilityStatus(
+        nextTurn.capabilityStatuses,
+        capabilityStatusV1(event.payload, event.sequence),
+      );
+      if (mergedCaps !== nextTurn.capabilityStatuses) {
+        nextTurn = { ...nextTurn, capabilityStatuses: mergedCaps };
+      }
+    }
+    if (
+      event.type === 'run_queued' || event.type === 'run_started' || event.type === 'run_retry'
+    ) {
+      if (!nextTurn.prompt) {
+        const prompt = String((event.payload ?? {}).prompt ?? '');
+        if (prompt) nextTurn = { ...nextTurn, prompt };
+      }
+      const eventContext = extractTurnContext(event.payload);
+      if (eventContext) {
+        nextTurn = { ...nextTurn, context: { ...eventContext, ...(nextTurn.context ?? {}) } };
+      }
+    }
+    if (nextTurn !== known) {
+      if (!turnsChanged) {
+        turns = { ...turns };
+        turnsChanged = true;
+      }
+      turns[turnId] = nextTurn;
+    }
+  }
+
+  let order = state.order;
+  if (orderChanged && order.length > 1) {
+    order = order
+      .map((id, index) => ({ id, index, seq: turns[id]?.firstSequence ?? Number.POSITIVE_INFINITY }))
+      .sort((left, right) => (left.seq === right.seq ? left.index - right.index : left.seq - right.seq))
+      .map((entry) => entry.id);
+  }
+
+  return {
+    ...state,
+    lastSequence,
+    events,
+    contextState,
+    turns,
+    order,
+  };
 }
 
 /**
@@ -676,6 +1078,7 @@ export interface TimelineBody {
  */
 export function reduceTimeline(body: TimelineBody, existing: StreamProjection = emptyProjection()): StreamProjection {
   let startingState = existing;
+  const previousLastSequence = startingState.lastSequence;
   const replayFrom = Number(body.replay_from_sequence ?? 0);
   if (startingState.lastSequence === 0 && Number.isFinite(replayFrom) && replayFrom > 0) {
     startingState = { ...startingState, lastSequence: replayFrom };
@@ -727,9 +1130,14 @@ export function reduceTimeline(body: TimelineBody, existing: StreamProjection = 
     const attemptChanged = Boolean(
       latestIncomingAttemptId && latestKnownAttemptId && latestIncomingAttemptId !== latestKnownAttemptId,
     );
+    const incomingContext = plainRecord(turn.context);
+    const mergedContext = incomingContext
+      ? { ...(known.context ?? {}), ...incomingContext }
+      : known.context ?? null;
     state = withTurn(state, turnId, {
       outcome,
       prompt: String(turn.prompt ?? '') || known.prompt,
+      ...(mergedContext ? { context: mergedContext } : {}),
       assistantText: attemptChanged ? assistantText : assistantText || known.assistantText,
       answerFinal: attemptChanged ? outcome === 'succeeded' : outcome === 'succeeded' ? true : known.answerFinal,
       errorCode: (turn.error_code as string | null) ?? known.errorCode,
@@ -739,7 +1147,7 @@ export function reduceTimeline(body: TimelineBody, existing: StreamProjection = 
           ? (interaction as Record<string, unknown>)
           : known.waiting,
       childRuns: Array.isArray(turn.child_runs)
-        ? (turn.child_runs as AgentChildRunView[]).slice(0, 8)
+        ? mergeChildRuns(known.childRuns, turn.child_runs as AgentChildRunView[])
         : known.childRuns,
       attemptCount: Number(turn.attempt_count ?? known.attemptCount ?? 0),
       attempts,
@@ -751,8 +1159,19 @@ export function reduceTimeline(body: TimelineBody, existing: StreamProjection = 
       canRegenerate: turn.can_regenerate === true,
     });
   }
-  // A timeline page that is behind the live cursor carries no gap information.
-  if (state.missingFrom !== null && Number(body.last_sequence ?? 0) > state.lastSequence) {
+  // A timeline page that is behind the live cursor carries no gap information;
+  // clear the gap only when the authoritative snapshot advances past the old cursor,
+  // truncates/prunes the missing range, or covers through missingTo.
+  const earliestReplayable = Number(body.earliest_replayable_sequence);
+  if (
+    state.missingFrom !== null &&
+    (
+      cursor > previousLastSequence ||
+      body.history_truncated === true ||
+      (Number.isFinite(earliestReplayable) && earliestReplayable > state.missingFrom) ||
+      (state.missingTo !== null && cursor >= state.missingTo && cursor >= previousLastSequence)
+    )
+  ) {
     state = { ...state, missingFrom: null, missingTo: null };
   }
   return state;

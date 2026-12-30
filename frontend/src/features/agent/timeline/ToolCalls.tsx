@@ -2,6 +2,7 @@ import { useId, useState } from 'react';
 
 import { cn } from '../../../lib/utils';
 import type { AgentChildRunView } from '../../../domain/agentStream';
+import type { AppLinkTarget } from '../../../domain/appLinks';
 import { childRunStatusLabel } from '../ChildRuns';
 
 import {
@@ -14,6 +15,7 @@ import {
   type ExecutionCall,
   type ToolChipIconKind,
 } from './eventProjection';
+import { extractProposalLinkFromResult, PROPOSAL_STAGE_TOOLS } from './proposalLinks';
 
 /**
  * 工具调用的渲染（2026-11-23 审计 P3-1）。
@@ -45,11 +47,125 @@ export function ToolChipIcon({ kind, className }: { kind: ToolChipIconKind; clas
   );
 }
 
-export function ToolCallChips({ calls, childRuns, onOpenVersion, onOpenNarrativeTarget }: {
+export function ToolCallRow({
+  call,
+  childRuns,
+  detailId,
+  open,
+  onToggle,
+  onOpenVersion,
+  onOpenNarrativeTarget,
+  onOpenAppLink,
+}: {
+  call: ExecutionCall;
+  childRuns: AgentChildRunView[];
+  detailId: string;
+  open: boolean;
+  onToggle: (key: string) => void;
+  onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint', proposalsView?: 'proposals' | 'workflows', proposalId?: string | null) => void;
+  onOpenNarrativeTarget?: (target: 'threads' | 'book-blueprint') => void;
+  onOpenAppLink?: (target: AppLinkTarget) => void;
+}) {
+  const summary = toolChipSummary(call);
+  return (
+    <li key={call.key} style={{ animation: 'fade-up 240ms cubic-bezier(0.23,1,0.32,1) both' }}>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={detailId}
+        aria-label={summary.detail.includes(call.toolName) ? undefined : `${summary.label} ${summary.detail} ${call.toolName}`}
+        onClick={() => onToggle(call.key)}
+        className="group/row -mx-[3px] flex h-7 w-[calc(100%+6px)] min-w-0 items-center gap-2 rounded-control px-[3px] text-left transition-colors duration-100 hover:bg-hover-2"
+      >
+        <span className="relative flex size-4 shrink-0 items-center justify-center text-ink-3">
+          <ToolChipIcon
+            kind={summary.icon}
+            className={cn('transition-opacity duration-100 group-hover/row:opacity-0', open && 'opacity-0')}
+          />
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className={cn(
+              'absolute transition-[opacity,transform] duration-150 group-hover/row:opacity-100',
+              open ? 'rotate-0 opacity-100' : '-rotate-90 opacity-0',
+            )}
+          >
+            <path d="M6 9l6 6 6-6" />
+          </svg>
+        </span>
+        <span className="shrink-0 text-meta font-medium text-ink">{summary.label}</span>
+        <span
+          title={summary.detail}
+          className={cn(
+            'inline-flex h-5.5 min-w-0 flex-1 items-center truncate rounded-chip bg-field px-1.5 text-meta text-ink-2 shadow-hairline transition-colors duration-100 group-hover/row:bg-hover-2',
+            summary.mono && 'font-mono',
+          )}
+        >
+          {summary.detail}
+        </span>
+        {call.status ? (
+          <span
+            className={cn(
+              'shrink-0 text-meta',
+              call.status === '失败'
+                ? 'rounded-chip bg-red-tint px-1.5 py-0.5 font-medium text-red'
+                : call.status === '等待确认' || call.status === '状态未知'
+                  ? 'rounded-chip bg-orange-tint px-1.5 py-0.5 font-medium text-orange'
+                  : call.status === '执行中'
+                    ? 'rounded-chip bg-accent-tint px-1.5 py-0.5 font-medium text-accent-ink'
+                    : 'text-ink-3',
+            )}
+          >
+            {call.status}
+          </span>
+        ) : null}
+      </button>
+
+      <div
+        id={detailId}
+        aria-hidden={!open}
+        inert={!open}
+        className="grid transition-[grid-template-rows,opacity] duration-300 motion-reduce:transition-none"
+        style={{
+          display: open ? 'grid' : 'none',
+          gridTemplateRows: open ? '1fr' : '0fr',
+          opacity: open ? 1 : 0,
+          transitionTimingFunction: 'cubic-bezier(0.23, 1, 0.32, 1)',
+        }}
+      >
+        <div className="min-h-0 overflow-hidden">
+          <div className="mt-1 mb-1 ml-2 flex flex-col gap-1 border-l border-line py-0.5 pl-3.5">
+            <div data-testid={`tool-call-detail-${call.key}`}>
+              <ToolCallDetails
+                call={call}
+                onOpenVersion={onOpenVersion}
+                onOpenNarrativeTarget={onOpenNarrativeTarget}
+                onOpenAppLink={onOpenAppLink}
+              />
+              <ChildAgentAssociations
+                children={childRuns.filter((child) => child.tool_call_id === call.key)}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    </li>
+  );
+}
+
+export function ToolCallChips({ calls, childRuns, onOpenVersion, onOpenNarrativeTarget, onOpenAppLink }: {
   calls: ExecutionCall[];
   childRuns: AgentChildRunView[];
-  onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint') => void;
+  onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint', proposalsView?: 'proposals' | 'workflows', proposalId?: string | null) => void;
   onOpenNarrativeTarget?: (target: 'threads' | 'book-blueprint') => void;
+  onOpenAppLink?: (target: AppLinkTarget) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [showAll, setShowAll] = useState(false);
@@ -103,93 +219,19 @@ export function ToolCallChips({ calls, childRuns, onOpenVersion, onOpenNarrative
       >
         <div className="-mx-1 overflow-hidden px-1.5 pb-1">
           <ol className="mt-2 flex flex-col gap-1" aria-label="工具步骤">
-            {recentCalls.map((call, index) => {
-              const summary = toolChipSummary(call);
-              const rowOpen = openRows.has(call.key);
-              const detailId = `${groupId}-step-${index}`;
-              return (
-                <li key={call.key} style={{ animation: 'fade-up 240ms cubic-bezier(0.23,1,0.32,1) both' }}>
-                  <button
-                    type="button"
-                    aria-expanded={rowOpen}
-                    aria-controls={detailId}
-                    aria-label={summary.detail.includes(call.toolName) ? undefined : `${summary.label} ${summary.detail} ${call.toolName}`}
-                    onClick={() => toggleRow(call.key)}
-                    className="group/row -mx-[3px] flex h-7 w-[calc(100%+6px)] min-w-0 items-center gap-2 rounded-control px-[3px] text-left transition-colors duration-100 hover:bg-hover-2"
-                  >
-                    <span className="relative flex size-4 shrink-0 items-center justify-center text-ink-3">
-                      <ToolChipIcon
-                        kind={summary.icon}
-                        className={cn('transition-opacity duration-100 group-hover/row:opacity-0', rowOpen && 'opacity-0')}
-                      />
-                      <svg
-                        width="12"
-                        height="12"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2.2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                        className={cn(
-                          'absolute transition-[opacity,transform] duration-150 group-hover/row:opacity-100',
-                          rowOpen ? 'rotate-0 opacity-100' : '-rotate-90 opacity-0',
-                        )}
-                      >
-                        <path d="M6 9l6 6 6-6" />
-                      </svg>
-                    </span>
-                    <span className="shrink-0 text-meta font-medium text-ink">{summary.label}</span>
-                    <span
-                      title={summary.detail}
-                      className={cn(
-                        'inline-flex h-5.5 min-w-0 flex-1 items-center truncate rounded-chip bg-field px-1.5 text-meta text-ink-2 shadow-hairline transition-colors duration-100 group-hover/row:bg-hover-2',
-                        summary.mono && 'font-mono',
-                      )}
-                    >
-                      {summary.detail}
-                    </span>
-                    {call.status ? (
-                      <span
-                        className={cn(
-                          'shrink-0 text-meta',
-                          call.status === '失败' ? 'text-red'
-                            : call.status === '等待确认' || call.status === '状态未知' ? 'text-orange'
-                              : call.status === '执行中' ? 'text-accent-ink'
-                                : 'text-ink-3',
-                        )}
-                      >
-                        {call.status}
-                      </span>
-                    ) : null}
-                  </button>
-
-                  <div
-                    id={detailId}
-                    aria-hidden={!rowOpen}
-                    inert={!rowOpen}
-                    className="grid transition-[grid-template-rows,opacity] duration-300 motion-reduce:transition-none"
-                    style={{
-                      gridTemplateRows: rowOpen ? '1fr' : '0fr',
-                      opacity: rowOpen ? 1 : 0,
-                      transitionTimingFunction: 'cubic-bezier(0.23, 1, 0.32, 1)',
-                    }}
-                  >
-                    <div className="min-h-0 overflow-hidden">
-                      <div className="mt-1 mb-1 ml-2 flex flex-col gap-1 border-l border-line py-0.5 pl-3.5">
-                        <div data-testid={`tool-call-detail-${call.key}`}>
-                          <ToolCallDetails call={call} onOpenVersion={onOpenVersion} onOpenNarrativeTarget={onOpenNarrativeTarget} />
-                          <ChildAgentAssociations
-                            children={childRuns.filter((child) => child.tool_call_id === call.key)}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </li>
-              );
-            })}
+            {recentCalls.map((call, index) => (
+              <ToolCallRow
+                key={call.key}
+                call={call}
+                childRuns={childRuns}
+                detailId={`${groupId}-step-${index}`}
+                open={openRows.has(call.key)}
+                onToggle={toggleRow}
+                onOpenVersion={onOpenVersion}
+                onOpenNarrativeTarget={onOpenNarrativeTarget}
+                onOpenAppLink={onOpenAppLink}
+              />
+            ))}
           </ol>
           {earlierCount > 0 || showAll && calls.length > 4 ? (
             <button
@@ -206,19 +248,24 @@ export function ToolCallChips({ calls, childRuns, onOpenVersion, onOpenNarrative
   );
 }
 
-export function ToolCallDetails({ call, onOpenVersion, onOpenNarrativeTarget }: {
+export function ToolCallDetails({ call, onOpenVersion, onOpenNarrativeTarget, onOpenAppLink }: {
   call: ExecutionCall;
-  onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint') => void;
+  onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint', proposalsView?: 'proposals' | 'workflows', proposalId?: string | null) => void;
   onOpenNarrativeTarget?: (target: 'threads' | 'book-blueprint') => void;
+  onOpenAppLink?: (target: AppLinkTarget) => void;
 }) {
   if (isSearchCall(call)) {
     const sources = searchSources(call.result);
     if (sources.length > 0) return <SearchTrace calls={[call]} />;
   }
 
+  const extractedLink = call.status === '已完成'
+    ? extractProposalLinkFromResult(call.toolName, call.result)
+    : null;
   const showProposalJump = call.status === '已完成' && (
-    call.toolName === 'stage_blueprint_proposal' || call.toolName === 'stage_story_changeset'
+    PROPOSAL_STAGE_TOOLS.has(call.toolName) || extractedLink !== null
   );
+  const canJumpProposal = showProposalJump && Boolean((extractedLink && onOpenAppLink) || onOpenVersion);
   const directTarget = call.status === '已完成'
     ? call.toolName === 'stage_thread_change'
       ? 'threads'
@@ -241,12 +288,15 @@ export function ToolCallDetails({ call, onOpenVersion, onOpenNarrativeTarget }: 
         })}
         {call.steps.length === 0 ? <li className="text-meta text-ink-3">暂无状态记录</li> : null}
       </ol>
-      {(showProposalJump && onOpenVersion) || (directTarget && onOpenNarrativeTarget) ? (
+      {canJumpProposal || (directTarget && onOpenNarrativeTarget) ? (
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          {showProposalJump && onOpenVersion ? (
+          {canJumpProposal ? (
             <button
               type="button"
-              onClick={() => onOpenVersion('proposals')}
+              onClick={() => {
+                if (onOpenAppLink && extractedLink) onOpenAppLink(extractedLink.target);
+                else onOpenVersion?.('proposals');
+              }}
               className="rounded-control border border-line bg-surface px-2 py-1 text-meta text-accent-ink hover:bg-hover"
             >
               前往版本管理采用
@@ -269,8 +319,9 @@ export function ToolCallDetails({ call, onOpenVersion, onOpenNarrativeTarget }: 
 }
 
 export function childAgentProfileLabel(profile: string): string {
-  if (profile === 'readonly-analysis') return '只读分析子 Agent';
-  return '子 Agent';
+  if (profile === 'staged-collaboration') return '协作子代理（草案/提案）';
+  if (profile === 'readonly-analysis') return '分析子代理';
+  return '子代理';
 }
 
 export function ChildAgentAssociations({ children }: { children: AgentChildRunView[] }) {

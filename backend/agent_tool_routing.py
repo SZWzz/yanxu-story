@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from typing import Iterable, Mapping
+from typing import Iterable, Mapping, Sequence
 
 from .agent_tool_contracts import ToolDefinition
 
@@ -38,6 +38,7 @@ ALWAYS_ON_TOOL_NAMES = (
     "calculate",
     "list_skills",
     "view_skill",
+    "artifact.read",
 )
 MAX_SEMANTIC_PROFILE_CANDIDATES = 8
 MAX_ROUTING_TEXT_CHARS = 8_193
@@ -160,12 +161,15 @@ _ROUTING_RULES: tuple[_RoutingRule, ...] = (
     _RoutingRule("project.orientation.v1", "project_orientation",
                  ("项目概览", "项目情况", "当前项目", "故事进展", "当前上下文", "先看一下项目")),
     _RoutingRule("chapter.read.v1", "chapter_read",
-                 ("读取章节", "看一下第", "比较这一章", "对照", "章节正文", "读第三章")),
+                 ("读取章节", "看一下第", "比较这一章", "对照", "章节正文"),
+                 patterns=(r"(?:读|读取|看|查看|看一下)\s*第\s*(?:[0-9]+|[一二三四五六七八九十百]+)\s*章",)),
     _RoutingRule("chapter.generate.v1", "chapter_generate",
                  ("续写", "扩写", "扩成一个章节", "起草", "写一段", "生成正文", "补写正文", "改写成",
-                  "润色第三章", "润色这一章", "润色本章", "润色正文")),
+                  "润色这一章", "润色本章", "润色正文"),
+                 patterns=(r"润色\s*第\s*(?:[0-9]+|[一二三四五六七八九十百]+)\s*章",)),
     _RoutingRule("chapter.apply.v1", "chapter_apply",
-                 ("写入", "写进正文", "写回章节", "替换正文", "更新到正文", "更新第三章", "按这个修改直接更新", "应用到正文", "保存到正文")),
+                 ("写入", "写进正文", "写回章节", "替换正文", "更新到正文", "按这个修改直接更新", "应用到正文", "保存到正文"),
+                 patterns=(r"更新\s*第\s*(?:[0-9]+|[一二三四五六七八九十百]+)\s*章",)),
     _RoutingRule("context.compare.v1", "context_compare",
                  ("比较当前与预览上下文", "对比当前和预览上下文", "比较当前上下文与预览", "对比两个上下文")),
     _RoutingRule("story.direction.v1", "story_direction",
@@ -182,7 +186,7 @@ _ROUTING_RULES: tuple[_RoutingRule, ...] = (
                   "驳回后重新提出故事线", "驳回后重提故事线", "重新提出故事线提案", "重提故事线提案",
                   "暂存故事变更集", "整理成一份故事变更候选", "形成聚合资料候选")),
     _RoutingRule("materials.write.v1", "materials_write",
-                 ("新增人物", "新增人物档案", "新建人物", "新建人物档案", "创建人物并设定", "新增顾宁",
+                 ("新增人物", "新增人物档案", "新建人物", "新建人物档案", "创建人物并设定",
                   "设定全局时间", "更新故事时间约定", "登记故事位置", "新建故事位置", "新增故事位置", "建立位置先后", "登记时间先后", "记录在该时点生效", "记录修为变化", "记录状态变化",
                   "建立关系", "挂关系", "把关系挂上", "新增设定", "把设定记下来", "人物设定记下来", "创建人物资料",
                   "新建关系类型", "创建关系类型", "新增关系类型", "定义关系类型", "自定义关系类型",
@@ -204,7 +208,11 @@ _ROUTING_RULES: tuple[_RoutingRule, ...] = (
                   "更新地点档案", "补充地点设定", "更新故事资料", "修改故事资料", "补充故事资料",
                   "把人物设定写进资料", "把世界设定写进资料", "为人物补充经历",
                   "完善本书的世界设定", "完善世界设定以及地点设定", "直接进库", "直接入库",
-                  "写入正典资料", "把设定写入正典", "提交到正典")),
+                  "写入正典资料", "把设定写入正典", "提交到正典"),
+                 patterns=(
+                     r"(?:新增|新建|创建)[^，,。；;！？!?\n]{1,12}的(?:童年经历|经历|背景|设定|性格|档案|资料|关系)",
+                     r"(?:新增|新建|创建)[^，,。；;！？!?\n]{1,16}(?:的)?关系",
+                 )),
     _RoutingRule("materials.apply.v1", "materials_apply",
                  ("全部采用", "全部采纳", "全部进库", "全部入库", "采用刚才的提案", "采纳刚才的提案",
                   "采用这些资料", "采纳这些资料", "采用这些提案", "采纳这些提案", "确认采用", "确认采纳",
@@ -231,7 +239,8 @@ _ROUTING_RULES: tuple[_RoutingRule, ...] = (
     _RoutingRule("narrative.catalog.v1", "narrative_catalog",
                  ("有哪些正文工作流", "先告诉我有哪些正文工作流", "列出正文工作流")),
     _RoutingRule("narrative.run.v1", "narrative_run",
-                 ("用正文工作流续写", "运行正文创作", "生成第三章的下一段", "审阅我选定的这份修稿候选")),
+                 ("用正文工作流续写", "运行正文创作", "审阅我选定的这份修稿候选"),
+                 patterns=(r"生成\s*第\s*(?:[0-9]+|[一二三四五六七八九十百]+)\s*章的下一段",)),
     _RoutingRule("setting.catalog.v1", "setting_catalog",
                  ("已经有哪些设定候选", "有哪些设定候选", "查看设定候选")),
     _RoutingRule("setting.run.v1", "setting_run",
@@ -239,7 +248,8 @@ _ROUTING_RULES: tuple[_RoutingRule, ...] = (
     _RoutingRule("delivery.v1", "delivery",
                  ("交付", "导出预检", "预检导出", "准备导出")),
     _RoutingRule("blueprint.read.v1", "blueprint",
-                 ("看看蓝图", "本章蓝图", "这一章的蓝图", "查看蓝图", "读取蓝图", "读取第二章蓝图", "蓝图是什么", "章节蓝图", "全书蓝图")),
+                 ("看看蓝图", "本章蓝图", "这一章的蓝图", "查看蓝图", "读取蓝图", "蓝图是什么", "章节蓝图", "全书蓝图"),
+                 patterns=(r"(?:读取|查看|看看)\s*第\s*(?:[0-9]+|[一二三四五六七八九十百]+)\s*章(?:的)?蓝图",)),
     _RoutingRule("blueprint.propose.v1", "blueprint_propose",
                  ("规划本章", "提出章节目标", "提出章节蓝图候选", "章节蓝图调整提案", "蓝图调整提案", "提出一个目标", "新的目标与冲突候选", "可审阅的调整提案", "建立章节蓝图", "新建蓝图", "拟定一份完整的全书蓝图提案", "拟定一份完整的章节蓝图提案")),
     _RoutingRule("style.read.v1", "style_analysis",
@@ -329,7 +339,7 @@ _PAST_REPORTED_ACTION = re.compile(
 )
 _APPLY_EFFECTS = frozenset({"canon_write", "document_write", "workspace_write", "external_process", "workspace_mutation"})
 _STORY_APPLY_CUES = (
-    "写进正文", "替换正文", "更新到正文", "更新第三章", "应用到正文", "保存到正文"
+    "写进正文", "替换正文", "更新到正文", "应用到正文", "保存到正文"
 )
 _MATERIALS_APPLY_CUES = (
     "全部采用", "全部采纳", "全部进库", "全部入库", "采用刚才的提案", "采纳刚才的提案",
@@ -491,7 +501,7 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
                    mutation_domains=("story.chapter.canon",),
                    forbidden_substitutes=("workspace.command", "workspace.write")),
     ToolCapability("story.review", "审阅与审计", "查看发现或生成审计报告，不自动修复问题。",
-                   ("list_story_audits", "list_story_findings", "create_story_audit"),
+                   ("list_story_audits", "list_story_findings", "create_story_audit", "run_chapter_seam_review"),
                    phases=("read", "generate"), context_priority=26,
                    effect_tags=("review_report",), requires=("story.context",)),
     ToolCapability("story.history", "提交历史", "读取 Story Commit 历史与差异。",
@@ -514,10 +524,11 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
                    phases=("read", "generate"), context_priority=45,
                    effect_tags=("review_report", "reviewable_artifact"),
                    requires=("chapter.read", "story.review")),
-    ToolCapability("story.blueprint", "蓝图阅读", "读取章节蓝图。",
-                   ("read_blueprint",), context_priority=28, requires=("story.context",)),
-    ToolCapability("story.blueprint.propose", "蓝图提案", "创建待作者审阅的蓝图提案。",
-                   ("stage_blueprint_proposal",), phases=("propose",), context_priority=29,
+    ToolCapability("story.blueprint", "蓝图阅读", "读取章节蓝图与连续性结算。",
+                   ("read_blueprint", "read_chapter_settlement"),
+                   context_priority=28, requires=("story.context",)),
+    ToolCapability("story.blueprint.propose", "蓝图提案", "创建待作者审阅的蓝图提案或生成连续性结算观察。",
+                   ("stage_blueprint_proposal", "run_chapter_settlement"), phases=("propose",), context_priority=29,
                    effect_tags=("reviewable_candidate", "candidate_write"), requires=("story.blueprint",),
                    mutation_domains=("story.blueprint.proposals",),
                    forbidden_substitutes=("workspace.command", "workspace.write")),
@@ -544,7 +555,7 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
     # 它只读**本会话**已经给出过的内容（同一批结果的另一段），不新增任何可读范围。
     ToolCapability("context.artifact", "读回被截断的工具结果", "按视图里给出的 artifact_ref 分步读回同一次工具结果的原文；"
                    "引用按项目与会话隔离，读不到别处的原文。",
-                   ("artifact.read",), context_priority=59, requires=("story.context",)),
+                   ("artifact.read",), context_priority=59),
     ToolCapability("workspace.command", "本地命令", "通过既有审批与命令执行边界运行本地命令。",
                    ("run_bash",), phases=("apply",), context_priority=70,
                    effect_tags=("external_process", "workspace_mutation"),
@@ -586,9 +597,14 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
                    ("request_tool_capabilities",), phases=("read", "propose", "generate", "apply"),
                    context_priority=1, effect_tags=("declaration_only",)),
     ToolCapability("agent.delegation", "只读子任务",
-                   "在当前任务范围内委派一次只读分析；子任务不能写正典、改权限、执行命令或再委派。",
-                   ("delegate_readonly_analysis",), phases=("read", "generate"),
-                   context_priority=3, effect_tags=("delegation",)),
+                   "在当前任务范围内委派一次只读分析、定义会话级可复用子代理角色、向子代理发送补充指令、管理会话子代理，或受控续跑一条已终态子任务；子任务不能写正典、改权限、执行命令或再委派。",
+                   ("delegate_readonly_analysis", "continue_child_run", "define_subagent", "send_subagent_message", "manage_subagents"),
+                   phases=("read", "propose", "generate"),
+                   context_priority=50, effect_tags=("delegation",)),
+    ToolCapability("agent.delegation.staged", "协作子任务",
+                   "在当前任务范围内委派一次协作子代理（仅可使用只读工具与当前授权模式下无需额外审批的安全暂存/起草工具）；产物保持暂存待审，不能写正典、改权限、执行命令或再委派。",
+                   ("delegate_staged_task",), phases=("propose", "generate"),
+                   context_priority=51, effect_tags=("delegation", "candidate_write")),
 )
 
 
@@ -965,15 +981,16 @@ ROUTING_PROFILES = tuple(
     replace(
         profile,
         object_domains=_PROFILE_OBJECT_DOMAINS[profile.id],
-        # 只读委派是**跳任务**的能力：任何 `read`/`generate` 阶段的分析任务都可能想把一件事
-        # 交给子任务（资料核查、连续性审阅、视角分析）。原先它没被任何 profile 列为可选能力，
-        # 于是真实 Provider 那条路的工具声明里根本没有 `delegate_readonly_analysis` —— 模型永远
-        # 发不出这个动作（`apply`/`propose` 不挂：写与非只读路径仍然拿不到它）。
-        optional_capabilities=(
-            profile.optional_capabilities
-            if profile.phase not in {"read", "generate"}
-            or "agent.delegation" in profile.optional_capabilities
-            else (*profile.optional_capabilities, "agent.delegation")
+        # 委派是**跳任务**的能力：任何 `read`/`propose`/`generate` 阶段可委派只读分析或续跑已终态子任务，
+        # 任何 `propose`/`generate` 阶段可委派暂存草案/提案协作（`apply` 阶段不开放）。
+        optional_capabilities=tuple(
+            dict.fromkeys(
+                (
+                    *profile.optional_capabilities,
+                    *(("agent.delegation",) if profile.phase in {"read", "propose", "generate"} else ()),
+                    *(("agent.delegation.staged",) if profile.phase in {"propose", "generate"} else ()),
+                )
+            )
         ),
     )
     for profile in ROUTING_PROFILES
@@ -1147,9 +1164,9 @@ def discoverable_capability_ids(
 _OBJECT_DOMAIN_CUES: dict[str, tuple[str, ...]] = {
     "story.project": ("项目", "故事进展", "全书", "当前故事"),
     "story.chapter.canon": ("章节", "本章", "这一章", "这章", "正文", "这一段", "这段", "下一段", "段落", "一段", "对白", "小说"),
-    "story.plot": ("后续方向", "故事走向", "怎么发展", "下一步怎么走", "顾宁接下来"),
+    "story.plot": ("后续方向", "故事走向", "怎么发展", "下一步怎么走", "接下来该怎么做", "接下来怎么"),
     "story.material": (
-        "资料", "关系", "事实", "设定", "故事线", "顾宁", "林舟", "主角",
+        "资料", "关系", "事实", "设定", "故事线", "主角", "身份", "档案", "可审阅候选",
         "世界观", "魔法规则", "地点", "档案清单", "新增人物", "新建人物", "创建人物", "童年经历", "性格", "背景", "动机",
         "当前提案", "这份提案", "资源账本", "道具", "随身物品", "伤势", "消耗品", "携带资产",
     ),
@@ -1731,7 +1748,10 @@ _ATTACHMENT_RULE = next(rule for rule in _ROUTING_RULES if rule.id == "skills.ma
 
 
 def analyze_agent_tool_routing(
-    prompt: str, *, skill_archive_attached: bool = False
+    prompt: str,
+    *,
+    skill_archive_attached: bool = False,
+    confirmed_profile_ids: Sequence[str] = (),
 ) -> RoutingRuleAnalysis:
     """Normalize and analyze current author intent once for route scheduling/merge.
 
@@ -1767,13 +1787,33 @@ def analyze_agent_tool_routing(
                 evidence_level="explicit",
             ),
         )
+    confirmation_evidence: list[RoutingRuleEvidence] = []
+    confirmation_profile_ids: set[str] = set()
+    for raw_pid in confirmed_profile_ids or ():
+        pid = str(raw_pid or "").strip()
+        if pid in {"materials_propose", "materials_apply"} and pid in _PROFILE_BY_ID:
+            confirmation_profile_ids.add(pid)
+            confirmation_evidence.append(
+                RoutingRuleEvidence(
+                    rule_id=f"confirmation.{pid}.v1",
+                    profile_id=pid,
+                    clause_index=0,
+                    object_domain="story.material",
+                    operation=pid,
+                    evidence_level="explicit",
+                )
+            )
     matched_rules = text_rules + intent_rules + attachment_rules
-    rule_match_evidence = (*rule_match_evidence, *attachment_evidence)
+    rule_match_evidence = (*rule_match_evidence, *attachment_evidence, *confirmation_evidence)
     profile_by_id = _PROFILE_BY_ID
     profile_ids = tuple(
         profile.id
         for profile in sorted(ROUTING_PROFILES, key=lambda row: (row.context_priority, row.id))
-        if profile.id in intent_profile_ids or any(rule.profile_id == profile.id for rule in matched_rules)
+        if (
+            profile.id in intent_profile_ids
+            or profile.id in confirmation_profile_ids
+            or any(rule.profile_id == profile.id for rule in matched_rules)
+        )
     )
 
     if _contains_any(text, _CANDIDATE_FORBID_CUES):
@@ -1863,6 +1903,7 @@ def route_agent_tools(
     registered_definitions: Iterable[ToolDefinition] | None = None,
     visible_tool_names: Iterable[str] | None = None,
     skill_archive_attached: bool = False,
+    confirmed_profile_ids: Sequence[str] = (),
 ) -> RoutingDecision:
     """Select workflow capabilities from author text, never from model output.
 
@@ -1879,7 +1920,9 @@ def route_agent_tools(
     definition_rows = tuple(definitions)
     authorization = str(authorization_mode or "auto").strip().lower()
     analysis = rule_analysis or analyze_agent_tool_routing(
-        prompt, skill_archive_attached=skill_archive_attached
+        prompt,
+        skill_archive_attached=skill_archive_attached,
+        confirmed_profile_ids=confirmed_profile_ids,
     )
     if analysis.text != _author_intent_text(prompt):
         raise ValueError("routing rule analysis does not match the author prompt")
@@ -2011,13 +2054,12 @@ def route_agent_tools(
         profile = profile_by_id[profile_id]
         for capability_id in profile.required_capabilities:
             include(capability_id, profile.phase)
-    # 只读委派是**跳任务**能力：`read`/`generate` 阶段的分析任务都可能想把一件事交给子任务
-    # （资料核查、连续性审阅、视角分析）。它不能只写在某个 profile 的 `optional_capabilities` 里 ——
-    # 可选能力只参与「被替代能力」的剔除，不进 closure，于是真实 Provider 那一路的工具声明里
-    # 永远没有 `delegate_readonly_analysis`（只有脚本流看得见）。这里按能力自己声明的阶段
-    # 直接纳入：`apply`/`propose` 的写路径仍然拿不到它。
-    if profile_ids and phase in {"read", "generate"}:
+    # 只读委派与受控续跑是**跳任务**能力：`read`/`propose`/`generate` 阶段的任务都可能想把核查交给
+    # 子任务或续跑已终态子任务。直接纳入 closure；`apply` 的写路径仍然拿不到它。
+    if profile_ids and phase in {"read", "propose", "generate"}:
         include("agent.delegation", phase)
+    if profile_ids and phase in {"propose", "generate"}:
+        include("agent.delegation.staged", phase)
     if context_reader_slot == "preview":
         include("story.context.preview", "read")
     # Optional capabilities are normally available only as substitutes. The
@@ -2147,16 +2189,17 @@ def route_agent_tools(
                 selected_names.append(definition.name)
 
     if mode == "routed":
-        # 外部工具（MCP，YMC16）的可见性由**部署/项目授权**决定，不由提示词规则决定：
-        # 它们没有本地 capability id，而 `routed` 只选 `_TOOL_CAPABILITY_ID` 里的名字，
-        # 于是生产默认配置下作者已授权的工具永远进不了首批声明（实测：回合成功、零远端调用、
-        # 模型拿到 "Tool not found"）。这里把它们按冻结绑定补进选中的集合。
+        # 外部工具（MCP，YMC16）与已启用插件工具（category="plugin"）的可见性由
+        # **部署/项目授权**决定，不由提示词规则决定：它们没有本地 capability id，
+        # 而 `routed` 只选 `_TOOL_CAPABILITY_ID` 里的名字，于是生产默认配置下作者已
+        # 授权的工具永远进不了首批声明。这里把它们按冻结绑定补进选中的集合。
         #
-        # 三条边界仍然成立：声明 ≠ 授权（写工具每次仍需具体预览批准，读仍要过
-        # `tool_not_declared`）；只补 registry 里真的注册过（即项目 grant 附上）的定义；
-        # 名字与效果全部来自冻结绑定，远端 hints/描述不参与。
+        # 三条边界仍然成立：声明 ≠ 授权（写工具每次仍需具体预览批准，外部/插件工具
+        # 仍要过 `tool_not_declared`）；只补 `rows_by_name` 中真实可用（已经过自定义
+        # 智能体 allowed_tools 与插件开关过滤）的定义；名字与效果全部来自冻结绑定，
+        # 远端 hints/描述不参与。
         for definition in definition_rows:
-            if getattr(definition, "category", "") != "mcp.external":
+            if getattr(definition, "category", "") not in {"mcp.external", "plugin"}:
                 continue
             if not getattr(definition, "binding_metadata", None):
                 continue

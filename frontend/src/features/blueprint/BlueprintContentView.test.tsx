@@ -137,3 +137,52 @@ it('全书蓝图阅读面将文风引擎枚举翻译为作者可读中文', () =
   expect(text).not.toContain('action_short');
   expect(text).not.toContain('strict');
 });
+
+it('章节阅读面渲染跨章承接并用中文展示过渡方式与上游改版告警', () => {
+  render(
+    <BlueprintContentView
+      content={{
+        kind: 'chapter',
+        title: '第2章',
+        purpose: '承接上一章危机',
+        goals: [],
+        direction: '',
+        outline: [],
+        conflict_and_emotion: '',
+        author_notes: '',
+        pov_entity_id: null,
+        participant_entity_ids: [],
+        references: [],
+        thread_plans: [],
+        continuity: {
+          transition_mode: 'time_skip',
+          transition_note: '跳过雨夜赶路',
+          entry_state: { time_anchor: '破晓', location: '城南废祠' },
+          exit_state: { hook: '神龛下响起叩击' },
+        },
+      }}
+      predecessorHandoff={{
+        available: true,
+        source_kind: 'blueprint_exit',
+        chapter_id: 'ch_1',
+        chapter_title: '第1章',
+        blueprint_revision_id: 'bp_v2',
+        settlement_id: null,
+        exit_state: { location: '茶棚' },
+      }}
+      continuityStatus={{
+        state: 'predecessor_changed',
+        reason: '上游章节蓝图已改版，当前承接引用可能已过期。',
+        warnings: [],
+      }}
+    />,
+  );
+  const text = document.body.textContent ?? '';
+  expect(text).toContain('时间跳跃');
+  expect(text).toContain('跳过雨夜赶路');
+  expect(text).toContain('城南废祠');
+  expect(text).toContain('神龛下响起叩击');
+  expect(screen.getByTestId('continuity-stale-banner').textContent).toContain('上游章节蓝图已改版');
+  expect(text).not.toContain('time_skip');
+  expect(text).not.toContain('predecessor_changed');
+});

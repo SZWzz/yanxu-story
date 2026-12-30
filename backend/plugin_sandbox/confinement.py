@@ -26,11 +26,20 @@ class SandboxUnavailable(RuntimeError):
 
 
 def _app_read_roots() -> list[Path]:
-    roots = {Path(sys.prefix), Path(sys.base_prefix), Path(sys.executable).parent}
+    raw_roots = {Path(sys.prefix), Path(sys.base_prefix), Path(sys.executable).parent}
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
-        roots.add(Path(str(meipass)))
-    return [root.resolve() for root in roots if root.exists()]
+        raw_roots.add(Path(str(meipass)))
+    roots: set[Path] = set()
+    for root in raw_roots:
+        if not root.exists():
+            continue
+        roots.add(root.resolve())
+        # Retain unresolved interpreter symlink roots (e.g. uv `cpython-3.12-*`
+        # or Homebrew `python@3.12` directory symlinks) so macOS sandbox-exec
+        # can traverse them during execvp() without opening parent user dirs.
+        roots.add(root)
+    return sorted(roots)
 
 
 def _escape_profile(value: str) -> str:

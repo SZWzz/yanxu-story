@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 
 class ProviderError(RuntimeError):
@@ -49,12 +49,20 @@ class ModelRequest:
     chapter_revision_id: str | None = None
     story_commit_id: str | None = None
     max_tokens: int | None = None
+    messages: Sequence[Mapping[str, Any]] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not str(self.task).strip():
             raise ValueError("task is required")
-        if not str(self.prompt).strip():
+        has_messages = bool(
+            self.messages
+            and any(
+                isinstance(m, Mapping) and str(m.get("content") or "").strip()
+                for m in self.messages
+            )
+        )
+        if not str(self.prompt).strip() and not has_messages:
             raise ValueError("prompt is required")
         if self.output_mode not in {"text", "json"}:
             raise ValueError("output_mode must be text or json")

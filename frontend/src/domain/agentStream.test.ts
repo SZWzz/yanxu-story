@@ -14,6 +14,7 @@ function event(sequence: number, type: string, extra: Partial<AgentEventPayload>
   return {
     sequence,
     type,
+    ...(extra.cursor !== undefined ? { cursor: extra.cursor } : {}),
     status: extra.status ?? '',
     turn_id: extra.turn_id ?? 'turn-1',
     run_id: extra.run_id ?? 'run-1',
@@ -233,6 +234,32 @@ describe('stream projection', () => {
       }],
     });
     expect(streamStatus(state)).toBe('waiting');
+  });
+
+  it('keeps child_wait_registered as child_wait instead of turning it into an author question', () => {
+    const state = reduceTimeline({
+      events: [
+        event(1, 'run_queued', { payload: { prompt: '核查全书' } }),
+        event(2, 'child_wait_registered', {
+          status: 'waiting_user',
+          payload: {
+            calls: [{
+              tool_name: 'delegate_readonly_analysis',
+              tool_call_id: 'call-child-1',
+              args: { instruction: '检查设定' },
+              metadata: { kind: 'child_wait', child_run_id: 'child-1' },
+            }],
+          },
+        }),
+        event(3, 'run_waiting', { status: 'waiting_user', payload: { kind: 'child_wait' } }),
+      ],
+      turns: [{ id: 'turn-1', prompt: '核查全书' }],
+      last_sequence: 3,
+    });
+
+    expect(state.turns['turn-1'].outcome).toBe('waiting');
+    expect(state.turns['turn-1'].waiting?.kind).toBe('child_wait');
+    expect((state.turns['turn-1'].waiting?.items as Array<Record<string, unknown>>)?.[0]?.kind).toBe('child_wait');
   });
 
   it('treats a heartbeat as liveness, not content', () => {
@@ -507,5 +534,524 @@ describe('只读子任务进入回合投影（HA05）', () => {
       last_sequence: 3,
     }, state);
     expect(state.turns['turn-1'].childRuns).toHaveLength(1);
+  });
+
+  it('clears a sequence gap when the recovery snapshot advances past previousLastSequence (#19)', () => {
+    const gapped = applyEvents(emptyProjection(), [event(1, 'run_queued'), event(4, 'run_finished')]);
+    expect(gapped.missingFrom).toBe(2);
+    expect(gapped.missingTo).toBe(3);
+
+    const recovered = reduceTimeline({
+      turns: [],
+      events: [],
+      last_sequence: 5,
+    }, gapped);
+    expect(recovered.missingFrom).toBeNull();
+    expect(recovered.missingTo).toBeNull();
+    expect(recovered.lastSequence).toBe(5);
+  });
+
+  it('clears a sequence gap when history is truncated or earliest_replayable_sequence passes missingFrom (#19)', () => {
+    const gapped = applyEvents(emptyProjection(), [event(1, 'run_queued'), event(4, 'run_finished')]);
+    const truncated = reduceTimeline({
+      turns: [],
+      events: [],
+      last_sequence: 4,
+      history_truncated: true,
+    }, gapped);
+    expect(truncated.missingFrom).toBeNull();
+    expect(truncated.missingTo).toBeNull();
+
+    const pruned = reduceTimeline({
+      turns: [],
+      events: [],
+      last_sequence: 4,
+      earliest_replayable_sequence: 3,
+    }, gapped);
+    expect(pruned.missingFrom).toBeNull();
+    expect(pruned.missingTo).toBeNull();
+  });
+
+  it('keeps a newer gap when a lagging timeline page arrives (#19)', () => {
+    const gapped = applyEvents(emptyProjection(), [event(1, 'run_queued'), event(6, 'run_finished')]);
+    expect(gapped.missingFrom).toBe(2);
+    expect(gapped.missingTo).toBe(5);
+
+    const lagging = reduceTimeline({
+      turns: [],
+      events: [event(2, 'run_started')],
+      last_sequence: 2,
+    }, gapped);
+    expect(lagging.missingFrom).toBe(3);
+    expect(lagging.missingTo).toBe(5);
+  });
+});
+
+describe('ephemeral child_progress events', () => {
+  it('updates planned -> running, updates live budget and tool activity, and never corrupts lastSequence or events', () => {
+    let state = applyEvents(emptyProjection(), [
+      event(1, 'run_queued'),
+      event(2, 'run_started'),
+    ]);
+    state = reduceTimeline({
+      session: { id: 's1' },
+      turns: [{
+        id: 'turn-1',
+        status: 'running',
+        child_runs: [{
+          child_run_id: 'child-1',
+          status: 'planned',
+          profile: 'readonly-analysis',
+          instruction: '核查规则冲突',
+          tools: ['get_story_rules'],
+          material_refs: [],
+          budget_unit: 'model_requests',
+          budget_reserved: 48,
+          budget_used: 0,
+          budget: {
+            unit: 'model_requests',
+            requested: 48,
+            granted: 48,
+            charged: 0,
+            remaining: 48,
+            limited_by_cap: true,
+            finalization_used: false,
+          },
+          result: null,
+        }],
+      }],
+      events: [],
+      last_sequence: 2,
+    }, state);
+
+    state = applyEvents(state, [
+      event(0, 'child_progress', {
+        status: 'running',
+        cursor: 'should-not-overwrite',
+        payload: {
+          child_run_id: 'child-1',
+          tool_call_id: 'call-1',
+          status: 'running',
+          role: '设定校对',
+          model_tier: 'fast',
+          target_scope: '第1-3章',
+          continued_from_child_run_id: 'child-0',
+          charged: 2,
+          granted: 48,
+          current_tool: 'get_story_rules',
+          activity: '正在调用工具 get_story_rules',
+        },
+      }),
+    ]);
+
+    expect(state.lastSequence).toBe(2);
+    expect(state.eventCursor).toBeNull();
+    expect(state.events.map((item) => item.sequence)).toEqual([1, 2]);
+    expect(state.missingFrom).toBeNull();
+
+    const updated = state.turns['turn-1'].childRuns[0];
+    expect(updated.status).toBe('running');
+    expect(updated.budget_used).toBe(2);
+    expect(updated.budget).toEqual({
+      unit: 'model_requests',
+      requested: 48,
+      granted: 48,
+      charged: 2,
+      remaining: 46,
+      limited_by_cap: true,
+      finalization_used: false,
+    });
+    expect(updated.role).toBe('设定校对');
+    expect(updated.model_tier).toBe('fast');
+    expect(updated.target_scope).toBe('第1-3章');
+    expect(updated.continued_from_child_run_id).toBe('child-0');
+    expect(updated.progress).toEqual({
+      charged: 2,
+      granted: 48,
+      current_tool: 'get_story_rules',
+      activity: '正在调用工具 get_story_rules',
+    });
+
+    // A second ephemeral frame with sequence 0 must still apply (not be deduped).
+    state = applyEvents(state, [
+      event(0, 'child_progress', {
+        status: 'running',
+        payload: {
+          child_run_id: 'child-1',
+          status: 'running',
+          charged: 3,
+          granted: 48,
+          activity: '正在汇总结论',
+        },
+      }),
+    ]);
+    expect(state.turns['turn-1'].childRuns[0].budget_used).toBe(3);
+    expect(state.turns['turn-1'].childRuns[0].progress).toEqual({
+      charged: 3,
+      granted: 48,
+      activity: '正在汇总结论',
+    });
+  });
+
+  it('appends an unknown child immediately up to the cap of 12', () => {
+    let state = applyEvents(emptyProjection(), [event(1, 'run_started')]);
+    for (let index = 0; index < 14; index += 1) {
+      state = applyEvents(state, [
+        event(0, 'child_progress', {
+          status: 'running',
+          payload: {
+            child_run_id: `child-${index}`,
+            profile: 'readonly-analysis',
+            instruction: `任务 ${index}`,
+            status: 'running',
+            charged: 1,
+            granted: 12,
+            activity: '正在启动',
+          },
+        }),
+      ]);
+    }
+    expect(state.lastSequence).toBe(1);
+    expect(state.turns['turn-1'].childRuns).toHaveLength(12);
+    expect(state.turns['turn-1'].childRuns[0]).toMatchObject({
+      child_run_id: 'child-0',
+      instruction: '任务 0',
+      status: 'running',
+      budget_used: 1,
+    });
+    expect(state.turns['turn-1'].firstSequence).toBe(1);
+  });
+
+  it('never overwrites a terminal child with a late child_progress frame', () => {
+    const statuses = ['succeeded', 'failed', 'cancelled', 'outcome_unknown'];
+    for (const status of statuses) {
+      let state = reduceTimeline({
+        session: { id: 's1' },
+        turns: [{
+          id: 'turn-1',
+          status: 'running',
+          child_runs: [{
+            child_run_id: 'child-1',
+            status,
+            profile: 'readonly-analysis',
+            instruction: '已结束任务',
+            tools: [],
+            material_refs: [],
+            budget_unit: 'model_requests',
+            budget_reserved: 0,
+            budget_used: 4,
+            result: { findings: '完成', sources: [], truncated: false },
+          }],
+        }],
+        events: [],
+        last_sequence: 5,
+      }, emptyProjection());
+
+      state = applyEvents(state, [
+        event(0, 'child_progress', {
+          status: 'running',
+          payload: {
+            child_run_id: 'child-1',
+            status: 'running',
+            charged: 2,
+            granted: 12,
+            current_tool: 'read_chapter',
+            activity: '迟到的进度',
+          },
+        }),
+      ]);
+
+      const child = state.turns['turn-1'].childRuns[0];
+      expect(child.status).toBe(status);
+      expect(child.budget_used).toBe(4);
+      expect(child.progress).toBeNull();
+    }
+  });
+
+  it('preserves live progress on active snapshot merge and clears it on terminal snapshot or child_result', () => {
+    let state = applyEvents(emptyProjection(), [
+      event(1, 'run_started'),
+      event(0, 'child_progress', {
+        status: 'running',
+        payload: {
+          child_run_id: 'child-1',
+          status: 'running',
+          instruction: '核查第一章',
+          charged: 2,
+          granted: 16,
+          current_tool: 'get_story_rules',
+          activity: '正在调用工具 get_story_rules',
+        },
+      }),
+    ]);
+
+    // Active snapshot without progress field keeps live progress.
+    state = reduceTimeline({
+      session: { id: 's1' },
+      turns: [{
+        id: 'turn-1',
+        status: 'running',
+        child_runs: [{
+          child_run_id: 'child-1',
+          status: 'running',
+          profile: 'readonly-analysis',
+          instruction: '核查第一章',
+          tools: ['get_story_rules'],
+          material_refs: [],
+          budget_unit: 'model_requests',
+          budget_reserved: 16,
+          budget_used: 2,
+          result: null,
+        }],
+      }],
+      events: [],
+      last_sequence: 2,
+    }, state);
+    expect(state.turns['turn-1'].childRuns[0].progress).toEqual({
+      charged: 2,
+      granted: 16,
+      current_tool: 'get_story_rules',
+      activity: '正在调用工具 get_story_rules',
+    });
+
+    // child_result clears live progress immediately.
+    state = applyEvents(state, [
+      event(3, 'child_result', {
+        payload: { child_run_id: 'child-1', status: 'succeeded' },
+      }),
+    ]);
+    expect(state.turns['turn-1'].childRuns[0].progress).toBeNull();
+
+    // Re-seed live progress, then transition via terminal snapshot.
+    state = applyEvents(state, [
+      event(0, 'child_progress', {
+        status: 'running',
+        payload: {
+          child_run_id: 'child-2',
+          status: 'running',
+          instruction: '核查第二章',
+          charged: 1,
+          granted: 8,
+          current_tool: 'read_chapter',
+        },
+      }),
+    ]);
+    state = reduceTimeline({
+      session: { id: 's1' },
+      turns: [{
+        id: 'turn-1',
+        status: 'succeeded',
+        child_runs: [{
+          child_run_id: 'child-2',
+          status: 'succeeded',
+          profile: 'readonly-analysis',
+          instruction: '核查第二章',
+          tools: ['read_chapter'],
+          material_refs: [],
+          budget_unit: 'model_requests',
+          budget_reserved: 0,
+          budget_used: 3,
+          result: { findings: '完成', sources: [], truncated: false },
+        }],
+      }],
+      events: [],
+      last_sequence: 4,
+    }, state);
+    expect(state.turns['turn-1'].childRuns[0].status).toBe('succeeded');
+    expect(state.turns['turn-1'].childRuns[0].progress).toBeNull();
+  });
+});
+
+describe('mergeReplayEvents', () => {
+  it('backfills historical events behind watermark without rewinding cursor or wiping authoritative turns', async () => {
+    const { mergeReplayEvents } = await import('./agentStream');
+    let state = reduceTimeline({
+      session: { id: 's1' },
+      turns: [
+        { id: 't1', status: 'succeeded', prompt: '第一句', assistant_text: '完整回答' },
+      ],
+      events: [],
+      last_sequence: 5,
+      event_epoch: 'epoch-1',
+      event_cursor: 'cursor-5',
+    });
+    // A live SSE event arrives before backfill completes.
+    state = applyEvents(state, [event(6, 'model_started', { turn_id: 't2', cursor: 'cursor-6' })]);
+
+    const merged = mergeReplayEvents(state, [
+      event(1, 'run_queued', { turn_id: 't1', cursor: 'cursor-1' }),
+      event(2, 'run_started', { turn_id: 't1', cursor: 'cursor-2' }),
+      event(3, 'assistant_message_delta', { turn_id: 't1', payload: { text_delta: '局部' } }),
+      event(5, 'run_finished', { turn_id: 't1', cursor: 'cursor-5' }),
+      event(6, 'model_started', { turn_id: 't2', cursor: 'cursor-6' }),
+    ]);
+
+    expect(merged.events.map((item) => item.sequence)).toEqual([1, 2, 3, 5, 6]);
+    expect(merged.lastSequence).toBe(6);
+    expect(merged.eventCursor).toBe('cursor-6');
+    expect(merged.missingFrom).toBeNull();
+    expect(merged.turns.t1.outcome).toBe('succeeded');
+    expect(merged.turns.t1.assistantText).toBe('完整回答');
+    expect(merged.turns.t1.answerFinal).toBe(true);
+    expect(merged.turns.t1.firstSequence).toBe(1);
+  });
+});
+
+describe('Step B subagent lifecycle projections', () => {
+  it('propagates execution_mode from child_progress and preserves it across snapshots', () => {
+    let state = applyEvents(emptyProjection(), [
+      event(1, 'run_started'),
+      event(0, 'child_progress', {
+        status: 'running',
+        payload: {
+          child_run_id: 'child-bg-1',
+          status: 'running',
+          execution_mode: 'background',
+          instruction: '后台核查伏笔',
+          charged: 1,
+          granted: 8,
+        },
+      }),
+    ]);
+
+    expect(state.turns['turn-1'].childRuns[0].execution_mode).toBe('background');
+
+    state = reduceTimeline({
+      session: { id: 's1' },
+      turns: [{
+        id: 'turn-1',
+        status: 'running',
+        child_runs: [{
+          child_run_id: 'child-bg-1',
+          status: 'running',
+          profile: 'readonly-analysis',
+          instruction: '后台核查伏笔',
+          tools: [],
+          material_refs: [],
+          budget_unit: 'model_requests',
+          budget_reserved: 8,
+          budget_used: 1,
+          result: null,
+        }],
+      }],
+      events: [],
+      last_sequence: 2,
+    }, state);
+
+    expect(state.turns['turn-1'].childRuns[0].execution_mode).toBe('background');
+
+    state = applyEvents(state, [
+      event(0, 'child_progress', {
+        status: 'running',
+        payload: {
+          child_run_id: 'child-bg-1',
+          status: 'running',
+          execution_mode: 'sync',
+          charged: 2,
+          granted: 8,
+        },
+      }),
+    ]);
+    expect(state.turns['turn-1'].childRuns[0].execution_mode).toBe('sync');
+  });
+
+  it('projects turn.context for subagent_wakeup turns from timeline rows and run_queued events', () => {
+    const fromTimeline = reduceTimeline({
+      session: { id: 's1' },
+      turns: [{
+        id: 'turn-wake',
+        status: 'succeeded',
+        prompt: '[子代理完成通知]\n结论已整理完毕。',
+        assistant_text: '已收到回报。',
+        context: {
+          trigger: 'subagent_wakeup',
+          child_run_id: 'child-bg-1',
+          child_role: '伏笔核查员',
+          child_status: 'succeeded',
+        },
+      }],
+      events: [],
+      last_sequence: 3,
+    });
+
+    expect(fromTimeline.turns['turn-wake'].context).toEqual({
+      trigger: 'subagent_wakeup',
+      child_run_id: 'child-bg-1',
+      child_role: '伏笔核查员',
+      child_status: 'succeeded',
+    });
+
+    const fromEvent = applyEvents(emptyProjection(), [
+      event(1, 'run_queued', {
+        turn_id: 'turn-wake-2',
+        payload: {
+          prompt: '[子代理完成通知]',
+          context: {
+            trigger: 'subagent_wakeup',
+            child_run_id: 'child-bg-2',
+            child_role: '连续性审校',
+            child_status: 'failed',
+          },
+        },
+      }),
+    ]);
+
+    expect(fromEvent.turns['turn-wake-2'].context).toEqual({
+      trigger: 'subagent_wakeup',
+      child_run_id: 'child-bg-2',
+      child_role: '连续性审校',
+      child_status: 'failed',
+    });
+  });
+
+  it('merges coalesced multi-child subagent_wakeup metadata from flat run_queued payloads and timeline rows', () => {
+    const summaries = [
+      { child_run_id: 'child-a', role: '伏笔核查员', status: 'succeeded', completion: 'complete' },
+      { child_run_id: 'child-b', role: '时间线审校', status: 'failed', completion: 'blocked' },
+    ];
+    const fromEvent = applyEvents(emptyProjection(), [
+      event(1, 'run_queued', {
+        turn_id: 'turn-wake-multi',
+        payload: {
+          prompt: '[子代理批量完成通知]',
+          trigger: 'subagent_wakeup',
+          child_run_id: 'child-a',
+          child_run_ids: ['child-a', 'child-b'],
+          child_count: 2,
+          child_summaries: summaries,
+        },
+      }),
+    ]);
+    expect(fromEvent.turns['turn-wake-multi'].context).toEqual({
+      trigger: 'subagent_wakeup',
+      child_run_id: 'child-a',
+      child_run_ids: ['child-a', 'child-b'],
+      child_count: 2,
+      child_summaries: summaries,
+    });
+
+    const fromTimeline = reduceTimeline({
+      session: { id: 's1' },
+      turns: [{
+        id: 'turn-wake-multi-row',
+        status: 'succeeded',
+        prompt: '[子代理批量完成通知]',
+        assistant_text: '已汇总两项子代理结论。',
+        context: {
+          trigger: 'subagent_wakeup',
+          child_run_ids: ['child-a', 'child-b'],
+          child_count: 2,
+          child_summaries: summaries,
+        },
+      }],
+      events: [],
+      last_sequence: 4,
+    });
+    expect(fromTimeline.turns['turn-wake-multi-row'].context).toEqual({
+      trigger: 'subagent_wakeup',
+      child_run_ids: ['child-a', 'child-b'],
+      child_count: 2,
+      child_summaries: summaries,
+    });
   });
 });

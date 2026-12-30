@@ -30,7 +30,6 @@ logger = logging.getLogger("uvicorn.error")
 ROUTE_FEATURES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("agent.plans", re.compile(r"^/api/projects/[^/]+/agent/plans(?:/|$)")),
     ("agent.child_runs", re.compile(r"^/api/agent/sessions/[^/]+/turns/[^/]+/child-runs(?:/|$)")),
-    ("agent.long_tasks", re.compile(r"^/api/agent/tasks(?:/|$)")),
     ("agent.memory", re.compile(r"^/api/agent/memory(?:/|$)")),
     (
         "retrieval.local_rag",
@@ -52,6 +51,11 @@ TOOL_FEATURES: dict[str, str] = {
     "propose_agent_memory": "agent.memory",
     "forget_agent_memory": "agent.memory",
     "delegate_readonly_analysis": "agent.child_runs",
+    "delegate_staged_task": "agent.child_runs",
+    "continue_child_run": "agent.child_runs",
+    "define_subagent": "agent.child_runs",
+    "send_subagent_message": "agent.child_runs",
+    "manage_subagents": "agent.child_runs",
     "search_story_context": "retrieval.local_rag",
     "preview_story_context": "retrieval.local_rag",
     "search_story": "retrieval.local_rag",

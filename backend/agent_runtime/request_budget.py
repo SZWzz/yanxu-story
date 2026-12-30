@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -14,7 +15,104 @@ from ..agent_core.types import AssistantMessage, StopReason
 from ..agent_context_policy import ContextPolicy, resolve_context_policy
 from ..context_builder import estimate_context_tokens
 
-__all__ = ["BudgetRejectedStream", "RequestBudgetAssessment", "RequestBudgetExceeded", "assess_request_budget", "inspect_request_budget", "request_budget_error_message"]
+__all__ = [
+    "BudgetRejectedStream",
+    "MAX_TOKEN_CALIBRATION_FACTOR",
+    "MIN_CALIBRATION_SAMPLE_TOKENS",
+    "MIN_TOKEN_CALIBRATION_FACTOR",
+    "RequestBudgetAssessment",
+    "RequestBudgetExceeded",
+    "assess_request_budget",
+    "clamp_calibration_factor",
+    "effective_provider_input_tokens",
+    "inspect_request_budget",
+    "request_budget_error_message",
+    "update_token_calibration_factor",
+]
+
+MIN_TOKEN_CALIBRATION_FACTOR = 0.65
+MAX_TOKEN_CALIBRATION_FACTOR = 1.50
+MIN_CALIBRATION_SAMPLE_TOKENS = 500
+
+
+def clamp_calibration_factor(value: float | None) -> float:
+    """Normalize a calibration multiplier into the safe bounded range."""
+    if value is None or isinstance(value, bool):
+        return 1.0
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    if not math.isfinite(numeric) or numeric <= 0.0:
+        return 1.0
+    return max(MIN_TOKEN_CALIBRATION_FACTOR, min(MAX_TOKEN_CALIBRATION_FACTOR, numeric))
+
+
+def update_token_calibration_factor(
+    current_factor: float,
+    *,
+    raw_estimated_tokens: int,
+    provider_input_tokens: int | None,
+    has_previous_sample: bool = False,
+) -> tuple[float, bool]:
+    """Update the per-run estimator multiplier from one provider input count."""
+    safe_current = clamp_calibration_factor(current_factor)
+    if (
+        isinstance(provider_input_tokens, bool)
+        or not isinstance(provider_input_tokens, int)
+        or provider_input_tokens <= 0
+        or isinstance(raw_estimated_tokens, bool)
+        or not isinstance(raw_estimated_tokens, int)
+        or raw_estimated_tokens < MIN_CALIBRATION_SAMPLE_TOKENS
+    ):
+        return safe_current, False
+    observed = clamp_calibration_factor(provider_input_tokens / raw_estimated_tokens)
+    if has_previous_sample:
+        blended = 0.5 * safe_current + 0.5 * observed
+    else:
+        blended = 0.3 * 1.0 + 0.7 * observed
+    return round(clamp_calibration_factor(blended), 4), True
+
+
+def effective_provider_input_tokens(
+    usage: Any,
+    *,
+    provider: str = "",
+    api: str = "",
+) -> int | None:
+    """Return total prompt tokens billed by the provider without double-counting cache hits.
+
+    OpenAI Chat Completions / Responses include ``cached_tokens`` inside
+    ``prompt_tokens`` / ``input_tokens``, whereas Anthropic Messages reports
+    only uncached tokens in ``input_tokens`` alongside separate
+    ``cache_read_input_tokens`` and ``cache_creation_input_tokens`` fields.
+    """
+    if usage is None:
+        return None
+
+    def _nonneg_int(attr: str) -> int | None:
+        value = getattr(usage, attr, None)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+        return None
+
+    raw_input = _nonneg_int("input")
+    cache_read = _nonneg_int("cache_read")
+    cache_write = _nonneg_int("cache_write")
+
+    api_norm = str(api or "").strip().lower()
+    provider_norm = str(provider or "").strip().lower()
+    is_anthropic = (
+        api_norm == "anthropic-messages"
+        or "anthropic" in api_norm
+        or "anthropic" in provider_norm
+        or cache_write is not None
+    )
+    if is_anthropic:
+        if raw_input is None and cache_read is None and cache_write is None:
+            return None
+        return (raw_input or 0) + (cache_read or 0) + (cache_write or 0)
+    return raw_input
 
 
 _MESSAGE_WEIGHT_CACHE_LIMIT = 4096
@@ -220,6 +318,7 @@ def inspect_request_budget(
     *,
     context_window: int | None,
     context_policy: ContextPolicy | None = None,
+    calibration_factor: float = 1.0,
 ) -> dict[str, Any]:
     """Estimate the complete input payload, output reserve, and protocol margin.
 
@@ -231,7 +330,12 @@ def inspect_request_budget(
     window = int(context_window or 0)
     output_fields = ("max_tokens", "max_completion_tokens", "max_output_tokens")
     input_payload = {key: value for key, value in payload.items() if key not in output_fields}
-    input_tokens, fingerprint = _estimate_payload_tokens(input_payload)
+    raw_input_tokens, fingerprint = _estimate_payload_tokens(input_payload)
+    factor = clamp_calibration_factor(calibration_factor)
+    if factor != 1.0 and raw_input_tokens > 0:
+        input_tokens = max(1, int(math.ceil(raw_input_tokens * factor)))
+    else:
+        input_tokens = raw_input_tokens
     raw_messages = input_payload.get("messages")
     if not isinstance(raw_messages, list):
         raw_messages = input_payload.get("input")
@@ -276,13 +380,14 @@ def inspect_request_budget(
     output_reserve = policy.reserve_tokens
     safety_reserve = policy.safety_tokens if window > 0 else 0
     estimated_total = input_tokens + output_reserve + safety_reserve
-    return {
+    report: dict[str, Any] = {
         "fit": estimated_total <= window if window > 0 else None,
         "estimated": True,
         "measurement_source": "local_payload_counter",
         "measurement_algorithm": "context_token_estimator_v1",
         "context_window": window or None,
         "estimated_input_tokens": input_tokens,
+        "raw_estimated_input_tokens": raw_input_tokens,
         # Shape-only diagnostics make it possible to tell whether prior turns
         # survived history bounding without persisting prompt/tool contents.
         "input_message_count": message_count,
@@ -293,6 +398,9 @@ def inspect_request_budget(
         "estimated_total": estimated_total,
         "payload_fingerprint": fingerprint,
     }
+    if factor != 1.0:
+        report["calibration_factor"] = factor
+    return report
 
 
 def request_budget_error_message(report: Mapping[str, Any]) -> str:

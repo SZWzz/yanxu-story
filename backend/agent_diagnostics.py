@@ -360,8 +360,10 @@ class AgentDiagnosticsService:
                 cancellation_state = "converged_before_start"
             else:
                 cancellation_state = "not_requested"
-            recovered = str(row["error_code"] or "") == "service_restarted"
-            recovery_count += int(recovered)
+            error_code = str(row["error_code"] or "")
+            recovered_after_restart = error_code == "service_restarted"
+            recovered_after_lease_expiry = error_code == "lease_expired"
+            recovery_count += int(recovered_after_restart or recovered_after_lease_expiry)
             timing_anomaly = any(
                 (
                     queue_anomaly,
@@ -392,7 +394,8 @@ class AgentDiagnosticsService:
                         "state": cancellation_state,
                         "convergence_ms": None if cancel_anomaly else cancellation_ms,
                     },
-                    "recovered_after_restart": recovered,
+                    "recovered_after_restart": recovered_after_restart,
+                    "recovered_after_lease_expiry": recovered_after_lease_expiry,
                     "usage": _usage_summary(row["usage_json"], status=status),
                     "milestones": attempt_events,
                     "operations": operations_by_attempt.get(attempt_id, []),

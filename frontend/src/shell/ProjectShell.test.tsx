@@ -15,7 +15,7 @@ import { useTreeStore } from '../state/tree';
 import { readDocument } from '../services/documents';
 import type { AppConfig } from '../services/config';
 import { fetchReadiness } from '../features/onboarding/service';
-import { fetchPendingProposals } from '../services/version';
+import { fetchPendingCanonProposals, fetchPendingProposals } from '../services/version';
 import { fetchBlueprintCurrent, fetchBlueprintDraft } from '../features/blueprint/services';
 import { fetchSimulationRoom, fetchSimulationRooms, fetchSimulationEvents } from '../services/simulations';
 import {
@@ -159,6 +159,21 @@ vi.mock('../features/delivery/DeliveryPanel', () => ({
 
 // 蓝图工作区在 shell 里是真组件：读取走服务层，测试里桩掉（B06）。
 vi.mock('../features/blueprint/services', () => ({
+  fetchChapterSettlement: vi.fn(async () => ({
+    kind: 'ok',
+    value: {
+      project_id: 'alpha',
+      chapter_id: 'ch_1',
+      effective_settlement: null,
+      latest_settlement: null,
+      history: [],
+    },
+  })),
+  runChapterSettlement: vi.fn(),
+  saveAuthorSettlement: vi.fn(),
+  fetchLatestSeamReview: vi.fn(async () => ({ kind: 'ok', value: { seam_review: null } })),
+  runChapterSeamReview: vi.fn(),
+  waiveSeamFinding: vi.fn(),
   fetchBlueprintCurrent: vi.fn(async () => ({
     kind: 'ok',
     value: {
@@ -963,7 +978,7 @@ describe('ProjectShell', () => {
     expect(useLayoutStore.getState().dockOpen).toBe(false);
   });
 
-  it('keeps the unsent composer text while switching the active multi-target task', async () => {
+  it('keeps the unsent composer text while opening and closing the team collaboration popover', async () => {
     renderShell({
       tasks: [{ id: 's1', title: '继续写作', updatedAtLabel: '刚刚' }],
       selectedTaskId: 's1',
@@ -971,15 +986,52 @@ describe('ProjectShell', () => {
 
     const composer = await screen.findByLabelText('创作要求');
     fireEvent.change(composer, { target: { value: '还没提交的段落线索' } });
-    // 「多目标任务」收进了页头的「更多」菜单（Figma 101/102 页头只有 文稿 与 ⋯）。
-    fireEvent.click(screen.getByRole('button', { name: '更多' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '多目标任务' }));
-    const selector = await screen.findByRole('combobox', { name: '选择多目标任务' });
-    await waitFor(() => expect(selector.querySelectorAll('option')).toHaveLength(2));
-    fireEvent.change(selector, { target: { value: 'long-2' } });
+    const trigger = screen.getByRole('button', { name: /智能体团队协作/ });
+    expect(trigger.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(trigger);
+    const popover = await screen.findByTestId('team-collaboration-panel');
+    expect(popover.getAttribute('role')).toBe('dialog');
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    // Popover is anchored in the header bar, not inside the reading column.
+    expect(popover.closest('header')).not.toBeNull();
+
+    // Closing via Escape returns focus to the trigger button.
+    fireEvent.keyDown(popover, { key: 'Escape' });
+    expect(screen.queryByTestId('team-collaboration-panel')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // Clicking outside closes the popover.
+    fireEvent.click(trigger);
+    await screen.findByTestId('team-collaboration-panel');
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByTestId('team-collaboration-panel')).toBeNull();
 
     expect((composer as HTMLTextAreaElement).value).toBe('还没提交的段落线索');
     expect(useAgentStore.getState().drafts.s1).toBe('还没提交的段落线索');
+  });
+
+  it('closes the team collaboration popover when opening the more menu and vice versa', async () => {
+    renderShell({
+      tasks: [{ id: 's1', title: '继续写作', updatedAtLabel: '刚刚' }],
+      selectedTaskId: 's1',
+    });
+
+    await screen.findByLabelText('创作要求');
+    const teamTrigger = screen.getByRole('button', { name: /智能体团队协作/ });
+    const moreTrigger = screen.getByRole('button', { name: '更多' });
+
+    fireEvent.click(teamTrigger);
+    expect(await screen.findByTestId('team-collaboration-panel')).toBeTruthy();
+
+    fireEvent.click(moreTrigger);
+    expect(screen.queryByTestId('team-collaboration-panel')).toBeNull();
+    expect(screen.getByRole('menu', { name: '更多' })).toBeTruthy();
+
+    fireEvent.click(teamTrigger);
+    expect(screen.queryByRole('menu', { name: '更多' })).toBeNull();
+    expect(await screen.findByTestId('team-collaboration-panel')).toBeTruthy();
   });
 
   it('shows exactly one face in single-pane mode', () => {
@@ -1215,6 +1267,74 @@ describe('controlled inline app links', () => {
     await screen.findByTestId('version-workspace');
     expect(screen.getAllByTestId('version-workspace')).toHaveLength(1);
     expect(screen.queryByTestId('docked-version')).toBeNull();
+  });
+
+  it('opens a deterministic proposal link chip from chat in the right dock without hiding the conversation', async () => {
+    vi.mocked(fetchPendingProposals).mockResolvedValue({
+      kind: 'ok',
+      proposals: [pending('bp-1', '第一版全书蓝图')],
+    } as never);
+    vi.mocked(fetchPendingCanonProposals).mockResolvedValue({
+      kind: 'ok',
+      proposals: [{
+        id: 'canon-1',
+        kind: 'entity_create',
+        status: 'pending',
+        source_revision: 'r1',
+        created_at: '2026-12-20T00:00:00Z',
+        updated_at: '2026-12-20T00:00:00Z',
+        operation_id: 's1:turn:call',
+        affected: { entity_name: '顾宁' },
+        after: { name: '顾宁', summary: '新设定' },
+        payload: {},
+      }],
+    } as never);
+    renderShell({ tasks: [task('s1', '下午好')], selectedTaskId: 's1' });
+    await screen.findByLabelText('创作要求');
+
+    act(() => {
+      const store = useAgentStore.getState();
+      store.ingestEvent('s1', {
+        sequence: 1, type: 'run_started', turn_id: 't1', payload: { prompt: '新增设定' },
+      });
+      store.ingestEvent('s1', {
+        sequence: 2, type: 'tool_requested', turn_id: 't1', payload: { tool_name: 'stage_entity_change', tool_call_id: 'c1', args: {} },
+      });
+      store.ingestEvent('s1', {
+        sequence: 3,
+        type: 'tool_finished',
+        turn_id: 't1',
+        status: 'succeeded',
+        payload: {
+          tool_name: 'stage_entity_change',
+          tool_call_id: 'c1',
+          outcome: 'success',
+          result: {
+            proposal_id: 'canon-1',
+            affected: { entity_name: '顾宁' },
+            link: 'yanxu://version/proposals?proposal=canon-1',
+          },
+        },
+      });
+      store.ingestEvent('s1', {
+        sequence: 4, type: 'assistant_message_delta', turn_id: 't1', payload: { text_delta: '已完成暂存。' },
+      });
+      store.ingestEvent('s1', {
+        sequence: 5, type: 'run_finished', turn_id: 't1', status: 'succeeded', payload: {},
+      });
+    });
+
+    const bar = await screen.findByTestId('turn-proposal-links');
+    fireEvent.click(within(bar).getByRole('button', { name: /顾宁/ }));
+
+    await waitFor(() => expect(screen.getByTestId('docked-version')).toBeTruthy());
+    expect(screen.getByLabelText('创作要求')).toBeTruthy();
+    expect(screen.queryByTestId('version-pane')).toBeNull();
+    await waitFor(() => {
+      const canonRow = screen.getByTestId('version-canon-proposal-row');
+      expect(canonRow.getAttribute('aria-selected')).toBe('true');
+    });
+    expect(screen.getByTestId('version-canon-proposal-detail')).toBeTruthy();
   });
 
   it('switches to a linked conversation and reports a missing one without moving', async () => {
@@ -1986,10 +2106,11 @@ describe('ProjectShell right workspace control', () => {
     expect(screen.getByRole('tab', { name: '开始' }).getAttribute('aria-selected')).toBe('true');
   });
 
-  it('opens the document dock on demand from the header while keeping the inspector in More', async () => {
+  it('opens the document dock on demand from the header while keeping memory inspector in More', async () => {
     renderShell({ tasks: [], selectedTaskId: null });
     fireEvent.click(screen.getByRole('button', { name: '更多' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '多目标任务' }));
+    expect(screen.queryByRole('menuitem', { name: '多目标任务' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: '项目故事记忆' }));
     expect(await screen.findByTestId('agent-inspector-rail')).toBeTruthy();
     // Opening documents replaces the competing inspector; it does not stack both rails.
     fireEvent.click(screen.getByRole('button', { name: '打开文稿' }));
@@ -2005,7 +2126,7 @@ describe('ProjectShell inspector and document dock exclusivity', () => {
   it('keeps inspectors only in More, swaps the real dock instead of stacking right columns, and preserves inspector draft when leaving', async () => {
     renderShell({ tasks: [], selectedTaskId: null });
     fireEvent.click(screen.getByRole('button', { name: '更多' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '多目标任务' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '项目故事记忆' }));
     expect(await screen.findByTestId('agent-inspector-rail')).toBeTruthy();
     expect(screen.queryByRole('region', { name: '文稿工作区' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '打开文稿' }));
@@ -2014,7 +2135,7 @@ describe('ProjectShell inspector and document dock exclusivity', () => {
     expect(useLayoutStore.getState().dockOpen).toBe(true);
     // Returning to an inspector closes the competing dock first, never showing both.
     fireEvent.click(screen.getByRole('button', { name: '更多' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '多目标任务' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '项目故事记忆' }));
     expect(await screen.findByTestId('agent-inspector-rail')).toBeTruthy();
     expect(screen.queryByRole('region', { name: '文稿工作区' })).toBeNull();
     expect(useLayoutStore.getState().dockOpen).toBe(false);

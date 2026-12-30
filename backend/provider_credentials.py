@@ -489,7 +489,7 @@ def _provider_profiles_from_payload(payload: Mapping[str, Any]) -> dict[str, dic
             "base_url": str(raw_profile.get("base_url") or "").strip(),
             "model": str(raw_profile.get("model") or "").strip(),
             "endpoint_kind": normalize_endpoint_kind(raw_profile.get("endpoint_kind"), fallback=""),
-            "timeout_seconds": float(raw_profile.get("timeout_seconds") or 30),
+            "timeout_seconds": float(raw_profile.get("timeout_seconds") or 120),
             "context_window": _positive_profile_int(raw_profile.get("context_window")),
             "max_output_tokens": _positive_profile_int(raw_profile.get("max_output_tokens")),
             "context_window_source": str(raw_profile.get("context_window_source") or "").strip(),
@@ -514,11 +514,11 @@ def _normalize_reasoning_effort(value: Any) -> str:
 
 def _normalize_provider_profile(profile: Mapping[str, Any]) -> dict[str, Any]:
     try:
-        timeout_seconds = float(profile.get("timeout_seconds") or 30)
+        timeout_seconds = float(profile.get("timeout_seconds") or 120)
     except (TypeError, ValueError) as exc:
         raise ValueError("timeout_seconds must be a number") from exc
-    if not 1 <= timeout_seconds <= 120:
-        raise ValueError("timeout_seconds must be between 1 and 120")
+    if not 1 <= timeout_seconds <= 300:
+        raise ValueError("timeout_seconds must be between 1 and 300")
     return {
         "base_url": str(profile.get("base_url") or "").strip().rstrip("/"),
         "model": str(profile.get("model") or "").strip(),

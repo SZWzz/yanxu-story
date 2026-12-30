@@ -9,8 +9,11 @@ import {
   fetchSessionPage,
   fetchMessageSubmission,
   fetchTimeline,
+  replayTimelineEvents,
   patchSession,
   retryTurn,
+  regenerateTurn,
+  resolveInteraction,
   retryMessageSubmission,
   sendMessage,
   setAuthorizationMode,
@@ -24,6 +27,7 @@ vi.mock('../services/agent', () => ({
   cancelMessageSubmission: vi.fn(),
   retryMessageSubmission: vi.fn(),
   fetchTimeline: vi.fn(),
+  replayTimelineEvents: vi.fn(),
   createSession: vi.fn(),
   generateAgentSessionTitle: vi.fn(() => Promise.resolve({ kind: 'failed', detail: 'disabled' })),
   patchSession: vi.fn(),
@@ -32,6 +36,7 @@ vi.mock('../services/agent', () => ({
   sendMessage: vi.fn(),
   cancelTurn: vi.fn(),
   retryTurn: vi.fn(),
+  regenerateTurn: vi.fn(),
   resolveInteraction: vi.fn(),
   streamAgentEvents: vi.fn(),
 }));
@@ -174,6 +179,169 @@ describe('session detail and stream state', () => {
     expect(stream?.projection.lastSequence).toBe(1);
   });
 
+  it('aborts the previous session open request when switching sessions rapidly', async () => {
+    let firstSignal: AbortSignal | undefined;
+    let resolveFirst: (value: unknown) => void = () => {};
+    vi.mocked(fetchTimeline)
+      .mockImplementationOnce((_projectId, _sessionId, _after, signal) => {
+        firstSignal = signal;
+        return new Promise((resolve) => { resolveFirst = resolve; }) as never;
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        timeline: {
+          session: session('s2'),
+          turns: [{ id: 't2', status: 'succeeded', prompt: 's2', assistant_text: 'ok2' }],
+          events: [],
+          last_sequence: 5,
+          has_more: false,
+          event_epoch: 'epoch-2',
+          event_cursor: 'cursor-5',
+        },
+      });
+
+    const p1 = useAgentStore.getState().openSession('alpha', 's1');
+    const p2 = useAgentStore.getState().openSession('alpha', 's2');
+    expect(firstSignal?.aborted).toBe(true);
+
+    await p2;
+    resolveFirst({
+      kind: 'ok',
+      timeline: {
+        session: session('s1'),
+        turns: [{ id: 't1', status: 'succeeded', prompt: 'stale', assistant_text: 'stale' }],
+        events: [],
+        last_sequence: 99,
+        has_more: false,
+      },
+    });
+    await p1;
+
+    expect(useAgentStore.getState().activeSessionId).toBe('s2');
+    expect(useAgentStore.getState().streams.s2?.projection.lastSequence).toBe(5);
+    expect(useAgentStore.getState().streams.s1?.projection.lastSequence ?? 0).toBe(0);
+  });
+
+  it('uses incremental after cursor when switching back to a cached session, while refreshSession forces full recovery', async () => {
+    vi.mocked(fetchTimeline)
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        timeline: {
+          session: session('s1'),
+          turns: [{ id: 't1', status: 'succeeded', prompt: 'hi', assistant_text: 'hello' }],
+          events: [{ sequence: 1, type: 'run_finished', turn_id: 't1', payload: {} }],
+          last_sequence: 10,
+          has_more: false,
+          event_epoch: 'epoch-1',
+          event_cursor: 'cursor-10',
+        },
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        timeline: {
+          session: session('s2'),
+          turns: [],
+          events: [],
+          last_sequence: 3,
+          has_more: false,
+          event_epoch: 'epoch-2',
+          event_cursor: 'cursor-3',
+        },
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        timeline: {
+          events: [{ sequence: 11, type: 'model_started', turn_id: 't1', payload: {} }],
+          last_sequence: 11,
+          has_more: false,
+        },
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        timeline: {
+          session: session('s1'),
+          turns: [{ id: 't1', status: 'succeeded', prompt: 'hi', assistant_text: 'hello-fresh' }],
+          events: [],
+          last_sequence: 12,
+          has_more: false,
+          event_epoch: 'epoch-1',
+          event_cursor: 'cursor-12',
+        },
+      });
+
+    await useAgentStore.getState().openSession('alpha', 's1');
+    await useAgentStore.getState().openSession('alpha', 's2');
+    await useAgentStore.getState().openSession('alpha', 's1');
+
+    const calls = vi.mocked(fetchTimeline).mock.calls;
+    expect(calls[0][2]).toBeUndefined();
+    expect(calls[1][2]).toBeUndefined();
+    expect(calls[2][2]).toBe(10);
+    expect(useAgentStore.getState().streams.s1?.projection.lastSequence).toBe(11);
+    expect(useAgentStore.getState().streams.s1?.projection.turns.t1.assistantText).toBe('hello');
+
+    await useAgentStore.getState().refreshSession('alpha', 's1');
+    expect(calls[3][2]).toBeUndefined();
+    expect(useAgentStore.getState().streams.s1?.projection.turns.t1.assistantText).toBe('hello-fresh');
+    expect(useAgentStore.getState().streams.s1?.projection.lastSequence).toBe(12);
+  });
+
+  it('renders recovery snapshot immediately before background replay completes and aborts replay on switch', async () => {
+    let replaySignal: AbortSignal | undefined;
+    let replayOnPage: ((events: AgentEventPayload[]) => void) | undefined;
+    let resolveReplay: (value: unknown) => void = () => {};
+
+    vi.mocked(fetchTimeline).mockImplementationOnce(async (_projectId, _sessionId, _after, _signal, options) => {
+      const snapshot = {
+        session: session('s1'),
+        turns: [{ id: 't1', status: 'succeeded', prompt: '写一段', assistant_text: '完整回答' }],
+        events: [],
+        last_sequence: 5,
+        has_more: false,
+        replay_from_sequence: 0,
+        earliest_replayable_sequence: 1,
+        event_protocol_version: 1,
+        event_epoch: 'epoch-1',
+        event_cursor: 'cursor-5',
+        event_watermark: 5,
+      };
+      options?.onSnapshot?.(snapshot);
+      return { kind: 'ok', timeline: snapshot };
+    });
+    vi.mocked(replayTimelineEvents).mockImplementationOnce((_projectId, _sessionId, opts) => {
+      replaySignal = opts.signal;
+      replayOnPage = opts.onPage;
+      return new Promise((resolve) => { resolveReplay = resolve; }) as never;
+    });
+
+    // openSession resolves immediately with authoritative turns, while replay is still in flight.
+    await useAgentStore.getState().openSession('alpha', 's1');
+    const afterSnapshot = useAgentStore.getState().streams.s1!.projection;
+    expect(afterSnapshot.turns.t1.assistantText).toBe('完整回答');
+    expect(afterSnapshot.lastSequence).toBe(5);
+    expect(afterSnapshot.events).toHaveLength(0);
+    expect(replaySignal?.aborted).toBe(false);
+
+    // Background page arrives incrementally without wiping the authoritative turn.
+    replayOnPage?.([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: {} },
+      { sequence: 2, type: 'model_started', turn_id: 't1', payload: {} },
+    ]);
+    const midReplay = useAgentStore.getState().streams.s1!.projection;
+    expect(midReplay.events.map((e) => e.sequence)).toEqual([1, 2]);
+    expect(midReplay.turns.t1.assistantText).toBe('完整回答');
+    expect(midReplay.turns.t1.outcome).toBe('succeeded');
+    expect(midReplay.lastSequence).toBe(5);
+
+    // Switching sessions immediately aborts the in-flight replay and drops late pages.
+    await useAgentStore.getState().openSession('alpha', 's2');
+    expect(replaySignal?.aborted).toBe(true);
+    replayOnPage?.([{ sequence: 3, type: 'model_started', turn_id: 't1', payload: {} }]);
+    resolveReplay({ kind: 'aborted', events: [], historyTruncated: true, lastSequence: 2 });
+    await Promise.resolve();
+    expect(useAgentStore.getState().streams.s1!.projection.events.map((e) => e.sequence)).toEqual([1, 2]);
+  });
+
   it('records the stream lifecycle so the UI can be truthful about liveness', () => {
     useAgentStore.getState().setStreamStatus('s1', 'live');
     expect(useAgentStore.getState().streams.s1?.status).toBe('live');
@@ -218,26 +386,6 @@ describe('composer and turn actions', () => {
       expect.objectContaining({ sessionId: 's1', content: '写一段开头' }),
     );
     expect(useAgentStore.getState().drafts.s1).toBe('');
-  });
-
-  it('submits the selected batch item with the message and clears that binding after acceptance', async () => {
-    vi.mocked(sendMessage).mockResolvedValueOnce({
-      kind: 'accepted',
-      created: true,
-      session: session('s1'),
-      turn: { id: 't-batch', session_id: 's1', status: 'queued' },
-    });
-    useAgentStore.getState().setTaskBinding({
-      taskId: 'task-1', batchId: 'batch-1', itemId: 'item-1', label: '第一章',
-    });
-    useAgentStore.getState().setDraft('s1', '检查第一章的伏笔');
-
-    expect(await useAgentStore.getState().submit('alpha', 's1')).toBe('accepted');
-    expect(sendMessage).toHaveBeenCalledWith('alpha', expect.objectContaining({
-      sessionId: 's1',
-      taskBinding: { taskId: 'task-1', batchId: 'batch-1', itemId: 'item-1', label: '第一章' },
-    }));
-    expect(useAgentStore.getState().taskBinding).toBeNull();
   });
 
   it('puts the author’s own message in the transcript as soon as the turn is accepted', async () => {
@@ -708,5 +856,47 @@ describe('composer prefill requests', () => {
     });
     useAgentStore.getState().clearComposerRequest();
     expect(useAgentStore.getState().composerRequest).toBeNull();
+  });
+});
+
+describe('generation guards on in-flight mutations (#24a)', () => {
+  it('ignores stale submit, cancel, interaction, retry, and regenerate responses after project switch', async () => {
+    let resolveSend!: (value: unknown) => void;
+    let resolveCancel!: (value: unknown) => void;
+    let resolveInteract!: (value: unknown) => void;
+    let resolveRetry!: (value: unknown) => void;
+    let resolveRegen!: (value: unknown) => void;
+
+    vi.mocked(sendMessage).mockImplementationOnce(() => new Promise((r) => { resolveSend = r; }) as never);
+    vi.mocked(cancelTurn).mockImplementationOnce(() => new Promise((r) => { resolveCancel = r; }) as never);
+    vi.mocked(resolveInteraction).mockImplementationOnce(() => new Promise((r) => { resolveInteract = r; }) as never);
+    vi.mocked(retryTurn).mockImplementationOnce(() => new Promise((r) => { resolveRetry = r; }) as never);
+    vi.mocked(regenerateTurn).mockImplementationOnce(() => new Promise((r) => { resolveRegen = r; }) as never);
+
+    useAgentStore.setState({ projectId: 'alpha' });
+    useAgentStore.getState().setDraft('s1', '老项目草稿');
+    const submitP = useAgentStore.getState().submit('alpha', 's1');
+    const cancelP = useAgentStore.getState().requestCancel('alpha', 's1', 't1');
+    const interactP = useAgentStore.getState().requestInteraction('alpha', 's1', 't1', {
+      interactionId: 'i1',
+      toolCallId: 'c1',
+      decision: 'approve',
+    });
+    const retryP = useAgentStore.getState().requestRetry('alpha', 's1', 't1');
+    const regenP = useAgentStore.getState().requestRegenerate('alpha', 's1', 't1');
+
+    // Switch project (bumps generation and clears state).
+    useAgentStore.getState().forgetProject('alpha');
+    useAgentStore.setState({ projectId: 'beta', detail: 'new-project-detail' });
+
+    resolveSend({ kind: 'failed', detail: 'old-submit-error' });
+    resolveCancel({ kind: 'failed', detail: 'old-cancel-error' });
+    resolveInteract({ kind: 'failed', detail: 'old-interaction-error' });
+    resolveRetry({ kind: 'failed', detail: 'old-retry-error' });
+    resolveRegen({ kind: 'failed', detail: 'old-regen-error' });
+
+    await Promise.all([submitP, cancelP, interactP, retryP, regenP]);
+    expect(useAgentStore.getState().detail).toBe('new-project-detail');
+    expect(useAgentStore.getState().projectId).toBe('beta');
   });
 });

@@ -33,10 +33,11 @@ MAX_DISCOVERY_COUNTER = 1000
 # ceiling keeps capability discovery from silently starving the conversation;
 # it is a bounded resource check (TA02 `capacity_limit`), not a call quota, and
 # the pre-dispatch request-budget check stays the hard stop. The full deployment
-# face now exceeds the old 24k ceiling after the Skill store tools, which made
-# routing-off batches silently drop goal/install declarations; keep headroom
-# above the real catalogue while still bounding the no-window case.
-MAX_DECLARATION_TOKENS = 30_000
+# face exceeded the old 30k ceiling after adding subagent lifecycle and
+# continuity tools, which made routing-off batches silently drop skill-write
+# declarations; keep headroom above the real catalogue while still bounding the
+# no-window case.
+MAX_DECLARATION_TOKENS = 34_000
 # TA04/§7: the deployment-policy discovery surface introduced by TA02. Manifests
 # written before this version decode as "profile-gated-v0" and keep that value,
 # so a resumed old turn is never silently widened into the new policy.
@@ -615,7 +616,7 @@ def build_tool_exposure_manifest(
     *,
     decision: RoutingDecision,
     definitions: Sequence[ToolDefinition],
-    tool_specs: Sequence[ToolSpec],
+    tool_specs: Sequence[ToolSpec] | None = None,
     routing_mode: str,
     project_id: str,
     session_id: str,
@@ -713,33 +714,46 @@ def build_tool_exposure_manifest(
 def tool_exposure_fingerprints(
     *,
     definitions: Sequence[ToolDefinition],
-    tool_specs: Sequence[ToolSpec],
+    tool_specs: Sequence[ToolSpec] | None,
     selected_tool_names: Sequence[str],
+    cached_contract_fingerprint: str | None = None,
 ) -> tuple[str, str, int, int]:
     """Return declaration and execution-contract fingerprints for an exact subset."""
     selected = set(selected_tool_names)
-    spec_names = {tool.name for tool in tool_specs}
     definition_by_name = {item.name: item for item in definitions}
-    if spec_names != selected or not selected <= set(definition_by_name):
+    if not selected <= set(definition_by_name):
         raise ValueError("tool definitions, projected specs, and selected names must match exactly")
-    declarations = [_tool_declaration_record(tool) for tool in sorted(tool_specs, key=lambda item: item.name)]
+    if tool_specs is None:
+        declarations = [
+            _tool_declaration_record_from_definition(definition_by_name[name])
+            for name in sorted(selected)
+        ]
+    else:
+        spec_names = {tool.name for tool in tool_specs}
+        if spec_names != selected:
+            raise ValueError("tool definitions, projected specs, and selected names must match exactly")
+        declarations = [_tool_declaration_record(tool) for tool in sorted(tool_specs, key=lambda item: item.name)]
     declaration_bytes = _canonical(declarations)
-    contracts = [
-        {
-            "name": name,
-            "access": definition_by_name[name].access,
-            "requires_approval": definition_by_name[name].requires_approval,
-            "sequential": definition_by_name[name].sequential,
-            "risk_level": definition_by_name[name].risk_level,
-            "legacy": definition_by_name[name].legacy,
-            "auto_commit_on_approval": definition_by_name[name].auto_commit_on_approval,
-            "side_effects": list(definition_by_name[name].side_effects),
-        }
-        for name in sorted(set(selected_tool_names))
-    ]
+    if cached_contract_fingerprint is not None:
+        contract_fp = cached_contract_fingerprint
+    else:
+        contracts = [
+            {
+                "name": name,
+                "access": definition_by_name[name].access,
+                "requires_approval": definition_by_name[name].requires_approval,
+                "sequential": definition_by_name[name].sequential,
+                "risk_level": definition_by_name[name].risk_level,
+                "legacy": definition_by_name[name].legacy,
+                "auto_commit_on_approval": definition_by_name[name].auto_commit_on_approval,
+                "side_effects": list(definition_by_name[name].side_effects),
+            }
+            for name in sorted(selected)
+        ]
+        contract_fp = hashlib.sha256(_canonical(contracts)).hexdigest()
     return (
         hashlib.sha256(declaration_bytes).hexdigest(),
-        hashlib.sha256(_canonical(contracts)).hexdigest(),
+        contract_fp,
         len(declaration_bytes),
         (len(declaration_bytes) + 3) // 4,
     )

@@ -797,12 +797,14 @@ def _ensure_settings_table(store: Any) -> None:
                 provider TEXT NOT NULL DEFAULT 'offline',
                 base_url TEXT NOT NULL DEFAULT '',
                 model TEXT NOT NULL DEFAULT '',
-                timeout_seconds REAL NOT NULL DEFAULT 30,
+                timeout_seconds REAL NOT NULL DEFAULT 120,
                 context_window INTEGER,
                 max_output_tokens INTEGER,
                 context_window_source TEXT NOT NULL DEFAULT '',
                 context_window_updated_at TEXT NOT NULL DEFAULT '',
                 reasoning_effort TEXT NOT NULL DEFAULT 'none',
+                subagent_fast_provider TEXT NOT NULL DEFAULT '',
+                subagent_fast_model TEXT NOT NULL DEFAULT '',
                 context_policy_options_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL
             )
@@ -818,6 +820,8 @@ def _ensure_settings_table(store: Any) -> None:
             "context_window_source": "ALTER TABLE story_model_settings ADD COLUMN context_window_source TEXT NOT NULL DEFAULT ''",
             "context_window_updated_at": "ALTER TABLE story_model_settings ADD COLUMN context_window_updated_at TEXT NOT NULL DEFAULT ''",
             "reasoning_effort": "ALTER TABLE story_model_settings ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'none'",
+            "subagent_fast_provider": "ALTER TABLE story_model_settings ADD COLUMN subagent_fast_provider TEXT NOT NULL DEFAULT ''",
+            "subagent_fast_model": "ALTER TABLE story_model_settings ADD COLUMN subagent_fast_model TEXT NOT NULL DEFAULT ''",
             "context_policy_options_json": "ALTER TABLE story_model_settings ADD COLUMN context_policy_options_json TEXT NOT NULL DEFAULT '{}'",
         }
         for column, statement in migrations.items():
@@ -875,12 +879,14 @@ def _settings_values(store: Any) -> dict[str, Any]:
         "provider": os.getenv("STORYIDE_PROVIDER", "offline").strip() or "offline",
         "base_url": os.getenv("STORYIDE_BASE_URL", "").strip(),
         "model": os.getenv("STORYIDE_MODEL", "").strip(),
-        "timeout_seconds": 30.0,
+        "timeout_seconds": 120.0,
         "context_window": None,
         "max_output_tokens": None,
         "context_window_source": "",
         "context_window_updated_at": "",
         "reasoning_effort": "none",
+        "subagent_fast_provider": "",
+        "subagent_fast_model": "",
         "context_policy_options_json": "{}",
         "endpoint_kind": "",
         }
@@ -1048,6 +1054,8 @@ def _public_settings(
             provider,
             str(values.get("model") or ""),
         ),
+        "subagent_fast_provider": str(values.get("subagent_fast_provider") or "").strip(),
+        "subagent_fast_model": str(values.get("subagent_fast_model") or "").strip(),
         "effective_input_tokens": effective_input_tokens,
         "effective_output_tokens": effective_output_tokens,
         "effective_input_chars": effective_input_chars,
@@ -1282,6 +1290,8 @@ def update_model_settings(
     context_window_override: int | None = None,
     clear_context_window_override: bool = False,
     reasoning_effort: str | None = None,
+    subagent_fast_provider: str | None = None,
+    subagent_fast_model: str | None = None,
     context_policy_options: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     with _SETTINGS_LOCK:
@@ -1306,9 +1316,9 @@ def update_model_settings(
             raw_model = defaults["model"]
         next_base_url = _validate_base_url(str(raw_base_url or ""))
         next_model = str(raw_model or "").strip()
-        next_timeout = float(timeout_seconds if timeout_seconds is not None else values.get("timeout_seconds", 30))
-        if not 1 <= next_timeout <= 120:
-            raise ValueError("timeout_seconds must be between 1 and 120")
+        next_timeout = float(timeout_seconds if timeout_seconds is not None else values.get("timeout_seconds", 120))
+        if not 1 <= next_timeout <= 300:
+            raise ValueError("timeout_seconds must be between 1 and 300")
         if api_key is not None and not clear_api_key:
             # A key travels in an HTTP header, and headers are latin-1. A key that cannot
             # be encoded must be refused at this boundary: storing it produced a 200 plus
@@ -1424,6 +1434,22 @@ def update_model_settings(
             if context_policy_options is not None
             else values.get("context_policy_options")
         )
+        if subagent_fast_provider is None:
+            next_subagent_fast_provider = str(values.get("subagent_fast_provider") or "").strip()
+        else:
+            raw_fast_provider = str(subagent_fast_provider or "").strip()
+            if not raw_fast_provider:
+                next_subagent_fast_provider = ""
+            else:
+                next_subagent_fast_provider = normalize_provider_name(raw_fast_provider)
+                if next_subagent_fast_provider not in PROVIDERS:
+                    raise ValueError(f"unsupported subagent_fast_provider: {next_subagent_fast_provider}")
+        if subagent_fast_model is None:
+            next_subagent_fast_model = str(values.get("subagent_fast_model") or "").strip()
+        else:
+            next_subagent_fast_model = str(subagent_fast_model or "").strip()
+            if len(next_subagent_fast_model) > 200:
+                raise ValueError("subagent_fast_model must be at most 200 characters")
         policy_window = _positive_int(cached_metadata.get("context_window"))
         policy_output = (
             min(DEFAULT_RESERVE_TOKENS, max(256, policy_window // 5))
@@ -1465,8 +1491,9 @@ def update_model_settings(
                 (project_id, provider, base_url, model, timeout_seconds,
                 context_window, max_output_tokens, context_window_source,
                  context_window_updated_at, reasoning_effort,
+                 subagent_fast_provider, subagent_fast_model,
                  context_policy_options_json, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
                 ON CONFLICT(project_id) DO UPDATE SET
                     provider = excluded.provider,
                     base_url = excluded.base_url,
@@ -1477,6 +1504,8 @@ def update_model_settings(
                     context_window_source = excluded.context_window_source,
                     context_window_updated_at = excluded.context_window_updated_at,
                     reasoning_effort = excluded.reasoning_effort,
+                    subagent_fast_provider = excluded.subagent_fast_provider,
+                    subagent_fast_model = excluded.subagent_fast_model,
                     context_policy_options_json = excluded.context_policy_options_json,
                     updated_at = excluded.updated_at
                 """,
@@ -1491,6 +1520,8 @@ def update_model_settings(
                     cached_metadata.get("context_window_source") if cached_metadata else "",
                     str(values.get("context_window_updated_at") or "") if same_model and cached_metadata else "",
                     next_reasoning_effort,
+                    next_subagent_fast_provider,
+                    next_subagent_fast_model,
                     json.dumps(
                         next_context_policy_options,
                         ensure_ascii=False,
@@ -1508,6 +1539,8 @@ def update_model_settings(
             max_output_tokens=cached_metadata.get("max_output_tokens"),
             context_window_source=cached_metadata.get("context_window_source", "") if cached_metadata else "",
             reasoning_effort=next_reasoning_effort,
+            subagent_fast_provider=next_subagent_fast_provider,
+            subagent_fast_model=next_subagent_fast_model,
             context_policy_options=next_context_policy_options,
             context_policy_options_json=json.dumps(
                 next_context_policy_options,
@@ -1576,9 +1609,9 @@ def provider_for(
                 profile.get("timeout_seconds") if provider_changed else values.get("timeout_seconds"),
             )
             if timeout_seconds is None:
-                timeout_seconds = 30
-            if not 1 <= float(timeout_seconds) <= 120:
-                raise ValueError("timeout_seconds must be between 1 and 120")
+                timeout_seconds = 120
+            if not 1 <= float(timeout_seconds) <= 300:
+                raise ValueError("timeout_seconds must be between 1 and 300")
             if "api_key" in settings_override:
                 api_key_override = str(settings_override.get("api_key") or "").strip()
             if "reasoning_effort" in settings_override:

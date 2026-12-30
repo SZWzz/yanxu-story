@@ -43,6 +43,7 @@ from .story_blueprint_rules import (
     with_adopted_revision_id,
 )
 from .story_canonical import canonical_hash
+from .story_continuity_hints import evaluate_continuity_status, resolve_predecessor_handoff
 
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 50
@@ -206,6 +207,21 @@ class BlueprintService:
                 # 蓝图之前的旧章：保留旧 goals 与 ID，但不宣称这是作者采用过的版本。
                 alignment = ALIGNMENT_LEGACY
         scope_key = f"chapter:{chapter_id}"
+        continuity = content.get("continuity")
+        inherits_from = (
+            continuity.get("inherits_from")
+            if isinstance(continuity, Mapping) and isinstance(continuity.get("inherits_from"), Mapping)
+            else None
+        )
+        predecessor_handoff = resolve_predecessor_handoff(
+            self.store, chapter_id, inherits_from=inherits_from
+        )
+        continuity_status = evaluate_continuity_status(content, predecessor_handoff)
+        if continuity_status["state"] in {"predecessor_changed", "settlement_updated"}:
+            diagnostics.append({
+                "code": f"continuity_{continuity_status['state']}",
+                "detail": continuity_status["reason"],
+            })
         return {
             "project_id": self.store.project_id,
             "scope": {"kind": "chapter", "chapter_id": chapter_id},
@@ -216,6 +232,8 @@ class BlueprintService:
             "chapter_revision_id": chapter.get("current_revision_id"),
             "chapter_updated_at": chapter.get("updated_at"),
             "target_ref": self._target_ref(scope_key, content_hash, adopted_revision_id),
+            "predecessor_handoff": predecessor_handoff,
+            "continuity_status": continuity_status,
             "draft_source": None,
             "diagnostics": diagnostics,
         }
@@ -459,6 +477,25 @@ class BlueprintService:
                 return {"state": "unverifiable", "reason": "当前全书版本无法读取，章节提案依赖无法核验。"}
             if row.get("base_book_revision_id") != target_ref.get("book_revision_id"):
                 return {"state": "stale", "reason": "基础全书版本已变化。"}
+            row_content = row.get("content")
+            continuity = row_content.get("continuity") if isinstance(row_content, Mapping) else None
+            inherits_from = (
+                continuity.get("inherits_from")
+                if isinstance(continuity, Mapping) and isinstance(continuity.get("inherits_from"), Mapping)
+                else None
+            )
+            if inherits_from and inherits_from.get("chapter_id") and (
+                inherits_from.get("blueprint_revision_id") or inherits_from.get("settlement_id")
+            ):
+                handoff = resolve_predecessor_handoff(
+                    self.store, str(scope["chapter_id"]), inherits_from=inherits_from
+                )
+                expected_bp_rev = inherits_from.get("blueprint_revision_id")
+                if expected_bp_rev and handoff.get("blueprint_revision_id") != expected_bp_rev:
+                    return {"state": "stale", "reason": "上游章节蓝图已改版，本提案的承接状态已过期。"}
+                expected_settle_id = inherits_from.get("settlement_id")
+                if expected_settle_id and handoff.get("settlement_id") != expected_settle_id:
+                    return {"state": "stale", "reason": "上游章节结算状态已更新，本提案的承接状态已过期。"}
 
         return dict(freshness)
 

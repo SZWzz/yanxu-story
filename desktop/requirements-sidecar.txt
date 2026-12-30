@@ -1,4 +1,6 @@
-# Pinned packager for the desktop sidecar. Install into the interpreter that
-# will be frozen (see desktop/scripts/build-sidecar.py):
+# Pinned packager and native retrieval runtime for the desktop sidecar.
+# Install into the interpreter that will be frozen (see desktop/scripts/build-sidecar.py):
 #   .venv/bin/python -m pip install -r desktop/requirements-sidecar.txt
 pyinstaller==6.22.3
+# Keep pinned to backend/story_rag_native.py#PINNED_VERSION and pyproject.toml#[retrieval-native].
+sqlite-vec==0.1.9

@@ -47,6 +47,7 @@ def _scoped_session_history(
         chapter_id=str(ctx.context_snapshot.get("chapter_id") or "") or None,
         notes_root=str(Path(ctx.notes_root)),
         workspace_root=str(Path(ctx.workspace_root or ctx.notes_root)),
+        context=ctx.context_snapshot,
     )
     return scoped
 

@@ -33,11 +33,15 @@ def proposals_inbox_link() -> str:
     return "yanxu://version/proposals"
 
 
-def blueprint_proposal_link(proposal_id: str | None) -> str | None:
+def proposal_link(proposal_id: str | None) -> str | None:
     safe = _safe_id(proposal_id)
     if safe is None:
         return None
     return f"yanxu://version/proposals?proposal={safe}"
+
+
+def blueprint_proposal_link(proposal_id: str | None) -> str | None:
+    return proposal_link(proposal_id)
 
 
 def blueprint_link(scope_key: str, *, tab: str = "plan") -> str | None:
@@ -106,5 +110,6 @@ __all__ = [
     "canon_proposal_session_id",
     "conversation_link",
     "delivery_link",
+    "proposal_link",
     "proposals_inbox_link",
 ]

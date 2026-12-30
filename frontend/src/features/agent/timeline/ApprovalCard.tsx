@@ -3,6 +3,7 @@ import { useEffect, useId, useState } from 'react';
 import { cn } from '../../../lib/utils';
 import { approvalFieldLabel, formatHumanValue } from '../../../lib/authorLabels';
 import { Button } from '../../../components/ui/Button';
+import { InlineNotice } from '../../../components/ui/InlineNotice';
 import { GlideMenu } from '../../../components/ui/GlideMenu';
 import { useDocumentsStore } from '../../../state/documents';
 import { useLayoutStore } from '../../../state/layout';
@@ -332,9 +333,9 @@ export function ApprovalItem({
           </>
         ) : null}
         {!isQuestion && requiresRevalidation ? (
-          <p role="note" className="rounded-control bg-orange/5 px-3 py-2 text-ui text-ink-2">
+          <InlineNotice tone="warning" role="note" compact>
             原审批无法与当前调用逐项核对，请先重新检查下方预览，再决定是否批准。
-          </p>
+          </InlineNotice>
         ) : null}
         {!isQuestion ? <ApprovalChangePreview preview={item.preview} target={authorTarget} onOpenTarget={navigableTarget ? () => {
           useDocumentsStore.getState().requestOpenPath(navigableTarget);
@@ -384,8 +385,16 @@ export function ApprovalItem({
             ) : null}
           </>
         ) : null}
-        {resolvedMessage ? <p role="status" className="text-green">{resolvedMessage}</p> : null}
-        {error ? <p role="alert" className="text-red">{error}</p> : null}
+        {resolvedMessage ? (
+          <InlineNotice tone="success" role="status" compact>
+            {resolvedMessage}
+          </InlineNotice>
+        ) : null}
+        {error ? (
+          <InlineNotice tone="error" role="alert" compact>
+            {error}
+          </InlineNotice>
+        ) : null}
       </div>
 
       {!resolvedMessage ? (

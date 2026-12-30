@@ -81,6 +81,10 @@ from .agent_store_schema import (  # noqa: F401
     initialize_task_schema,
     preflight_task_schema,
 )
+from .agent_store_compaction import (
+    decode_transcript_inline_payload,
+    prune_turn_superseded_noise_connection,
+)
 from .agent_store_util import _attempt_usage_json, _json, _now  # noqa: F401
 
 
@@ -98,10 +102,8 @@ MAX_ACTIVE_RECOVERY_WORK = 50
 MAX_RECOVERY_CANDIDATE_ROWS_PER_PROJECT = 100
 MAX_CONTEXT_COMPRESSION_CHARS = 24_000
 _ARTIFACT_SELECT_SQL = """SELECT artifact.rowid AS rowid, artifact.*,
-    task_item.task_id AS task_id, task_item.item_id AS item_id
-    FROM agent_v2_artifacts AS artifact
-    LEFT JOIN agent_v2_task_batch_items AS task_item
-      ON task_item.project_id = artifact.project_id AND task_item.turn_id = artifact.turn_id"""
+    NULL AS task_id, NULL AS item_id
+    FROM agent_v2_artifacts AS artifact"""
 
 
 def _encode_artifact_cursor(rowid: int) -> str:
@@ -446,6 +448,52 @@ MAX_AGENT_TASK_ITEMS = 32
 MAX_AGENT_TASK_REQUEST_BYTES = 40 * 1024
 MAX_AGENT_TASK_SUMMARY_CHARS = 20_000
 MAX_AGENT_TASK_SUMMARY_REQUEST_BYTES = 78 * 1024
+MAX_CONTEXT_PREPARATION_BYTES = 2 * 1024 * 1024
+_COMPACTED_BUNDLE_DIAGNOSTIC_KEYS = (
+    "project_summary",
+    "retrieval",
+    "retrieval_index",
+    "reranker",
+)
+
+
+def _compact_prepared_bundle_for_storage(bundle: Mapping[str, Any]) -> dict[str, Any]:
+    """Strip duplicate and preview-only diagnostic keys before persisting a context bundle."""
+
+    compacted = dict(bundle)
+    if "_agent_memory_snapshot" in compacted and "agent_memory_snapshot" in compacted:
+        compacted.pop("_agent_memory_snapshot", None)
+    if isinstance(compacted.get("manifest"), list) and "visible_sources" in compacted:
+        compacted.pop("visible_sources", None)
+    for key in _COMPACTED_BUNDLE_DIAGNOSTIC_KEYS:
+        compacted.pop(key, None)
+    return compacted
+
+
+def _hydrate_prepared_bundle_from_storage(bundle: Mapping[str, Any]) -> dict[str, Any]:
+    """Restore derived bundle aliases stripped before persistence."""
+
+    hydrated = dict(bundle)
+    if "_agent_memory_snapshot" not in hydrated and "agent_memory_snapshot" in hydrated:
+        hydrated["_agent_memory_snapshot"] = hydrated["agent_memory_snapshot"]
+    manifest = hydrated.get("manifest")
+    if "visible_sources" not in hydrated and isinstance(manifest, list):
+        hydrated["visible_sources"] = [
+            {
+                "source_id": row.get("source_id", ""),
+                "type": row.get("type", ""),
+                "label": row.get("label", ""),
+                "path": row.get("path", ""),
+                "locator": row.get("locator", ""),
+                "excerpt": row.get("excerpt", ""),
+                "content_fingerprint": row.get("content_fingerprint", ""),
+                "revision_id": row.get("revision_id", ""),
+                "project_id": row.get("project_id", ""),
+            }
+            for row in manifest
+            if isinstance(row, Mapping)
+        ]
+    return hydrated
 
 # A staged answer is stored next to the turn, so it takes the same ceiling as the
 # assistant text it came from; a *revision* is author-typed and takes the same limit
@@ -498,7 +546,6 @@ def _shared_agent_lock(db_path: Path) -> threading.RLock:
         return lock
 
 
-from .agent_store_tasks import AgentTaskStoreMixin
 from .agent_store_compression import AgentCompressionStoreMixin
 from .agent_store_child_runs import AgentChildRunStoreMixin
 from .agent_store_budgets import AgentBudgetStoreMixin
@@ -506,7 +553,7 @@ from .agent_store_operations import AgentOperationStoreMixin
 from .agent_store_events import AgentEventStoreMixin
 
 
-class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunStoreMixin, AgentBudgetStoreMixin, AgentOperationStoreMixin, AgentEventStoreMixin):
+class AgentStore(AgentCompressionStoreMixin, AgentChildRunStoreMixin, AgentBudgetStoreMixin, AgentOperationStoreMixin, AgentEventStoreMixin):
     """Persist one agent data view while enforcing the bound project's id."""
 
     def __init__(self, story_store: StoryStateStore) -> None:
@@ -519,6 +566,41 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
 
     def _connect(self) -> sqlite3.Connection:
         return self.story_store._open_agent_connection()
+
+    @staticmethod
+    def _id(prefix: str) -> str:
+        return f"{prefix}_{uuid.uuid4().hex}"
+
+    @staticmethod
+    def _agent_task_tables(connection: sqlite3.Connection) -> set[str]:
+        """Delegate to agent_store_schema.agent_task_tables."""
+        return agent_task_tables(connection)
+
+    @classmethod
+    def _preflight_task_schema(cls, connection: sqlite3.Connection) -> int:
+        """Delegate to agent_store_schema.preflight_task_schema."""
+        return preflight_task_schema(connection)
+
+    def _initialize(self) -> None:
+        """Delegate to the schema module; the lock and connection stay here."""
+        with self._lock, self._connect() as connection:
+            ensure_agent_identity_table(connection)
+            initialize_agent_schema(connection, self.project_id)
+
+    @staticmethod
+    def _create_event_recovery_tables(connection: sqlite3.Connection) -> None:
+        """Delegate to agent_store_schema.create_event_recovery_tables."""
+        create_event_recovery_tables(connection)
+
+    @classmethod
+    def _initialize_task_schema(cls, connection: sqlite3.Connection) -> None:
+        """Delegate to agent_store_schema.initialize_task_schema."""
+        initialize_task_schema(connection)
+
+    @staticmethod
+    def get_agent_schema_version(story_store: StoryStateStore) -> int:
+        """Delegate to agent_store_schema."""
+        return agent_schema_version(story_store)
 
 
 
@@ -577,6 +659,9 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
         item["message_history"] = _json(item.pop("message_history_json", "[]"), [])
         item["usage"] = _json(item.pop("usage_json", "{}"), {})
         item["archived"] = bool(item.get("archived", 0))
+        item["team_collaboration_enabled"] = bool(item.get("team_collaboration_enabled", 0))
+        raw_source = str(item.get("team_collaboration_source") or "none").strip()
+        item["team_collaboration_source"] = raw_source if raw_source in {"none", "author", "agent"} else "none"
         if not str(item.get("agent_id") or "").strip():
             try:
                 item["agent_id"] = self.story_store.get_agent_profile()["id"]
@@ -752,6 +837,7 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
         context: Mapping[str, Any] | None = None,
         title: str = "",
         authorization_mode: str = "auto",
+        team_collaboration_enabled: bool = False,
     ) -> dict[str, Any]:
         from .agent_authorization import normalize_authorization_mode
 
@@ -765,13 +851,17 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
 
         mark_used(self.story_store)
         agent_id = str(self.story_store.get_agent_profile()["id"])
+        collab_enabled = bool(team_collaboration_enabled)
+        collab_source = "author" if collab_enabled else "none"
         now = _now()
         with self._lock, self._connect() as connection:
             connection.execute(
                 """
                 INSERT INTO agent_v2_sessions
-                (id, project_id, agent_id, chapter_id, context_json, title, authorization_mode, message_history_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)
+                (id, project_id, agent_id, chapter_id, context_json, title, authorization_mode,
+                 team_collaboration_enabled, team_collaboration_source,
+                 message_history_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)
                 """,
                 (
                     session_id,
@@ -781,6 +871,8 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                     json.dumps(dict(context or {}), ensure_ascii=False),
                     str(title or "").strip()[:160],
                     normalize_authorization_mode(authorization_mode),
+                    1 if collab_enabled else 0,
+                    collab_source,
                     now,
                     now,
                 ),
@@ -825,6 +917,140 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                 (session_id, self.project_id),
             ).fetchone()
         return self._session_row(row)  # type: ignore[return-value]
+
+    def update_session_team_collaboration(
+        self,
+        session_id: str,
+        enabled: bool,
+        *,
+        source: str = "author",
+    ) -> dict[str, Any]:
+        normalized_enabled = bool(enabled)
+        if normalized_enabled:
+            normalized_source = source if source in {"author", "agent"} else "author"
+        else:
+            normalized_source = "none"
+        now = _now()
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE agent_v2_sessions
+                SET team_collaboration_enabled = ?, team_collaboration_source = ?, updated_at = ?
+                WHERE id = ? AND project_id = ?
+                """,
+                (1 if normalized_enabled else 0, normalized_source, now, session_id, self.project_id),
+            )
+            if cursor.rowcount != 1:
+                raise KeyError("agent session not found")
+            row = connection.execute(
+                "SELECT * FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+        return self._session_row(row)  # type: ignore[return-value]
+
+    def save_session_subagent_definition(
+        self,
+        session_id: str,
+        definition: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Persist one session-scoped subagent definition inside `agent_v2_sessions.context_json`."""
+        import re as _re
+        from .agent_child_policy import (
+            CHILD_PROFILES,
+            CHILD_PROFILE_READONLY,
+            MAX_SESSION_SUBAGENT_DEFINITIONS,
+            MODEL_TIERS,
+        )
+
+        raw_name = str(definition.get("name") or "").strip().lower()
+        if not raw_name or len(raw_name) > 64 or not _re.fullmatch(r"[a-z0-9_-]+", raw_name):
+            raise ValueError("subagent definition name must be 1-64 chars of [a-zA-Z0-9_-]")
+        description = str(definition.get("description") or "").strip()[:300]
+        system_prompt = str(definition.get("system_prompt") or "").strip()[:4_000]
+        if not description or not system_prompt:
+            raise ValueError("subagent definition requires description and system_prompt")
+        profile = str(definition.get("profile") or CHILD_PROFILE_READONLY).strip()
+        if profile not in CHILD_PROFILES:
+            raise ValueError(f"unsupported subagent profile: {profile}")
+        model_tier = str(definition.get("model_tier") or "inherit").strip().lower()
+        if model_tier not in MODEL_TIERS:
+            model_tier = "inherit"
+        raw_tools = definition.get("tools") or ()
+        tools = [str(item).strip() for item in raw_tools if str(item).strip()][:32]
+        now = _now()
+        entry: dict[str, Any] = {
+            "name": raw_name,
+            "description": description,
+            "system_prompt": system_prompt,
+            "profile": profile,
+            "model_tier": model_tier,
+            "tools": tools,
+            "updated_at": now,
+        }
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT context_json FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError("agent session not found")
+            context = _json(row["context_json"], {})
+            if not isinstance(context, dict):
+                context = {}
+            defs = context.get("subagent_definitions")
+            defs = dict(defs) if isinstance(defs, Mapping) else {}
+            if raw_name not in defs and len(defs) >= MAX_SESSION_SUBAGENT_DEFINITIONS:
+                raise ValueError(
+                    f"session subagent definition limit reached ({MAX_SESSION_SUBAGENT_DEFINITIONS})"
+                )
+            defs[raw_name] = entry
+            context["subagent_definitions"] = defs
+            connection.execute(
+                "UPDATE agent_v2_sessions SET context_json = ?, updated_at = ? WHERE id = ? AND project_id = ?",
+                (
+                    json.dumps(context, ensure_ascii=False, separators=(",", ":")),
+                    now,
+                    session_id,
+                    self.project_id,
+                ),
+            )
+        return dict(entry)
+
+    def list_session_subagent_definitions(self, session_id: str) -> list[dict[str, Any]]:
+        """List session-scoped subagent definitions saved on the given session."""
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT context_json FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+        if row is None:
+            return []
+        context = _json(row["context_json"], {})
+        defs = context.get("subagent_definitions") if isinstance(context, Mapping) else None
+        if not isinstance(defs, Mapping):
+            return []
+        return [dict(item) for item in defs.values() if isinstance(item, Mapping)]
+
+    def get_session_subagent_definition(
+        self, session_id: str, name: str
+    ) -> dict[str, Any] | None:
+        """Look up a single session-scoped subagent definition by normalized name."""
+        key = str(name or "").strip().lower()
+        if not key:
+            return None
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT context_json FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+        if row is None:
+            return None
+        context = _json(row["context_json"], {})
+        defs = context.get("subagent_definitions") if isinstance(context, Mapping) else None
+        if not isinstance(defs, Mapping):
+            return None
+        entry = defs.get(key)
+        return dict(entry) if isinstance(entry, Mapping) else None
 
     def list_sessions(
         self,
@@ -1066,11 +1292,8 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                         source_clauses.append(f"source_artifact_id IN ({artifact_placeholders})")
                         source_params.extend(artifact_ids)
                     source_filter = " OR ".join(source_clauses)
-                    for table in ("agent_v2_task_decisions", "agent_v2_task_summaries"):
-                        connection.execute(
-                            f"DELETE FROM {table} WHERE project_id = ? AND ({source_filter})",
-                            (self.project_id, *source_params),
-                        )
+                    # Multi-target task summary/decision tables were retired in schema v34.
+                    del source_filter, source_params
 
                 try:
                     connection.execute(
@@ -1115,12 +1338,13 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
         bundle: Mapping[str, Any],
         dependencies: Mapping[str, Any],
     ) -> None:
-        bundle_json = json.dumps(dict(bundle), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        compacted_bundle = _compact_prepared_bundle_for_storage(bundle)
+        bundle_json = json.dumps(compacted_bundle, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         dependencies_json = json.dumps(
             dict(dependencies), ensure_ascii=False, sort_keys=True, separators=(",", ":")
         )
-        if len(bundle_json.encode("utf-8")) + len(dependencies_json.encode("utf-8")) > 256 * 1024:
-            raise AgentPayloadTooLarge("prepared context exceeds 256 KiB")
+        if len(bundle_json.encode("utf-8")) + len(dependencies_json.encode("utf-8")) > MAX_CONTEXT_PREPARATION_BYTES:
+            raise AgentPayloadTooLarge("prepared context exceeds 2 MiB")
         now = _now()
         expires_at = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat(timespec="seconds")
         with self._lock, self._connect() as connection:
@@ -1183,6 +1407,12 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
             ).fetchone()
         if row is None:
             return None
+        raw_bundle = _json(row["bundle_json"], {})
+        bundle = (
+            _hydrate_prepared_bundle_from_storage(raw_bundle)
+            if isinstance(raw_bundle, Mapping)
+            else {}
+        )
         return {
             "project_id": str(row["project_id"]),
             "session_id": str(row["session_id"]),
@@ -1191,7 +1421,7 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
             "input_fingerprint": str(row["input_fingerprint"]),
             "source_generation": str(row["source_generation"] or "") or None,
             "memory_revision": int(row["memory_revision"] or 0),
-            "bundle": _json(row["bundle_json"], {}),
+            "bundle": bundle,
             "dependencies": _json(row["dependencies_json"], {}),
             "expires_at": str(row["expires_at"]),
             "created_at": str(row["created_at"]),
@@ -2088,7 +2318,10 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                 payload_parts.append(part)
             payload = b"".join(payload_parts)
         else:
-            payload = str(row["payload_json"]).encode("utf-8")
+            try:
+                payload = decode_transcript_inline_payload(str(row["payload_json"]))
+            except ValueError as exc:
+                raise AgentConflict("原始记录无法解压") from exc
         if (
             len(payload) != int(row["payload_bytes"])
             or hashlib.sha256(payload).hexdigest() != str(row["payload_sha256"])
@@ -2272,9 +2505,6 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
         model: str = "",
         reasoning_effort: str = "none",
         config: Mapping[str, Any] | None = None,
-        task_id: str | None = None,
-        batch_id: str | None = None,
-        item_id: str | None = None,
         recovery_candidate_id: str | None = None,
         submission_id: str | None = None,
         submission_lease_token: str | None = None,
@@ -2282,10 +2512,6 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
         session = self.get_session(session_id)
         if session is None:
             raise KeyError("agent session not found")
-        raw_binding = (task_id, batch_id, item_id)
-        binding = tuple(str(value or "").strip() for value in raw_binding)
-        if any(value is not None for value in raw_binding) and not all(binding):
-            raise ValueError("task_id, batch_id and item_id must be provided together")
         turn_id = self._id("agent_turn")
         now = _now()
         attempt_id = self._id("agent_attempt")
@@ -2322,41 +2548,8 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                     "session_id": session_id,
                 },
                 "chapter_id": chapter_id or session.get("chapter_id"),
-                "task_id": task_id,
-                "batch_id": batch_id,
-                "item_id": item_id,
             }
             ensure_payload_within_limit(execution_payload)
-            batch_item: sqlite3.Row | None = None
-            if all(binding):
-                normalized_task_id, normalized_batch_id, normalized_item_id = binding
-                batch_item = connection.execute(
-                    """SELECT batch_item.batch_item_id, batch_item.turn_id, batch_item.attempt_id,
-                              batch.status AS batch_status
-                    FROM agent_v2_task_batch_items AS batch_item
-                    JOIN agent_v2_task_batches AS batch
-                      ON batch.project_id = batch_item.project_id AND batch.batch_id = batch_item.batch_id
-                    WHERE batch_item.project_id = ? AND batch_item.task_id = ?
-                      AND batch_item.batch_id = ? AND batch_item.item_id = ?""",
-                    (self.project_id, normalized_task_id, normalized_batch_id, normalized_item_id),
-                ).fetchone()
-                if batch_item is None:
-                    raise KeyError("agent task batch item not found")
-                linked_session = connection.execute(
-                    """SELECT 1 FROM agent_v2_task_sessions
-                    WHERE project_id = ? AND task_id = ? AND session_id = ?
-                      AND (item_id IS NULL OR item_id = ?)
-                    LIMIT 1""",
-                    (self.project_id, normalized_task_id, session_id, normalized_item_id),
-                ).fetchone()
-                if linked_session is None:
-                    raise AgentConflict("session must be linked to the task before binding a turn")
-                if str(batch_item["batch_status"]) in {
-                    "pause_requested", "paused", "canceled", "outcome_unknown",
-                }:
-                    raise AgentConflict("task batch is not accepting new turns")
-                if batch_item["turn_id"] is not None or batch_item["attempt_id"] is not None:
-                    raise AgentConflict("task batch item already has a turn")
             connection.execute(
                 """
                 INSERT INTO agent_v2_turns
@@ -2403,7 +2596,7 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                 exclude_submission_id=str(submission_id) if submission is not None else None,
             )
             last_turn = connection.execute(
-                """SELECT id, status, message_history_json
+                """SELECT id, status, prompt, message_history_json
                 FROM agent_v2_turns
                 WHERE project_id = ? AND session_id = ? AND id != ?
                 ORDER BY rowid DESC LIMIT 1""",
@@ -2413,7 +2606,7 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
             base_history_value = list(session_history)
             if last_turn is not None and str(last_turn["status"] or "") in {"failed", "outcome_unknown"}:
                 last_attempt = connection.execute(
-                    """SELECT result_history_json, base_history_json
+                    """SELECT id, result_history_json, base_history_json
                     FROM agent_v2_attempts
                     WHERE project_id = ? AND turn_id = ?
                     ORDER BY attempt_no DESC LIMIT 1""",
@@ -2423,12 +2616,57 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                 for raw_candidate in (
                     last_attempt["result_history_json"] if last_attempt is not None else None,
                     last_turn["message_history_json"],
-                    last_attempt["base_history_json"] if last_attempt is not None else None,
                 ):
                     parsed = _json(raw_candidate, []) if raw_candidate else []
                     if isinstance(parsed, list) and parsed:
                         candidate = parsed
                         break
+                if candidate is None and last_attempt is not None:
+                    # Recover durable mid-turn progress (author prompt + completed
+                    # runtime tool batches) persisted to `agent_v2_transcript_entries`
+                    # when a turn terminated via lease recovery / outcome_unknown
+                    # before `result_history_json` was written.
+                    raw_base = last_attempt["base_history_json"]
+                    parsed_base = _json(raw_base, []) if raw_base else []
+                    prefix = (
+                        list(parsed_base)
+                        if isinstance(parsed_base, list) and parsed_base
+                        else list(session_history)
+                    )
+                    author_entry_id = f"turn:{last_turn['id']}:author"
+                    transcript_rows = connection.execute(
+                        """SELECT * FROM agent_v2_transcript_entries
+                        WHERE project_id = ? AND session_id = ? AND turn_id = ?
+                          AND (attempt_id = ? OR entry_id = ?)
+                        ORDER BY sequence ASC""",
+                        (
+                            self.project_id,
+                            session_id,
+                            str(last_turn["id"]),
+                            str(last_attempt["id"]),
+                            author_entry_id,
+                        ),
+                    ).fetchall()
+                    turn_messages: list[Any] = []
+                    for trow in transcript_rows:
+                        decoded = self._read_transcript_payload(connection, trow)
+                        if decoded.get("visibility") != "model_history":
+                            continue
+                        msg = decoded.get("message")
+                        if not isinstance(msg, Mapping) or str(msg.get("role") or "") == "system":
+                            continue
+                        turn_messages.append(dict(msg))
+                    if turn_messages:
+                        if (
+                            str(turn_messages[0].get("role") or "") != "user"
+                            and str(last_turn["prompt"] or "").strip()
+                        ):
+                            turn_messages.insert(0, {"role": "user", "content": str(last_turn["prompt"])})
+                        if prefix and turn_messages and prefix[-1] == turn_messages[0]:
+                            turn_messages = turn_messages[1:]
+                        candidate = [*prefix, *turn_messages]
+                    elif isinstance(parsed_base, list) and parsed_base:
+                        candidate = parsed_base
                 if candidate:
                     sanitized = _sanitize_failed_turn_history(
                         connection,
@@ -2511,24 +2749,6 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                     "UPDATE agent_v2_attempts SET transcript_snapshot_id = ? "
                     "WHERE id = ? AND project_id = ?",
                     (transcript_snapshot_id, attempt_id, self.project_id),
-                )
-            if batch_item is not None:
-                cursor = connection.execute(
-                    """UPDATE agent_v2_task_batch_items
-                    SET turn_id = ?, attempt_id = ?, run_id = ?, updated_at = ?
-                    WHERE project_id = ? AND batch_item_id = ? AND turn_id IS NULL AND attempt_id IS NULL""",
-                    (
-                        turn_id, attempt_id, run_id, now, self.project_id,
-                        str(batch_item["batch_item_id"]),
-                    ),
-                )
-                if cursor.rowcount != 1:
-                    raise AgentConflict("task batch item was bound concurrently")
-                connection.execute(
-                    """UPDATE agent_v2_task_batches SET status = 'queued',
-                        control_version = control_version + 1, updated_at = ?
-                    WHERE project_id = ? AND batch_id = ? AND status = 'planned'""",
-                    (now, self.project_id, binding[1]),
                 )
             if submission is not None:
                 cursor = connection.execute(
@@ -2747,7 +2967,9 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
               AND (
                 prior.status IN ('waiting_predecessor', 'preparing', 'compacting', 'outcome_unknown')
                 OR (prior.status = 'queued' AND (
-                    turn.id IS NULL OR turn.status NOT IN ('succeeded', 'completed', 'failed', 'canceled')
+                    turn.id IS NULL OR turn.status NOT IN (
+                        'succeeded', 'completed', 'failed', 'canceled', 'expired', 'outcome_unknown'
+                    )
                 ))
               )
             ORDER BY prior.rowid
@@ -2980,6 +3202,252 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                 (session_id, self.project_id, request_id),
             ).fetchone()
         return self._turn_row(row)
+
+    def coalesce_or_create_wakeup_turn(
+        self,
+        session_id: str,
+        *,
+        child_run_id: str,
+        child_role: str,
+        child_status: str,
+        completion: str,
+        report_section: str,
+        footer: str,
+        chapter_id: str | None = None,
+        context: Mapping[str, Any] | None = None,
+        provider: str = "",
+        model: str = "",
+        reasoning_effort: str = "none",
+        config: Mapping[str, Any] | None = None,
+        clarification: Mapping[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], str]:
+        """Atomically dedupe, coalesce into a queued wakeup turn, or create a fresh one."""
+
+        request_id = f"child-wakeup:{child_run_id}"
+        summary_entry: dict[str, Any] = {
+            "child_run_id": str(child_run_id),
+            "role": str(child_role or "")[:80],
+            "status": str(child_status or "unknown"),
+            "completion": str(completion or "unknown"),
+        }
+        if isinstance(clarification, Mapping) and str(clarification.get("question") or "").strip():
+            summary_entry["clarification"] = {
+                "question": str(clarification.get("question") or "").strip()[:600],
+                "options": [
+                    str(opt).strip()[:200]
+                    for opt in (clarification.get("options") or ())
+                    if str(opt).strip()
+                ][:6],
+            }
+
+        with execution_admission_lock(self.story_store.state_dir), self._lock, self._connect() as connection, self.story_store._connect() as story_connection:
+            connection.execute("BEGIN IMMEDIATE")
+            session_row = connection.execute(
+                "SELECT * FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+            if session_row is None:
+                raise KeyError("agent session not found")
+            session = self._session_row(session_row) or {}
+
+            # 1. Idempotency check FIRST: direct request_id OR already merged into a recent wakeup turn.
+            existing = connection.execute(
+                """
+                SELECT * FROM agent_v2_turns
+                WHERE session_id = ? AND project_id = ? AND request_id = ?
+                """,
+                (session_id, self.project_id, request_id),
+            ).fetchone()
+            if existing is not None:
+                return (self._turn_row(existing) or {}, "idempotent")
+
+            recent_rows = connection.execute(
+                """
+                SELECT * FROM agent_v2_turns
+                WHERE session_id = ? AND project_id = ?
+                ORDER BY rowid DESC LIMIT 50
+                """,
+                (session_id, self.project_id),
+            ).fetchall()
+            for recent in recent_rows:
+                rctx = _json(recent["context_json"], {})
+                if not isinstance(rctx, Mapping) or rctx.get("trigger") != "subagent_wakeup":
+                    continue
+                merged_ids = rctx.get("child_run_ids")
+                if isinstance(merged_ids, list) and child_run_id in [str(x) for x in merged_ids]:
+                    return (self._turn_row(recent) or {}, "idempotent")
+
+            # 2. Coalescing check: latest queued wakeup turn whose current attempt is still queued.
+            queued_rows = connection.execute(
+                """
+                SELECT * FROM agent_v2_turns
+                WHERE session_id = ? AND project_id = ? AND status = 'queued'
+                ORDER BY rowid DESC LIMIT 20
+                """,
+                (session_id, self.project_id),
+            ).fetchall()
+            now = _now()
+            for qrow in queued_rows:
+                qctx = _json(qrow["context_json"], {})
+                if not isinstance(qctx, Mapping) or qctx.get("trigger") != "subagent_wakeup":
+                    continue
+                q_attempt_id = str(qrow["current_attempt_id"] or "")
+                if q_attempt_id:
+                    arow = connection.execute(
+                        "SELECT status FROM agent_v2_attempts WHERE id = ? AND project_id = ?",
+                        (q_attempt_id, self.project_id),
+                    ).fetchone()
+                    if arow is None or str(arow["status"] or "") != "queued":
+                        continue
+                # 3. Merge into queued wakeup turn atomically.
+                old_prompt = str(qrow["prompt"] or "")
+                if footer and old_prompt.endswith(footer):
+                    prefix = old_prompt[: -len(footer)].rstrip()
+                    new_prompt = f"{prefix}\n\n{report_section}\n\n{footer}"
+                else:
+                    new_prompt = f"{old_prompt.rstrip()}\n\n{report_section}"
+                    if footer:
+                        new_prompt = f"{new_prompt}\n\n{footer}"
+                new_ctx = dict(qctx)
+                existing_ids = [
+                    str(x)
+                    for x in (new_ctx.get("child_run_ids") or ())
+                    if str(x).strip()
+                ]
+                if not existing_ids and str(new_ctx.get("child_run_id") or "").strip():
+                    existing_ids = [str(new_ctx["child_run_id"]).strip()]
+                if child_run_id not in existing_ids:
+                    existing_ids.append(child_run_id)
+                existing_summaries = [
+                    dict(item)
+                    for item in (new_ctx.get("child_summaries") or ())
+                    if isinstance(item, Mapping)
+                ]
+                if not existing_summaries and str(new_ctx.get("child_run_id") or "").strip():
+                    existing_summaries.append(
+                        {
+                            "child_run_id": str(new_ctx["child_run_id"]).strip(),
+                            "role": str(new_ctx.get("child_role") or "")[:80],
+                            "status": str(new_ctx.get("child_status") or "unknown"),
+                            "completion": "unknown",
+                        }
+                    )
+                existing_summaries.append(summary_entry)
+                new_ctx["child_run_ids"] = existing_ids
+                new_ctx["child_count"] = len(existing_ids)
+                new_ctx["child_summaries"] = existing_summaries[-12:]
+                connection.execute(
+                    """
+                    UPDATE agent_v2_turns
+                    SET prompt = ?, context_json = ?, updated_at = ?, version = version + 1
+                    WHERE id = ? AND project_id = ? AND status = 'queued'
+                    """,
+                    (
+                        new_prompt,
+                        json.dumps(new_ctx, ensure_ascii=False),
+                        now,
+                        str(qrow["id"]),
+                        self.project_id,
+                    ),
+                )
+                connection.execute(
+                    "UPDATE agent_v2_sessions SET updated_at = ? WHERE id = ? AND project_id = ?",
+                    (now, session_id, self.project_id),
+                )
+                updated_row = connection.execute(
+                    "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ?",
+                    (str(qrow["id"]), self.project_id),
+                ).fetchone()
+                return (self._turn_row(updated_row) or {}, "coalesced")
+
+            # 4. Create a fresh queued wakeup turn.
+            turn_id = self._id("agent_turn")
+            attempt_id = self._id("agent_attempt")
+            run_id = self._id("agent_run")
+            context_value = dict(context or session.get("context") or {})
+            context_value.update(
+                {
+                    "trigger": "subagent_wakeup",
+                    "child_run_id": child_run_id,
+                    "child_run_ids": [child_run_id],
+                    "child_count": 1,
+                    "child_summaries": [summary_entry],
+                    "child_status": child_status,
+                    "child_role": child_role,
+                }
+            )
+            prompt = f"{report_section}\n\n{footer}" if footer else report_section
+            execution_payload = {
+                "prompt": prompt,
+                "context": context_value,
+                "config": dict(config or {}),
+                "base_history_ref": {
+                    "project_id": self.project_id,
+                    "session_id": session_id,
+                },
+                "chapter_id": chapter_id or session.get("chapter_id"),
+            }
+            ensure_payload_within_limit(execution_payload)
+            connection.execute(
+                """
+                INSERT INTO agent_v2_turns
+                (id, session_id, project_id, request_id, prompt, chapter_id, context_json,
+                 provider, model, reasoning_effort, status, attempt_count, current_attempt_id,
+                 version, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 1, ?, 1, ?, ?)
+                """,
+                (
+                    turn_id,
+                    session_id,
+                    self.project_id,
+                    request_id,
+                    prompt,
+                    chapter_id or session.get("chapter_id"),
+                    json.dumps(context_value, ensure_ascii=False),
+                    provider,
+                    model,
+                    reasoning_effort,
+                    attempt_id,
+                    now,
+                    now,
+                ),
+            )
+            self._ensure_recovery_work_capacity_connection(connection)
+            ensure_queue_capacity(
+                connection,
+                project_id=self.project_id,
+                session_id=session_id,
+                agent_connection=connection,
+                story_connection=story_connection,
+            )
+            base_history_value = list(session.get("message_history") or [])
+            connection.execute(
+                """
+                INSERT INTO agent_v2_attempts
+                (id, project_id, session_id, turn_id, run_id, attempt_no, trigger, status,
+                 base_history_json, config_json, created_at)
+                VALUES (?, ?, ?, ?, ?, 1, 'submit', 'queued', ?, ?, ?)
+                """,
+                (
+                    attempt_id,
+                    self.project_id,
+                    session_id,
+                    turn_id,
+                    run_id,
+                    json.dumps(base_history_value, ensure_ascii=False),
+                    json.dumps(dict(config or {}), ensure_ascii=False, separators=(",", ":")),
+                    now,
+                ),
+            )
+            connection.execute(
+                "UPDATE agent_v2_sessions SET updated_at = ? WHERE id = ? AND project_id = ?",
+                (now, session_id, self.project_id),
+            )
+            created_row = connection.execute(
+                "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ?",
+                (turn_id, self.project_id),
+            ).fetchone()
+            return (self._turn_row(created_row) or {}, "created")
 
     def get_turn(self, turn_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as connection:
@@ -3233,11 +3701,6 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                 (project_id, session_id, turn_id),
             ),
             ("SELECT 1 FROM agent_v2_artifacts WHERE project_id = ? AND turn_id = ? LIMIT 1", (project_id, turn_id)),
-            (
-                "SELECT 1 FROM agent_v2_task_batch_items WHERE project_id = ? AND turn_id = ? LIMIT 1",
-                (project_id, turn_id),
-            ),
-            ("SELECT 1 FROM agent_v2_task_sessions WHERE project_id = ? AND session_id = ? LIMIT 1", (project_id, session_id)),
         )
         if any(connection.execute(sql, values).fetchone() is not None for sql, values in checks):
             return False
@@ -3278,8 +3741,6 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                 (attempt_id, self.project_id),
             ).fetchone()
             if attempt is None or str(attempt["status"]) != "queued":
-                return None
-            if self._attempt_blocked_by_task_batch_control_connection(connection, attempt_id):
                 return None
             if not has_execution_slot(
                 connection,
@@ -3563,10 +4024,13 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
         """
 
         now = _now()
-        expiry = self._lease_expiry(expires_in_seconds)
         items = list(pending.get("items") or [])
         if not items or len(items) > MAX_INTERACTION_ITEMS:
             raise ValueError("deferred interaction payload exceeds the item limit")
+        item_kinds = [str(item.get("kind") or pending.get("kind") or "approval") for item in items]
+        all_child_wait = bool(item_kinds) and all(kind == "child_wait" for kind in item_kinds)
+        # `child_wait` 等待的是服务端驱动的后台子任务，不套用 30 分钟作者审批超时。
+        expiry: str | None = None if all_child_wait else self._lease_expiry(expires_in_seconds)
         batch_id = str(pending.get("batch_id") or self._id("agent_interaction_batch"))
         pending_public = dict(pending)
         pending_public.update({"batch_id": batch_id, "version": int(pending.get("version") or 1), "expires_at": expiry})
@@ -3641,10 +4105,12 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, ?, ?)
                     ON CONFLICT(project_id, turn_id, tool_call_id) DO UPDATE SET
                       id = excluded.id, batch_id = excluded.batch_id, attempt_id = excluded.attempt_id,
+                      tool_name = excluded.tool_name,
                       args_json = excluded.args_json, args_hash = excluded.args_hash,
                       preview_json = excluded.preview_json, kind = excluded.kind,
                       status = 'pending', version = agent_v2_interactions.version + 1,
-                      expires_at = excluded.expires_at, decision_json = NULL, resolved_at = NULL
+                      expires_at = excluded.expires_at, decision_json = NULL,
+                      resume_attempt_id = NULL, resolved_at = NULL
                     """,
                     (
                         interaction_id, batch_id, self.project_id, attempt["session_id"], turn_id,
@@ -4405,6 +4871,34 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
             "UPDATE agent_v2_turns SET status = 'expired', error_code = 'interaction_expired', error_message = '作者交互已过期，请重试并重新审批。', pending_json = '', version = version + 1, updated_at = ? WHERE id = ? AND project_id = ? AND status = 'waiting_user'",
             (now, turn_id, self.project_id),
         )
+        # 父回合因过期进入终态时，级联取消该回合下仍在排队/运行的子代理，避免后台继续空烧 API。
+        active_children = connection.execute(
+            "SELECT child_run_id, current_attempt_id, budget_used FROM agent_v2_child_runs "
+            "WHERE project_id = ? AND parent_turn_id = ? AND status IN ('planned', 'running')",
+            (self.project_id, turn_id),
+        ).fetchall()
+        for child_row in active_children:
+            child_attempt_id = str(child_row["current_attempt_id"] or "")
+            if child_attempt_id:
+                connection.execute(
+                    "UPDATE agent_v2_child_attempts SET status = 'cancelled', error_code = 'parent_cancelled', "
+                    "updated_at = ?, completed_at = ? WHERE project_id = ? AND attempt_id = ? AND status = 'running'",
+                    (now, now, self.project_id, child_attempt_id),
+                )
+            if float(child_row["budget_used"] or 0.0) <= 0.0:
+                connection.execute(
+                    "UPDATE agent_v2_child_runs SET status = 'cancelled', budget_reserved = 0, "
+                    "cancel_version = cancel_version + 1, error_code = 'parent_cancelled', updated_at = ? "
+                    "WHERE project_id = ? AND child_run_id = ?",
+                    (now, self.project_id, str(child_row["child_run_id"])),
+                )
+            else:
+                connection.execute(
+                    "UPDATE agent_v2_child_runs SET status = 'cancelled', "
+                    "cancel_version = cancel_version + 1, error_code = 'parent_cancelled', updated_at = ? "
+                    "WHERE project_id = ? AND child_run_id = ?",
+                    (now, self.project_id, str(child_row["child_run_id"])),
+                )
         refreshed_attempt = connection.execute(
             "SELECT * FROM agent_v2_attempts WHERE id = ? AND project_id = ?",
             (attempt_id, self.project_id),
@@ -4430,7 +4924,7 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
-                "SELECT * FROM agent_v2_interactions WHERE project_id = ? AND status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ? ORDER BY created_at, id",
+                "SELECT * FROM agent_v2_interactions WHERE project_id = ? AND status = 'pending' AND kind != 'child_wait' AND expires_at IS NOT NULL AND expires_at <= ? ORDER BY created_at, id",
                 (self.project_id, now),
             ).fetchall()
             touched_turns: set[str] = set()
@@ -4611,6 +5105,11 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
         if turn is None:
             raise KeyError("agent turn not found")
 
+        previous_attempt_id = str(turn["current_attempt_id"] or interaction.get("attempt_id") or "")
+        previous_attempt = connection.execute(
+            "SELECT * FROM agent_v2_attempts WHERE id = ? AND project_id = ?",
+            (previous_attempt_id, self.project_id),
+        ).fetchone()
         # Idempotency is scoped to this interaction. A turn can contain
         # several sequential question/approval pauses, so an older
         # ``approval_resume`` attempt must not block a new one.
@@ -4620,14 +5119,15 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                 "SELECT * FROM agent_v2_attempts WHERE id = ? AND project_id = ?",
                 (existing_resume_id, self.project_id),
             ).fetchone()
-            if existing_resume is not None:
+            if (
+                existing_resume is not None
+                and str(existing_resume["id"]) != previous_attempt_id
+                and (
+                    previous_attempt is None
+                    or int(existing_resume["attempt_no"] or 0) > int(previous_attempt["attempt_no"] or 0)
+                )
+            ):
                 return self._attempt_row(existing_resume) or {}
-
-        previous_attempt_id = str(turn["current_attempt_id"] or interaction.get("attempt_id") or "")
-        previous_attempt = connection.execute(
-            "SELECT * FROM agent_v2_attempts WHERE id = ? AND project_id = ?",
-            (previous_attempt_id, self.project_id),
-        ).fetchone()
         base_history = _json(previous_attempt["result_history_json"] if previous_attempt else "[]", [])
         config = _json(previous_attempt["config_json"] if previous_attempt else "{}", {})
         all_decisions = connection.execute(
@@ -4672,11 +5172,6 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
         connection.execute(
             "UPDATE agent_v2_turns SET status = 'queued', pending_json = '', current_attempt_id = ?, attempt_count = ?, version = version + 1, updated_at = ? WHERE id = ? AND project_id = ?",
             (resume_id, attempt_count, now, turn_id, self.project_id),
-        )
-        connection.execute(
-            "UPDATE agent_v2_task_batch_items SET attempt_id = ?, run_id = ?, updated_at = ? "
-            "WHERE project_id = ? AND turn_id = ?",
-            (resume_id, resume_run_id, now, self.project_id, turn_id),
         )
         resume_row = connection.execute(
             "SELECT * FROM agent_v2_attempts WHERE id = ? AND project_id = ?",
@@ -4999,6 +5494,12 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                     **({"usage": _json(attempt_usage_json, {})} if attempt_usage_json is not None else {}),
                 },
                 created_at=now,
+            )
+            prune_turn_superseded_noise_connection(
+                connection,
+                project_id=self.project_id,
+                session_id=session_id,
+                turn_id=turn_id,
             )
             row = connection.execute(
                 "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ?",
@@ -5903,6 +6404,13 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                 },
                 created_at=now,
             )
+            if status in {"failed", "canceled", "cancelled"}:
+                prune_turn_superseded_noise_connection(
+                    connection,
+                    project_id=self.project_id,
+                    session_id=str(attempt["session_id"]),
+                    turn_id=str(attempt["turn_id"]),
+                )
             row = connection.execute(
                 "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ?",
                 (attempt["turn_id"], self.project_id),
@@ -6255,11 +6763,6 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                     now,
                 ),
             )
-            connection.execute(
-                "UPDATE agent_v2_task_batch_items SET attempt_id = ?, run_id = ?, updated_at = ? "
-                "WHERE project_id = ? AND turn_id = ?",
-                (attempt_id, run_id, now, self.project_id, turn_id),
-            )
             row = connection.execute(
                 "SELECT * FROM agent_v2_attempts WHERE id = ? AND project_id = ?",
                 (attempt_id, self.project_id),
@@ -6460,10 +6963,16 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
         spec["source_manifest"] = manifest
         return spec
 
-    def recover_incomplete_turns(self, *, limit: int = 50) -> list[dict[str, Any]]:
+    def recover_incomplete_turns(
+        self,
+        *,
+        limit: int = 50,
+        current_worker_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         """Boundedly reclaim expired leases and record each transition atomically."""
 
         batch_limit = max(1, min(200, int(limit)))
+        normalized_current_worker = str(current_worker_id or "").strip()
         now = _now()
         recovered: list[dict[str, Any]] = []
         with self._lock, self._connect() as connection:
@@ -6486,9 +6995,21 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                 ).fetchone()
                 if turn is None:
                     continue
+                same_process = bool(
+                    normalized_current_worker
+                    and str(attempt["worker_id"] or "") == normalized_current_worker
+                )
+                if same_process:
+                    failure_code = "lease_expired"
+                    failure_message = "任务租约已过期（心跳未能及时续租），运行结果未知，请核对后继续。"
+                    operation_error_message = "任务租约过期，副作用结果未知，请先核对工作区。"
+                else:
+                    failure_code = "service_restarted"
+                    failure_message = "服务重启时运行结果未知，请核对后继续。"
+                    operation_error_message = "副作用结果未知，请先核对工作区。"
                 visible_text = str(turn["assistant_text"] or "")
                 if visible_text.strip():
-                    recovery_spec = self._recovery_candidate_spec(turn, failure_code="service_restarted")
+                    recovery_spec = self._recovery_candidate_spec(turn, failure_code=failure_code)
                     if recovery_spec is not None:
                         self._stage_artifact_connection(
                             connection,
@@ -6502,12 +7023,12 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                             incomplete=True,
                         )
                 transitioned = connection.execute(
-                    "UPDATE agent_v2_attempts SET status = 'outcome_unknown', error_code = 'service_restarted', "
-                    "error_message = '服务重启时运行结果未知，请核对后继续。', completed_at = ?, lease_token = NULL, "
+                    "UPDATE agent_v2_attempts SET status = 'outcome_unknown', error_code = ?, "
+                    "error_message = ?, completed_at = ?, lease_token = NULL, "
                     "lease_expires_at = NULL, version = version + 1 WHERE id = ? AND project_id = ? "
                     "AND status = 'running' AND (lease_expires_at IS NULL OR lease_expires_at <= ?) "
                     "AND version = ?",
-                    (now, attempt["id"], self.project_id, now, attempt["version"]),
+                    (failure_code, failure_message, now, attempt["id"], self.project_id, now, attempt["version"]),
                 )
                 if transitioned.rowcount != 1:
                     continue
@@ -6515,7 +7036,7 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                     "UPDATE agent_v2_operations SET status = 'outcome_unknown', error_json = ?, updated_at = ? "
                     "WHERE attempt_id = ? AND status IN ('planned', 'running')",
                     (
-                        json.dumps({"code": "service_restarted", "message": "副作用结果未知，请先核对工作区。"}, ensure_ascii=False, separators=(",", ":")),
+                        json.dumps({"code": failure_code, "message": operation_error_message}, ensure_ascii=False, separators=(",", ":")),
                         now,
                         attempt["id"],
                     ),
@@ -6525,11 +7046,11 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                     "assistant_text = CASE WHEN EXISTS (SELECT 1 FROM agent_v2_artifacts artifact "
                     "WHERE artifact.project_id = agent_v2_turns.project_id AND artifact.turn_id = agent_v2_turns.id "
                     "AND artifact.attempt_id = agent_v2_turns.current_attempt_id AND artifact.incomplete = 1) "
-                    "THEN '' ELSE assistant_text END, error_code = 'service_restarted', "
-                    "error_message = '服务重启时运行结果未知，请核对后继续。', pending_json = '', "
+                    "THEN '' ELSE assistant_text END, error_code = ?, "
+                    "error_message = ?, pending_json = '', "
                     "version = version + 1, updated_at = ? WHERE id = ? AND project_id = ? "
                     "AND current_attempt_id = ? AND status = 'running'",
-                    (now, attempt["turn_id"], self.project_id, attempt["id"]),
+                    (failure_code, failure_message, now, attempt["turn_id"], self.project_id, attempt["id"]),
                 )
                 self._settle_pending_capability_statuses_connection(
                     connection,
@@ -6549,7 +7070,7 @@ class AgentStore(AgentTaskStoreMixin, AgentCompressionStoreMixin, AgentChildRunS
                     attempt_id=str(attempt["id"]),
                     event_type="run_unknown",
                     status="outcome_unknown",
-                    payload={"code": "service_restarted", "retryable": True},
+                    payload={"code": failure_code, "retryable": True},
                     created_at=now,
                 )
                 updated_turn = connection.execute(

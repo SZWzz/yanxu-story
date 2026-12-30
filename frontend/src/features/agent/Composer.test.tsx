@@ -7,6 +7,7 @@ import { emptyProjection, type AgentContextState } from '../../domain/agentStrea
 import { projectContextUsage } from '../../domain/contextUsage';
 import { useAgentStore } from '../../state/agent';
 import { useDocumentsStore, type DocumentDraft } from '../../state/documents';
+import { useQuotedPassagesStore } from '../../state/quotedPassages';
 import { useTreeStore } from '../../state/tree';
 import { useSettingsStore, type ModelSettings } from '../../state/settings';
 import { cancelTurn, fetchLatestAgentContextCompression, sendMessage } from '../../services/agent';
@@ -124,16 +125,12 @@ it('运行中的中止入口由输入区提供，并发送当前回合的实际�
   expect(useAgentStore.getState().streams.s1.projection.turns.t1.outcome).toBe('running');
 });
 
-it('键盘继续编辑要求时收起参考浮层，命令选项不会被覆盖', async () => {
+it('不再渲染旧版参考漏斗按钮、参考详情弹层与参考状态条', () => {
   useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's1', status: 'ready', sessions: [acceptedSession()] });
   render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={() => {}} />);
-  fireEvent.click(screen.getByRole('button', { name: '管理自动参考范围' }));
-  await screen.findByRole('dialog', { name: '本次参考资料详情' });
-  composerInput().focus();
-  fireEvent.change(composerInput(), { target: { value: '/作者' } });
-  expect(screen.queryByRole('dialog', { name: '本次参考资料详情' })).toBeNull();
-  fireEvent.click(await screen.findByRole('option', { name: /^知识范围 · 作者/ }));
-  expect(screen.getByTestId('pov-status').textContent).toContain('作者');
+  expect(screen.queryByTestId('reference-panel-toggle')).toBeNull();
+  expect(screen.queryByTestId('context-reference-panel')).toBeNull();
+  expect(screen.queryByTestId('composer-reference-strip')).toBeNull();
 });
 
 beforeEach(() => {
@@ -141,6 +138,7 @@ beforeEach(() => {
   vi.mocked(sendMessage).mockReset();
   vi.mocked(sendMessage).mockResolvedValue({ kind: 'failed', detail: 'stubbed' });
   useAgentStore.getState().reset();
+  useQuotedPassagesStore.getState().reset();
   useDocumentsStore.setState({ activeDocumentId: 'd1', openDocuments: [draft()] });
   useTreeStore.setState({ projectId: null, runImport: defaultRunImport });
 });
@@ -206,17 +204,6 @@ describe('composer task type', () => {
     expect(screen.getByRole('region', { name: '本章任务详情' })).toBeTruthy();
   });
 
-  it('keeps the selected batch target visible beside the input until the author clears it', () => {
-    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
-    act(() => useAgentStore.getState().setTaskBinding({
-      taskId: 'task-1', batchId: 'batch-1', itemId: 'item-1', label: '第一章',
-    }));
-
-    expect(screen.getByRole('status', { name: '批次执行目标' }).textContent).toContain('第一章');
-    fireEvent.click(screen.getByRole('button', { name: '取消目标绑定' }));
-    expect(screen.queryByRole('status', { name: '批次执行目标' })).toBeNull();
-  });
-
   it('工作流通过 slash 菜单选择，四项都在且默认不显示额外说明', () => {
     useAgentStore.getState().setDraft('s1', '/');
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
@@ -239,7 +226,18 @@ describe('composer task type', () => {
     expect(screen.queryByRole('alert')).toBeNull();
 
     // 有了真实引用，同一项就能选，且解释按需要出现。
-    act(() => useDocumentsStore.getState().setSelection('d1', { start: 0, end: 5 }));
+    act(() => {
+      useQuotedPassagesStore.getState().addPassage({
+        documentId: 'd1',
+        path: '章节/第一章.md',
+        fingerprint: 'fp-1',
+        dirty: false,
+        start: 0,
+        end: 5,
+        text: '夜色压下来',
+        characters: 5,
+      });
+    });
     fireEvent.click(screen.getByRole('option', { name: /局部重写/ }));
     expect(useAgentStore.getState().workflow).toBe('rewrite_selection');
     // 解释按需出现：选了会改变结果的那一档才说，而不是常驻一行表单说明。
@@ -247,29 +245,36 @@ describe('composer task type', () => {
   });
 
   it('falls back to a plain answer when the quote a task depended on disappears', () => {
-    act(() => useDocumentsStore.getState().setSelection('d1', { start: 0, end: 5 }));
+    act(() => {
+      useQuotedPassagesStore.getState().addPassage({
+        documentId: 'd1',
+        path: '章节/第一章.md',
+        fingerprint: 'fp-1',
+        dirty: false,
+        start: 0,
+        end: 5,
+        text: '夜色压下来',
+        characters: 5,
+      });
+    });
     useAgentStore.getState().setDraft('s1', '/');
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
     fireEvent.click(screen.getByRole('option', { name: /局部重写/ }));
     expect(useAgentStore.getState().workflow).toBe('rewrite_selection');
 
-    act(() => useDocumentsStore.getState().setSelection('d1', null));
+    act(() => useQuotedPassagesStore.getState().clearPassages());
     expect(useAgentStore.getState().workflow).toBe('');
     // 作者必须被告知选择被谁挪走了，而不是眼看着控件自己跳。
-    expect(screen.getByRole('alert').textContent).toContain('需要先选中一段文字');
+    expect(screen.getByRole('alert').textContent).toContain('需要先引用一段文字');
   });
 
-  it('offers contextual actions for a selected passage while leaving submission to the author', async () => {
-    const { sendMessage } = await import('../../services/agent');
-    vi.mocked(sendMessage).mockClear();
+  it('leaves composer completely clean on passive editor selection', () => {
     act(() => useDocumentsStore.getState().setSelection('d1', { start: 0, end: 5 }));
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
 
-    expect(screen.getByRole('group', { name: '选段操作' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '局部重写' }));
-    expect(useAgentStore.getState().workflow).toBe('rewrite_selection');
-    expect((screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement).value).toBe('');
-    expect(sendMessage).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('composer-quoted-passages')).toBeNull();
+    expect(screen.queryByTestId('composer-reference-strip')).toBeNull();
+    expect(screen.queryByRole('group', { name: '选段操作' })).toBeNull();
   });
 
   it('sends the chosen task type on the wire', async () => {
@@ -799,16 +804,18 @@ describe('composer project context mentions', () => {
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.getByRole('list', { name: '本次请求的上下文' }).textContent).toContain('示例人物');
 
+    vi.mocked(previewAgentContext).mockClear();
+    vi.mocked(sendMessage).mockClear();
     fireEvent.change(composerInput(), { target: { value: '继续读示例人物' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(vi.mocked(previewAgentContext)).toHaveBeenCalled());
-    expect(vi.mocked(previewAgentContext).mock.calls.at(-1)?.[2]).toMatchObject({
-      source_ids: ['entity:ent_character'],
-      knowledge_mode: 'author',
-    });
+    await waitFor(() => expect(vi.mocked(sendMessage)).toHaveBeenCalled());
+    expect(previewAgentContext).not.toHaveBeenCalled();
     expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1].context).toMatchObject({
       knowledge_mode: 'author',
-      source_ids: ['entity:ent_character'],
+      source_ids: [],
+      mentioned_references: [
+        { source_id: 'entity:ent_character', kind: 'character', label: '示例人物', detail: '角色' },
+      ],
     });
 
     fireEvent.click(screen.getByRole('button', { name: '移除上下文 角色：示例人物' }));
@@ -1028,113 +1035,6 @@ describe('composer document import', () => {
   });
 });
 
-describe('本次参考资料预览', () => {
-  it('shows backend-filtered sources and gaps, and carries author pins/exclusions into the turn', async () => {
-    const { previewAgentContext } = await import('../../services/agent');
-    const { sendMessage } = await import('../../services/agent');
-    useAgentStore.setState({
-      sessions: [{
-        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
-        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
-      }],
-    });
-    useAgentStore.getState().setDraft('s1', '检查门外的人');
-    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
-
-    fireEvent.change(composerInput(), { target: { value: '检查门外的人' } });
-    fireEvent.click(screen.getByTestId('reference-panel-toggle'));
-    expect(await screen.findByText('门外人现身')).toBeTruthy();
-
-    const storyProgress = await screen.findByTestId('reference-progress-story');
-    fireEvent.click(storyProgress);
-    const storyProgressList = await screen.findByRole('listbox');
-    expect(within(storyProgressList).getByRole('option', { name: '不限定故事进度' })).toBeTruthy();
-    const chapterProgress = within(storyProgressList).getByRole('option', { name: '1 · 灯塔初见' });
-    expect(chapterProgress).toBeTruthy();
-    fireEvent.click(chapterProgress);
-
-    const readerProgress = await screen.findByTestId('reference-progress-reader');
-    fireEvent.click(readerProgress);
-    const readerProgressList = await screen.findByRole('listbox');
-    expect(within(readerProgressList).getByRole('option', { name: '与故事进度相同' })).toBeTruthy();
-    fireEvent.click(within(readerProgressList).getByRole('option', { name: '与故事进度相同' }));
-
-    await waitFor(() =>
-      expect(screen.getByTestId('reference-progress-story').textContent).toContain('灯塔初见'),
-    );
-    // 三段式（Figma 217）：会进入的 / 被排除的 / 预算。缺口数在预算里，明细直接列出来。
-    fireEvent.click(screen.getByText(/^查看资料清单/));
-    expect(screen.getByTestId('reference-included').textContent).toContain('门外人现身');
-    expect(screen.getByTestId('reference-included').querySelector('[data-testid="context-source-card"]')).toBeTruthy();
-    expect(screen.getByTestId('reference-budget').textContent).toContain('存在未标认知资料');
-    expect(screen.getByTestId('reference-excluded')).toBeTruthy();
-    fireEvent.click(screen.getByText(/^暂不参考（/));
-    expect(screen.getByTestId('reference-excluded').textContent).toContain('角色视角不可见');
-    expect(screen.getByTestId('reference-excluded').textContent).not.toContain('绝不能展示的来源正文');
-    expect(vi.mocked(previewAgentContext)).toHaveBeenLastCalledWith('alpha', 's1', expect.objectContaining({
-      query: '检查门外的人', knowledge_mode: 'author', story_position_id: 'pos_1',
-    }));
-
-    fireEvent.click(screen.getByRole('button', { name: '固定 门外人现身' }));
-    expect(vi.mocked(previewAgentContext)).toHaveBeenLastCalledWith('alpha', 's1', expect.objectContaining({
-      story_position_id: 'pos_1', source_ids: ['event:evt_1'], excluded_source_ids: [],
-    }));
-    await screen.findByRole('button', { name: '暂不参考 门外人现身' });
-    fireEvent.click(screen.getByRole('button', { name: '暂不参考 门外人现身' }));
-
-    fireEvent.click(screen.getByTestId('reference-progress-reader'));
-    const readerOptions = await screen.findByRole('listbox');
-    fireEvent.click(within(readerOptions).getByRole('option', { name: '20 · 读者读到第20章' }));
-    await waitFor(() =>
-      expect(vi.mocked(previewAgentContext).mock.calls.at(-1)?.[2]).toMatchObject({
-        story_position_id: 'pos_1', reader_position_id: 'pos_20',
-      }),
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(sendMessage).toHaveBeenCalled());
-    expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1].context).toMatchObject({
-      scene: 'chapter_generation', query: '检查门外的人',
-      source_ids: [], excluded_source_ids: ['event:evt_1'],
-      story_position_id: 'pos_1', reader_position_id: 'pos_20',
-      context_preparation_id: 'agentprep-ctx', context_fingerprint: 'ctx-fp',
-    });
-  });
-
-  it('blocks sending when the server preview changes after the visible preview', async () => {
-    const { previewAgentContext, sendMessage } = await import('../../services/agent');
-    vi.mocked(sendMessage).mockClear();
-    useAgentStore.setState({
-      sessions: [{
-        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
-        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
-      }],
-    });
-    useAgentStore.getState().setDraft('s1', '继续写');
-    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
-    fireEvent.change(composerInput(), { target: { value: '继续写' } });
-    fireEvent.click(screen.getByTestId('reference-panel-toggle'));
-    expect(await screen.findByText('门外人现身')).toBeTruthy();
-    await waitFor(() => expect(vi.mocked(previewAgentContext).mock.calls.length).toBeGreaterThan(0));
-
-    vi.mocked(previewAgentContext).mockResolvedValueOnce({
-      kind: 'ok',
-      preview: {
-        project_id: 'alpha', session_id: 's1', scene: 'chapter_generation', chapter_id: 'ch_1', scope: 'author',
-        context_version: 2, work_scope: 'project', knowledge_mode: 'author',
-        fingerprint: 'changed-fingerprint', preparation_id: 'agentprep-changed', viewer_filter_applied: false,
-        purpose_applied: 'author_view', manifest: [], coverage_gaps: [],
-        budget: { selected_count: 0, used_chars: 0, max_chars: 50000 }, pins: { resolved: [], refused: [] },
-      },
-    });
-
-    fireEvent.click(screen.getByRole('button', { name: '发送' }));
-
-    expect(await screen.findByText('资料有更新，请确认后再发送。')).toBeTruthy();
-    expect(sendMessage).not.toHaveBeenCalled();
-  });
-});
-
 describe('composer 授权表达（F03 / U02）', () => {
   it('图标入口说明当前授权，改档要走服务端', async () => {
     const { setAuthorizationMode } = await import('../../services/agent');
@@ -1287,12 +1187,12 @@ describe('composer 模型摘要（F03 / U03）', () => {
     expect(trigger?.getAttribute('aria-label')).toContain('deepseek/deepseek-v4.1-flash');
   });
 
-  it('授权与参考不再只有图标：两颗控件都带可见文字', () => {
+  it('授权控件带可见文字且不再显示旧参考漏斗按钮', () => {
     useSettingsStore.setState({ status: 'ready', settings: settings({ provider: 'openai', model: 'glm-5.3-flash', status: 'configured', hasApiKey: true }) });
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
 
     expect(screen.getByTestId('authorization-mode-trigger').textContent).toContain('授权');
-    expect(screen.getByTestId('reference-panel-toggle').textContent).toContain('参考');
+    expect(screen.queryByTestId('reference-panel-toggle')).toBeNull();
   });
 
   it('摘要只读：不许从浏览器提交 provider 权威字段', () => {
@@ -1527,7 +1427,7 @@ it('新作品起步位于slash入口，不新增首页工作流，也不替作�
 });
 
 describe('Wave 2D: home controls, /goal, non-blocking send & clickable context ring', () => {
-  it('unlocks authorization mode & reference controls on home screen and carries chosen mode into first session', async () => {
+  it('unlocks authorization mode & knowledge scope controls on home screen and carries chosen mode into first session', async () => {
     const { createSession, sendMessage } = await import('../../services/agent');
     vi.mocked(createSession).mockResolvedValue({
       kind: 'ok',
@@ -1545,7 +1445,8 @@ describe('Wave 2D: home controls, /goal, non-blocking send & clickable context r
     render(<Composer projectId="alpha" sessionId={null} onOpenSettings={vi.fn()} onSessionCreated={vi.fn()} />);
     const authButton = screen.getByRole('button', { name: /授权模式：/ });
     expect((authButton as HTMLButtonElement).disabled).toBe(false);
-    expect((screen.getByTestId('reference-panel-toggle') as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByTestId('pov-status') as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByTestId('reference-panel-toggle')).toBeNull();
 
     fireEvent.click(authButton);
     fireEvent.click(await screen.findByRole('radio', { name: /请求批准/ }));
@@ -1577,28 +1478,62 @@ describe('Wave 2D: home controls, /goal, non-blocking send & clickable context r
     await waitFor(() => expect(onOpenGoal).toHaveBeenCalled());
   });
 
-  it('sends with active selection/reference without forcing the reference popup open (W2D-T2)', async () => {
+  it('sends quoted passages directly without calling previewAgentContext or showing the reference strip', async () => {
     const { previewAgentContext, sendMessage } = await import('../../services/agent');
     vi.mocked(previewAgentContext).mockClear();
-    vi.mocked(sendMessage).mockResolvedValue({ kind: 'ok', turn: { id: 't-ref', status: 'queued' } } as never);
-    useDocumentsStore.getState().openDocument({ documentId: 'doc-ref', path: '01.md', content: '一段正文', fingerprint: 'fp-1' });
-    useDocumentsStore.getState().setSelection('doc-ref', { start: 0, end: 4 });
+    vi.mocked(sendMessage).mockResolvedValue({
+      kind: 'accepted',
+      created: false,
+      session: acceptedSession(),
+      turn: { id: 't-ref', status: 'queued' },
+    } as never);
+    useQuotedPassagesStore.getState().addPassage({
+      documentId: 'doc-ref',
+      path: '01.md',
+      fingerprint: 'fp-1',
+      dirty: false,
+      start: 0,
+      end: 4,
+      text: '一段正文',
+      characters: 4,
+    });
+    useQuotedPassagesStore.getState().addPassage({
+      documentId: 'doc-ref',
+      path: '01.md',
+      fingerprint: 'fp-1',
+      dirty: false,
+      start: 10,
+      end: 14,
+      text: '另一段落',
+      characters: 4,
+    });
     useAgentStore.setState({
       projectId: 'alpha', status: 'ready', activeSessionId: 's1',
       sessions: [{
         id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
         context: {}, authorization_mode: 'auto', created_at: '', updated_at: '', archived: false,
       }],
-      drafts: { s1: '帮我润色这段' },
+      drafts: { s1: '帮我润色这两段' },
     });
 
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
-    expect(screen.getByTestId('composer-reference-strip')).toBeTruthy();
+    expect(screen.getAllByTestId('composer-quoted-passage')).toHaveLength(2);
+    expect(screen.queryByTestId('composer-reference-strip')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /发送/ }));
 
-    await waitFor(() => expect(previewAgentContext).toHaveBeenCalled());
     await waitFor(() => expect(sendMessage).toHaveBeenCalled());
+    expect(previewAgentContext).not.toHaveBeenCalled();
     expect(screen.queryByTestId('context-reference-panel')).toBeNull();
+    expect(vi.mocked(sendMessage).mock.calls[0][1]).toMatchObject({
+      context: {
+        work_scope: 'project',
+        quoted_passages: [
+          { document_id: 'doc-ref', path: '01.md', fingerprint: 'fp-1', start: 0, end: 4, text: '一段正文' },
+          { document_id: 'doc-ref', path: '01.md', fingerprint: 'fp-1', start: 10, end: 14, text: '另一段落' },
+        ],
+      },
+    });
+    await waitFor(() => expect(useQuotedPassagesStore.getState().passages).toHaveLength(0));
   });
 
   it('opens compression dialog when clicking the context usage ring', async () => {
@@ -1679,29 +1614,33 @@ describe('Composer 交互增强（会话隔离、选段锁定与拖拽上传）'
     await waitFor(() => expect(useAgentStore.getState().workflow).toBe(''));
   });
 
-  it('锁定选段后即使编辑器取消选区，仍保留选段与局部重写工作流', async () => {
+  it('支持逐条移除引用和清空全部引用，并保持编辑器选区不影响', async () => {
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
 
     act(() => {
-      useDocumentsStore.getState().setSelection('d1', { start: 0, end: 5 });
+      useQuotedPassagesStore.getState().addPassage({
+        documentId: 'd1', path: '章节/第一章.md', fingerprint: 'fp-1', dirty: false,
+        start: 0, end: 5, text: '夜色压下来', characters: 5,
+      });
+      useQuotedPassagesStore.getState().addPassage({
+        documentId: 'd1', path: '章节/第一章.md', fingerprint: 'fp-1', dirty: false,
+        start: 6, end: 11, text: '风停在门外', characters: 5,
+      });
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '局部重写' }));
-    expect(useAgentStore.getState().workflow).toBe('rewrite_selection');
-
-    fireEvent.click(screen.getByRole('button', { name: '锁定选段' }));
-    expect(screen.getByRole('button', { name: '取消锁定' })).toBeTruthy();
+    expect(screen.getAllByTestId('composer-quoted-passage')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: '移除引用 第一章 第 1–5 字' }));
+    expect(screen.getAllByTestId('composer-quoted-passage')).toHaveLength(1);
 
     act(() => {
-      useDocumentsStore.getState().setSelection('d1', null);
+      useQuotedPassagesStore.getState().addPassage({
+        documentId: 'd1', path: '章节/第一章.md', fingerprint: 'fp-1', dirty: false,
+        start: 0, end: 5, text: '夜色压下来', characters: 5,
+      });
     });
-
-    expect(screen.getByTestId('composer-selection-context').textContent).toContain('夜色压下来');
-    expect(useAgentStore.getState().workflow).toBe('rewrite_selection');
-
-    fireEvent.click(screen.getByRole('button', { name: '取消锁定' }));
-    await waitFor(() => expect(screen.queryByTestId('composer-selection-context')).toBeNull());
-    await waitFor(() => expect(useAgentStore.getState().workflow).toBe(''));
+    expect(screen.getAllByTestId('composer-quoted-passage')).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: '清空全部引用' }));
+    await waitFor(() => expect(screen.queryByTestId('composer-quoted-passages')).toBeNull());
   });
 
   it('支持直接拖拽 Skill ZIP 到输入区附加', async () => {
@@ -1882,5 +1821,200 @@ describe('Composer @ 与 / 增强修复', () => {
     await waitFor(() => expect(sendMessage).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByRole('list', { name: '本次请求的上下文' })).toBeNull());
     expect(screen.getByRole('status', { name: '产物目标' }).textContent).toContain('第一章');
+  });
+});
+
+describe('Composer 选段引用与预检失败反馈', () => {
+  it('surfaces previewAgentContext refused (413) and network timeout errors inline and restores the draft for rewrite_selection', async () => {
+    const { previewAgentContext, sendMessage } = await import('../../services/agent');
+    vi.mocked(sendMessage).mockClear();
+    act(() => {
+      useQuotedPassagesStore.getState().quoteForRewrite({
+        documentId: 'd1', path: '章节/第一章.md', fingerprint: 'fp-1', dirty: false,
+        start: 0, end: 5, text: '夜色压下来', characters: 5,
+      });
+    });
+    useAgentStore.getState().setDraft('s1', '请润色这段描写');
+    vi.mocked(previewAgentContext).mockResolvedValueOnce({
+      kind: 'refused',
+      status: 413,
+      message: '选段内容过大，请缩短后重试',
+    } as never);
+
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('准备参考资料失败：选段内容过大，请缩短后重试');
+    expect(composerInput().value).toBe('请润色这段描写');
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    vi.mocked(previewAgentContext).mockResolvedValueOnce({ kind: 'failed', detail: 'network' } as never);
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('整理选中段落的参考资料超时或网络失败，输入已保留，请重试。');
+    expect(composerInput().value).toBe('请润色这段描写');
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('passes submitted draft text as query to previewAgentContext on rewrite_selection and does not spuriously block on stale preview when reference panel is closed', async () => {
+    const { previewAgentContext, sendMessage } = await import('../../services/agent');
+    vi.mocked(previewAgentContext).mockClear();
+    vi.mocked(sendMessage).mockResolvedValue({ kind: 'ok', turn: { id: 't-query', status: 'queued' } } as never);
+    act(() => {
+      useQuotedPassagesStore.getState().quoteForRewrite({
+        documentId: 'd1', path: '章节/第一章.md', fingerprint: 'fp-1', dirty: false,
+        start: 0, end: 5, text: '夜色压下来', characters: 5,
+      });
+    });
+    useAgentStore.getState().setDraft('s1', '旧草稿');
+    vi.mocked(previewAgentContext).mockResolvedValueOnce({
+      kind: 'ok',
+      preview: {
+        project_id: 'alpha', session_id: 's1', scene: 'chapter_generation', chapter_id: 'ch_1', scope: 'author',
+        context_version: 2, work_scope: 'selection', knowledge_mode: 'inherit',
+        fingerprint: 'fp-fresh', preparation_id: 'prep-fresh', viewer_filter_applied: false,
+        purpose_applied: 'author_view', manifest: [], coverage_gaps: [],
+        budget: { selected_count: 0, used_chars: 0, max_chars: 50000 }, pins: { resolved: [], refused: [] },
+      },
+    });
+
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    const input = composerInput();
+    fireEvent.change(input, { target: { value: '请把这段改得更紧凑' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => expect(previewAgentContext).toHaveBeenCalled());
+    expect(vi.mocked(previewAgentContext).mock.calls.at(-1)?.[2]).toMatchObject({
+      query: '请把这段改得更紧凑',
+      workflow: 'rewrite_selection',
+    });
+    await waitFor(() => expect(sendMessage).toHaveBeenCalled());
+    expect(screen.queryByText('资料有更新，请确认后再发送。')).toBeNull();
+  });
+
+  it('focuses composer input when a passage is quoted and preserves quoted passages across new conversation creation when preview fails', async () => {
+    const { createSession, previewAgentContext, sendMessage } = await import('../../services/agent');
+    vi.mocked(createSession).mockResolvedValueOnce({
+      kind: 'ok',
+      session: {
+        id: 'new_s1', project_id: 'alpha', agent_id: 'story', chapter_id: null, title: '新对话',
+        context: {}, authorization_mode: 'auto', created_at: '', updated_at: '', archived: false,
+      },
+    } as never);
+    vi.mocked(previewAgentContext).mockResolvedValueOnce({ kind: 'failed', detail: 'network' } as never);
+    vi.mocked(sendMessage).mockClear();
+    useAgentStore.setState({ activeSessionId: null, sessions: [], homeDrafts: { alpha: '帮我改写' } });
+
+    const { rerender } = render(
+      <Composer
+        projectId="alpha"
+        sessionId={null}
+        onOpenSettings={vi.fn()}
+        onSessionCreated={(id) => {
+          rerender(<Composer projectId="alpha" sessionId={id} onOpenSettings={vi.fn()} />);
+        }}
+      />,
+    );
+    const input = composerInput();
+    expect(document.activeElement).not.toBe(input);
+
+    act(() => {
+      useQuotedPassagesStore.getState().quoteForRewrite({
+        documentId: 'd1', path: '章节/第一章.md', fingerprint: 'fp-1', dirty: false,
+        start: 0, end: 5, text: '夜色压下来', characters: 5,
+      });
+    });
+
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect(input.getAttribute('placeholder')).toContain('引用段落');
+    expect(useAgentStore.getState().workflow).toBe('rewrite_selection');
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('超时或网络失败'));
+    expect(screen.getAllByTestId('composer-quoted-passage')).toHaveLength(1);
+    expect(screen.getByTestId('composer-quoted-passage').textContent).toContain('夜色压下来');
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('clears quoted passages immediately on send while in-flight, snapshots them onto the optimistic message, and restores them on failure only if empty', async () => {
+    const { sendMessage } = await import('../../services/agent');
+    let resolveSend!: (value: unknown) => void;
+    vi.mocked(sendMessage).mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveSend = resolve;
+      }) as never,
+    );
+    act(() => {
+      useQuotedPassagesStore.getState().addPassage({
+        documentId: 'doc-1',
+        path: '章节/第一章.md',
+        fingerprint: 'fp-1',
+        dirty: false,
+        start: 2,
+        end: 8,
+        text: '被立即清走',
+        characters: 5,
+      });
+    });
+    useAgentStore.setState({
+      projectId: 'alpha',
+      status: 'ready',
+      activeSessionId: 's1',
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'auto', created_at: '', updated_at: '', archived: false,
+      }],
+      drafts: { s1: '润色这段' },
+    });
+
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    expect(screen.getAllByTestId('composer-quoted-passage')).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    // While sendMessage is still pending, passages are already cleared from Composer and snapshotted on optimistic message.
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(useQuotedPassagesStore.getState().passages).toHaveLength(0);
+    expect(screen.queryByTestId('composer-quoted-passages')).toBeNull();
+    expect(useAgentStore.getState().optimisticMessages.s1?.quotedPassages).toMatchObject([
+      { path: '章节/第一章.md', start: 2, end: 8, text: '被立即清走' },
+    ]);
+
+    // When submission fails and user has not added new passages, restore the snapshot.
+    await act(async () => {
+      resolveSend({ kind: 'failed', detail: 'boom' });
+    });
+    await waitFor(() => expect(useQuotedPassagesStore.getState().passages).toHaveLength(1));
+    expect(useQuotedPassagesStore.getState().passages[0]?.text).toBe('被立即清走');
+
+    // If the user adds a new passage while the next request is in-flight, failure must NOT overwrite it.
+    let resolveSecond!: (value: unknown) => void;
+    vi.mocked(sendMessage).mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveSecond = resolve;
+      }) as never,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(2));
+    expect(useQuotedPassagesStore.getState().passages).toHaveLength(0);
+
+    act(() => {
+      useQuotedPassagesStore.getState().addPassage({
+        documentId: 'doc-2',
+        path: '章节/第二章.md',
+        fingerprint: 'fp-2',
+        dirty: false,
+        start: 0,
+        end: 4,
+        text: '新加引用',
+        characters: 4,
+      });
+    });
+
+    await act(async () => {
+      resolveSecond({ kind: 'failed', detail: 'boom-2' });
+    });
+    expect(useQuotedPassagesStore.getState().passages.map((item) => item.text)).toEqual(['新加引用']);
   });
 });

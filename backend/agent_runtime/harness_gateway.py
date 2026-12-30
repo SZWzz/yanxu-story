@@ -296,7 +296,8 @@ class HarnessToolPath:
                 )
                 if reservation is None:
                     raise ToolRejected(
-                        "budget_refused: this tool dispatch has no budget right"
+                        "budget_refused: 本回合工具调用配额已用尽，无法继续执行新工具。"
+                        "请停止调用工具，基于已有结果总结已完成进展并列出未完成项。"
                     )
         try:
             result = await gateway.invoke(

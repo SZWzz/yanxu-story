@@ -246,10 +246,80 @@ describe('controlled app link targeting', () => {
       />,
     );
     expect((await screen.findByTestId('proposal-target-notice')).textContent).toContain(
-      '该蓝图提案已采用、已驳回或不存在于当前项目。',
+      '该提案已采用、已驳回或不存在于当前项目。',
     );
     const rows = screen.getAllByTestId('version-proposal-row');
     expect(rows[0].getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('selects and highlights a targeted canon proposal with readable details', async () => {
+    vi.mocked(fetchPendingCanonProposals).mockResolvedValue({
+      kind: 'ok',
+      proposals: [{
+        id: 'prop_canon_target',
+        kind: 'entity_create',
+        status: 'pending',
+        source_revision: 'r1',
+        created_at: '2026-12-20T00:00:00Z',
+        updated_at: '2026-12-20T00:00:00Z',
+        operation_id: 'sess_canon_op:turn:call',
+        commit_message: '新增关键配角沈照',
+        affected: { entity_name: '沈照', entity_kind: 'character' },
+        after: { name: '沈照', summary: '擅长易容的医者' },
+        risks: [{ code: 'timeline_check', message: '需确认首次出场章节' }],
+        payload: { action: 'create' },
+      }],
+    } as never);
+    useAgentStore.setState({ sessions: [{ id: 'sess_canon_op', title: '梳理配角' } as never] });
+    render(
+      <VersionWorkspace
+        projectId="alpha"
+        initialTab="proposals"
+        initialProposalId="prop_canon_target"
+        navigationToken={3}
+        onClose={() => {}}
+        onSelectTask={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      const canonRow = screen.getByTestId('version-canon-proposal-row');
+      expect(canonRow.getAttribute('aria-selected')).toBe('true');
+      expect(canonRow.getAttribute('data-proposal-id')).toBe('prop_canon_target');
+    });
+    expect(screen.queryByTestId('proposal-target-notice')).toBeNull();
+    const detail = await screen.findByTestId('version-canon-proposal-detail');
+    expect(detail.textContent).toContain('新建设定');
+    expect(detail.textContent).toContain('沈照');
+    expect(detail.textContent).toContain('新增关键配角沈照');
+    expect(detail.textContent).toContain('擅长易容的医者');
+    expect(detail.textContent).toContain('需确认首次出场章节');
+    expect(detail.textContent).toContain('前往对应对话确认');
+  });
+
+  it('switches from workflows sub-tab back to proposals when initialProposalId arrives', async () => {
+    const { rerender } = render(
+      <VersionWorkspace
+        projectId="alpha"
+        initialTab="proposals"
+        onClose={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '资料盘点工作流' }));
+    expect(screen.queryByTestId('version-proposals')).toBeNull();
+
+    rerender(
+      <VersionWorkspace
+        projectId="alpha"
+        initialTab="proposals"
+        initialProposalId="bp-2"
+        navigationToken={9}
+        onClose={() => {}}
+      />,
+    );
+    await waitFor(() => {
+      const rows = screen.getAllByTestId('version-proposal-row');
+      expect(rows[1].getAttribute('aria-selected')).toBe('true');
+    });
   });
 
   it('resolves a canon proposal owner from operation_id and hides the jump when the session is absent', async () => {

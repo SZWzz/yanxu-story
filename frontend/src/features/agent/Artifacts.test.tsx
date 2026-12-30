@@ -194,6 +194,24 @@ describe('artifact card', () => {
     expect(applyArtifact).not.toHaveBeenCalled();
   });
 
+  it('labels lease_expired recovery candidates accurately without claiming a service restart', () => {
+    useArtifactsStore.setState({
+      rows: [row({
+        incomplete: true,
+        applicable: false,
+        source_manifest: {
+          source: 'chapter',
+          recovery: { failure_code: 'lease_expired' },
+        },
+      })],
+    });
+    const { container } = renderList();
+
+    expect(container.textContent).toContain('租约过期');
+    expect(container.textContent).toContain('lease_expired');
+    expect(container.textContent).not.toContain('服务重启');
+  });
+
   it('shows that an incomplete recovery candidate was discarded', async () => {
     const discarded = row({
       status: 'discarded',

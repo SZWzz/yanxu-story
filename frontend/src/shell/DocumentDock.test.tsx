@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
+import { EditorView } from '@codemirror/view';
 
 import { DocumentDock } from './DocumentDock';
 import { useDocumentsStore } from '../state/documents';
+import { useQuotedPassagesStore } from '../state/quotedPassages';
 import { useTreeStore } from '../state/tree';
 import { saveDocument } from '../services/documents';
 import { fetchChapters } from '../services/story';
@@ -83,6 +85,7 @@ function renderDock(actions?: {
 beforeEach(() => {
   vi.clearAllMocks();
   useDocumentsStore.getState().reset();
+  useQuotedPassagesStore.getState().reset();
   useTreeStore.setState({ projectId: null, tree: null, status: 'idle', selectedPath: null });
   vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [chapterRow('ch-1', '章节/1.md')] });
   vi.mocked(fetchWordCount).mockResolvedValue({ kind: 'failed', detail: 'not mocked' } as never);
@@ -943,5 +946,44 @@ describe('DocumentDock · Wave 2A regressions', () => {
 
     window.dispatchEvent(new Event('storyide:word-count-changed'));
     await waitFor(() => expect(screen.getByTestId('dock-project-progress').textContent).toContain('250'));
+  });
+
+  it('选中正文通过悬浮气泡累积多段引用，且不再渲染状态栏引用按钮', async () => {
+    useDocumentsStore.getState().openDocument({
+      documentId: 'doc:quote.md',
+      path: 'quote.md',
+      content: '风从江面吹来。灯塔在雾中亮起。',
+      fingerprint: 'fp_1',
+    });
+    renderDock();
+    const editorDom = await screen.findByLabelText('文档正文');
+    const host = editorDom.closest<HTMLElement>('.cm-editor');
+    const view = host && EditorView.findFromDOM(host);
+    if (!view) throw new Error('CodeMirror view did not mount');
+
+    expect(screen.queryByTestId('quote-selection-to-composer')).toBeNull();
+    expect(screen.queryByTestId('editor-selection-bubble')).toBeNull();
+
+    act(() => view.dispatch({ selection: { anchor: 0, head: 6 } }));
+    expect(screen.queryByTestId('quote-selection-to-composer')).toBeNull();
+    fireEvent.click(screen.getByTestId('bubble-quote-selection'));
+    expect(useQuotedPassagesStore.getState().passages).toHaveLength(1);
+    expect(useQuotedPassagesStore.getState().passages[0]).toMatchObject({
+      documentId: 'doc:quote.md',
+      path: 'quote.md',
+      start: 0,
+      end: 6,
+      text: '风从江面吹来',
+    });
+
+    act(() => view.dispatch({ selection: { anchor: 7, head: 14 } }));
+    fireEvent.click(screen.getByTestId('bubble-quote-selection'));
+    expect(useQuotedPassagesStore.getState().passages).toHaveLength(2);
+    expect(useQuotedPassagesStore.getState().passages[1].text).toBe('灯塔在雾中亮起');
+
+    act(() => view.dispatch({ selection: { anchor: 7, head: 14 } }));
+    fireEvent.click(screen.getByTestId('bubble-rewrite-selection'));
+    expect(useQuotedPassagesStore.getState().passages).toHaveLength(1);
+    expect(useQuotedPassagesStore.getState().pendingWorkflow).toBe('rewrite_selection');
   });
 });

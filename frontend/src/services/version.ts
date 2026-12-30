@@ -117,9 +117,14 @@ export interface CanonProposal {
   status: string;
   source_revision: string;
   operation_id?: string;
+  commit_message?: string;
   created_at: string;
   updated_at: string;
   payload: Record<string, unknown>;
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+  affected?: Record<string, unknown>;
+  risks?: Array<{ code?: string; message?: string }>;
 }
 
 export type PendingProposalsResult =
@@ -211,6 +216,26 @@ export async function fetchPendingCanonProposals(
             : {},
       };
       if (typeof row.operation_id === 'string') mapped.operation_id = row.operation_id;
+      if (typeof row.commit_message === 'string' && row.commit_message.trim()) {
+        mapped.commit_message = row.commit_message.trim();
+      }
+      if (row.before && typeof row.before === 'object' && !Array.isArray(row.before)) {
+        mapped.before = row.before as Record<string, unknown>;
+      }
+      if (row.after && typeof row.after === 'object' && !Array.isArray(row.after)) {
+        mapped.after = row.after as Record<string, unknown>;
+      }
+      if (row.affected && typeof row.affected === 'object' && !Array.isArray(row.affected)) {
+        mapped.affected = row.affected as Record<string, unknown>;
+      }
+      if (Array.isArray(row.risks)) {
+        mapped.risks = row.risks
+          .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object' && !Array.isArray(entry)))
+          .map((entry) => ({
+            ...(typeof entry.code === 'string' ? { code: entry.code } : {}),
+            ...(typeof entry.message === 'string' ? { message: entry.message } : {}),
+          }));
+      }
       return mapped;
     })
     .filter((row): row is CanonProposal => row !== null);

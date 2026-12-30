@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { NavArrowDown, Plus, Square, Xmark } from 'iconoir-react';
 import { Button } from './Button';
+import { InlineNotice } from './InlineNotice';
 import {
   ComposerAutocomplete,
   cursorAfterComposerInput,
@@ -510,19 +511,19 @@ export function PromptBar({
       </div>
 
       {error && (
-        <p id="composer-error" role="alert" className="px-1 text-ui text-red">
+        <InlineNotice id="composer-error" tone="error" role="alert" compact className="mx-1">
           {error}
-        </p>
+        </InlineNotice>
       )}
       {retryPending ? (
-        <p role="status" className="px-1 text-ui text-orange">
+        <InlineNotice tone="warning" role="status" compact className="mx-1">
           提交结果尚未核实，原始输入与上下文已保留；重试会核对同一请求，不会新建不同内容的请求。
-        </p>
+        </InlineNotice>
       ) : null}
       {disabledReason && (
-        <p role="status" className="px-1 text-ui text-ink-2">
+        <InlineNotice tone="neutral" role="status" compact className="mx-1">
           {disabledReason}
-        </p>
+        </InlineNotice>
       )}
 
       {/* 控制行：宽的时候是一行；窄到放不下就折成两行（Figma 203 的

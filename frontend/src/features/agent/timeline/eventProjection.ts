@@ -252,7 +252,10 @@ export function toolChipSummary(call: ExecutionCall): { icon: ToolChipIconKind; 
     };
   }
   if (call.toolName === 'delegate_readonly_analysis') {
-    return { icon: 'tool', label: '委派', detail: '只读分析子 Agent', mono: false };
+    return { icon: 'tool', label: '委派', detail: '分析子代理', mono: false };
+  }
+  if (call.toolName === 'delegate_staged_task') {
+    return { icon: 'tool', label: '委派', detail: '协作子代理（草案/提案）', mono: false };
   }
   if (isCodingCall(call)) {
     const summary = codingSummary(call);

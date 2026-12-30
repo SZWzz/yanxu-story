@@ -657,6 +657,10 @@ async def revoke_plan_approval(project_id: str, plan_id: str, data: dict) -> dic
             expected_control_version=int(data.get("expected_control_version")),
             request_id=str(data.get("request_id") or ""),
         )
+        try:
+            get_story_agent_service().cancel_plan_execution(resolved, plan_id)
+        except Exception:  # noqa: BLE001 - 调度不可用不影响撤销批准事实
+            pass
         return {"plan": service.to_dto(snapshot)}
     except Exception as exc:  # noqa: BLE001
         raise _error(exc) from exc
@@ -681,9 +685,11 @@ async def _control_action(project_id: str, plan_id: str, data: dict, action: str
             snapshot = await service.cancel(
                 plan_id, reason=str(data.get("reason") or ""), expected_control_version=version, request_id=request_id
             )
-            # 取消意图落库后唤醒收敛驱动；它只会在静止条件满足时 finalize。
+            # 取消意图落库后先触发在途执行取消，再唤醒收敛驱动；它只会在静止条件满足时 finalize。
             try:
-                get_story_agent_service().start_plan_execution(resolved, plan_id)
+                host_service = get_story_agent_service()
+                host_service.cancel_plan_execution(resolved, plan_id)
+                host_service.start_plan_execution(resolved, plan_id)
             except Exception:  # noqa: BLE001 - 调度不可用不影响取消事实
                 pass
         else:

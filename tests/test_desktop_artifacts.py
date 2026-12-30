@@ -19,7 +19,10 @@ def test_macos_ci_accepts_the_native_python_machine_name(tmp_path, monkeypatch, 
     (sidecar / "_internal/frontend/dist/index.html").write_text("built", encoding="utf-8")
     import json
 
-    (sidecar / "build-info.json").write_text(json.dumps({"machine": machine, "python": "3.12"}), encoding="utf-8")
+    (sidecar / "build-info.json").write_text(
+        json.dumps({"machine": machine, "python": "3.12", "native_rag": {"backend": "sqlite-vec"}}),
+        encoding="utf-8",
+    )
     monkeypatch.chdir(tmp_path)
     exec(compile(inline.replace("${{ matrix.arch }}", arch), "<macos-build-verification>", "exec"), {})
 

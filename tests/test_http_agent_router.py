@@ -17,11 +17,15 @@ def test_agent_routes_live_in_a_main_independent_router():
     # 2026-12-17 技能设置页新增四条（列表 / 查看 / 预览 / 应用），故 78。
     # 2026-12-17 技能设置页新增安装三条（上传 / 预览 / 安装），故 81。
     # 2026-12-21 技能商店宿主接口三条（SkillHub 搜索 / 下载检查 / AI 适配建议），故 84。
-    assert len(routes) == 84
+    # 2026-12-28 下线 17 条多目标任务路由（/agent/tasks*），新增 2 条团队协作路由，故 69。
+    # 2026-12-29 新增子任务 transcript 读取路由（.../child-runs/{child_run_id}/transcript），故 70。
+    assert len(routes) == 70
     paths = {route.path for route in routes}
     assert "/agent/context-suggestions" in paths
     assert "/agent/memory" in paths
-    assert "/agent/tasks" in paths
+    assert "/agent/tasks" not in paths
+    assert "/agent/sessions/{session_id}/team-collaboration" in paths
+    assert "/agent/sessions/{session_id}/turns/{turn_id}/child-runs/{child_run_id}/transcript" in paths
     assert "/agent/sessions/{session_id}/context-compressions" in paths
     assert "/agent/sessions/{session_id}/context-compressions/latest" in paths
     assert "/agent/sessions/{session_id}/context-compressions/{operation_id}/confirm" in paths

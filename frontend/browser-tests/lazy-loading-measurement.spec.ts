@@ -2,6 +2,11 @@ import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { gzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
+
+test.beforeAll(async ({ request }) => {
+  await ensureExistingStoryWorkspace(request);
+});
 
 type AssetRequest = {
   requestId: string;
@@ -114,7 +119,7 @@ test('FL00/FL08 production cold-start, first-open and repeat-open measurements',
     const lcpMs = await page.evaluate(() => (window as Window & { __flLcp?: number | null }).__flLcp ?? null);
     const initialAssets = assetSizes(assetSet(requests));
     expect(initialAssets.some((asset) =>
-      /\/(?:SettingsPage|DocumentDock|MarkdownEditor|StoryGraphWorkspace|StoryPanel|BlueprintWorkspace|DeliveryPanel|TaskContextPanel|story)-[^/]+\.js(?:\?|$)/u
+      /\/(?:SettingsPage|DocumentDock|MarkdownEditor|StoryGraphWorkspace|StoryPanel|BlueprintWorkspace|DeliveryPanel|story)-[^/]+\.js(?:\?|$)/u
         .test(asset.url))).toBe(false);
 
     const settingsFirst = await openMeasure(
@@ -150,28 +155,6 @@ test('FL00/FL08 production cold-start, first-open and repeat-open measurements',
     expect(documentFirst.assets.some((asset) => asset.url.endsWith('.js'))).toBe(true);
     expect(documentRepeat.assets.some((asset) => asset.url.endsWith('.js'))).toBe(false);
     await page.getByRole('button', { name: '收起文稿工作区' }).click();
-
-    const taskContextFirst = await openMeasure(
-      requests,
-      async () => {
-        await page.getByRole('button', { name: '更多', exact: true }).click();
-        await page.getByRole('menuitem', { name: '多目标任务' }).click();
-      },
-      async () => { await expect(page.getByRole('region', { name: '多目标任务' })).toBeVisible({ timeout: 10_000 }); },
-    );
-    await page.getByRole('button', { name: '更多', exact: true }).click();
-    await page.getByRole('menuitem', { name: '收起多目标任务' }).click();
-    await expect(page.getByRole('region', { name: '多目标任务' })).toBeHidden();
-    const taskContextRepeat = await openMeasure(
-      requests,
-      async () => {
-        await page.getByRole('button', { name: '更多', exact: true }).click();
-        await page.getByRole('menuitem', { name: '多目标任务' }).click();
-      },
-      async () => { await expect(page.getByRole('region', { name: '多目标任务' })).toBeVisible({ timeout: 10_000 }); },
-    );
-    expect(taskContextFirst.assets.some((asset) => asset.url.endsWith('.js'))).toBe(true);
-    expect(taskContextRepeat.assets.some((asset) => asset.url.endsWith('.js'))).toBe(false);
 
     const workspaceNav = page.getByRole('navigation', { name: '项目内容' });
     const graphFirst = await openMeasure(
@@ -236,7 +219,7 @@ test('FL00/FL08 production cold-start, first-open and repeat-open measurements',
         settings: { first: settingsFirst, repeat: settingsRepeat },
         documents: { first: documentFirst, repeat: documentRepeat },
         graph: { first: graphFirst, repeat: graphRepeat },
-        taskContext: { first: taskContextFirst, repeat: taskContextRepeat },
+        // taskContext was removed in favor of inline TeamCollaborationPanel.
         story: { first: storyFirst, repeat: storyRepeat },
         blueprint: { first: blueprintFirst, repeat: blueprintRepeat },
         delivery: { first: deliveryFirst, repeat: deliveryRepeat },

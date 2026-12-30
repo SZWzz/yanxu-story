@@ -225,7 +225,7 @@ def test_a_child_that_stops_early_still_reports_the_remaining_grant(tmp_path):
     assert payload["budget"]["remaining"] == 2.0
     assert payload["completion"] == "complete"
 
-    # 申请 8、策略上限 4：获批要如实显示 4，而不是把申请值当成获批值。
+    # 申请 80、策略上限 64：获批要如实显示 64，而不是把申请值当成获批值。
     # 换一个 call id / 动作批次 = 另一次委派（同一个 spawn 身份是「同一次委派」的幂等键）。
     capped_stream = core_script(output_text=f"换一个任务：{entity_id} 已核。")
     capped_runner = _runner(
@@ -234,13 +234,14 @@ def test_a_child_that_stops_early_still_reports_the_remaining_grant(tmp_path):
         capped_stream,
         scope_refs=(entity_id,),
         material_reader=lambda ref: story.get_entity(ref),
+        parent_remaining_budget=80.0,
         call_id="call-budget-2",
         model_action_id="action-budget-2",
     )
-    capped = _run(capped_runner.delegate(_request(material_refs=(entity_id,), budget=8.0, instruction="换一个任务")))
+    capped = _run(capped_runner.delegate(_request(material_refs=(entity_id,), budget=80.0, instruction="换一个任务")))
     assert capped["status"] == "succeeded", capped
-    assert capped["budget"]["requested"] == 8.0, capped["budget"]
-    assert capped["budget"]["granted"] == 4.0, capped["budget"]
+    assert capped["budget"]["requested"] == 80.0, capped["budget"]
+    assert capped["budget"]["granted"] == 64.0, capped["budget"]
     assert capped["budget"]["limited_by_cap"] is True, capped["budget"]
 
 

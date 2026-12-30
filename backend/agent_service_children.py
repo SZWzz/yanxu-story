@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .agent_child_policy import DEFAULT_CHILD_CONCURRENCY, normalize_target_scope
 from .agent_core.types import Model
 from .agent_store import AgentConflict
 from .agent_store import AgentStore
@@ -96,6 +97,13 @@ class AgentChildServiceMixin:
             root_budget_limit=float(self.agent_root_request_limit),
             grant_reserver=reserver,
             grant_settler=settler,
+            on_schedule_background=lambda: self.schedule_child_driver(project_id),
+            on_cancel_child=lambda turn_id, cid: self.cancel_child_run(
+                project_id, session_id, turn_id, cid
+            ),
+            live_progress_lookup=lambda cid: dict(
+                getattr(self, "_live_child_progress", {}).get(str(cid)) or {}
+            ) or None,
         )
 
     def _child_grant_hooks(self, ledger: Any, *, root_task_id: str) -> tuple[Any, Any]:
@@ -130,31 +138,39 @@ class AgentChildServiceMixin:
         return reserver, settler
 
     def _child_deadline_for(self, store: AgentStore, context: AgentToolContext) -> str:
-        """子运行的绝对期限 = 父任务这一跑的 `created_at` + 配置的运行期限（没有配置就是空）。
+        """子运行的绝对期限 = min(父运行期限, 子默认期限)，锚定父 attempt 的 `created_at`。
 
-        绝对时刻，不是「现在 + N 秒」：子任务、恢复与新 attempt 都不得把它往后推。
+        绝对时刻，不是每次重试「现在 + N 秒」：子任务、恢复与新 attempt 都不得把它往后推。
         """
 
-        seconds = self.agent_run_deadline_seconds
-        if seconds is None or float(seconds) <= 0:
+        parent_seconds = self.agent_run_deadline_seconds
+        child_seconds = getattr(self, "child_deadline_seconds", None)
+        candidates: list[float] = []
+        if parent_seconds is not None and float(parent_seconds) > 0:
+            candidates.append(float(parent_seconds))
+        if child_seconds is not None and float(child_seconds) > 0:
+            candidates.append(float(child_seconds))
+        if not candidates:
             return ""
+        effective_seconds = min(candidates)
         attempt = store.get_attempt(str(context.attempt_id or "")) or {}
         created = str(attempt.get("created_at") or "").strip()
-        if not created:
-            return ""
-        try:
-            started = datetime.fromisoformat(created)
-        except ValueError:
-            return ""
+        if created:
+            try:
+                started = datetime.fromisoformat(created)
+            except ValueError:
+                started = datetime.now(timezone.utc)
+        else:
+            started = datetime.now(timezone.utc)
         if started.tzinfo is None:
             started = started.replace(tzinfo=timezone.utc)
-        return (started + timedelta(seconds=float(seconds))).isoformat()
+        return (started + timedelta(seconds=effective_seconds)).isoformat()
 
     async def run_pending_child_runs(
         self,
         project_id: str,
         *,
-        limit: int = 4,
+        limit: int = DEFAULT_CHILD_CONCURRENCY,
         orphan_grace_seconds: float = 300.0,
     ) -> list[dict[str, Any]]:
         """领并跑完登记在册的只读子任务，然后把父任务等的那一笔结算掉、唤醒它（HA05 第 3–4 层）。
@@ -177,31 +193,406 @@ class AgentChildServiceMixin:
         self,
         project_id: str,
         *,
-        limit: int = 4,
+        limit: int = DEFAULT_CHILD_CONCURRENCY,
         orphan_grace_seconds: float = 300.0,
     ) -> list[dict[str, Any]]:
         store = self._store(project_id)
         reports: list[dict[str, Any]] = []
         # 先把「孩子终态已落、父等待还没结算」这一类补齐（崩溃/抢占留下的窗口）：
         # 只消费既有结果，不重跑模型、不新增行或额度，而且结算本身幂等。
+        # 单条历史异常行绝不能毒死整项目的驱动循环，阻断后续新登记的 planned 子代理领取。
         for row in store.list_unsettled_terminal_child_runs():
-            reports.append(await self._settle_terminal_child_run(project_id, store, row))
-        # 可领取 = `planned`，或 lease 已过期的 `running`（失联 attempt）。后者不是「洗回 queued」：
-        # `claim_child_attempt` 会在同一 child 下建**新 attempt**，并把旧 attempt 留成未知。
-        claimable = store.list_claimable_child_runs(
-            limit=limit, orphan_grace_seconds=orphan_grace_seconds
-        )
-        for row in claimable:
-            reports.append(
-                await self._run_one_child_run(
-                    project_id,
-                    store,
-                    row,
-                    requeued_as_orphan=str(row.get("status") or "") == "running",
+            try:
+                reports.append(await self._settle_terminal_child_run(project_id, store, row))
+            except Exception:  # noqa: BLE001 - 单条历史补结算失败不得阻断新子代理执行
+                continue
+
+        # 单项目单驱动批次拥有权由外层 `lock` 保护，防止后台 `_drive_child_runs` 抢走
+        # 同批后续子任务导致调用方丢报告；本批次内所有已领取的子任务通过 Semaphore + gather
+        # 真正并发执行（取消路径不拿这把锁，因此仍可即时中断在跑子任务）。
+        concurrency = max(1, int(DEFAULT_CHILD_CONCURRENCY))
+        semaphore = asyncio.Semaphore(concurrency)
+        handled_ids: set[str] = set()
+        worker_id = "child-runner"
+        remaining_budget = max(1, int(limit))
+
+        while len(handled_ids) < remaining_budget:
+            claimed_batch: list[tuple[Mapping[str, Any], Mapping[str, Any] | None, bool]] = []
+            claimable = store.list_claimable_child_runs(
+                limit=remaining_budget, orphan_grace_seconds=orphan_grace_seconds
+            )
+            for row in claimable:
+                child_run_id = str(row.get("child_run_id") or "")
+                if not child_run_id or child_run_id in handled_ids:
+                    continue
+                requeued = str(row.get("status") or "") == "running"
+                turn = store.get_turn(str(row.get("parent_turn_id") or "")) or {}
+                if self._child_scope_fact_for_row(store, row, turn) is None:
+                    handled_ids.add(child_run_id)
+                    claimed_batch.append((dict(row), None, requeued))
+                    continue
+                claimed = store.claim_child_attempt(
+                    child_run_id,
+                    worker_id=worker_id,
                     orphan_grace_seconds=orphan_grace_seconds,
                 )
+                if claimed is None:
+                    if claimed_batch:
+                        # 本批已经占住共享执行池/根内并发槽位：留待本批结束后下一轮继续领，
+                        # 绝不能提前标成已处理而丢掉同批后续子任务。
+                        break
+                    handled_ids.add(child_run_id)
+                    claimed_batch.append((dict(row), None, requeued))
+                    continue
+                handled_ids.add(child_run_id)
+                claimed_row = dict(claimed["run"])
+                claimed_batch.append((claimed_row, dict(claimed["attempt"]), requeued))
+                self._emit_child_progress(project_id, claimed_row, activity="已启动，正在准备上下文")
+                c_turn_id = str(claimed_row.get("parent_turn_id") or "")
+                c_session_id = str(claimed_row.get("session_id") or turn.get("session_id") or "")
+                if c_session_id and c_turn_id:
+                    await self._notify_session(project_id, c_session_id)
+                if len(handled_ids) >= remaining_budget:
+                    break
+            if not claimed_batch:
+                break
+
+            scope_locks: dict[tuple[str, str], asyncio.Lock] = getattr(self, "_staged_scope_locks", None)
+            if scope_locks is None:
+                scope_locks = {}
+                self._staged_scope_locks = scope_locks
+
+            async def _exec_claimed(
+                c_row: Mapping[str, Any],
+                c_attempt: Mapping[str, Any] | None,
+                c_requeued: bool,
+            ) -> dict[str, Any]:
+                c_options = c_row.get("options") if isinstance(c_row.get("options"), Mapping) else {}
+                c_profile = str(c_row.get("profile") or "").strip()
+                c_target = normalize_target_scope(
+                    str(c_options.get("target_scope") or ""),
+                    profile=c_profile,
+                    material_refs=tuple(str(r) for r in (c_row.get("material_refs") or ())),
+                    scope_fact=c_row.get("scope_fact") if isinstance(c_row.get("scope_fact"), Mapping) else None,
+                )
+                scope_lock: asyncio.Lock | None = None
+                if c_profile == "staged-collaboration" and c_target:
+                    lock_key = (str(project_id), c_target)
+                    scope_lock = scope_locks.get(lock_key)
+                    if scope_lock is None:
+                        scope_lock = asyncio.Lock()
+                        scope_locks[lock_key] = scope_lock
+                if scope_lock is not None:
+                    async with scope_lock:
+                        async with semaphore:
+                            return await self._run_one_child_run(
+                                project_id,
+                                store,
+                                c_row,
+                                requeued_as_orphan=c_requeued,
+                                orphan_grace_seconds=orphan_grace_seconds,
+                                attempt=c_attempt,
+                                worker_id=worker_id,
+                            )
+                async with semaphore:
+                    return await self._run_one_child_run(
+                        project_id,
+                        store,
+                        c_row,
+                        requeued_as_orphan=c_requeued,
+                        orphan_grace_seconds=orphan_grace_seconds,
+                        attempt=c_attempt,
+                        worker_id=worker_id,
+                    )
+
+            batch_reports = await asyncio.gather(
+                *[_exec_claimed(c_row, c_attempt, c_requeued) for c_row, c_attempt, c_requeued in claimed_batch]
             )
+            reports.extend(batch_reports)
         return reports
+
+    def _emit_child_progress(
+        self,
+        project_id: str,
+        row: Mapping[str, Any],
+        *,
+        current_tool: str = "",
+        activity: str = "",
+        extra: Mapping[str, Any] | None = None,
+    ) -> None:
+        """发布轻量 ephemeral `child_progress` 事件（不写 SQLite，不推进 durable sequence）。"""
+
+        turn_id = str(row.get("parent_turn_id") or "")
+        session_id = str(row.get("session_id") or "")
+        if not session_id and turn_id:
+            try:
+                turn = self._store(project_id).get_turn(turn_id) or {}
+                session_id = str(turn.get("session_id") or "")
+            except Exception:  # noqa: BLE001
+                session_id = ""
+        if not session_id:
+            return
+        options = row.get("options") if isinstance(row.get("options"), Mapping) else {}
+        payload: dict[str, Any] = {
+            "child_run_id": str(row.get("child_run_id") or ""),
+            "tool_call_id": str(row.get("call_id") or ""),
+            "status": "running",
+            "profile": str(row.get("profile") or ""),
+            "instruction": str(row.get("instruction") or "")[:200],
+            "role": str(options.get("role") or "")[:80],
+            "subagent_type": str(options.get("subagent_type") or "")[:64],
+            "model_tier": str(options.get("model_tier") or "inherit"),
+            "execution_mode": str(options.get("execution_mode") or "sync"),
+            "target_scope": str(options.get("target_scope") or "")[:120],
+            "continued_from_child_run_id": str(options.get("continued_from_child_run_id") or "")[:120],
+            "charged": float(row.get("budget_used") or 0.0),
+            "granted": float(row.get("budget_reserved") or row.get("budget_requested") or 0.0),
+            "current_tool": str(current_tool or ""),
+            "activity": str(activity or ""),
+        }
+        if isinstance(extra, Mapping):
+            for key in (
+                "child_run_id",
+                "tool_call_id",
+                "status",
+                "profile",
+                "instruction",
+                "role",
+                "subagent_type",
+                "model_tier",
+                "execution_mode",
+                "target_scope",
+                "continued_from_child_run_id",
+                "charged",
+                "granted",
+                "current_tool",
+                "activity",
+            ):
+                if key in extra:
+                    payload[key] = extra[key]
+        child_run_id = str(payload.get("child_run_id") or "")
+        if child_run_id:
+            live_progress = getattr(self, "_live_child_progress", None)
+            if not isinstance(live_progress, dict):
+                live_progress = {}
+                self._live_child_progress = live_progress
+            if str(payload.get("status") or "running") in {
+                "succeeded", "failed", "cancelled", "outcome_unknown"
+            }:
+                live_progress.pop(child_run_id, None)
+            else:
+                live_progress[child_run_id] = {
+                    "charged": float(payload.get("charged") or 0.0),
+                    "granted": float(payload.get("granted") or 0.0),
+                    "current_tool": str(payload.get("current_tool") or ""),
+                    "activity": str(payload.get("activity") or ""),
+                }
+        event = {
+            "project_id": str(project_id),
+            "session_id": session_id,
+            "turn_id": turn_id,
+            "type": "child_progress",
+            "status": "running",
+            "payload": payload,
+        }
+        try:
+            self._publish(project_id, session_id, event)
+        except Exception:  # noqa: BLE001 - 实时进度推送失败不得影响子运行执行
+            return
+
+    def _resolve_child_custom_agent_overlay(
+        self, project_id: str, custom_agent_id: str, notes_root: Path
+    ) -> str:
+        """读取项目内自定义智能体的 SOUL.md / persona_prompt（仅作低优先级偏好覆层）。"""
+
+        agent_id = str(custom_agent_id or "").strip()
+        if not agent_id:
+            return ""
+        try:
+            from .agent_environment import AgentEnvironment
+            from .agent_simulations import simulation_store_for_runtime
+
+            sim_store = simulation_store_for_runtime()
+            custom_agent = sim_store.get_agent(project_id, agent_id)
+        except Exception:  # noqa: BLE001
+            return ""
+        if custom_agent is None or custom_agent.get("enabled") is False:
+            return ""
+        try:
+            env = AgentEnvironment(notes_root, agent_id)
+            soul = env.read_soul().strip()
+        except Exception:  # noqa: BLE001
+            soul = ""
+        text = soul or str(custom_agent.get("persona_prompt") or "").strip()
+        return text[:4_000]
+
+    def _resolve_child_model_config(
+        self,
+        project_id: str,
+        store: AgentStore,
+        *,
+        parent_attempt: Mapping[str, Any],
+        parent_session: Mapping[str, Any],
+        turn: Mapping[str, Any],
+        model_tier: str = "inherit",
+        child_custom_agent_id: str = "",
+    ) -> tuple[dict[str, Any], str, str, int | None, int | None, str, dict[str, Any] | None]:
+        """继承父任务真实生效的模型配置（含自定义 agent profile / provider_route / reasoning_effort / model_tier）。"""
+
+        settings = dict(parent_attempt.get("config") or {})
+        effective_provider = str(settings.get("provider") or "")
+        effective_model = str(settings.get("model") or "")
+        raw_cw = settings.get("context_window")
+        effective_context_window = int(raw_cw) if isinstance(raw_cw, int) and raw_cw > 0 else None
+        raw_out = settings.get("max_output_tokens")
+        effective_output_tokens = int(raw_out) if isinstance(raw_out, int) and raw_out > 0 else None
+        turn_ctx = turn.get("context") if isinstance(turn.get("context"), Mapping) else {}
+        effective_reasoning_effort = str(
+            turn_ctx.get("reasoning_effort") or settings.get("reasoning_effort") or "none"
+        )
+        custom_endpoint_override: dict[str, Any] | None = None
+
+        session_ctx = parent_session.get("context") if isinstance(parent_session, Mapping) else {}
+        explicit_child_agent = str(child_custom_agent_id or "").strip()
+        custom_agent_id = explicit_child_agent or (
+            str(session_ctx.get("custom_agent_id") or "").strip()
+            if isinstance(session_ctx, Mapping)
+            else ""
+        )
+        if custom_agent_id:
+            try:
+                from .agent_environment import resolve_endpoint_for_agent
+                from .agent_simulations import simulation_store_for_runtime
+
+                sim_store = simulation_store_for_runtime()
+                custom_agent = sim_store.get_agent(project_id, custom_agent_id)
+            except Exception as exc:  # noqa: BLE001 - 显式指定的子代理必须可解析；会话级安全回退
+                if explicit_child_agent:
+                    raise RuntimeError(f"child-custom-agent-unavailable: {custom_agent_id}") from exc
+                custom_agent = None
+            if explicit_child_agent and (custom_agent is None or custom_agent.get("enabled") is False):
+                raise RuntimeError(f"child-custom-agent-unavailable: {custom_agent_id}")
+            if custom_agent is not None and custom_agent.get("enabled") is not False:
+                agent_model_profile = (
+                    custom_agent.get("model_profile")
+                    if isinstance(custom_agent.get("model_profile"), Mapping)
+                    else {}
+                )
+                profile_cw = agent_model_profile.get("context_window_override")
+                if isinstance(profile_cw, int) and profile_cw > 0:
+                    effective_context_window = profile_cw
+                profile_max_tokens = agent_model_profile.get("max_output_tokens") or custom_agent.get("max_output_tokens")
+                if isinstance(profile_max_tokens, int) and profile_max_tokens > 0:
+                    effective_output_tokens = (
+                        min(effective_output_tokens, profile_max_tokens)
+                        if effective_output_tokens is not None
+                        else profile_max_tokens
+                    )
+                if agent_model_profile.get("reasoning_effort"):
+                    effective_reasoning_effort = str(agent_model_profile["reasoning_effort"])
+                agent_provider_route = str(custom_agent.get("provider_route") or "").strip()
+                agent_model_override = str(custom_agent.get("model") or "").strip()
+                has_profile_override = any(
+                    agent_model_profile.get(k) not in (None, "", [])
+                    for k in ("reasoning_effort", "context_window_override", "max_output_tokens", "temperature", "top_p", "timeout_seconds")
+                )
+                if (agent_provider_route or agent_model_override or has_profile_override) and self.stream_fn_factory is None:
+                    resolved_ep = resolve_endpoint_for_agent(
+                        store.story_store,
+                        provider_route=agent_provider_route,
+                        model=agent_model_override,
+                        model_profile=agent_model_profile,
+                    )
+                    effective_provider = str(resolved_ep.get("provider") or effective_provider)
+                    effective_model = str(resolved_ep.get("model") or effective_model)
+                    if resolved_ep.get("context_window"):
+                        effective_context_window = int(resolved_ep["context_window"])
+                    if resolved_ep.get("max_output_tokens"):
+                        ep_out = int(resolved_ep["max_output_tokens"])
+                        effective_output_tokens = (
+                            min(effective_output_tokens, ep_out)
+                            if effective_output_tokens is not None
+                            else ep_out
+                        )
+                    if resolved_ep.get("reasoning_effort"):
+                        effective_reasoning_effort = str(resolved_ep["reasoning_effort"])
+                    custom_endpoint_override = resolved_ep
+
+        normalized_tier = str(model_tier or "inherit").strip().lower()
+        if normalized_tier == "fast" and custom_endpoint_override is None:
+            # 轻量档位：优先路由到作者配置的 fast 子代理槽位；不可用或未配置时降为无重推理回退父模型。
+            effective_reasoning_effort = "none"
+            fast_provider = ""
+            fast_model = ""
+            try:
+                from .model_settings import get_model_settings, normalize_provider_name
+
+                ms = get_model_settings(store.story_store)
+                raw_fp = str(ms.get("subagent_fast_provider") or "").strip()
+                fast_provider = (
+                    normalize_provider_name(raw_fp)
+                    if raw_fp and raw_fp.lower() != "offline"
+                    else ""
+                )
+                fast_model = str(ms.get("subagent_fast_model") or "").strip()
+            except Exception:  # noqa: BLE001 - 设置不可读时退回父 attempt 配置快照
+                raw_fp = str(settings.get("subagent_fast_provider") or "").strip()
+                fast_provider = raw_fp.lower() if raw_fp and raw_fp.lower() != "offline" else ""
+                fast_model = str(settings.get("subagent_fast_model") or "").strip()
+            if fast_provider or fast_model:
+                if self.stream_fn_factory is None:
+                    try:
+                        from .agent_environment import resolve_endpoint_for_agent
+
+                        resolved_fast = resolve_endpoint_for_agent(
+                            store.story_store,
+                            provider_route=fast_provider,
+                            model=fast_model,
+                            model_profile={"reasoning_effort": "none"},
+                        )
+                        effective_provider = str(resolved_fast.get("provider") or effective_provider)
+                        effective_model = str(resolved_fast.get("model") or effective_model)
+                        if resolved_fast.get("context_window"):
+                            effective_context_window = int(resolved_fast["context_window"])
+                        if resolved_fast.get("max_output_tokens"):
+                            ep_out = int(resolved_fast["max_output_tokens"])
+                            effective_output_tokens = (
+                                min(effective_output_tokens, ep_out)
+                                if effective_output_tokens is not None
+                                else ep_out
+                            )
+                        effective_reasoning_effort = "none"
+                        custom_endpoint_override = resolved_fast
+                    except Exception:  # noqa: BLE001 - fast 槽位不可用时优雅回退父模型（降推理）
+                        import logging as _logging
+
+                        _logging.getLogger(__name__).warning(
+                            "fast subagent slot unavailable (provider=%s, model=%s); falling back to parent model",
+                            fast_provider,
+                            fast_model,
+                        )
+                else:
+                    if fast_provider:
+                        effective_provider = fast_provider
+                    if fast_model:
+                        effective_model = fast_model
+
+        settings["provider"] = effective_provider
+        settings["model"] = effective_model
+        if effective_context_window is not None:
+            settings["context_window"] = effective_context_window
+        if effective_output_tokens is not None:
+            settings["max_output_tokens"] = effective_output_tokens
+        settings["reasoning_effort"] = effective_reasoning_effort
+        return (
+            settings,
+            effective_provider,
+            effective_model,
+            effective_context_window,
+            effective_output_tokens,
+            effective_reasoning_effort,
+            custom_endpoint_override,
+        )
 
     async def _run_one_child_run(
         self,
@@ -211,6 +602,8 @@ class AgentChildServiceMixin:
         *,
         requeued_as_orphan: bool = False,
         orphan_grace_seconds: float = 300.0,
+        attempt: Mapping[str, Any] | None = None,
+        worker_id: str = "",
     ) -> dict[str, Any]:
         from .agent_child_runner import ReadonlyChildRunner
         from .agent_child_scope import CHILD_SCOPE_UNPROVABLE, ChildMaterialScope, material_reader
@@ -225,15 +618,68 @@ class AgentChildServiceMixin:
             return await self._fail_unprovable_child_run(
                 project_id, store, row, requeued_as_orphan=requeued_as_orphan
             )
-        scope = ChildMaterialScope(store.story_store, scope_fact)
         parent_attempt = store.get_attempt(str(row.get("parent_attempt_id") or "")) or {}
-        settings = dict(parent_attempt.get("config") or {})
-        provider = str(settings.get("provider") or "")
-        model_id = str(settings.get("model") or "")
+        parent_session = store.get_session(session_id) or {}
+        row_options = dict(row.get("options") or {}) if isinstance(row.get("options"), Mapping) else {}
+        model_tier = str(row_options.get("model_tier") or "inherit").strip().lower()
+        child_custom_agent_id = str(row_options.get("custom_agent_id") or "").strip()
+        try:
+            (
+                settings,
+                provider,
+                model_id,
+                effective_context_window,
+                effective_output_tokens,
+                effective_reasoning_effort,
+                custom_endpoint_override,
+            ) = self._resolve_child_model_config(
+                project_id,
+                store,
+                parent_attempt=parent_attempt,
+                parent_session=parent_session,
+                turn=turn,
+                model_tier=model_tier,
+                child_custom_agent_id=child_custom_agent_id,
+            )
+        except RuntimeError as exc:
+            if "child-custom-agent-unavailable" not in str(exc):
+                raise
+            return await self._fail_unavailable_custom_agent_child(
+                project_id, store, row, child_custom_agent_id, requeued_as_orphan=requeued_as_orphan
+            )
+        scope = ChildMaterialScope(
+            store.story_store, scope_fact, context_window=effective_context_window
+        )
         notes_root = Path(self.notes_root_provider(project_id)).resolve()
+        custom_agent_overlay = (
+            self._resolve_child_custom_agent_overlay(project_id, child_custom_agent_id, notes_root)
+            if child_custom_agent_id
+            else ""
+        )
+        subagent_type = str(row_options.get("subagent_type") or "").strip().lower()
+        if subagent_type and hasattr(store, "get_session_subagent_definition"):
+            try:
+                sub_def = store.get_session_subagent_definition(session_id, subagent_type)
+            except Exception:  # noqa: BLE001
+                sub_def = None
+            if isinstance(sub_def, Mapping):
+                sub_prompt = str(sub_def.get("system_prompt") or "").strip()
+                if sub_prompt:
+                    custom_agent_overlay = (
+                        f"{custom_agent_overlay}\n\n{sub_prompt}" if custom_agent_overlay else sub_prompt
+                    )[:4_000]
         # 孩子的执行身份与父任务**分开**：独立 run/attempt 对象由 `ReadonlyChildRunner.execute`
         # 在同一子行上领取（lease/fencing），这里的上下文只是工具调用的 provenance 与取消源。
         # 读工具不写 operation journal，所以子工具调用不形成业务写入。
+        from .agent_authorization import normalize_authorization_mode
+
+        parent_auth_mode = normalize_authorization_mode(
+            parent_session.get("authorization_mode") or "auto"
+        )
+        child_context_snapshot = dict(scope.context_snapshot())
+        parent_attempt_id = str(row.get("parent_attempt_id") or "")
+        if parent_attempt_id:
+            child_context_snapshot["_operation_attempt_id"] = parent_attempt_id
         context = AgentToolContext(
             project_id=project_id,
             session_id=session_id,
@@ -241,18 +687,20 @@ class AgentChildServiceMixin:
             run_id=str(row.get("run_id") or ""),
             attempt_id=str(row.get("current_attempt_id") or ""),
             store=store.story_store,
+            agent_store=store,
             notes_root=notes_root,
             workspace_root=Path(self.workspace_root_provider(project_id)).resolve(),
             operation_journal=store,
-            authorization_mode="auto",
+            authorization_mode=parent_auth_mode,
             # 与父任务**同一份** POV/时点/作用域档（不是会话当前设置）：孩子自己的读工具与
             # 初始资料因此拿的是同一条范围判定。
-            context_snapshot=scope.context_snapshot(),
+            context_snapshot=child_context_snapshot,
             # 不设 `worker_id`/`lease_token`：孩子的执行权是那条孩子行上的 CAS，不是父任务的租约。
             # `CoreHarness` 对没有服务租约的调用者本来就不落 exposure manifest（那条分支就是给
-            # 「没有服务持久化边界」的调用者留的），而这个子任务跑的全是只读工具。
+            # 「没有服务持久化边界」的调用者留的）。
             model_provider=provider,
             model_id=model_id,
+            model_context_window=effective_context_window,
         )
         # 划拨结算只在孩子**已经领取并跑完**之后才需要账本；这里不提前 await 打开句柄，
         # 否则会给另一个 driver pass 插队领取的窗口（显式 run_pending_child_runs 会先输）。
@@ -267,24 +715,60 @@ class AgentChildServiceMixin:
             _reserver, settle = self._child_grant_hooks(ledger, root_task_id=root_task_id)
             await settle(spawn_identity, state, actual, note)
 
-        runner = ReadonlyChildRunner(
-            registry=self.registry_factory(),
-            journal=store,
-            story_store=store.story_store,
-            notes_root=notes_root,
-            stream_fn=self._core_stream_fn(
+        if custom_endpoint_override is not None:
+            from .agent_runtime.provider import OpenAICompatStreamFn
+            from .agent_service import (
+                ASSISTANT_DELTA_BATCH_CHARS,
+                ASSISTANT_DELTA_BATCH_MAX_WAIT_SECONDS,
+                agent_wire_headers,
+            )
+
+            child_stream_fn = OpenAICompatStreamFn(
+                base_url=custom_endpoint_override["base_url"],
+                provider=custom_endpoint_override["provider"],
+                endpoint_kind=custom_endpoint_override["endpoint_kind"],
+                model_name=custom_endpoint_override["model"],
+                api_key=custom_endpoint_override["api_key"],
+                timeout_seconds=float(custom_endpoint_override["timeout_seconds"] or 120.0),
+                header_builder=lambda _payload: agent_wire_headers(
+                    custom_endpoint_override["provider"],
+                    session_id,
+                    project_id,
+                ),
+                session_id=session_id,
+                text_delta_batch_chars=ASSISTANT_DELTA_BATCH_CHARS,
+                text_delta_batch_max_wait_seconds=ASSISTANT_DELTA_BATCH_MAX_WAIT_SECONDS,
+                context_policy_options=settings.get("context_policy_options"),
+                temperature=custom_endpoint_override.get("temperature"),
+                top_p=custom_endpoint_override.get("top_p"),
+                reasoning_effort_override=(
+                    effective_reasoning_effort if effective_reasoning_effort not in ("", "none") else None
+                ),
+            )
+        else:
+            child_stream_fn = self._core_stream_fn(
                 store.story_store,
                 settings,
                 provider=provider,
                 model=model_id,
                 session_id=session_id,
                 project_id=project_id,
-            ),
+            )
+
+        async def _on_child_progress(progress_payload: Mapping[str, Any]) -> None:
+            self._emit_child_progress(project_id, row, extra=progress_payload)
+
+        runner = ReadonlyChildRunner(
+            registry=self.registry_factory(),
+            journal=store,
+            story_store=store.story_store,
+            notes_root=notes_root,
+            stream_fn=child_stream_fn,
             model=Model(
                 id=model_id,
                 provider=provider,
-                context_window=settings.get("context_window"),
-                max_output_tokens=settings.get("max_output_tokens"),
+                context_window=effective_context_window,
+                max_output_tokens=effective_output_tokens,
             ),
             parent_context=context,
             scope_fact=scope_fact,
@@ -299,8 +783,17 @@ class AgentChildServiceMixin:
             call_id=str(row.get("call_id") or ""),
             model_action_id=str(row.get("model_action_id") or ""),
             grant_settler=settler,
+            reasoning_effort=effective_reasoning_effort,
+            settings_snapshot=settings,
+            on_progress=_on_child_progress,
+            custom_agent_overlay=custom_agent_overlay,
         )
-        payload = await runner.execute(child_run_id, orphan_grace_seconds=orphan_grace_seconds)
+        payload = await runner.execute(
+            child_run_id,
+            attempt=attempt,
+            worker_id=worker_id,
+            orphan_grace_seconds=orphan_grace_seconds,
+        )
         settled = await self._settle_child_wait(project_id, store, row, payload)
         return {
             "child_run_id": child_run_id,
@@ -331,23 +824,15 @@ class AgentChildServiceMixin:
             state, actual = "released", None
         else:
             state, actual = "settled", charged
-        await self._settle_typed_grant(
-            project_id,
+        await self._settle_child_grant(
+            store,
             root_task_id=str(row.get("root_task_id") or row.get("parent_task_id") or ""),
             spawn_identity=str(row.get("spawn_identity") or ""),
             state=state,
             actual=actual,
             note="terminal child settled without a runner",
+            project_id=project_id,
         )
-        try:
-            store.settle_child_grant(
-                child_run_id,
-                state=state,
-                actual=actual,
-                note="terminal child settled without a runner",
-            )
-        except Exception:  # noqa: BLE001 - 已经结清过就以账本为准
-            pass
         settled = await self._settle_child_wait(project_id, store, row, payload)
         return {
             "child_run_id": child_run_id,
@@ -469,6 +954,63 @@ class AgentChildServiceMixin:
             "requeued_as_orphan": requeued_as_orphan,
         }
 
+    async def _fail_unavailable_custom_agent_child(
+        self,
+        project_id: str,
+        store: AgentStore,
+        row: Mapping[str, Any],
+        custom_agent_id: str,
+        *,
+        requeued_as_orphan: bool,
+    ) -> dict[str, Any]:
+        """自定义智能体缺失或已禁用时明确失败，不静默回退到父配置。"""
+
+        from .agent_child_policy import REFUSAL_CUSTOM_AGENT_UNAVAILABLE
+
+        child_run_id = str(row.get("child_run_id") or "")
+        source = {"child_run_id": child_run_id}
+        payload: dict[str, Any] = {
+            "status": "failed",
+            "code": REFUSAL_CUSTOM_AGENT_UNAVAILABLE,
+            "reason": f"指定的自定义智能体不可用或已禁用：{custom_agent_id}",
+            "findings": "",
+            "sources": [],
+            "source": source,
+            "version": {},
+        }
+        try:
+            store.update_child_run(
+                child_run_id,
+                status="failed",
+                error_code=REFUSAL_CUSTOM_AGENT_UNAVAILABLE,
+                result={"findings": "", "sources": []},
+                result_source=source,
+                expected_statuses=("planned", "running"),
+            )
+        except Exception:  # noqa: BLE001
+            current = store.get_child_run(child_run_id) or {}
+            payload["status"] = str(current.get("status") or "failed")
+            payload["code"] = str(current.get("error_code") or REFUSAL_CUSTOM_AGENT_UNAVAILABLE)
+        root_task_id = str(row.get("root_task_id") or row.get("parent_task_id") or "")
+        if root_task_id:
+            charged = float(store.child_charged_requests(child_run_id))
+            await self._settle_child_grant(
+                store,
+                root_task_id=root_task_id,
+                spawn_identity=str(row.get("spawn_identity") or ""),
+                state="released" if charged <= 0.0 else "settled",
+                actual=None if charged <= 0.0 else charged,
+                note="custom agent unavailable",
+                project_id=project_id,
+            )
+        settled = await self._settle_child_wait(project_id, store, row, payload)
+        return {
+            "child_run_id": child_run_id,
+            "payload": dict(payload),
+            "parent": settled,
+            "requeued_as_orphan": requeued_as_orphan,
+        }
+
     async def cancel_child_runs(self, project_id: str, session_id: str, turn_id: str) -> dict[str, Any]:
         """作者取消这一回合的只读子任务：孩子停止、预留释放，父任务带着「已取消」继续（不是卡在等待）。
 
@@ -484,8 +1026,11 @@ class AgentChildServiceMixin:
             row for row in store.list_child_runs(turn_id) if str(row.get("status") or "") in {"planned", "running"}
         ]
         store.cancel_child_runs(turn_id)
+        live_progress = getattr(self, "_live_child_progress", None)
         settled: list[dict[str, Any]] = []
         for row in pending:
+            if isinstance(live_progress, dict):
+                live_progress.pop(str(row.get("child_run_id") or ""), None)
             # 根账本上的那份划拨也要收掉：未派发的释放，已经在跑的按未知保留（不退）。
             await self._settle_child_grant_for_row(store, row, {"status": "cancelled"})
             payload = {
@@ -521,6 +1066,9 @@ class AgentChildServiceMixin:
             return {"child": public_child_run(row), "changed": False, "settled": None}
 
         cancelled = store.cancel_child_run(child_run_id, error_code="author_cancelled")
+        live_progress = getattr(self, "_live_child_progress", None)
+        if isinstance(live_progress, dict):
+            live_progress.pop(child_run_id, None)
         await self._settle_child_grant_for_row(store, row, {"status": "cancelled"})
         payload = {
             "status": "cancelled",
@@ -600,6 +1148,179 @@ class AgentChildServiceMixin:
             "truncated": True,
         }
 
+    async def read_child_transcript(
+        self,
+        project_id: str,
+        session_id: str,
+        turn_id: str,
+        child_run_id: str,
+        *,
+        limit: int = 80,
+    ) -> dict[str, Any]:
+        """Project a child run's RB01 archive into safe, author-readable trace steps."""
+
+        import json as _json
+
+        store = self._store(project_id)
+        turn = store.get_turn(turn_id)
+        if turn is None or str(turn.get("session_id") or "") != str(session_id):
+            raise KeyError("agent turn not found")
+        row = store.get_child_run(child_run_id)
+        if row is None or str(row.get("parent_turn_id") or "") != str(turn_id):
+            raise KeyError("child run not found")
+
+        archive = store.list_child_transcript_entries(child_run_id)
+        cap = max(1, min(int(limit), 120))
+        steps: list[dict[str, Any]] = []
+        seen_task = False
+
+        def _extract_text(content: Any) -> str:
+            if isinstance(content, str):
+                return content.strip()
+            if isinstance(content, (list, tuple)):
+                parts: list[str] = []
+                for block in content:
+                    if isinstance(block, str):
+                        parts.append(block)
+                    elif isinstance(block, Mapping) and str(block.get("type") or "") == "text":
+                        txt = block.get("text")
+                        if txt is not None:
+                            parts.append(str(txt))
+                return "".join(parts).strip()
+            return ""
+
+        for message in list(archive.get("messages") or ()):
+            if len(steps) >= cap:
+                break
+            if not isinstance(message, Mapping):
+                continue
+            role = str(message.get("role") or "")
+            if role == "system":
+                continue
+            if role == "user":
+                text = _extract_text(message.get("content"))
+                if not text:
+                    continue
+                if text.startswith("[父代理补充指令]"):
+                    steps.append({"kind": "steering", "summary": text[:400]})
+                elif not seen_task:
+                    seen_task = True
+                    steps.append({"kind": "task", "summary": text[:400]})
+                continue
+            if role == "assistant":
+                content = message.get("content")
+                if isinstance(content, str):
+                    text = content.strip()
+                    if text:
+                        steps.append({"kind": "assistant", "summary": text[:1_200]})
+                    continue
+                if isinstance(content, (list, tuple)):
+                    text_buf: list[str] = []
+
+                    def _flush_text_buf() -> None:
+                        if not text_buf or len(steps) >= cap:
+                            text_buf.clear()
+                            return
+                        merged = "".join(text_buf).strip()
+                        text_buf.clear()
+                        if merged:
+                            steps.append({"kind": "assistant", "summary": merged[:1_200]})
+
+                    for block in content:
+                        if len(steps) >= cap:
+                            break
+                        if isinstance(block, str):
+                            text_buf.append(block)
+                            continue
+                        if not isinstance(block, Mapping):
+                            continue
+                        btype = str(block.get("type") or "")
+                        if btype == "text":
+                            txt = block.get("text")
+                            if txt is not None:
+                                text_buf.append(str(txt))
+                            continue
+                        if btype in {"thinking", "reasoning"}:
+                            _flush_text_buf()
+                            if len(steps) >= cap:
+                                break
+                            raw_thinking = block.get("thinking") or block.get("text") or ""
+                            thinking_text = str(raw_thinking).strip()
+                            redacted = bool(block.get("redacted"))
+                            if thinking_text or redacted:
+                                thinking_step: dict[str, Any] = {
+                                    "kind": "thinking",
+                                    "summary": (
+                                        thinking_text[:2_000]
+                                        if thinking_text
+                                        else "（模型思考过程已由服务商隐藏）"
+                                    ),
+                                }
+                                if redacted:
+                                    thinking_step["redacted"] = True
+                                steps.append(thinking_step)
+                            continue
+                        if btype in {"toolCall", "tool_call"}:
+                            _flush_text_buf()
+                            if len(steps) >= cap:
+                                break
+                            tool_name = str(block.get("name") or block.get("tool_name") or "").strip()[:120]
+                            raw_args = block.get("arguments")
+                            if raw_args is None:
+                                raw_args = block.get("args")
+                            if isinstance(raw_args, Mapping):
+                                preview = _json.dumps(
+                                    dict(raw_args), ensure_ascii=False, separators=(",", ":"), default=str
+                                )
+                            else:
+                                preview = str(raw_args or "")
+                            call_id = str(block.get("id") or "").strip()[:120]
+                            call_step: dict[str, Any] = {
+                                "kind": "tool_call",
+                                "tool_name": tool_name,
+                                "summary": preview[:240],
+                            }
+                            if call_id:
+                                call_step["call_id"] = call_id
+                            steps.append(call_step)
+                    _flush_text_buf()
+                continue
+            if role in {"toolResult", "tool"}:
+                tool_name = str(message.get("tool_name") or message.get("name") or "").strip()[:120]
+                call_id = str(message.get("tool_call_id") or "").strip()[:120]
+                is_error = bool(message.get("is_error") or message.get("isError"))
+                details = message.get("details") if isinstance(message.get("details"), Mapping) else {}
+                bounded = details.get("bounded_output") if isinstance(details.get("bounded_output"), Mapping) else None
+                artifact_ref = (
+                    str(bounded.get("artifact_id") or "")
+                    if isinstance(bounded, Mapping)
+                    else str(details.get("artifact_id") or details.get("artifact_ref") or "")
+                )
+                summary = _extract_text(message.get("content"))[:300]
+                step: dict[str, Any] = {
+                    "kind": "tool_result",
+                    "tool_name": tool_name,
+                    "is_error": is_error,
+                    "summary": summary,
+                }
+                if call_id:
+                    step["call_id"] = call_id
+                if artifact_ref:
+                    step["artifact_ref"] = artifact_ref
+                steps.append(step)
+
+        indexed_steps = [{"index": idx, **step} for idx, step in enumerate(steps[:cap])]
+        thinking_count = sum(1 for step in indexed_steps if step.get("kind") == "thinking")
+        tool_call_count = sum(1 for step in indexed_steps if step.get("kind") == "tool_call")
+        return {
+            "child_run_id": child_run_id,
+            "complete": bool(archive.get("complete")),
+            "entry_count": int(archive.get("entry_count") or 0),
+            "thinking_count": thinking_count,
+            "tool_call_count": tool_call_count,
+            "steps": indexed_steps,
+        }
+
     async def _settle_terminal_children_in_pending(
         self, project_id: str, store: AgentStore, turn_id: str
     ) -> None:
@@ -628,22 +1349,44 @@ class AgentChildServiceMixin:
         """把孩子带回的结果写进父任务在等的那一笔，并唤醒它（重入是幂等的）。"""
 
         child_run_id = str(row.get("child_run_id") or "")
+        live_progress = getattr(self, "_live_child_progress", None)
+        if isinstance(live_progress, dict) and child_run_id:
+            live_progress.pop(child_run_id, None)
         interaction = store.find_child_wait_interaction(
             str(row.get("parent_turn_id") or ""),
             call_id=str(row.get("call_id") or ""),
             child_run_id=child_run_id,
         )
         if interaction is None:
+            options = row.get("options") if isinstance(row.get("options"), Mapping) else {}
+            status_val = str(payload.get("status") or "")
+            if (
+                str(options.get("execution_mode") or "") == "background"
+                and status_val in {"succeeded", "failed", "cancelled", "outcome_unknown"}
+            ):
+                error_code = str(row.get("error_code") or payload.get("code") or "")
+                if status_val == "cancelled" and error_code in {"parent_cancelled", "author_cancelled"}:
+                    return {
+                        "woke": False,
+                        "reason": "background child cancelled by author/parent",
+                        "mode": "background_wakeup",
+                    }
+                return await self._wake_session_for_background_child(project_id, store, row, payload)
             # 作者入口那一跑没有等待中的父任务（`delegate` 直接跑完），这里没什么可唤醒的。
             return {"woke": False, "reason": "no waiting parent interaction"}
         status = str(interaction.get("status") or "")
-        if status in {"resolved", "canceled"}:
-            # 挂起补结算（`_settle_terminal_children_in_pending`）可能已经消费了这一笔：
-            # 决定里记着同一个 `child_run_id` 才算「这次结果已送进父任务」；早先因别的原因
-            # 解决（例如没有父任务在等）仍算没唤醒，且绝不重复写决定。
+        if status != "pending":
+            # 挂起补结算（`_settle_terminal_children_in_pending`）或过期/取消可能已经结束这一笔：
+            # 决定里记着同一个 `child_run_id` 才算「这次结果已送进父任务」；已过期/已取消/陈旧的
+            # 历史交互绝不再调 `resolve_interaction` 抛 AgentExpired/AgentConflict。
             decided = interaction.get("decision") if isinstance(interaction.get("decision"), Mapping) else {}
             already = child_run_id and str(decided.get("child_run_id") or "") == child_run_id
-            return {"woke": bool(already), "reason": "interaction already resolved"}
+            reason = (
+                "interaction already resolved"
+                if status in {"resolved", "canceled", "cancelled"}
+                else f"interaction is no longer pending: {status or 'unknown'}"
+            )
+            return {"woke": bool(already), "reason": reason}
         if str(payload.get("status") or "") not in {
             "succeeded", "failed", "cancelled", "refused", "outcome_unknown",
         }:
@@ -668,12 +1411,25 @@ class AgentChildServiceMixin:
                 "unverified": list(payload.get("unverified") or []),
                 "budget": dict(payload.get("budget") or {}),
                 "completion_downgrades": list(payload.get("completion_downgrades") or []),
+                "partial": bool(payload.get("partial")),
+                "cited_evidence": bool(payload.get("cited_evidence")),
+                "delivery_state": str(payload.get("delivery_state") or ""),
             },
             "source": dict(payload.get("source") or {}),
             "version": dict(payload.get("version") or {}),
             "code": str(payload.get("code") or ""),
             "reason": str(payload.get("reason") or payload.get("findings") or ""),
         }
+        if isinstance(payload.get("clarification"), Mapping):
+            raw_c = payload["clarification"]
+            c_q = str(raw_c.get("question") or "").strip()[:600]
+            if c_q:
+                c_opts = [
+                    str(opt).strip()[:200]
+                    for opt in (raw_c.get("options") or ())
+                    if str(opt).strip()
+                ][:6]
+                decision["result"]["clarification"] = {"question": c_q, "options": c_opts}
         turn_id = str(row.get("parent_turn_id") or "")
         turn = store.get_turn(turn_id) or {}
         resolved = store.resolve_interaction(
@@ -701,6 +1457,13 @@ class AgentChildServiceMixin:
                 "stop_reason": decision["result"]["stop_reason"],
                 "unverified": decision["result"]["unverified"],
                 "budget": decision["result"]["budget"],
+                "partial": decision["result"]["partial"],
+                "delivery_state": decision["result"]["delivery_state"],
+                **(
+                    {"clarification": decision["result"]["clarification"]}
+                    if "clarification" in decision["result"]
+                    else {}
+                ),
             },
         )
         resume_attempt = resolved.get("resume_attempt")
@@ -715,3 +1478,189 @@ class AgentChildServiceMixin:
         if session_id:
             await self._notify_session(project_id, session_id)
         return {"woke": resume_attempt is not None, "idempotent": bool(resolved.get("idempotent"))}
+
+    async def _wake_session_for_background_child(
+        self,
+        project_id: str,
+        store: AgentStore,
+        row: Mapping[str, Any],
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """后台非阻塞子代理终态完成后的独立反应式唤醒（严格幂等，保持父回合原 POV/范围）。"""
+
+        import sqlite3
+
+        child_run_id = str(row.get("child_run_id") or "")
+        parent_turn_id = str(row.get("parent_turn_id") or "")
+        parent_turn = store.get_turn(parent_turn_id) or {}
+        session_id = str(parent_turn.get("session_id") or row.get("session_id") or "")
+        if not session_id or not child_run_id:
+            return {"woke": False, "reason": "missing session or child_run_id", "mode": "background_wakeup"}
+
+        request_id = f"child-wakeup:{child_run_id}"
+        options = row.get("options") if isinstance(row.get("options"), Mapping) else {}
+        role = str(options.get("role") or "").strip()[:80]
+        status_val = str(payload.get("status") or row.get("status") or "unknown")
+        completion = str(payload.get("completion") or "unknown")
+        stop_reason = str(payload.get("stop_reason") or "")
+        findings = str(payload.get("findings") or "").strip()[:4_000]
+        sources = [str(s) for s in (payload.get("sources") or ())][:32]
+        unverified = [str(u)[:200] for u in (payload.get("unverified") or ())][:16]
+        budget = dict(payload.get("budget") or {})
+        result_ref = str(payload.get("result_ref") or "")
+        partial = bool(payload.get("partial"))
+        delivery_state = str(payload.get("delivery_state") or "")
+        clarification: dict[str, Any] | None = None
+        raw_clarification = payload.get("clarification")
+        if isinstance(raw_clarification, Mapping):
+            c_q = str(raw_clarification.get("question") or "").strip()[:600]
+            if c_q:
+                c_opts = [
+                    str(opt).strip()[:200]
+                    for opt in (raw_clarification.get("options") or ())
+                    if str(opt).strip()
+                ][:6]
+                clarification = {"question": c_q, "options": c_opts}
+
+        lines = [
+            "[子代理完成通知]",
+            f"- child_run_id: {child_run_id}",
+            *([f"- role: {role}"] if role else []),
+            f"- status: {status_val}",
+            f"- completion: {completion}",
+            *([f"- stop_reason: {stop_reason}"] if stop_reason else []),
+            *([f"- budget: {budget}"] if budget else []),
+            *([f"- result_ref: {result_ref}"] if result_ref else []),
+            *([f"- sources: {', '.join(sources)}"] if sources else []),
+            *([f"- unverified: {'; '.join(unverified)}"] if unverified else []),
+        ]
+        if clarification is not None:
+            lines.extend(["", "需要澄清的问题：", clarification["question"]])
+            if clarification["options"]:
+                lines.append("可选方案：" + " / ".join(clarification["options"]))
+            lines.append(
+                "你可以通过 send_subagent_message / continue_child_run 回复该子代理，或先向作者确认。"
+            )
+        if findings:
+            lines.extend(["", "结论摘要：", findings])
+        report_section = "\n".join(lines)
+        footer = "请结合上述子代理结果继续处理（如有未核项、待澄清问题或部分结论，请如实向作者说明）。"
+
+        parent_context = parent_turn.get("context") if isinstance(parent_turn.get("context"), Mapping) else {}
+        wakeup_context = {
+            k: v
+            for k, v in parent_context.items()
+            if not str(k).startswith("_")
+            and k not in {
+                "prepared_context_snapshot",
+                "context_preparation_id",
+                "context_fingerprint",
+                "tool_exposure_manifest",
+            }
+        }
+        parent_attempt = store.get_attempt(str(parent_turn.get("current_attempt_id") or "")) or {}
+        parent_config = dict(parent_attempt.get("config") or {}) if isinstance(parent_attempt.get("config"), Mapping) else {}
+        provider = str(parent_turn.get("provider") or parent_config.get("provider") or "offline")
+        model = str(parent_turn.get("model") or parent_config.get("model") or "")
+        reasoning_effort = str(parent_turn.get("reasoning_effort") or parent_config.get("reasoning_effort") or "none")
+        if not parent_config:
+            parent_config = {"provider": provider, "model": model, "reasoning_effort": reasoning_effort}
+
+        try:
+            wakeup_turn, mode = store.coalesce_or_create_wakeup_turn(
+                session_id,
+                child_run_id=child_run_id,
+                child_role=role,
+                child_status=status_val,
+                completion=completion,
+                report_section=report_section,
+                footer=footer,
+                chapter_id=parent_turn.get("chapter_id"),
+                context=wakeup_context,
+                provider=provider,
+                model=model,
+                reasoning_effort=reasoning_effort,
+                config=parent_config,
+                clarification=clarification,
+            )
+        except sqlite3.IntegrityError:
+            existing_race = store.find_turn_by_request(session_id, request_id)
+            return {
+                "woke": False,
+                "coalesced": False,
+                "idempotent": True,
+                "mode": "background_wakeup",
+                "wakeup_turn_id": str((existing_race or {}).get("id") or ""),
+            }
+
+        wakeup_turn_id = str(wakeup_turn.get("id") or "")
+        if mode == "idempotent":
+            return {
+                "woke": False,
+                "coalesced": False,
+                "idempotent": True,
+                "mode": "background_wakeup",
+                "wakeup_turn_id": wakeup_turn_id,
+            }
+
+        coalesced = mode == "coalesced"
+        self._append(
+            project_id,
+            session_id,
+            turn_id=parent_turn_id,
+            run_id=str(parent_attempt.get("run_id") or row.get("parent_run_id") or ""),
+            attempt_id=str(parent_attempt.get("id") or row.get("parent_attempt_id") or ""),
+            event_type="child_result",
+            status="queued",
+            payload={
+                "child_run_id": child_run_id,
+                "child_status": status_val,
+                "execution_mode": "background",
+                "sources": sources,
+                "findings_chars": len(findings),
+                "completion": completion,
+                "stop_reason": stop_reason,
+                "unverified": unverified,
+                "budget": budget,
+                "partial": partial,
+                "delivery_state": delivery_state,
+                "wakeup_turn_id": wakeup_turn_id,
+                "coalesced": coalesced,
+                **({"clarification": clarification} if clarification is not None else {}),
+            },
+        )
+
+        w_ctx = wakeup_turn.get("context") if isinstance(wakeup_turn.get("context"), Mapping) else {}
+        w_attempt_id = str(wakeup_turn.get("current_attempt_id") or "")
+        w_attempt = store.get_attempt(w_attempt_id) if w_attempt_id else None
+        w_run_id = str((w_attempt or {}).get("run_id") or "")
+        self._append(
+            project_id,
+            session_id,
+            turn_id=wakeup_turn_id,
+            run_id=w_run_id,
+            attempt_id=w_attempt_id,
+            event_type="run_queued",
+            status="queued",
+            payload={
+                "request_id": str(wakeup_turn.get("request_id") or request_id),
+                "trigger": "subagent_wakeup",
+                "child_run_id": child_run_id,
+                "child_run_ids": list(w_ctx.get("child_run_ids") or [child_run_id]),
+                "child_count": int(w_ctx.get("child_count") or 1),
+                "child_role": role,
+                "child_status": status_val,
+                "child_summaries": list(w_ctx.get("child_summaries") or ()),
+                "coalesced": coalesced,
+            },
+        )
+        if not coalesced:
+            self._schedule_turn(project_id, session_id, wakeup_turn, attempt_id=w_attempt_id, run_id=w_run_id)
+        await self._notify_session(project_id, session_id)
+        return {
+            "woke": True,
+            "coalesced": coalesced,
+            "idempotent": False,
+            "mode": "background_wakeup",
+            "wakeup_turn_id": wakeup_turn_id,
+        }

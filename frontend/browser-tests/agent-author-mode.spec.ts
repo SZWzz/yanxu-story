@@ -67,7 +67,12 @@ test('作者范围为默认值，人物视角与 @ 引用独立并按稳定 ID �
   const authorTurn = await sendAndReadContext(page);
   expect(authorTurn.context).toMatchObject({ context_version: 2, work_scope: 'project', knowledge_mode: 'author' });
   expect(authorTurn.context.viewer_entity_id).toBeFalsy();
-  expect(authorTurn.context.source_ids).toContain(`entity:${author.id}`);
+  expect(authorTurn.context.source_ids).toEqual([]);
+  expect(authorTurn.context.mentioned_references).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ source_id: `entity:${author.id}`, kind: 'character', label: author.name }),
+    ]),
+  );
 
   await openSession(page, povTitle);
   await page.getByLabel('创作要求').fill(`/视角${pov.name}`);
@@ -90,6 +95,9 @@ test('作者范围为默认值，人物视角与 @ 引用独立并按稳定 ID �
     viewer_entity_id: pov.id,
   });
   expect(characterTurn.context.source_ids).toContain(`entity:${author.id}`);
+  await expect(page.locator('[data-outcome="failed"], [data-outcome="succeeded"]').first()).toBeVisible({
+    timeout: 20_000,
+  });
 
   await page.getByLabel('创作要求').fill('讨论两人的关系 /作者');
   await page.getByRole('option', { name: /^知识范围 · 作者/ }).click();
@@ -98,5 +106,10 @@ test('作者范围为默认值，人物视角与 @ 引用独立并按稳定 ID �
   const switchedBack = await sendAndReadContext(page);
   expect(switchedBack.context).toMatchObject({ context_version: 2, knowledge_mode: 'author' });
   expect(switchedBack.context.viewer_entity_id).toBeFalsy();
-  expect(switchedBack.context.source_ids).toContain(`entity:${author.id}`);
+  expect(switchedBack.context.source_ids).toEqual([]);
+  expect(switchedBack.context.mentioned_references).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ source_id: `entity:${author.id}`, kind: 'character', label: author.name }),
+    ]),
+  );
 });

@@ -22,10 +22,12 @@ class AgentSkillServiceMixin:
         project_id: str,
         session_id: str | None,
         context: Mapping[str, Any] | None,
+        *,
+        store: Any | None = None,
     ) -> AgentToolContext:
         """Build the same project, task-scope, and deployment view for every Skill entry point."""
 
-        store = self._store(project_id)
+        store = store or self._store(project_id)
         session = store.get_session(session_id) if session_id else None
         if session_id and session is None:
             raise KeyError("agent session not found")
@@ -80,13 +82,14 @@ class AgentSkillServiceMixin:
         *,
         context: Mapping[str, Any] | None = None,
         query: str = "",
+        store: Any | None = None,
     ) -> dict[str, Any]:
         """Return only safe, currently visible project Skill descriptors."""
 
         from .agent_tool_schemas import ListSkillsArgs
         from .agent_tool_skills import list_skills
 
-        tool_context = self._skill_tool_context(project_id, session_id, context)
+        tool_context = self._skill_tool_context(project_id, session_id, context, store=store)
         catalog = list_skills(
             tool_context,
             ListSkillsArgs(query=str(query or "")[:200], limit=50),
@@ -286,72 +289,18 @@ class AgentSkillServiceMixin:
         )
         return {"project_id": project_id, **result}
 
-    def adapt_skill_install_for_settings(
+    def _finalize_skill_adaptation(
         self,
         project_id: str,
-        payload: Mapping[str, Any],
+        *,
+        archive_id: str,
+        expected_hash: str | None,
+        runtime: Any,
+        tools: list[dict[str, Any]],
+        result: Any,
     ) -> dict[str, Any]:
-        """Ask the configured model for routing/tool metadata for an uploaded Skill.
+        from .agent_skill_adaptation import existing_category_definitions, normalize_adaptation
 
-        The suggestion is advisory and is never written here. Invalid output,
-        unavailable providers and timeouts are explicit states with no
-        fabricated suggestion; the caller may still fill metadata manually.
-        """
-
-        from .agent_skill_adaptation import (
-            build_adaptation_prompt,
-            existing_category_definitions,
-            normalize_adaptation,
-            tool_catalog_rows,
-        )
-        from .agent_skills import SkillError
-        from .provider_contracts import InvalidModelOutput, ModelRequest, ProviderTimeout, ProviderUnavailable
-
-        archive_id = str(payload.get("archive_id") or "")
-        expected_hash = str(payload.get("sha256") or "") or None
-        runtime = self._settings_skill_runtime(project_id)
-        try:
-            inspection = runtime.inspect_uploaded_archive(
-                archive_id=archive_id, session_id="settings", expected_hash=expected_hash,
-            )
-        except SkillError as exc:
-            return {"project_id": project_id, "status": "invalid_archive", "detail": str(exc)}
-
-        snapshot = self._provider_snapshot(project_id)
-        provider_name = str(snapshot.get("provider") or "offline").strip().lower()
-        if provider_name in {"offline", "fake", "test"} or not str(snapshot.get("model") or "").strip():
-            return {
-                "project_id": project_id,
-                "status": "provider_unavailable",
-                "detail": "当前没有启用的模型供应商，无法生成适配建议；请手动填写分类与工具声明，或先配置模型。",
-            }
-        tools = tool_catalog_rows()
-        prompt = build_adaptation_prompt(inspection, tools)
-        request = ModelRequest(
-            task="agent_skill_adaptation",
-            prompt=prompt,
-            output_mode="json",
-            model=str(snapshot.get("model") or ""),
-            project_id=project_id,
-            input_fingerprint=input_fingerprint({"task": "agent_skill_adaptation", "prompt": prompt}),
-            max_tokens=1_500,
-        )
-        try:
-            import asyncio
-
-            provider = _service_host.provider_for(self._store(project_id).story_store, model_override=request.model)
-            # The settings HTTP route is sync, but the provider contract is sync;
-            # tests substitute a recording provider through provider_for.
-            result = provider.generate(request)
-        except ProviderUnavailable:
-            return {"project_id": project_id, "status": "provider_unavailable", "detail": "模型供应商不可用，没有生成建议。"}
-        except ProviderTimeout:
-            return {"project_id": project_id, "status": "provider_timeout", "detail": "模型供应商超时，没有生成建议。"}
-        except InvalidModelOutput:
-            return {"project_id": project_id, "status": "invalid_output", "detail": "模型返回的内容不是合法 JSON，没有生成建议。"}
-        except Exception as exc:  # provider_failed and other explicit failures
-            code = str(getattr(exc, "code", "provider_failed") or "provider_failed")
-            return {"project_id": project_id, "status": "provider_failed", "detail": f"适配建议生成失败（{code}），没有生成建议。"}
         if str(getattr(result, "status", "")) != "succeeded":
             return {"project_id": project_id, "status": "invalid_output", "detail": "模型没有返回成功的适配结果。"}
         data = result.output
@@ -380,3 +329,116 @@ class AgentSkillServiceMixin:
             "archive_id": archive_id,
             "archive_hash": expected_hash,
         }
+
+    def _prepare_skill_adaptation(
+        self,
+        project_id: str,
+        payload: Mapping[str, Any],
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        from .agent_skill_adaptation import build_adaptation_prompt, tool_catalog_rows
+        from .agent_skills import SkillError
+        from .provider_contracts import ModelRequest
+
+        archive_id = str(payload.get("archive_id") or "")
+        expected_hash = str(payload.get("sha256") or "") or None
+        runtime = self._settings_skill_runtime(project_id)
+        try:
+            inspection = runtime.inspect_uploaded_archive(
+                archive_id=archive_id, session_id="settings", expected_hash=expected_hash,
+            )
+        except SkillError as exc:
+            return None, {"project_id": project_id, "status": "invalid_archive", "detail": str(exc)}
+
+        snapshot = self._provider_snapshot(project_id)
+        provider_name = str(snapshot.get("provider") or "offline").strip().lower()
+        if provider_name in {"offline", "fake", "test"} or not str(snapshot.get("model") or "").strip():
+            return None, {
+                "project_id": project_id,
+                "status": "provider_unavailable",
+                "detail": "当前没有启用的模型供应商，无法生成适配建议；请手动填写分类与工具声明，或先配置模型。",
+            }
+        tools = tool_catalog_rows()
+        prompt = build_adaptation_prompt(inspection, tools)
+        request = ModelRequest(
+            task="agent_skill_adaptation",
+            prompt=prompt,
+            output_mode="json",
+            model=str(snapshot.get("model") or ""),
+            project_id=project_id,
+            input_fingerprint=input_fingerprint({"task": "agent_skill_adaptation", "prompt": prompt}),
+            max_tokens=1_500,
+        )
+        provider = _service_host.provider_for(self._store(project_id).story_store, model_override=request.model)
+        return {
+            "archive_id": archive_id,
+            "expected_hash": expected_hash,
+            "runtime": runtime,
+            "tools": tools,
+            "request": request,
+            "provider": provider,
+        }, None
+
+    def _adaptation_error_response(self, project_id: str, exc: Exception) -> dict[str, Any]:
+        from .provider_contracts import InvalidModelOutput, ProviderTimeout, ProviderUnavailable
+
+        if isinstance(exc, ProviderUnavailable):
+            return {"project_id": project_id, "status": "provider_unavailable", "detail": "模型供应商不可用，没有生成建议。"}
+        if isinstance(exc, ProviderTimeout):
+            return {"project_id": project_id, "status": "provider_timeout", "detail": "模型供应商超时，没有生成建议。"}
+        if isinstance(exc, InvalidModelOutput):
+            return {"project_id": project_id, "status": "invalid_output", "detail": "模型返回的内容不是合法 JSON，没有生成建议。"}
+        code = str(getattr(exc, "code", "provider_failed") or "provider_failed")
+        return {"project_id": project_id, "status": "provider_failed", "detail": f"适配建议生成失败（{code}），没有生成建议。"}
+
+    def adapt_skill_install_for_settings(
+        self,
+        project_id: str,
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Ask the configured model for routing/tool metadata for an uploaded Skill.
+
+        The suggestion is advisory and is never written here. Invalid output,
+        unavailable providers and timeouts are explicit states with no
+        fabricated suggestion; the caller may still fill metadata manually.
+        """
+
+        prepared, early = self._prepare_skill_adaptation(project_id, payload)
+        if early is not None or prepared is None:
+            return early or {"project_id": project_id, "status": "invalid_archive", "detail": "无法准备适配请求。"}
+        try:
+            result = prepared["provider"].generate(prepared["request"])
+        except Exception as exc:
+            return self._adaptation_error_response(project_id, exc)
+        return self._finalize_skill_adaptation(
+            project_id,
+            archive_id=prepared["archive_id"],
+            expected_hash=prepared["expected_hash"],
+            runtime=prepared["runtime"],
+            tools=prepared["tools"],
+            result=result,
+        )
+
+    async def adapt_skill_install_for_settings_async(
+        self,
+        project_id: str,
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Async wrapper keeping SQLite reads on the caller thread and offloading LLM I/O."""
+
+        import asyncio
+
+        prepared, early = self._prepare_skill_adaptation(project_id, payload)
+        if early is not None or prepared is None:
+            return early or {"project_id": project_id, "status": "invalid_archive", "detail": "无法准备适配请求。"}
+        try:
+            result = await asyncio.to_thread(prepared["provider"].generate, prepared["request"])
+        except Exception as exc:
+            return self._adaptation_error_response(project_id, exc)
+        return self._finalize_skill_adaptation(
+            project_id,
+            archive_id=prepared["archive_id"],
+            expected_hash=prepared["expected_hash"],
+            runtime=prepared["runtime"],
+            tools=prepared["tools"],
+            result=result,
+        )

@@ -224,6 +224,9 @@ def test_every_mutating_tool_is_journaled(tmp_path):
         "stage_story_changeset",
         "stage_chapter_draft_segment",
         "finalize_chapter_draft",
+        "delegate_staged_task",
+        "run_chapter_settlement",
+        "run_chapter_seam_review",
     }
     unjournaled = [
         definition.name

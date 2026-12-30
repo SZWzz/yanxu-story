@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
@@ -20,6 +21,7 @@ class AgentTaskHost:
         self.tokens: dict[str, CancellationToken] = {}
         #: Plan 执行驱动按 (project, plan) 唯一；它不是产品回合，不占 `tasks` 的 turn key。
         self.plan_tasks: dict[str, asyncio.Task[Any]] = {}
+        self.plan_tokens: dict[str, CancellationToken] = {}
         #: 同一回合在同一时刻只能有一个在跑的任务；跑完之前到达的**续跑**请求排队等它。
         #: 同一个 attempt 的重复调度仍然算一次运行（幂等），不排第二次。
         self.pending: dict[str, dict[str, Any]] = {}
@@ -76,10 +78,11 @@ class AgentTaskHost:
         self.tasks[turn_id] = task
 
         def forget(completed: asyncio.Task[Any]) -> None:
-            if self.tasks.get(turn_id) is completed:
-                self.tasks.pop(turn_id, None)
             if self.tokens.get(turn_id) is token:
                 self.tokens.pop(turn_id, None)
+            if self.tasks.get(turn_id) is not completed:
+                return
+            self.tasks.pop(turn_id, None)
             self.running_attempts.pop(turn_id, None)
             follow_up = self.pending.pop(turn_id, None)
             if follow_up is not None and self.accepting:
@@ -101,7 +104,8 @@ class AgentTaskHost:
         project_id: str,
         plan_id: str,
         *,
-        run_plan: Callable[[str, str], Awaitable[Any]],
+        run_plan: Callable[..., Awaitable[Any]],
+        token: CancellationToken | None = None,
     ) -> bool:
         """同一项目/计划同时只允许一个驱动；重复调度返回 False（不是排队）。"""
 
@@ -111,14 +115,39 @@ class AgentTaskHost:
         current = self.plan_tasks.get(key)
         if current is not None and not current.done():
             return False
-        task = asyncio.create_task(run_plan(project_id, plan_id))
+        plan_token = token if token is not None else CancellationToken(f"plan:{project_id}:{plan_id}")
+        self.plan_tokens[key] = plan_token
+        accepts_token = False
+        try:
+            sig = inspect.signature(run_plan)
+            params = list(sig.parameters.values())
+            accepts_token = (
+                len(params) >= 3
+                or any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params)
+            )
+        except (TypeError, ValueError):
+            accepts_token = False
+        coro = run_plan(project_id, plan_id, plan_token) if accepts_token else run_plan(project_id, plan_id)
+        task = asyncio.create_task(coro)
         self.plan_tasks[key] = task
 
         def forget(completed: asyncio.Task[Any]) -> None:
+            if self.plan_tokens.get(key) is plan_token:
+                self.plan_tokens.pop(key, None)
             if self.plan_tasks.get(key) is completed:
                 self.plan_tasks.pop(key, None)
 
         task.add_done_callback(forget)
+        return True
+
+    def cancel_plan(self, project_id: str, plan_id: str) -> bool:
+        """触发指定计划驱动的取消令牌（若正在运行）。"""
+
+        key = f"{project_id}:{plan_id}"
+        token = self.plan_tokens.get(key)
+        if token is None:
+            return False
+        token.cancel()
         return True
 
     async def wait_plan(self, project_id: str, plan_id: str, *, timeout: float = 300.0) -> Any:
@@ -143,9 +172,12 @@ class AgentTaskHost:
             task.cancel()
         if pending_plans:
             await asyncio.gather(*pending_plans, return_exceptions=True)
+        for key, token in list(self.plan_tokens.items()):
+            token.cancel()
         for key, task in owned_plans.items():
             if self.plan_tasks.get(key) is task:
                 self.plan_tasks.pop(key, None)
+            self.plan_tokens.pop(key, None)
         owned = {
             turn_id: task
             for turn_id, task in self.tasks.items()

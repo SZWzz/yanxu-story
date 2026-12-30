@@ -7,7 +7,12 @@ import {
   ChapterSceneBeatsSection,
 } from './ChapterBeatsAndCognitionSections';
 import { ChapterCastAndThreadsFields } from './ChapterCastAndThreadsFields';
-import type { ChapterBlueprintContent } from './types';
+import { ChapterContinuitySection } from './ChapterContinuitySection';
+import type {
+  BlueprintContinuityStatus,
+  BlueprintPredecessorHandoff,
+  ChapterBlueprintContent,
+} from './types';
 
 /**
  * 章节蓝图字段（B07 + 微观节拍 Scene Beats + 在场认知差提醒）。
@@ -33,6 +38,8 @@ export function ChapterBlueprintFields({
   chapterId,
   content,
   actors = [],
+  predecessorHandoff,
+  continuityStatus,
   disabled,
   onChange,
 }: {
@@ -40,6 +47,8 @@ export function ChapterBlueprintFields({
   chapterId?: string;
   content: ChapterBlueprintContent;
   actors?: ReadonlyArray<{ id: string; name: string }>;
+  predecessorHandoff?: BlueprintPredecessorHandoff | null;
+  continuityStatus?: BlueprintContinuityStatus | null;
   disabled?: boolean;
   onChange: (next: ChapterBlueprintContent) => void;
 }) {
@@ -88,6 +97,14 @@ export function ChapterBlueprintFields({
       <ChapterSceneBeatsSection
         content={content}
         actors={actors}
+        disabled={disabled}
+        onChange={onChange}
+      />
+
+      <ChapterContinuitySection
+        content={content}
+        predecessorHandoff={predecessorHandoff}
+        continuityStatus={continuityStatus}
         disabled={disabled}
         onChange={onChange}
       />

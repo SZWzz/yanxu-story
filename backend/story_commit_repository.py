@@ -59,6 +59,20 @@ from .story_timeline_rules import (
     resolve_thread_node_stage,
 )
 from . import story_commit_protocol
+from .story_commit_delta import (
+    COMMIT_KEYFRAME_INTERVAL,
+    DELTA_ENCODING,
+    DELTA_SIZE_RATIO_LIMIT,
+    KEYFRAME_ENCODING,
+    MAX_DELTA_CHAIN_DEPTH,
+    PLAIN_ENCODING,
+    apply_snapshot_delta,
+    canonical_json,
+    compute_snapshot_delta,
+    decode_raw_json_or_zlib,
+    encode_delta_payload,
+    encode_full_snapshot,
+)
 
 
 def create_proposal(store: Any, *, kind: str, payload: Mapping[str, Any], source_revision: str | None=None, before: Mapping[str, Any] | None=None, after: Mapping[str, Any] | None=None, affected: Mapping[str, Any] | None=None, conflicts: Iterable[Mapping[str, Any]] | None=None, risks: Iterable[Mapping[str, Any]] | None=None, source_fingerprint: str='', idempotency_key: str='', commit_message: str='', actor: str='author', operation_id: str | None=None) -> dict[str, Any]:
@@ -194,6 +208,99 @@ def set_proposal_status(
         return store._proposal(row)
 
 
+def _resolve_commit_snapshot(
+    connection: sqlite3.Connection,
+    project_id: str,
+    commit_row: sqlite3.Row,
+    *,
+    max_depth: int = MAX_DELTA_CHAIN_DEPTH,
+) -> dict[str, Any]:
+    """Resolve a commit row's full snapshot by walking delta parents to a keyframe."""
+
+    chain: list[sqlite3.Row] = []
+    visited: set[str] = set()
+    current: sqlite3.Row | None = commit_row
+
+    while current is not None:
+        cid = str(current["id"])
+        if cid in visited:
+            raise StoryStateError("commit delta chain contains a cycle")
+        if len(chain) >= max_depth:
+            raise StoryStateError("commit delta chain exceeds maximum depth")
+        visited.add(cid)
+        chain.append(current)
+        encoding = str(current["snapshot_encoding"] or PLAIN_ENCODING)
+        if encoding in (PLAIN_ENCODING, KEYFRAME_ENCODING):
+            break
+        if encoding != DELTA_ENCODING:
+            raise StoryStateError(f"unsupported commit snapshot encoding: {encoding}")
+        parent_id = current["parent_id"]
+        if not parent_id:
+            raise StoryStateError("delta commit is missing parent_id")
+        current = connection.execute(
+            "SELECT * FROM story_commits WHERE id = ? AND project_id = ?",
+            (str(parent_id), project_id),
+        ).fetchone()
+        if current is None:
+            raise StoryStateError("commit delta parent not found")
+
+    keyframe_row = chain.pop()
+    keyframe_encoding = str(keyframe_row["snapshot_encoding"] or PLAIN_ENCODING)
+    try:
+        snapshot = decode_raw_json_or_zlib(keyframe_row["snapshot_json"], keyframe_encoding)
+    except ValueError as exc:
+        raise StoryStateError("commit snapshot is corrupt") from exc
+
+    expected_parent_id = str(keyframe_row["id"])
+    while chain:
+        delta_row = chain.pop()
+        actual_parent_id = str(delta_row["parent_id"] or "")
+        if actual_parent_id != expected_parent_id:
+            raise StoryStateError("commit delta chain mismatch")
+        try:
+            delta_doc = decode_raw_json_or_zlib(delta_row["snapshot_json"], DELTA_ENCODING)
+            if str(delta_doc.get("base_id") or "") not in ("", expected_parent_id):
+                raise ValueError("delta base_id mismatch")
+            snapshot = apply_snapshot_delta(snapshot, delta_doc)
+        except ValueError as exc:
+            raise StoryStateError("commit snapshot delta is corrupt") from exc
+        expected_parent_id = str(delta_row["id"])
+
+    return snapshot
+
+
+def _keyframe_chain_depth(
+    connection: sqlite3.Connection,
+    project_id: str,
+    parent_id: str,
+    *,
+    limit: int = COMMIT_KEYFRAME_INTERVAL,
+) -> int:
+    """Return number of delta steps from ``parent_id`` back to its nearest keyframe (1-based)."""
+
+    depth = 0
+    current_id: str | None = parent_id
+    visited: set[str] = set()
+    while current_id and depth <= limit:
+        if current_id in visited:
+            return limit
+        visited.add(current_id)
+        row = connection.execute(
+            "SELECT parent_id, snapshot_encoding FROM story_commits WHERE id = ? AND project_id = ?",
+            (current_id, project_id),
+        ).fetchone()
+        if row is None:
+            return limit
+        depth += 1
+        encoding = str(row["snapshot_encoding"] or PLAIN_ENCODING)
+        if encoding in (PLAIN_ENCODING, KEYFRAME_ENCODING):
+            return depth
+        if encoding != DELTA_ENCODING:
+            return limit
+        current_id = str(row["parent_id"]) if row["parent_id"] else None
+    return limit
+
+
 def create_commit(store: Any, *, message: str, author: str='author') -> dict[str, Any]:
         message = store._required_text(message, "message")
         author = store._required_text(author, "author")
@@ -201,13 +308,12 @@ def create_commit(store: Any, *, message: str, author: str='author') -> dict[str
         # 事务外构建会被并发写切出撕裂快照。
         with store.transaction():
             snapshot = store._story_snapshot()
-            payload = json.dumps(snapshot, ensure_ascii=False).encode("utf-8")
-            compressed = zlib.compress(payload, 6)
+            full_blob = encode_full_snapshot(snapshot, level=6)
             now = _now()
             with store._connect() as connection:
                 parent = connection.execute(
                     """
-                    SELECT id FROM story_commits
+                    SELECT * FROM story_commits
                     WHERE project_id = ?
                     ORDER BY created_at DESC, id DESC
                     LIMIT 1
@@ -215,20 +321,51 @@ def create_commit(store: Any, *, message: str, author: str='author') -> dict[str
                     (store.project_id,),
                 ).fetchone()
                 commit_id = store._new_id("commit")
+                parent_id = str(parent["id"]) if parent else None
+                stored_blob = full_blob
+                stored_encoding = KEYFRAME_ENCODING
+
+                if parent is not None and parent_id is not None:
+                    chain_depth = _keyframe_chain_depth(
+                        connection,
+                        store.project_id,
+                        parent_id,
+                        limit=COMMIT_KEYFRAME_INTERVAL,
+                    )
+                    if chain_depth < COMMIT_KEYFRAME_INTERVAL:
+                        try:
+                            parent_snapshot = _resolve_commit_snapshot(
+                                connection, store.project_id, parent
+                            )
+                            delta_doc = compute_snapshot_delta(
+                                parent_snapshot, snapshot, base_id=parent_id
+                            )
+                            delta_blob = encode_delta_payload(delta_doc, level=6)
+                            if len(delta_blob) < len(full_blob) * DELTA_SIZE_RATIO_LIMIT:
+                                rebuilt = apply_snapshot_delta(parent_snapshot, delta_doc)
+                                if canonical_json(rebuilt) == canonical_json(snapshot):
+                                    stored_blob = delta_blob
+                                    stored_encoding = DELTA_ENCODING
+                        except (StoryStateError, ValueError, TypeError):
+                            # Defensive fallback: always persist a full keyframe if parent is unreadable.
+                            stored_blob = full_blob
+                            stored_encoding = KEYFRAME_ENCODING
+
                 connection.execute(
                     """
                     INSERT INTO story_commits
                     (id, project_id, message, author, parent_id, snapshot_json,
                      snapshot_encoding, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, 'zlib+json', ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         commit_id,
                         store.project_id,
                         message,
                         author,
-                        parent["id"] if parent else None,
-                        compressed,
+                        parent_id,
+                        stored_blob,
+                        stored_encoding,
                         now,
                     ),
                 )
@@ -245,7 +382,194 @@ def get_commit(store: Any, commit_id: str) -> dict[str, Any] | None:
                 "SELECT * FROM story_commits WHERE id = ? AND project_id = ?",
                 (commit_id, store.project_id),
             ).fetchone()
-        return store._commit(row, include_snapshot=True) if row else None
+            if row is None:
+                return None
+            encoding = str(row["snapshot_encoding"] or PLAIN_ENCODING)
+            if encoding == DELTA_ENCODING:
+                snapshot = _resolve_commit_snapshot(connection, store.project_id, row)
+                item = store._commit(row, include_snapshot=False)
+                item["snapshot"] = snapshot
+                return item
+            return store._commit(row, include_snapshot=True)
+
+
+def compact_story_commits(
+    store: Any,
+    *,
+    keyframe_interval: int = COMMIT_KEYFRAME_INTERVAL,
+    vacuum: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Repack existing ``story_commits`` rows into verified keyframes + deltas.
+
+    Every converted commit is replayed and verified against its exact original
+    snapshot canonical JSON *before* the SQLite transaction commits. Any
+    mismatch aborts and rolls back the entire compaction transaction.
+    """
+
+    interval = max(1, int(keyframe_interval))
+    report: dict[str, Any] = {
+        "dry_run": bool(dry_run),
+        "project_id": store.project_id,
+        "keyframe_interval": interval,
+        "total_commits": 0,
+        "converted_count": 0,
+        "verified_count": 0,
+        "keyframe_count": 0,
+        "delta_count": 0,
+        "bytes_before": 0,
+        "bytes_after": 0,
+        "reclaimed_bytes": 0,
+        "vacuumed": False,
+    }
+
+    with store._connect() as connection:
+        rows = connection.execute(
+            """SELECT * FROM story_commits
+               WHERE project_id = ?
+               ORDER BY created_at ASC, id ASC""",
+            (store.project_id,),
+        ).fetchall()
+        if not rows:
+            return report
+
+        by_id = {str(r["id"]): r for r in rows}
+        # Topological order (parent before child) so equal timestamps cannot invert chains
+        ordered: list[sqlite3.Row] = []
+        placed: set[str] = set()
+        visiting: set[str] = set()
+
+        def visit(row: sqlite3.Row) -> None:
+            cid = str(row["id"])
+            if cid in placed or cid in visiting:
+                return
+            visiting.add(cid)
+            pid = str(row["parent_id"]) if row["parent_id"] else ""
+            if pid and pid in by_id:
+                visit(by_id[pid])
+            visiting.discard(cid)
+            if cid not in placed:
+                placed.add(cid)
+                ordered.append(row)
+
+        for r in rows:
+            visit(r)
+
+        report["total_commits"] = len(ordered)
+        originals: dict[str, dict[str, Any]] = {}
+        original_canon: dict[str, str] = {}
+        bytes_before = 0
+        for row in ordered:
+            cid = str(row["id"])
+            raw = row["snapshot_json"]
+            if isinstance(raw, (bytes, bytearray, memoryview)):
+                bytes_before += len(raw)
+            elif raw is not None:
+                bytes_before += len(str(raw).encode("utf-8"))
+            snap = _resolve_commit_snapshot(connection, store.project_id, row)
+            originals[cid] = snap
+            original_canon[cid] = canonical_json(snap)
+
+        report["bytes_before"] = bytes_before
+
+        # Plan new encoding per commit
+        planned_updates: list[tuple[str, bytes, str]] = []
+        chain_len: dict[str, int] = {}
+        bytes_after = 0
+        keyframe_count = 0
+        delta_count = 0
+
+        for row in ordered:
+            cid = str(row["id"])
+            pid = str(row["parent_id"]) if row["parent_id"] else ""
+            cur_enc = str(row["snapshot_encoding"] or PLAIN_ENCODING)
+            cur_raw = row["snapshot_json"]
+            cur_bytes = (
+                bytes(cur_raw)
+                if isinstance(cur_raw, (bytes, bytearray, memoryview))
+                else str(cur_raw or "").encode("utf-8")
+            )
+            snapshot = originals[cid]
+            full_blob = encode_full_snapshot(snapshot, level=6)
+            target_enc = KEYFRAME_ENCODING
+            target_blob = full_blob
+
+            if pid and pid in originals and chain_len.get(pid, interval) < interval:
+                delta_doc = compute_snapshot_delta(originals[pid], snapshot, base_id=pid)
+                delta_blob = encode_delta_payload(delta_doc, level=6)
+                if len(delta_blob) < len(full_blob) * DELTA_SIZE_RATIO_LIMIT:
+                    rebuilt = apply_snapshot_delta(originals[pid], delta_doc)
+                    if canonical_json(rebuilt) != original_canon[cid]:
+                        raise StoryStateError(f"commit delta verification failed for {cid}")
+                    target_enc = DELTA_ENCODING
+                    target_blob = delta_blob
+
+            if cur_enc == DELTA_ENCODING and target_enc == DELTA_ENCODING and len(cur_bytes) <= len(target_blob):
+                # Keep existing smaller delta untouched
+                target_enc = cur_enc
+                target_blob = cur_bytes
+                chain_len[cid] = chain_len[pid] + 1
+                delta_count += 1
+            elif cur_enc == KEYFRAME_ENCODING and target_enc == KEYFRAME_ENCODING and len(cur_bytes) <= len(target_blob):
+                target_enc = cur_enc
+                target_blob = cur_bytes
+                chain_len[cid] = 1
+                keyframe_count += 1
+            else:
+                if target_enc == DELTA_ENCODING:
+                    chain_len[cid] = chain_len[pid] + 1
+                    delta_count += 1
+                else:
+                    chain_len[cid] = 1
+                    keyframe_count += 1
+                if target_enc != cur_enc or target_blob != cur_bytes:
+                    planned_updates.append((cid, target_blob, target_enc))
+
+            bytes_after += len(target_blob)
+
+        report["bytes_after"] = bytes_after
+        report["reclaimed_bytes"] = max(0, bytes_before - bytes_after)
+        report["keyframe_count"] = keyframe_count
+        report["delta_count"] = delta_count
+        report["converted_count"] = len(planned_updates)
+
+        if dry_run or not planned_updates:
+            return report
+
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            for cid, blob, enc in planned_updates:
+                connection.execute(
+                    """UPDATE story_commits
+                       SET snapshot_json = ?, snapshot_encoding = ?
+                       WHERE id = ? AND project_id = ?""",
+                    (blob, enc, cid, store.project_id),
+                )
+            # Mathematical round-trip proof: replay EVERY converted commit from DB before commit!
+            verified = 0
+            for cid, _blob, _enc in planned_updates:
+                check_row = connection.execute(
+                    "SELECT * FROM story_commits WHERE id = ? AND project_id = ?",
+                    (cid, store.project_id),
+                ).fetchone()
+                if check_row is None:
+                    raise StoryStateError(f"commit disappeared during compaction: {cid}")
+                replayed = _resolve_commit_snapshot(connection, store.project_id, check_row)
+                if canonical_json(replayed) != original_canon[cid]:
+                    raise StoryStateError(f"post-write replay mismatch for commit {cid}; rolling back")
+                verified += 1
+            connection.commit()
+            report["verified_count"] = verified
+        except Exception:
+            connection.rollback()
+            raise
+
+        if vacuum:
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            connection.execute("VACUUM")
+            report["vacuumed"] = True
+
+    return report
 
 
 def diff_commit(store: Any, base_commit_id: str, *, target_commit_id: str | None=None) -> dict[str, Any]:

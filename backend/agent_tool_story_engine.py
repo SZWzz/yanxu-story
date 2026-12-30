@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .agent_links import proposal_link
 from .agent_tool_contracts import AgentToolContext
 from .agent_tool_scope import tool_scope
 from .agent_tool_schemas import (
@@ -73,6 +74,16 @@ async def analyze_story_change(
     )
 
 
+def _attach_proposal_link(result: dict[str, Any]) -> dict[str, Any]:
+    proposal_id = result.get("proposal_id")
+    if not proposal_id and isinstance(result.get("proposal"), dict):
+        proposal_id = result["proposal"].get("id")
+    link = proposal_link(str(proposal_id)) if proposal_id else None
+    if link is not None:
+        result["link"] = link
+    return result
+
+
 async def stage_story_changeset(
     ctx: AgentToolContext, args: StageStoryChangesetArgs
 ) -> dict[str, Any]:
@@ -93,11 +104,11 @@ async def stage_story_changeset(
             scope=_scope(ctx),
             operation_id=operation_key,
         )
-        return {
+        return _attach_proposal_link({
             **staged,
             "project_id": ctx.project_id,
             "message": "已将带本章来源和证据的变化暂存为章节同步候选；正典未修改，等待作者决定。",
-        }
+        })
     staged = StoryEngineChangeService(ctx.store, str(ctx.notes_root)).stage(
         {"schema_version": SCHEMA_VERSION, "actions": args.actions},
         idempotency_key=operation_key,
@@ -106,11 +117,11 @@ async def stage_story_changeset(
         intent_category="candidate",
         actor=f"agent:{ctx.session_id}",
     )
-    return {
+    return _attach_proposal_link({
         **staged,
         "project_id": ctx.project_id,
         "message": "已暂存为一份故事变更候选；正典未修改。作者明确采用后才会写入并记录一个 Story Commit。",
-    }
+    })
 
 
 async def validate_story_changeset(
