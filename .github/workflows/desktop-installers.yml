@@ -125,9 +125,14 @@ jobs:
           TAG="${INPUT_TAG:-internal-${VER}}"
           echo "DESKTOP_VERSION=${VER}" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Set up Python (with SQLite extension loading for sqlite-vec)
+        uses: astral-sh/setup-uv@v5
+      - name: Provision standalone Python environment
+        run: |
+          uv python install "${{ env.PYTHON_VERSION }}"
+          uv venv "${{ runner.temp }}/sidecar-venv" --python "${{ env.PYTHON_VERSION }}" --seed
+          echo "${{ runner.temp }}/sidecar-venv/bin" >> "$GITHUB_PATH"
+          "${{ runner.temp }}/sidecar-venv/bin/python" -c "import sqlite3, sys; print(sys.executable, sqlite3.sqlite_version, hasattr(sqlite3.Connection, 'enable_load_extension')); assert hasattr(sqlite3.Connection, 'enable_load_extension')"
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}

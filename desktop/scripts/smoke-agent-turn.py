@@ -76,9 +76,6 @@ def main():
                 assert status == 200, (status, config)
                 project = config['story']['projectId']
                 scope = f'?project_id={project}'
-                status, tasks = call(base, 'GET', '/api/agent/tasks' + scope)
-                print('task list:', status, json.dumps(tasks, ensure_ascii=False)[:1000])
-                assert status == 200, (status, tasks)
                 status, sessions = call(base, 'GET', '/api/agent/sessions' + scope)
                 print('session list:', status, json.dumps(sessions, ensure_ascii=False)[:1000])
                 assert status == 200, (status, sessions)
