@@ -303,6 +303,7 @@ class ReadonlyChildRunner:
                 ),
                 requested_tools=request.requested_tools or def_tools,
             )
+        scope_fact, scope_code, scope_reason = self._registration_scope_fact(request)
         outcome = plan_child_delegation(
             registry=self.registry,
             request=request,
@@ -322,6 +323,7 @@ class ReadonlyChildRunner:
             session_id=self.parent_context.session_id,
             profile=profile,
             authorization_mode=live_authorization_mode(self.parent_context),
+            scope_fact=scope_fact,
         )
         if outcome.plan is None:
             return {"status": "refused", "code": outcome.refused_code, "reason": outcome.reason}
@@ -337,7 +339,6 @@ class ReadonlyChildRunner:
                     "code": REFUSAL_CUSTOM_AGENT_UNAVAILABLE,
                     "reason": agent_err,
                 }
-        scope_fact, scope_code, scope_reason = self._registration_scope_fact(request)
         if scope_fact is None:
             # 拿不出可核验范围就不登记：「没范围」既不是「作者档」也不是「全部资料」；
             # 请求一个**不是收窄**的视角同样拒绝（子任务不能比父任务看得多）。
@@ -597,6 +598,7 @@ class ReadonlyChildRunner:
             session_id=self.parent_context.session_id,
             profile=profile,
             authorization_mode=live_authorization_mode(self.parent_context),
+            scope_fact=prev_scope,
         )
         if outcome.plan is None:
             return {"status": "refused", "code": outcome.refused_code, "reason": outcome.reason}
@@ -704,6 +706,40 @@ class ReadonlyChildRunner:
         requested_viewer = str(getattr(request, "viewer_entity_id", "") or "").strip()
         requested_position = str(getattr(request, "story_position_id", "") or "").strip()
         parent_position = str(fact.get("story_position_id") or "").strip()
+        if fact.get("scope") == "reader":
+            from .agent_child_policy import REFUSAL_SCOPE_NOT_NARROWER
+
+            parent_reader_pos = str(fact.get("reader_position_id") or "").strip()
+            if not parent_reader_pos:
+                return None, CHILD_SCOPE_UNPROVABLE, ""
+            requested_scope = str(getattr(request, "scope", "") or "").strip().lower()
+            if requested_scope and requested_scope != "reader":
+                return (
+                    None,
+                    REFUSAL_SCOPE_NOT_NARROWER,
+                    "盲读子任务不能切换或放宽作用域；必须保持 reader 盲读范围。",
+                )
+            if requested_viewer:
+                return (
+                    None,
+                    REFUSAL_SCOPE_NOT_NARROWER,
+                    "盲读子任务不能指定视角人物或切换为 POV/全知范围。",
+                )
+            requested_reader_pos = str(getattr(request, "reader_position_id", "") or "").strip()
+            if requested_reader_pos and requested_reader_pos != parent_reader_pos:
+                return (
+                    None,
+                    REFUSAL_SCOPE_NOT_NARROWER,
+                    "盲读子任务不能更改或放宽读者位置（reader_position_id）。",
+                )
+            allowed_position = parent_position or parent_reader_pos
+            if requested_position and requested_position != allowed_position:
+                return (
+                    None,
+                    REFUSAL_SCOPE_NOT_NARROWER,
+                    "盲读子任务不能更改或放宽故事位次。",
+                )
+            return fact, "", ""
         if requested_position and parent_position and requested_position != parent_position:
             from .agent_child_policy import REFUSAL_SCOPE_NOT_NARROWER
 
@@ -3059,6 +3095,14 @@ def _scope_not_wider_than(prev_scope: Mapping[str, Any], parent_scope: Mapping[s
     prev_pos = str(prev_scope.get("story_position_id") or "").strip()
     if parent_pos and prev_pos != parent_pos:
         return False
+    if parent_mode == "reader":
+        if prev_mode != "reader":
+            return False
+        parent_reader_pos = str(parent_scope.get("reader_position_id") or "").strip()
+        prev_reader_pos = str(prev_scope.get("reader_position_id") or "").strip()
+        if not parent_reader_pos or not prev_reader_pos:
+            return False
+        return prev_reader_pos == parent_reader_pos
     if parent_mode == "pov":
         if prev_mode != "pov":
             return False

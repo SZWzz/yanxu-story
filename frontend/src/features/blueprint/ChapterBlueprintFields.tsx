@@ -41,6 +41,8 @@ export function ChapterBlueprintFields({
   predecessorHandoff,
   continuityStatus,
   disabled,
+  settlementRefreshToken,
+  onOpenProposalLink,
   onChange,
 }: {
   projectId?: string;
@@ -50,6 +52,8 @@ export function ChapterBlueprintFields({
   predecessorHandoff?: BlueprintPredecessorHandoff | null;
   continuityStatus?: BlueprintContinuityStatus | null;
   disabled?: boolean;
+  settlementRefreshToken?: number;
+  onOpenProposalLink?: (link: string) => void;
   onChange: (next: ChapterBlueprintContent) => void;
 }) {
   const changeText = (key: keyof ChapterBlueprintContent, value: string) => {
@@ -102,10 +106,14 @@ export function ChapterBlueprintFields({
       />
 
       <ChapterContinuitySection
+        projectId={projectId}
+        chapterId={chapterId}
         content={content}
         predecessorHandoff={predecessorHandoff}
         continuityStatus={continuityStatus}
         disabled={disabled}
+        refreshToken={settlementRefreshToken}
+        onOpenProposalLink={onOpenProposalLink}
         onChange={onChange}
       />
 

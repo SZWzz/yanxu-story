@@ -193,7 +193,10 @@ export interface StoryProject {
   updatedAt?: string;
   counts?: ProjectCounts;
   blueprint?: ProjectBlueprintOverview;
+  draftingCadenceMode?: DraftingCadenceMode;
 }
+
+export type DraftingCadenceMode = 'single_polish' | 'continuous_draft';
 
 const BASE = '/api/story';
 
@@ -798,6 +801,7 @@ function projectOf(payload: unknown): StoryProject | null {
     name: stringOr(body.name),
     description: stringOr(body.description),
     isImplicit: body.is_implicit === true || body.is_implicit === 1,
+    draftingCadenceMode: body.drafting_cadence_mode === 'continuous_draft' ? 'continuous_draft' : 'single_polish',
     publication: pub ? {
       title: stringOr(pub.title),
       author: stringOr(pub.author),
@@ -840,12 +844,14 @@ export function saveStoryProject(
     name?: string;
     description?: string;
     publication?: Partial<StoryPublicationMetadata>;
+    draftingCadenceMode?: DraftingCadenceMode;
   },
 ) {
   const body: Record<string, unknown> = {};
   if (patch.name !== undefined) body.name = patch.name;
   if (patch.description !== undefined) body.description = patch.description;
   if (patch.publication !== undefined) body.publication = patch.publication;
+  if (patch.draftingCadenceMode !== undefined) body.drafting_cadence_mode = patch.draftingCadenceMode;
   return writeSettings(projectId, `${BASE}/project`, body, projectOf);
 }
 

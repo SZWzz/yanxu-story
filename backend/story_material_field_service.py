@@ -734,7 +734,7 @@ class MaterialFieldService:
 
     def _normalize_for_field(
         self, connection: Any, store: Any, row: Mapping[str, Any], raw: Any
-    ) -> str | None:
+    ) -> Any:
         """按字段类型归一：文本/数字走纯规则，单选走选项表；关联值属 AM17 后半。"""
 
         value_type = str(row["value_type"])
@@ -746,7 +746,18 @@ class MaterialFieldService:
             if raw is None:
                 return None
             return self._reference_target(connection, store, row, raw)
-        return normalize_value(value_type, raw)
+        normalized = normalize_value(value_type, raw)
+        if value_type == "text" and normalized is not None:
+            try:
+                config = json.loads(str(row["config_json"] or "{}"))
+            except ValueError:
+                config = {}
+            limit = config.get("max_length") if isinstance(config, dict) else None
+            if isinstance(limit, int) and len(normalized) > limit:
+                raise MaterialError(
+                    "invalid", f"text value must be at most {limit} characters", status=400
+                )
+        return normalized
 
     def _reference_target(
         self, connection: Any, store: Any, row: Mapping[str, Any], raw: Any

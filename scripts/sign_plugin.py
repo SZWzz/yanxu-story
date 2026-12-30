@@ -93,11 +93,18 @@ def pack(source: Path, key_path: Path, out: Path) -> None:
         if not path.is_file() or path.name == "signature.json":
             continue
         relative = path.relative_to(source).as_posix()
+        if relative.startswith(".") or "/." in relative:
+            raise SystemExit(f"插件源不能包含隐藏文件：{relative}")
+        if not relative.startswith(("plugin/", "wheels/", "skills/", "knowledge/")) and relative not in {
+            "manifest.json", "README.md", "README.txt", "LICENSE", "LICENSE.md", "NOTICE",
+        }:
+            raise SystemExit(f"插件源里有不允许的顶层文件：{relative}")
         files[relative] = path.read_bytes()
 
-    entry_path = manifest.entry.split(":", 1)[0].replace(".", "/")
-    if f"{entry_path}.py" not in files and f"{entry_path}/__init__.py" not in files:
-        raise SystemExit(f"entry 指向的模块不存在：{entry_path}")
+    if not manifest.is_declarative:
+        entry_path = manifest.entry.split(":", 1)[0].replace(".", "/")
+        if f"{entry_path}.py" not in files and f"{entry_path}/__init__.py" not in files:
+            raise SystemExit(f"entry 指向的模块不存在：{entry_path}")
 
     private_key = _read_key(key_path)
     public_key = private_key.public_key().public_bytes(

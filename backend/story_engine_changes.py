@@ -22,6 +22,7 @@ from .story_state_base import (
     STORY_ENTITY_NAME_MAX_CHARS,
     STORY_ENTITY_SUMMARY_MAX_CHARS,
     STORY_QUERY_MAX_CHARS,
+    THREAD_STATUSES,
 )
 from .story_timeline_rules import EPISODE_OCCURRENCES
 
@@ -62,6 +63,14 @@ _ACTION_FIELDS: dict[str, frozenset[str]] = {
         "action_id", "type", "entity_id", "name", "category", "unit", "chapter_id",
         "position_id", "delta_type", "value_after", "quantity_after", "quantity_delta",
         "status_badge", "evidence_paragraph", "note", "evidence",
+    }),
+    # WP-04：结算同步提案用到的两个受控动作（仍只产候选，作者采用后才落库）。
+    "record_fact": frozenset({
+        "action_id", "type", "subject_entity_id", "predicate", "object_entity_id",
+        "object_value", "evidence",
+    }),
+    "update_thread_status": frozenset({
+        "action_id", "type", "thread_id", "status", "evidence",
     }),
 }
 _EVIDENCE_FIELDS = frozenset({
@@ -454,7 +463,20 @@ class StoryEngineChangeService:
                 if quote is not None and not isinstance(quote, str):
                     raise StoryEngineChangeError("invalid_request", "evidence quote must be text")
                 quote_chars += len(quote or "")
-            actions.append({**dict(raw), "action_id": action_id, "type": action_type, "evidence": list(evidence)})
+            entry = {**dict(raw), "action_id": action_id, "type": action_type, "evidence": list(evidence)}
+            if action_type == "record_fact":
+                entry["predicate"] = str(entry.get("predicate") or "fact").strip() or "fact"
+                if "object_value" in entry and entry["object_value"] is not None:
+                    if not isinstance(entry["object_value"], str):
+                        raise StoryEngineChangeError("invalid_request", "object_value must be text")
+                    entry["object_value"] = entry["object_value"].strip() or None
+                if "object_entity_id" in entry and entry["object_entity_id"] is not None:
+                    if not isinstance(entry["object_entity_id"], str):
+                        raise StoryEngineChangeError("invalid_request", "object_entity_id must be text")
+                    entry["object_entity_id"] = entry["object_entity_id"].strip() or None
+            elif action_type == "update_thread_status":
+                entry["status"] = str(entry.get("status") or "").strip().lower()
+            actions.append(entry)
         if quote_chars > MAX_CHANGESET_QUOTE_CHARS:
             raise StoryEngineChangeError("capacity_exceeded", "evidence quotes exceed 8,000 Unicode characters")
         normalized = {"schema_version": SCHEMA_VERSION, "actions": actions}
@@ -481,6 +503,10 @@ class StoryEngineChangeService:
             return self._record_disclosure(action, scope, read_records)
         if action_type == "record_resource_delta":
             return self._record_resource_delta(action, scope, read_records)
+        if action_type == "record_fact":
+            return self._record_fact(action, scope, read_records)
+        if action_type == "update_thread_status":
+            return self._update_thread_status(action, scope, read_records)
         return self._link_storyline_event(action, scope, read_records)
 
     def _set_material_fields(
@@ -860,6 +886,70 @@ class StoryEngineChangeService:
                 "evidence": evidence,
             },
         }, []
+
+    def _record_fact(
+        self, action: Mapping[str, Any], scope: StoryQueryScope, read_records: dict
+    ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+        subject_id = self._required_id(action.get("subject_entity_id"), "subject_entity_id")
+        subject = self.store.get_entity(subject_id)
+        if subject is None:
+            raise StoryEngineChangeError("reference_not_found", "fact subject is not in this project")
+        self._require_visible("entity", subject_id, scope)
+        self._add_version(read_records, "entity", subject)
+        predicate = str(action.get("predicate") or "fact").strip() or "fact"
+        object_entity_id = str(action.get("object_entity_id") or "").strip() or None
+        if object_entity_id:
+            target = self.store.get_entity(object_entity_id)
+            if target is None:
+                raise StoryEngineChangeError("reference_not_found", "fact object is not in this project")
+            self._require_visible("entity", object_entity_id, scope)
+            self._add_version(read_records, "entity", target)
+        object_value = str(action.get("object_value") or "").strip() or None
+        if object_entity_id is None and object_value is None:
+            raise StoryEngineChangeError("invalid_request", "fact requires object_entity_id or object_value")
+        evidence, evidence_diagnostics = self._verify_evidence(action.get("evidence", []), scope, read_records)
+        if evidence_diagnostics:
+            raise _Diagnostic(evidence_diagnostics[0]["code"], evidence_diagnostics[0]["message"])
+        return {
+            "action_id": str(action["action_id"]),
+            "type": "record_fact",
+            "target": {"type": "entity", "id": subject_id},
+            "before": None,
+            "after": {
+                "subject_entity_id": subject_id,
+                "predicate": predicate,
+                "object_entity_id": object_entity_id,
+                "object_value": object_value,
+                "evidence": evidence,
+            },
+        }, []
+
+    def _update_thread_status(
+        self, action: Mapping[str, Any], scope: StoryQueryScope, read_records: dict
+    ) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+        thread_id = self._required_id(action.get("thread_id"), "thread_id")
+        thread = self.store.get_thread(thread_id)
+        if thread is None:
+            raise StoryEngineChangeError("reference_not_found", "thread is not in this project")
+        self._require_visible("thread", thread_id, scope)
+        self._add_version(read_records, "thread", thread)
+        status = str(action.get("status") or "").strip().lower()
+        if status not in THREAD_STATUSES:
+            raise _Diagnostic("validation_blocked", "thread status is not registered")
+        evidence, evidence_diagnostics = self._verify_evidence(action.get("evidence", []), scope, read_records)
+        if evidence_diagnostics:
+            raise _Diagnostic(evidence_diagnostics[0]["code"], evidence_diagnostics[0]["message"])
+        return {
+            "action_id": str(action["action_id"]),
+            "type": "update_thread_status",
+            "target": {"type": "thread", "id": thread_id},
+            "before": {"status": str(thread.get("status") or "open")},
+            "after": {
+                "thread_id": thread_id,
+                "status": status,
+                "evidence": evidence,
+            },
+        }, [(thread_id, "status")]
 
     def _record_disclosure(
         self, action: Mapping[str, Any], scope: StoryQueryScope, read_records: dict

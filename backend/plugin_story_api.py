@@ -27,6 +27,7 @@ READ_METHODS = frozenset({
     "story.list_chapters",
     "story.get_chapter",
     "story.list_relationships",
+    "story.chapter_audit_snapshot",
 })
 
 MAX_ITEMS = 100
@@ -104,6 +105,11 @@ class PluginStoryApi:
         key = get_provider_api_key(provider)
         return {"provider": provider, "configured": bool(key), "api_key": key}
 
+    def chapter_audit_snapshot(self, chapter_id: str, project_id: str) -> dict[str, Any]:
+        """Host-side snapshot builder for the chapter audit hook."""
+        store = story_store_for_runtime(self.runtime, project_id)
+        return self._chapter_audit_snapshot(store, project_id, chapter_id)
+
     def _read(self, project_id: str, name: str, arguments: dict[str, Any]) -> Any:
         store = story_store_for_runtime(self.runtime, project_id)
         if name == "story.snapshot":
@@ -140,7 +146,122 @@ class PluginStoryApi:
                 limit=_limit(arguments),
                 offset=_offset(arguments),
             )
+        if name == "story.chapter_audit_snapshot":
+            chapter_id = _text(arguments, "chapter_id")
+            return self._chapter_audit_snapshot(store, project_id, chapter_id)
         raise PluginToolError("unknown_host_method", f"未知的宿主方法：{name}")
+
+    def _chapter_audit_snapshot(self, store: Any, project_id: str, chapter_id: str) -> dict[str, Any]:
+        """Read-only snapshot handed to ``on_chapter_audit`` plugins.
+
+        Contains the current chapter prose, its blueprint projection and bounded
+        summaries of linked entities/resources. It never includes provider keys,
+        other projects, or write handles.
+        """
+        from .story_resource_repository import project_entity_resources
+        from .vault_notes import get_note_content
+
+        chapter = store.get_chapter(chapter_id)
+        if chapter is None:
+            raise PluginToolError("not_found", "章节不存在")
+        notes_root = notes_dir_for_runtime(self.runtime, project_id, create=False)
+        prose = get_note_content(notes_root, str(chapter.get("note_path") or "")) or ""
+        blueprint_current = store.blueprint_service().current(f"chapter:{chapter_id}")
+        participant_ids = [
+            str(item) for item in (chapter.get("participant_entity_ids") or []) if str(item)
+        ]
+        pov = chapter.get("pov_entity_id")
+        linked_ids: list[str] = []
+        for item in ([pov] if pov else []) + participant_ids:
+            if item and item not in linked_ids:
+                linked_ids.append(str(item))
+        entities: list[dict[str, Any]] = []
+        resources: list[dict[str, Any]] = []
+        for entity_id in linked_ids[:32]:
+            entity = store.get_entity(entity_id)
+            if entity is None:
+                continue
+            entities.append({
+                "id": entity.get("id"),
+                "kind": entity.get("kind"),
+                "name": entity.get("name"),
+                "summary": str(entity.get("summary") or "")[:500],
+                "status": entity.get("status"),
+            })
+            try:
+                snapshot = project_entity_resources(
+                    store, entity_id=entity_id, up_to_chapter_id=chapter_id
+                )
+                raw_items = snapshot.get("items")
+                if raw_items is None:
+                    raw_items = snapshot.get("resources")
+                resources.append({
+                    "entity_id": entity_id,
+                    "resources": list(raw_items or [])[:20],
+                })
+            except Exception:  # noqa: BLE001 - optional enrichment; never fail snapshot
+                resources.append({"entity_id": entity_id, "resources": []})
+        materials: list[dict[str, Any]] = []
+        try:
+            from .story_material_field_service import MaterialFieldService
+            from .story_material_type_service import MaterialTypeService
+
+            field_service = MaterialFieldService(store)
+            type_service = MaterialTypeService(store)
+            with store._connect() as connection:
+                custom_types = connection.execute(
+                    "SELECT id, label FROM story_material_types WHERE project_id = ? AND active = 1 "
+                    "ORDER BY sort_order ASC, id ASC LIMIT 50",
+                    (store.project_id,),
+                ).fetchall()
+                for type_row in custom_types:
+                    type_id = str(type_row["id"])
+                    entity_rows = connection.execute(
+                        "SELECT e.id, e.name FROM story_material_bindings b "
+                        "JOIN entities e ON e.id = b.entity_id AND e.project_id = b.project_id "
+                        "WHERE b.project_id = ? AND b.type_id = ? ORDER BY e.id LIMIT 50",
+                        (store.project_id, type_id),
+                    ).fetchall()
+                    for entity_row in entity_rows:
+                        entity_id = str(entity_row["id"])
+                        try:
+                            values = field_service.read_values(entity_id)
+                        except Exception:  # noqa: BLE001
+                            continue
+                        fields_by_label = {
+                            str(definition["label"]): values.get("values", {}).get(str(definition["id"]))
+                            for definition in values.get("definitions", [])
+                        }
+                        materials.append({
+                            "type_key": type_id,
+                            "type_label": str(type_row["label"]),
+                            "entity_id": entity_id,
+                            "name": str(entity_row["name"]),
+                            "fields": fields_by_label,
+                        })
+                        if len(materials) >= 100:
+                            break
+                    if len(materials) >= 100:
+                        break
+        except Exception:  # noqa: BLE001 - optional enrichment; snapshot stays available
+            materials = []
+        return {
+            "project_id": store.project_id,
+            "chapter_id": chapter_id,
+            "chapter": {
+                "id": chapter.get("id"),
+                "title": chapter.get("title"),
+                "status": chapter.get("status"),
+                "current_revision_id": chapter.get("current_revision_id"),
+                "pov_entity_id": pov,
+                "participant_entity_ids": participant_ids,
+            },
+            "prose": prose,
+            "blueprint": blueprint_current.get("content") or {"kind": "chapter"},
+            "entities": entities,
+            "resources": resources,
+            "materials": materials,
+        }
 
     def _propose(self, plugin_id: str, project_id: str, arguments: dict[str, Any]) -> Any:
         actions = arguments.get("actions")

@@ -986,6 +986,16 @@ class StoryMaterialWorkflowService:
                         row = next((item for item in rows if item.get("id") == created_id), None)
                         require(row is not None and row.get("event_id") == action.get("event_id")
                                 and row.get("position_id") == action.get("position_id"))
+                    elif action_type == "record_fact":
+                        fact = self.store.get_fact(created_id)
+                        expected_predicate = str(action.get("predicate") or "fact").strip() or "fact"
+                        require(fact is not None
+                                and fact.get("subject_entity_id") == action.get("subject_entity_id")
+                                and fact.get("predicate") == expected_predicate)
+                    elif action_type == "update_thread_status":
+                        thread = self.store.get_thread(str(action.get("thread_id") or ""))
+                        expected_status = str(action.get("status") or "").strip().lower()
+                        require(thread is not None and thread.get("status") == expected_status)
                     else:
                         require(False)
                 action_count += 1

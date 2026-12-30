@@ -4,6 +4,8 @@ Two focused tools:
 * ``read_chapter_settlement`` — read-only inspection of effective & latest settlement
 * ``run_chapter_settlement`` — generate an append-only observation row from prose
   (never mutates canon entities, facts, threads, prose, or adopted blueprints).
+* ``propose_canon_from_settlement`` — turn a fresh settlement's new facts / resolved
+  threads into a staged canon proposal (never commits; author decides).
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from typing import Any, Mapping
 from .agent_tool_contracts import AgentToolContext
 from .agent_tool_outcomes import ToolArgsInvalid, ToolRejected
 from .agent_tool_scope import _chapter_verdict, tool_scope as _tool_scope
+from .agent_links import proposal_link
 from .story_continuity_service import ChapterSettlementService, SettlementError
 from .story_seam_review import SeamReviewError, run_seam_review
 from .story_state import StoryStateError
@@ -110,3 +113,125 @@ async def _run_chapter_seam_review(ctx: AgentToolContext, args: Any) -> dict[str
         "seam_review": seam_review,
         "scope": active,
     }
+
+
+async def _run_blind_reader_review(ctx: AgentToolContext, args: Any) -> dict[str, Any]:
+    chapter_id, active = _resolve_chapter_id(ctx, getattr(args, "chapter_id", None))
+    try:
+        from .story_blind_reader import run_blind_reader_review
+
+        blind_reader = await asyncio.to_thread(
+            run_blind_reader_review,
+            ctx.store,
+            ctx.notes_root,
+            chapter_id=chapter_id,
+            persona=getattr(args, "persona", "general_first_reader"),
+            custom_persona_note=getattr(args, "custom_persona_note", None),
+            window_chapters=getattr(args, "window_chapters", 3),
+        )
+    except Exception as exc:  # noqa: BLE001 - explicit structured failure
+        code = str(getattr(exc, "code", "") or "blind_reader_failed")
+        message = str(getattr(exc, "message", "") or str(exc))
+        return {
+            "project_id": ctx.project_id,
+            "chapter_id": chapter_id,
+            "status": "failed",
+            "error_code": code,
+            "error_message": message,
+            "scope": active,
+        }
+    return {
+        "project_id": ctx.project_id,
+        "chapter_id": chapter_id,
+        "status": "completed",
+        "blind_reader": blind_reader,
+        "scope": active,
+    }
+
+
+async def _propose_canon_from_settlement(ctx: AgentToolContext, args: Any) -> dict[str, Any]:
+    from .story_engine_queries import StoryQueryScope
+
+    chapter_id, active = _resolve_chapter_id(ctx, getattr(args, "chapter_id", None))
+    settlement_id = getattr(args, "settlement_id", None)
+    if settlement_id is not None:
+        settlement_id = str(settlement_id).strip() or None
+    service = ChapterSettlementService(ctx.store, notes_root=ctx.notes_root)
+    allowed_entity_ids: set[str] | None = None
+    allowed_thread_ids: set[str] | None = None
+    query_scope: StoryQueryScope | None = None
+    if active.get("filtered"):
+        viewer_id = active.get("viewer_entity_id") or None
+        story_pos = active.get("story_position_id") or None
+        reader_pos = active.get("reader_position_id") or story_pos
+        query_scope = StoryQueryScope(
+            project_id=ctx.project_id,
+            viewer_entity_id=viewer_id,
+            story_position_id=story_pos,
+            reader_position_id=reader_pos,
+            filtered=True,
+            session_id=ctx.session_id,
+            mode="pov",
+        )
+        entities = ctx.store.list_entities()
+        if entities:
+            entity_verdicts = ctx.store.filter_records_for_scope(
+                [("entity", str(item["id"])) for item in entities if item.get("id")],
+                viewer_entity_id=viewer_id,
+                at_position_id=story_pos,
+                reader_position_id=reader_pos,
+            )
+            allowed_entity_ids = {
+                str(v["record_id"])
+                for v in (entity_verdicts.get("allowed") or ())
+                if v.get("record_id")
+            }
+        else:
+            allowed_entity_ids = set()
+        threads = ctx.store.list_threads()
+        if threads:
+            thread_verdicts = ctx.store.filter_records_for_scope(
+                [("thread", str(item["id"])) for item in threads if item.get("id")],
+                viewer_entity_id=viewer_id,
+                at_position_id=story_pos,
+                reader_position_id=reader_pos,
+            )
+            allowed_thread_ids = {
+                str(v["record_id"])
+                for v in (thread_verdicts.get("allowed") or ())
+                if v.get("record_id")
+            }
+        else:
+            allowed_thread_ids = set()
+    try:
+        result = await asyncio.to_thread(
+            service.propose_canon_updates_from_settlement,
+            chapter_id,
+            settlement_id=settlement_id,
+            allowed_entity_ids=allowed_entity_ids,
+            allowed_thread_ids=allowed_thread_ids,
+            scope=query_scope,
+        )
+    except SettlementError as exc:
+        return {
+            "project_id": ctx.project_id,
+            "chapter_id": chapter_id,
+            "status": "failed",
+            "error_code": exc.code,
+            "error_message": exc.message,
+            "scope": active,
+        }
+    proposal = result.get("proposal")
+    proposal_id = str(proposal.get("proposal_id") or "") if isinstance(proposal, Mapping) else ""
+    response: dict[str, Any] = {
+        "project_id": ctx.project_id,
+        "chapter_id": chapter_id,
+        "status": "staged" if proposal_id else "unmatched",
+        "scope": active,
+        **result,
+    }
+    if proposal_id:
+        link = proposal_link(proposal_id)
+        if link:
+            response["link"] = link
+    return response

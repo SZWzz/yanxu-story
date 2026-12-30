@@ -236,9 +236,10 @@ async def install_plugin(
     except PluginPackageError as exc:
         raise _package_error(exc) from exc
     try:
-        await run_in_threadpool(
-            ensure_plugin_environment, target, manager.data_dir / verified.manifest.id
-        )
+        if not verified.manifest.is_declarative:
+            await run_in_threadpool(
+                ensure_plugin_environment, target, manager.data_dir / verified.manifest.id
+            )
     except PluginEnvironmentError as exc:
         shutil.rmtree(target, ignore_errors=True)
         raise HTTPException(
@@ -249,6 +250,19 @@ async def install_plugin(
     manager.start_all()
     described = manager.enable_plugin(verified.manifest.id)
     return {"installed": described, "plugins": manager.list_plugins()}
+
+
+@api_router.get("/plugins/knowledge/search", tags=["Plugins"])
+async def search_plugin_knowledge(
+    q: str = "", max_tokens: int = 2000, plugin_id: str | None = None
+):
+    """Read-only bounded search over enabled plugins' mounted knowledge files."""
+    try:
+        return get_plugin_manager().search_knowledge(
+            q, max_tokens=max_tokens, plugin_id=plugin_id
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"code": "invalid_arguments", "message": str(exc)}) from exc
 
 
 @api_router.get("/plugins/market")

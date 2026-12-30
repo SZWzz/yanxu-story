@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from statistics import median
 from typing import Any, Iterable, Mapping
 
@@ -215,6 +216,8 @@ def compile_style_rules(
     viewer_name: str = "",
     temporary_override: str = "",
     forbidden_proper_nouns: Iterable[str] = (),
+    onstage_entity_ids: Iterable[str] = (),
+    entity_names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Compile a scene-scoped style contract supporting layer overrides, exemplars & contrast pairs."""
 
@@ -321,6 +324,53 @@ def compile_style_rules(
         digest = sanitized_free[:140] + ("…" if len(sanitized_free) > 140 else "")
         lines.append(f"[全书基调] {digest}")
 
+    # WP-09: character voice cards — inject only onstage characters' cards, bounded token budget.
+    cards_raw = content.get("character_voice_cards")
+    cards = cards_raw if isinstance(cards_raw, list) else []
+    onstage_ids: list[str] = []
+    pov_entity_id = str(chapter.get("pov_entity_id") or "").strip()
+    for raw_id in [
+        *([pov_entity_id] if pov_entity_id else []),
+        *list(onstage_entity_ids),
+        *[str(item) for item in (chapter.get("participant_entity_ids") or [])],
+    ]:
+        clean_id = str(raw_id or "").strip()
+        if clean_id and clean_id not in onstage_ids:
+            onstage_ids.append(clean_id)
+    selected_cards = [
+        card for card in cards
+        if isinstance(card, Mapping) and str(card.get("entity_id") or "").strip() in onstage_ids
+    ]
+    if selected_cards:
+        card_budget_remaining = 6  # max cards compiled
+        card_tokens_remaining = 900
+        card_lines: list[str] = []
+        for card in selected_cards[:card_budget_remaining]:
+            if card_tokens_remaining <= 0:
+                break
+            entity_id = str(card.get("entity_id") or "").strip()
+            display_name = str((entity_names or {}).get(entity_id) or "").strip() or entity_id
+            traits = str(card.get("speech_traits") or "").strip()[:200]
+            phrases = [str(item).strip() for item in (card.get("catchphrases") or []) if str(item).strip()][:6]
+            taboos = [str(item).strip() for item in (card.get("taboo_phrases") or []) if str(item).strip()][:6]
+            parts = [f"角色 {display_name}"]
+            if traits:
+                parts.append(f"说话习惯：{traits}")
+            if phrases:
+                parts.append(f"口头禅：{' / '.join(phrases)}")
+            if taboos:
+                parts.append(f"忌用口头语：{' / '.join(taboos)}")
+            line = "；".join(parts)
+            line = _redact_reference_nouns(line, combined_forbidden)
+            estimated = estimate_context_tokens(line)
+            if estimated > card_tokens_remaining:
+                line = line[: max(20, card_tokens_remaining * 2)]
+                estimated = estimate_context_tokens(line)
+            card_lines.append(line)
+            card_tokens_remaining -= estimated
+        if card_lines:
+            lines.append("[角色声音卡] " + " || ".join(card_lines))
+
     ch_note = str(ch_override.get("override_note") or "").strip().replace("\n", " ")
     if ch_note:
         lines.append(f"[本章局部调音] {ch_note[:160]}")
@@ -405,6 +455,17 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
             cursor = end
     if cursor < len(text):
         spans.append((cursor, len(text)))
+    return spans
+
+
+def _paragraph_spans(text: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    cursor = 0
+    for line in text.split("\n"):
+        end = cursor + len(line)
+        if line.strip():
+            spans.append((cursor, end))
+        cursor = end + 1
     return spans
 
 
@@ -499,6 +560,108 @@ def scan_style_signals(
             continue
         for pos in positions[1:]:
             _emit("template.transition", pos, min(len(text), pos + len(term) + 48), [term], len(positions), len(term))
+
+    # WP-09: punctuation mixing (quote / ellipsis / dash variants) — objective
+    # statistics only, info-level signal evidence, never rewrites prose.
+    punctuation_issues: list[tuple[int, int, list[str]]] = []
+    body_text = text
+    # Mixed quote styles: both Chinese curved quotes and ASCII straight double quotes.
+    has_curved_quotes = any(ch in body_text for ch in ("“", "”"))
+    has_straight_double = '"' in body_text
+    if has_curved_quotes and has_straight_double:
+        pos = body_text.find('"')
+        punctuation_issues.append((pos, pos + 1, ["curly+straight-quotes"]))
+    # Ellipsis forms: "……" vs "..." or "。。。"
+    has_cn_ellipsis = "……" in body_text or "…" in body_text
+    has_ascii_ellipsis = "..." in body_text
+    has_circle_ellipsis = "。。。" in body_text
+    if has_cn_ellipsis and (has_ascii_ellipsis or has_circle_ellipsis):
+        pos = body_text.find("...") if has_ascii_ellipsis else body_text.find("。。。")
+        punctuation_issues.append((pos, pos + 3, ["cn+ascii/circle-ellipsis"]))
+    elif has_ascii_ellipsis and has_circle_ellipsis:
+        pos = body_text.find("...")
+        punctuation_issues.append((pos, pos + 3, ["ascii+circle-ellipsis"]))
+    # Dash forms: "——" vs standalone "--" (ignore Markdown horizontal rules and table dividers).
+    has_cn_dash = "——" in body_text
+    ascii_dash_pos = -1
+    if has_cn_dash:
+        line_offset = 0
+        for line in body_text.split("\n"):
+            is_hr = bool(re.match(r"^\s*([-*_])(?:\s*\1){2,}\s*$", line))
+            is_table_divider = bool(
+                re.match(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$", line)
+            )
+            if not is_hr and not is_table_divider:
+                dash_match = re.search(r"(?<!-)(?<!\|)--(?!-)(?!\|)", line)
+                if dash_match is not None:
+                    ascii_dash_pos = line_offset + dash_match.start()
+                    break
+            line_offset += len(line) + 1
+    if has_cn_dash and ascii_dash_pos >= 0:
+        punctuation_issues.append((ascii_dash_pos, ascii_dash_pos + 2, ["cn+ascii-dash"]))
+    for issue_start, issue_end, matched in punctuation_issues:
+        if issue_start < 0:
+            issue_start = 0
+        _emit(
+            "punctuation.mixed_quotes_or_ellipsis",
+            issue_start,
+            min(len(text), issue_end + 48),
+            matched,
+            len(matched),
+            max(1, issue_end - issue_start),
+        )
+
+    # WP-09: degeneration.repeated_openings — 3+ consecutive paragraphs sharing the
+    # same opening subject/template (first token before punctuation).
+    paragraphs = [
+        (line_start, line_end, text[line_start:line_end])
+        for line_start, line_end in _paragraph_spans(text)
+        if not text[line_start:line_end].lstrip().startswith("#")
+    ]
+
+    cjk_pronoun_openings = frozenset({"我", "你", "他", "她", "它", "咱"})
+
+    def _opening_subject(paragraph: str) -> str:
+        stripped = paragraph.strip()
+        if not stripped:
+            return ""
+        first = stripped[0]
+        # Single-char CJK pronouns trigger directly (e.g. consecutive "他……" openings);
+        # other CJK openings require a 2-char prefix so unrelated words like
+        # "一个 / 一阵 / 一夜" or "不知 / 不过 / 不久" do not false-positive.
+        if first in cjk_pronoun_openings:
+            return first
+        if "\u4e00" <= first <= "\u9fff":
+            if len(stripped) >= 2 and "\u4e00" <= stripped[1] <= "\u9fff":
+                return stripped[:2]
+            return first
+        match = re.match(r"^([A-Za-z]{1,8})", stripped)
+        return match.group(1) if match else ""
+
+    run: list[tuple[int, int, str]] = []
+    opening_runs: list[list[tuple[int, int, str]]] = []
+    previous_subject = ""
+    for para_start, para_end, para_text in paragraphs:
+        subject = _opening_subject(para_text)
+        if subject and subject == previous_subject:
+            run.append((para_start, para_end, subject))
+        else:
+            if len(run) >= 3:
+                opening_runs.append(list(run))
+            run = [(para_start, para_end, subject)] if subject else []
+            previous_subject = subject
+    if len(run) >= 3:
+        opening_runs.append(list(run))
+    for opening_run in opening_runs:
+        subject = opening_run[0][2]
+        _emit(
+            "degeneration.repeated_openings",
+            opening_run[0][0],
+            opening_run[-1][1],
+            [subject],
+            len(opening_run),
+            len(opening_run),
+        )
 
     for start, end in _sentence_spans(text):
         sentence = text[start:end]

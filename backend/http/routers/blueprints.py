@@ -32,7 +32,11 @@ from ...http.story_json_budget import (
     BLUEPRINT_JSON_BYTES,
     StoryRecordBudgetRoute,
 )
-from ...project_context import context_for_runtime, existing_context_for_runtime
+from ...project_context import (
+    context_for_runtime,
+    existing_context_for_runtime,
+    notes_dir_for_runtime,
+)
 from ...story_blueprint_rules import BlueprintCursorStale, BlueprintValidationError
 from ...story_blueprint_service import (
     BlueprintConflict,
@@ -127,6 +131,8 @@ class StylePreviewBody(_Body):
     viewer_name: str = ""
     temporary_override: str = ""
     forbidden_proper_nouns: list[str] = []
+    character_voice_cards: list[dict[str, Any]] | None = None
+    onstage_entity_ids: list[str] = []
 
 
 class ImportAnalysisBody(_Body):
@@ -439,7 +445,7 @@ async def blueprint_style_preview(body: StylePreviewBody, project_id: str | None
     try:
         # Resolve project context so caller project isolation and authorization errors still apply.
         get_project_context(project_id)
-        from ...story_blueprint_rules import normalize_style_profile
+        from ...story_blueprint_rules import normalize_character_voice_cards, normalize_style_profile
         from ...story_style_compiler import compile_style_rules
 
         normalized_profile = (
@@ -450,12 +456,17 @@ async def blueprint_style_preview(body: StylePreviewBody, project_id: str | None
         book_payload: dict[str, Any] = {"style_requirements": body.style_requirements}
         if normalized_profile is not None:
             book_payload["style_profile"] = normalized_profile
+        if body.character_voice_cards is not None:
+            normalized_cards = normalize_character_voice_cards(body.character_voice_cards)
+            if normalized_cards:
+                book_payload["character_voice_cards"] = normalized_cards
         return compile_style_rules(
             book_payload,
             scene_type=body.scene_type,
             viewer_name=body.viewer_name,
             temporary_override=body.temporary_override,
             forbidden_proper_nouns=body.forbidden_proper_nouns,
+            onstage_entity_ids=body.onstage_entity_ids,
         )
     except (BlueprintValidationError, StoryStateError) as exc:
         raise blueprint_http_error(exc) from exc
@@ -520,6 +531,7 @@ async def blueprint_branch_sandbox(
         from ...story_model_call import ModelCallError
 
         store = get_project_context(project_id).story_store
+        notes_dir = notes_dir_for_runtime(current_runtime(), project_id, create=False)
         return await asyncio.to_thread(
             generate_read_only_branches,
             store,
@@ -527,6 +539,7 @@ async def blueprint_branch_sandbox(
             prompt_hint=body.prompt_hint,
             custom_scenarios=body.custom_scenarios,
             mode=body.mode,
+            notes_root=notes_dir,
         )
     except ModelCallError as exc:
         raise HTTPException(
@@ -548,7 +561,8 @@ async def blueprint_branch_sandbox_latest(
         from ...story_branch_sandbox import get_latest_branch_sandbox
 
         store = get_project_context(project_id).story_store
-        return {"sandbox": get_latest_branch_sandbox(store, chapter_id=chapter_id)}
+        notes_dir = notes_dir_for_runtime(current_runtime(), project_id, create=False)
+        return {"sandbox": get_latest_branch_sandbox(store, chapter_id=chapter_id, notes_root=notes_dir)}
     except (BlueprintValidationError, BlueprintNotFound, StoryStateError) as exc:
         raise blueprint_http_error(exc) from exc
 
@@ -566,6 +580,7 @@ async def blueprint_branch_sandbox_adopt(
         from ...story_branch_sandbox import adopt_sandbox_branch
 
         store = get_project_context(project_id).story_store
+        notes_dir = notes_dir_for_runtime(current_runtime(), project_id, create=False)
         return adopt_sandbox_branch(
             store,
             chapter_id=chapter_id,
@@ -573,6 +588,7 @@ async def blueprint_branch_sandbox_adopt(
             branch_id=body.branch_id,
             operation_id=body.operation_id,
             beats_mode=body.beats_mode,
+            notes_root=notes_dir,
         )
     except (BlueprintValidationError, BlueprintConflict, BlueprintNotFound, StoryStateError) as exc:
         raise blueprint_http_error(exc) from exc

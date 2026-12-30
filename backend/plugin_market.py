@@ -270,7 +270,8 @@ def install(runtime: Any, plugin_id: str, version: str | None = None, *, trust: 
         target.replace(backup)
     try:
         extract_verified(verified, target)
-        ensure_plugin_environment(target, manager.data_dir / plugin_id)
+        if not verified.manifest.is_declarative:
+            ensure_plugin_environment(target, manager.data_dir / plugin_id)
         manager.reload()
         manager.enable_plugin(plugin_id)
     except Exception as exc:

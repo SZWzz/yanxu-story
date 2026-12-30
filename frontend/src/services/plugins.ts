@@ -43,6 +43,7 @@ export interface PluginSummary {
   name: string;
   version: string;
   enabled: boolean;
+  runtime?: 'python' | 'declarative';
   scope?: PluginScope;
   hasAgentTools?: boolean;
   toolNames?: string[];
@@ -133,6 +134,9 @@ function pluginOf(value: unknown): PluginSummary | null {
     name: body.name.trim() || body.id,
     version: typeof body.version === 'string' ? body.version : '',
     enabled: body.enabled,
+    ...(typeof body.runtime === 'string'
+      ? { runtime: body.runtime === 'declarative' ? 'declarative' as const : 'python' as const }
+      : {}),
     ...(scope ? { scope } : {}),
     ...(typeof body.has_agent_tools === 'boolean' ? { hasAgentTools: body.has_agent_tools } : {}),
     ...(Array.isArray(body.tool_names)
@@ -208,6 +212,33 @@ export async function togglePlugin(id: string, enabled: boolean): Promise<Plugin
   return { kind: 'ok', enabled: body.enabled };
 }
 
+export interface PluginMountSummary {
+  name: string;
+  path: string;
+  title?: string;
+}
+
+export interface PluginMaterialFieldSummary {
+  key: string;
+  label: string;
+  type: string;
+  options?: string[];
+  max_length?: number;
+}
+
+export interface PluginMaterialTypeSummary {
+  key: string;
+  label: string;
+  base_kind: string;
+  fields: PluginMaterialFieldSummary[];
+}
+
+export interface PluginBlueprintFieldSummary {
+  key: string;
+  label: string;
+  type?: string;
+}
+
 export interface PluginManifestSummary {
   id: string;
   name: string;
@@ -215,6 +246,68 @@ export interface PluginManifestSummary {
   publisher: string;
   description: string;
   permissions: string[];
+  runtime?: string;
+  mountedSkills?: PluginMountSummary[];
+  mountedKnowledge?: PluginMountSummary[];
+  materialTypes?: PluginMaterialTypeSummary[];
+  blueprintFields?: PluginBlueprintFieldSummary[];
+}
+
+function parseMounts(value: unknown): PluginMountSummary[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const row = item as Record<string, unknown>;
+    if (typeof row.name !== 'string' || typeof row.path !== 'string') return [];
+    return [{
+      name: row.name,
+      path: row.path,
+      ...(typeof row.title === 'string' ? { title: row.title } : {}),
+    }];
+  });
+}
+
+function parseMaterialTypes(value: unknown): PluginMaterialTypeSummary[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const row = item as Record<string, unknown>;
+    if (typeof row.key !== 'string' || typeof row.label !== 'string') return [];
+    const fields = Array.isArray(row.fields) ? row.fields.flatMap((field) => {
+      if (!field || typeof field !== 'object') return [];
+      const entry = field as Record<string, unknown>;
+      if (typeof entry.key !== 'string' || typeof entry.label !== 'string') return [];
+      return [{
+        key: entry.key,
+        label: entry.label,
+        type: typeof entry.type === 'string' ? entry.type : 'text',
+        ...(Array.isArray(entry.options)
+          ? { options: entry.options.filter((option): option is string => typeof option === 'string') }
+          : {}),
+        ...(typeof entry.max_length === 'number' ? { max_length: entry.max_length } : {}),
+      }];
+    }) : [];
+    return [{
+      key: row.key,
+      label: row.label,
+      base_kind: typeof row.base_kind === 'string' ? row.base_kind : 'generic',
+      fields,
+    }];
+  });
+}
+
+function parseBlueprintFields(value: unknown): PluginBlueprintFieldSummary[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const row = item as Record<string, unknown>;
+    if (typeof row.key !== 'string' || typeof row.label !== 'string') return [];
+    return [{
+      key: row.key,
+      label: row.label,
+      ...(typeof row.type === 'string' ? { type: row.type } : {}),
+    }];
+  });
 }
 
 export interface PluginInspection {
@@ -294,6 +387,11 @@ export async function inspectPlugin(file: File): Promise<PluginInspectResult> {
         permissions: Array.isArray(manifest.permissions)
           ? manifest.permissions.filter((item): item is string => typeof item === 'string')
           : [],
+        ...(typeof manifest.runtime === 'string' ? { runtime: manifest.runtime } : {}),
+        mountedSkills: parseMounts(manifest.mounted_skills),
+        mountedKnowledge: parseMounts(manifest.mounted_knowledge),
+        materialTypes: parseMaterialTypes(manifest.material_types),
+        blueprintFields: parseBlueprintFields(manifest.blueprint_fields),
       },
       fingerprint: body.fingerprint,
       publicKey: typeof body.public_key === 'string' ? body.public_key : '',

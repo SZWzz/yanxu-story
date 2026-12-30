@@ -174,6 +174,23 @@ vi.mock('../features/blueprint/services', () => ({
   fetchLatestSeamReview: vi.fn(async () => ({ kind: 'ok', value: { seam_review: null } })),
   runChapterSeamReview: vi.fn(),
   waiveSeamFinding: vi.fn(),
+  fetchLatestBlindReader: vi.fn(async () => ({ kind: 'ok', value: { blind_reader: null } })),
+  runChapterBlindReader: vi.fn(),
+  fetchObservationDigest: vi.fn(async () => ({
+    kind: 'ok',
+    value: {
+      project_id: 'alpha',
+      drafting_cadence_mode: 'single_polish',
+      pending_settlement_chapter_count: 0,
+      pending_settlement_chapter_ids: [],
+      unwaived_observation_count: 0,
+      unwaived_observation_counts: { seam: 0, style: 0, blind_reader: 0 },
+      pending_canon_proposal_count: 0,
+      blocking_review_prompt: true,
+      actions: ['run_settlements_batch'],
+    },
+  })),
+  runObservationDigestSettlements: vi.fn(),
   fetchBlueprintCurrent: vi.fn(async () => ({
     kind: 'ok',
     value: {

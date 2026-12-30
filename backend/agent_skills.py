@@ -345,6 +345,7 @@ class _SkillRecord:
     platforms: tuple[str, ...]
     requires_tools: tuple[str, ...]
     routing: Mapping[str, Any]
+    plugin_id: str | None = None
 
     @property
     def metadata(self) -> Mapping[str, Any]:
@@ -371,6 +372,7 @@ class _SkillRecord:
             "when_to_use": list(self.routing.get("when_to_use") or []),
             "avoid_when": list(self.routing.get("avoid_when") or []),
             "fingerprint": self.fingerprint,
+            **({"plugin_id": self.plugin_id} if self.plugin_id else {}),
         }
 
 
@@ -438,6 +440,7 @@ class SkillRuntime:
         platform: str | None = None,
         skill_roots: Iterable[Path] | None = None,
         builtin_roots: Iterable[Path] | None = None,
+        plugin_skills: Iterable[Any] = (),
         max_skill_chars: int = _MAX_SKILL_CHARS,
         max_resource_chars: int = _MAX_RESOURCE_CHARS,
     ) -> None:
@@ -461,18 +464,40 @@ class SkillRuntime:
         self.max_resource_chars = max(1_000, int(max_resource_chars))
         project_roots = list(skill_roots or project_skill_roots(self.workspace_root))
         app_root = resource_root() / "skills"
-        roots = project_roots + list(builtin_roots or (app_root,))
-        self._roots: list[tuple[Path, str]] = []
+        builtin_values = list(builtin_roots or (app_root,))
+        roots = [(root, "project") for root in project_roots] + [
+            (root, "builtin") for root in builtin_values
+        ]
+        self._roots: list[tuple[Path, str, str | None]] = []
         seen: set[Path] = set()
-        for root in roots:
+        for root, source in roots:
             resolved = Path(root).expanduser().resolve(strict=False)
             if resolved in seen:
                 continue
             seen.add(resolved)
-            source = "builtin" if resolved == app_root else "project"
-            self._roots.append((resolved, source))
+            self._roots.append((resolved, source, None))
+        # WP-13: read-only plugin skills sit between project skills and the built-in
+        # bundle: user/project > genre plugin > built-in. Each entry is
+        # ``(plugin_id, skill_directory)`` or a bare path.
+        for entry in plugin_skills or ():
+            if isinstance(entry, (tuple, list)) and len(entry) == 2:
+                plugin_id, directory = str(entry[0]), Path(entry[1])
+            else:
+                plugin_id, directory = "", Path(entry)
+            resolved = directory.expanduser().resolve(strict=False)
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            self._roots.append((resolved, "plugin", plugin_id or None))
+        # Enforce the mount precedence: user/project > genre plugin > built-in.
+        priority = {"project": 0, "plugin": 1, "builtin": 2}
+        self._roots.sort(key=lambda item: priority.get(item[1], 3))
 
-    def _display_path(self, path: Path, *, source: str) -> str:
+    def _display_path(
+        self, path: Path, *, source: str, plugin_id: str | None = None
+    ) -> str:
+        if source == "plugin":
+            return f"plugin/{plugin_id or 'mounted'}/{path.name}"
         try:
             return path.resolve(strict=False).relative_to(self.workspace_root).as_posix()
         except ValueError:
@@ -606,6 +631,7 @@ class SkillRuntime:
         directory: Path,
         *,
         source: str,
+        plugin_id: str | None = None,
         require_available_tools: bool = True,
     ) -> _SkillRecord:
         if directory.is_symlink() or not directory.is_dir():
@@ -650,8 +676,9 @@ class SkillRuntime:
             description=str(frontmatter["description"]).strip(),
             directory=directory.resolve(),
             skill_file=skill_file.resolve(),
-            display_path=self._display_path(directory, source=source),
+            display_path=self._display_path(directory, source=source, plugin_id=plugin_id),
             source=source,
+            plugin_id=plugin_id,
             frontmatter=frontmatter,
             fingerprint=fingerprint,
             allowed_tools=allowed_tools,
@@ -668,11 +695,15 @@ class SkillRuntime:
         records: list[_SkillRecord] = []
         skipped: list[dict[str, str]] = []
         seen_names: set[str] = set()
-        for root, source in self._roots:
+        for root, source, plugin_id in self._roots:
             if not root.is_dir() or root.is_symlink():
                 continue
             try:
-                children = sorted(root.iterdir(), key=lambda item: item.name.casefold())
+                if source == "plugin" and (root / "SKILL.md").is_file():
+                    # Plugin mounts point directly at one skill directory.
+                    children = [root]
+                else:
+                    children = sorted(root.iterdir(), key=lambda item: item.name.casefold())
             except OSError:
                 continue
             for directory in children:
@@ -689,13 +720,14 @@ class SkillRuntime:
                     record = self._load_record(
                         directory,
                         source=source,
+                        plugin_id=plugin_id,
                         require_available_tools=require_available_tools,
                     )
                 except _SkillSkipped as exc:
                     skipped.append(
                         {
                             "name": directory.name,
-                            "path": self._display_path(directory, source=source),
+                            "path": self._display_path(directory, source=source, plugin_id=plugin_id),
                             "source": source,
                             "reason": exc.reason,
                         }
@@ -705,7 +737,7 @@ class SkillRuntime:
                     skipped.append(
                         {
                             "name": directory.name,
-                            "path": self._display_path(directory, source=source),
+                            "path": self._display_path(directory, source=source, plugin_id=plugin_id),
                             "source": source,
                             "reason": "invalid_skill",
                             "error": str(exc),
@@ -807,6 +839,7 @@ class SkillRuntime:
             "path": relative.as_posix(),
             "skill_path": record.display_path,
             "source": record.source,
+            "plugin_id": record.plugin_id,
             "fingerprint": _sha256_text(content),
             "content": content,
             "kind": "skill" if relative.as_posix() == "SKILL.md" else "resource",
@@ -1182,7 +1215,7 @@ class SkillRuntime:
         if SKILL_ROUTING_SIDECAR in package["files"]:
             raise SkillError(f"Skill archive cannot include reserved file: {SKILL_ROUTING_SIDECAR}")
         directory = self._canonical_directory(name)
-        if any((root / name).exists() or (root / name).is_symlink() for root, _source in self._roots):
+        if any((root / name).exists() or (root / name).is_symlink() for root, _source, _plugin in self._roots):
             raise SkillError(f"Skill already exists: {name}")
         file_rows = [
             {

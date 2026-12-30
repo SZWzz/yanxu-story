@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
+import { errorCodeLabel } from '../../lib/authorLabels';
 import { newOperationId } from '../../lib/operationId';
 import { cn } from '../../lib/utils';
 import {
@@ -16,6 +17,19 @@ function formatFallbackReason(reason: string): string {
   if (!reason) return '';
   if (reason === 'provider_unavailable') return '未配置可用模型，已回退至本地结构模板';
   if (reason === 'author_selected_template') return '作者主动选择本地结构模板';
+  const colonIdx = reason.indexOf(':');
+  if (colonIdx > 0) {
+    const prefix = reason.slice(0, colonIdx).trim();
+    const rest = reason.slice(colonIdx + 1).trim();
+    const label = errorCodeLabel(prefix);
+    if (label !== prefix) {
+      return `${label}${rest ? `（${rest}）` : ''}，已回退至本地结构模板`;
+    }
+  }
+  const mapped = errorCodeLabel(reason);
+  if (mapped !== reason) {
+    return `${mapped}，已回退至本地结构模板`;
+  }
   return `模型调用未完成（${reason}），已回退至本地结构模板`;
 }
 
@@ -39,12 +53,28 @@ export function BranchSandboxPanel({
   const [beatsMode, setBeatsMode] = useState<'append' | 'replace'>('append');
   const [generating, setGenerating] = useState(false);
   const [adoptingId, setAdoptingId] = useState<string | null>(null);
+  const [confirmStaleBranchId, setConfirmStaleBranchId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [available, setAvailable] = useState(false);
+  const scopeKey = `${projectId}:${chapterId}`;
+  const scopeKeyRef = useRef(scopeKey);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeKeyRef.current = scopeKey;
+    setManifest(null);
     setSandbox(null);
     setNotice(null);
+    setGenerating(false);
+    setAdoptingId(null);
+    setConfirmStaleBranchId(null);
     let loader: typeof fetchChapterContextManifest | undefined;
     try {
       loader = fetchChapterContextManifest;
@@ -53,7 +83,6 @@ export function BranchSandboxPanel({
     }
     if (typeof loader !== 'function') {
       setAvailable(false);
-      setManifest(null);
       return;
     }
     setAvailable(true);
@@ -68,15 +97,18 @@ export function BranchSandboxPanel({
         .then((res) => {
           if (!controller.signal.aborted && res.kind === 'ok' && res.value.sandbox) {
             setSandbox(res.value.sandbox);
-            if (res.value.sandbox.context_manifest) {
-              setManifest(res.value.sandbox.context_manifest);
+            if (
+              res.value.sandbox.context_manifest
+              && res.value.sandbox.freshness?.state !== 'stale'
+            ) {
+              setManifest((prev) => prev ?? res.value.sandbox!.context_manifest);
             }
           }
         })
         .catch(() => {});
     }
     return () => controller.abort();
-  }, [projectId, chapterId]);
+  }, [projectId, chapterId, scopeKey]);
 
   const runSandbox = async () => {
     let fn: typeof generateBranchSandbox | undefined;
@@ -86,12 +118,15 @@ export function BranchSandboxPanel({
       fn = undefined;
     }
     if (typeof fn !== 'function' || generating) return;
+    const targetScope = scopeKey;
     setGenerating(true);
     setNotice(null);
+    setConfirmStaleBranchId(null);
     const res = await fn(projectId, chapterId, {
       promptHint: promptHint.trim(),
       mode,
     });
+    if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
     setGenerating(false);
     if (res.kind === 'ok') {
       setSandbox(res.value);
@@ -115,16 +150,23 @@ export function BranchSandboxPanel({
       fn = undefined;
     }
     if (!sandbox || typeof fn !== 'function' || adoptingId) return;
+    const targetScope = scopeKey;
     setAdoptingId(branchId);
+    setConfirmStaleBranchId(null);
     setNotice(null);
     const res = await fn(projectId, chapterId, sandbox.sandbox_id, {
       branchId,
       operationId: newOperationId(),
       beatsMode,
     });
+    if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
     setAdoptingId(null);
     if (res.kind === 'ok') {
-      setSandbox((prev) => (prev ? { ...prev, adopted_branch_id: branchId } : prev));
+      setSandbox((prev) => (prev ? {
+        ...prev,
+        adopted_branch_id: branchId,
+        ...(res.value.freshness ? { freshness: res.value.freshness } : {}),
+      } : prev));
       setNotice(`已选定分支生成待审蓝图提案（${res.value.draft.draft_id}）；可前往「版本管理 → 提案收件箱」审阅并采用，正典未直接改写。`);
       onAdoptedDraft?.();
     } else {
@@ -134,7 +176,10 @@ export function BranchSandboxPanel({
 
   if (!manifest && !available) return null;
 
-  const activeManifest = sandbox?.context_manifest ?? manifest;
+  const isStale = sandbox?.freshness?.state === 'stale';
+  const activeManifest = isStale
+    ? (manifest ?? sandbox?.context_manifest ?? null)
+    : (sandbox?.context_manifest ?? manifest);
   const unsettledCount = (activeManifest?.overdue_thread_count ?? 0) + (activeManifest?.approaching_thread_count ?? 0);
 
   return (
@@ -224,6 +269,19 @@ export function BranchSandboxPanel({
 
         {notice ? <p role="status" className="text-meta text-ink-2">{notice}</p> : null}
 
+        {sandbox && sandbox.freshness?.state === 'stale' ? (
+          <div
+            role="alert"
+            data-testid="branch-sandbox-stale-badge"
+            className="flex flex-wrap items-center gap-2 rounded-control border border-orange/40 bg-surface px-2.5 py-1.5 text-meta text-orange"
+          >
+            <span className="font-medium">正典已更新，此推演已过期</span>
+            <span data-testid="branch-sandbox-stale-hint" className="text-meta text-ink-2">
+              请重新推演后再采用分支。
+            </span>
+          </div>
+        ) : null}
+
         {sandbox ? (
           <div className="flex flex-wrap items-center gap-2 text-meta" data-testid="branch-sandbox-source-badge">
             <span
@@ -282,15 +340,49 @@ export function BranchSandboxPanel({
                     </ul>
                   </div>
                   <div className="mt-auto flex flex-wrap gap-2">
-                    <Button
-                      size="xs"
-                      className="flex-1"
-                      variant={recommended ? 'primary' : 'secondary'}
-                      disabled={adoptingId !== null}
-                      onClick={() => { void adoptBranch(branch.id); }}
-                    >
-                      {adopted ? '已生成蓝图草案' : adoptingId === branch.id ? '生成草案中…' : '选定此分支生成蓝图草案'}
-                    </Button>
+                    {isStale && confirmStaleBranchId === branch.id ? (
+                      <div className="flex w-full flex-wrap items-center gap-2 rounded-control border border-orange/40 bg-inset px-2 py-1.5" data-testid="stale-adopt-confirm">
+                        <span className="text-meta text-orange">此推演基于旧版正典，仍要采用吗？</span>
+                        <Button
+                          size="xs"
+                          variant="danger"
+                          disabled={adoptingId !== null}
+                          onClick={() => { void adoptBranch(branch.id); }}
+                        >
+                          {adoptingId === branch.id ? '生成草案中…' : '确认仍要采用'}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="quiet"
+                          disabled={adoptingId !== null}
+                          onClick={() => setConfirmStaleBranchId(null)}
+                        >
+                          取消
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        size="xs"
+                        className="flex-1"
+                        variant={recommended ? 'primary' : 'secondary'}
+                        disabled={adoptingId !== null}
+                        onClick={() => {
+                          if (isStale) {
+                            setConfirmStaleBranchId(branch.id);
+                            return;
+                          }
+                          void adoptBranch(branch.id);
+                        }}
+                      >
+                        {adopted
+                          ? '已生成蓝图草案'
+                          : adoptingId === branch.id
+                            ? '生成草案中…'
+                            : isStale
+                              ? '推演已过期，仍要采用'
+                              : '选定此分支生成蓝图草案'}
+                      </Button>
+                    )}
                     {onPrefillAgent ? (
                       <Button
                         size="xs"

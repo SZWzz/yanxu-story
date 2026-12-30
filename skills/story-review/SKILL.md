@@ -31,6 +31,7 @@ metadata:
 
 - 正文用 `read_chapter`，章节定位用 `list_story_chapters`，规划用 `read_blueprint`。粘贴片段可直接审，但说明缺少前后文。
 - 跨章衔接可调用 `run_chapter_seam_review`，聚焦上一章末尾约 800 字、入场状态与本章开头约 800 字，检查时间、地点、状态/认知与情绪/关系四个维度。该工具不改动正文，发现写入现有审计与豁免系统；有意跳跃或悬念留白可用 `waive_finding` 标记豁免，避免重复误报。
+- 需要“普通读者首次阅读体感”时调用 `run_blind_reader_review`：它只经读者作用域读取截至当前章位的清洗后正文（默认最近 3 章，窗口 1–5 章），按 `transportation` / `aesthetic` / `social_simulation` / `curiosity_prediction` / `flow` 五个通道汇报阅读体感，不携带大纲、设定、结算或未来章节，也不输出改稿补丁。结果落为 `blind_reader` 审计与 info/warning 级发现，可用现有豁免机制处理，不改正文。
 - 用 `search_story` / `search_story_context` 定位相关资料，再读取有必要的详情。对照确认版本，不拿旧候选、记忆摘要或外部作品裁定当前故事事实。
 - 遵守项目、角色视角、读者进度和资料可见性。无法获得作者真相时注明评估范围，不绕过限制查隐藏内容。
 - 工具未声明时按宿主能力目录申请 `request_tool_capabilities`，在后续批次调用；失败或不可用时缩小结论，不虚构“全书检查通过”。

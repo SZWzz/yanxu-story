@@ -219,6 +219,7 @@ export const ERROR_CODE_LABELS: Record<string, string> = {
   provider_rate_limited: '模型服务请求过于频繁',
   provider_context_overflow: '上下文长度超过上限',
   provider_failed: '模型调用失败',
+  provider_invalid_output: '模型返回结果格式无效',
   provider_auth_error: '模型密钥或鉴权失败',
   interaction_expired: '确认已过期',
   cancelled: '已取消',
@@ -236,7 +237,16 @@ export const ERROR_CODE_LABELS: Record<string, string> = {
   no_predecessor_chapter: '没有可对比的上一章',
   prev_chapter_not_found: '上一章不存在',
   chapter_content_empty: '章节正文为空',
+  chapter_not_found: '章节不存在',
   seam_review_invalid_output: '接缝审稿结果格式无效',
+  blind_reader_invalid_output: '盲读审稿结果格式无效',
+  blind_reader_failed: '盲读审稿执行失败',
+  reader_position_required: '缺少当前阅读章位信息',
+  reader_scope_future_chapter: '盲读范围不能包含未来章节',
+  invalid_blind_reader_persona: '盲读读者画像无效',
+  invalid_custom_persona_note: '自定义画像说明无效或过长',
+  invalid_window_chapters: '正文窗口章数无效',
+  settlement_not_ready: '章节结算尚未就绪',
 };
 
 export function errorCodeLabel(code?: string | null): string {

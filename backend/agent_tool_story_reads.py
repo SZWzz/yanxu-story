@@ -642,6 +642,40 @@ async def _preview_story_delivery(ctx: AgentToolContext, args: DeliveryPreviewAr
 async def _list_story_chapters(ctx: AgentToolContext, args: ListChaptersArgs) -> dict[str, Any]:
     active = _tool_scope(ctx)
     chapters = ctx.store.list_chapters(status=args.status)
+    if active.get("scope") == "reader":
+        from .agent_child_scope import ChildMaterialScope, build_scope_fact
+
+        reader_scope = ChildMaterialScope(
+            ctx.store,
+            build_scope_fact({
+                "scope": "reader",
+                "reader_position_id": active.get("reader_position_id") or "",
+            }),
+        )
+        allowed_chapters: list[dict[str, Any]] = []
+        withheld_count = 0
+        for row in chapters:
+            cid = str(row.get("id") or "")
+            if reader_scope.decision(cid).get("allowed"):
+                allowed_chapters.append({
+                    "id": row.get("id"),
+                    "title": row.get("title"),
+                    "status": row.get("status"),
+                })
+            else:
+                withheld_count += 1
+        if args.limit is not None and args.limit > 0:
+            allowed_chapters = allowed_chapters[: args.limit]
+        return {
+            "project_id": ctx.project_id,
+            "chapters": allowed_chapters,
+            "scope": active,
+            "withheld": (
+                [{"reason": "reader_scope_future_chapter", "count": withheld_count}]
+                if withheld_count
+                else []
+            ),
+        }
     allowed, withheld = _scope_window(
         args.limit,
         _sliced(chapters),
@@ -935,10 +969,55 @@ async def _read_chapter(ctx: AgentToolContext, args: ReadChapterArgs) -> dict[st
     chapter_id = args.chapter_id or str(ctx.context_snapshot.get("chapter_id") or "").strip()
     if not chapter_id:
         return {"project_id": ctx.project_id, "chapter": None, "content": "", "withheld": []}
+    active = _tool_scope(ctx, chapter_id=chapter_id)
+    if active.get("scope") == "reader":
+        from .agent_child_scope import ChildMaterialScope, build_scope_fact
+        from .agent_tool_scope_filters import scope_lookup_unavailable_for_model
+        from .story_prose_sanitizer import sanitize_prose_for_reader
+
+        reader_scope = ChildMaterialScope(
+            ctx.store,
+            build_scope_fact({
+                "scope": "reader",
+                "reader_position_id": active.get("reader_position_id") or "",
+            }),
+        )
+        decision = reader_scope.decision(chapter_id)
+        if not decision.get("allowed"):
+            denied_result = {
+                "project_id": ctx.project_id,
+                "chapter": None,
+                "content": "",
+                "scope": active,
+                "withheld": [
+                    {"reason": str(decision.get("reason") or "reader_scope_future_chapter")}
+                ],
+            }
+            unavailable = scope_lookup_unavailable_for_model(ctx, "read_chapter", result=denied_result)
+            return unavailable if unavailable is not None else denied_result
+        chapter = ctx.store.get_chapter(chapter_id)
+        if chapter is None:
+            unavailable = scope_lookup_unavailable_for_model(
+                ctx, "read_chapter", error=StoryStateError("chapter not found")
+            )
+            if unavailable is not None:
+                return unavailable
+            raise StoryStateError("chapter not found")
+        raw_content = get_note_content(str(ctx.notes_root), str(chapter.get("note_path") or "")) or ""
+        return {
+            "project_id": ctx.project_id,
+            "chapter": {
+                "id": chapter.get("id"),
+                "title": chapter.get("title"),
+                "status": chapter.get("status"),
+            },
+            "content": sanitize_prose_for_reader(raw_content).clean_text,
+            "scope": active,
+            "withheld": [],
+        }
     chapter = ctx.store.get_chapter(chapter_id)
     if chapter is None:
         raise StoryStateError("chapter not found")
-    active = _tool_scope(ctx, chapter_id=chapter_id)
     blocked = _chapter_verdict(ctx, active, chapter_id)
     if blocked is not None:
         # 只回元数据与理由：读者还没读到的那一章，正文不许从这条路径进包

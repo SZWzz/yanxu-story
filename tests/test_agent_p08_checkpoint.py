@@ -227,6 +227,8 @@ def test_every_mutating_tool_is_journaled(tmp_path):
         "delegate_staged_task",
         "run_chapter_settlement",
         "run_chapter_seam_review",
+        "propose_canon_from_settlement",
+        "run_blind_reader_review",
     }
     unjournaled = [
         definition.name

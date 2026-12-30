@@ -1,0 +1,13 @@
+{
+  "name": "system-mystery-trope-dict",
+  "version": 1,
+  "note": "Yanxu Story 原创精简套路词典，仅作写法参考，不是正典设定。",
+  "tropes": [
+    {"id": "panel_awakening", "name": "面板觉醒", "use": "以可见数值或任务进度把能力外化", "cost_hint": "每次使用消耗体力、寿命或资源"},
+    {"id": "upgrade_cost", "name": "升级代价", "use": "升级前先让读者看见需要付出的东西", "cost_hint": "材料、承诺或不可逆的选择"},
+    {"id": "session_cooldown", "name": "冷却窗口", "use": "给金手指设置不能连续触发的间隔", "cost_hint": "冷却期内只能靠人物判断"},
+    {"id": "clue_before_reveal", "name": "揭示前铺垫", "use": "提前一到两章放入可被读者记住的细节", "cost_hint": "不要用旁白直接宣布真相"},
+    {"id": "misdirection_layer", "name": "表层误导", "use": "先给出一个看似成立的解释", "cost_hint": "后续必须能回收为真实因果"},
+    {"id": "truth_backflow", "name": "真实因果回流", "use": "揭晓时把此前的小细节串成因果链", "cost_hint": "至少回收一条前置线索"}
+  ]
+}

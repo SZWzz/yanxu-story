@@ -568,6 +568,7 @@ class StoryStateStore:
                     description TEXT NOT NULL DEFAULT '',
                     is_implicit INTEGER NOT NULL DEFAULT 0,
                     publication_json TEXT NOT NULL DEFAULT '{}',
+                    drafting_cadence_mode TEXT NOT NULL DEFAULT 'single_polish',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -1121,6 +1122,10 @@ class StoryStateStore:
                 connection.execute(
                     "ALTER TABLE projects ADD COLUMN publication_json TEXT NOT NULL DEFAULT '{}'"
                 )
+            if "drafting_cadence_mode" not in project_columns:
+                connection.execute(
+                    "ALTER TABLE projects ADD COLUMN drafting_cadence_mode TEXT NOT NULL DEFAULT 'single_polish'"
+                )
             # A legacy default row was created for API compatibility before the
             # project catalog became an explicit author boundary. Mark it once,
             # preserving all of its story data for the later claim flow.
@@ -1587,12 +1592,14 @@ class StoryStateStore:
         name: str | None=None,
         description: str | None=None,
         publication: Mapping[str, Any] | None=None,
+        drafting_cadence_mode: str | None=None,
     ) -> dict[str, Any]:
         return story_project_repository.update_project(
             self,
             name=name,
             description=description,
             publication=publication,
+            drafting_cadence_mode=drafting_cadence_mode,
         )
 
     def _project_scoped_tables(self, connection: sqlite3.Connection) -> list[str]:

@@ -56,6 +56,14 @@ STAGING_EXEMPTIONS = {
     "run_chapter_seam_review": (
         "persists non-canonical seam review findings into story_audits/story_findings with waiver deduplication"
     ),
+    "propose_canon_from_settlement": (
+        "stages a pending story_changeset candidate from a fresh settlement via StoryEngineChangeService with "
+        "operation-id idempotency; never commits canon and requires author adoption"
+    ),
+    "run_blind_reader_review": (
+        "persists a blind-reader audit report and info/warning findings into story_audits/story_findings; "
+        "never edits prose or canon and findings can be waived"
+    ),
 }
 
 

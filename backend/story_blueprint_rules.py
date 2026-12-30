@@ -26,6 +26,7 @@ source owner is the same byte string.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any, Iterable, Mapping
 
 from .story_canonical import canonical_bytes as canonical_json_bytes, canonical_hash, canonical_size
@@ -43,6 +44,13 @@ STYLE_CUSTOM_PHRASES_MAX = 64
 STYLE_EXEMPLARS_MAX = 2
 STYLE_EXEMPLAR_CHARS_MAX = 800
 STYLE_CONTRAST_PAIRS_MAX = 12
+CHARACTER_VOICE_CARDS_MAX = 12
+PLUGIN_BLUEPRINT_FIELDS_MAX = 8
+PLUGIN_BLUEPRINT_FIELD_VALUE_MAX = 400
+PLUGIN_BLUEPRINT_FIELD_LIST_MAX = 16
+PLUGIN_BLUEPRINT_LIST_ITEM_MAX = 200
+CHARACTER_VOICE_TRAITS_MAX = 200
+CHARACTER_VOICE_PHRASES_MAX = 6
 STYLE_POV_DISTANCES = ("unspecified", "close_third", "first_person", "omniscient")
 STYLE_SENTENCE_RHYTHMS = ("unspecified", "action_short", "balanced", "atmospheric_long", "dialogue_driven")
 STYLE_SCENE_TYPES = ("auto", "confrontation", "action", "daily", "investigation", "general")
@@ -446,7 +454,68 @@ def normalize_book_content(raw: Mapping[str, Any] | None) -> dict[str, Any]:
         content["style_profile"] = normalize_style_profile(raw.get("style_profile"))
     if raw.get("reference_isolation") is not None:
         content["reference_isolation"] = normalize_reference_isolation(raw.get("reference_isolation"))
+    voice_cards = normalize_character_voice_cards(raw.get("character_voice_cards"))
+    if voice_cards:
+        content["character_voice_cards"] = voice_cards
     return _within_budget(content)
+
+
+def normalize_character_voice_cards(raw: Any) -> list[dict[str, Any]]:
+    """WP-09: optional list of per-character voice cards; empty list is omitted from hash."""
+
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise BlueprintValidationError("voice_cards_invalid", "character_voice_cards 必须是数组。")
+    if len(raw) > CHARACTER_VOICE_CARDS_MAX:
+        raise BlueprintValidationError(
+            "field_too_long", f"character_voice_cards 最多 {CHARACTER_VOICE_CARDS_MAX} 条。"
+        )
+    cards: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for index, item in enumerate(raw):
+        if not isinstance(item, Mapping):
+            raise BlueprintValidationError("voice_cards_invalid", f"character_voice_cards[{index}] 必须是对象。")
+        entity_id = _identifier(item.get("entity_id"), f"character_voice_cards[{index}].entity_id")
+        if entity_id in seen_ids:
+            raise BlueprintValidationError("voice_cards_invalid", f"character_voice_cards[{index}] 重复的 entity_id。")
+        seen_ids.add(entity_id)
+        speech_traits = _text(
+            item.get("speech_traits") or "",
+            f"character_voice_cards[{index}].speech_traits",
+            limit=CHARACTER_VOICE_TRAITS_MAX,
+        ).strip()
+        card: dict[str, Any] = {"entity_id": entity_id, "speech_traits": speech_traits}
+        for field in ("catchphrases", "taboo_phrases"):
+            raw_values = item.get(field)
+            if raw_values is None:
+                continue
+            if not isinstance(raw_values, list):
+                raise BlueprintValidationError("voice_cards_invalid", f"character_voice_cards[{index}].{field} 必须是数组。")
+            if len(raw_values) > CHARACTER_VOICE_PHRASES_MAX:
+                raise BlueprintValidationError(
+                    "field_too_long",
+                    f"character_voice_cards[{index}].{field} 最多 {CHARACTER_VOICE_PHRASES_MAX} 项。",
+                )
+            cleaned: list[str] = []
+            for phrase_index, phrase in enumerate(raw_values):
+                if not isinstance(phrase, str):
+                    raise BlueprintValidationError(
+                        "voice_cards_invalid",
+                        f"character_voice_cards[{index}].{field}[{phrase_index}] 必须是字符串。",
+                    )
+                clean_phrase = phrase.strip()
+                if len(clean_phrase) > 80:
+                    raise BlueprintValidationError(
+                        "field_too_long",
+                        f"character_voice_cards[{index}].{field}[{phrase_index}] 最多 80 字。",
+                    )
+                if clean_phrase:
+                    cleaned.append(clean_phrase)
+            if cleaned:
+                card[field] = cleaned
+        cards.append(card)
+    return cards
 
 
 def normalize_scene_beats(raw: Any) -> list[dict[str, Any]]:
@@ -608,6 +677,96 @@ def normalize_chapter_continuity(raw: Any) -> dict[str, Any]:
     return result
 
 
+def _plugin_blueprint_fields(raw: Any) -> dict[str, dict[str, Any]]:
+    """Validate optional ``plugin_fields`` slots (WP-13).
+
+    Shape: ``{plugin_id: {field_key: scalar | list[short_str]}}``. Empty strings
+    and empty lists are omitted so a legacy blueprint hash stays byte-identical
+    when plugins contribute nothing.
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise BlueprintValidationError("plugin_fields_invalid", "plugin_fields 必须是对象。")
+    if len(raw) > PLUGIN_BLUEPRINT_FIELDS_MAX:
+        raise BlueprintValidationError(
+            "plugin_fields_too_large",
+            f"plugin_fields 最多 {PLUGIN_BLUEPRINT_FIELDS_MAX} 个插件。",
+        )
+    cleaned: dict[str, dict[str, Any]] = {}
+    for plugin_id, raw_fields in raw.items():
+        if not isinstance(plugin_id, str) or not plugin_id.strip() or len(plugin_id) > 64:
+            raise BlueprintValidationError("plugin_fields_invalid", "plugin_fields 的插件键不合法。")
+        if not isinstance(raw_fields, Mapping):
+            raise BlueprintValidationError(
+                "plugin_fields_invalid", f"plugin_fields.{plugin_id} 必须是对象。"
+            )
+        if len(raw_fields) > PLUGIN_BLUEPRINT_FIELDS_MAX:
+            raise BlueprintValidationError(
+                "plugin_fields_too_large",
+                f"plugin_fields.{plugin_id} 最多 {PLUGIN_BLUEPRINT_FIELDS_MAX} 个字段。",
+            )
+        fields: dict[str, Any] = {}
+        for field_key, value in raw_fields.items():
+            if not isinstance(field_key, str) or not field_key.strip() or len(field_key) > 64:
+                raise BlueprintValidationError(
+                    "plugin_fields_invalid", f"plugin_fields.{plugin_id} 的字段键不合法。"
+                )
+            if value is None:
+                continue
+            if isinstance(value, str):
+                text = value.strip()
+                if not text:
+                    continue
+                if "\x00" in text or len(text) > PLUGIN_BLUEPRINT_FIELD_VALUE_MAX:
+                    raise BlueprintValidationError(
+                        "plugin_fields_invalid",
+                        f"plugin_fields.{plugin_id}.{field_key} 超出长度预算（≤{PLUGIN_BLUEPRINT_FIELD_VALUE_MAX}）。",
+                    )
+                fields[field_key] = text
+            elif isinstance(value, bool):
+                fields[field_key] = value
+            elif isinstance(value, (int, float)):
+                if isinstance(value, float) and not math.isfinite(value):
+                    raise BlueprintValidationError(
+                        "plugin_fields_invalid",
+                        f"plugin_fields.{plugin_id}.{field_key} 必须是有限数值。",
+                    )
+                fields[field_key] = value
+            elif isinstance(value, (list, tuple)):
+                if len(value) > PLUGIN_BLUEPRINT_FIELD_LIST_MAX:
+                    raise BlueprintValidationError(
+                        "plugin_fields_invalid",
+                        f"plugin_fields.{plugin_id}.{field_key} 最多 {PLUGIN_BLUEPRINT_FIELD_LIST_MAX} 项。",
+                    )
+                items: list[str] = []
+                for index, item in enumerate(value):
+                    if not isinstance(item, str):
+                        raise BlueprintValidationError(
+                            "plugin_fields_invalid",
+                            f"plugin_fields.{plugin_id}.{field_key}[{index}] 必须是字符串。",
+                        )
+                    text = item.strip()
+                    if not text:
+                        continue
+                    if len(text) > PLUGIN_BLUEPRINT_LIST_ITEM_MAX:
+                        raise BlueprintValidationError(
+                            "plugin_fields_invalid",
+                            f"plugin_fields.{plugin_id}.{field_key}[{index}] 过长（≤{PLUGIN_BLUEPRINT_LIST_ITEM_MAX}）。",
+                        )
+                    items.append(text)
+                if items:
+                    fields[field_key] = items
+            else:
+                raise BlueprintValidationError(
+                    "plugin_fields_invalid",
+                    f"plugin_fields.{plugin_id}.{field_key} 只能是标量或短字符串列表。",
+                )
+        if fields:
+            cleaned[plugin_id] = fields
+    return cleaned
+
+
 def normalize_chapter_content(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     if raw is None:
         raise BlueprintValidationError("content_required", "章节蓝图内容不能为空。")
@@ -629,6 +788,13 @@ def normalize_chapter_content(raw: Mapping[str, Any] | None) -> dict[str, Any]:
         _identifier(item, f"participant_entity_ids[{index}]")
         for index, item in enumerate(_records(raw.get("participant_entity_ids"), "participant_entity_ids"))
     ]
+    # WP-02：明确区分「物理出场」与「提及/回忆/闪回」。为空时不写入，保持旧蓝图哈希不变。
+    mentioned_entity_ids = [
+        _identifier(item, f"mentioned_entity_ids[{index}]")
+        for index, item in enumerate(_records(raw.get("mentioned_entity_ids"), "mentioned_entity_ids"))
+    ]
+    if mentioned_entity_ids:
+        content["mentioned_entity_ids"] = mentioned_entity_ids
     content["references"] = _references(raw.get("references"))
     content["thread_plans"] = _thread_plans(raw.get("thread_plans"))
     if "summary" in raw and raw.get("summary") is not None:
@@ -652,6 +818,9 @@ def normalize_chapter_content(raw: Mapping[str, Any] | None) -> dict[str, Any]:
         override = normalize_chapter_style_override(raw.get("style_override"))
         if override:
             content["style_override"] = override
+    plugin_fields = _plugin_blueprint_fields(raw.get("plugin_fields"))
+    if plugin_fields:
+        content["plugin_fields"] = plugin_fields
     return _within_budget(content)
 
 
@@ -781,6 +950,18 @@ def chapter_blueprint_projection(
         "references": _tolerant(_references, "references"),
         "thread_plans": _tolerant(_thread_plans, "thread_plans"),
     }
+    if isinstance(blueprint.get("mentioned_entity_ids"), list):
+        try:
+            mentioned = [
+                _identifier(item, f"mentioned_entity_ids[{index}]")
+                for index, item in enumerate(
+                    _records(blueprint.get("mentioned_entity_ids"), "mentioned_entity_ids")
+                )
+            ]
+            if mentioned:
+                content["mentioned_entity_ids"] = mentioned
+        except BlueprintValidationError as exc:
+            diagnostics.append({"code": "invalid_mentioned_entity_ids", "detail": exc.message})
     if blueprint.get("scene_beats") is not None:
         try:
             content["scene_beats"] = normalize_scene_beats(blueprint.get("scene_beats"))
@@ -793,6 +974,13 @@ def chapter_blueprint_projection(
                 content["continuity"] = continuity
         except BlueprintValidationError as exc:
             diagnostics.append({"code": "invalid_continuity", "detail": exc.message})
+    if blueprint.get("plugin_fields") is not None:
+        try:
+            plugin_fields = _plugin_blueprint_fields(blueprint.get("plugin_fields"))
+            if plugin_fields:
+                content["plugin_fields"] = plugin_fields
+        except BlueprintValidationError as exc:
+            diagnostics.append({"code": "invalid_plugin_fields", "detail": exc.message})
     return content, diagnostics
 
 
@@ -824,6 +1012,14 @@ def chapter_contract_patch(content: Mapping[str, Any]) -> dict[str, Any]:
         continuity = normalize_chapter_continuity(content.get("continuity"))
         if continuity:
             blueprint_block["continuity"] = continuity
+    mentioned = content.get("mentioned_entity_ids")
+    if isinstance(mentioned, list) and mentioned:
+        blueprint_block["mentioned_entity_ids"] = [str(item) for item in mentioned]
+    plugin_fields = content.get("plugin_fields")
+    if isinstance(plugin_fields, Mapping):
+        cleaned_plugin_fields = _plugin_blueprint_fields(plugin_fields)
+        if cleaned_plugin_fields:
+            blueprint_block["plugin_fields"] = cleaned_plugin_fields
     patch: dict[str, Any] = {
         "goals": [dict(goal) for goal in content.get("goals", [])],
         "blueprint": blueprint_block,

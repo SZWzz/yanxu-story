@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
@@ -68,10 +68,12 @@ const FRESHNESS_LABELS: Record<string, string> = {
 export function ChapterSettlementPanel({
   projectId,
   chapterId,
+  refreshToken,
   onSettled,
 }: {
   projectId: string;
   chapterId: string;
+  refreshToken?: number;
   onSettled?: () => void;
 }) {
   const [effective, setEffective] = useState<ChapterSettlementRecord | null>(null);
@@ -83,11 +85,50 @@ export function ChapterSettlementPanel({
   const [draft, setDraft] = useState<ChapterSettlementPayload>(emptyPayload());
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const scopeKey = `${projectId}:${chapterId}`;
+  const scopeKeyRef = useRef(scopeKey);
+  const mountedRef = useRef(true);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeKeyRef.current = scopeKey;
+    setEffective(null);
+    setLatest(null);
+    setEditing(false);
+    setRunning(false);
+    setSaving(false);
+    setNotice(null);
+    setErrorMessage(null);
+    setLoadState('loading');
+  }, [projectId, chapterId, scopeKey]);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const targetScope = `${projectId}:${chapterId}`;
+    loadAbortRef.current?.abort();
+    const controller = signal ? null : new AbortController();
+    const effectiveSignal = signal ?? controller?.signal;
+    if (controller) loadAbortRef.current = controller;
     setLoadState('loading');
     setErrorMessage(null);
-    const result = await fetchChapterSettlement(projectId, chapterId);
+    let result: Awaited<ReturnType<typeof fetchChapterSettlement>>;
+    try {
+      result = await fetchChapterSettlement(projectId, chapterId, effectiveSignal);
+    } catch (error) {
+      if ((error as Error)?.name === 'AbortError') return;
+      if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
+      setLoadState('failed');
+      setErrorMessage('结算读取失败，请检查服务是否在线。');
+      return;
+    }
+    if (!mountedRef.current || scopeKeyRef.current !== targetScope || effectiveSignal?.aborted) return;
     if (result.kind === 'ok') {
       setEffective(result.value.effective_settlement);
       setLatest(result.value.latest_settlement);
@@ -105,17 +146,21 @@ export function ChapterSettlementPanel({
   }, [projectId, chapterId]);
 
   useEffect(() => {
-    setEditing(false);
-    setNotice(null);
-    void load();
-  }, [load]);
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => {
+      controller.abort();
+    };
+  }, [load, refreshToken]);
 
   const handleRun = async () => {
     if (running) return;
+    const targetScope = scopeKey;
     setRunning(true);
     setErrorMessage(null);
     setNotice(null);
     const result = await runChapterSettlement(projectId, chapterId);
+    if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
     setRunning(false);
     if (result.kind === 'ok') {
       setEffective(result.settlement);
@@ -145,10 +190,12 @@ export function ChapterSettlementPanel({
 
   const handleSave = async () => {
     if (saving) return;
+    const targetScope = scopeKey;
     setSaving(true);
     setErrorMessage(null);
     setNotice(null);
     const result = await saveAuthorSettlement(projectId, chapterId, draft);
+    if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
     setSaving(false);
     if (result.kind === 'ok') {
       setEffective(result.settlement);

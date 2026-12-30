@@ -24,6 +24,7 @@ from ...story_blueprint_rules import BlueprintCursorStale, BlueprintValidationEr
 from ...story_chapter_workflow import BUDGET_BYTES, ChapterWorkflowService, ChapterWorkflowNotFound
 from ...story_continuity_service import ChapterSettlementService, SettlementError
 from ...story_seam_review import SeamReviewError, get_latest_seam_review, run_seam_review
+from ...story_blind_reader import BlindReaderError, get_latest_blind_reader, run_blind_reader_review
 from ...utils import get_note_content
 from ...author_chapter_status import change_author_chapter_status
 from ...story_material_operations import get_operation
@@ -736,6 +737,49 @@ async def save_story_chapter_author_settlement(
         raise story_http_error(exc) from exc
 
 
+@api_router.post("/story/chapters/{chapter_id}/settlement/propose-canon", tags=["Story"])
+async def propose_story_chapter_settlement_canon(
+    chapter_id: str,
+    data: dict | None = None,
+    project_id: str | None = None,
+):
+    """Stage a reviewable canon proposal from a fresh settlement; never commits canon."""
+    try:
+        payload = data if isinstance(data, dict) else {}
+        raw_settlement_id = payload.get("settlement_id")
+        settlement_id = (
+            str(raw_settlement_id).strip() if isinstance(raw_settlement_id, str) and raw_settlement_id.strip() else None
+        )
+        context = get_project_context(project_id)
+        notes_dir = get_project_notes_dir(project_id, create=False)
+        service = ChapterSettlementService(context.story_store, notes_root=notes_dir)
+        result = await asyncio.to_thread(
+            service.propose_canon_updates_from_settlement,
+            chapter_id,
+            settlement_id=settlement_id,
+        )
+        proposal = result.get("proposal")
+        proposal_id = proposal.get("proposal_id") if isinstance(proposal, dict) else None
+        link = (
+            f"yanxu://version/proposals?proposal={proposal_id}"
+            if proposal_id
+            else None
+        )
+        return {
+            "project_id": context.story_store.project_id,
+            "chapter_id": chapter_id,
+            **result,
+            **({"link": link} if link else {}),
+        }
+    except SettlementError as exc:
+        raise HTTPException(
+            status_code=exc.http_status,
+            detail={"code": exc.code, "message": exc.message, "settlement": exc.record},
+        ) from exc
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
 @api_router.post("/story/chapters/{chapter_id}/seam-review", tags=["Story"])
 async def run_story_chapter_seam_review(
     chapter_id: str,
@@ -762,6 +806,65 @@ async def run_story_chapter_seam_review(
             status_code=exc.http_status,
             detail={"code": exc.code, "message": exc.message},
         ) from exc
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/chapters/{chapter_id}/blind-reader", tags=["Story"])
+async def run_story_chapter_blind_reader(
+    chapter_id: str,
+    data: dict | None = None,
+    project_id: str | None = None,
+):
+    """Run a 5-channel blind-reader review over strictly reader-scoped prose."""
+    try:
+        payload = data if isinstance(data, dict) else {}
+        persona = payload.get("persona", "general_first_reader")
+        custom_note = payload.get("custom_persona_note")
+        window_chapters = payload.get("window_chapters", 3)
+        context = get_project_context(project_id)
+        notes_dir = get_project_notes_dir(project_id, create=False)
+        result = await asyncio.to_thread(
+            run_blind_reader_review,
+            context.story_store,
+            notes_dir,
+            chapter_id=chapter_id,
+            persona=persona,
+            custom_persona_note=custom_note,
+            window_chapters=window_chapters,
+        )
+        return {"project_id": context.story_store.project_id, **result}
+    except BlindReaderError as exc:
+        raise HTTPException(
+            status_code=exc.http_status,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/chapters/{chapter_id}/blind-reader/latest", tags=["Story"])
+async def get_latest_story_chapter_blind_reader(
+    chapter_id: str,
+    project_id: str | None = None,
+):
+    """Return the latest persisted blind-reader audit for a chapter (null if never run)."""
+    try:
+        context = get_project_context(project_id)
+        if context.story_store.get_chapter(chapter_id) is None:
+            raise HTTPException(status_code=404, detail="chapter not found")
+        notes_dir = get_project_notes_dir(project_id, create=False)
+        blind_reader = await asyncio.to_thread(
+            get_latest_blind_reader,
+            context.story_store,
+            notes_dir,
+            chapter_id=chapter_id,
+        )
+        return {
+            "project_id": context.story_store.project_id,
+            "chapter_id": chapter_id,
+            "blind_reader": blind_reader,
+        }
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 

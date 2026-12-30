@@ -57,6 +57,18 @@ from .story_timeline_rules import (
 )
 
 
+DRAFTING_CADENCE_MODES = ("single_polish", "continuous_draft")
+
+
+def _normalize_drafting_cadence_mode(raw: Any, *, strict: bool = False) -> str:
+    value = str(raw if raw is not None else "single_polish").strip()
+    if value not in DRAFTING_CADENCE_MODES:
+        if strict:
+            raise StoryStateError("invalid_drafting_cadence_mode: unsupported drafting cadence mode")
+        return "single_polish"
+    return value
+
+
 def _normalize_publication(raw: Any) -> dict[str, str]:
     parsed: Any = raw
     if isinstance(raw, str):
@@ -96,6 +108,9 @@ def get_project(store: Any, *, create_if_missing: bool=True) -> dict[str, Any]:
                 raise StoryStateError(f"project not found: {store.project_id}")
         project = dict(row)
         project["publication"] = _normalize_publication(project.pop("publication_json", "{}"))
+        project["drafting_cadence_mode"] = _normalize_drafting_cadence_mode(
+            project.get("drafting_cadence_mode", "single_polish")
+        )
         # Creative freshness controls guidance, not the author's story content.
         project.pop("creation_guide_fresh", None)
         return project
@@ -214,6 +229,7 @@ def update_project(
     name: str | None=None,
     description: str | None=None,
     publication: Mapping[str, Any] | None=None,
+    drafting_cadence_mode: str | None=None,
 ) -> dict[str, Any]:
         current = store.get_project(create_if_missing=False)
         values: dict[str, Any] = {}
@@ -221,6 +237,10 @@ def update_project(
             values["name"] = store._required_text(name, "name")
         if description is not None:
             values["description"] = str(description).strip()
+        if drafting_cadence_mode is not None:
+            values["drafting_cadence_mode"] = _normalize_drafting_cadence_mode(
+                drafting_cadence_mode, strict=True
+            )
         if publication is not None:
             existing_pub = _normalize_publication(current.get("publication"))
             merged_pub = {**existing_pub, **{k: v for k, v in dict(publication).items() if k in existing_pub and v is not None}}

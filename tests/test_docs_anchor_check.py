@@ -608,9 +608,9 @@ def test_the_record_entry_itself_is_inside_the_scanned_corpus():
     写错的行号引用，是那趟"显式把它当参数传进去"才抓到的）。
     入口不在尺子范围内，等于新写的每条引用都免检。
     """
-    assert "docs/DEVELOPMENT.md" in CHECKER.DEFAULT_DOCS, "唯一记录入口被锚点门漏掉了"
-    # 追加必须在**表尾**：本文件按位置取 DEFAULT_DOCS[2] 的那条用例不能被我换掉语料
-    assert CHECKER.DEFAULT_DOCS[-1] == "docs/DEVELOPMENT.md"
+    # 2026-12-30：0.6.4a3 的净室文档与实施进度追加在表尾，`docs/DEVELOPMENT.md` 不再一定是最后一项。
+    assert "docs/DEVELOPMENT.md" in CHECKER.DEFAULT_DOCS
+    assert CHECKER.DEFAULT_DOCS[2] == "docs/implementation/v0.6.0-p01-host-audit.md"
 
 
 def test_a_bare_local_python_file_is_still_verified_without_the_upstream_tree(tmp_path, monkeypatch):

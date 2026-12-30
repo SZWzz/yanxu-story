@@ -14,6 +14,7 @@ def test_discovery_and_observability_routes_live_in_main_independent_router():
         "/plugins",
         "/plugins/inspect",
         "/plugins/install",
+        "/plugins/knowledge/search",
         "/plugins/market",
         "/plugins/market/install",
         "/plugins/{plugin_name}/settings",

@@ -1,0 +1,19 @@
+genre-short-commercial — Yanxu Story official example genre pack #2
+==================================================================
+
+This package's structural short-fiction production workflow (topic comparison,
+opening-hook scoring, post-publish review loop) was informed by the MIT-licensed
+repository:
+
+  LanyXiaosheng/bookflow-skill
+  https://github.com/LanyXiaosheng/bookflow-skill
+  Copyright (c) 2026 LanyXiaosheng
+  Pinned baseline: eb56fb5c66ace4e0dd98027291c6912a2062c079
+
+The full MIT license text from that repository is preserved verbatim in the
+LICENSE file next to this NOTICE.
+
+All skill instructions, knowledge entries, manifest templates, and any other
+content in this package are original text written for Yanxu Story's schema-3
+declarative plugin format. No third-party prompt text, rule numbering, sample
+prose, or scripts were copied.

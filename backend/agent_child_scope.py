@@ -111,7 +111,7 @@ def build_scope_fact(
         if key == "chapter_id" and _text(chapter_id):
             value = chapter_id
         fact[key] = _text(value)
-    if fact["scope"] not in {"pov", "author", "project"}:
+    if fact["scope"] not in {"pov", "author", "project", "reader"}:
         fact["scope"] = "pov"
     fact["fingerprint"] = scope_fingerprint(fact)
     return fact
@@ -129,7 +129,7 @@ def verify_scope_fact(raw: Any) -> dict[str, Any] | None:
         return None
     if any(not isinstance(fact.get(key), str) for key in CHILD_SCOPE_FACT_FIELDS):
         return None
-    if fact.get("scope") not in {"pov", "author", "project"}:
+    if fact.get("scope") not in {"pov", "author", "project", "reader"}:
         return None
     if not _text(fact.get("fingerprint")):
         return None
@@ -189,6 +189,104 @@ class ChildMaterialScope:
         两处读同一份结论，不在客户端做第二套过滤。拒绝时回的是一份**不带正文/名称**的答复。
         """
 
+        if self.scope == "reader":
+            # 盲读作用域的 fail-closed 隔离墙：拒绝理由里绝不夹带标题、实体名或正文。
+            reader_position_id = _text(self.fact.get("reader_position_id"))
+            if not reader_position_id:
+                return {
+                    "allowed": False,
+                    "reason": "reader_position_required",
+                    "epistemic": "",
+                    "believed_content": "",
+                }
+            if self._record_type(ref) != "chapter":
+                return {
+                    "allowed": False,
+                    "reason": "reader_scope_chapter_only",
+                    "epistemic": "",
+                    "believed_content": "",
+                }
+            reader_position = self.store.get_position(reader_position_id)
+            if reader_position is None or reader_position.get("ordinal") is None:
+                return {
+                    "allowed": False,
+                    "reason": "reader_position_required",
+                    "epistemic": "",
+                    "believed_content": "",
+                }
+            chapter = self.store.get_chapter(str(ref))
+            if chapter is None:
+                return {
+                    "allowed": False,
+                    "reason": "reader_scope_chapter_only",
+                    "epistemic": "",
+                    "believed_content": "",
+                }
+            chapter_position = self._chapter_position(chapter)
+            if chapter_position is None:
+                return {
+                    "allowed": False,
+                    "reason": "reader_scope_future_chapter",
+                    "epistemic": "",
+                    "believed_content": "",
+                }
+            if chapter_position.get("synthetic_sequence"):
+                reader_chapter_id = _text(reader_position.get("chapter_id"))
+                if not reader_chapter_id:
+                    return {
+                        "allowed": False,
+                        "reason": "reader_scope_future_chapter",
+                        "epistemic": "",
+                        "believed_content": "",
+                    }
+                seq_ids = [str(row.get("id") or "") for row in self.store.chapter_sequence()]
+                target_id = str(chapter.get("id") or "")
+                if reader_chapter_id not in seq_ids or target_id not in seq_ids:
+                    return {
+                        "allowed": False,
+                        "reason": "reader_scope_future_chapter",
+                        "epistemic": "",
+                        "believed_content": "",
+                    }
+                if seq_ids.index(target_id) <= seq_ids.index(reader_chapter_id):
+                    return {
+                        "allowed": True,
+                        "reason": "",
+                        "epistemic": "canon",
+                        "believed_content": "",
+                        "record_type": "chapter",
+                    }
+                return {
+                    "allowed": False,
+                    "reason": "reader_scope_future_chapter",
+                    "epistemic": "",
+                    "believed_content": "",
+                }
+            try:
+                chapter_ordinal = float(chapter_position.get("ordinal"))
+                reader_ordinal = float(reader_position["ordinal"])
+            except (TypeError, ValueError):
+                return {
+                    "allowed": False,
+                    "reason": "reader_scope_future_chapter",
+                    "epistemic": "",
+                    "believed_content": "",
+                }
+            if chapter_ordinal <= reader_ordinal:
+                return {
+                    "allowed": True,
+                    "reason": "",
+                    "epistemic": "canon",
+                    "believed_content": "",
+                    "record_type": "chapter",
+                }
+            return {
+                "allowed": False,
+                "reason": "reader_scope_future_chapter",
+                "epistemic": "",
+                "believed_content": "",
+            }
+
         if self.scope == "pov" and not self.viewer_entity_id:
             # 认不出视角人物时不能把缺值解释成作者/全知范围（`tool_scope` 的 pov_viewer_required
             # 同一条纪律）：不给任何资料，也不给“拒绝理由里夹带内容”的机会。
@@ -207,6 +305,47 @@ class ChildMaterialScope:
         except StoryStateError:
             return {"allowed": False, "reason": CHILD_SCOPE_REFUSED, "epistemic": "", "believed_content": ""}
         return {**decided, "record_type": record_type}
+
+    def _chapter_position(self, chapter: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        chapter_id = str(chapter.get("id") or "")
+        candidates = [
+            position
+            for position in self.store.list_positions()
+            if str(position.get("chapter_id") or "") == chapter_id
+        ]
+        if candidates:
+            return min(
+                candidates,
+                key=lambda item: (
+                    item.get("ordinal") is None,
+                    float(item["ordinal"]) if item.get("ordinal") is not None else float("inf"),
+                    str(item.get("id") or ""),
+                ),
+            )
+        # Fallback without an explicit position: chapter manuscript order.
+        for index, row in enumerate(self.store.chapter_sequence()):
+            if str(row.get("id") or "") == chapter_id:
+                return {
+                    "id": f"sequence:{chapter_id}",
+                    "ordinal": index + 1.0,
+                    "synthetic_sequence": True,
+                }
+        return None
+
+    def reader_chapter_text(self, chapter_id: Any, *, notes_root: Any) -> str | None:
+        """Return sanitized reader-facing chapter prose, or ``None`` when not allowed."""
+
+        decision = self.decision(chapter_id)
+        if not decision.get("allowed"):
+            return None
+        from .story_prose_sanitizer import sanitize_prose_for_reader
+        from .utils import get_note_content
+
+        chapter = self.store.get_chapter(str(chapter_id))
+        if chapter is None:
+            return None
+        raw = get_note_content(str(notes_root), str(chapter.get("note_path") or "")) or ""
+        return sanitize_prose_for_reader(raw).clean_text
 
     def verdict(self, ref: Any) -> str:
         """`""` = 可给；否则是一条**不带正文/名称**的拒绝理由。"""

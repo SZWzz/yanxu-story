@@ -3,6 +3,7 @@ import { Label, SearchField } from '@heroui/react';
 import { List, NavArrowRight, Page, Plus, Search } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
+import { parseAppLink } from '../../domain/appLinks';
 import { cn } from '../../lib/utils';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
@@ -13,6 +14,8 @@ import { BlueprintEditor } from './BlueprintEditor';
 import { ChapterStatusAction } from '../chapters/ChapterStatusAction';
 import { ChapterSettlementPanel } from './ChapterSettlementPanel';
 import { ChapterSeamReviewPanel } from './ChapterSeamReviewPanel';
+import { ChapterBlindReaderPanel } from './ChapterBlindReaderPanel';
+import { ChapterWorkflowDigestBar } from './ChapterWorkflowDigestBar';
 import { ChapterWorkflowPanel } from './ChapterWorkflowPanel';
 import { ChapterReviewBody } from '../agent/ChapterReviewReport';
 import { WorkflowSourceSelection } from './WorkflowSourceSelection';
@@ -72,8 +75,12 @@ export function BlueprintWorkspace({
   onOpenDocument: (path: string) => void;
   /** 引用与故事线跳到**既有**管理面（对话/故事资料/图谱/推演剧场），蓝图不另起一套。 */
   onOpenStory?: (section: 'task' | 'story' | 'graph' | 'stage') => void;
-  /** 打开版本管理（用于跳转审阅分支蓝图提案）。 */
-  onOpenVersion?: () => void;
+  /** 打开版本管理（用于跳转审阅分支蓝图或正典提案）。 */
+  onOpenVersion?: (
+    tab?: 'proposals' | 'canon' | 'prose' | 'blueprint',
+    proposalsView?: 'proposals' | 'workflows',
+    proposalId?: string | null,
+  ) => void;
   /** 停靠在右侧 Dock 时隐藏页面自己的标题，避免与 Dock 标签重复。 */
   docked?: boolean;
 }) {
@@ -128,6 +135,23 @@ export function BlueprintWorkspace({
   const [prefillNotice, setPrefillNotice] = useState<string | null>(null);
   const [pendingBranchProposalCount, setPendingBranchProposalCount] = useState(0);
   const [proposalCheckNonce, setProposalCheckNonce] = useState(0);
+  const [workflowSyncVersion, setWorkflowSyncVersion] = useState(0);
+  const bumpWorkflowSync = useCallback(() => {
+    setWorkflowSyncVersion((value) => value + 1);
+  }, []);
+  const handleSettlementChanged = useCallback(() => {
+    refreshBlueprint();
+    bumpWorkflowSync();
+  }, [refreshBlueprint, bumpWorkflowSync]);
+  const handleOpenProposalLink = useCallback((link: string) => {
+    if (!onOpenVersion) return;
+    const target = parseAppLink(link);
+    if (target?.kind === 'version-proposals') {
+      onOpenVersion('proposals', 'proposals', target.proposalId ?? null);
+      return;
+    }
+    onOpenVersion('proposals', 'proposals');
+  }, [onOpenVersion]);
   const deleteOpener = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -468,7 +492,7 @@ export function BlueprintWorkspace({
             >
               <span>已有待审阅的分支蓝图提案（{pendingBranchProposalCount} 条），前往审阅采用。</span>
               {onOpenVersion ? (
-                <Button size="xs" variant="secondary" onClick={onOpenVersion}>
+                <Button size="xs" variant="secondary" onClick={() => onOpenVersion('proposals', 'proposals')}>
                   前往提案收件箱
                 </Button>
               ) : (
@@ -534,6 +558,8 @@ export function BlueprintWorkspace({
             chapters={chapters.map((row) => ({ id: row.chapter_id, title: row.title }))}
             actors={actors}
             onOpenStory={onOpenStory}
+            onOpenProposalLink={onOpenVersion ? handleOpenProposalLink : undefined}
+            settlementRefreshToken={workflowSyncVersion}
             presentation={{
               heading,
               alignment: <span className={`rounded-chip bg-field px-2 py-1 text-meta ${alignmentClass(current.alignment)}`}>{ALIGNMENT_WORDS[current.alignment]}</span>,
@@ -586,6 +612,15 @@ export function BlueprintWorkspace({
             )
           ) : null}
           {activeTab === 'workflow' ? (
+            <>
+              <ChapterWorkflowDigestBar
+                projectId={projectId}
+                refreshToken={workflowSyncVersion}
+                onSettled={handleSettlementChanged}
+              />
+            </>
+          ) : null}
+          {activeTab === 'workflow' ? (
             chapterId ? (
               <>
                 <WorkflowSourceSelection
@@ -604,11 +639,18 @@ export function BlueprintWorkspace({
                 <ChapterSettlementPanel
                   projectId={projectId}
                   chapterId={chapterId}
-                  onSettled={refreshBlueprint}
+                  refreshToken={workflowSyncVersion}
+                  onSettled={handleSettlementChanged}
                 />
                 <ChapterSeamReviewPanel
                   projectId={projectId}
                   chapterId={chapterId}
+                  onAuditChanged={bumpWorkflowSync}
+                />
+                <ChapterBlindReaderPanel
+                  projectId={projectId}
+                  chapterId={chapterId}
+                  onAuditChanged={bumpWorkflowSync}
                 />
                 <ChapterWorkflowPanel
                   projectId={projectId}

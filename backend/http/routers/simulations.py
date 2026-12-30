@@ -1600,9 +1600,10 @@ def list_agent_private_skills(project_id: str, agent_id: str) -> dict[str, Any]:
 
 def _list_catalog_skills_for_env(env: AgentEnvironment) -> list[dict[str, Any]]:
     from ...agent_skills import SkillRuntime
+    from ...plugin_host import plugin_skill_mounts
 
     try:
-        catalog = SkillRuntime(env.vault_root).list_skills()
+        catalog = SkillRuntime(env.vault_root, plugin_skills=plugin_skill_mounts()).list_skills()
         rows = catalog.get("skills") if isinstance(catalog, Mapping) else []
         return [dict(item) for item in rows if isinstance(item, Mapping)]
     except Exception:
@@ -1713,10 +1714,11 @@ def install_agent_private_skill_from_catalog(
     skill_name: str,
 ) -> dict[str, Any]:
     from ...agent_skills import SkillError, SkillRuntime
+    from ...plugin_host import plugin_skill_mounts
 
     env = _env_for_agent(project_id, agent_id)
     try:
-        runtime = SkillRuntime(env.vault_root)
+        runtime = SkillRuntime(env.vault_root, plugin_skills=plugin_skill_mounts())
         record = runtime._find_record(skill_name, require_available_tools=False)
         installed = env.install_private_skill_copy(record.name, record.directory)
     except (SkillError, ValueError) as exc:

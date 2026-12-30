@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
+import { storyEntityKindLabel } from '../story/storyLabels';
 import { PluginSettingsForm } from './PluginSettingsForm';
 import { fetchMarketplace, installMarketplacePlugin, marketSummary, marketVersion, type MarketPlugin } from '../../services/marketplace';
 import {
@@ -41,6 +42,11 @@ function permissionLabel(permission: string): string {
   return PERMISSION_LABELS[permission] ?? permission;
 }
 
+function materialBaseKindLabel(baseKind: string): string {
+  if (baseKind === 'generic') return '通用资料';
+  return storyEntityKindLabel(baseKind);
+}
+
 function failureText(detail: string): string {
   if (detail === 'network') return '本地服务没有响应，插件状态暂时读不到。';
   return detail.startsWith('http_') ? `插件列表读取失败（${detail}）。` : detail;
@@ -58,6 +64,7 @@ export function PluginsSettingsPanel() {
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [review, setReview] = useState<{ file: File; inspection: PluginInspection } | null>(null);
+  const [inspecting, setInspecting] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [uninstallFor, setUninstallFor] = useState<string | null>(null);
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
@@ -66,6 +73,16 @@ export function PluginsSettingsPanel() {
   const [marketReview, setMarketReview] = useState<MarketPlugin | null>(null);
   const [marketInstalling, setMarketInstalling] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const inspectRequestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      inspectRequestIdRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -188,9 +205,14 @@ export function PluginsSettingsPanel() {
 
   const chooseFile = async (file: File | null) => {
     if (!file) return;
+    const requestId = inspectRequestIdRef.current + 1;
+    inspectRequestIdRef.current = requestId;
+    setInspecting(true);
     setNotice(null);
     setReview(null);
     const result = await inspectPlugin(file);
+    if (!mountedRef.current || inspectRequestIdRef.current !== requestId) return;
+    setInspecting(false);
     if (result.kind === 'ok') {
       setReview({ file, inspection: result.inspection });
       return;
@@ -276,10 +298,10 @@ export function PluginsSettingsPanel() {
           <Button
             size="sm"
             variant="accent"
-            disabled={state.kind === 'ready' && !state.sandboxAvailable}
+            disabled={inspecting}
             onClick={() => fileInput.current?.click()}
           >
-            安装插件
+            {inspecting ? '正在校验插件包…' : '安装插件'}
           </Button>
           <Button
             size="sm"
@@ -298,7 +320,7 @@ export function PluginsSettingsPanel() {
           data-testid="plugin-sandbox-unavailable-banner"
           className="rounded-card border border-orange/40 bg-orange-tint px-4 py-3 text-ui text-orange"
         >
-          {state.sandboxUnavailableReason || '当前平台缺少插件隔离沙盒，已禁用插件安装与启用。'}
+          {state.sandboxUnavailableReason || '当前平台缺少 Python 插件隔离沙盒；Python 插件暂不可安装或启用，纯声明式插件可即装即用。'}
         </p>
       ) : null}
 
@@ -360,7 +382,16 @@ export function PluginsSettingsPanel() {
 
       {notice ? <p role="status" className="text-ui text-ink-2">{notice}</p> : null}
 
-      {review ? (
+      {inspecting ? (
+        <p role="status" data-testid="plugin-inspecting" className="text-ui text-ink-2">
+          正在读取并校验插件包…
+        </p>
+      ) : null}
+
+      {review ? (() => {
+        const isDeclarativeReview = review.inspection.manifest.runtime === 'declarative';
+        const reviewBlockedBySandbox = state.kind === 'ready' && !state.sandboxAvailable && !isDeclarativeReview;
+        return (
         <section
           role="region"
           aria-label="安装插件确认"
@@ -405,8 +436,64 @@ export function PluginsSettingsPanel() {
               </dd>
             </div>
           </dl>
+          {isDeclarativeReview ? (
+            <p className="text-meta text-ink-3">纯声明式插件：不启动 Python 进程，所有平台即装即用。</p>
+          ) : reviewBlockedBySandbox ? (
+            <p
+              role="alert"
+              data-testid="plugin-python-sandbox-block"
+              className="rounded-control border border-orange/40 bg-orange-tint px-3 py-2 text-meta text-orange"
+            >
+              该插件包含 Python 运行时，需要操作系统隔离沙盒才能安装与启用。当前平台缺少可用沙盒，仅纯声明式插件可即装即用。
+            </p>
+          ) : null}
+          {review.inspection.manifest.mountedSkills?.length ? (
+            <div>
+              <p className="text-meta text-ink-3">挂载技能（只读）</p>
+              <ul className="mt-1 space-y-1 text-ui text-ink-2" data-testid="plugin-review-skills">
+                {review.inspection.manifest.mountedSkills.map((item) => (
+                  <li key={item.path}>{item.title || item.name} · <span className="font-mono text-meta">{item.path}</span></li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {review.inspection.manifest.mountedKnowledge?.length ? (
+            <div>
+              <p className="text-meta text-ink-3">只读知识库</p>
+              <ul className="mt-1 space-y-1 text-ui text-ink-2" data-testid="plugin-review-knowledge">
+                {review.inspection.manifest.mountedKnowledge.map((item) => (
+                  <li key={item.path}>{item.title || item.name} · <span className="font-mono text-meta">{item.path}</span></li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {review.inspection.manifest.materialTypes?.length ? (
+            <div>
+              <p className="text-meta text-ink-3">资料类型模板</p>
+              <ul className="mt-1 space-y-1 text-ui text-ink-2" data-testid="plugin-review-material-types">
+                {review.inspection.manifest.materialTypes.map((item) => (
+                  <li key={item.key}>{item.label}（{materialBaseKindLabel(item.base_kind)}，{item.fields.length} 个字段）</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {review.inspection.manifest.blueprintFields?.length ? (
+            <div>
+              <p className="text-meta text-ink-3">章节蓝图字段槽</p>
+              <ul className="mt-1 space-y-1 text-ui text-ink-2" data-testid="plugin-review-blueprint-fields">
+                {review.inspection.manifest.blueprintFields.map((item) => (
+                  <li key={item.key}>{item.label} · <span className="font-mono text-meta">{item.key}</span></li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="accent" disabled={installing} onClick={() => void confirmInstall()}>
+            <Button
+              size="sm"
+              variant="accent"
+              disabled={installing || reviewBlockedBySandbox}
+              onClick={() => void confirmInstall()}
+            >
               {installing ? '正在安装…' : review.inspection.trusted ? '安装' : '信任并安装'}
             </Button>
             <Button size="sm" variant="quiet" disabled={installing} onClick={() => setReview(null)}>
@@ -414,7 +501,8 @@ export function PluginsSettingsPanel() {
             </Button>
           </div>
         </section>
-      ) : null}
+        );
+      })() : null}
 
       {state.kind === 'loading' ? (
         <p role="status" className="text-ui text-ink-2">正在读取插件…</p>
@@ -439,6 +527,7 @@ export function PluginsSettingsPanel() {
           {state.plugins.map((plugin) => {
             const pending = pendingId === plugin.id;
             const failed = plugin.enabled && plugin.error;
+            const isDeclarative = plugin.runtime === 'declarative';
             // A plugin with its own settings page keeps its settings there,
             // below the page content, instead of duplicating them here.
             const hasSettingsPage = plugin.pages?.some((page) => page.nav === 'settings') ?? false;
@@ -474,7 +563,7 @@ export function PluginsSettingsPanel() {
                     <Button
                       size="sm"
                       variant={plugin.enabled ? 'secondary' : 'accent'}
-                      disabled={pending || pendingId !== null || (!plugin.enabled && !state.sandboxAvailable)}
+                      disabled={pending || pendingId !== null || (!plugin.enabled && !state.sandboxAvailable && !isDeclarative)}
                       aria-label={`${plugin.enabled ? '停用' : '启用'} ${plugin.name}`}
                       onClick={() => void switchPlugin(plugin)}
                     >

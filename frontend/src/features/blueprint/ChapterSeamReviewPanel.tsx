@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
@@ -25,9 +25,11 @@ function severityToneClass(severity: string): string {
 export function ChapterSeamReviewPanel({
   projectId,
   chapterId,
+  onAuditChanged,
 }: {
   projectId: string;
   chapterId: string;
+  onAuditChanged?: () => void;
 }) {
   const [review, setReview] = useState<ChapterSeamReviewResult | null>(null);
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'failed'>('loading');
@@ -36,11 +38,49 @@ export function ChapterSeamReviewPanel({
   const [reasonDrafts, setReasonDrafts] = useState<Record<string, string>>({});
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const scopeKey = `${projectId}:${chapterId}`;
+  const scopeKeyRef = useRef(scopeKey);
+  const mountedRef = useRef(true);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeKeyRef.current = scopeKey;
+    setReview(null);
+    setReasonDrafts({});
+    setWaivingId(null);
+    setRunning(false);
+    setNotice(null);
+    setErrorMessage(null);
+    setLoadState('loading');
+  }, [projectId, chapterId, scopeKey]);
+
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const targetScope = `${projectId}:${chapterId}`;
+    loadAbortRef.current?.abort();
+    const controller = signal ? null : new AbortController();
+    const effectiveSignal = signal ?? controller?.signal;
+    if (controller) loadAbortRef.current = controller;
     setLoadState('loading');
     setErrorMessage(null);
-    const result = await fetchLatestSeamReview(projectId, chapterId);
+    let result: Awaited<ReturnType<typeof fetchLatestSeamReview>>;
+    try {
+      result = await fetchLatestSeamReview(projectId, chapterId, effectiveSignal);
+    } catch (error) {
+      if ((error as Error)?.name === 'AbortError') return;
+      if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
+      setLoadState('failed');
+      setErrorMessage('接缝审稿读取失败，请检查服务是否在线。');
+      return;
+    }
+    if (!mountedRef.current || scopeKeyRef.current !== targetScope || effectiveSignal?.aborted) return;
     if (result.kind === 'ok') {
       setReview(result.value.seam_review);
       setLoadState('ready');
@@ -57,17 +97,21 @@ export function ChapterSeamReviewPanel({
   }, [projectId, chapterId]);
 
   useEffect(() => {
-    setNotice(null);
-    setReasonDrafts({});
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => {
+      controller.abort();
+    };
   }, [load]);
 
   const handleRun = async () => {
     if (running) return;
+    const targetScope = scopeKey;
     setRunning(true);
     setErrorMessage(null);
     setNotice(null);
     const result = await runChapterSeamReview(projectId, chapterId);
+    if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
     setRunning(false);
     if (result.kind === 'ok') {
       setReview(result.seamReview);
@@ -76,6 +120,7 @@ export function ChapterSeamReviewPanel({
           ? '接缝审稿完成，未发现需要处理的跳变。'
           : `接缝审稿完成，发现 ${result.seamReview.findings.length} 处待核对衔接点。`,
       );
+      onAuditChanged?.();
       return;
     }
     if (result.kind === 'unauthorized') {
@@ -88,11 +133,13 @@ export function ChapterSeamReviewPanel({
 
   const handleWaive = async (findingId: string) => {
     if (waivingId) return;
+    const targetScope = scopeKey;
     const reason = (reasonDrafts[findingId] ?? DEFAULT_WAIVER_REASON).trim() || DEFAULT_WAIVER_REASON;
     setWaivingId(findingId);
     setErrorMessage(null);
     setNotice(null);
     const result = await waiveSeamFinding(projectId, findingId, reason);
+    if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
     setWaivingId(null);
     if (result.kind === 'ok') {
       setReview((current) => {
@@ -119,6 +166,7 @@ export function ChapterSeamReviewPanel({
         };
       });
       setNotice('已将该发现标记为有意跳跃，当前章节修订下不再重复提醒。');
+      onAuditChanged?.();
       return;
     }
     if (result.kind === 'unauthorized') {

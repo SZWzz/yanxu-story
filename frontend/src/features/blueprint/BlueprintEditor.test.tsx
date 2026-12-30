@@ -6,6 +6,8 @@ vi.mock('./services', () => ({
   adoptBlueprintDraft: vi.fn(),
   fetchBlueprintOperation: vi.fn(),
   fetchChapterCognitionGaps: vi.fn(async () => ({ kind: 'failed', detail: 'skip' })),
+  fetchChapterSettlement: vi.fn(async () => ({ kind: 'ok', value: { effective_settlement: null } })),
+  proposeCanonFromSettlement: vi.fn(),
 }));
 
 import { adoptBlueprintDraft, fetchBlueprintOperation, saveBlueprintDraft } from './services';

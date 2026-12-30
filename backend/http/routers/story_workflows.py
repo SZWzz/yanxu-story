@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any, Mapping
+
 from fastapi import APIRouter, HTTPException, Request
 
 from ...ai import ProviderError
@@ -24,6 +26,7 @@ from ...story_jobs import DurableJobService, JobError
 from ...story_review import ReviewError, ReviewService
 from ...story_material_workflows import StoryMaterialWorkflowError, StoryMaterialWorkflowService
 from ...story_state import StoryStateError
+from ...story_continuity_service import ChapterSettlementService, SettlementError
 
 api_router = APIRouter()
 
@@ -130,12 +133,32 @@ async def update_story_material_workflow_batch(
 async def create_story_audit(data: dict, request: Request, project_id: str | None = None):
     try:
         await require_story_json_write_budget(request)
-        audit = get_story_review(project_id).create_audit(
+        review = get_story_review(project_id)
+        run_rules = bool(data.get("run_rules", True))
+        audit = review.create_audit(
             chapter_id=data.get("chapter_id", ""),
             chapter_revision_id=data.get("chapter_revision_id", ""),
-            run_rules=bool(data.get("run_rules", True)),
+            run_rules=run_rules,
             report=data.get("report"),
         )
+        finding_count = len(audit.get("findings", []))
+        if run_rules:
+            try:
+                from ...plugin_host import dispatch_chapter_audit_for_review
+                from ...plugin_chapter_audit import append_plugin_findings_to_audit
+
+                plugin_findings = dispatch_chapter_audit_for_review(
+                    project_id, str(audit["chapter_id"])
+                )
+                if plugin_findings:
+                    persisted = append_plugin_findings_to_audit(
+                        review, audit["id"], plugin_findings
+                    )
+                    finding_count += len(persisted)
+            except Exception:  # noqa: BLE001 - plugin audit must never block the core audit/save path
+                import logging
+
+                logging.getLogger("uvicorn.error").exception("plugin chapter audit failed; core audit kept")
         # The full immutable report remains available through GET. Creation only
         # returns the bounded receipt needed to open that report later.
         return {
@@ -145,7 +168,7 @@ async def create_story_audit(data: dict, request: Request, project_id: str | Non
             "status": audit["status"],
             "created_at": audit["created_at"],
             "updated_at": audit["updated_at"],
-            "finding_count": len(audit.get("findings", [])),
+            "finding_count": finding_count,
         }
     except (StoryStateError, ReviewError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
@@ -214,6 +237,154 @@ async def waive_story_finding(finding_id: str, data: dict, request: Request, pro
             scope=data.get("scope", "chapter"),
         )
         return check_story_json_response(waiver)
+    except (StoryStateError, ReviewError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+def _build_observation_digest(project_id: str | None = None) -> dict[str, Any]:
+    """Read-only aggregated observation checklist for one project (WP-10).
+
+    Counts only recent observations relevant to un-settled chapters and maps
+    them into pending categories. Never mutates canon, prose or proposals.
+    """
+    from ...document_store import trashed_document_paths
+
+    context = get_project_context(project_id)
+    store = context.story_store
+    notes_dir = get_project_notes_dir(project_id, create=False)
+    review = ReviewService(store, notes_root=notes_dir)
+    settlement_service = ChapterSettlementService(store, notes_root=notes_dir)
+
+    trashed = trashed_document_paths(store)
+    chapters = store.chapter_sequence()
+    pending_settlement_chapters: list[str] = []
+    for chapter in chapters:
+        chapter_id = str(chapter.get("id") or "")
+        if not chapter_id:
+            continue
+        if chapter.get("note_path") in trashed:
+            continue
+        body = settlement_service._read_body(chapter)
+        if body is not None and not body.strip():
+            continue
+        effective = settlement_service.get_effective_settlement(chapter_id)
+        if effective is None or effective.get("freshness", {}).get("state") != "fresh":
+            pending_settlement_chapters.append(chapter_id)
+
+    # Unwaived observations from the latest audit per chapter (seam/style/blind_reader).
+    unwaived_counts = {"seam": 0, "style": 0, "blind_reader": 0}
+    with store._connect() as connection:
+        waived_rows = connection.execute(
+            """
+            SELECT DISTINCT w.finding_id
+            FROM story_waivers w
+            JOIN story_findings f ON f.id = w.finding_id AND f.project_id = w.project_id
+            JOIN story_audits a ON a.id = w.audit_id AND a.project_id = w.project_id
+            WHERE w.project_id = ? AND w.input_fingerprint = a.input_fingerprint
+            """,
+            (store.project_id,),
+        ).fetchall()
+    waived_ids = {str(row["finding_id"]) for row in waived_rows}
+
+    seen_audit_chapter: dict[str, str] = {}
+    for audit in review.list_audits(limit=200):
+        chapter_id = str(audit.get("chapter_id") or "")
+        if not chapter_id and not audit.get("report"):
+            continue
+        manual = (audit.get("report") or {}).get("manual_report") or {}
+        kind = str(manual.get("kind") or "") if isinstance(manual, dict) else ""
+        freshness = audit.get("freshness") or {}
+        if freshness.get("state") != "fresh":
+            continue
+        report_mode = (audit.get("report") or {}).get("mode")
+        if report_mode != "server_rules" and not kind:
+            continue
+        # One latest observation audit per chapter+kind is enough for the digest.
+        key = f"{chapter_id}:{kind or 'deterministic'}"
+        if key in seen_audit_chapter:
+            continue
+        seen_audit_chapter[key] = str(audit.get("id") or "")
+        for finding in review.list_findings(audit_id=str(audit.get("id") or ""), status="active"):
+            if str(finding.get("id") or "") in waived_ids:
+                continue
+            source = finding.get("source") if isinstance(finding.get("source"), Mapping) else {}
+            source_kind = str(source.get("kind") or "")
+            rule_id = str(finding.get("rule_id") or "")
+            if kind == "blind_reader" or source_kind == "blind_reader" or rule_id.startswith("reader."):
+                unwaived_counts["blind_reader"] += 1
+            elif kind == "seam_review" or source_kind == "seam_review" or rule_id.startswith("seam."):
+                unwaived_counts["seam"] += 1
+            elif rule_id.startswith("style."):
+                unwaived_counts["style"] += 1
+
+    pending_proposals = [p for p in store.list_proposals(status="pending")]
+    pending_canon = [
+        p
+        for p in pending_proposals
+        if isinstance(p.get("payload"), Mapping) and (
+            str(p.get("kind") or "") in {"story_changeset"} or p.get("payload", {}).get("intent_category") == "candidate"
+        )
+    ]
+    project = store.get_project(create_if_missing=False)
+    cadence_mode = str(project.get("drafting_cadence_mode") or "single_polish")
+    return {
+        "project_id": store.project_id,
+        "drafting_cadence_mode": cadence_mode,
+        "pending_settlement_chapter_count": len(pending_settlement_chapters),
+        "pending_settlement_chapter_ids": pending_settlement_chapters,
+        "unwaived_observation_count": sum(unwaived_counts.values()),
+        "unwaived_observation_counts": unwaived_counts,
+        "pending_canon_proposal_count": len(pending_canon),
+        "blocking_review_prompt": cadence_mode != "continuous_draft",
+        "actions": ["run_settlements_batch"],
+        "generated_at": __import__("datetime").datetime.now(
+            __import__("datetime").timezone.utc
+        ).isoformat(timespec="microseconds"),
+    }
+
+
+@api_router.get("/story/workflows/observation-digest", tags=["Story"])
+async def get_story_observation_digest(project_id: str | None = None):
+    """Aggregate pending settlement / unwaived observation / pending proposal counts."""
+    import asyncio
+
+    try:
+        return check_story_json_response(await asyncio.to_thread(_build_observation_digest, project_id))
+    except (StoryStateError, ReviewError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/workflows/observation-digest/run-settlements", tags=["Story"])
+async def run_story_observation_digest_settlements(
+    data: dict | None = None,
+    project_id: str | None = None,
+    *,
+    request: Request,
+):
+    """One-click batch settlement trigger for the observation digest checklist."""
+    try:
+        await require_story_json_write_budget(request)
+        payload = data if isinstance(data, dict) else {}
+        raw_ids = payload.get("chapter_ids")
+        chapter_ids = (
+            [str(cid).strip() for cid in raw_ids if str(cid).strip()]
+            if isinstance(raw_ids, list) and raw_ids
+            else None
+        )
+        context = get_project_context(project_id)
+        notes_dir = get_project_notes_dir(project_id, create=True)
+        service = ChapterSettlementService(context.story_store, notes_root=notes_dir)
+        return await __import__("asyncio").to_thread(
+            service.run_settlements_batch,
+            chapter_ids=chapter_ids,
+            only_missing=bool(payload.get("only_missing", True)),
+            limit=payload.get("limit", 6),
+        )
+    except SettlementError as exc:
+        raise HTTPException(
+            status_code=exc.http_status,
+            detail={"code": exc.code, "message": exc.message, "settlement": exc.record},
+        ) from exc
     except (StoryStateError, ReviewError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
 

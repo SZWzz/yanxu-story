@@ -977,6 +977,34 @@ describe('settings page', () => {
     }));
   });
 
+  it('auto-saves drafting cadence mode independently of project name and rolls back on failure', async () => {
+    vi.mocked(fetchStoryProject).mockResolvedValueOnce({
+      kind: 'ok',
+      project: { ...project, name: '', draftingCadenceMode: 'single_polish' },
+    });
+    vi.mocked(saveStoryProject).mockResolvedValueOnce({
+      kind: 'ok',
+      settings: { ...project, name: '', draftingCadenceMode: 'continuous_draft' },
+    });
+    mount();
+    await openGroup('项目');
+    await screen.findByTestId('drafting-cadence-mode-row');
+
+    // Empty name disables basic-info Save, but cadence mode auto-saves immediately on toggle.
+    expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('tab', { name: '连续草稿模式' }));
+    await waitFor(() => expect(saveStoryProject).toHaveBeenCalledWith('alpha', {
+      draftingCadenceMode: 'continuous_draft',
+    }));
+    expect((await screen.findByTestId('cadence-save-notice')).textContent).toBe('已保存');
+
+    // Roll back on save error.
+    vi.mocked(saveStoryProject).mockResolvedValueOnce({ kind: 'failed', detail: 'boom' });
+    fireEvent.click(screen.getByRole('tab', { name: '逐章精修（默认）' }));
+    await waitFor(() => expect(screen.getByTestId('cadence-save-error').textContent).toContain('boom'));
+    expect(screen.getByRole('tab', { name: '连续草稿模式' }).getAttribute('aria-selected')).toBe('true');
+  });
+
   it('shows project overview counts and saves the book word target', async () => {
     vi.mocked(fetchStoryProject).mockResolvedValue({
       kind: 'ok',

@@ -17,7 +17,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from .story_material_type_rules import MaterialError
 
-MATERIAL_VALUE_TYPES: tuple[str, ...] = ("text", "long_text", "number", "choice", "reference")
+MATERIAL_VALUE_TYPES: tuple[str, ...] = ("text", "long_text", "number", "choice", "reference", "boolean")
 
 MATERIAL_FIELD_LABEL_MAX_CHARS = 80
 MATERIAL_FIELD_MAX_PER_PROJECT = 2000
@@ -37,7 +37,7 @@ _EXPONENT = re.compile(r"[eE]")
 _NON_DECIMAL = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
 
 FIELD_PATCH_KEYS: tuple[str, ...] = ("label", "config", "active", "sort_order", "value_type")
-CONFIG_KEYS: tuple[str, ...] = ("unit", "allowed_target_type_keys")
+CONFIG_KEYS: tuple[str, ...] = ("unit", "allowed_target_type_keys", "max_length")
 
 
 def utf8_size(payload: Any) -> int:
@@ -103,6 +103,13 @@ def clean_field_config(config: Mapping[str, Any] | None, *, value_type: str) -> 
                     status=400,
                 )
             cleaned["unit"] = text or None
+    if "max_length" in config:
+        if value_type != "text":
+            raise MaterialError("invalid", "max_length only applies to text fields", status=400)
+        raw_limit = config["max_length"]
+        if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or not 1 <= raw_limit <= 4000:
+            raise MaterialError("invalid", "max_length must be an integer between 1 and 4000", status=400)
+        cleaned["max_length"] = raw_limit
     if "allowed_target_type_keys" in config:
         if value_type != "reference":
             raise MaterialError(
@@ -175,8 +182,8 @@ def normalize_number(raw: Any) -> str:
     return format(value.normalize(), "f")
 
 
-def normalize_value(value_type: str, raw: Any) -> str | None:
-    """返回值：`None` 表示“清除这个值”（绑定保留），字符串表示要存下来的已校验值。"""
+def normalize_value(value_type: str, raw: Any) -> str | bool | None:
+    """返回值：`None` 表示“清除这个值”（绑定保留），其余表示存下来的已校验值。"""
 
     if value_type in {"text", "long_text"}:
         if raw is None:
@@ -197,6 +204,14 @@ def normalize_value(value_type: str, raw: Any) -> str | None:
         if raw is None:
             return None
         return normalize_number(raw)
+    if value_type == "boolean":
+        if raw is None:
+            return None
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, str) and raw.strip().lower() in {"true", "false"}:
+            return raw.strip().lower() == "true"
+        raise MaterialError("invalid", "boolean value must be a boolean", status=400)
     raise MaterialError(
         "invalid", f"{value_type} values are handled by the option/reference rules", status=400
     )

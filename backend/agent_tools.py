@@ -370,7 +370,9 @@ from .agent_tool_history import (
     search_agent_history as _search_agent_history,
 )
 from .agent_tool_continuity import (
+    _propose_canon_from_settlement,
     _read_chapter_settlement,
+    _run_blind_reader_review,
     _run_chapter_settlement,
     _run_chapter_seam_review,
 )
@@ -3985,6 +3987,8 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_read_chapter_settlement', _read_chapter_settlement),
         ('_run_chapter_settlement', _run_chapter_settlement),
         ('_run_chapter_seam_review', _run_chapter_seam_review),
+        ('_run_blind_reader_review', _run_blind_reader_review),
+        ('_propose_canon_from_settlement', _propose_canon_from_settlement),
         ('_read_story_time_model', _read_story_time_model),
         ('_read_material_state_at_position', _read_material_state_at_position),
         ('_query_story_state', _query_story_state),

@@ -88,6 +88,16 @@ def _validate_payoff_fields(
     return min_ch, max_ch, priority, kind
 
 
+def _validate_thread_metadata(metadata: Mapping[str, Any] | None) -> dict[str, Any]:
+    """WP-03: 可选布尔键 ``red_herring`` / ``significance_delayed``，只做类型校验。"""
+
+    normalized = dict(metadata or {})
+    for key in ("red_herring", "significance_delayed"):
+        if key in normalized and not isinstance(normalized.get(key), bool):
+            raise StoryStateError(f"{key} must be a boolean")
+    return normalized
+
+
 def create_thread(store: Any, *, title: str, summary: str='', status: str='open', entity_ids: Iterable[str] | None=None, chapter_ids: Iterable[str] | None=None, payoff_min_chapter: int | None=None, payoff_max_chapter: int | None=None, payoff_priority: str='normal', thread_kind: str='plot', revision_id: str | None=None, source_stamp: str | None=None, metadata: Mapping[str, Any] | None=None) -> dict[str, Any]:
         if revision_id is not None:
             raise StoryRevisionError(
@@ -102,6 +112,7 @@ def create_thread(store: Any, *, title: str, summary: str='', status: str='open'
             payoff_priority=payoff_priority,
             thread_kind=thread_kind,
         )
+        normalized_metadata = _validate_thread_metadata(metadata)
         entity_ids = store._normalize_entity_ids(entity_ids, "entity_id")
         chapter_ids = store._normalize_entity_ids(chapter_ids, "chapter_id")
         store._validate_chapter_ids(chapter_ids)
@@ -125,7 +136,7 @@ def create_thread(store: Any, *, title: str, summary: str='', status: str='open'
                     json.dumps(chapter_ids, ensure_ascii=False),
                     min_ch, max_ch, priority, kind,
                     revision_id, source_stamp,
-                    json.dumps(dict(metadata or {}), ensure_ascii=False), now, now,
+                    json.dumps(normalized_metadata, ensure_ascii=False), now, now,
                 ),
             )
         return store.get_thread(thread_id)  # type: ignore[return-value]
@@ -224,6 +235,7 @@ def update_thread(store: Any, thread_id: str, *, expected_revision_id: str | Non
             payoff_priority=merged["payoff_priority"],
             thread_kind=merged["thread_kind"],
         )
+        merged["metadata"] = _validate_thread_metadata(merged.get("metadata"))
         entity_ids = store._normalize_entity_ids(merged["entity_ids"], "entity_id")
         chapter_ids = store._normalize_entity_ids(merged["chapter_ids"], "chapter_id")
         store._validate_chapter_ids(chapter_ids)
@@ -388,10 +400,16 @@ def evaluate_thread_payoff_windows(
         min_ch = thread.get("payoff_min_chapter")
         max_ch = thread.get("payoff_max_chapter")
         status = str(thread.get("status") or "open")
+        metadata = thread.get("metadata")
+        metadata = metadata if isinstance(metadata, Mapping) else {}
+        is_red_herring = metadata.get("red_herring") is True
         bound_max = max_ch if max_ch is not None else min_ch
         overdue_by = 0
         if status in {"resolved", "archived"} or occurred_payoff > 0:
             urgency = "settled"
+        elif is_red_herring:
+            # WP-03：红鲱鱼即使超过 payoff_max_chapter 也不计入 overdue。
+            urgency = "on_track"
         elif bound_max is None:
             urgency = "unscheduled"
         elif resolved_order > 0 and resolved_order > bound_max:
@@ -418,6 +436,7 @@ def evaluate_thread_payoff_windows(
             "payoff_nodes_occurred": occurred_payoff,
             "payoff_nodes_planned": planned_payoff,
             "node_count": len(nodes),
+            "red_herring": is_red_herring,
         })
 
     return {
@@ -431,3 +450,54 @@ def evaluate_thread_payoff_windows(
         "unscheduled_count": counts["unscheduled"],
         "items": items,
     }
+
+
+def evaluate_thread_chronology_anomalies(store: Any) -> list[dict[str, Any]]:
+    """WP-03: 取每条 thread 带有效 position_id 的 plant/payoff 最小位次。
+
+    兑现位次早于最早埋设位次时产出 ``thread.payoff_before_plant`` finding（error）。
+    """
+
+    positions: dict[str, float] = {}
+    for position in store.list_positions():
+        try:
+            raw = position.get("ordinal")
+            if raw is None:
+                continue
+            positions[str(position.get("id") or "")] = float(raw)
+        except (TypeError, ValueError):
+            continue
+    findings: list[dict[str, Any]] = []
+    for thread in store.list_threads():
+        nodes = store.list_thread_nodes(thread["id"])
+        plant_ordinals = [
+            positions[str(node.get("position_id") or "")]
+            for node in nodes
+            if node.get("stage") == "plant" and str(node.get("position_id") or "") in positions
+        ]
+        payoff_ordinals = [
+            positions[str(node.get("position_id") or "")]
+            for node in nodes
+            if node.get("stage") == "payoff" and str(node.get("position_id") or "") in positions
+        ]
+        if not plant_ordinals or not payoff_ordinals:
+            continue
+        min_plant = min(plant_ordinals)
+        min_payoff = min(payoff_ordinals)
+        if min_payoff < min_plant:
+            findings.append(
+                {
+                    "rule_id": "thread.payoff_before_plant",
+                    "severity": "error",
+                    "message": (
+                        f"伏笔/线索【{thread.get('title')}】的兑现位次早于最早埋设位次，"
+                        "请检查节点时间顺序。"
+                    ),
+                    "source": {
+                        "thread_id": thread["id"],
+                        "min_plant_ordinal": min_plant,
+                        "min_payoff_ordinal": min_payoff,
+                    },
+                }
+            )
+    return findings

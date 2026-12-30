@@ -158,6 +158,7 @@ def apply_story_changeset(
     *,
     notes_root: str | Path | None = None,
     allow_file_backed: bool = False,
+    actor: str | None = None,
 ) -> dict[str, Any]:
     """Apply a whole ChangeSet atomically; Story Commit is created by ReviewService."""
 
@@ -236,6 +237,47 @@ def apply_story_changeset(
                     note=str(action.get("note", "")),
                 )
                 result = {"created_id": str(delta["id"])}
+            elif action_type == "record_fact":
+                predicate = str(action.get("predicate") or "fact").strip() or "fact"
+                raw_object_value = action.get("object_value")
+                object_value = (
+                    str(raw_object_value).strip() or None
+                    if raw_object_value is not None
+                    else None
+                )
+                raw_object_entity_id = action.get("object_entity_id")
+                object_entity_id = (
+                    str(raw_object_entity_id).strip() or None
+                    if raw_object_entity_id is not None
+                    else None
+                )
+                source_stamp = str(action.get("source_stamp") or "").strip() or None
+                notes = str(action.get("notes") or "").strip()
+                if str(actor or "").strip() == "continuity:settlement_resync":
+                    source_stamp = source_stamp or "continuity:settlement_resync"
+                    notes = notes or "来自章节结算同步提案；作者采用后写入。"
+                fact = store.create_fact(
+                    subject_entity_id=str(action["subject_entity_id"]),
+                    predicate=predicate,
+                    object_entity_id=object_entity_id,
+                    object_value=object_value,
+                    evidence=action.get("evidence", []),
+                    source="ai-proposal",
+                    confidence="probable",
+                    source_stamp=source_stamp,
+                    notes=notes,
+                )
+                result = {"created_id": str(fact["id"])}
+            elif action_type == "update_thread_status":
+                current = store.get_thread(str(action["thread_id"]))
+                if current is None:
+                    raise StoryEngineApplyError("validation_expired", "thread disappeared")
+                updated = store.update_thread(
+                    str(action["thread_id"]),
+                    expected_revision_id=str(current["revision_id"]),
+                    status=str(action["status"]).strip().lower(),
+                )
+                result = {"created_id": str(updated["id"])}
             else:
                 node = store.add_thread_node(
                     str(action["thread_id"]),

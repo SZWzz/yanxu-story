@@ -48,6 +48,8 @@ export function BlueprintEditor({
   chapters = [],
   actors = [],
   onOpenStory,
+  onOpenProposalLink,
+  settlementRefreshToken,
   onRefresh,
   presentation,
 }: {
@@ -56,6 +58,8 @@ export function BlueprintEditor({
   chapters?: readonly { id: string; title: string }[];
   actors?: readonly { id: string; name: string }[];
   onOpenStory?: (section: 'story' | 'graph') => void;
+  onOpenProposalLink?: (link: string) => void;
+  settlementRefreshToken?: number;
   /** 采用/冲突之后重读 current（采用版本真的变了才刷新界面）。 */
   onRefresh: () => void;
   /** 工作面把阅读内容与操作放在同一张卡；独立编辑器保持原来的嵌入方式。 */
@@ -442,6 +446,8 @@ export function BlueprintEditor({
               predecessorHandoff={current.predecessor_handoff}
               continuityStatus={current.continuity_status}
               disabled={buffer.inFlight}
+              settlementRefreshToken={settlementRefreshToken}
+              onOpenProposalLink={onOpenProposalLink}
               onChange={(next) => edit(identity, next as BlueprintContent)}
             />
           )}

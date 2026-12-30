@@ -32,7 +32,10 @@ def test_chapter_and_semantic_routes_live_in_a_main_independent_router():
         ("/story/chapters/{chapter_id}/settlement", ["GET"]),
         ("/story/chapters/{chapter_id}/settlement/run", ["POST"]),
         ("/story/chapters/{chapter_id}/settlement", ["PUT"]),
+        ("/story/chapters/{chapter_id}/settlement/propose-canon", ["POST"]),
         ("/story/chapters/{chapter_id}/seam-review", ["POST"]),
+        ("/story/chapters/{chapter_id}/blind-reader", ["POST"]),
+        ("/story/chapters/{chapter_id}/blind-reader/latest", ["GET"]),
         ("/story/chapters/{chapter_id}/seam-review/latest", ["GET"]),
         # B08：本章成果投影（只读，64 KiB）。
         ("/story/chapters/{chapter_id}/workflow", ["GET"]),

@@ -86,9 +86,38 @@ async def list_material_highlights(
         raise story_http_error(exc) from exc
 
 
+def _sync_plugin_material_types(project_id: str | None = None) -> None:
+    """Lazily register enabled plugins' declared material type templates into this project Vault."""
+    try:
+        from ...plugin_host import get_plugin_manager
+        from ...plugin_story_materials import register_plugin_material_types
+
+        manager = get_plugin_manager()
+        store = get_story_store(project_id)
+        for plugin in sorted(manager._plugins.values(), key=lambda row: row.manifest.id):
+            if not plugin.enabled or plugin.integrity_broken or plugin.error:
+                continue
+            specs = plugin.manifest.material_types
+            if not specs:
+                continue
+            try:
+                register_plugin_material_types(
+                    store, plugin.manifest.id, specs, notes_root=material_notes_root(project_id)
+                )
+            except Exception:  # noqa: BLE001 - catalog listing stays available if one plugin fails
+                import logging
+
+                logging.getLogger("uvicorn.error").exception(
+                    "plugin material types could not register: %s", plugin.manifest.id
+                )
+    except Exception:  # noqa: BLE001 - host manager may be absent in focused store tests
+        return
+
+
 @api_router.get("/story/materials/types", tags=["Story Materials"])
 async def list_material_types(project_id: str | None = None, include_inactive: bool = False):
     try:
+        _sync_plugin_material_types(project_id)
         return {"types": _type_service(project_id).list_types(include_inactive=include_inactive)}
     except StoryStateError as exc:
         raise story_http_error(exc) from exc

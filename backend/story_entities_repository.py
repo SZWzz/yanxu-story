@@ -26,6 +26,22 @@ from . import story_world_rule_ownership
 from . import story_entity_reference_repository
 
 
+LIFE_STATUSES = {"alive", "deceased", "unknown"}
+
+
+def _validate_entity_metadata(metadata: Mapping[str, Any] | None) -> dict[str, Any]:
+    """WP-02: 角色叙事生死只存 ``entities.metadata_json``，不进 ``entities.status``。"""
+
+    normalized = dict(metadata or {})
+    if "life_status" in normalized and normalized.get("life_status") not in LIFE_STATUSES:
+        raise StoryStateError("invalid_life_status")
+    for key in ("died_at_position_id", "died_in_chapter_id"):
+        value = normalized.get(key)
+        if value is not None and not isinstance(value, str):
+            raise StoryStateError(f"invalid_{key}")
+    return normalized
+
+
 def create_entity(store: Any, *, kind: str, name: str, summary: str='', aliases: Iterable[str] | None=None, status: str='active', metadata: Mapping[str, Any] | None=None, source_stamp: str | None=None) -> dict[str, Any]:
         kind = store._required_text(kind, "kind").lower()
         if kind not in ENTITY_KINDS:
@@ -40,6 +56,7 @@ def create_entity(store: Any, *, kind: str, name: str, summary: str='', aliases:
             )
         if status not in ENTITY_STATUSES:
             raise StoryStateError(f"unsupported entity status: {status}")
+        normalized_metadata = _validate_entity_metadata(metadata)
         normalized_aliases = [str(alias).strip() for alias in (aliases or []) if str(alias).strip()]
         entity_id = store._new_id("ent")
         now = _now()
@@ -60,7 +77,7 @@ def create_entity(store: Any, *, kind: str, name: str, summary: str='', aliases:
                         normalized_summary,
                         json.dumps(normalized_aliases, ensure_ascii=False),
                         status,
-                        json.dumps(dict(metadata or {}), ensure_ascii=False),
+                        json.dumps(normalized_metadata, ensure_ascii=False),
                         store._new_id("rev"),
                         source_stamp,
                         now,
@@ -221,7 +238,9 @@ def update_entity(store: Any, entity_id: str, *, expected_revision_id: str | Non
                     ensure_ascii=False,
                 )
             elif field == "metadata":
-                values["metadata_json"] = json.dumps(dict(value or {}), ensure_ascii=False)
+                values["metadata_json"] = json.dumps(
+                    _validate_entity_metadata(value), ensure_ascii=False
+                )
             elif field == "source_stamp":
                 values["source_stamp"] = value
         if "kind" in values and values["kind"] != current["kind"]:

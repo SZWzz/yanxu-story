@@ -14,6 +14,23 @@ vi.mock('./services', () => ({
   fetchLatestSeamReview: vi.fn(async () => ({ kind: 'ok', value: { seam_review: null } })),
   runChapterSeamReview: vi.fn(),
   waiveSeamFinding: vi.fn(),
+  fetchLatestBlindReader: vi.fn(async () => ({ kind: 'ok', value: { blind_reader: null } })),
+  runChapterBlindReader: vi.fn(),
+  fetchObservationDigest: vi.fn(async () => ({
+    kind: 'ok',
+    value: {
+      project_id: 'alpha',
+      drafting_cadence_mode: 'single_polish',
+      pending_settlement_chapter_count: 0,
+      pending_settlement_chapter_ids: [],
+      unwaived_observation_count: 0,
+      unwaived_observation_counts: { seam: 0, style: 0, blind_reader: 0 },
+      pending_canon_proposal_count: 0,
+      blocking_review_prompt: true,
+      actions: ['run_settlements_batch'],
+    },
+  })),
+  runObservationDigestSettlements: vi.fn(),
   rejectBlueprintProposal: vi.fn(),
   saveBlueprintDraft: vi.fn(),
   adoptBlueprintDraft: vi.fn(),
@@ -38,7 +55,14 @@ vi.mock('../../services/story', async () => ({
   fetchDraftCandidate: vi.fn(),
 }));
 
-import { fetchBlueprintChapters, fetchBlueprintCurrent, fetchBlueprintOutline } from './services';
+import {
+  fetchBlueprintChapters,
+  fetchBlueprintCurrent,
+  fetchBlueprintOutline,
+  fetchChapterSettlement,
+  fetchObservationDigest,
+  runChapterBlindReader,
+} from './services';
 import {
   createStoryChapter,
   fetchEntity,
@@ -755,5 +779,97 @@ describe('BlueprintWorkspace prefill feedback & workflow locators (W2C-T3)', () 
     } finally {
       fetchMock.mockRestore();
     }
+  });
+
+  it('refreshes digest bar and settlement panel when a sibling workflow panel changes audit state', async () => {
+    vi.mocked(fetchBlueprintChapters).mockResolvedValue({
+      kind: 'ok',
+      value: { items: [chapterRow()], next_cursor: null, has_more: false },
+    });
+    vi.mocked(fetchBlueprintCurrent).mockResolvedValue({
+      kind: 'ok',
+      value: {
+        ...bookCurrent('alpha', 'hash_ch', 'adopted'),
+        scope: { kind: 'chapter', chapter_id: 'ch_1' },
+        content: {
+          kind: 'chapter',
+          title: '第一章 起雾',
+          purpose: '开场',
+          goals: [],
+          direction: '',
+          outline: [],
+          scene_beats: [],
+          pov_entity_id: null,
+          participant_entity_ids: [],
+          thread_plans: [],
+          references: [],
+          author_notes: '',
+        },
+      } as unknown as BlueprintCurrent,
+    });
+    vi.mocked(runChapterBlindReader).mockResolvedValue({
+      kind: 'ok',
+      blindReader: {
+        audit_id: 'audit-b-1',
+        chapter_id: 'ch_1',
+        chapter_revision_id: 'rev-1',
+        persona: 'general_first_reader',
+        persona_label: '普通首读读者',
+        window_chapter_ids: ['ch_1'],
+        model: 'stub',
+        provider: 'openai',
+        summary: '同步测试摘要',
+        channels: {
+          transportation: [],
+          aesthetic: [],
+          social_simulation: [],
+          curiosity_prediction: [],
+          flow: [],
+        },
+        findings: [],
+        freshness: { state: 'fresh', reason: '' },
+      },
+    });
+    vi.mocked(fetchObservationDigest)
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        value: {
+          project_id: 'alpha',
+          drafting_cadence_mode: 'single_polish',
+          pending_settlement_chapter_count: 1,
+          pending_settlement_chapter_ids: ['ch_1'],
+          unwaived_observation_count: 0,
+          unwaived_observation_counts: { seam: 0, style: 0, blind_reader: 0 },
+          pending_canon_proposal_count: 0,
+          blocking_review_prompt: true,
+          actions: ['run_settlements_batch'],
+        },
+      })
+      .mockResolvedValue({
+        kind: 'ok',
+        value: {
+          project_id: 'alpha',
+          drafting_cadence_mode: 'single_polish',
+          pending_settlement_chapter_count: 1,
+          pending_settlement_chapter_ids: ['ch_1'],
+          unwaived_observation_count: 2,
+          unwaived_observation_counts: { seam: 0, style: 0, blind_reader: 2 },
+          pending_canon_proposal_count: 0,
+          blocking_review_prompt: true,
+          actions: ['run_settlements_batch'],
+        },
+      });
+    useBlueprintStore.setState({ projectId: 'alpha', scopeKey: 'chapter:ch_1' });
+
+    renderWorkspace();
+    fireEvent.click(await screen.findByRole('tab', { name: '工作流与审稿' }));
+    await waitFor(() => expect(screen.getByTestId('digest-unwaived-observations').textContent).toBe('0'));
+    const initialSettlementCalls = vi.mocked(fetchChapterSettlement).mock.calls.length;
+
+    fireEvent.click(screen.getByRole('button', { name: '运行盲读审稿' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('digest-unwaived-observations').textContent).toBe('2');
+      expect(vi.mocked(fetchChapterSettlement).mock.calls.length).toBeGreaterThan(initialSettlementCalls);
+    });
   });
 });

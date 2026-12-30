@@ -572,6 +572,64 @@ export async function saveAuthorSettlement(
   return { kind: 'failed', code: errorCode(result.payload), message: detailOf(result.payload) };
 }
 
+export async function proposeCanonFromSettlement(
+  projectId: string,
+  chapterId: string,
+  settlementId?: string,
+): Promise<
+  | { kind: 'ok'; proposal: { proposal_id: string; kind: string; status: string; message?: string } | null; unmatched_items: Array<{ kind: string; text: string; reason?: string; message?: string }>; message?: string; link?: string; settlement_id: string }
+  | { kind: 'failed'; code: string; message: string }
+  | { kind: 'unauthorized' }
+> {
+  let result: Transport;
+  try {
+    result = await send(
+      'POST',
+      chapterEndpoint(`/${encodeURIComponent(chapterId)}/settlement/propose-canon`, projectId),
+      settlementId ? { settlement_id: settlementId } : {},
+    );
+  } catch {
+    return { kind: 'failed', code: 'network_error', message: '网络请求失败，请检查服务是否在线。' };
+  }
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized'
+      ? { kind: 'unauthorized' }
+      : { kind: 'failed', code: 'network_error', message: result.detail || '网络请求失败。' };
+  }
+  if (result.response.status === 401 || result.response.status === 403) return { kind: 'unauthorized' };
+  if (result.response.ok) {
+    const body = (result.payload ?? {}) as {
+      proposal: { proposal_id: string; kind: string; status: string } | null;
+      unmatched_items?: Array<{ kind: string; text: string; reason?: string; message?: string }>;
+      message?: string;
+      link?: string;
+      settlement_id: string;
+    };
+    return {
+      kind: 'ok',
+      proposal: body.proposal ?? null,
+      unmatched_items: body.unmatched_items ?? [],
+      message: body.message,
+      link: body.link,
+      settlement_id: body.settlement_id,
+    };
+  }
+  const detail = (result.payload as { detail?: unknown } | null)?.detail;
+  if (detail && typeof detail === 'object') {
+    const typed = detail as { code?: unknown; message?: unknown };
+    return {
+      kind: 'failed',
+      code: typeof typed.code === 'string' ? typed.code : 'proposal_failed',
+      message: typeof typed.message === 'string' ? typed.message : `正典提案失败（HTTP ${result.response.status}）`,
+    };
+  }
+  return {
+    kind: 'failed',
+    code: 'proposal_failed',
+    message: typeof detail === 'string' && detail ? detail : `正典提案失败（HTTP ${result.response.status}）`,
+  };
+}
+
 export async function runBatchSettlements(
   projectId: string,
   options: { chapterIds?: string[]; onlyMissing?: boolean; limit?: number } = {},
@@ -687,4 +745,105 @@ export async function waiveSeamFinding(
     };
   }
   return { kind: 'failed', message: detailOf(result.payload) };
+}
+
+// --- 五通道盲读审稿（reader-sim） -------------------------------------------------
+
+export async function fetchLatestBlindReader(
+  projectId: string,
+  chapterId: string,
+  signal?: AbortSignal,
+): Promise<BlueprintResult<{ blind_reader: import('./types').ChapterBlindReaderResult | null }>> {
+  const url = chapterEndpoint(`/${encodeURIComponent(chapterId)}/blind-reader/latest`, projectId);
+  const result = await send('GET', url, undefined, signal);
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed', detail: result.detail };
+  }
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'refused', message: detailOf(result.payload) };
+  const payload = (result.payload ?? {}) as { blind_reader?: import('./types').ChapterBlindReaderResult | null };
+  return { kind: 'ok', value: { blind_reader: payload.blind_reader ?? null } };
+}
+
+export async function runChapterBlindReader(
+  projectId: string,
+  chapterId: string,
+  options: { persona?: string; customPersonaNote?: string; windowChapters?: number } = {},
+): Promise<
+  | { kind: 'ok'; blindReader: import('./types').ChapterBlindReaderResult }
+  | { kind: 'failed'; code: string; message: string }
+  | { kind: 'unauthorized' }
+> {
+  let result: Transport;
+  try {
+    result = await send(
+      'POST',
+      chapterEndpoint(`/${encodeURIComponent(chapterId)}/blind-reader`, projectId),
+      {
+        persona: options.persona ?? 'general_first_reader',
+        custom_persona_note: options.customPersonaNote ?? null,
+        window_chapters: options.windowChapters ?? 3,
+      },
+    );
+  } catch {
+    return { kind: 'failed', code: 'network_error', message: '网络请求失败，请检查服务是否在线。' };
+  }
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized'
+      ? { kind: 'unauthorized' }
+      : { kind: 'failed', code: 'network_error', message: result.detail || '网络请求失败。' };
+  }
+  if (result.response.status === 401 || result.response.status === 403) return { kind: 'unauthorized' };
+  if (result.response.ok) {
+    return { kind: 'ok', blindReader: result.payload as import('./types').ChapterBlindReaderResult };
+  }
+  const detail = (result.payload as { detail?: unknown } | null)?.detail;
+  if (detail && typeof detail === 'object') {
+    const typed = detail as { code?: unknown; message?: unknown };
+    return {
+      kind: 'failed',
+      code: typeof typed.code === 'string' ? typed.code : 'blind_reader_failed',
+      message: typeof typed.message === 'string' ? typed.message : `盲读审稿失败（HTTP ${result.response.status}）`,
+    };
+  }
+  return {
+    kind: 'failed',
+    code: 'blind_reader_failed',
+    message: typeof detail === 'string' && detail ? detail : `盲读审稿失败（HTTP ${result.response.status}）`,
+  };
+}
+
+// --- 连续草稿观察清单汇总（WP-10） ------------------------------------------------
+
+export async function fetchObservationDigest(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<BlueprintResult<import('./types').ObservationDigest>> {
+  const url = `/api/story/workflows/observation-digest?project_id=${encodeURIComponent(projectId)}`;
+  const result = await send('GET', url, undefined, signal);
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed', detail: result.detail };
+  }
+  if (!result.response.ok) return { kind: 'refused', message: detailOf(result.payload) };
+  return { kind: 'ok', value: result.payload as import('./types').ObservationDigest };
+}
+
+export async function runObservationDigestSettlements(
+  projectId: string,
+  options: { onlyMissing?: boolean; limit?: number } = {},
+): Promise<
+  | { kind: 'ok'; value: import('./types').BatchSettlementResponse }
+  | { kind: 'failed'; detail: string }
+  | { kind: 'unauthorized' }
+> {
+  const url = `/api/story/workflows/observation-digest/run-settlements?project_id=${encodeURIComponent(projectId)}`;
+  const result = await send('POST', url, {
+    only_missing: options.onlyMissing ?? true,
+    limit: options.limit ?? 6,
+  });
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed', detail: result.detail };
+  }
+  if (!result.response.ok) return { kind: 'failed', detail: detailOf(result.payload) };
+  return { kind: 'ok', value: result.payload as import('./types').BatchSettlementResponse };
 }

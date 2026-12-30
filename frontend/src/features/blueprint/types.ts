@@ -597,6 +597,11 @@ export interface BranchSandboxOption {
 
 export type BranchSandboxMode = 'auto' | 'model' | 'template';
 
+export interface BranchSandboxFreshness {
+  state: 'fresh' | 'stale' | string;
+  reason?: string;
+}
+
 export interface BranchSandboxResponse {
   sandbox_id: string;
   project_id: string;
@@ -610,6 +615,7 @@ export interface BranchSandboxResponse {
   branches: BranchSandboxOption[];
   adopted_branch_id: string | null;
   created_at: string;
+  freshness?: BranchSandboxFreshness;
 }
 
 export interface BranchAdoptResponse {
@@ -617,6 +623,7 @@ export interface BranchAdoptResponse {
   branch_id: string;
   beats_mode?: 'append' | 'replace';
   draft: { draft_id: string; scope_key: string; revision: number; status?: string };
+  freshness?: BranchSandboxFreshness;
 }
 
 export function isBookScope(scopeKey: string): boolean {
@@ -625,4 +632,71 @@ export function isBookScope(scopeKey: string): boolean {
 
 export function chapterIdOfScope(scopeKey: string): string | null {
   return scopeKey.startsWith('chapter:') ? scopeKey.slice('chapter:'.length) : null;
+}
+
+export type BlindReaderPersonaId =
+  | 'general_first_reader'
+  | 'fanqie_fast_paced'
+  | 'qidian_world_builder'
+  | 'jinjiang_emotion'
+  | 'custom';
+
+export interface BlindReaderChannelItem {
+  quote: string;
+  paragraph_index: number;
+  reaction: string;
+  signal: 'positive' | 'friction' | 'spoiler_risk' | 'drop_interest' | string;
+}
+
+export interface BlindReaderChannels {
+  transportation: BlindReaderChannelItem[];
+  aesthetic: BlindReaderChannelItem[];
+  social_simulation: BlindReaderChannelItem[];
+  curiosity_prediction: BlindReaderChannelItem[];
+  flow: BlindReaderChannelItem[];
+}
+
+export interface BlindReaderFinding {
+  id: string;
+  audit_id?: string;
+  rule_id: string;
+  severity: 'error' | 'warning' | 'info' | string;
+  message: string;
+  source?: Record<string, unknown>;
+  waived: boolean;
+  waivers: ChapterSeamFindingWaiver[];
+}
+
+export interface ChapterBlindReaderResult {
+  audit_id: string;
+  chapter_id: string;
+  chapter_revision_id: string;
+  persona: BlindReaderPersonaId | string;
+  persona_label?: string;
+  custom_persona_note?: string;
+  window_chapter_ids: string[];
+  model: string;
+  provider: string;
+  summary: string;
+  channels: BlindReaderChannels;
+  findings: BlindReaderFinding[];
+  freshness?: { state: 'fresh' | 'stale' | string; reason?: string };
+  created_at?: string;
+}
+
+export interface ObservationDigest {
+  project_id: string;
+  drafting_cadence_mode: 'single_polish' | 'continuous_draft' | string;
+  pending_settlement_chapter_count: number;
+  pending_settlement_chapter_ids: string[];
+  unwaived_observation_count: number;
+  unwaived_observation_counts: {
+    seam: number;
+    style: number;
+    blind_reader: number;
+  };
+  pending_canon_proposal_count: number;
+  blocking_review_prompt: boolean;
+  actions: string[];
+  generated_at?: string;
 }

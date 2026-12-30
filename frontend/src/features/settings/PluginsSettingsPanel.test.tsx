@@ -186,6 +186,41 @@ describe('plugins settings panel', () => {
     expect(screen.queryByTestId('plugin-install-review')).toBeNull();
   });
 
+  it('lists mounted read-only skills, knowledge, material types and blueprint fields before install', async () => {
+    vi.mocked(inspectPlugin).mockResolvedValueOnce({
+      kind: 'ok',
+      inspection: {
+        ...INSPECTION,
+        manifest: {
+          ...INSPECTION.manifest,
+          runtime: 'python',
+          mountedSkills: [{ name: 'system-mystery-flow', path: 'skills/system-mystery-flow/SKILL.md', title: '系统流流程' }],
+          mountedKnowledge: [{ name: 'trope-dict', path: 'knowledge/tropes.json', title: '套路词典' }],
+          materialTypes: [{
+            key: 'goldfinger_rules',
+            label: '金手指规则',
+            base_kind: 'world_rule',
+            fields: [{ key: 'cost', label: '代价', type: 'text' }],
+          }],
+          blueprintFields: [{ key: 'goldfinger_usage', label: '金手指使用' }],
+        },
+      },
+    });
+    render(<PluginsSettingsPanel />);
+    await screen.findByText('Note Statistics');
+    const file = new File(['zip'], 'demo.yxplugin', { type: 'application/zip' });
+
+    fireEvent.change(screen.getByLabelText('选择插件包'), { target: { files: [file] } });
+
+    const review = await screen.findByTestId('plugin-install-review');
+    expect(within(review).getByTestId('plugin-review-skills').textContent).toContain('skills/system-mystery-flow/SKILL.md');
+    expect(within(review).getByTestId('plugin-review-knowledge').textContent).toContain('套路词典');
+    expect(within(review).getByTestId('plugin-review-material-types').textContent).toContain('金手指规则');
+    expect(within(review).getByTestId('plugin-review-material-types').textContent).toContain('世界规则');
+    expect(within(review).getByTestId('plugin-review-material-types').textContent).not.toContain('world_rule');
+    expect(within(review).getByTestId('plugin-review-blueprint-fields').textContent).toContain('goldfinger_usage');
+  });
+
   it('names the provider-key permission when a package asks to read it', async () => {
     vi.mocked(inspectPlugin).mockResolvedValueOnce({
       kind: 'ok',
@@ -248,8 +283,6 @@ describe('plugins settings panel', () => {
     expect(await screen.findByText('已卸载 Note Statistics。')).toBeTruthy();
     expect(screen.getAllByTestId('plugin-row')).toHaveLength(1);
   });
-});
-
 
   it('edits a plugin settings document through the schema-driven form', async () => {
     render(<PluginsSettingsPanel />);
@@ -325,17 +358,108 @@ describe('plugins settings panel', () => {
     expect(screen.queryByText('登录账号后可见')).toBeNull();
   });
 
-  it('shows upfront banner and disables install and enable when sandbox is unavailable', async () => {
+  it('shows upfront banner, unlocks declarative install/enable, and blocks python plugins when sandbox is unavailable', async () => {
     vi.mocked(fetchPlugins).mockResolvedValueOnce({
       kind: 'ok',
-      plugins: [{ ...PLUGINS[0], enabled: false }],
+      plugins: [
+        { ...PLUGINS[0], id: 'py_plugin', name: 'Py Plugin', enabled: false, runtime: 'python' },
+        { ...PLUGINS[1], id: 'decl_plugin', name: 'Decl Plugin', enabled: false, runtime: 'declarative' },
+      ],
       sandboxAvailable: false,
-      sandboxUnavailableReason: 'Windows 的 AppContainer 隔离尚未实现；插件暂不可用',
+      sandboxUnavailableReason: 'Windows 的 AppContainer 隔离尚未实现；Python 插件暂不可用',
     });
     render(<PluginsSettingsPanel />);
     const banner = await screen.findByTestId('plugin-sandbox-unavailable-banner');
     expect(banner.textContent).toContain('Windows');
-    expect((screen.getByRole('button', { name: '安装插件' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('button', { name: '启用 Note Statistics' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('button', { name: '卸载 Note Statistics' }) as HTMLButtonElement).disabled).toBe(false);
+    // File picker button stays enabled so authors can inspect declarative .yxplugin packages.
+    expect((screen.getByRole('button', { name: '安装插件' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: '启用 Py Plugin' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '启用 Decl Plugin' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: '卸载 Py Plugin' }) as HTMLButtonElement).disabled).toBe(false);
+
+    // Declarative package can be inspected and confirmed for install.
+    vi.mocked(inspectPlugin).mockResolvedValueOnce({
+      kind: 'ok',
+      inspection: {
+        ...INSPECTION,
+        trusted: true,
+        manifest: {
+          ...INSPECTION.manifest,
+          id: 'decl_new',
+          name: 'Decl New',
+          runtime: 'declarative',
+          permissions: [],
+        },
+      },
+    });
+    fireEvent.change(screen.getByLabelText('选择插件包'), {
+      target: { files: [new File(['zip'], 'decl.yxplugin', { type: 'application/zip' })] },
+    });
+    const declReview = await screen.findByTestId('plugin-install-review');
+    expect(declReview.textContent).toContain('纯声明式插件：不启动 Python 进程，所有平台即装即用');
+    expect(within(declReview).queryByTestId('plugin-python-sandbox-block')).toBeNull();
+    expect((within(declReview).getByRole('button', { name: '安装' }) as HTMLButtonElement).disabled).toBe(false);
+
+    // Python package can be inspected but confirm-install is blocked with clear reason.
+    vi.mocked(inspectPlugin).mockResolvedValueOnce({
+      kind: 'ok',
+      inspection: {
+        ...INSPECTION,
+        trusted: true,
+        manifest: {
+          ...INSPECTION.manifest,
+          id: 'py_new',
+          name: 'Py New',
+          runtime: 'python',
+          permissions: [],
+        },
+      },
+    });
+    fireEvent.change(screen.getByLabelText('选择插件包'), {
+      target: { files: [new File(['zip'], 'py.yxplugin', { type: 'application/zip' })] },
+    });
+    const pyReview = await screen.findByTestId('plugin-install-review');
+    expect(within(pyReview).getByTestId('plugin-python-sandbox-block').textContent).toContain('操作系统隔离沙盒');
+    expect((within(pyReview).getByRole('button', { name: '安装' }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('ignores out-of-order inspect responses when a newer file is selected', async () => {
+    let resolveFirst!: (value: Awaited<ReturnType<typeof inspectPlugin>>) => void;
+    let resolveSecond!: (value: Awaited<ReturnType<typeof inspectPlugin>>) => void;
+    vi.mocked(inspectPlugin)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }));
+
+    render(<PluginsSettingsPanel />);
+    await screen.findByText('Note Statistics');
+
+    fireEvent.change(screen.getByLabelText('选择插件包'), {
+      target: { files: [new File(['zip1'], 'first.yxplugin', { type: 'application/zip' })] },
+    });
+    expect(await screen.findByTestId('plugin-inspecting')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('选择插件包'), {
+      target: { files: [new File(['zip2'], 'second.yxplugin', { type: 'application/zip' })] },
+    });
+    resolveSecond({
+      kind: 'ok',
+      inspection: {
+        ...INSPECTION,
+        manifest: { ...INSPECTION.manifest, id: 'second', name: 'Second Plugin', runtime: 'declarative' },
+      },
+    });
+    expect((await screen.findByTestId('plugin-install-review')).textContent).toContain('Second Plugin');
+
+    resolveFirst({
+      kind: 'ok',
+      inspection: {
+        ...INSPECTION,
+        manifest: { ...INSPECTION.manifest, id: 'first', name: 'First Plugin', runtime: 'declarative' },
+      },
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('plugin-install-review').textContent).toContain('Second Plugin');
+      expect(screen.getByTestId('plugin-install-review').textContent).not.toContain('First Plugin');
+    });
+  });
+});

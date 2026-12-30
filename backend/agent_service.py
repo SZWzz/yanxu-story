@@ -1891,9 +1891,12 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                 )
                 if visible is None:
                     raise SkillError("skill unavailable or changed")
+                from .plugin_host import plugin_skill_mounts
+
                 viewed = SkillRuntime(
                     Path(skill_context.workspace_root),
                     deployable_tools=skill_context.deployable_tool_names,
+                    plugin_skills=plugin_skill_mounts(),
                 ).view_skill(name)
                 if str(viewed.get("fingerprint") or "") != fingerprint:
                     raise SkillError("skill unavailable or changed")
@@ -6585,8 +6588,12 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                     book_content = book_current.get("content") if isinstance(book_current, Mapping) else {}
                     style_profile = book_content.get("style_profile") if isinstance(book_content, Mapping) else None
                     ch_override = chapter_bp_content.get("style_override") if isinstance(chapter_bp_content, Mapping) else None
-                    if isinstance(style_profile, Mapping) or isinstance(ch_override, Mapping) or (
-                        isinstance(book_content, Mapping) and str(book_content.get("style_requirements") or "").strip()
+                    voice_cards = book_content.get("character_voice_cards") if isinstance(book_content, Mapping) else None
+                    if (
+                        isinstance(style_profile, Mapping)
+                        or isinstance(ch_override, Mapping)
+                        or (isinstance(book_content, Mapping) and str(book_content.get("style_requirements") or "").strip())
+                        or (isinstance(voice_cards, list) and len(voice_cards) > 0)
                     ):
                         default_scene = str(
                             (ch_override if isinstance(ch_override, Mapping) else {}).get("default_scene_type")
@@ -6610,11 +6617,28 @@ class AgentService(AgentSkillServiceMixin, AgentArtifactServiceMixin, AgentPlanS
                         )
                         viewer_entity = store.story_store.get_entity(viewer_entity_id) if viewer_entity_id else None
                         viewer_name = str(viewer_entity.get("name") or "") if viewer_entity else ""
+                        onstage_entity_ids: list[str] = []
+                        if isinstance(chapter_bp_content, Mapping):
+                            raw_onstage = [
+                                chapter_bp_content.get("pov_entity_id"),
+                                *(chapter_bp_content.get("participant_entity_ids") or ()),
+                            ]
+                            for raw_eid in raw_onstage:
+                                eid = str(raw_eid or "").strip()
+                                if eid and eid not in onstage_entity_ids:
+                                    onstage_entity_ids.append(eid)
+                        entity_names: dict[str, str] = {}
+                        for eid in onstage_entity_ids:
+                            ent = store.story_store.get_entity(eid)
+                            if ent and str(ent.get("name") or "").strip():
+                                entity_names[eid] = str(ent["name"]).strip()
                         compiled_style_rules = compile_style_rules(
                             book_content,
                             chapter_content=chapter_bp_content,
                             scene_type=resolved_scene,
                             viewer_name=viewer_name,
+                            onstage_entity_ids=onstage_entity_ids,
+                            entity_names=entity_names,
                         )
                 except Exception:
                     compiled_style_rules = None

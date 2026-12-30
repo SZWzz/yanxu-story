@@ -114,9 +114,12 @@ class AgentSkillServiceMixin:
         from .agent_skills import SkillRuntime
 
         tool_context = self._skill_tool_context(project_id, None, {})
+        from .plugin_host import plugin_skill_mounts
+
         return SkillRuntime(
             tool_context.workspace_root,
             deployable_tools=tool_context.deployable_tool_names,
+            plugin_skills=plugin_skill_mounts(),
         )
 
     def list_skills_for_settings(self, project_id: str) -> dict[str, Any]:

@@ -46,6 +46,8 @@ from .agent_tool_schemas import (
     ReadChapterSettlementArgs,
     RunChapterSettlementArgs,
     RunChapterSeamReviewArgs,
+    RunBlindReaderReviewArgs,
+    ProposeCanonFromSettlementArgs,
     StageBlueprintProposalArgs,
     DeliveryDetailArgs,
     DeliveryPreviewArgs,
@@ -186,6 +188,8 @@ _TOOL_SIDE_EFFECTS: dict[str, tuple[str, ...]] = {
     "stage_blueprint_proposal": ("candidate_write",),
     "run_chapter_settlement": ("candidate_write",),
     "run_chapter_seam_review": ("audit_write",),
+    "propose_canon_from_settlement": ("candidate_write",),
+    "run_blind_reader_review": ("audit_write",),
     "stage_style_profile": ("candidate_write",),
     "delegate_staged_task": ("candidate_write",),
 }
@@ -1993,6 +1997,43 @@ def build_story_tool_catalog(handlers: Mapping[str, ToolHandler]) -> tuple[ToolD
             requires_approval=False,
             sequential=True,
             handler=handlers["_run_chapter_settlement"],
+            risk_level="low",
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="propose_canon_from_settlement",
+            description=(
+                "Turn a fresh chapter continuity settlement's new_facts and resolved_threads into a "
+                "reviewable canon proposal (story_changeset candidate) using explicit entity/thread matches. "
+                "Never commits canon, never fabricates IDs; unmatched items are returned for the author. "
+                "Refuses stale settlements with an explicit settlement_stale failure. Chapter/POV-scope protected."
+            ),
+            args_model=ProposeCanonFromSettlementArgs,
+            category="story.propose",
+            access="propose",
+            requires_approval=False,
+            sequential=True,
+            handler=handlers["_propose_canon_from_settlement"],
+            risk_level="low",
+        )
+    )
+    definitions.append(
+        ToolDefinition(
+            name="run_blind_reader_review",
+            description=(
+                "Run a five-channel blind-reader review (reader-sim) on strictly reader-scoped prose "
+                "up to the current chapter. Input contains only the reader persona and sanitized chapter "
+                "text from ChildMaterialScope(scope=reader); no blueprint, entity, settlement or future "
+                "chapter text is included. Persists a blind_reader audit and info/warning findings that "
+                "can be waived; never edits prose or canon. Returns explicit failure when provider fails."
+            ),
+            args_model=RunBlindReaderReviewArgs,
+            category="story.review",
+            access="propose",
+            requires_approval=False,
+            sequential=True,
+            handler=handlers["_run_blind_reader_review"],
             risk_level="low",
         )
     )

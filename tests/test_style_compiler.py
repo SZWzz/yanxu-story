@@ -246,3 +246,187 @@ def test_deep_style_compiler_signals_redaction_and_sample_analysis(tmp_path):
     assert 0.25 < analyzed["metrics"]["dialogue_ratio"] < 0.35
     assert analyzed["suggested_style_profile"]["sentence_rhythm"] in {"action_short", "dialogue_driven", "balanced"}
     assert analyzed["exemplar_excerpt"]
+
+def test_new_punctuation_and_repeated_openings_style_signals():
+    from backend.story_style_compiler import scan_style_signals
+
+    mixed = (
+        '他说"你好"，又说"再见"。\n'
+        "她低头...没有回答。。。只是看着……远处。\n"
+        "门开了--风灌进来——他终于回头。\n"
+    )
+    mixed_scan = scan_style_signals(mixed, max_per_rule=5, max_findings=20)
+    by_rule = {item["rule_id"]: item for item in mixed_scan["findings"]}
+    assert "punctuation.mixed_quotes_or_ellipsis" in by_rule
+    detail = by_rule["punctuation.mixed_quotes_or_ellipsis"]
+    assert detail["excerpt"]
+
+    clean = (
+        "“你听，”林夜压低声音，“船底又响了。”\n"
+        "他停在原地……耳边只有水声——以及另一道更轻的呼吸。\n"
+        "「谁在那儿！」\n"
+    )
+    clean_scan = scan_style_signals(clean, max_per_rule=5, max_findings=20)
+    assert "punctuation.mixed_quotes_or_ellipsis" not in {item["rule_id"] for item in clean_scan["findings"]}
+    assert "degeneration.repeated_openings" not in {item["rule_id"] for item in clean_scan["findings"]}
+
+    repeated = (
+        "他推开门，风雪灌进来。\n\n"
+        "他低头看见门槛上的血迹。\n\n"
+        "他把手里的灯举高了些。\n\n"
+        "他忽然听见身后有人走近。\n"
+    )
+    repeated_scan = scan_style_signals(repeated, max_per_rule=5, max_findings=20)
+    by_rule2 = {item["rule_id"]: item for item in repeated_scan["findings"]}
+    assert "degeneration.repeated_openings" in by_rule2
+    assert "他" in by_rule2["degeneration.repeated_openings"]["excerpt"]
+
+    # max_per_rule / max_findings protection: still bounded, still info-level (no rewrite).
+    bounded = scan_style_signals(repeated * 5, max_per_rule=1, max_findings=3)
+    assert len(bounded["findings"]) <= 3
+    assert sum(1 for item in bounded["findings"] if item["rule_id"] == "degeneration.repeated_openings") <= 1
+
+
+def test_character_voice_cards_validation_hash_and_compile_injection():
+    from backend.story_blueprint_rules import normalize_chapter_content
+    from backend.story_style_compiler import compile_style_rules
+
+    legacy = normalize_book_content({})
+    assert "character_voice_cards" not in legacy
+    with_empty = normalize_book_content({"character_voice_cards": []})
+    assert "character_voice_cards" not in with_empty
+    assert blueprint_content_hash(legacy) == blueprint_content_hash(with_empty)
+
+    book = normalize_book_content({
+        "character_voice_cards": [
+            {
+                "entity_id": "ent_a",
+                "speech_traits": "话少，常用反问，句尾冷硬。",
+                "catchphrases": ["“再说一遍？”"],
+                "taboo_phrases": ["“人家”", " “呢喃” "],
+            },
+            {
+                "entity_id": "ent_b",
+                "speech_traits": "语速快，爱用比喻和市井俚语。" * 4,
+            },
+        ],
+    })
+    cards = book["character_voice_cards"]
+    assert len(cards) == 2
+    assert cards[0]["taboo_phrases"] == ["“人家”", "“呢喃”"]
+    assert len(cards[1]["speech_traits"]) <= 200
+
+    import pytest
+    from backend.story_blueprint_rules import BlueprintValidationError
+
+    with pytest.raises(BlueprintValidationError):
+        normalize_book_content({"character_voice_cards": [{"entity_id": "ent_a", "speech_traits": "x" * 201}]})
+    assert len(cards[1]["speech_traits"]) >= 40
+    with pytest.raises(BlueprintValidationError):
+        normalize_book_content({
+            "character_voice_cards": [
+                {"entity_id": f"ent_{i}", "speech_traits": "ok"}
+                for i in range(13)
+            ]
+        })
+    with pytest.raises(BlueprintValidationError):
+        normalize_book_content({
+            "character_voice_cards": [
+                {"entity_id": "ent_a", "speech_traits": "ok", "catchphrases": [f"p{i}" for i in range(7)]}
+            ]
+        })
+    with pytest.raises(BlueprintValidationError):
+        normalize_book_content({"character_voice_cards": [{"speech_traits": "no entity id"}]})
+
+    chapter = normalize_chapter_content({
+        "title": "第二章",
+        "participant_entity_ids": ["ent_a"],
+    })
+    compiled = compile_style_rules(
+        book,
+        chapter_content=chapter,
+        scene_type="confrontation",
+        viewer_name="甲",
+    )
+    assert "ent_a" in compiled["compiled_text"] or "话少，常用反问" in compiled["compiled_text"]
+    assert "“再说一遍？”" in compiled["compiled_text"]
+    assert "“呢喃”" in compiled["compiled_text"]
+    assert "语速快，爱用比喻和市井俚语" not in compiled["compiled_text"]
+
+
+def test_style_signals_ignore_markdown_rules_and_unrelated_first_char_openings():
+    from backend.story_style_compiler import scan_style_signals
+
+    markdown_prose = (
+        "第一段——她合上账本。\n\n"
+        "---\n\n"
+        "| 姓名 | 身份 |\n"
+        "| --- | --- |\n"
+        "| 林夜 | 捕快 |\n\n"
+        "一个声音从门后响起。\n\n"
+        "一阵冷风掠过屋檐。\n\n"
+        "一夜无话，灯火未熄。\n\n"
+        "不知是谁先动了手。\n\n"
+        "不过他没有回头。\n\n"
+        "不久之后天亮了。\n"
+    )
+    scan = scan_style_signals(markdown_prose, max_per_rule=5, max_findings=20)
+    rule_ids = {item["rule_id"] for item in scan["findings"]}
+    assert "punctuation.mixed_quotes_or_ellipsis" not in rule_ids
+    assert "degeneration.repeated_openings" not in rule_ids
+
+    # Actual ASCII double dash mixed with Chinese em-dash still triggers.
+    real_mixed = "门开了--风灌进来——他回头。"
+    assert "punctuation.mixed_quotes_or_ellipsis" in {
+        item["rule_id"] for item in scan_style_signals(real_mixed)["findings"]
+    }
+
+    # Pronouns (他×3) and identical 2-char names (林夜×3) still trigger.
+    by_name = "林夜推开门。\n\n林夜听见脚步。\n\n林夜吹灭油灯。\n"
+    assert "degeneration.repeated_openings" in {
+        item["rule_id"] for item in scan_style_signals(by_name)["findings"]
+    }
+
+
+def test_style_compiler_renders_entity_names_and_pov_voice_card_and_http_preview(monkeypatch, tmp_path):
+    from backend.story_blueprint_rules import normalize_chapter_content
+    from backend.story_style_compiler import compile_style_rules
+
+    book = normalize_book_content({
+        "character_voice_cards": [
+            {"entity_id": "ent_pov", "speech_traits": "克制冷静", "catchphrases": ["且慢"]},
+        ],
+    })
+    chapter = normalize_chapter_content({"title": "第1章", "pov_entity_id": "ent_pov"})
+    compiled = compile_style_rules(
+        book,
+        chapter_content=chapter,
+        entity_names={"ent_pov": "沈青"},
+    )
+    assert "角色 沈青" in compiled["compiled_text"]
+    assert "ent_pov" not in compiled["compiled_text"]
+    assert "克制冷静" in compiled["compiled_text"]
+
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    client.post("/api/story/projects", json={"project_id": "style-vc", "name": "StyleVC"}).raise_for_status()
+    resp = client.post(
+        "/api/story/blueprints/style-preview?project_id=style-vc",
+        json={
+            "character_voice_cards": [
+                {"entity_id": "ent_pov", "speech_traits": "冷峻短句"},
+            ],
+            "onstage_entity_ids": ["ent_pov"],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert "冷峻短句" in resp.json()["compiled_text"]
+
+
+def test_plugin_blueprint_fields_reject_non_finite_floats():
+    import pytest
+    from backend.story_blueprint_rules import BlueprintValidationError, _plugin_blueprint_fields
+
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(BlueprintValidationError):
+            _plugin_blueprint_fields({"demo": {"score": bad}})

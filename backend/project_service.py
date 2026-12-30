@@ -116,6 +116,7 @@ def project_overview(runtime: Any, project_id: str | None = None) -> dict[str, A
             "language": "zh-CN",
             "cover_path": "",
         },
+        "drafting_cadence_mode": project.get("drafting_cadence_mode", "single_polish"),
         "created_at": project.get("created_at"),
         "updated_at": project.get("updated_at"),
         "counts": counts,

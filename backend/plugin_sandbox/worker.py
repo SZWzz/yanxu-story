@@ -148,7 +148,7 @@ class Runtime:
         name = str(params.get("name") or "")
         if not name.startswith("on_") or name not in {
             "on_app_startup", "on_app_shutdown", "on_note_create", "on_note_save",
-            "on_note_load", "on_note_delete", "on_search",
+            "on_note_load", "on_note_delete", "on_search", "on_chapter_audit",
         }:
             raise WorkerError("unknown_hook", f"unknown hook: {name}")
         if name in HOOKS_WITH_CONTENT and "notes:read" not in self.permissions:

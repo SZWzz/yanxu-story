@@ -888,9 +888,12 @@ def instructions_for(
             disabled_skill_names = frozenset(str(n).strip() for n in raw_disabled if str(n).strip())
 
     try:
+        from .plugin_host import plugin_skill_mounts
+
         index = SkillRuntime(
             context.workspace_root or context.notes_root,
             deployable_tools=context.deployable_tool_names,
+            plugin_skills=plugin_skill_mounts(),
         ).system_prompt_index(
             # 索引走的是系统指令那条路，不经过工具结果那个网关出口 ⇒ 这一格要自己接同一个判定
             include_project_skills=not _project_skill_material_hidden(context),

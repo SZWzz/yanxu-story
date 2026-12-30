@@ -64,6 +64,28 @@ def entity_appearances(store: Any, entity_id: str) -> dict[str, Any]:
             for chapter_id in thread.get("chapter_ids") or []:
                 note(str(chapter_id), "thread")
 
+    # 来源 4：章节蓝图明确区分物理出场（onstage）与提及/回忆（mentioned）。
+    try:
+        blueprint_service = store.blueprint_service()
+    except Exception:
+        blueprint_service = None
+    if blueprint_service is not None:
+        for chapter in store.list_chapters():
+            chapter_id = str(chapter.get("id") or "")
+            if not chapter_id:
+                continue
+            try:
+                current = blueprint_service.current(f"chapter:{chapter_id}")
+            except Exception:
+                continue
+            content = current.get("content") if isinstance(current, dict) else None
+            if not isinstance(content, dict):
+                continue
+            if str(entity_id) in {str(item) for item in (content.get("participant_entity_ids") or [])}:
+                note(chapter_id, "onstage")
+            if str(entity_id) in {str(item) for item in (content.get("mentioned_entity_ids") or [])}:
+                note(chapter_id, "mentioned")
+
     order = _chapter_order(store)
     rows = {str(row.get("id") or ""): row for row in store.list_chapters()}
     chapters = [

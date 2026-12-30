@@ -43,6 +43,8 @@ HOOK_SPECS: dict[str, HookSpec] = {
     "on_note_load": HookSpec(subject="content", subject_type=str),
     "on_note_delete": HookSpec(),
     "on_search": HookSpec(subject="results", subject_type=list),
+    # WP-13: read-only advisory findings from the current chapter snapshot.
+    "on_chapter_audit": HookSpec(),
 }
 
 # Hooks that carry note text or search results: a plugin needs notes:read to see them.
@@ -50,6 +52,7 @@ CONTENT_HOOKS = frozenset({"on_note_create", "on_note_save", "on_note_load", "on
 # Hooks whose return value writes content back: notes:write is required to accept it.
 WRITE_HOOKS = frozenset({"on_note_create", "on_note_save"})
 MAX_CONSECUTIVE_FAILURES = 3
+CHAPTER_AUDIT_TIMEOUT_SECONDS = 5.0
 _HARD_FAILURE_CODES = frozenset({"sandbox_unavailable", "windows_appcontainer_unavailable"})
 
 
@@ -180,7 +183,7 @@ class PluginManager:
             manifest=manifest,
             package_dir=package_dir,
             data_dir=self.data_dir / manifest.id,
-            site_packages=_site_packages_for(self.data_dir / manifest.id),
+            site_packages=() if manifest.is_declarative else _site_packages_for(self.data_dir / manifest.id),
             fingerprint=str(metadata.get("fingerprint") or ""),
         )
 
@@ -239,6 +242,11 @@ class PluginManager:
         notes_dir: str | Path | None = None,
         project_id: str | None = None,
     ) -> PluginProcess:
+        if plugin.manifest.is_declarative:
+            raise PluginProcessError(
+                "declarative_no_process",
+                "声明式插件不启动 Python 子进程；不应走到进程运行时",
+            )
         wanted_notes = None
         if notes_dir is not None and "notes:read" in plugin.manifest.permissions:
             wanted_notes = Path(notes_dir).expanduser().resolve()
@@ -315,6 +323,9 @@ class PluginManager:
         for plugin in list(self._plugins.values()):
             if not plugin.enabled or plugin.circuit_open:
                 continue
+            if plugin.manifest.is_declarative:
+                # 声明式插件不拉起 Python 子进程、不建 venv、不依赖 OS 进程沙箱。
+                continue
             try:
                 self._ensure_process(plugin)
             except PluginProcessError as exc:
@@ -339,6 +350,9 @@ class PluginManager:
         plugin.enabled = True
         self._clear_runtime_failure(plugin)
         self._save_state()
+        if plugin.manifest.is_declarative:
+            # 三平台零 RCE 直接启用：不建进程、不建 venv。
+            return self.describe(plugin)
         try:
             self._ensure_process(plugin)
         except PluginProcessError as exc:
@@ -378,8 +392,16 @@ class PluginManager:
         notes_dir = kwargs.pop("notes_dir", None)
         project_id = kwargs.pop("project_id", None)
 
+        if hook_name == "on_chapter_audit":
+            return self._dispatch_chapter_audit(
+                kwargs.get("snapshot"), project_id=project_id
+            )
+
         for plugin in sorted(self._plugins.values(), key=lambda row: row.manifest.id):
             if not plugin.enabled or plugin.circuit_open:
+                continue
+            if plugin.manifest.is_declarative:
+                # 声明式插件不提供代码钩子。
                 continue
             permissions = set(plugin.manifest.permissions)
             if hook_name in CONTENT_HOOKS and "notes:read" not in permissions:
@@ -415,6 +437,82 @@ class PluginManager:
             value = returned
         return value
 
+    def _dispatch_chapter_audit(
+        self, snapshot: Any, *, project_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Run advisory ``on_chapter_audit`` hooks with a hard 5 second timeout.
+
+        A plugin that times out, crashes or returns malformed data never raises
+        into the caller: the author's save flow always sees an empty/advisory
+        finding list and the plugin circuit breaker records the failure.
+        """
+        from .plugin_chapter_audit import normalize_plugin_findings
+
+        findings: list[dict[str, Any]] = []
+        if not isinstance(snapshot, dict) or not snapshot:
+            return findings
+        for plugin in sorted(self._plugins.values(), key=lambda row: row.manifest.id):
+            if not plugin.enabled or plugin.circuit_open:
+                continue
+            if plugin.manifest.is_declarative:
+                continue
+            if "story:read" not in plugin.manifest.permissions:
+                continue
+            try:
+                process = self._ensure_process(plugin, project_id=project_id)
+                hook = getattr(process, "hook", None)
+                if hook is None:
+                    continue
+                had_hook_timeout = hasattr(process, "hook_timeout")
+                saved_hook_timeout = (
+                    getattr(process, "hook_timeout", None) if had_hook_timeout else None
+                )
+                if had_hook_timeout:
+                    process.hook_timeout = min(
+                        float(
+                            saved_hook_timeout
+                            if saved_hook_timeout is not None
+                            else CHAPTER_AUDIT_TIMEOUT_SECONDS
+                        ),
+                        CHAPTER_AUDIT_TIMEOUT_SECONDS,
+                    )
+                try:
+                    try:
+                        result = hook("on_chapter_audit", snapshot=snapshot)
+                    except TypeError as exc:
+                        if "snapshot" not in str(exc) and "keyword argument" not in str(exc):
+                            raise
+                        # Minimal test doubles may accept the hook call without kwargs.
+                        result = hook("on_chapter_audit", {"snapshot": snapshot})
+                finally:
+                    if had_hook_timeout:
+                        process.hook_timeout = saved_hook_timeout
+            except PluginProcessError as exc:
+                self._record_runtime_failure(plugin, exc)
+                if exc.code == "timeout":
+                    plugin.circuit_open = True
+                logger.warning(
+                    "Plugin %s failed in on_chapter_audit: %s", plugin.manifest.id, exc
+                )
+                continue
+            except Exception as exc:  # noqa: BLE001 - audit must never block author saves
+                self._record_runtime_failure(
+                    plugin, PluginProcessError("audit_failed", str(exc))
+                )
+                logger.warning(
+                    "Plugin %s raised in on_chapter_audit: %s", plugin.manifest.id, exc
+                )
+                continue
+            self._clear_runtime_failure(plugin)
+            if isinstance(result, dict):
+                payload = result.get("result") if result.get("handled") is not False else None
+                if isinstance(payload, dict):
+                    payload = payload.get("findings", payload)
+                findings.extend(normalize_plugin_findings(plugin.manifest.id, payload))
+            else:
+                findings.extend(normalize_plugin_findings(plugin.manifest.id, result))
+        return findings
+
     # ── HTTP proxy ────────────────────────────────────────────────────────
 
     def route(
@@ -436,6 +534,8 @@ class PluginManager:
             raise PluginRouteError("plugin_disabled", 404, f"插件 {plugin_id} 已停用")
         if plugin.circuit_open:
             raise PluginRouteError("plugin_error", 502, plugin.error or f"插件 {plugin_id} 已熔断")
+        if plugin.manifest.is_declarative:
+            raise PluginRouteError("declarative_no_routes", 404, "声明式插件不提供自己的 HTTP 路由")
         try:
             process = self._ensure_process(plugin, notes_dir=notes_dir, project_id=project_id)
             response = process.route(
@@ -520,6 +620,8 @@ class PluginManager:
             raise PluginToolError("plugin_disabled", f"插件 {plugin_id} 已停用")
         if plugin.circuit_open:
             raise PluginToolError("plugin_error", plugin.error or f"插件 {plugin_id} 已熔断")
+        if plugin.manifest.is_declarative:
+            raise PluginToolError("declarative_no_tools", "声明式插件不提供可执行工具")
         spec = next((tool for tool in plugin.manifest.tools if tool.name == tool_name), None)
         if spec is None:
             raise PluginToolError("unknown_tool", f"插件 {plugin_id} 没有工具 {tool_name}")
@@ -631,22 +733,175 @@ class PluginManager:
             scope = "agent"
         else:
             scope = "global"
+        if plugin.manifest.is_declarative:
+            status = "running" if plugin.enabled and not plugin.error else ("error" if plugin.error else "stopped")
+        else:
+            status = "running" if plugin.running else ("error" if plugin.error else "stopped")
+        if plugin.integrity_broken:
+            mounted_skills: list[dict[str, Any]] = []
+            mounted_knowledge: list[dict[str, Any]] = []
+        else:
+            mounted_skills = self.mounted_skills(plugin)
+            mounted_knowledge = self.mounted_knowledge(plugin)
         return {
             "id": plugin.manifest.id,
             "name": plugin.manifest.name,
             "version": plugin.manifest.version,
             "enabled": plugin.enabled,
+            "runtime": plugin.manifest.runtime,
             "scope": scope,
             "has_agent_tools": has_agent_tools,
             "tool_names": [f"plugin_{plugin.manifest.id}_{tool.name}" for tool in plugin.manifest.tools],
-            "status": "running" if plugin.running else ("error" if plugin.error else "stopped"),
+            "status": status,
             "error": plugin.error,
             "permissions": list(plugin.manifest.permissions),
             "pages": [page.as_dict() for page in plugin.manifest.pages],
             "slots": [slot.as_dict() for slot in plugin.manifest.slots],
             "settings_schema": plugin.manifest.settings_schema,
+            "mounted_skills": mounted_skills,
+            "mounted_knowledge": mounted_knowledge,
             "publisher": plugin.manifest.publisher,
             "fingerprint": plugin.fingerprint,
+        }
+
+    def mounted_skills(self, plugin: InstalledPlugin) -> list[dict[str, Any]]:
+        """Read-only skill mounts declared by a plugin (path is package-relative)."""
+        if plugin.integrity_broken:
+            return []
+        result: list[dict[str, Any]] = []
+        root_dir = plugin.package_dir.resolve()
+        for item in plugin.manifest.mounted_skills:
+            relative = str(item.get("path") or "")
+            target = plugin.package_dir / relative
+            if target.is_symlink():
+                continue
+            try:
+                resolved = target.resolve(strict=True)
+                resolved.relative_to(root_dir)
+            except (OSError, ValueError):
+                continue
+            if resolved.is_symlink() or not resolved.is_file():
+                continue
+            result.append({
+                "plugin_id": plugin.manifest.id,
+                "name": str(item.get("name") or ""),
+                "path": relative,
+                "content": resolved.read_text(encoding="utf-8", errors="replace"),
+            })
+        return result
+
+    def mounted_knowledge(self, plugin: InstalledPlugin) -> list[dict[str, Any]]:
+        """Read-only knowledge mounts declared by a plugin."""
+        if plugin.integrity_broken:
+            return []
+        result: list[dict[str, Any]] = []
+        root_dir = plugin.package_dir.resolve()
+        for item in plugin.manifest.mounted_knowledge:
+            relative = str(item.get("path") or "")
+            target = plugin.package_dir / relative
+            if target.is_symlink():
+                continue
+            try:
+                resolved = target.resolve(strict=True)
+                resolved.relative_to(root_dir)
+            except (OSError, ValueError):
+                continue
+            if resolved.is_symlink() or not resolved.is_file():
+                continue
+            try:
+                text = resolved.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            result.append({
+                "plugin_id": plugin.manifest.id,
+                "name": str(item.get("name") or ""),
+                "title": str(item.get("title") or item.get("name") or ""),
+                "path": relative,
+                "content": text,
+                "estimated_tokens": _estimate_knowledge_tokens(text),
+            })
+        return result
+
+    # ── WP-13 read-only skill & knowledge mounts ─────────────────────────
+
+    def plugin_skill_roots(self) -> list[tuple[str, Path]]:
+        """List enabled plugins' mounted skill directories for SkillRuntime.
+
+        Read-only: SkillRuntime only reads ``SKILL.md`` from these directories;
+        project-authored skills with the same name still shadow them.
+        """
+        roots: list[tuple[str, Path]] = []
+        for plugin in sorted(self._plugins.values(), key=lambda row: row.manifest.id):
+            if not plugin.enabled or plugin.integrity_broken:
+                continue
+            for item in plugin.manifest.mounted_skills:
+                relative = str(item.get("path") or "")
+                target = plugin.package_dir / relative
+                if target.is_symlink():
+                    continue
+                try:
+                    resolved = target.resolve(strict=True)
+                    resolved.relative_to(plugin.package_dir.resolve())
+                except (OSError, ValueError):
+                    continue
+                if resolved.is_symlink() or not resolved.is_file() or resolved.name != "SKILL.md":
+                    continue
+                directory = resolved.parent
+                if directory.exists():
+                    roots.append((plugin.manifest.id, directory))
+        return roots
+
+    def search_knowledge(
+        self,
+        query: str,
+        *,
+        max_tokens: int = 2000,
+        plugin_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Bounded read-only lexical retrieval over enabled plugins' knowledge mounts.
+
+        ``max_tokens`` defaults to 2000 and can only shrink (never exceed). The
+        budget is enforced by UTF-8 byte length as a conservative token upper
+        bound: Chinese characters are at most one token per character, and UTF-8
+        bytes are >= character count, so ``used_bytes <= max_tokens`` guarantees
+        the excerpt cannot exceed the token budget under common tokenizers.
+        """
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= 2000:
+            raise ValueError("max_tokens must be an integer between 1 and 2000")
+        clean_query = str(query or "").strip().lower()
+        items: list[dict[str, Any]] = []
+        used = 0
+        for plugin in sorted(self._plugins.values(), key=lambda row: row.manifest.id):
+            if plugin_id is not None and plugin.manifest.id != plugin_id:
+                continue
+            if not plugin.enabled or plugin.integrity_broken:
+                continue
+            for entry in self.mounted_knowledge(plugin):
+                content = str(entry.get("content") or "")
+                if clean_query and clean_query not in content.casefold():
+                    continue
+                remaining = max_tokens - used
+                if remaining <= 0:
+                    break
+                excerpt = _knowledge_excerpt(content, clean_query, remaining)
+                if not excerpt:
+                    continue
+                tokens = len(excerpt.encode("utf-8"))
+                used += tokens
+                items.append({
+                    "plugin_id": entry["plugin_id"],
+                    "name": entry["name"],
+                    "title": entry["title"],
+                    "path": entry["path"],
+                    "excerpt": excerpt,
+                    "truncated": len(excerpt.encode("utf-8")) < len(content.encode("utf-8")),
+                    "tokens": tokens,
+                })
+        return {
+            "query": query,
+            "max_tokens": max_tokens,
+            "used_tokens": used,
+            "items": items,
         }
 
     def list_plugins(self) -> list[dict[str, Any]]:
@@ -666,3 +921,27 @@ class PluginManager:
 
     def __len__(self) -> int:
         return len(self._plugins)
+
+def _estimate_knowledge_tokens(text: str) -> int:
+    return len(str(text or "").encode("utf-8"))
+
+
+def _knowledge_excerpt(content: str, query: str, budget_bytes: int) -> str:
+    """Return up to ``budget_bytes`` UTF-8 bytes of an excerpt around the match."""
+    if budget_bytes <= 0:
+        return ""
+    text = str(content)
+    if not text:
+        return ""
+    start = 0
+    if query:
+        index = text.casefold().find(query.casefold())
+        if index > 0:
+            # Keep a small lead-in before the match so the excerpt reads naturally.
+            start = max(0, index - 40)
+    snippet = text[start:]
+    encoded = snippet.encode("utf-8")
+    if len(encoded) <= budget_bytes:
+        return snippet
+    # Drop bytes from the end and decode ignoring a possibly split UTF-8 sequence.
+    return encoded[:budget_bytes].decode("utf-8", errors="ignore")

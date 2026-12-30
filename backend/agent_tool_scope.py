@@ -901,8 +901,24 @@ def resolve_turn_scope(store: StoryStateStore, snapshot: Mapping[str, Any]) -> d
     from .context_prep import resolve_reader
 
     scope = str(snapshot.get("scope") or "pov").strip().lower()
-    if scope not in {"pov", "author", "project"}:
+    if scope not in {"pov", "author", "project", "reader"}:
         scope = "pov"
+    if scope == "reader":
+        position = str(snapshot.get("story_position_id") or "").strip() or None
+        reader_position = str(snapshot.get("reader_position_id") or "").strip() or position
+        pos_row = store.get_position(reader_position) if reader_position else None
+        valid_position = bool(pos_row is not None and pos_row.get("ordinal") is not None)
+        return {
+            "scope": "reader",
+            "purpose_applied": "reader_blind",
+            "filtered": True,
+            "viewer_entity_id": "",
+            "viewer_entity_source": "",
+            "story_position_id": position or "",
+            "reader_position_id": reader_position if valid_position else "",
+            "missing_viewer": False,
+            "missing_reader_position": not valid_position,
+        }
     bound_id = str(snapshot.get("chapter_id") or "").strip()
     chapter = store.get_chapter(bound_id) if bound_id else None
     viewer_id = str(snapshot.get("viewer_entity_id") or "").strip() or None

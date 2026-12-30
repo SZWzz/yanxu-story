@@ -1,0 +1,51 @@
+{
+  "schema": 3,
+  "runtime": "python",
+  "id": "genre_male_system_mystery",
+  "name": "男频系统流与悬疑反转题材包",
+  "version": "1.0.0",
+  "entry": "plugin.main:Plugin",
+  "publisher": "Yanxu Story (official example)",
+  "description": "系统流金手指规则、悬念反转台账、章节蓝图扩展槽与确定性审计钩子。",
+  "permissions": ["story:read", "log"],
+  "python": ">=3.11",
+  "contributes": {
+    "material_types": [
+      {
+        "key": "goldfinger_rules",
+        "label": "金手指规则",
+        "base_kind": "world_rule",
+        "fields": [
+          {"key": "acquisition", "label": "获得条件", "type": "text", "max_length": 200},
+          {"key": "upgrade", "label": "升级条件", "type": "text", "max_length": 200},
+          {"key": "cost", "label": "代价", "type": "text", "max_length": 200},
+          {"key": "cooldown", "label": "冷却", "type": "number"},
+          {"key": "active", "label": "启用", "type": "boolean"},
+          {"key": "trigger_mode", "label": "触发模式", "type": "select", "options": ["主动", "被动"]}
+        ]
+      },
+      {
+        "key": "reversal_ledger",
+        "label": "悬疑反转台账",
+        "base_kind": "term",
+        "fields": [
+          {"key": "surface", "label": "表层误导", "type": "text", "max_length": 200},
+          {"key": "truth", "label": "真实因果", "type": "text", "max_length": 200},
+          {"key": "reveal_chapter", "label": "揭示章", "type": "text", "max_length": 120}
+        ]
+      }
+    ],
+    "blueprint_fields": [
+      {"key": "goldfinger_usage", "label": "金手指使用", "type": "text"},
+      {"key": "shuangdian_beat", "label": "爽点节拍", "type": "text"},
+      {"key": "reversal_stage", "label": "反转阶段", "type": "text"}
+    ],
+    "skills": [
+      {"name": "system-mystery-flow", "path": "skills/system-mystery-flow/SKILL.md", "title": "系统流与悬疑反转工作流"}
+    ],
+    "knowledge": [
+      {"name": "trope-dict", "path": "knowledge/tropes.json", "title": "套路词典"},
+      {"name": "craft-notes", "path": "knowledge/craft.md", "title": "写法札记"}
+    ]
+  }
+}

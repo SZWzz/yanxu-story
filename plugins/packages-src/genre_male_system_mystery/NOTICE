@@ -1,0 +1,19 @@
+genre-male-system-mystery — Yanxu Story official example genre pack #1
+=====================================================================
+
+This package's methodology concepts (system-panel progression, suspense
+reversal ledgers, and serial-web-novel pacing vocabulary) were informed by
+the MIT-licensed repository:
+
+  tance-mang/chinese-webnovel-skills
+  https://github.com/tance-mang/chinese-webnovel-skills
+  Copyright (c) 2026 tance-mang
+  Pinned baseline: d5fceef87c8b8b3a3aaeddbbcbca0ef0e2e4971d
+
+The full MIT license text from that repository is preserved verbatim in the
+LICENSE file next to this NOTICE.
+
+All skill instructions, knowledge entries, manifest templates, and plugin
+Python code in this package are original text written for Yanxu Story's
+schema-3 plugin format. No third-party prompt text, rule numbering, sample
+prose, or scripts were copied.

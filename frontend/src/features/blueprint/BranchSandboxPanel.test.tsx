@@ -177,4 +177,82 @@ describe('BranchSandboxPanel transparency', () => {
     await waitFor(() => expect(adoptPayloads).toHaveLength(2));
     expect(adoptPayloads[1]?.beats_mode).toBe('replace');
   });
+
+  it('shows a prominent stale badge when the sandbox freshness reports canon changed', async () => {
+    const staleManifest = { ...manifest, cognition_gap_count: 99, resource_snapshot_count: 88 };
+    const adoptPayloads: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('context-manifest')) {
+        return new Response(JSON.stringify(manifest), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('branch-sandbox/latest')) {
+        return new Response(
+          JSON.stringify({
+            sandbox: {
+              sandbox_id: 'sbx_stale',
+              project_id: 'default',
+              chapter_id: 'ch_8',
+              read_only: true,
+              generation_source: 'template_fallback',
+              model: '',
+              provider: '',
+              fallback_reason: 'provider_timeout: deadline exceeded',
+              context_manifest: staleManifest,
+              branches: [
+                {
+                  id: 'branch_1',
+                  title: '过期的分支',
+                  summary: '正典后来变了',
+                  status_tag: 'recommended',
+                  downstream_impact: ['旧影响'],
+                  consistency_risks: ['旧校验'],
+                  suggested_direction: '稳妥推进',
+                },
+              ],
+              adopted_branch_id: null,
+              created_at: '2026-12-26T00:00:00Z',
+              freshness: { state: 'stale', reason: 'blueprint_revision_changed' },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/adopt')) {
+        adoptPayloads.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            sandbox_id: 'sbx_stale',
+            branch_id: 'branch_1',
+            draft: { draft_id: 'draft_stale', scope_key: 'chapter:ch_8', revision: 1, status: 'proposed' },
+            freshness: { state: 'fresh', reason: '' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    render(<BranchSandboxPanel projectId="default" chapterId="ch_8" defaultOpen />);
+    expect(await screen.findByText('过期的分支')).toBeTruthy();
+    const badge = screen.getByTestId('branch-sandbox-stale-badge');
+    expect(badge.textContent).toContain('正典已更新，此推演已过期');
+    expect(screen.getByTestId('branch-sandbox-stale-hint').textContent).toContain('重新推演');
+    // Fallback reason translates provider_timeout prefix cleanly.
+    const fallbackText = screen.getByTestId('branch-sandbox-fallback-reason').textContent ?? '';
+    expect(fallbackText).toContain('模型请求超时');
+    expect(fallbackText).not.toContain('provider_timeout');
+    // Live manifest is preferred over stale sandbox context_manifest.
+    const manifestBar = screen.getByTestId('context-manifest-bar').textContent ?? '';
+    expect(manifestBar).toContain('角色资源快照 2 项');
+    expect(manifestBar).not.toContain('88');
+
+    // Adopting a stale branch requires explicit confirmation.
+    fireEvent.click(screen.getByRole('button', { name: '推演已过期，仍要采用' }));
+    expect(adoptPayloads).toHaveLength(0);
+    expect(screen.getByTestId('stale-adopt-confirm')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '确认仍要采用' }));
+    await waitFor(() => expect(adoptPayloads).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByTestId('branch-sandbox-stale-badge')).toBeNull());
+  });
 });

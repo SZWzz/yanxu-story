@@ -5,6 +5,7 @@ from backend.story_branch_sandbox import (
     adopt_sandbox_branch,
     build_branch_context_manifest,
     generate_read_only_branches,
+    get_latest_branch_sandbox,
 )
 from backend.story_resource_repository import record_resource_delta
 from backend.story_review import content_fingerprint
@@ -279,3 +280,209 @@ def test_branch_sandbox_preserves_beats_by_default_and_fixes_beat_kinds_and_prom
     empty_latest = client.get(f"/api/story/blueprints/chapters/{ch_empty['id']}/branch-sandbox/latest")
     assert empty_latest.status_code == 200
     assert empty_latest.json()["sandbox"] is None
+
+
+def test_manifest_records_revision_and_predecessor_settlement_anchors(tmp_path):
+    from backend.story_continuity_service import ChapterSettlementService
+
+    alpha = StoryStateStore(tmp_path, project_id="alpha")
+    _, _, ch7, ch8, _ = _seed_story_fixture(alpha, tmp_path)
+    settlement = ChapterSettlementService(alpha, notes_root=tmp_path).save_author_settlement(
+        ch7["id"],
+        {
+            "actual_exit_state": {"location": "渡口", "hook": "门外脚步停住"},
+            "new_facts": ["通行火漆令已交予守卫"],
+            "resolved_threads": [],
+        },
+    )
+    svc = alpha.blueprint_service()
+    scope_key = f"chapter:{ch8['id']}"
+    current = svc.current(scope_key)
+    content = dict(current["content"])
+    content["purpose"] = "验证锚点"
+    saved = svc.save_draft(
+        scope_key=scope_key,
+        content=content,
+        base_content_hash=current["content_hash"],
+        base_adopted_revision_id=current["adopted_revision_id"],
+        base_book_revision_id=current["target_ref"]["book_revision_id"],
+        operation_id="manifest-anchor-save",
+    )
+    adopted = svc.adopt(
+        draft_id=saved["draft_id"],
+        expected_draft_revision=saved["revision"],
+        expected_current_hash=current["content_hash"],
+        expected_adopted_revision_id=current["adopted_revision_id"],
+        operation_id="manifest-anchor-adopt",
+    )
+    manifest = build_branch_context_manifest(alpha, chapter_id=ch8["id"])
+    assert manifest["chapter_revision_id"] == ch8["current_revision_id"]
+    assert manifest["blueprint_revision_id"] == adopted["revision_id"]
+    assert manifest["predecessor_chapter_id"] == ch7["id"]
+    assert manifest["predecessor_settlement_id"] == settlement["id"]
+
+
+def test_branch_sandbox_freshness_turns_stale_when_prose_or_blueprint_changes(tmp_path):
+    from backend.story_documents import ChapterDocumentAdapter
+    from backend.story_state_base import _now
+
+    alpha = StoryStateStore(tmp_path, project_id="alpha")
+    _, _, ch7, ch8, _ = _seed_story_fixture(alpha, tmp_path)
+    sandbox = generate_read_only_branches(alpha, chapter_id=ch8["id"], mode="template")
+    assert sandbox["freshness"] == {"state": "fresh", "reason": ""}
+    latest = get_latest_branch_sandbox(alpha, chapter_id=ch8["id"])
+    assert latest is not None
+    assert latest["freshness"] == {"state": "fresh", "reason": ""}
+
+    # 1) Prose revision changes -> stale / chapter_revision_changed.
+    adapter = ChapterDocumentAdapter(tmp_path, alpha)
+    adapter.update(
+        ch8["id"],
+        content="# 第8章\n\n作者手改后的新正文。\n",
+        content_supplied=True,
+        expected_revision_id=ch8["current_revision_id"],
+    )
+    latest = get_latest_branch_sandbox(alpha, chapter_id=ch8["id"])
+    assert latest is not None
+    assert latest["freshness"]["state"] == "stale"
+    assert latest["freshness"]["reason"] == "chapter_revision_changed"
+
+    # 2) Fresh sandbox, then blueprint revision changes -> stale / blueprint_revision_changed.
+    sandbox2 = generate_read_only_branches(alpha, chapter_id=ch8["id"], mode="template")
+    assert sandbox2["freshness"] == {"state": "fresh", "reason": ""}
+    svc = alpha.blueprint_service()
+    scope_key = f"chapter:{ch8['id']}"
+    current = svc.current(scope_key)
+    content = dict(current["content"])
+    content["purpose"] = "改版验证"
+    draft = svc.save_draft(
+        scope_key=scope_key,
+        content=content,
+        base_content_hash=current["content_hash"],
+        base_adopted_revision_id=current["adopted_revision_id"],
+        base_book_revision_id=current["target_ref"]["book_revision_id"],
+        operation_id="freshness-bp-save",
+    )
+    svc.adopt(
+        draft_id=draft["draft_id"],
+        expected_draft_revision=draft["revision"],
+        expected_current_hash=current["content_hash"],
+        expected_adopted_revision_id=current["adopted_revision_id"],
+        operation_id="freshness-bp-adopt",
+    )
+    latest2 = get_latest_branch_sandbox(alpha, chapter_id=ch8["id"])
+    assert latest2 is not None
+    assert latest2["freshness"]["state"] == "stale"
+    assert latest2["freshness"]["reason"] == "blueprint_revision_changed"
+
+
+def test_legacy_sandbox_without_anchor_keys_is_conservatively_fresh(tmp_path):
+    import json
+
+    alpha = StoryStateStore(tmp_path, project_id="alpha")
+    _, _, _, ch8, _ = _seed_story_fixture(alpha, tmp_path)
+    with alpha._connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO story_branch_sandboxes
+            (id, project_id, chapter_id, read_only, prompt_hint, context_manifest_json,
+             branches_json, adopted_branch_id, created_at)
+            VALUES (?, ?, ?, 1, '', ?, ?, NULL, ?)
+            """,
+            (
+                "sbx_legacy",
+                alpha.project_id,
+                ch8["id"],
+                json.dumps({"chapter_id": ch8["id"], "chapter_title": "第8章"}),
+                json.dumps([]),
+                "2026-01-01T00:00:00+00:00",
+            ),
+        )
+    latest = get_latest_branch_sandbox(alpha, chapter_id=ch8["id"])
+    assert latest is not None
+    assert latest["sandbox_id"] == "sbx_legacy"
+    assert latest["freshness"] == {"state": "fresh", "reason": ""}
+
+
+def test_adopt_sandbox_branch_returns_freshness_after_prose_change(tmp_path):
+    from backend.story_documents import ChapterDocumentAdapter
+
+    alpha = StoryStateStore(tmp_path, project_id="alpha")
+    _, _, _, ch8, _ = _seed_story_fixture(alpha, tmp_path)
+    sandbox = generate_read_only_branches(alpha, chapter_id=ch8["id"], mode="template")
+    adapter = ChapterDocumentAdapter(tmp_path, alpha)
+    adapter.update(
+        ch8["id"],
+        content="# 第8章\n\n另一版正文。\n",
+        content_supplied=True,
+        expected_revision_id=ch8["current_revision_id"],
+    )
+    adopted = adopt_sandbox_branch(
+        alpha,
+        chapter_id=ch8["id"],
+        sandbox_id=sandbox["sandbox_id"],
+        branch_id=sandbox["branches"][0]["id"],
+        operation_id="adopt-stale-sandbox",
+    )
+    assert adopted["freshness"]["state"] == "stale"
+    assert adopted["freshness"]["reason"] == "chapter_revision_changed"
+
+
+def test_branch_sandbox_freshness_detects_predecessor_reorder_and_stale_settlement(tmp_path):
+    from backend.story_continuity_service import ChapterSettlementService
+    from backend.story_documents import ChapterDocumentAdapter
+
+    alpha = StoryStateStore(tmp_path, project_id="alpha")
+    _, _, ch7, ch8, _ = _seed_story_fixture(alpha, tmp_path)
+    settlement_service = ChapterSettlementService(alpha, notes_root=tmp_path)
+    settlement_service.save_author_settlement(
+        ch7["id"],
+        {
+            "actual_exit_state": {"location": "渡口"},
+            "new_facts": ["旧事实"],
+            "resolved_threads": [],
+        },
+    )
+    generate_read_only_branches(alpha, chapter_id=ch8["id"], mode="template", notes_root=tmp_path)
+    fresh = get_latest_branch_sandbox(alpha, chapter_id=ch8["id"], notes_root=tmp_path)
+    assert fresh is not None
+    assert fresh["freshness"] == {"state": "fresh", "reason": ""}
+
+    # 1) Editing predecessor prose turns its settlement stale -> sandbox becomes stale.
+    adapter = ChapterDocumentAdapter(tmp_path, alpha)
+    adapter.update(
+        ch7["id"],
+        content="# 第7章\n\n修改后的前章正文。\n",
+        content_supplied=True,
+        expected_revision_id=ch7["current_revision_id"],
+    )
+    stale_by_settlement = get_latest_branch_sandbox(alpha, chapter_id=ch8["id"], notes_root=tmp_path)
+    assert stale_by_settlement is not None
+    assert stale_by_settlement["freshness"] == {
+        "state": "stale",
+        "reason": "predecessor_settlement_changed",
+    }
+
+    # Re-settle ch7 and regenerate sandbox, then insert a chapter before ch8.
+    updated_ch7 = alpha.get_chapter(ch7["id"])
+    settlement_service.save_author_settlement(
+        updated_ch7["id"],
+        {"actual_exit_state": {"location": "码头"}, "new_facts": ["新事实"]},
+    )
+    generate_read_only_branches(alpha, chapter_id=ch8["id"], mode="template", notes_root=tmp_path)
+    fresh2 = get_latest_branch_sandbox(alpha, chapter_id=ch8["id"], notes_root=tmp_path)
+    assert fresh2 is not None and fresh2["freshness"]["state"] == "fresh"
+
+    interlude_path = tmp_path / "chapters" / "ch07_5.md"
+    interlude_path.parent.mkdir(parents=True, exist_ok=True)
+    interlude_path.write_text("# 间章\n\n插入的章节。\n", encoding="utf-8")
+    interlude = alpha.create_chapter(
+        note_path="chapters/ch07_5.md", title="第7.5章", status="drafting"
+    )
+    assert interlude["id"] != ch7["id"]
+    stale_by_reorder = get_latest_branch_sandbox(alpha, chapter_id=ch8["id"], notes_root=tmp_path)
+    assert stale_by_reorder is not None
+    assert stale_by_reorder["freshness"] == {
+        "state": "stale",
+        "reason": "predecessor_settlement_changed",
+    }

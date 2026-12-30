@@ -119,7 +119,15 @@ THREAD_STATUSES = {"open", "resolved", "dormant", "archived"}
 
 THREAD_PAYOFF_PRIORITIES = ("high", "normal", "low")
 
-THREAD_KINDS = ("plot", "mystery", "character_arc", "foreshadowing")
+THREAD_KINDS = (
+    "plot",
+    "mystery",
+    "character_arc",
+    "foreshadowing",
+    "clue",
+    "promise",
+    "question",
+)
 
 
 SCHEMA_NAME = "storyide-story-state"

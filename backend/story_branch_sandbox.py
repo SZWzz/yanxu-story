@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import json
 import uuid
+from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from .story_blueprint_rules import chapter_adopted_revision_id
 from .story_blueprint_service import BlueprintNotFound
 from .story_cognition_hints import compute_onstage_cognition_gaps
 from .story_model_call import ModelCallError, call_configured_model_text
@@ -27,6 +29,7 @@ def build_branch_context_manifest(
     *,
     chapter_id: str,
     prompt_hint: str = "",
+    notes_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Assemble a concise, read-only pre-write manifest from Directions 1-5."""
 
@@ -68,6 +71,19 @@ def build_branch_context_manifest(
     book_content = book_current.get("content") if isinstance(book_current, Mapping) else {}
     chapter_current = bp_service.current(f"chapter:{chapter_id}")
     chapter_content = chapter_current.get("content") if isinstance(chapter_current, Mapping) else {}
+    predecessor_chapter_id = previous_chapter_id_for(store, chapter_id)
+    predecessor_settlement_id: str | None = None
+    if predecessor_chapter_id:
+        try:
+            from .story_continuity_service import ChapterSettlementService
+
+            settlement = ChapterSettlementService(
+                store, notes_root=notes_root
+            ).get_effective_settlement(predecessor_chapter_id)
+            if isinstance(settlement, Mapping):
+                predecessor_settlement_id = str(settlement.get("id") or "").strip() or None
+        except Exception:
+            predecessor_settlement_id = None
     outline_items = [
         str(item.get("text") or "").strip()
         for item in (chapter_content.get("outline") or ())
@@ -102,7 +118,72 @@ def build_branch_context_manifest(
         "style_scene_type": compiled_style["scene_type"],
         "style_scene_label": compiled_style["scene_label"],
         "style_estimated_tokens": compiled_style["estimated_tokens"],
+        "chapter_revision_id": str(chapter.get("current_revision_id") or ""),
+        "blueprint_revision_id": chapter_adopted_revision_id(chapter),
+        "predecessor_chapter_id": predecessor_chapter_id,
+        "predecessor_settlement_id": predecessor_settlement_id,
     }
+
+
+def _sandbox_freshness(
+    store: Any,
+    chapter_id: str,
+    manifest: Mapping[str, Any],
+    *,
+    notes_root: str | Path | None = None,
+) -> dict[str, str]:
+    """Compare a sandbox's recorded anchors with the current canon inputs.
+
+    Legacy records that lack anchor keys are treated conservatively as fresh.
+    """
+
+    chapter = store.get_chapter(chapter_id)
+    if chapter is None:
+        return {"state": "stale", "reason": "chapter_revision_changed"}
+
+    if "chapter_revision_id" in manifest:
+        recorded_rev = str(manifest.get("chapter_revision_id") or "")
+        current_rev = str(chapter.get("current_revision_id") or "")
+        if recorded_rev != current_rev:
+            return {"state": "stale", "reason": "chapter_revision_changed"}
+
+    if "blueprint_revision_id" in manifest:
+        recorded_bp = manifest.get("blueprint_revision_id")
+        current_bp = chapter_adopted_revision_id(chapter)
+        if recorded_bp != current_bp:
+            return {"state": "stale", "reason": "blueprint_revision_changed"}
+
+    if "predecessor_settlement_id" in manifest or "predecessor_chapter_id" in manifest:
+        current_predecessor_id = previous_chapter_id_for(store, chapter_id)
+        if "predecessor_chapter_id" in manifest:
+            recorded_predecessor = str(manifest.get("predecessor_chapter_id") or "")
+            if recorded_predecessor != str(current_predecessor_id or ""):
+                return {"state": "stale", "reason": "predecessor_settlement_changed"}
+        if "predecessor_settlement_id" in manifest:
+            recorded_settlement = str(manifest.get("predecessor_settlement_id") or "")
+            current_settlement = ""
+            if current_predecessor_id:
+                try:
+                    from .story_continuity_service import ChapterSettlementService
+
+                    settlement = ChapterSettlementService(
+                        store, notes_root=notes_root
+                    ).get_effective_settlement(current_predecessor_id)
+                    if isinstance(settlement, Mapping):
+                        freshness = (
+                            settlement.get("freshness")
+                            if isinstance(settlement.get("freshness"), Mapping)
+                            else {}
+                        )
+                        if freshness.get("state") == "stale":
+                            return {"state": "stale", "reason": "predecessor_settlement_changed"}
+                        current_settlement = str(settlement.get("id") or "").strip()
+                except Exception:
+                    current_settlement = ""
+            if recorded_settlement != current_settlement:
+                return {"state": "stale", "reason": "predecessor_settlement_changed"}
+
+    return {"state": "fresh", "reason": ""}
 
 
 def _evaluate_scenario_consistency(
@@ -405,6 +486,7 @@ def generate_read_only_branches(
     custom_scenarios: Sequence[str] | None = None,
     mode: str = "auto",
     provider_caller: Callable[..., dict[str, str]] | None = None,
+    notes_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Generate 2-3 comparative What-If branches strictly in the read-only sandbox table."""
 
@@ -416,7 +498,9 @@ def generate_read_only_branches(
     if chapter is None:
         raise StoryStateError("chapter not found")
 
-    manifest = build_branch_context_manifest(store, chapter_id=chapter_id, prompt_hint=prompt_hint)
+    manifest = build_branch_context_manifest(
+        store, chapter_id=chapter_id, prompt_hint=prompt_hint, notes_root=notes_root
+    )
     generation_source = "template"
     model_name = ""
     provider_name = ""
@@ -508,10 +592,16 @@ def generate_read_only_branches(
         "branches": branches,
         "adopted_branch_id": None,
         "created_at": created_at,
+        "freshness": _sandbox_freshness(store, chapter_id, manifest, notes_root=notes_root),
     }
 
 
-def get_latest_branch_sandbox(store: Any, *, chapter_id: str) -> dict[str, Any] | None:
+def get_latest_branch_sandbox(
+    store: Any,
+    *,
+    chapter_id: str,
+    notes_root: str | Path | None = None,
+) -> dict[str, Any] | None:
     """Return the latest persisted read-only branch sandbox for a chapter, if any."""
 
     with store._connect() as connection:
@@ -541,6 +631,7 @@ def get_latest_branch_sandbox(store: Any, *, chapter_id: str) -> dict[str, Any] 
         "branches": branches,
         "adopted_branch_id": row["adopted_branch_id"],
         "created_at": row["created_at"],
+        "freshness": _sandbox_freshness(store, chapter_id, persisted_manifest, notes_root=notes_root),
     }
 
 
@@ -552,6 +643,7 @@ def adopt_sandbox_branch(
     branch_id: str,
     operation_id: str,
     beats_mode: str = "append",
+    notes_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Turn one chosen sandbox branch into a pending Blueprint Proposal (never live canon)."""
 
@@ -613,11 +705,13 @@ def adopt_sandbox_branch(
             "UPDATE story_branch_sandboxes SET adopted_branch_id = ? WHERE id = ? AND project_id = ?",
             (branch_id, sandbox_id, store.project_id),
         )
+    persisted_manifest = json.loads(row["context_manifest_json"] or "{}")
     return {
         "sandbox_id": sandbox_id,
         "branch_id": branch_id,
         "beats_mode": normalized_beats_mode,
         "proposal": proposal,
+        "freshness": _sandbox_freshness(store, chapter_id, persisted_manifest, notes_root=notes_root),
         "draft": {
             "draft_id": proposal["id"],
             "id": proposal["id"],

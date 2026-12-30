@@ -105,10 +105,24 @@ async def get_story_project(project_id: str | None = None):
 async def update_story_project(data: dict, project_id: str | None = None):
     try:
         publication = data.get("publication")
+        cadence_mode = data.get("drafting_cadence_mode")
+        if cadence_mode is not None:
+            if not isinstance(cadence_mode, str) or cadence_mode not in {
+                "single_polish",
+                "continuous_draft",
+            }:
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "code": "invalid_drafting_cadence_mode",
+                        "message": "drafting_cadence_mode 必须是 single_polish 或 continuous_draft。",
+                    },
+                )
         get_story_store(project_id).update_project(
             name=data.get("name"),
             description=data.get("description"),
             publication=publication if isinstance(publication, dict) else None,
+            drafting_cadence_mode=cadence_mode,
         )
         return project_overview(current_runtime(), project_id)
     except StoryStateError as exc:

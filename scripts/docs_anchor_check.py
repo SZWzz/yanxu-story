@@ -71,6 +71,11 @@ DEFAULT_DOCS = [
     # 2026-09-26 起记录统一到这份主档案（规则 2：唯一记录入口）。入口不在语料里，
     # 等于新写的每一条引用都免检 —— 由 test_the_record_entry_itself_is_inside_the_scanned_corpus 钉住。
     "docs/DEVELOPMENT.md",
+    # 2026-12-30：净室规程与 0.6.4a3 工作包进度记录纳入锚点门语料（追加在表尾，不动前面按位置取语料的用例）。
+    "docs/clean-room/PROTOCOL.md",
+    "docs/clean-room/RESTRICTED_SOURCES.md",
+    "docs/clean-room/SPEC_TEMPLATE.md",
+    "docs/implementation/0.6.4a3-implementation-progress.md",
 ]
 # `path.py:123` / `path.py:123-456`；也吃中文冒号。同一行里跟在后面的第二个行号由
 # `TRAILING_RE` 负责（`/`、`,`、`，` 三种分隔符），它造出的是**独立的一格**，各自要过判定。

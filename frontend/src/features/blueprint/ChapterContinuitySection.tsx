@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
@@ -7,6 +8,7 @@ import {
   continuitySourceKindLabel,
   continuityStatusLabel,
 } from '../../lib/authorLabels';
+import { fetchChapterSettlement, proposeCanonFromSettlement } from './services';
 import type {
   BlueprintContinuity,
   BlueprintContinuityEntryState,
@@ -14,12 +16,43 @@ import type {
   BlueprintContinuityStatus,
   BlueprintPredecessorHandoff,
   ChapterBlueprintContent,
+  ChapterSettlementRecord,
 } from './types';
 
 const TRANSITION_OPTIONS = Object.entries(CONTINUITY_TRANSITION_MODE_LABELS).map(([id, label]) => ({
   id,
   label,
 }));
+
+const PROPOSAL_STATUS_LABELS: Record<string, string> = {
+  pending: '待作者采用',
+  proposed: '待作者采用',
+  committed: '已采用并写入正典',
+  adopted: '已采用',
+  rejected: '已驳回',
+  superseded: '已被取代',
+};
+
+const UNMATCHED_ITEM_KIND_LABELS: Record<string, string> = {
+  new_fact: '新事实',
+  resolved_thread: '已收束线索',
+};
+
+type UnmatchedSettlementItem = {
+  kind: string;
+  text: string;
+  reason?: string;
+  message?: string;
+};
+
+function proposalStatusLabel(status?: string | null): string {
+  if (!status) return '待作者采用';
+  return PROPOSAL_STATUS_LABELS[status] ?? status;
+}
+
+function unmatchedItemKindLabel(kind: string): string {
+  return UNMATCHED_ITEM_KIND_LABELS[kind] ?? kind;
+}
 
 function linesToList(value: string): string[] {
   return value
@@ -44,22 +77,119 @@ export function isStaleContinuityStatus(status?: BlueprintContinuityStatus | nul
 }
 
 export function ChapterContinuitySection({
+  projectId,
+  chapterId,
   content,
   predecessorHandoff,
   continuityStatus,
   disabled,
+  refreshToken,
+  onOpenProposalLink,
   onChange,
 }: {
+  projectId?: string;
+  chapterId?: string;
   content: ChapterBlueprintContent;
   predecessorHandoff?: BlueprintPredecessorHandoff | null;
   continuityStatus?: BlueprintContinuityStatus | null;
   disabled?: boolean;
+  refreshToken?: number;
+  onOpenProposalLink?: (link: string) => void;
   onChange: (next: ChapterBlueprintContent) => void;
 }) {
   const continuity: BlueprintContinuity = content.continuity ?? {};
   const entry: BlueprintContinuityEntryState = continuity.entry_state ?? {};
   const exit: BlueprintContinuityExitState = continuity.exit_state ?? {};
   const stale = isStaleContinuityStatus(continuityStatus);
+  const [effectiveSettlement, setEffectiveSettlement] = useState<ChapterSettlementRecord | null>(null);
+  const [proposalBusy, setProposalBusy] = useState(false);
+  const [proposalNotice, setProposalNotice] = useState<string | null>(null);
+  const [proposalError, setProposalError] = useState<string | null>(null);
+  const [proposalLink, setProposalLink] = useState<string | null>(null);
+  const [unmatchedItems, setUnmatchedItems] = useState<UnmatchedSettlementItem[]>([]);
+  const scopeKey = `${projectId ?? ''}:${chapterId ?? ''}`;
+  const scopeKeyRef = useRef(scopeKey);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeKeyRef.current = scopeKey;
+    setEffectiveSettlement(null);
+    setProposalBusy(false);
+    setProposalNotice(null);
+    setProposalError(null);
+    setProposalLink(null);
+    setUnmatchedItems([]);
+  }, [projectId, chapterId, scopeKey]);
+
+  useEffect(() => {
+    if (!projectId || !chapterId || typeof fetchChapterSettlement !== 'function') {
+      setEffectiveSettlement(null);
+      return;
+    }
+    const controller = new AbortController();
+    let active = true;
+    void fetchChapterSettlement(projectId, chapterId, controller.signal)
+      .then((result) => {
+        if (!active || controller.signal.aborted) return;
+        setEffectiveSettlement(result.kind === 'ok' ? result.value.effective_settlement : null);
+      })
+      .catch(() => {
+        if (active && !controller.signal.aborted) setEffectiveSettlement(null);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [projectId, chapterId, refreshToken]);
+
+  const settlementStale = effectiveSettlement?.freshness?.state === 'stale';
+  const settlementHasUpdates = Boolean(
+    (effectiveSettlement?.payload?.new_facts?.length ?? 0)
+    || (effectiveSettlement?.payload?.resolved_threads?.length ?? 0),
+  );
+
+  const proposeCanon = async () => {
+    if (!projectId || !chapterId || proposalBusy) return;
+    const targetScope = scopeKey;
+    setProposalBusy(true);
+    setProposalError(null);
+    setProposalNotice(null);
+    setProposalLink(null);
+    setUnmatchedItems([]);
+    const result = await proposeCanonFromSettlement(projectId, chapterId);
+    if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
+    setProposalBusy(false);
+    if (result.kind === 'ok') {
+      const nextUnmatched = Array.isArray(result.unmatched_items) ? result.unmatched_items : [];
+      setUnmatchedItems(nextUnmatched);
+      if (result.proposal) {
+        const nextLink = result.link
+          ?? (result.proposal.proposal_id
+            ? `yanxu://version/proposals?proposal=${encodeURIComponent(result.proposal.proposal_id)}`
+            : null);
+        setProposalLink(nextLink);
+        setProposalNotice(
+          `已生成待审正典同步提案（${proposalStatusLabel(result.proposal.status)}）。正典尚未修改。`,
+        );
+      } else {
+        setProposalLink(null);
+        setProposalNotice(result.message ?? '未找到可直接映射的正典变更项，请根据未匹配清单手动核对。');
+      }
+      return;
+    }
+    if (result.kind === 'unauthorized') {
+      setProposalError('登录状态已失效，无法生成正典同步提案。');
+      return;
+    }
+    setProposalError(result.message || '正典同步提案生成失败。');
+  };
 
   const updateContinuity = (patch: Partial<BlueprintContinuity>) => {
     const merged: BlueprintContinuity = {
@@ -155,6 +285,82 @@ export function ChapterContinuitySection({
           className="rounded-control border border-orange/40 bg-surface px-3 py-2 text-meta text-orange"
         >
           {continuityStatus.reason}
+        </div>
+      ) : null}
+
+      {projectId && chapterId ? (
+        <div className="grid gap-2 rounded-control border border-line bg-surface p-2.5">
+          {settlementStale ? (
+            <p role="status" data-testid="canon-sync-stale-guidance" className="text-meta text-orange">
+              正文已改动，先重跑结算再同步。
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-meta text-ink-2">
+                {effectiveSettlement
+                  ? settlementHasUpdates
+                    ? '本章有效结算包含可同步的新事实或已解决线索。'
+                    : '本章有效结算暂无可同步的正典更新项。'
+                  : '本章暂无有效结算。'}
+              </p>
+              {effectiveSettlement && settlementHasUpdates ? (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={disabled || proposalBusy}
+                  onClick={() => { void proposeCanon(); }}
+                >
+                  {proposalBusy ? '正在整理提案…' : '生成正典同步提案'}
+                </Button>
+              ) : null}
+            </div>
+          )}
+          {proposalNotice ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <p role="status" data-testid="canon-sync-notice" className="text-meta text-green">
+                {proposalNotice}
+              </p>
+              {proposalLink && onOpenProposalLink ? (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  data-testid="canon-sync-proposal-link"
+                  onClick={() => onOpenProposalLink(proposalLink)}
+                >
+                  前往待审提案
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+          {unmatchedItems.length > 0 ? (
+            <details
+              open={proposalLink === null || undefined}
+              data-testid="canon-sync-unmatched-list"
+              className="rounded-control border border-orange/30 bg-inset px-2.5 py-2 text-meta"
+            >
+              <summary className="cursor-pointer font-medium text-orange">
+                未匹配项（{unmatchedItems.length} 项）
+              </summary>
+              <ul className="mt-2 grid gap-1 text-ink-2">
+                {unmatchedItems.map((item, idx) => (
+                  <li key={`${item.kind}:${item.text}:${idx}`} className="flex flex-wrap items-baseline gap-2">
+                    <span className="rounded-chip border border-line bg-surface px-1.5 py-0.5 text-meta text-ink-2">
+                      {unmatchedItemKindLabel(item.kind)}
+                    </span>
+                    <span className="text-ink">{item.text}</span>
+                    {item.message || item.reason ? (
+                      <span className="text-ink-3">（{item.message || item.reason}）</span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+          {proposalError ? (
+            <p role="alert" data-testid="canon-sync-error" className="text-meta text-orange">
+              {proposalError}
+            </p>
+          ) : null}
         </div>
       ) : null}
 

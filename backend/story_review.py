@@ -69,6 +69,101 @@ def _report_source_fields(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _review_chapter_order(store: Any) -> dict[str, float]:
+    """章节顺序：优先故事位置的 ``ordinal``，没有位置的按章节稿件顺序。"""
+
+    order: dict[str, float] = {}
+    for position in store.list_positions():
+        chapter_id = str(position.get("chapter_id") or "")
+        if not chapter_id or chapter_id in order:
+            continue
+        raw = position.get("ordinal")
+        try:
+            order[chapter_id] = float(raw) if raw is not None else float(len(order) + 1)
+        except (TypeError, ValueError):
+            order[chapter_id] = float(len(order) + 1)
+    sequence = store.chapter_sequence()
+    for index, chapter in enumerate(sequence):
+        chapter_id = str(chapter.get("id") or "")
+        if chapter_id and chapter_id not in order:
+            order[chapter_id] = float(index + 1)
+    return order
+
+
+def _deceased_onstage_findings(store: Any, chapter_id: str) -> list[dict[str, Any]]:
+    """WP-02: 实体已登记死亡且死亡位次严格早于当前章，却出现在物理出场名单中。"""
+
+    try:
+        current = store.blueprint_service().current(f"chapter:{chapter_id}")
+    except Exception:
+        return []
+    content = current.get("content") if isinstance(current, Mapping) else None
+    if not isinstance(content, Mapping):
+        return []
+    continuity = content.get("continuity")
+    if isinstance(continuity, Mapping) and str(continuity.get("transition_mode") or "") == "flashback":
+        return []
+    participants = [str(item) for item in (content.get("participant_entity_ids") or [])]
+    if not participants:
+        return []
+    order = _review_chapter_order(store)
+    current_order = order.get(str(chapter_id))
+    if current_order is None:
+        return []
+    findings: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entity_id in participants:
+        if entity_id in seen:
+            continue
+        seen.add(entity_id)
+        entity = store.get_entity(entity_id)
+        if entity is None:
+            continue
+        metadata = entity.get("metadata")
+        metadata = metadata if isinstance(metadata, Mapping) else {}
+        if metadata.get("life_status") != "deceased":
+            continue
+        death_position_id = str(metadata.get("died_at_position_id") or "")
+        death_chapter_id = str(metadata.get("died_in_chapter_id") or "")
+        death_order: float | None = None
+        if death_position_id:
+            position = store.get_position(death_position_id)
+            if position is not None:
+                raw_ordinal = position.get("ordinal")
+                if raw_ordinal is not None:
+                    try:
+                        death_order = float(raw_ordinal)
+                    except (TypeError, ValueError):
+                        death_order = None
+                death_chapter_id = str(position.get("chapter_id") or death_chapter_id)
+        if death_order is None and death_chapter_id:
+            death_order = order.get(death_chapter_id)
+        if death_order is None:
+            continue
+        if not death_order < current_order:
+            continue
+        death_order_label = int(death_order) if death_order.is_integer() else death_order
+        findings.append(
+            {
+                "rule_id": "continuity.deceased_onstage",
+                "severity": "warning",
+                "message": (
+                    f"角色【{entity.get('name') or entity_id}】已登记在第 {death_order_label} 章/位次死亡，"
+                    "但在本章物理出场名单中再次出现（若为幽灵/幻觉/复活可标记豁免）。"
+                ),
+                "source": {
+                    "entity_id": entity_id,
+                    "death_order": death_order,
+                    "current_order": current_order,
+                    "died_in_chapter_id": death_chapter_id,
+                    "died_at_position_id": death_position_id or None,
+                    "chapter_id": str(chapter_id),
+                },
+            }
+        )
+    return findings
+
+
 class ReviewService:
     def __init__(self, store: StoryStateStore, *, notes_root: str | Path | None = None) -> None:
         self.store = store
@@ -502,11 +597,15 @@ class ReviewService:
                     },
                 }
             )
+        from .story_thread_repository import evaluate_thread_chronology_anomalies
+
+        findings.extend(evaluate_thread_chronology_anomalies(self.store))
         from .story_seam_review import deterministic_seam_findings
 
         findings.extend(
             deterministic_seam_findings(self.store, chapter_id=str(context["chapter_id"]))
         )
+        findings.extend(_deceased_onstage_findings(self.store, str(context["chapter_id"])))
         if self.notes_root is not None:
             chapter = self.store.get_chapter(str(context["chapter_id"]))
             body = get_note_content(str(self.notes_root), chapter["note_path"]) if chapter else ""
@@ -1431,6 +1530,7 @@ class ReviewService:
                 payload,
                 notes_root=self.notes_root,
                 allow_file_backed=allow_file_backed,
+                actor=str(proposal.get("actor") or ""),
             )
         elif kind == "story_time_model_update":
             if not isinstance(payload, Mapping):
@@ -2038,7 +2138,13 @@ class ReviewService:
                     (self.store.project_id, audit_id, audit["input_fingerprint"]),
                 ).fetchall()
             }
-        blocked = [finding for finding in findings if finding["severity"] == "error" and finding["id"] not in waived]
+        blocked = [
+            finding
+            for finding in findings
+            if finding["severity"] == "error"
+            and finding["id"] not in waived
+            and not str(finding.get("rule_id") or "").startswith("plugin.")
+        ]
         if blocked:
             raise ReviewError(f"audit_blocked: {blocked[0]['id']}")
         proposals = self._proposal_rows(selected_proposal_ids, audit["chapter_revision_id"])

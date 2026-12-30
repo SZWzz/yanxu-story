@@ -793,7 +793,7 @@ class MaterialExtensionPropertiesArgs(StrictToolArgs):
 class CreateMaterialExtensionFieldArgs(StrictToolArgs):
     entity_id: str = Field(min_length=1, max_length=200, description="Model-visible material entity ID")
     label: str = Field(min_length=1, max_length=80, description="Author-facing extension property name")
-    value_type: Literal["text", "long_text", "number", "choice", "reference"] = Field(
+    value_type: Literal["text", "long_text", "number", "choice", "reference", "boolean"] = Field(
         default="text",
         description="Stored type: text, long_text, number, choice, or reference to another project entity",
     )
@@ -1158,6 +1158,21 @@ class RunChapterSettlementArgs(StrictToolArgs):
     )
 
 
+class ProposeCanonFromSettlementArgs(StrictToolArgs):
+    chapter_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="章节 ID；省略时使用本任务绑定的章节",
+    )
+    settlement_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="可选：指定结算 ID；省略时使用当前有效结算",
+    )
+
+
 class RunChapterSeamReviewArgs(StrictToolArgs):
     chapter_id: str | None = Field(
         default=None,
@@ -1171,6 +1186,26 @@ class RunChapterSeamReviewArgs(StrictToolArgs):
         max_length=200,
         description="可选：显式指定要比对的上一章 ID；省略时沿用蓝图承接来源或序列上一章",
     )
+
+
+class RunBlindReaderReviewArgs(StrictToolArgs):
+    chapter_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="章节 ID；省略时使用本任务绑定的章节",
+    )
+    persona: Literal[
+        "general_first_reader",
+        "fanqie_fast_paced",
+        "qidian_world_builder",
+        "jinjiang_emotion",
+        "custom",
+    ] = Field(default="general_first_reader", description="预设读者画像")
+    custom_persona_note: str | None = Field(
+        default=None, max_length=300, description="自定义画像说明（persona=custom 时必填，≤300字）"
+    )
+    window_chapters: int = Field(default=3, ge=1, le=5, description="读取截至本章的最近 1–5 章正文窗口")
 
 
 class StageBlueprintProposalArgs(StrictToolArgs):

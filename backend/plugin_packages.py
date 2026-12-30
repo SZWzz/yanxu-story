@@ -43,7 +43,13 @@ PACKAGE_SUFFIX = ".yxplugin"
 # The signature payload format is independent of the manifest schema: bumping the
 # manifest must not invalidate packages that were signed under the old payload.
 SIGNATURE_SCHEMA = 1
-MANIFEST_SCHEMAS = frozenset({1, 2})
+MANIFEST_SCHEMAS = frozenset({1, 2, 3})
+MANIFEST_RUNTIMES = ("python", "declarative")
+#: 声明式 runtime 禁用权限：任何代码/写/网/存储/供应商密钥读取/Agent工具权限。
+DECLARATIVE_FORBIDDEN_SUFFIXES = (
+    ".py", ".pyw", ".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1",
+    ".exe", ".dll", ".so", ".dylib", ".js", ".mjs", ".cjs", ".jar", ".class",
+)
 INSTALL_METADATA_SCHEMA = 1
 MAX_PACKAGE_BYTES = 20 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 80 * 1024 * 1024
@@ -68,8 +74,10 @@ ALLOWED_PERMISSIONS = frozenset(
         "provider:read",  # may read an allow-listed model provider key via the host API
     }
 )
+#: 声明式 runtime 必须零权限（不读取任何宿主权限面；代码/写/网/存储/供应商密钥/Agent工具全部禁止）。
+DECLARATIVE_FORBIDDEN_PERMISSIONS = ALLOWED_PERMISSIONS
 ROOT_FILES = frozenset({"manifest.json", "signature.json"})
-ROOT_PREFIXES = ("plugin/", "wheels/")
+ROOT_PREFIXES = ("plugin/", "wheels/", "skills/", "knowledge/")
 ROOT_EXTRA = frozenset({"README.md", "README.txt", "LICENSE", "LICENSE.md", "NOTICE"})
 
 _ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
@@ -146,6 +154,49 @@ class PluginSlotSpec:
 
 
 @dataclass(frozen=True)
+class PluginMaterialFieldSpec:
+    key: str
+    label: str
+    type: str
+    options: tuple[str, ...] = ()
+    max_length: int | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        result: dict[str, Any] = {"key": self.key, "label": self.label, "type": self.type}
+        if self.options:
+            result["options"] = list(self.options)
+        if self.max_length is not None:
+            result["max_length"] = self.max_length
+        return result
+
+
+@dataclass(frozen=True)
+class PluginMaterialTypeSpec:
+    key: str
+    label: str
+    base_kind: str
+    fields: tuple[PluginMaterialFieldSpec, ...]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "label": self.label,
+            "base_kind": self.base_kind,
+            "fields": [field.as_dict() for field in self.fields],
+        }
+
+
+@dataclass(frozen=True)
+class PluginBlueprintFieldSpec:
+    key: str
+    label: str
+    type: str = "text"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"key": self.key, "label": self.label, "type": self.type}
+
+
+@dataclass(frozen=True)
 class PluginManifest:
     schema: int
     id: str
@@ -161,10 +212,20 @@ class PluginManifest:
     pages: tuple[PluginPageSpec, ...] = ()
     slots: tuple[PluginSlotSpec, ...] = ()
     settings_schema: dict[str, Any] | None = None
+    runtime: str = "python"
+    mounted_skills: tuple[dict[str, Any], ...] = ()
+    mounted_knowledge: tuple[dict[str, Any], ...] = ()
+    material_types: tuple[PluginMaterialTypeSpec, ...] = ()
+    blueprint_fields: tuple[PluginBlueprintFieldSpec, ...] = ()
+
+    @property
+    def is_declarative(self) -> bool:
+        return self.runtime == "declarative"
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "schema": self.schema,
+            "runtime": self.runtime,
             "id": self.id,
             "name": self.name,
             "version": self.version,
@@ -178,6 +239,10 @@ class PluginManifest:
             "pages": [page.as_dict() for page in self.pages],
             "slots": [slot.as_dict() for slot in self.slots],
             "settings_schema": self.settings_schema,
+            "mounted_skills": [dict(item) for item in self.mounted_skills],
+            "mounted_knowledge": [dict(item) for item in self.mounted_knowledge],
+            "material_types": [item.as_dict() for item in self.material_types],
+            "blueprint_fields": [item.as_dict() for item in self.blueprint_fields],
         }
 
 
@@ -249,9 +314,24 @@ def _parse_manifest(raw: bytes) -> tuple[PluginManifest, dict[str, Any]]:
     version = text("version")
     if not _VERSION_RE.match(version):
         raise PluginPackageError("invalid_manifest", "插件 version 不是合法的版本号")
-    entry = text("entry")
-    if not _ENTRY_RE.match(entry):
-        raise PluginPackageError("invalid_manifest", "entry 必须是 package.module:Class")
+    raw_runtime = data.get("runtime")
+    if raw_runtime is None:
+        runtime = "python"
+    elif raw_runtime not in MANIFEST_RUNTIMES:
+        raise PluginPackageError("invalid_manifest", "runtime 必须是 python 或 declarative")
+    else:
+        runtime = str(raw_runtime)
+    if runtime == "declarative" and schema < 3:
+        raise PluginPackageError("invalid_manifest", "declarative runtime 需要 schema 3")
+    if runtime == "declarative":
+        raw_entry = data.get("entry")
+        if raw_entry not in (None, ""):
+            raise PluginPackageError("invalid_declarative_plugin", "声明式插件不能声明 entry")
+        entry = ""
+    else:
+        entry = text("entry")
+        if not _ENTRY_RE.match(entry):
+            raise PluginPackageError("invalid_manifest", "entry 必须是 package.module:Class")
 
     permissions_value = data.get("permissions", [])
     if not isinstance(permissions_value, list) or not all(
@@ -264,17 +344,35 @@ def _parse_manifest(raw: bytes) -> tuple[PluginManifest, dict[str, Any]]:
         raise PluginPackageError("unknown_permission", f"未知权限：{', '.join(unknown)}")
     if "notes:write" in permissions and "notes:read" not in permissions:
         raise PluginPackageError("invalid_manifest", "notes:write 必须同时声明 notes:read")
+    if runtime == "declarative":
+        forbidden = sorted(set(permissions) & DECLARATIVE_FORBIDDEN_PERMISSIONS)
+        if forbidden:
+            raise PluginPackageError(
+                "invalid_declarative_plugin",
+                f"声明式插件不能声明权限：{', '.join(forbidden)}",
+            )
 
-    tools = _parse_tools(data.get("contributes"), schema=schema, permissions=permissions)
-    pages, settings_schema = _parse_pages_and_settings(
-        data.get("contributes"), schema=schema, permissions=permissions
+    contributes = data.get("contributes")
+    if runtime == "declarative" and not isinstance(contributes, dict):
+        raise PluginPackageError("invalid_declarative_plugin", "声明式插件必须声明 contributes")
+    tools = () if runtime == "declarative" else _parse_tools(contributes, schema=schema, permissions=permissions)
+    if runtime == "declarative":
+        pages, settings_schema, slots = (), None, ()
+    else:
+        pages, settings_schema = _parse_pages_and_settings(
+            contributes, schema=schema, permissions=permissions
+        )
+        slots = _parse_slots(
+            contributes,
+            schema=schema,
+            permissions=permissions,
+            settings_schema=settings_schema,
+        )
+    mounted_skills, mounted_knowledge = _parse_declarative_mounts(
+        contributes, runtime=runtime, schema=schema
     )
-    slots = _parse_slots(
-        data.get("contributes"),
-        schema=schema,
-        permissions=permissions,
-        settings_schema=settings_schema,
-    )
+    material_types = _parse_material_types(contributes, schema=schema)
+    blueprint_fields = _parse_blueprint_fields(contributes, schema=schema)
 
     manifest = PluginManifest(
         schema=schema,
@@ -291,9 +389,233 @@ def _parse_manifest(raw: bytes) -> tuple[PluginManifest, dict[str, Any]]:
         pages=pages,
         slots=slots,
         settings_schema=settings_schema,
+        runtime=runtime,
+        mounted_skills=mounted_skills,
+        mounted_knowledge=mounted_knowledge,
+        material_types=material_types,
+        blueprint_fields=blueprint_fields,
     )
     return manifest, data
 
+
+def _parse_declarative_mounts(
+    contributes: Any, *, runtime: str = "python", schema: int = 3
+) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
+    """Parse read-only ``contributes.skills`` / ``contributes.knowledge`` mounts.
+
+    Schema 3 makes these available to both runtimes. Schema 1/2 manifests that
+    declare mounts are refused so an older package cannot smuggle new behavior.
+    """
+    source = contributes if isinstance(contributes, dict) else {}
+
+    def _parse_list(field: str, allowed_suffixes: tuple[str, ...]) -> tuple[dict[str, Any], ...]:
+        raw = source.get(field)
+        if raw is None:
+            return ()
+        if schema < 3:
+            raise PluginPackageError("invalid_manifest", f"contributes.{field} 需要 schema 3")
+        if not isinstance(raw, list):
+            raise PluginPackageError("invalid_manifest", f"contributes.{field} 必须是数组")
+        items: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for index, entry in enumerate(raw):
+            if not isinstance(entry, dict):
+                raise PluginPackageError("invalid_manifest", f"contributes.{field}[{index}] 必须是对象")
+            name = entry.get("name")
+            path = entry.get("path")
+            if not isinstance(name, str) or not re.match(r"^[a-z][a-z0-9_\-]{1,63}$", name):
+                raise PluginPackageError("invalid_manifest", f"contributes.{field}[{index}].name 不合法")
+            if name in seen:
+                raise PluginPackageError("invalid_manifest", f"contributes.{field} 名称重复：{name}")
+            seen.add(name)
+            if (
+                not isinstance(path, str)
+                or not path.startswith(f"{field}/")
+                or ".." in path.split("/")
+                or "\\" in path
+                or any(part.startswith(".") for part in path.split("/"))
+            ):
+                raise PluginPackageError(
+                    "invalid_manifest",
+                    f"contributes.{field}[{index}].path 必须是包内 {field}/ 相对路径",
+                )
+            if not path.lower().endswith(allowed_suffixes):
+                raise PluginPackageError(
+                    "invalid_manifest", f"contributes.{field}[{index}].path 扩展名不受支持"
+                )
+            item: dict[str, Any] = {"name": name, "path": path}
+            title = entry.get("title")
+            if title is not None:
+                if not isinstance(title, str) or len(title.strip()) > 80:
+                    raise PluginPackageError("invalid_manifest", f"contributes.{field}[{index}].title 不合法")
+                item["title"] = title.strip() or name
+            items.append(item)
+        return tuple(items)
+
+    return (
+        _parse_list("skills", (".md",)),
+        _parse_list("knowledge", (".md", ".json")),
+    )
+
+
+MATERIAL_TYPE_MAX_PER_PLUGIN = 8
+MATERIAL_TYPE_FIELD_MAX_PER_TYPE = 20
+MATERIAL_FIELD_TYPES = ("text", "number", "select", "boolean")
+BLUEPRINT_FIELDS_MAX_PER_PLUGIN = 8
+_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
+
+
+def _parse_v3_only_contributes(contributes: Any, schema: int) -> dict[str, Any]:
+    if contributes is None:
+        return {}
+    if schema < 2:
+        raise PluginPackageError("invalid_manifest", "contributes 需要 schema 2")
+    if not isinstance(contributes, dict):
+        raise PluginPackageError("invalid_manifest", "contributes 必须是对象")
+    return contributes
+
+
+def _parse_material_types(
+    contributes: Any, *, schema: int
+) -> tuple[PluginMaterialTypeSpec, ...]:
+    source = _parse_v3_only_contributes(contributes, schema)
+    raw = source.get("material_types")
+    if raw is None:
+        return ()
+    if schema < 3:
+        raise PluginPackageError("invalid_manifest", "contributes.material_types 需要 schema 3")
+    if not isinstance(raw, list):
+        raise PluginPackageError("invalid_manifest", "contributes.material_types 必须是数组")
+    if len(raw) > MATERIAL_TYPE_MAX_PER_PLUGIN:
+        raise PluginPackageError(
+            "invalid_manifest",
+            f"单个插件最多声明 {MATERIAL_TYPE_MAX_PER_PLUGIN} 个资料类型",
+        )
+    from .story_material_type_rules import MATERIAL_BASE_KINDS, normalize_type_label, reserved_type_labels
+
+    types: list[PluginMaterialTypeSpec] = []
+    seen_keys: set[str] = set()
+    seen_labels: set[str] = set()
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise PluginPackageError("invalid_manifest", f"contributes.material_types[{index}] 必须是对象")
+        key = item.get("key")
+        if not isinstance(key, str) or not _KEY_RE.match(key):
+            raise PluginPackageError("invalid_manifest", f"material_types[{index}].key 不合法")
+        if key in seen_keys:
+            raise PluginPackageError("invalid_manifest", f"material_types key 重复：{key}")
+        seen_keys.add(key)
+        label = item.get("label")
+        if not isinstance(label, str) or not label.strip():
+            raise PluginPackageError("invalid_manifest", f"material_types[{index}].label 不合法")
+        label = label.strip()
+        if len(label) > 40 or normalize_type_label(label) in reserved_type_labels():
+            raise PluginPackageError("invalid_manifest", f"material_types[{index}].label 被占用或过长")
+        if normalize_type_label(label) in seen_labels:
+            raise PluginPackageError("invalid_manifest", f"material_types label 重复：{label}")
+        seen_labels.add(normalize_type_label(label))
+        base_kind = item.get("base_kind", "generic")
+        if not isinstance(base_kind, str) or base_kind not in MATERIAL_BASE_KINDS:
+            raise PluginPackageError("invalid_manifest", f"material_types[{index}].base_kind 不受支持")
+        raw_fields = item.get("fields", [])
+        if not isinstance(raw_fields, list):
+            raise PluginPackageError("invalid_manifest", f"material_types[{index}].fields 必须是数组")
+        if len(raw_fields) > MATERIAL_TYPE_FIELD_MAX_PER_TYPE:
+            raise PluginPackageError(
+                "invalid_manifest",
+                f"每个资料类型最多 {MATERIAL_TYPE_FIELD_MAX_PER_TYPE} 个字段",
+            )
+        fields: list[PluginMaterialFieldSpec] = []
+        seen_fields: set[str] = set()
+        for field_index, raw_field in enumerate(raw_fields):
+            if not isinstance(raw_field, dict):
+                raise PluginPackageError("invalid_manifest", f"material_types[{index}].fields[{field_index}] 必须是对象")
+            field_key = raw_field.get("key")
+            if not isinstance(field_key, str) or not _KEY_RE.match(field_key):
+                raise PluginPackageError("invalid_manifest", f"material_types[{index}].fields[{field_index}].key 不合法")
+            if field_key in seen_fields:
+                raise PluginPackageError("invalid_manifest", f"material_types[{index}] 字段 key 重复：{field_key}")
+            seen_fields.add(field_key)
+            field_label = raw_field.get("label")
+            if not isinstance(field_label, str) or not field_label.strip() or len(field_label.strip()) > 80:
+                raise PluginPackageError("invalid_manifest", f"material_types[{index}].fields[{field_index}].label 不合法")
+            field_type = raw_field.get("type", "text")
+            if field_type not in MATERIAL_FIELD_TYPES:
+                raise PluginPackageError(
+                    "invalid_manifest",
+                    f"material_types[{index}].fields[{field_index}].type 必须是 text/number/select/boolean",
+                )
+            options: tuple[str, ...] = ()
+            if field_type == "select":
+                raw_options = raw_field.get("options")
+                if (
+                    not isinstance(raw_options, list)
+                    or not raw_options
+                    or not all(isinstance(option, str) and option.strip() and len(option.strip()) <= 80 for option in raw_options)
+                ):
+                    raise PluginPackageError(
+                        "invalid_manifest", "select 字段必须给出非空 options"
+                    )
+                cleaned = tuple(dict.fromkeys(option.strip() for option in raw_options))
+                if len(cleaned) > 50:
+                    raise PluginPackageError("invalid_manifest", "select 字段 options 过多")
+                options = cleaned
+            elif raw_field.get("options") is not None:
+                raise PluginPackageError("invalid_manifest", "options 只适用于 select 字段")
+            max_length = raw_field.get("max_length")
+            if max_length is not None:
+                if field_type != "text" and field_type != "number" and field_type != "boolean":
+                    raise PluginPackageError("invalid_manifest", "max_length 只适用于文本字段")
+                if isinstance(max_length, bool) or not isinstance(max_length, int) or not 1 <= max_length <= 4000:
+                    raise PluginPackageError("invalid_manifest", "max_length 必须在 1–4000 之间")
+            fields.append(PluginMaterialFieldSpec(
+                key=field_key,
+                label=field_label.strip(),
+                type=field_type,
+                options=options,
+                max_length=max_length if field_type == "text" else None,
+            ))
+        types.append(PluginMaterialTypeSpec(
+            key=key, label=label, base_kind=str(base_kind), fields=tuple(fields)
+        ))
+    return tuple(types)
+
+
+def _parse_blueprint_fields(
+    contributes: Any, *, schema: int
+) -> tuple[PluginBlueprintFieldSpec, ...]:
+    source = _parse_v3_only_contributes(contributes, schema)
+    raw = source.get("blueprint_fields")
+    if raw is None:
+        return ()
+    if schema < 3:
+        raise PluginPackageError("invalid_manifest", "contributes.blueprint_fields 需要 schema 3")
+    if not isinstance(raw, list):
+        raise PluginPackageError("invalid_manifest", "contributes.blueprint_fields 必须是数组")
+    if len(raw) > BLUEPRINT_FIELDS_MAX_PER_PLUGIN:
+        raise PluginPackageError(
+            "invalid_manifest",
+            f"单个插件最多声明 {BLUEPRINT_FIELDS_MAX_PER_PLUGIN} 个蓝图字段",
+        )
+    specs: list[PluginBlueprintFieldSpec] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise PluginPackageError("invalid_manifest", f"contributes.blueprint_fields[{index}] 必须是对象")
+        key = item.get("key")
+        if not isinstance(key, str) or not _KEY_RE.match(key):
+            raise PluginPackageError("invalid_manifest", f"blueprint_fields[{index}].key 不合法")
+        if key in seen:
+            raise PluginPackageError("invalid_manifest", f"blueprint_fields key 重复：{key}")
+        seen.add(key)
+        label = item.get("label", key)
+        if not isinstance(label, str) or not label.strip() or len(label.strip()) > 80:
+            raise PluginPackageError("invalid_manifest", f"blueprint_fields[{index}].label 不合法")
+        field_type = item.get("type", "text")
+        if field_type not in {"text", "short_string_list"}:
+            raise PluginPackageError("invalid_manifest", f"blueprint_fields[{index}].type 不受支持")
+        specs.append(PluginBlueprintFieldSpec(key=key, label=label.strip(), type=field_type))
+    return tuple(specs)
 
 
 def _parse_tools(
@@ -301,7 +623,7 @@ def _parse_tools(
 ) -> tuple[PluginToolSpec, ...]:
     if contributes is None:
         return ()
-    if schema != 2:
+    if schema < 2:
         raise PluginPackageError("invalid_manifest", "contributes 需要 schema 2")
     if not isinstance(contributes, dict):
         raise PluginPackageError("invalid_manifest", "contributes 必须是对象")
@@ -365,7 +687,7 @@ def _parse_pages_and_settings(
 ) -> tuple[tuple[PluginPageSpec, ...], dict[str, Any] | None]:
     if contributes is None:
         return (), None
-    if schema != 2:
+    if schema < 2:
         raise PluginPackageError("invalid_manifest", "contributes 需要 schema 2")
     if not isinstance(contributes, dict):
         raise PluginPackageError("invalid_manifest", "contributes 必须是对象")
@@ -448,7 +770,7 @@ def _parse_slots(
     """
     if contributes is None:
         return ()
-    if schema != 2:
+    if schema < 2:
         raise PluginPackageError("invalid_manifest", "contributes 需要 schema 2")
     if not isinstance(contributes, dict):
         raise PluginPackageError("invalid_manifest", "contributes 必须是对象")
@@ -558,6 +880,10 @@ def _read_files(archive: zipfile.ZipFile) -> tuple[dict[str, str], list[str]]:
             raise PluginPackageError("unsafe_path", f"插件包里有不允许的顶层文件：{name}")
         if name.startswith("wheels/") and not name.lower().endswith(".whl"):
             raise PluginPackageError("unsafe_path", f"wheels/ 目录只允许 .whl 文件：{name}")
+        if any(part.startswith(".") for part in name.split("/")):
+            raise PluginPackageError("unsafe_path", f"插件包不能包含隐藏文件：{name}")
+        if name.startswith(("skills/", "knowledge/")) and name.lower().endswith(DECLARATIVE_FORBIDDEN_SUFFIXES):
+            raise PluginPackageError("executable_not_allowed", f"skills/knowledge 不允许可执行文件：{name}")
         hashes[name] = hashlib.sha256(archive.read(info)).hexdigest()
         names.append(name)
     return hashes, names
@@ -584,36 +910,70 @@ def _load_signature(raw: bytes) -> dict[str, str]:
 
 
 def verify_package(archive_bytes: bytes) -> VerifiedPackage:
-    # The shared SDK is the authority for archive/signature verification; this module
-    # still parses the richer manifest dataclasses the application needs.
-    try:
-        sdk_verify_package(archive_bytes)
-    except SdkPackageError as exc:
-        raise PluginPackageError(exc.code, str(exc)) from exc
     if len(archive_bytes) > MAX_PACKAGE_BYTES:
         raise PluginPackageError("too_large", "插件包超过 20 MB")
+    try:
+        probe = zipfile.ZipFile(io.BytesIO(archive_bytes))
+    except zipfile.BadZipFile as exc:
+        raise PluginPackageError("invalid_archive", "不是有效的插件包（zip）") from exc
+    with probe:
+        names = {info.filename for info in probe.infolist()}
+        if "manifest.json" not in names:
+            raise PluginPackageError("missing_manifest", "插件包缺少 manifest.json")
+        if "signature.json" not in names:
+            raise PluginPackageError("missing_signature", "插件包没有签名，拒绝安装")
+        manifest, manifest_raw = _parse_manifest(probe.read("manifest.json"))
+
+    # The shared SDK is the authority for legacy Python (schema 1/2) packages.
+    # SDK 0.2.0 predates schema 3, entry-less declarative manifests, and schema 3
+    # skills/knowledge mounts, so schema 3 packages use the same Ed25519 payload
+    # and archive rules implemented below (same signature schema 1).
+    if not manifest.is_declarative and manifest.schema < 3:
+        try:
+            sdk_verify_package(archive_bytes)
+        except SdkPackageError as exc:
+            raise PluginPackageError(exc.code, str(exc)) from exc
     try:
         archive = zipfile.ZipFile(io.BytesIO(archive_bytes))
     except zipfile.BadZipFile as exc:
         raise PluginPackageError("invalid_archive", "不是有效的插件包（zip）") from exc
 
     with archive:
-        names = {info.filename for info in archive.infolist()}
-        if "manifest.json" not in names:
-            raise PluginPackageError("missing_manifest", "插件包缺少 manifest.json")
-        if "signature.json" not in names:
-            raise PluginPackageError("missing_signature", "插件包没有签名，拒绝安装")
-        manifest, manifest_raw = _parse_manifest(archive.read("manifest.json"))
         hashes, _ = _read_files(archive)
         signature = _load_signature(archive.read("signature.json"))
 
-    # The entry point has to exist as a module (package or plain module).
-    entry_path = _entry_path(manifest.entry)
-    if (
-        f"{entry_path}.py" not in hashes
-        and f"{entry_path}/__init__.py" not in hashes
-    ):
-        raise PluginPackageError("entry_missing", f"entry 指向的模块不存在：{entry_path}")
+    if manifest.is_declarative:
+        for path in hashes:
+            if path.startswith(("plugin/", "wheels/")):
+                raise PluginPackageError(
+                    "invalid_declarative_plugin",
+                    f"声明式插件不能包含代码目录：{path}",
+                )
+            if path.startswith(("skills/", "knowledge/")) and path.lower().endswith(DECLARATIVE_FORBIDDEN_SUFFIXES):
+                raise PluginPackageError(
+                    "invalid_declarative_plugin",
+                    f"声明式插件不能包含可执行文件：{path}",
+                )
+        for mount in (*manifest.mounted_skills, *manifest.mounted_knowledge):
+            if mount["path"] not in hashes:
+                raise PluginPackageError(
+                    "invalid_declarative_plugin",
+                    f"声明的只读资源不存在：{mount['path']}",
+                )
+    else:
+        for mount in (*manifest.mounted_skills, *manifest.mounted_knowledge):
+            if mount["path"] not in hashes:
+                raise PluginPackageError(
+                    "invalid_manifest",
+                    f"声明的只读资源不存在：{mount['path']}",
+                )
+        # The entry point has to exist as a module (package or plain module).
+        entry_path = _entry_path(manifest.entry)
+        if (
+            f"{entry_path}.py" not in hashes
+            and f"{entry_path}/__init__.py" not in hashes
+        ):
+            raise PluginPackageError("entry_missing", f"entry 指向的模块不存在：{entry_path}")
 
     payload = {
         "schema": SIGNATURE_SCHEMA,

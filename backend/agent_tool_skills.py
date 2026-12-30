@@ -20,7 +20,13 @@ from .agent_tool_workspace import workspace_root
 
 
 def skill_runtime(ctx: AgentToolContext) -> SkillRuntime:
-    return SkillRuntime(workspace_root(ctx), deployable_tools=ctx.deployable_tool_names)
+    from .plugin_host import plugin_skill_mounts
+
+    return SkillRuntime(
+        workspace_root(ctx),
+        deployable_tools=ctx.deployable_tool_names,
+        plugin_skills=plugin_skill_mounts(),
+    )
 
 
 def _agent_skill_allowed(ctx: AgentToolContext, skill_name: str) -> bool:

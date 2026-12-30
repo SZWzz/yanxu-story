@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
@@ -41,6 +41,24 @@ export function ProjectGroup({
   );
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [cadenceMode, setCadenceMode] = useState<'single_polish' | 'continuous_draft'>('single_polish');
+  const [cadenceSaving, setCadenceSaving] = useState(false);
+  const [cadenceNotice, setCadenceNotice] = useState<string | null>(null);
+  const [cadenceError, setCadenceError] = useState<string | null>(null);
+  const projectIdRef = useRef(projectId);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    projectIdRef.current = projectId;
+    setCadenceNotice(null);
+    setCadenceError(null);
+    setCadenceSaving(false);
+  }, [projectId]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [wordCount, setWordCount] = useState<WordCountReport | null>(null);
   const [wordCountStatus, setWordCountStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [wordCountError, setWordCountError] = useState('');
@@ -56,6 +74,7 @@ export function ProjectGroup({
     if (state.kind === 'ready') {
       setName(state.value.name);
       setDescription(state.value.description);
+      setCadenceMode(state.value.draftingCadenceMode ?? 'single_polish');
     }
   }, [state]);
   useEffect(() => {
@@ -78,7 +97,10 @@ export function ProjectGroup({
     return () => { live = false; };
   }, [projectId]);
   // 脏判定要在 early return 之前算完（hooks 不能被条件语句夹住）。
-  const profileDirty = state.kind === 'ready' && (name !== state.value.name || description !== state.value.description);
+  const profileDirty = state.kind === 'ready' && (
+    name !== state.value.name
+    || description !== state.value.description
+  );
   const targetDirty = wordCountStatus === 'ready' && (
     targetWords !== (wordCount?.target?.words ?? null)
   );
@@ -89,6 +111,7 @@ export function ProjectGroup({
     if (discardToken === undefined || state.kind !== 'ready') return;
     setName(state.value.name);
     setDescription(state.value.description);
+    setCadenceMode(state.value.draftingCadenceMode ?? 'single_polish');
     setTargetWords(wordCount?.target?.words ?? null);
     setTargetNotice(null);
     setTargetError(null);
@@ -107,10 +130,47 @@ export function ProjectGroup({
     : null;
   const save = () => {
     setSaving(true);
-    void saveStoryProject(projectId, { name, description }).then((outcome) => {
+    void saveStoryProject(projectId, {
+      name,
+      description,
+    }).then((outcome) => {
       setSaving(false);
       settleSave(outcome, setState, setNotice, '已保存。');
     });
+  };
+  const handleCadenceChange = (next: 'single_polish' | 'continuous_draft') => {
+    if (cadenceSaving || next === cadenceMode) return;
+    const prev = cadenceMode;
+    const targetProjectId = projectId;
+    setCadenceMode(next);
+    setCadenceSaving(true);
+    setCadenceNotice(null);
+    setCadenceError(null);
+    void saveStoryProject(targetProjectId, { draftingCadenceMode: next })
+      .then((outcome) => {
+        if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
+        setCadenceSaving(false);
+        if (outcome.kind === 'ok') {
+          setState({ kind: 'ready', value: outcome.settings });
+          setCadenceMode(outcome.settings.draftingCadenceMode ?? next);
+          setCadenceNotice('已保存');
+          return;
+        }
+        setCadenceMode(prev);
+        setCadenceError(
+          outcome.kind === 'unauthorized'
+            ? '需要登录才能保存写作模式。'
+            : outcome.kind === 'refused'
+              ? `保存失败：${outcome.message}`
+              : `保存失败：${outcome.detail}`,
+        );
+      })
+      .catch(() => {
+        if (!mountedRef.current || projectIdRef.current !== targetProjectId) return;
+        setCadenceSaving(false);
+        setCadenceMode(prev);
+        setCadenceError('保存失败，请检查服务是否在线。');
+      });
   };
   const saveTarget = async () => {
     setTargetSaving(true);
@@ -192,6 +252,37 @@ export function ProjectGroup({
             {saving ? '正在保存…' : '保存'}
           </Button>
         </div>
+      </section>
+
+      <section aria-label="写作模式" className="space-y-3 border-t border-line pt-4">
+        <h3 className="text-ui font-semibold text-ink">写作模式</h3>
+        <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center" data-testid="drafting-cadence-mode-row">
+          <span className="shrink-0 text-ui text-ink-2 sm:w-28">草稿节奏</span>
+          <div className="min-w-0 max-w-full overflow-x-auto">
+            <SegmentedControl
+              ariaLabel="草稿节奏模式"
+              options={['single_polish', 'continuous_draft'] as const}
+              value={cadenceMode}
+              disabled={cadenceSaving}
+              labels={{
+                single_polish: '逐章精修（默认）',
+                continuous_draft: '连续草稿模式',
+              }}
+              onChange={(next) => handleCadenceChange(next)}
+            />
+          </div>
+          {cadenceSaving ? (
+            <span role="status" className="text-meta text-ink-3">保存中…</span>
+          ) : cadenceNotice ? (
+            <span role="status" data-testid="cadence-save-notice" className="text-meta text-green">{cadenceNotice}</span>
+          ) : null}
+        </div>
+        {cadenceError ? (
+          <p role="alert" data-testid="cadence-save-error" className="text-meta text-red">{cadenceError}</p>
+        ) : null}
+        <p className="text-meta text-ink-3">
+          连续草稿模式下，章节保存/定稿后仅自动标记待结算，不弹阻断式语义审稿确认；观察项汇总在蓝图工作流栏随时查看。
+        </p>
       </section>
 
       <section aria-label="项目概览" className="space-y-3 border-t border-line pt-4">

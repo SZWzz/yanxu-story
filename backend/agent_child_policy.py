@@ -142,6 +142,12 @@ REFUSAL_CHILD_SCOPE_WIDENED = "child-continuation-scope-widened"
 REFUSAL_SUBAGENT_TYPE_UNKNOWN = "child-subagent-type-unknown"
 REFUSAL_SUBAGENT_PROFILE_ESCALATION = "child-subagent-profile-escalation"
 
+#: WP-07：scope="reader"（盲读）只允许只读分析子任务，绝不能升档到 staged-collaboration。
+REFUSAL_READER_SCOPE_STAGED = "reader-scope-readonly-only"
+
+#: WP-07：盲读作用域允许的子任务业务工具（只读、只读章节正文；其余设定/写/检索工具一律不给）。
+READER_SCOPE_ALLOWED_TOOLS = frozenset({"read_chapter", "list_story_chapters"})
+
 
 def normalize_target_scope(
     raw_scope: str,
@@ -425,9 +431,17 @@ def plan_child_delegation(
     policy: ChildPolicy = DEFAULT_CHILD_POLICY,
     profile: str = CHILD_PROFILE_READONLY,
     authorization_mode: str = "auto",
+    scope_fact: Mapping[str, Any] | None = None,
 ) -> ChildPlanOutcome:
     """把作者定的语义判成一份可执行的授权计划，或者一条明确的拒绝。"""
 
+    scope_name = str((scope_fact or {}).get("scope") or "").strip().lower() if isinstance(scope_fact, Mapping) else ""
+    if scope_name == "reader" and profile != CHILD_PROFILE_READONLY:
+        return ChildPlanOutcome(
+            None,
+            REFUSAL_READER_SCOPE_STAGED,
+            "盲读作用域（reader）只允许只读分析子任务，不能提升为 staged-collaboration 或其他可写档位。",
+        )
     if parent_is_child or policy.max_depth < 1:
         return ChildPlanOutcome(None, REFUSAL_CHILD_OF_CHILD, "孩子不能再委派（首版只允许一层）")
     if existing_children >= policy.max_children_per_parent:
@@ -450,6 +464,9 @@ def plan_child_delegation(
             parent_visible_tools,
             requested_tools=request.requested_tools,
         )
+    if scope_name == "reader":
+        # 盲读隔离：除了只读章节正文，任何设定/写/检索工具都不进孩子工具集。
+        tools = tuple(name for name in tools if name in READER_SCOPE_ALLOWED_TOOLS)
     if not tools:
         return ChildPlanOutcome(None, REFUSAL_NO_READONLY_TOOLS, "交集为空：这个父任务下没有可用的只读工具")
 
