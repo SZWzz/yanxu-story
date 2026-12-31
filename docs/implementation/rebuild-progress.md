@@ -1,3 +1,10 @@
+## 2026-12-31 修复图谱定位时被覆盖的缩放设置
+
+[合并后第四分片](https://github.com/SZWzz/yanxu-story/actions/runs/52962732993/job/163981529080)中，1440 像素深色主题定位节点后，缩放停在 0.905568。用真实 React Flow 实例排队请求单节点定位，在下一帧前让工作面重绘，新增测试复现了节点和最小缩放参数丢失。将全图初始选项提为模块常量，防止重绘时 React Flow 按新对象引用覆盖排队中的参数。保留原来的定位行为和浏览器检查下限 0.95。
+
+- `npm --prefix frontend test -- src/features/graph` 通过 52 项。`npm --prefix frontend run build`（含类型检查）、`npm --prefix frontend run lint -- --max-warnings=0` 通过。
+- `npm --prefix frontend test -- --maxWorkers=4` 通过 295 个文件、3,377 项。`npm --prefix frontend run test:browser -- writing-experience.spec.ts` 通过 7 项。加 `-g 'dark 1440' --repeat-each=4` 时，首次通过，后三轮因项目同名无法唯一选中。按重复序号区分测试项目名称，复验连续 4 次通过。
+
 ## 2026-12-31 验证 0.6.4a4 与主分支的合并结果
 
 - 将主分支修复合入 `0.6.4a4`。沿用下节的 `pytest -p vaultguard` 命令并追加 `tests/test_local_rag_runtime_settings.py`，共 161 项通过，未触及真实工作区。`.venv/bin/python -m ruff check backend` 通过。按下节的本地库路径运行 `.venv/bin/python scripts/ha01_harness_install_proof.py`，离线安装与宿主契约检查通过。

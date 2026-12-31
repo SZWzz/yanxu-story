@@ -72,6 +72,10 @@ import {
   WithheldDetail,
 } from './GraphInspectorPanels';
 
+// React Flow syncs changed options by reference. A new object during a render
+// would overwrite a single-node fit queued for the next animation frame.
+const INITIAL_FIT_OPTIONS = { padding: 0.18, maxZoom: 1.25 };
+
 type GraphWorkspaceProps = {
   projectId: string;
   projectName: string;
@@ -1103,7 +1107,7 @@ function ProjectGraph({
               minZoom={0.25}
               maxZoom={2.5}
               fitView
-              fitViewOptions={{ padding: 0.18, maxZoom: 1.25 }}
+              fitViewOptions={INITIAL_FIT_OPTIONS}
               deleteKeyCode={null}
               proOptions={{ hideAttribution: true }}
               className="h-full w-full"

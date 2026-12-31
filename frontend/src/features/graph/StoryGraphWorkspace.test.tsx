@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { ReactFlowProvider, useReactFlow, useStoreApi } from '@xyflow/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -177,6 +178,25 @@ describe('StoryGraphWorkspace', () => {
     expect(within(details).getByRole('heading', { name: '示例人物' })).toBeTruthy();
     expect(within(details).getByRole('button', { name: '城北驿站' })).toBeTruthy();
     expect(createRelationship).not.toHaveBeenCalled();
+  });
+
+  it('keeps a queued node lookup when the workspace renders before the next frame', async () => {
+    const { result } = renderHook(() => ({ flow: useReactFlow(), store: useStoreApi() }), {
+      wrapper: ({ children }) => (
+        <ReactFlowProvider>
+          <StoryGraphWorkspace projectId="alpha" projectName="示例" onOpenEntity={vi.fn()} />
+          {children}
+        </ReactFlowProvider>
+      ),
+    });
+    await screen.findByRole('button', { name: '示例人物' });
+    const { flow, store } = result.current;
+    const target = { nodes: [{ id: 'alpha::entity:ent_1' }], minZoom: 1, maxZoom: 1.25 };
+    act(() => { void flow.fitView(target); });
+    expect(store.getState().fitViewQueued).toBe(true);
+    // React Flow applies the queued fit on the next frame. Render once before then.
+    fireEvent.click(screen.getByRole('button', { name: /筛选/ }));
+    expect(store.getState().fitViewOptions).toMatchObject(target);
   });
 
   it('starts dense graphs with labels on selection and lets the author show all labels', async () => {

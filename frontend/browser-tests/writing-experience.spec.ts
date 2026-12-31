@@ -5,7 +5,7 @@ for (const theme of ['light', 'dark'] as const) {
   for (const width of [1440, 749, 390]) {
     test(`${theme} ${width}: long blueprint, resume writing, graph lookup and settings disclosure`, async ({ page, request }, info) => {
       const projectId = `writing-${theme}-${width}-${Date.now()}`;
-      const projectName = `写作体验-${theme}-${width}`;
+      const projectName = `写作体验-${theme}-${width}-${info.repeatEachIndex}`;
       expect((await request.post('/api/story/projects', { data: { project_id: projectId, name: projectName } })).ok()).toBe(true);
       const current = await (await request.get(`/api/story/blueprints/current?scope_key=book&project_id=${projectId}`)).json();
       const premise = '守灯人在潮线闭合前整理一份未完成的远航手稿。每一页都留下了无法回避的选择。\n'.repeat(32);
