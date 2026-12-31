@@ -11,7 +11,7 @@ import stat
 import subprocess
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock
 
 import pytest
 
@@ -153,6 +153,29 @@ def test_windows_start_server_passes_create_no_window(tmp_path, monkeypatch):
         if handle is not None:
             handle.close()
     assert captured_kwargs.get("creationflags") == 0x08000000
+
+
+@pytest.mark.parametrize("idle", [True, False])
+def test_stop_reason_is_visible_as_soon_as_poll_reports_exit(tmp_path, idle):
+    manager = lrm.LocalRagModelManager(tmp_path / "vault")
+    process = Mock(spec=subprocess.Popen)
+    process.poll.return_value = None
+    manager._processes["embedding"] = process
+
+    def wait(*, timeout):
+        # A status request may observe exit before wait() returns to the reaper.
+        assert manager.status()["models"]["embedding"]["idle_stopped"] is False
+        process.poll.return_value = 0
+        model = manager.status()["models"]["embedding"]
+        assert model["running"] is False
+        assert model["idle_stopped"] is idle
+        return 0
+
+    process.wait.side_effect = wait
+    with manager._lifecycle_locks["embedding"]:
+        manager._stop_process_locked("embedding", expected=process, mark_idle_stopped=idle)
+    process.wait.assert_called_once()
+    assert manager.status()["models"]["embedding"]["idle_stopped"] is idle
 
 
 def test_idle_timeout_auto_unloads_running_server_and_reports_status(tmp_path, monkeypatch):

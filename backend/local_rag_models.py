@@ -550,12 +550,17 @@ class LocalRagModelManager:
             process = self._processes.get(kind)
             if expected is not None and process is not expected:
                 return
-        if process is not None:
-            if process.poll() is None:
+            if process is not None and process.poll() is None:
                 try:
                     process.terminate()
                 except ProcessLookupError:
                     pass
+                else:
+                    # status() can see exit before wait() returns. Record the reason
+                    # under its lock, but leave the blocking wait outside the lock.
+                    if mark_idle_stopped:
+                        self._idle_stopped.add(kind)
+        if process is not None:
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -569,8 +574,6 @@ class LocalRagModelManager:
                 self._processes.pop(kind, None)
                 self._active_ports.pop(kind, None)
                 self._last_used_at.pop(kind, None)
-                if mark_idle_stopped:
-                    self._idle_stopped.add(kind)
             log_handle = self._log_handles.pop(kind, None)
         if log_handle is not None:
             log_handle.close()

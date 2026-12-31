@@ -198,6 +198,14 @@ def test_reading_a_chapter_the_reader_has_not_reached_is_withheld_not_printed(tm
     assert result["withheld"][0]["reason"]
 
 
+def test_reading_another_chapter_does_not_replace_the_turns_viewer(tmp_path):
+    store, notes, shen, ahe, chapter, _secret, _pos = _novel(tmp_path)
+    other = store.create_chapter(note_path="章节/0002.md", title="第二章", pov_entity_id=ahe)
+    ctx = _pov_ctx(store, notes, chapter, tmp_path, viewer_entity_source="chapter_pov")
+    result = asyncio.run(_read_chapter(ctx, ReadChapterArgs(chapter_id=other["id"])))
+    assert result["scope"]["viewer_entity_id"] == shen
+
+
 def test_the_file_tool_carries_the_same_gate_as_the_chapter_tool(tmp_path):
     """"直接读文件"不许成为第二条免检路径 —— 它是同一段正文的另一个入口。"""
     store, notes, _shen, _ahe, chapter, _secret, _position = _novel(tmp_path, disclosed_at=9)

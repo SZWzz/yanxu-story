@@ -955,9 +955,11 @@ def tool_scope(
 ) -> dict[str, Any]:
     """Resolve the current tool scope and fail closed when the POV is unknown."""
 
+    # A tool's target can supply a default POV only for an unbound turn.
+    # Reading a different chapter must preserve the original viewer.
     active = resolve_turn_scope(
         ctx.store,
-        {**ctx.context_snapshot, "chapter_id": chapter_id or ctx.context_snapshot.get("chapter_id")},
+        {**ctx.context_snapshot, "chapter_id": ctx.context_snapshot.get("chapter_id") or chapter_id},
     )
     if active.get("missing_viewer") and not allow_missing_pov:
         raise StoryStateError(
