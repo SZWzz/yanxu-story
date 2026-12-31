@@ -1,3 +1,12 @@
+## 2026-12-31 修复主分支的章节视角与空闲卸载检查
+
+[质量检查记录](https://github.com/SZWzz/yanxu-story/actions/runs/52698246899)中，Python 3.11 与 3.12 均在查询不存在的章节时丢失原任务视角，3.12 还遇到本地模型进程已退出、空闲停止原因还未记录的瞬间。
+
+- 在主分支复现两项视角失败，分别覆盖缺失章节和另一章不同的视角人物。工具优先使用任务绑定的章节，仅在任务未绑定章节时从目标章取得默认视角。保留原有的缺失视角拒绝规则和作者侧审计。
+- 用进程退出后、等待返回前的状态查询复现空闲原因丢失，另测手动停止。发出停止信号后在状态锁内记录空闲原因，进程等待仍在锁外。原有实际进程超时用例连续通过 10 次。
+- `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_tool_scope.py tests/test_agent_tool_scope_owner.py tests/test_agent_context_scope.py tests/test_agent_history_scope.py tests/agent_runtime/test_child_material_scope.py tests/agent_runtime/test_child_artifact_scope.py tests/test_tool_scope_inventory.py tests/test_local_rag_models_runtime.py` 通过 158 项，守卫无告警。两份本地检索运行时和设置测试共 10 项通过。Ruff 与差异空白检查通过。
+- 文档锚点可核对 971 项，437 项无从判断，1,691 项上游不可核对。只读变异预检 301 项定位成功。macOS 本地独立 Python 执行 `scripts/ha01_harness_install_proof.py` 时首次在 ensurepip 收到 `SIGABRT: 6`，为该命令单独设置 `DYLD_LIBRARY_PATH` 指向该 Python 的 lib 目录后，离线安装与宿主契约检查通过。
+
 ## 2026-12-31 准备 0.6.4a4 预发布
 
 中英文 README 增加预发布下载入口、剧情走向和正文对照截图。[更新记录](../../CHANGELOG.md)补充协作、审稿、工作区备份与恢复说明。桌面版按 `v0.6.4a4` 预发布，稳定版保持 `v0.6.3`。
