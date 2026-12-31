@@ -601,7 +601,7 @@ def test_early_complete_child_does_not_report_unused_budget_as_unverified(tmp_pa
     assert payload["completion"] == COMPLETION_COMPLETE
     assert payload["budget"]["charged"] == 1.0
     assert payload["budget"]["remaining"] == 7.0
-    assert not any("额度未用完" in str(item) for item in payload["unverified"]), payload["unverified"]
+    assert not any("任务提前结束，模型请求已用" in str(item) for item in payload["unverified"]), payload["unverified"]
 
 
 def test_delegate_child_task_defaults_budget_to_8_and_preserves_zero():

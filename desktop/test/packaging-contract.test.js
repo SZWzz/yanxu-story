@@ -30,6 +30,11 @@ const manifestScript = fs.readFileSync(
 const desktopPackage = JSON.parse(fs.readFileSync(path.join(DESKTOP_ROOT, 'package.json'), 'utf8'));
 const frontendPackage = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'package.json'), 'utf8'));
 
+test('the installer describes what authors can do', () => {
+  assert.match(desktopPackage.description, /写作|write/i);
+  assert.doesNotMatch(desktopPackage.description, /sidecar|React|FastAPI/i);
+});
+
 test('the frontend runtime dependencies stay free of Electron', () => {
   const declared = { ...(frontendPackage.dependencies || {}), ...(frontendPackage.devDependencies || {}) };
   assert.deepEqual(

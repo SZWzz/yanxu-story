@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { render, renderHook, waitFor } from '@testing-library/react';
 import { ChangeSet } from '@codemirror/state';
 
-import { useDraftRecovery } from './useDraftRecovery';
+import { useDraftRecovery, useRecoverableDrafts } from './useDraftRecovery';
 import { recoveryStore } from '../services/recovery';
 import type { DocumentDraft } from '../state/documents';
 
@@ -15,16 +15,16 @@ function draft(overrides: Partial<DocumentDraft> = {}): DocumentDraft {
   return {
     documentId: 'd1',
     path: '章节/第一章.md',
-    content: '服务器版本',
+    content: '已保存版本',
     fingerprint: 'f1',
-    draft: '服务器版本',
-    baseContent: '服务器版本',
+    draft: '已保存版本',
+    baseContent: '已保存版本',
     baseFingerprint: 'f1',
     dirty: false,
     selection: null,
     scrollTop: 0,
     revision: 0,
-    localChanges: ChangeSet.empty('服务器版本'.length),
+    localChanges: ChangeSet.empty('已保存版本'.length),
     sentSnapshot: null,
     ...overrides,
   };
@@ -46,6 +46,17 @@ afterEach(() => {
 });
 
 describe('draft recovery mirror', () => {
+  it('only routes manuscript recovery records to the document dock', async () => {
+    vi.useRealTimers();
+    for (const kind of ['document', 'plot', 'candidate', 'blueprint'] as const) {
+      await recoveryStore.save({
+        kind, projectId: 'separate', documentId: kind, path: kind === 'document' ? '第一章.md' : '',
+        draft: '草稿', savedAt: new Date().toISOString(), baseFingerprint: null,
+      });
+    }
+    const { result } = renderHook(() => useRecoverableDrafts('separate', new Set<string>()));
+    await waitFor(() => expect(result.current.records.map(r => r.kind)).toEqual(['document']));
+  });
   it('writes the draft after the debounce, not on every keystroke', async () => {
     render(<Harness documents={[draft({ draft: '写到一半', dirty: true })]} />);
     expect(await recoveryStore.load('alpha', 'd1')).toBeNull();

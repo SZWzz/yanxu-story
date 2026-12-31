@@ -138,6 +138,14 @@ describe('trash', () => {
 });
 
 describe('restore', () => {
+  it('恢复成功同样通知章节目录重读', async () => {
+    service.fetchDocumentTree.mockResolvedValue(ok(['章节/一.md']));
+    await useTreeStore.getState().load('alpha');
+    const before = useTreeStore.getState().mutationEpoch;
+    service.restoreTrash.mockResolvedValue({kind:'applied', restoredDocuments:1});
+    expect(await useTreeStore.getState().restore('op-1','op-2')).toBe('applied');
+    expect(useTreeStore.getState().mutationEpoch).toBe(before + 1);
+  });
   it('says the original path is taken, and does not retry', async () => {
     service.fetchDocumentTree.mockResolvedValue(ok(['a.md']));
     await useTreeStore.getState().load('alpha');

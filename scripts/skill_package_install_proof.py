@@ -24,14 +24,27 @@ from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
 EVIDENCE = REPO / "docs" / "implementation" / "skill-readiness-routing" / "skill-package-install-proof.json"
-SKILL_FILES_TO_COPY = ("pyproject.toml", "VERSION", "README.md", "backend", "mcp_server", "plugins", "skills")
+SKILL_FILES_TO_COPY = (
+    "pyproject.toml", "VERSION", "README.md", "LICENSE", "backend", "mcp_server", "plugins", "skills",
+)
 IGNORED_NAMES = {".DS_Store", "__pycache__", ".pytest_cache", ".mypy_cache"}
 SKILL_NAMES = {
+    "expert-character",
+    "expert-continuity",
+    "expert-deai",
+    "expert-plot",
+    "expert-reader",
+    "expert-structure",
+    "expert-style",
+    "expert-style-consistency",
+    "expert-suspense",
+    "expert-world",
     "humanized-chinese-prose",
     "webnovel-corpus",
     "story",
     "story-brainstorm",
     "story-plan",
+    "story-plot",
     "story-write",
     "story-import",
     "story-cover",
@@ -57,10 +70,11 @@ def _skill_files(root: Path) -> dict[str, str]:
 
 
 def _copy_source(stage: Path) -> None:
-    def ignore(_directory: str, names: list[str]) -> set[str]:
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        local_state = {"data", "packages", "plugin_config.json"} if Path(directory) == REPO / "plugins" else set()
         return {
             name for name in names
-            if name in IGNORED_NAMES or name.endswith(".pyc") or name == ".git"
+            if name in IGNORED_NAMES or name in local_state or name.endswith(".pyc") or name == ".git"
         }
 
     for name in SKILL_FILES_TO_COPY:
@@ -75,7 +89,10 @@ def _copy_source(stage: Path) -> None:
 
 
 def _run(command: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    process_env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    # A developer's import path or desktop resource override must not mask a broken wheel.
+    process_env = {
+        key: value for key, value in os.environ.items() if key not in {"PYTHONPATH", "STORYIDE_RESOURCE_ROOT"}
+    }
     process_env["PYTHONIOENCODING"] = "utf-8"
     process_env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
     if env:
@@ -93,13 +110,14 @@ def _run(command: list[str], *, cwd: Path, env: dict[str, str] | None = None) ->
 
 
 PROBE = r"""
+import hashlib
 import json
-import sys
 from pathlib import Path
 
 from backend.agent_skills import SkillRuntime
 from backend.agent_tools import build_story_tool_registry
 import backend.agent_skills as skill_module
+from backend.resource_paths import resource_root
 import skills
 
 workspace = Path.cwd() / "empty-workspace"
@@ -108,20 +126,42 @@ registered = {item.name for item in build_story_tool_registry().definitions()}
 runtime = SkillRuntime(workspace, deployable_tools=registered)
 catalog = runtime.list_skills()
 loaded = []
+expert_resource_hashes = {}
 for item in catalog.get("skills", []):
-    body = runtime.view_skill(item["name"])
-    if body.get("content"):
-        loaded.append(item["name"])
+    name = item["name"]
+    body = runtime.view_skill(name)
+    if body.get("content") and body["source"] == "builtin":
+        loaded.append(name)
+    if name.startswith("expert-"):
+        documents = ["SKILL.md", "LICENSE", "references/provenance.md"]
+        if "Apache-2.0" in (item.get("license") or ""):
+            documents.append("NOTICE")
+        references = resource_root() / "skills" / name / "references"
+        documents.extend(f"references/{path.name}" for path in sorted(references.glob("*-LICENSE.txt")))
+        for relative in documents:
+            document = body if relative == "SKILL.md" else runtime.view_skill(name, relative)
+            if document["source"] == "builtin" and document["content"]:
+                content = document["content"].encode("utf-8")
+                expert_resource_hashes[f"{name}/{relative}"] = hashlib.sha256(content).hexdigest()
 reference = runtime.view_skill(
     "humanized-chinese-prose", "references/anti-ai-patterns-zh.md"
 )
+plot_references = [
+    runtime.view_skill("story-plot", f"references/{name}.md")
+    for name in ("scene-causality", "local-replan", "branching", "plot-graph-schema")
+]
 print(json.dumps({
     "skill_module": str(Path(skill_module.__file__).resolve()),
     "skills_package": str(Path(skills.__file__).resolve()),
+    "resource_root": str(resource_root()),
+    "expert_resource_hashes": expert_resource_hashes,
     "catalog_names": sorted(item["name"] for item in catalog.get("skills", [])),
     "skipped": catalog.get("skipped", []),
     "loaded_names": sorted(loaded),
     "reference_kind": reference.get("kind"),
+    "plot_references_loaded": all(
+        item.get("kind") == "resource" and item.get("content") for item in plot_references
+    ),
     "reference_has_diagnostic_heading": "模板化连接和老师腔" in str(reference.get("content") or ""),
     "workspace": str(workspace),
 }, ensure_ascii=False))
@@ -200,10 +240,22 @@ def main(argv: list[str] | None = None) -> int:
             "extra": extra,
             "hash_mismatches": hash_mismatches,
         }
+        expert_files = {
+            name: digest for name, digest in expected_files.items()
+            if name.startswith("expert-") and not Path(name).name.startswith(".")
+        }
         checks = {
-            "installed_application_imports_from_temporary_target": str(target) in installed_report["skill_module"],
-            "all_builtin_skill_directories_listed": set(installed_report["catalog_names"]) == SKILL_NAMES,
+            "installed_application_imports_from_temporary_target": (
+                Path(installed_report["skill_module"]).is_relative_to(target)
+                and Path(installed_report["skills_package"]).is_relative_to(target)
+                and Path(installed_report["resource_root"]) == target
+            ),
+            "all_builtin_skill_directories_listed": (
+                not installed_report["skipped"] and set(installed_report["catalog_names"]) == SKILL_NAMES
+            ),
             "all_builtin_skill_bodies_load": set(installed_report["loaded_names"]) == SKILL_NAMES,
+            "expert_documents_load_from_wheel_identically": installed_report["expert_resource_hashes"] == expert_files,
+            "plot_references_load_from_wheel": installed_report["plot_references_loaded"],
             "humanized_reference_loads_from_wheel": (
                 installed_report["reference_kind"] == "resource"
                 and installed_report["reference_has_diagnostic_heading"]

@@ -4,6 +4,7 @@ import {
   ChatBubble,
   Compass,
   Delivery,
+  GitBranch,
   GitCommit,
   GraphUp,
   Group,
@@ -158,6 +159,13 @@ export function AppNavRail({
       active: (navVisible && workspaceSection === 'blueprint') || dockedSections.includes('blueprint'),
       dot: hasDirtyNarrativeDraft,
       onClick: (event) => select('blueprint', event),
+    },
+    {
+      key: 'plot',
+      label: '剧情图',
+      icon: GitBranch,
+      active: (navVisible && workspaceSection === 'plot') || dockedSections.includes('plot'),
+      onClick: (event) => select('plot', event),
     },
     {
       key: 'delivery',
@@ -319,7 +327,7 @@ export function AppNavRail({
           <button
             type="button"
             onClick={onOpenVersion}
-            aria-label={pendingProposalsCount > 0 ? `版本管理（${pendingProposalsCount} 项待审批）` : '版本管理'}
+            aria-label={pendingProposalsCount > 0 ? `版本管理（${pendingProposalsCount} 项待确认）` : '版本管理'}
             aria-pressed={versionOpen || versionDocked}
             title="版本管理与提案"
             className={cn(
@@ -358,7 +366,7 @@ export function AppNavRail({
             aria-pressed={onOpenNotifications ? notificationsOpen : undefined}
             title={onOpenNotifications
               ? (totalNoticeCount > 0 ? `${totalNoticeCount} 条未读通知` : '通知')
-              : `${attentionCount} 个对话需关注 · ${pendingProposalsCount} 条提案待审批`}
+              : `${attentionCount} 个对话需关注 · ${pendingProposalsCount} 条提案待确认`}
             className={cn(
               'relative flex items-center rounded-control text-ui font-medium transition-colors text-ink-2 hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
               compact ? 'size-8 justify-center' : 'h-8 w-full gap-2 px-2 text-left',

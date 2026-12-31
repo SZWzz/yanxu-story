@@ -67,6 +67,93 @@ def _invoke_tool(name: str, context: AgentToolContext, args: dict):
     return asyncio.run(result) if asyncio.iscoroutine(result) else result
 
 
+def _before_predecessor_disclosure(tmp_path, *, bind_previous=False):
+    store, (previous, current) = _make_store_with_chapters(tmp_path)
+    pov = store.create_entity(kind="character", name="林夜")
+    early = store.create_position(label="第一幕", ordinal=1)
+    late = store.create_position(label="第九幕", ordinal=9)
+    store.record_disclosure(record_type="chapter", record_id=previous["id"], position_id=late["id"])
+    context = AgentToolContext(
+        project_id="alpha", session_id="s1", turn_id="t1", run_id="r1", attempt_id="a1",
+        store=store, notes_root=tmp_path,
+        context_snapshot={
+            "scope": "pov", "viewer_entity_id": pov["id"], "reader_position_id": early["id"],
+            "chapter_id": previous["id"] if bind_previous else current["id"],
+        },
+    )
+    return context, previous, current
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_seam_review_checks_resolved_predecessor_before_reading_prose(tmp_path, monkeypatch, explicit):
+    from backend import story_seam_review
+
+    context, previous, _current = _before_predecessor_disclosure(tmp_path)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Undisclosed chapter must be refused before prose I/O or a model request")
+
+    monkeypatch.setattr(story_seam_review, "get_note_content", forbidden)
+    monkeypatch.setattr(story_seam_review, "call_configured_model_text", forbidden)
+    args = {"prev_chapter_id": previous["id"]} if explicit else {}
+    with pytest.raises(ToolRejected, match="seam_review_scope_withheld"):
+        _invoke_tool("run_chapter_seam_review", context, args)
+
+
+def test_visible_blueprint_omits_undisclosed_predecessor_handoff(tmp_path):
+    from backend.agent_runtime.tools import SCOPE_AUDIT_KEY, run_gateway_tool
+    from backend.story_continuity_service import ChapterSettlementService
+
+    context, previous, current = _before_predecessor_disclosure(tmp_path)
+    _adopt_chapter_blueprint(context.store.blueprint_service(), current["id"], {
+        "kind": "chapter", "title": current["title"],
+        "continuity": {"inherits_from": {"chapter_id": previous["id"]}},
+    }, "explicit-predecessor")
+    secret = "地牢密道入口在戏台下"
+    ChapterSettlementService(context.store, notes_root=tmp_path).save_author_settlement(
+        previous["id"], {"actual_exit_state": {"location": "渡口"}, "new_facts": [secret]}
+    )
+    scope_key = f"chapter:{current['id']}"
+    raw = context.store.blueprint_service().current(scope_key)
+    assert raw["predecessor_handoff"]["new_facts"] == [secret]
+
+    result = _invoke_tool("read_blueprint", context, {})
+    assert result["content"]["title"] == current["title"]
+    assert result["predecessor_handoff"] is None
+    assert result["continuity_status"] is None
+    assert [item["record_id"] for item in result["withheld"]] == [previous["id"]]
+    assert previous["title"] not in str(result)
+    assert secret not in str(result)
+    model = asyncio.run(run_gateway_tool(
+        build_story_tool_registry(), context, name="read_blueprint", tool_call_id="read", args={}
+    ))
+    assert model["details"]["kind"] == "ok"
+    assert current["title"] in str(model["content"])
+    assert previous["id"] in str(model[SCOPE_AUDIT_KEY])
+    assert previous["id"] not in str(model["content"])
+
+
+@pytest.mark.parametrize("tool_name", ["read_blueprint", "stage_blueprint_proposal"])
+def test_blueprint_tools_respect_chapter_disclosure_even_with_a_known_target(tmp_path, tool_name):
+    context, previous, _current = _before_predecessor_disclosure(tmp_path, bind_previous=True)
+    service = context.store.blueprint_service()
+    scope_key = f"chapter:{previous['id']}"
+    args = {}
+    if tool_name == "stage_blueprint_proposal":
+        args = {
+            "scope_key": scope_key,
+            "content": {"kind": "chapter", "title": "第一章", "purpose": "看见灯塔"},
+            "expected_current_hash": service.current(scope_key)["content_hash"],
+        }
+        with pytest.raises(ToolRejected, match="chapter not found"):
+            _invoke_tool(tool_name, context, args)
+    else:
+        result = _invoke_tool(tool_name, context, args)
+        assert "content" not in result and "target" not in result
+        assert result["withheld"][0]["record_id"] == previous["id"]
+    assert service.drafts(scope_key)["items"] == []
+
+
 def _setup_client(monkeypatch, tmp_path: Path, project_id: str = "seam-http") -> tuple[TestClient, Path]:
     vault = tmp_path / "vault"
     vault.mkdir(exist_ok=True)
@@ -281,6 +368,71 @@ def test_run_seam_review_clean_suspense_pass(tmp_path: Path, monkeypatch):
     assert res["summary"] == "章界承接自然，悬念延迟合理。"
 
 
+@pytest.mark.parametrize("side", [0, 1])
+def test_seam_review_does_not_check_an_empty_markdown_heading(tmp_path, monkeypatch, side):
+    from backend import story_seam_review as mod
+
+    store, chapters = _make_store_with_chapters(tmp_path)
+    (tmp_path / chapters[side]["note_path"]).write_text("# " + chapters[side]["title"], encoding="utf-8")
+    monkeypatch.setattr(mod, "call_configured_model_text", lambda *a, **kw: pytest.fail("no prose to compare"))
+    with pytest.raises(mod.SeamReviewError) as error:
+        mod.run_seam_review(store, tmp_path, chapter_id=chapters[1]["id"])
+    assert error.value.code == "chapter_content_empty"
+
+
+@pytest.mark.parametrize("side", [0, 1])
+def test_seam_review_rejects_late_results_after_external_edits(tmp_path, monkeypatch, side):
+    from backend import story_seam_review as mod
+
+    store, chapters = _make_store_with_chapters(tmp_path)
+    chapter_id = chapters[1]["id"]
+
+    def late_reply(*args, **kwargs):
+        (tmp_path / chapters[side]["note_path"]).write_text("正文已经改过。", encoding="utf-8")
+        return {"text": '{"findings":[]}'}
+
+    monkeypatch.setattr(mod, "call_configured_model_text", late_reply)
+    with pytest.raises(mod.SeamReviewError) as error:
+        mod.run_seam_review(store, tmp_path, chapter_id=chapter_id)
+    assert error.value.code == "seam_review_source_changed"
+    assert mod.get_latest_seam_review(store, tmp_path, chapter_id=chapter_id) is None
+
+
+def test_seam_review_finding_failure_leaves_no_empty_pass(tmp_path, monkeypatch):
+    from backend import story_seam_review as mod
+
+    store, (_, chapter) = _make_store_with_chapters(tmp_path)
+    issue = {"rule_id": "seam.time_jump", "severity": "warning", "message": "核对过渡"}
+    monkeypatch.setattr(mod, "call_configured_model_text", lambda *a, **kw: {"text": json.dumps({"findings": [issue]})})
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("finding write failed")
+
+    monkeypatch.setattr(ReviewService, "add_finding", fail)
+    with pytest.raises(RuntimeError, match="finding write failed"):
+        mod.run_seam_review(store, tmp_path, chapter_id=chapter["id"])
+    assert mod.get_latest_seam_review(store, tmp_path, chapter_id=chapter["id"]) is None
+
+
+def test_legacy_manual_seam_report_lacks_proof_of_checked_prose(tmp_path):
+    from backend.story_seam_review import get_latest_seam_review
+
+    store, (prev, chapter) = _make_store_with_chapters(tmp_path)
+    ReviewService(store, notes_root=tmp_path).create_audit(
+        chapter_id=chapter["id"], chapter_revision_id=chapter["current_revision_id"], run_rules=False,
+        report={
+            "kind": "seam_review",
+            "prev_chapter_id": prev["id"],
+            "prev_chapter_revision_id": prev["current_revision_id"],
+            "curr_chapter_revision_id": chapter["current_revision_id"],
+            "suppressed_findings": True,
+        },
+    )
+    latest = get_latest_seam_review(store, tmp_path, chapter_id=chapter["id"])
+    assert latest["freshness"] == {"state": "stale", "reason": "seam_source_unverified"}
+    assert latest["suppressed_findings"] == []
+
+
 def test_waiver_deduplication_and_re_report_after_revision_advance(tmp_path: Path, monkeypatch):
     import backend.story_seam_review as mod
 
@@ -447,6 +599,32 @@ def test_explicit_error_states_never_fabricate_pass(tmp_path: Path, monkeypatch)
 
     # Never persisted a fake pass audit.
     assert mod.get_latest_seam_review(store, tmp_path, chapter_id=ch2["id"]) is None
+
+
+def test_latest_seam_http_filter_selects_the_projected_pair(monkeypatch, tmp_path):
+    from backend import story_seam_review as mod
+
+    client, _ = _setup_client(monkeypatch, tmp_path)
+    params = {"project_id": "seam-http"}
+    first, second, third = [
+        client.post(
+            "/api/story/chapters", params=params,
+            json={"note_path": f"章节/{i}.md", "title": f"第{i}章", "content": f"渡口第{i}天。"},
+        ).json()["id"]
+        for i in (1, 2, 3)
+    ]
+    monkeypatch.setattr(mod, "call_configured_model_text", lambda *a, **kw: {"text": '{"findings":[]}'})
+    url = f"/api/story/chapters/{third}/seam-review"
+    for previous in (second, first):
+        result = client.post(url, params=params, json={"prev_chapter_id": previous})
+        assert result.status_code == 200
+
+    def latest(**query):
+        return client.get(url + "/latest", params={**params, **query}).json()["seam_review"]
+
+    assert latest()["prev_chapter_id"] == first
+    assert latest(prev_chapter_id=second)["prev_chapter_id"] == second
+    assert latest(prev_chapter_id="unrelated") is None
 
 
 def test_project_isolation_and_http_routes(monkeypatch, tmp_path: Path):

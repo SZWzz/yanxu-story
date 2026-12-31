@@ -1,9 +1,45 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { fetchProjectCatalog, invalidateProjectCatalog } from './projects';
+import { deleteProject, fetchProjectCatalog, invalidateProjectCatalog } from './projects';
+import { recoveryStore } from './recovery';
+import { readStorageString, writeStorageString, removeStorageItem } from '../lib/storage';
 
 // 模块级的去重窗口会跨测试保留，每条用例前清掉。
 beforeEach(() => { invalidateProjectCatalog(); });
+
+it('只在删除项目的回执核对成功后清理该项目的剧情图草稿、视口和操作号', async () => {
+  const keys = (id: string) => [
+    'storyide:plot-layout:v1:' + JSON.stringify([id, 'ch', 'g', 'r']),
+    'storyide:plot-layout:v1:' + JSON.stringify([id, 'ch', 'g', 'r']) + ':view',
+    'storyide:plot-create:' + JSON.stringify([id, 'ch', 'session']),
+    'storyide:plot-to-blueprint:' + JSON.stringify([id, 'g']),
+  ];
+  for (const projectId of ['a', 'a2']) {
+    await recoveryStore.save({ kind: 'plot', projectId, documentId: 'plot:g', path: '', draft: '场景',
+      baseFingerprint: 'hash', savedAt: new Date().toISOString() });
+    keys(projectId).forEach(k => writeStorageString(k, 'layout'));
+  }
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({}, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ project_id: 'a2', deleted: true }))
+    .mockResolvedValueOnce(Response.json({ project_id: 'a', deleted: true }));
+  vi.stubGlobal('fetch', fetch);
+  try {
+    await deleteProject('a');
+    await deleteProject('a');
+    expect((await recoveryStore.list('a'))).toHaveLength(1);
+    expect(keys('a').every(k => !!readStorageString(k))).toBe(true);
+    await deleteProject('a');
+    expect(await recoveryStore.list('a')).toHaveLength(0);
+    expect(keys('a').every(k => !readStorageString(k))).toBe(true);
+    expect(await recoveryStore.list('a2')).toHaveLength(1);
+    expect(keys('a2').every(k => !!readStorageString(k))).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+    [...keys('a'), ...keys('a2')].forEach(removeStorageItem);
+    await recoveryStore.remove('a', 'plot:g');
+    await recoveryStore.remove('a2', 'plot:g');
+  }
+});
 
 /**
  * 2026-11-22 审计 P2-8：首屏 `/api/story/projects` 请求两次。

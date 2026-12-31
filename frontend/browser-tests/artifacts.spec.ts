@@ -15,8 +15,7 @@ import { fillSidebarSearch } from './sidebar';
  * Only a real server with a real tree can answer that, so both cases below compare the
  * server's own document list before and after the author works with the Agent.
  *
- * Applying an artifact is T16, and this screen has no control for it — a button that
- * could not be honoured would be worse than no button.
+ * T16 exercises the explicit apply action in the draft review dock.
  */
 
 let project = '';
@@ -56,6 +55,7 @@ test('opening a task asks the server what it produced, and renders nothing it do
 
   // An empty list is silence, not a placeholder card and not an invented artifact.
   await expect(page.locator('[data-artifact]')).toHaveCount(0);
+  await expect(page.getByTestId('draft-review-trigger')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /应用/ })).toHaveCount(0);
 });
 
@@ -87,8 +87,9 @@ test('reading and refusing to act on the Agent answer writes no file into the va
   // And the transcript must not pretend there is something to review: no artifact card,
   // no apply control, while the failure itself stays visible.
   await expect(page.locator('[data-artifact]')).toHaveCount(0);
+  await expect(page.getByTestId('draft-review-trigger')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /应用|保存修订/ })).toHaveCount(0);
-  await expect(page.getByText('失败')).toBeVisible();
+  await expect(page.getByTestId('turn-outcome-card').getByText('失败', { exact: true })).toBeVisible();
 
   const listed = await (
     await request.get(`/api/agent/sessions/${session.id}/artifacts?project_id=${project}`)
@@ -96,7 +97,7 @@ test('reading and refusing to act on the Agent answer writes no file into the va
   expect(listed.artifacts).toEqual([]);
 });
 
-test.describe('一次成功的回答之后的那张成果卡', () => {
+test.describe('在右栏审阅一次成功回答生成的草稿', () => {
   /**
    * 这一格以前是 `test.skip(true, 'no provider configured')`。那个理由已经过期了：
    * `agent-runtime.spec.ts` 就在浏览器门里起了一个隔离后端 + 本地桩 provider，
@@ -154,7 +155,7 @@ test.describe('一次成功的回答之后的那张成果卡', () => {
     return String((await response.json()).content ?? '');
   }
 
-  test('成果卡能预览、能应用；应用之前正文一个字没动，应用之后只写进去一次', async ({ page }) => {
+  test('主对话只留草稿入口，右栏对照后写入一次，窄屏能重开修改记录', async ({ page }, info) => {
     test.setTimeout(180_000);
     const stamp = test.info().testId.replace(/[^A-Za-z0-9]/g, '').slice(-8);
     const path = `成果应用${stamp}.md`;
@@ -194,24 +195,59 @@ test.describe('一次成功的回答之后的那张成果卡', () => {
     await page.getByRole('button', { name: '发送', exact: true }).click();
     const session = new URL((await sent).url()).pathname.split('/')[4];
 
-    const card = page.locator('[data-artifact]').first();
-    await expect(card, '回合没有产出成果卡片').toBeVisible({ timeout: 60_000 });
+    const timeline = page.locator('ol[aria-label="任务记录"]');
+    const trigger = timeline.getByTestId('draft-review-trigger');
+    const dock = page.getByTestId('docked-draft');
+    const card = dock.locator('[data-artifact]');
+    await expect(trigger).toBeVisible({ timeout: 60_000 });
+    await expect(trigger).toHaveRole('button');
+    await expect(dock).toBeHidden();
+    await expect(timeline.getByTestId('artifact-apply')).toHaveCount(0);
+    await expect(timeline.getByTestId('artifact-diff')).toHaveCount(0);
+    await expect(trigger).not.toContainText(ANSWER);
 
     // 「staged」这个词在这门里必须是真的：预览之前、应用之前，正文一个字都不许动。
     expect(await noteText(path)).toBe(ORIGINAL);
-    await card.getByTestId('artifact-compare').click();
-    const diff = page.getByTestId('artifact-diff');
+    await trigger.press('Enter');
+    const diff = card.getByTestId('artifact-diff');
     await expect(diff).toBeVisible({ timeout: 20_000 });
     await expect(diff).toContainText(PASSAGE);
+    await expect(diff).toContainText(ANSWER);
+    await expect(timeline.getByTestId('artifact-diff')).toHaveCount(0);
+    expect(await noteText(path)).toBe(ORIGINAL);
+    await page.screenshot({ path: info.outputPath('draft-review-1600.png'), animations: 'disabled' });
 
     await card.getByTestId('artifact-apply').click();
-    await expect(card.getByText('已应用')).toBeVisible({ timeout: 30_000 });
+    const receipt = card.getByTestId('artifact-applied-result');
+    await expect(receipt).toBeVisible({ timeout: 30_000 });
+    await expect(trigger).toContainText('已应用');
+    await expect(timeline.getByTestId('artifact-applied-result')).toHaveCount(0);
+    await expect(timeline).not.toContainText('修改记录');
+    await expect(timeline).not.toContainText('操作编号');
     const applied = await noteText(path);
     expect(applied).toContain(ANSWER);
     expect(applied.split(ANSWER).length - 1).toBe(1);
     // 应用之后这张卡不再给第二次写的机会；服务端那一侧也要顶得住一次带错版本的硬重放
     await expect(card.getByTestId('artifact-apply')).toHaveCount(0);
     const artifactId = (await card.getAttribute('data-artifact')) ?? '';
+    await dock.getByRole('button', { name: '收起正文对照' }).click();
+    await expect(dock).toBeHidden();
+    await page.getByRole('button', { name: '收起文稿工作区', exact: true }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await trigger.click();
+    await expect(dock).toBeVisible();
+    await expect(page.getByRole('textbox', { name: '创作要求' })).toBeHidden();
+    await expect(card).toHaveAttribute('data-artifact', artifactId);
+    await receipt.getByText('修改记录', { exact: true }).click();
+    await expect(receipt.getByText(/操作编号/)).toBeVisible();
+    await expect(card.getByTestId('artifact-apply')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    await page.screenshot({ path: info.outputPath('draft-receipt-390.png'), animations: 'disabled' });
+    await dock.getByRole('button', { name: '收起正文对照' }).click();
+    await expect(trigger).toBeVisible();
+    await expect(timeline.getByTestId('artifact-applied-result')).toHaveCount(0);
+    expect(await noteText(path)).toBe(applied);
+
     const replay = await backend.api.post(
       `/api/agent/sessions/${session}/artifacts/${artifactId}/apply?project_id=${scoped}`,
       { data: { artifact_version: 99, request_id: `replay-${stamp}` } },

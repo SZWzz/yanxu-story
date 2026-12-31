@@ -4,7 +4,7 @@ import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { Button } from '../../components/ui/Button';
-import { memoryKindLabel } from '../../lib/authorLabels';
+import { authorErrorDetail, memoryKindLabel } from '../../lib/authorLabels';
 import { useMemoryStore } from '../../state/memory';
 import type { LayerName, MemoryLayer } from '../../services/memory';
 
@@ -206,7 +206,7 @@ export function MemoryPanel({ projectId }: { projectId: string }) {
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto text-ui" data-testid="memory-panel">
       {detail ? (
         <p role="alert" className="text-orange">
-          读不到记忆面：{detail}
+          暂时无法读取记忆：{authorErrorDetail(detail)}
         </p>
       ) : null}
       {notice ? (
@@ -229,7 +229,7 @@ export function MemoryPanel({ projectId }: { projectId: string }) {
       <LayerSection
         layer={layerOf('project')}
         title="项目约定"
-        hint="只在这本书、作者档生效。删掉这条，正文会不会自相矛盾？会，就是正典，不该写在这里。"
+        hint="在这里记录本书的写作偏好和约定。人物关系、事件等影响剧情的事实，请记在「故事资料」里。"
         placeholder="记一条：这本书每章三千字"
         testId="memory-layer-project"
         onAdd={(text) => addLayer('project', text)}
@@ -238,7 +238,7 @@ export function MemoryPanel({ projectId }: { projectId: string }) {
       />
 
       <section aria-label="已采用的记忆">
-        <h2 className="text-ui font-semibold text-ink-2">已采用（Agent 会读进上下文）</h2>
+        <h2 className="text-ui font-semibold text-ink-2">已采用（助手会参考）</h2>
         <ul>{list(active, 'active')}</ul>
       </section>
 
@@ -266,7 +266,7 @@ export function MemoryPanel({ projectId }: { projectId: string }) {
           inputClassName="rounded-chip bg-inset px-2 py-1"
           value={content}
           onChange={setContent}
-          placeholder="记一条：只有你采用后 Agent 才会读到"
+          placeholder="记下写作偏好，采用后助手才会参考"
         />
         <Button size="sm" onClick={() => void submit()} disabled={!content.trim()}>
           记为候选

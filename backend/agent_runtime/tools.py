@@ -24,6 +24,7 @@ from typing import Any, Mapping, Sequence
 
 from pydantic import ValidationError
 
+from ..agent_capability_status import DiscoveryResult
 from ..agent_core.types import TextContent, ToolSpec
 from ..agent_tool_contracts import RawArgumentContract, validate_tool_arguments
 from ..agent_tool_outcomes import ToolArgsInvalid, ToolDeferred, ToolRejected
@@ -196,27 +197,8 @@ async def run_gateway_tool(
         result=result,
     )
     details: dict[str, Any] = {"kind": "unavailable" if unavailable is not None else "ok"}
-    if name == "request_tool_capabilities" and isinstance(safe_result, Mapping):
-        groups = safe_result.get("groups")
-        if isinstance(groups, (list, tuple)):
-            status_keys = (
-                "capability",
-                "status",
-                "resolution",
-                "status_schema_version",
-                "request_id",
-                "declaration_state",
-                "reason_code",
-                "approval_requirement",
-                "next_action",
-                "exposure_version",
-                "source_tool_call_id",
-            )
-            details["capability_statuses"] = [
-                {key: row[key] for key in status_keys if key in row}
-                for row in groups[:3]
-                if isinstance(row, Mapping)
-            ]
+    if name == "request_tool_capabilities" and isinstance(result, DiscoveryResult):
+        details["capability_statuses"] = result.statuses
     payload: dict[str, Any] = {
         "content": [TextContent(text=_model_text(safe_result))],
         "details": details,
@@ -305,6 +287,13 @@ def core_tools(
                 replay="never",
             )
         )
+    manifest = context.context_snapshot.get("tool_exposure_manifest")
+    order = manifest.get("declaration_order") if isinstance(manifest, Mapping) else None
+    if order:
+        # Ranking is deliberately applied *after* the visibility filter. The
+        # previous declaration order never supplies executable tool objects.
+        rank = {name: index for index, name in enumerate(order)}
+        specs.sort(key=lambda tool: rank.get(tool.name, len(rank)))
     return specs
 
 

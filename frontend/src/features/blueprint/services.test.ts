@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fetchPendingProposals } from '../../services/version';
+import { fetchLatestSeamReview } from './services';
 
 import { fetchBlueprintChapters, fetchBlueprintCurrent, saveBlueprintDraft, adoptBlueprintDraft, fetchBlueprintOperation } from './services';
 
@@ -17,6 +19,23 @@ afterEach(() => {
 });
 
 describe('blueprint client', () => {
+  it('衔接检查限定章对时传递上章 ID，未指定时仍读取本章最新结果', async () => {
+    const get = stubJson(200, {seam_review: null});
+    await fetchLatestSeamReview('alpha', 'two', undefined, 'one/A');
+    await fetchLatestSeamReview('alpha', 'two');
+    expect(get.mock.calls[0][0]).toContain('/two/seam-review/latest?project_id=alpha&prev_chapter_id=one%2FA');
+    expect(get.mock.calls[1][0]).toMatch(/\/two\/seam-review\/latest\?project_id=alpha$/);
+  });
+  it('reads proposals only for the selected project and scope, including a linked suggestion', async () => {
+    const request = stubJson(200, { project_id: 'alpha', items: [] });
+    const target = { scopeKey: 'chapter:c1', draftId: 'proposal-5' };
+    expect(await fetchPendingProposals('alpha', target)).toMatchObject({ kind: 'ok' });
+    const url = new URL(request.mock.calls[0][0], 'http://localhost');
+    expect(url.searchParams.get('scope_key')).toBe('chapter:c1');
+    expect(url.searchParams.get('draft_id')).toBe('proposal-5');
+    stubJson(200, { project_id: 'other', items: [] });
+    expect(await fetchPendingProposals('alpha', target)).toMatchObject({ kind: 'failed' });
+  });
   it('always sends the explicit project id and scope key', async () => {
     const fetchMock = stubJson(200, { project_id: 'alpha', scope: { kind: 'book' }, content: {} });
 
@@ -69,7 +88,7 @@ describe('blueprint client', () => {
     await expect(fetchBlueprintCurrent('alpha', 'book')).rejects.toThrow('aborted');
   });
 
-  it('posts a new working copy to /drafts and an edit to the draft path', async () => {
+  it('posts a new working copy and uses the strict PATCH body to revise a saved draft', async () => {
     const fetchMock = stubJson(200, { draft_id: 'draft_1', revision: 1, status: 'editing' });
 
     await saveBlueprintDraft('alpha', {
@@ -81,8 +100,12 @@ describe('blueprint client', () => {
     });
 
     expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/api/story/blueprints/drafts?project_id=alpha');
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('POST');
     expect(String(fetchMock.mock.calls[1]?.[0])).toContain('/api/story/blueprints/drafts/draft_1?project_id=alpha');
-    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('POST');
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('PATCH');
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+      content: { kind: 'book' }, expected_draft_revision: 1, operation_id: 'op_2',
+    });
   });
 
   it('reports a dropped connection on a write as unknown, not as a failure to retry', async () => {
@@ -126,4 +149,19 @@ describe('blueprint client', () => {
       kind: 'ok', value: { status: 'applied', receipt: { draft_id: 'draft_1' } },
     });
   });
+});
+
+it('refuses to treat a different scope, operation or revision as the submitted draft', async () => {
+  const value={project_id:'alpha',scope_key:'book',operation_id:'o',draft_id:'m',revision:2,status:'editing',
+    content_hash:'new',base_content_hash:'old',updated_at:''};
+  const request={scope_key:'book',operation_id:'o',draft_id:'m',expected_draft_revision:1,base_content_hash:'old',content:{}};
+  for (const patch of [{scope_key:'chapter:2'},{operation_id:'other'},{revision:1},{project_id:'wrong'},{draft_id:'z'}]) {
+    stubJson(200,{...value,...patch});
+    expect((await saveBlueprintDraft('alpha',request)).kind).toBe('unknown');
+  }
+  stubJson(200,value);
+  expect((await saveBlueprintDraft('alpha',request)).kind).toBe('ok');
+  stubJson(200,{...value,adopted_from_draft_id:'wrong',revision_id:'r1'});
+  expect((await adoptBlueprintDraft('alpha',{draft_id:'m',operation_id:'o',expected_current_hash:'old',
+    expected_draft_revision:2,expected_adopted_revision_id:null})).kind).toBe('unknown');
 });

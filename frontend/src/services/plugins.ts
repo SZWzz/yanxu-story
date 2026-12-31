@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../lib/authorLabels';
 /**
  * Typed client for the local plugin host (`/api/plugins`).
  *
@@ -362,7 +363,7 @@ export async function inspectPlugin(file: File): Promise<PluginInspectResult> {
   if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    return { kind: 'failed', detail: detailOf(payload, `插件包无法读取（http_${response.status}）。`) };
+    return { kind: 'failed', detail: detailOf(payload, `插件包无法读取（${authorErrorDetail(`http_${response.status}`)}）。`) };
   }
   const body = (payload ?? {}) as Record<string, unknown>;
   const manifest = body.manifest as Record<string, unknown> | undefined;
@@ -373,7 +374,7 @@ export async function inspectPlugin(file: File): Promise<PluginInspectResult> {
     || typeof manifest.version !== 'string'
     || typeof body.fingerprint !== 'string'
   ) {
-    return { kind: 'failed', detail: '插件包回执格式无法识别。' };
+    return { kind: 'failed', detail: '无法读取插件包信息，请检查文件是否完整。' };
   }
   return {
     kind: 'ok',
@@ -424,10 +425,10 @@ export async function installPlugin(
   if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    return { kind: 'failed', detail: detailOf(payload, `安装没有完成（http_${response.status}）。`) };
+    return { kind: 'failed', detail: detailOf(payload, `安装没有完成（${authorErrorDetail(`http_${response.status}`)}）。`) };
   }
   const plugins = await readRows(payload);
-  if (plugins === null) return { kind: 'failed', detail: '安装回执格式无法识别。' };
+  if (plugins === null) return { kind: 'failed', detail: '暂时无法确认是否安装成功，请刷新插件列表核对。' };
   return { kind: 'ok', plugins };
 }
 
@@ -445,10 +446,10 @@ export async function uninstallPlugin(id: string): Promise<PluginInstallResult> 
   if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    return { kind: 'failed', detail: detailOf(payload, `卸载没有完成（http_${response.status}）。`) };
+    return { kind: 'failed', detail: detailOf(payload, `卸载没有完成（${authorErrorDetail(`http_${response.status}`)}）。`) };
   }
   const plugins = await readRows(payload);
-  if (plugins === null) return { kind: 'failed', detail: '卸载回执格式无法识别。' };
+  if (plugins === null) return { kind: 'failed', detail: '暂时无法确认是否卸载成功，请刷新插件列表核对。' };
   return { kind: 'ok', plugins };
 }
 
@@ -470,10 +471,10 @@ export async function fetchPluginSettings(id: string): Promise<PluginSettingsRes
   }
   if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
   const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) return { kind: 'failed', detail: detailOf(payload, `设置读取失败（http_${response.status}）。`) };
+  if (!response.ok) return { kind: 'failed', detail: detailOf(payload, `设置读取失败（${authorErrorDetail(`http_${response.status}`)}）。`) };
   const body = (payload ?? {}) as Record<string, unknown>;
   const values = body.values;
-  if (!values || typeof values !== 'object') return { kind: 'failed', detail: '设置回执格式无法识别。' };
+  if (!values || typeof values !== 'object') return { kind: 'failed', detail: '无法读取插件设置，请刷新后重试。' };
   return {
     kind: 'ok',
     values: values as Record<string, unknown>,
@@ -498,9 +499,9 @@ export async function savePluginSettings(
   }
   if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
   const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) return { kind: 'failed', detail: detailOf(payload, `设置保存失败（http_${response.status}）。`) };
+  if (!response.ok) return { kind: 'failed', detail: detailOf(payload, `设置保存失败（${authorErrorDetail(`http_${response.status}`)}）。`) };
   const body = (payload ?? {}) as Record<string, unknown>;
   const saved = body.values;
-  if (!saved || typeof saved !== 'object') return { kind: 'failed', detail: '设置回执格式无法识别。' };
+  if (!saved || typeof saved !== 'object') return { kind: 'failed', detail: '暂时无法确认设置是否已保存，请重新打开插件设置核对。' };
   return { kind: 'ok', values: saved as Record<string, unknown>, schema: null };
 }

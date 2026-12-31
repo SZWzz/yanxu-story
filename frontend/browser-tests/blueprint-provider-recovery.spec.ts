@@ -55,9 +55,10 @@ async function openBlueprintChapter(page: Page, title: string) {
   }
   await expect(page.getByTestId('blueprint-workspace')).toBeVisible();
   await page.getByRole('button', { name: title, exact: true }).click();
-  await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
-  // 工作流面板现位于「工作流与审稿」标签页内。
-  await page.getByTestId('blueprint-workspace').getByRole('tab', { name: '工作流与审稿', exact: true }).click();
+  await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+  // 工作流面板现位于「更多」菜单内。
+  await page.getByTestId('blueprint-workspace').getByRole('button', { name: '更多', exact: true }).click();
+  await page.getByTestId('blueprint-workspace').getByRole('button', { name: '起草与审稿', exact: true }).click();
   await expect(page.getByTestId('chapter-workflow-latest')).toBeVisible();
 }
 
@@ -123,7 +124,7 @@ async function verifyFailureCanBeRetried(
     await page.goto(`${backend.origin}/`, { waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('workspace-status')).toBeVisible();
     await openBlueprintChapter(page, title);
-    const expectedErrorLabel = options.code === 'provider_timeout' ? '模型请求超时' : options.code;
+    const expectedErrorLabel = options.code === 'provider_timeout' ? '等待模型回复超时，请稍后重试' : '模型的回复无法使用，请重新生成';
     const latest = page.getByTestId('chapter-workflow-latest');
     await expect(latest).toContainText('失败');
     await expect(latest).toContainText(expectedErrorLabel);

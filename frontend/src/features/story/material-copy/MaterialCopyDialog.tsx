@@ -120,7 +120,7 @@ export function MaterialCopyDialog({
         const status = String(result.value.status ?? '');
         if (status === 'running' || status === 'outcome_unknown') {
           setUnknown(true);
-          setError('这次复制的结果还没确定：先读回执核对，不要重发。');
+          setError('还不能确定是否复制成功。请先核对复制结果，不要重复复制。');
           return;
         }
         setNotice(
@@ -134,7 +134,7 @@ export function MaterialCopyDialog({
       }
       if (result.kind === 'unknown-outcome') {
         setUnknown(true);
-        setError('结果未知：先读回执核对，不要重发。');
+        setError('结果未知：请先核对复制结果，不要重复复制。');
         return;
       }
       if (result.kind === 'refused') {
@@ -157,11 +157,11 @@ export function MaterialCopyDialog({
       const result = await reconcileMaterialOperation(projectId, operationId);
       if (result.kind === 'not-found') {
         setUnknown(false);
-        setError('回执里没有这次操作：它没有写入任何新资料。');
+        setError('没有查到这次复制，未新增资料。');
         return;
       }
       if (result.kind !== 'ok') {
-        setError('回执读不到，先别重发。');
+        setError('暂时无法确认结果，请先不要重复复制。');
         return;
       }
       const { verdict, entity_id: entityId } = result.value;
@@ -171,16 +171,16 @@ export function MaterialCopyDialog({
         return;
       }
       if (verdict === 'pending') {
-        setError('回执还没终态：稍后再核对，先不要重发。');
+        setError('复制仍在进行，请稍后再核对，不要重复复制。');
         return;
       }
       if (verdict === 'inconsistent') {
-        setError(`核对结果不一致：回执说已完成，但目标${entityId ? `（${entityId}）` : ''}不在了。`);
+        setError(`记录显示已复制，但目标资料${entityId ? `（${entityId}）` : ''}不在了。`);
         return;
       }
-      setError('回执里没有这次操作：它没有写入任何新资料。');
+      setError('没有查到这次复制，未新增资料。');
     } catch {
-      setError('回执读不到，先别重发。');
+      setError('暂时无法确认结果，请先不要重复复制。');
     }
   };
 
@@ -277,7 +277,7 @@ export function MaterialCopyDialog({
             </Button>
             {unknown ? (
               <Button size="xs" variant="quiet" onClick={() => void reconcile()}>
-                核对回执
+                核对复制结果
               </Button>
             ) : null}
             <Button size="xs" variant="quiet" onClick={onClose}>

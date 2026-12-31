@@ -408,6 +408,8 @@ class RagIndexService:
                 vectors.extend(batch_vectors)
             if len(vectors) != len(texts):
                 raise ValueError("embedding provider returned an invalid vector batch")
+        # A new blank chapter (or an emptied one) has a stamp and no chunks.
+        if vectors:
             actual = len(vectors[0])
             if dimensions is None:
                 dimensions = actual

@@ -21,6 +21,7 @@ import json
 import time
 from typing import Any, Mapping, Sequence
 
+from ..agent_capability_status import normalize_status_record
 from ..agent_core.events import (
     AgentEnd,
     AgentStart,
@@ -393,6 +394,15 @@ class EventProjector:
         text = _text_of_result(event.result)
         failed = bool(event.is_error)
         public_result = _public_result(event.result, text)
+        if event.tool_name == "request_tool_capabilities" and isinstance(details, Mapping):
+            # The service records queued receipts before it dispatches the next
+            # model request. The bounded model text can omit receipt identities.
+            statuses = details.get("capability_statuses")
+            if isinstance(statuses, list):
+                rows = [row for source in statuses[:3] if (row := normalize_status_record(source))]
+                if rows:
+                    visible = public_result if isinstance(public_result, Mapping) else {}
+                    public_result = {**visible, "groups": rows}
         if event.tool_name == "apply_story_proposals":
             business_result = _project_story_apply_business_result(public_result)
             if isinstance(public_result, Mapping):

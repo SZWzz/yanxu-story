@@ -76,7 +76,7 @@ def test_the_runtime_reads_the_session_mode_not_a_stale_attempt_copy(tmp_path):
     import re
 
     source = (
-        Path(__file__).resolve().parents[1] / "backend" / "agent_service.py"
+        Path(__file__).resolve().parents[1] / "backend" / "agent_service_preparation.py"
     ).read_text(encoding="utf-8")
     match = re.search(
         r"authorization_mode=normalize_authorization_mode\((.*?)\n\s*\),\s*\n\s*is_cancelled",
@@ -222,17 +222,29 @@ def test_instructions_fingerprint_strips_only_authorization_mode_clauses():
     assert canonical_instructions_for_fingerprint(changed_rule) != canonical_instructions_for_fingerprint(full_text)
 
 
-def test_switching_full_to_ask_while_non_bash_card_is_pending_resumes(tmp_path):
+@pytest.mark.parametrize(
+    ("drift", "expected_error"),
+    [
+        ("none", ""),
+        ("declaration", "declaration or execution contract changed"),
+        ("contract", "declaration or execution contract changed"),
+        ("binding", "工具集指纹与暂停时不一致"),
+        ("missing_fingerprint", "工具集指纹为空"),
+        ("missing_bash", "no longer visible"),
+    ],
+)
+def test_switching_full_to_ask_while_non_bash_card_is_pending_resumes(tmp_path, monkeypatch, drift, expected_error):
     """full -> ask 让 run_bash 退出可见集合时：
     (a) 若待审批项本身为 run_bash，给出明确可操作冲突提示；
-    (b) 若待审批项是其他可见工具，安全剔除 run_bash 后不抛 AgentConflict，可正常续跑。
+    (b) 若待审批项是其他可见工具，只有原工具集的声明、契约和绑定均未变时才能安全剔除 run_bash。
     """
     import asyncio
     from dataclasses import replace
 
     import pytest
 
-    from backend.agent_core.types import ToolCall, UserMessage
+    from backend.agent_core.messages import create_initial_system_message, get_current_tools
+    from backend.agent_core.types import AssistantMessage, StopReason, ToolCall, UserMessage
     from backend.agent_harness import build_execution_plan, canonical_instructions_for_fingerprint
     from backend.agent_tool_provenance import policy_fingerprint as compute_policy_fingerprint, policy_for_context
     from backend.agent_runtime.checkpoint import as_record, checkpoint_from_pause, fingerprint_value
@@ -241,6 +253,7 @@ def test_switching_full_to_ask_while_non_bash_card_is_pending_resumes(tmp_path):
     from backend.agent_runtime.extensions import core_tools_for
     from backend.agent_runtime.tools import core_tools
     from backend.agent_store import AgentConflict, AgentStore
+    from backend.agent_tool_outcomes import ToolRejected
     from backend.agent_tool_routing import route_agent_tools
     from backend.agent_tools import AgentToolContext, build_story_tool_registry
     from backend.story_state import StoryStateStore
@@ -293,9 +306,10 @@ def test_switching_full_to_ask_while_non_bash_card_is_pending_resumes(tmp_path):
             run_id=cl["run_id"],
             selected_tool_names=selected,
         )
+        stream = core_script(output_text="已继续。")
         runner = CoreHarness(
             registry=reg,
-            stream_fn=core_script(output_text="已继续。"),
+            stream_fn=stream,
             instructions_for=lambda _ctx, _plan: "Core rule.",
         )
         call = ToolCall(id="call-p1", name=pending_tool_name, arguments=pending_args)
@@ -334,7 +348,11 @@ def test_switching_full_to_ask_while_non_bash_card_is_pending_resumes(tmp_path):
             tool_calls=[call],
             executed_tool_call_ids=[],
             pending_tool_call_ids=[call.id],
-            transcript=[UserMessage(content="hi")],
+            transcript=[
+                create_initial_system_message("Core rule.", tools),
+                UserMessage(content="hi"),
+                AssistantMessage(content=[call], stop_reason=StopReason.TOOL_USE),
+            ],
             context=full_ctx,
             registry=reg,
             instructions_fingerprint=inst_fp,
@@ -359,12 +377,14 @@ def test_switching_full_to_ask_while_non_bash_card_is_pending_resumes(tmp_path):
                 worker_id="w1",
                 lease_token=cl["lease_token"],
             )
-            astore.resolve_interaction(
+            resolved = astore.resolve_interaction(
                 turn_id=tr["id"],
                 interaction_id="int-p1",
                 version=1,
                 decision={"approved": True},
             )
+        if drift == "missing_fingerprint":
+            cp = replace(cp, tools_fingerprint="")
         astore.save_checkpoint(
             as_record(cp),
             session_id=sess["id"],
@@ -373,6 +393,18 @@ def test_switching_full_to_ask_while_non_bash_card_is_pending_resumes(tmp_path):
             run_id=cl["run_id"],
         )
         ask_ctx = replace(full_ctx, authorization_mode="ask")
+        if pending_tool_name != "run_bash":
+            resume_attempt = astore.claim_attempt(resolved["resume_attempt"]["id"], worker_id="w2")
+            ask_ctx = replace(ask_ctx, run_id=resume_attempt["run_id"], attempt_id=resume_attempt["id"])
+            original = reg.get(pending_tool_name)
+            if drift == "declaration":
+                reg._definitions[pending_tool_name] = replace(original, description="Changed during pause")
+            elif drift == "contract":
+                reg._definitions[pending_tool_name] = replace(original, sequential=not original.sequential)
+            elif drift == "binding":
+                reg._definitions[pending_tool_name] = replace(original, binding_metadata={"revision": "changed"})
+            elif drift == "missing_bash":
+                del reg._definitions["run_bash"]
 
         async def _noop_event(*_a, **_k):
             return None
@@ -380,7 +412,48 @@ def test_switching_full_to_ask_while_non_bash_card_is_pending_resumes(tmp_path):
         async def _try_resume():
             return await runner.resume(context=ask_ctx, on_event=_noop_event, turn_id=tr["id"])
 
-        return asyncio.run(_try_resume())
+        paused = asyncio.run(_try_resume())
+        assert paused.status == "suspended"
+        assert not stream.calls
+        assert [item["tool_name"] for item in paused.pending["items"]] == ["propose_agent_memory"]
+        assert paused.exposure_manifest is not None
+        assert paused.exposure_manifest["run_id"] == ask_ctx.run_id
+        assert paused.exposure_manifest["selected_tool_names"] == ["propose_agent_memory"]
+        # No new model request was sent before the second pause. Its historical
+        # system declaration must still describe what the first model saw.
+        assert sorted(tool.name for tool in get_current_tools(paused.messages)) == selected
+        next_cp = checkpoint_from_pause(
+            run_id=ask_ctx.run_id,
+            tool_calls=[call],
+            executed_tool_call_ids=[],
+            pending_tool_call_ids=[call.id],
+            transcript=paused.messages,
+            context=ask_ctx,
+            registry=reg,
+            instructions_fingerprint=inst_fp,
+            policy_fingerprint=pol_fp,
+            exposure_manifest=paused.exposure_manifest,
+        )
+        astore.save_checkpoint(
+            as_record(next_cp), session_id=sess["id"], turn_id=tr["id"],
+            attempt_id=ask_ctx.attempt_id, run_id=ask_ctx.run_id,
+        )
+
+        async def reject_stale_approval(*_args, **_kwargs):
+            raise ToolRejected("approval_stale")
+
+        monkeypatch.setattr("backend.agent_runtime.checkpoint.run_gateway_tool", reject_stale_approval)
+        resumed = asyncio.run(_try_resume())
+        assert resumed.status == "completed", resumed.detail
+        assert len(stream.calls) == 1
+        for transcript in (stream.calls[0].messages, resumed.messages):
+            assert [tool.name for tool in get_current_tools(transcript)] == ["propose_agent_memory"]
+        return resumed
+
+    if expected_error:
+        with pytest.raises(AgentConflict, match=expected_error):
+            _run_case("propose_agent_memory", {"kind": "preference", "content": "留白"})
+        return
 
     # (a) Pending run_bash must raise clear actionable conflict mentioning run_bash and full access
     with pytest.raises(AgentConflict) as exc_info:
@@ -391,14 +464,7 @@ def test_switching_full_to_ask_while_non_bash_card_is_pending_resumes(tmp_path):
 
     # (b) Pending propose_agent_memory must safely prune run_bash without crashing on visibility/fingerprint
     outcome = _run_case("propose_agent_memory", {"kind": "preference", "content": "留白"})
-    assert outcome.status in {"suspended", "succeeded"}
-    if outcome.status == "suspended":
-        pending_names = [item.get("tool_name") for item in (outcome.pending or {}).get("items", [])]
-        assert pending_names == ["propose_agent_memory"]
-    else:
-        assert outcome.exposure_manifest is not None
-        assert "run_bash" not in outcome.exposure_manifest.get("selected_tool_names", [])
-        assert "propose_agent_memory" in outcome.exposure_manifest.get("selected_tool_names", [])
+    assert outcome.exposure_manifest["selected_tool_names"] == ["propose_agent_memory"]
 
 
 def test_custom_agent_approval_ceiling_never_escalates_and_enforces_ask_in_auto_session(tmp_path):

@@ -413,6 +413,9 @@ def test_a_child_without_a_provable_scope_fact_fails_closed_and_settles_the_pare
 
     assert reports and reports[0]["payload"]["status"] == "failed", reports
     assert reports[0]["payload"]["code"] == "child-scope-unprovable", reports[0]["payload"]
+    assert reports[0]["payload"]["reason"] == (
+        "无法确认协作助手可查阅的资料范围。本次没有向模型发送请求，也没有改用默认设置或作者视角。"
+    )
     assert not driver_stream.entered, "没有可核验范围事实的行仍然调用了模型"
     assert SENTINEL not in _sent_to_provider(driver_stream)
 
@@ -664,4 +667,5 @@ def test_a_request_may_narrow_to_a_viewpoint_but_never_switch_or_widen(tmp_path)
         )
     )
     assert refused["status"] == "refused" and refused["code"] == "child-scope-not-narrower", refused
+    assert refused["reason"] == "当前任务已指定视角人物。协作助手必须沿用该人物的视角，不能换成其他人物或全知视角。"
     assert len(scene.journal.list_child_runs(scene.turn["id"])) == before

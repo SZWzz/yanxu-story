@@ -28,9 +28,15 @@ REPO = Path(__file__).resolve().parents[2]
 CLIENT = REPO / "frontend/src/services/agent.ts"
 
 
+def _agent_client_source() -> str:
+    modules = sorted(path for path in CLIENT.with_suffix("").glob("*.ts") if not path.name.endswith(".test.ts"))
+    assert modules, "Agent client modules are missing"
+    return "\n".join(path.read_text(encoding="utf-8") for path in [CLIENT, *modules])
+
+
 def _client_decision_values() -> set[str]:
     """从界面源码里读出它会往线上放的 `decision` 取值，不复制常量。"""
-    source = CLIENT.read_text(encoding="utf-8")
+    source = _agent_client_source()
     match = re.search(r"resolveInteraction\([\s\S]{0,500}?decision\??: '([a-z]+)'(?: \| '([a-z]+)')?", source)
     assert match, "界面里 resolveInteraction 的 decision 形状变了，这道守卫就该红而不是静默跳过"
     return {group for group in match.groups() if group}
@@ -70,13 +76,26 @@ def test_the_deny_button_payload_is_accepted_by_the_api_model() -> None:
         )
 
 
+@pytest.mark.parametrize("payload", [
+    {"decision": "approve", "approved": False},
+    {"decision": "reject", "approved": True},
+    {"approved": True, "answer": "保留原稿"},
+    {"decision": "approve", "answer": "保留原稿"},
+    {"approved": "true"},
+    {"approved": True, "tool_call_id": ""},
+])
+def test_ambiguous_author_decisions_are_refused(payload):
+    with pytest.raises(ValueError):
+        AgentInteractionRequest.model_validate(payload)
+
+
 def test_no_agent_call_put_sends_an_invented_http_method() -> None:
     """取消那颗按钮以前把动作名当 HTTP 方法发出去（`CANCEL`），协议层直接 400。
 
     这一条不需要跟服务端比：任何**不是字面量动词**的方法实参都是同一种写法错误 ——
     动作名与 HTTP 方法是两回事，把前者大写当成后者，请求就到不了端点。
     """
-    source = CLIENT.read_text(encoding="utf-8")
+    source = _agent_client_source()
     first_args = re.findall(r"await send\(\s*([^,\n]+),", source)
     assert len(first_args) >= 10, f"只读到 {len(first_args)} 个 send() 调用，这道守卫已经收不到东西了"
     literal = re.compile(r"^'([A-Z]+)'$")
@@ -119,7 +138,7 @@ def test_every_agent_call_the_ui_makes_exists_on_the_server() -> None:
 
     called = [
         (verb, _collapse(template))
-        for verb, template in AGENT_CALL_RE.findall(CLIENT.read_text(encoding="utf-8"))
+        for verb, template in AGENT_CALL_RE.findall(_agent_client_source())
     ]
     assert len(called) >= 10, f"只从界面读出 {len(called)} 个 agent 调用，这道守卫已经收不到东西了"
     missing = sorted({c for c in called if c not in served})
@@ -133,7 +152,7 @@ def _client_body_keys(fn_name: str) -> set[str]:
     发出去的顶层键，而它写在第二层括号里。别的嵌套（如 `context: {…}` 的内部键）不算，
     因为服务端那些是字典值，不是字段。
     """
-    source = CLIENT.read_text(encoding="utf-8")
+    source = _agent_client_source()
     start = source.index(f"export async function {fn_name}(")
     nxt = source.find("\nexport ", start + 10)
     head = source[start : nxt if nxt > 0 else len(source)]

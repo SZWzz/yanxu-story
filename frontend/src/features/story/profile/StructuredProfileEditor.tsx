@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { authorErrorDetail } from '../../../lib/authorLabels';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { focusMaterialEditor, useMaterialEditAction } from '../material-editing/materialEditActions';
 
 import { ProjectTextAreaField } from '../../../components/forms/ProjectTextAreaField';
@@ -60,11 +61,11 @@ function storableDraft(fields: readonly ProfileFieldDefinition[], stored: Materi
 }
 
 function resultMessage(result: { kind: string; message?: string; detail?: string }, title: string): string {
-  if (result.kind === 'refused') return result.message ?? '服务器拒绝了这项修改。';
+  if (result.kind === 'refused') return result.message ?? '无法保存这次修改，请检查内容和权限。';
   if (result.kind === 'not-found') return `${title}已不存在，请重新读取。`;
   if (result.kind === 'unauthorized') return `当前没有修改${title}的权限。`;
-  if (result.kind === 'unknown-outcome') return '保存结果暂时无法确认，正在读取服务器最新版本…';
-  return result.detail ?? `${title}读取或保存失败。`;
+  if (result.kind === 'unknown-outcome') return '保存结果暂时无法确认，正在读取最新保存的版本…';
+  return authorErrorDetail(result.detail ?? `${title}读取或保存失败。`);
 }
 
 /** 阅读态的一行：值完整写在 DOM 里，过长时默认只显示前缀，作者可展开看全文。 */
@@ -152,15 +153,16 @@ export function StructuredProfileEditor<TProfile extends object>({
   const [notice, setNotice] = useState<string | null>(null);
   const [conflictProfile, setConflictProfile] = useState<StructuredProfileRecord<TProfile> | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const loadedRef = useRef(loaded);
   const draftRef = useRef(draft);
   const identityRef = useRef({ projectId, entityId: entity.id });
 
-  const updateLoaded = (next: LoadState<TProfile>) => {
+  const updateLoaded = useCallback((next: LoadState<TProfile>) => {
     loadedRef.current = next;
     if (next.kind === 'ready') identityRef.current = { projectId, entityId: entity.id };
     setLoaded(next);
-  };
+  }, [projectId, entity.id]);
 
   const updateDraft = (next: ProfileDraft) => {
     draftRef.current = next;
@@ -185,6 +187,7 @@ export function StructuredProfileEditor<TProfile extends object>({
       updateLoaded({ kind: 'loading' });
     }
     setError(null);
+    setRefreshError(null);
     setNotice(null);
     setConflictProfile(null);
     void fetchProfile(projectId, entity.id).then((result) => {
@@ -220,22 +223,23 @@ export function StructuredProfileEditor<TProfile extends object>({
             setError('资料版本已变化；保留的草稿仍可编辑，保存时会检测版本冲突。');
           }
         }
-        return;
-        setError(resultMessage(result, title));
+      } else if (preserveDraft) {
+        setRefreshError(resultMessage(result, title));
       } else {
         updateLoaded({ kind: 'failed', detail: resultMessage(result, title) });
       }
     }).catch((reason: unknown) => {
       if (!active) return;
       const detail = reason instanceof Error ? reason.message : '读取时发生未知错误。';
-      if (preserveDraft) setError(`读取最新版本失败；未保存草稿仍保留：${detail}`);
+      if (preserveDraft) setRefreshError(detail);
       else updateLoaded({ kind: 'failed', detail });
     });
     return () => { active = false; };
-  }, [projectId, entity.id, entity.revision_id, reloadToken, fields, fetchProfile, title]);
+  }, [projectId, entity.id, entity.revision_id, updateLoaded, reloadToken, fields, fetchProfile, title]);
 
   const save = async (): Promise<MaterialSaveOutcome> => {
     if (loaded.kind !== 'ready' || saving) return 'failed';
+    setRefreshError(null);
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -248,7 +252,7 @@ export function StructuredProfileEditor<TProfile extends object>({
       if (reconciled.kind === 'ok') {
         updateLoaded({ kind: 'ready', value: reconciled.profile });
         setConflictProfile(null);
-        setNotice('已读取服务器最新版本；你的草稿仍保留，请核对后再保存。');
+        setNotice('已读取最新保存的版本；你的草稿仍保留，请核对后再保存。');
       }
       return 'unknown';
     }
@@ -393,9 +397,11 @@ export function StructuredProfileEditor<TProfile extends object>({
         </div>
       )}
       {loaded.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取{title}…</p> : null}
-      {loaded.kind === 'failed' ? (
+      {loaded.kind === 'failed' || refreshError ? (
         <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-ui text-red">{title}读取失败：{loaded.detail}</p>
+          <p role="alert" className="text-ui text-red">
+            {loaded.kind === 'failed' ? `${title}读取失败：${authorErrorDetail(loaded.detail)}` : `读取最新版本失败；未保存草稿仍保留：${refreshError}`}
+          </p>
           <Button size="xs" variant="quiet" onClick={() => setReloadToken((value) => value + 1)}>重新读取</Button>
         </div>
       ) : null}
@@ -408,7 +414,7 @@ export function StructuredProfileEditor<TProfile extends object>({
             updateLoaded({ kind: 'ready', value: conflictProfile });
             setConflictProfile(null);
             setError(null);
-            setNotice('已使用服务器最新版本作为保存基线；未保存草稿已保留。');
+            setNotice('将基于最新版本保存。你尚未保存的修改仍在草稿里。');
           }}
         >
           使用最新版本并保留草稿

@@ -92,6 +92,8 @@ describe('聊天中的新作品起步', () => {
       session_id: 's1', action: 'use_current_blueprint', expected_version: 1, book_revision_id: 'book-v1',
     })));
     await waitFor(() => expect(useAgentStore.getState().composerRequest?.text).toContain('先别保存'));
+    expect(useAgentStore.getState().composerRequest?.text).toContain('【拟新增】');
+    expect(useAgentStore.getState().composerRequest?.text).toContain('【未定】');
   });
 
   it('暂停只改变提示控制状态，结果未知先核对原操作', async () => {
@@ -184,6 +186,7 @@ it('主动进入起步后默认收起动作，只有作者展开才展示', asyn
   fireEvent.click(screen.getByTestId('creation-guide-toggle'));
   expect(details.hasAttribute('open')).toBe(true);
   expect(screen.getByRole('button', { name: '保存为蓝图草案' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '写全书大纲' })).toBeTruthy();
 });
 
 it('暂停引导后退出常驻区域，恢复入口留在显式命令里', async () => {

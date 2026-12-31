@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../lib/authorLabels';
 import { create } from 'zustand';
 
 import {
@@ -71,8 +72,8 @@ export const useMemoryStore = create<MemoryState>()((set, get) => {
       set({
         notice:
           result.code === 'revision_conflict' || result.code === 'precondition_failed'
-            ? '这一条已经被改过了（版本不匹配）。先重新读取再决定，不要拿旧视图去覆盖。'
-            : `没有被收下：${result.message ?? result.code ?? '服务端拒绝'}`,
+            ? '这条记忆已有改动，请刷新后核对。'
+            : `未能保存：${authorErrorDetail(result.message ?? result.code ?? '操作未获允许')}`,
       });
     }
     return result.kind as MemoryOutcome;
@@ -104,7 +105,7 @@ export const useMemoryStore = create<MemoryState>()((set, get) => {
       if (!mine(projectId, generation)) return;
       set({ loading: false });
       if (result.kind !== 'ok') {
-        set({ detail: result.kind === 'failed' ? result.detail : '读取失败' });
+        set({ detail: result.kind === 'failed' ? authorErrorDetail(result.detail) : '读取失败' });
         return;
       }
       set({
@@ -125,7 +126,7 @@ export const useMemoryStore = create<MemoryState>()((set, get) => {
       // 服务端给的行原样进候选列表：它标的是 candidate，界面不改成 active。
       set((state) => ({
         candidates: replace(state.candidates, result.row),
-        notice: '已作为候选记下；在你点「采用」之前，Agent 不会把它当既成事实。',
+        notice: '已记为候选。你点击「采用」后，助手才会参考它。',
       }));
       return 'ok';
     },
@@ -146,7 +147,7 @@ export const useMemoryStore = create<MemoryState>()((set, get) => {
       set((state) => ({
         candidates: state.candidates.filter((item) => item.id !== memoryId),
         active: replace(state.active, result.row),
-        notice: '已采用：从现在起 Agent 会把它读进上下文。',
+        notice: '已采用，助手会参考这条记忆。',
       }));
       return 'ok';
     },
@@ -163,7 +164,7 @@ export const useMemoryStore = create<MemoryState>()((set, get) => {
       set((state) => ({
         active: state.active.filter((item) => item.id !== memoryId),
         candidates: state.candidates.filter((item) => item.id !== memoryId),
-        notice: '已让 Agent 忘掉这一条（记录还在，只是不再被读进上下文）。',
+        notice: '助手将不再参考这条记忆，原记录仍会保留。',
       }));
       return 'ok';
     },

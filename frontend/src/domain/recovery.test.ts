@@ -70,6 +70,13 @@ describe('draftRecoveryDecision', () => {
 });
 
 describe('memoryRecoveryStore', () => {
+  it('keeps plot drafts separate from manuscripts and other projects', async () => {
+    const store = memoryRecoveryStore();
+    await store.save(record({ kind: 'plot', documentId: 'plot:ch-a:g-a', path: '' }));
+    expect((await store.load('p1', 'plot:ch-a:g-a'))?.kind).toBe('plot');
+    expect(await store.load('p2', 'plot:ch-a:g-a')).toBeNull();
+  });
+
   it('round-trips one record per project and document with its kind', async () => {
     const store = memoryRecoveryStore();
     await store.save(record());

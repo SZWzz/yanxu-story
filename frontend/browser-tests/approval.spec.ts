@@ -125,7 +125,7 @@ test('审批卡：批准之前一笔都不落库，点下去之后那条记忆�
   expect(turnId, '等待批准那一行没带 turn id').not.toBe('');
   await page.getByTestId('interaction-detail').getByRole('button', { name: '批准', exact: true }).click();
 
-  await expect(page.locator('[data-outcome="succeeded"]').first(), '批准之后回合没有续跑完成').toBeVisible({
+  await expect(page.locator('[data-outcome="succeeded"]').first(), '批准之后回合没有接续完成').toBeVisible({
     timeout: 60_000,
   });
   await expect.poll(async () => (await candidateIds()).length, '批准之后没有落成候选').toBe(1);

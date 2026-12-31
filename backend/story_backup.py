@@ -17,6 +17,7 @@ from typing import Any, Mapping
 logger = logging.getLogger("uvicorn.error")
 
 from .agent_store import AGENT_SCHEMA_VERSION, AgentStore
+from .story_plot_schema import PLOT_TABLES
 from .agent_environment import AgentEnvironment
 from .agent_memory import AgentMemoryStore
 from .agent_memory_layers import (
@@ -149,6 +150,7 @@ _CORE_COUNTED_TABLES = (
 
 # 懒建表也一律要对账：清单缺一条，恢复时就等于"这张表丢了也没人看"。
 _OPTIONAL_COUNTED_TABLES = (
+    *PLOT_TABLES,
     "project_relation_types",
     "story_entity_profiles",
     "story_world_profiles",
@@ -1698,6 +1700,21 @@ def restore_story_backup(
                     """,
                     (json.dumps({"code": "recovery_required"}, ensure_ascii=False), project_id),
                 )
+            # A restored outbox must not start a real model request. Retain the
+            # historical receipt but require the author to rebind the copy.
+            connection.execute(
+                """UPDATE story_plot_audits SET status='outcome_unknown', message='已恢复备份，请核对审查记录。'
+                   WHERE project_id=? AND status IN ('queued','running')""", (project_id,)
+            )
+            connection.execute(
+                """UPDATE story_plot_workflows SET status='stale', confirmation_id=NULL
+                   WHERE project_id=? AND status IN ('building','confirmed_pending','drafting','draft_ready')""",
+                (project_id,),
+            )
+            connection.execute(
+                """UPDATE story_plot_batches SET status='paused',revision=revision+1
+                   WHERE project_id=? AND status='active'""", (project_id,)
+            )
         # Same reasoning for an Agent run, and the same hole if it is skipped:
         # ``recover_incomplete_turns`` only converges runs whose lease already
         # expired, so a backup taken mid-run would restore as a turn that reads as

@@ -606,7 +606,7 @@ def test_child_progress_emits_throttled_thinking_activity(tmp_path: Path):
     payload = _run(runner.execute("child-think-prog-1"))
     assert payload["status"] == "succeeded", payload
 
-    thinking_events = [ev for ev in progress_events if ev.get("activity") == "正在推理思考"]
+    thinking_events = [ev for ev in progress_events if ev.get("activity") == "协作助手正在思考。"]
     assert len(thinking_events) == 1, progress_events
     assert thinking_events[0].get("current_tool") == ""
 
@@ -664,7 +664,7 @@ def test_manage_subagents_list_attaches_live_progress_and_clears_on_cancel(tmp_p
         activity="Searching chapter 3",
         extra={"charged": 2.0, "granted": 6.0},
     )
-    assert child_id in service._live_child_progress
+    assert (story.project_id, child_id) in service._live_child_progress
 
     ctx = _make_author_context(story, journal, notes, session, turn, attempt)
     delegator = service._child_delegator_for_run(
@@ -692,7 +692,7 @@ def test_manage_subagents_list_attaches_live_progress_and_clears_on_cancel(tmp_p
     }
 
     _run(service.cancel_child_run("alpha", session["id"], turn["id"], child_id))
-    assert child_id not in service._live_child_progress
+    assert (story.project_id, child_id) not in service._live_child_progress
 
 
 # ---------------------------------------------------------------------------

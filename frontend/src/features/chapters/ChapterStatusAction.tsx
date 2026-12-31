@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertDialog } from '@heroui/react';
 import { Button } from '../../components/ui/Button';
-import { fetchStoryChapter, type StoryChapterRow } from '../../services/story';
+import { invalidateChapters, fetchStoryChapter, type StoryChapterRow } from '../../services/story';
 import { changeChapterStatus, readChapterStatusOperation, type ChapterStatusRequest } from '../../services/chapterStatus';
 import { useDocumentsStore } from '../../state/documents';
 import { invalidateChapterRead } from '../../state/chapterReadVersions';
@@ -36,18 +36,25 @@ function StatusAction({ projectId, chapterId, status, onChanged }: Props) {
   };
   const done = () => {
     remember(null); setOpen(false); setProblem('');
+    invalidateChapters();
     invalidateChapterRead(projectId, chapterId);
     void onChanged?.();
   };
   const prepare = async () => {
-    setOpen(true); setProblem('');
+    setOpen(true); setProblem(''); setChapter(null);
     if (pending) return;
     setBusy(true);
     const result = await fetchStoryChapter(projectId, chapterId);
     if (!mounted.current) return;
     setBusy(false);
-    if (result.kind === 'ok') setChapter(result.chapter);
-    else setProblem('当前保存版本读不到，请关闭后重新打开章节核对。');
+    if (result.kind !== 'ok' || result.chapter.id !== chapterId || (result.chapter.project_id && result.chapter.project_id !== projectId)) {
+      setProblem('当前保存版本读不到，请关闭后重新打开章节核对。');
+    } else if (result.chapter.status !== status) {
+      setProblem('章节状态已变化，请关闭后重新查看。');
+      invalidateChapters();
+      invalidateChapterRead(projectId, chapterId);
+      void onChanged?.();
+    } else setChapter(result.chapter);
   };
   const submit = async (retry?: ChapterStatusRequest) => {
     if (inFlight.current || (!retry && (!chapter || localBlock))) return;
@@ -72,7 +79,7 @@ function StatusAction({ projectId, chapterId, status, onChanged }: Props) {
     if (!mounted.current) return;
     setBusy(false);
     if (result.kind === 'ok') done();
-    else setProblem('尚未查到完成回执。可稍后核对，或使用同一操作号重试；不会重复记账。');
+    else setProblem('暂时无法确认章节是否已标为完成。可以稍后核对，或重试上一次操作。');
   };
   if (status === 'archived') return null;
   const completing = pending ? pending.status === 'completed' : status !== 'completed';

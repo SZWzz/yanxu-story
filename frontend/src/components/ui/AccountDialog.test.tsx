@@ -57,7 +57,7 @@ describe('account dialog', () => {
     expect(screen.getByText('属于当前账号')).toBeTruthy();
   });
 
-  it('holds no API or connection settings', async () => {
+  it('explains what can sync and points to model settings without duplicating the form', async () => {
     stubFetch(SNAPSHOT);
     render(<AccountDialog open onClose={() => {}} account={ACCOUNT} />);
 
@@ -65,8 +65,18 @@ describe('account dialog', () => {
       expect(screen.queryByLabelText(label)).toBeNull();
     }
     expect(screen.queryByRole('button', { name: '保存设置' })).toBeNull();
-    // 只留下指向「设置 → 模型供应商」的一句说明
-    expect(screen.getByText(/「设置 → 模型供应商」/)).toBeTruthy();
+    expect(screen.getByText(/「设置 → 模型服务」/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByText(/默认模型和远程服务地址可随账号同步/)).toBeTruthy());
+    expect(screen.getByText(/API 密钥和本机服务地址不会同步/)).toBeTruthy();
+  });
+
+  it('avoids promising sync when the account service does not support it', async () => {
+    stubFetch({ ...SNAPSHOT, state: 'unsupported' });
+    render(<AccountDialog open onClose={() => {}} account={ACCOUNT} />);
+
+    await waitFor(() => expect(screen.getByText('账号服务未提供设置同步')).toBeTruthy());
+    expect(screen.queryByText(/默认模型和远程服务地址/)).toBeNull();
+    expect(screen.getByText(/「设置 → 模型服务」/)).toBeTruthy();
   });
 
   it('offers retry sync when account settings are pending', async () => {

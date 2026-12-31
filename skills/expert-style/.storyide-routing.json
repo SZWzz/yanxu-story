@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "6905ed2ea8b93a0c922b2b085eb8d2a0bde02fa05dd0fb1e2462b1375fc6c1f5",
+  "category": "story-review",
+  "category_description": "连贯性、事实一致性、逻辑、校对与文稿质量审阅",
+  "when_to_use": [
+    "辨认声音、停顿或改稿偏好"
+  ],
+  "avoid_when": [
+    "直接生成、改写整章"
+  ]
+}

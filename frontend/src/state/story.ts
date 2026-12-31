@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../lib/authorLabels';
 import { create } from 'zustand';
 
 import {
@@ -211,7 +212,7 @@ export const useStoryStore = create<StoryState>()((set, get) => {
       set({ loading: false });
       if (listing === null) return;
       if (listing.kind !== 'ok') {
-        set({ detail: listing.kind === 'failed' ? listing.detail : '读取失败' });
+        set({ detail: listing.kind === 'failed' ? authorErrorDetail(listing.detail) : '读取失败' });
         return;
       }
       if ('entities' in listing) set({
@@ -252,7 +253,7 @@ export const useStoryStore = create<StoryState>()((set, get) => {
       if (!mine(projectId, generation)) return;
       set({ loading: false });
       if (result.kind !== 'ok') {
-        set({ detail: result.kind === 'failed' ? result.detail : '读取失败' });
+        set({ detail: result.kind === 'failed' ? authorErrorDetail(result.detail) : '读取失败' });
         return;
       }
       set({
@@ -276,7 +277,7 @@ export const useStoryStore = create<StoryState>()((set, get) => {
       if (!mine(projectId, requestGeneration)) return false;
       set({ loadingMoreEntities: false });
       if (result.kind !== 'ok') {
-        set({ detail: result.kind === 'failed' ? result.detail : '读取失败' });
+        set({ detail: result.kind === 'failed' ? authorErrorDetail(result.detail) : '读取失败' });
         return false;
       }
       set((state) => {
@@ -304,7 +305,7 @@ export const useStoryStore = create<StoryState>()((set, get) => {
       if (!mine(projectId, requestGeneration)) return false;
       set({ loadingMoreList: false });
       if (result.kind !== 'ok') {
-        set({ detail: result.kind === 'failed' ? result.detail : '读取失败' });
+        set({ detail: result.kind === 'failed' ? authorErrorDetail(result.detail) : '读取失败' });
         return false;
       }
       const loadedCount = 'facts' in result ? result.facts.length : result.threads.length;
@@ -355,8 +356,8 @@ export const useStoryStore = create<StoryState>()((set, get) => {
       set((state) => ({
         entities: [result.row, ...state.entities.filter((row) => row.id !== result.row.id)],
         notice: result.sync?.path
-          ? `已写入 ${result.sync.path}（结构化索引与那份文档一起更新）。`
-          : '已写入结构化索引；这份设定还没有对应的文档段落。',
+          ? `已写入 ${result.sync.path}，故事资料也已更新。`
+          : '已写入故事资料；这份设定还没有对应的文档段落。',
       }));
       return 'ok';
     },
@@ -384,8 +385,8 @@ export const useStoryStore = create<StoryState>()((set, get) => {
         notice: result.sync?.path
           ? `已保存，并同步到 ${result.sync.path}。`
           : result.sync
-            ? '已保存到结构化索引；这条资料没有对应的文档段落。'
-            : '已保存；服务器尚未返回文档同步状态。',
+            ? '已保存到故事资料；这条资料没有对应的文档段落。'
+            : '已保存；文稿是否同步仍待核对。',
       }));
       return 'ok';
     },
@@ -412,8 +413,8 @@ export const useStoryStore = create<StoryState>()((set, get) => {
         notice: result.sync?.path
           ? `关系已登记，并同步到 ${result.sync.path}。`
           : result.sync
-            ? '关系已登记到结构化索引；这条关系没有对应的文档段落。'
-            : '关系已登记；服务器尚未返回文档同步状态。',
+            ? '关系已登记到故事资料；这条关系没有对应的文档段落。'
+            : '关系已登记；文稿是否同步仍待核对。',
       }));
       return 'ok';
     },
@@ -447,8 +448,8 @@ export const useStoryStore = create<StoryState>()((set, get) => {
         notice: result.sync?.path
           ? `关系已保存，并同步到 ${result.sync.path}。`
           : result.sync
-            ? '关系已保存到结构化索引；这条关系没有对应的文档段落。'
-            : '关系已保存；服务器尚未返回文档同步状态。',
+            ? '关系已保存到故事资料；这条关系没有对应的文档段落。'
+            : '关系已保存；文稿是否同步仍待核对。',
       }));
       return 'ok';
     },
@@ -473,8 +474,8 @@ export const useStoryStore = create<StoryState>()((set, get) => {
       set((state) => ({
         facts: [result.row, ...state.facts.filter((row) => row.id !== result.row.id)],
         notice: result.sync?.path
-          ? `已写入 ${result.sync.path}（结构化索引与那份文档一起更新）。`
-          : '已写入结构化索引；这一条还没有对应的文档段落。',
+          ? `已写入 ${result.sync.path}，故事资料也已更新。`
+          : '已写入故事资料；这一条还没有对应的文档段落。',
       }));
       return 'ok';
     },
@@ -529,8 +530,8 @@ export const useStoryStore = create<StoryState>()((set, get) => {
       set((state) => ({
         threads: [result.row, ...state.threads.filter((row) => row.id !== result.row.id)],
         notice: result.sync?.path
-          ? `已写入 ${result.sync.path}（结构化索引与那份文档一起更新）。`
-          : '已写入结构化索引；这条伏笔还没有对应的文档段落。',
+          ? `已写入 ${result.sync.path}，故事资料也已更新。`
+          : '已写入故事资料；这条伏笔还没有对应的文档段落。',
       }));
       return 'ok';
     },
@@ -542,7 +543,7 @@ export const useStoryStore = create<StoryState>()((set, get) => {
       const current = threads.find((row) => row.id === threadId);
       if (!current) return 'failed';
       if (!message.trim()) {
-        set({ notice: '请写明这次故事线修改的提交说明。' });
+        set({ notice: '请简要说明这次修改了什么。' });
         return 'refused';
       }
       set({ patchingThread: threadId });
@@ -576,7 +577,7 @@ export const useStoryStore = create<StoryState>()((set, get) => {
       }
       set((state) => ({
         threads: state.threads.map((row) => (row.id === result.row.id ? result.row : row)),
-        notice: `故事线已保存；Story Commit ${result.storyCommit.id}（${result.storyCommit.message}）。`,
+        notice: `故事线已保存；修改记录 ${result.storyCommit.id}（${result.storyCommit.message}）。`,
       }));
       return 'ok';
     },

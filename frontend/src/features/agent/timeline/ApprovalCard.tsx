@@ -22,7 +22,7 @@ function approvalTitle(toolName: string, path: string | null): string {
   const action = APPROVAL_ACTION_LABELS[toolName]
     ?? (toolName ? toolDisplayLabel(toolName) : '执行这项操作');
   const target = path?.split(/[\\/]/).filter(Boolean).at(-1);
-  return `允许 Agent ${action}${target ? `「${target}」` : ''}吗？`;
+  return `允许 AI 助手${action}${target ? `「${target}」` : ''}吗？`;
 }
 
 const APPROVAL_PREVIEW_FIELD_LABELS: Record<string, string> = {
@@ -95,13 +95,14 @@ export function approvalPreviewText(value: unknown): string | null {
   if (toolSummary) {
     const asTools = (val: unknown) => Array.isArray(val)
       ? val.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
+        .map((name) => `${toolDisplayLabel(name)}（${name}）`)
       : [];
     const allowed = asTools(toolSummary.allowed_tools);
     const requires = asTools(toolSummary.requires_tools);
     const highRisk = asTools(toolSummary.high_risk_tools);
-    if (allowed.length > 0) lines.push(`允许工具声明：${allowed.join('、')}`);
-    if (requires.length > 0) lines.push(`依赖工具声明：${requires.join('、')}`);
-    if (highRisk.length > 0) lines.push(`高风险工具声明：${highRisk.join('、')}（仅兼容元数据，不授予权限）`);
+    if (allowed.length > 0) lines.push(`技能列出的可用工具：${allowed.join('、')}`);
+    if (requires.length > 0) lines.push(`技能需要的工具：${requires.join('、')}`);
+    if (highRisk.length > 0) lines.push(`技能列出的高风险工具：${highRisk.join('、')}（仅供参考，不会自动授权）`);
   }
 
   if (typeof preview.diff === 'string' && preview.diff.trim()) lines.push(preview.diff.trim());
@@ -217,7 +218,7 @@ export function ApprovalItem({
         <header className="flex min-w-0 items-start justify-between gap-3">
           <div className="min-w-0">
             <h3 className="break-words pr-1 text-body font-medium leading-5 text-ink">
-              {isQuestion ? question || 'Agent 需要你补充信息。' : approvalTitle(toolName, path)}
+              {isQuestion ? question || 'AI 助手需要你补充信息。' : approvalTitle(toolName, path)}
             </h3>
           </div>
           {!isQuestion ? (
@@ -334,7 +335,7 @@ export function ApprovalItem({
         ) : null}
         {!isQuestion && requiresRevalidation ? (
           <InlineNotice tone="warning" role="note" compact>
-            原审批无法与当前调用逐项核对，请先重新检查下方预览，再决定是否批准。
+            无法确认这次操作与上次批准的内容一致。请重新检查下方预览，再决定是否批准。
           </InlineNotice>
         ) : null}
         {!isQuestion ? <ApprovalChangePreview preview={item.preview} target={authorTarget} onOpenTarget={navigableTarget ? () => {
@@ -411,7 +412,7 @@ export function ApprovalItem({
               <>
                 <span aria-hidden="true">·</span>
                 <span data-testid="interaction-expires" className={cn('truncate', expired && 'text-red')}>
-                  {expired ? '此审批已过期' : relativeFromNow(expiresAt, nowMs)}
+                  {expired ? '确认请求已过期' : relativeFromNow(expiresAt, nowMs)}
                 </span>
                 <span data-testid="interaction-expires-raw" className="sr-only">{expiresAt}</span>
               </>

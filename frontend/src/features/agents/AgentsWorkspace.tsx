@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Copy,
@@ -36,6 +37,7 @@ import { fetchSettingsSkills, type SkillDescriptor } from '../../services/skills
 import { fetchPlugins, type PluginSummary } from '../../services/plugins';
 import { CustomAgentDialog } from '../simulation/CustomAgentDialog';
 import { AgentSoulEditor } from './AgentSoulEditor';
+import { BudgetEditor, CreativePreferences } from './AgentParticipationSettings';
 import { AUTHORIZATION_MODE_OPTIONS } from '../agent/AuthorizationModeControl';
 import { ProviderPoolManager } from './ProviderPoolManager';
 import {
@@ -93,7 +95,7 @@ const DEFAULT_AGENT_ID = 'default';
 const FALLBACK_DEFAULT_AGENT: CustomAgent = {
   agent_id: DEFAULT_AGENT_ID,
   is_default: true,
-  name: '主执笔 Agent',
+  name: '主执笔',
   role_kind: 'director',
   avatar_color: 'accent',
   response_style: 'default',
@@ -135,27 +137,27 @@ type AgentSubPageKey =
 const SUBPAGE_LABELS: Record<AgentSubPageKey, string> = {
   identity: '名称和颜色',
   role: '角色定位',
-  prompt: '指令（SOUL.md）',
+  prompt: '写作指令',
   style: '对话风格',
   model: 'AI 模型',
-  context: '上下文与知识范围',
+  context: '可参考的资料',
   memory: '智能体私人笔记',
-  budget: '预算与熔断',
+  budget: '用量与发言限制',
   skills: '技能',
   tools: '动作',
   plugins: '插件',
   approval: '行动前询问',
-  verifier: '结果校验器',
+  verifier: '回复检查',
   group_policy: '群聊协作策略',
   test: '快速试聊',
   environment: '独立环境',
 };
 
 const FALLBACK_VERIFIERS: VerifierDescriptor[] = [
-  { id: 'non_empty', label: '非空回复校验', description: '确保输出不是空白文本。' },
-  { id: 'json_valid', label: 'JSON 结构校验', description: '要求回复为可解析的合法 JSON 对象。' },
+  { id: 'non_empty', label: '检查空白回复', description: '确保输出不是空白文本。' },
+  { id: 'json_valid', label: '检查 JSON 格式', description: '适合需要以 JSON 对象保存或处理回复的任务。' },
   { id: 'no_forbidden_terms', label: '文风禁忌词检查', description: '按项目文风卡的禁忌词列表检查输出。' },
-  { id: 'pov_leak_guard', label: 'POV 泄密检查', description: '检查角色发言是否意外泄露未授权信息。' },
+  { id: 'pov_leak_guard', label: '检查角色是否说漏了秘密', description: '检查角色发言是否意外泄露未授权信息。' },
   { id: 'continuity_refs', label: '引用依据提示', description: '检查审校输出是否包含章节/设定引用。' },
 ];
 
@@ -231,7 +233,7 @@ export function AgentsWorkspace({
     if (capRes.kind === 'ok') setCapabilities(capRes.value);
     else failures.push(`能力目录（${errText(capRes)}）`);
     if (provRes.kind === 'ok') setProviders(provRes.value.providers);
-    else failures.push(`供应商池（${errText(provRes)}）`);
+    else failures.push(`模型服务（${errText(provRes)}）`);
     if (entRes.kind === 'ok') setEntities(entRes.entities);
     else failures.push(`资料列表（${errText(entRes)}）`);
     if (skillRes.kind === 'ok') setSkills(skillRes.catalog.skills ?? []);
@@ -294,7 +296,7 @@ export function AgentsWorkspace({
     const res = await updateCustomAgent(projectId, agentId, patch);
     setSaving(false);
     if (res.kind !== 'ok') {
-      setNotice(`保存失败：${res.detail}`);
+      setNotice(`保存失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     if (agentId === DEFAULT_AGENT_ID) {
@@ -314,7 +316,7 @@ export function AgentsWorkspace({
     setConfirmDelete(false);
     setMoreOpen(false);
     if (res.kind !== 'ok') {
-      setNotice(`删除失败：${res.detail}`);
+      setNotice(`删除失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     setSelectedId(null);
@@ -345,6 +347,8 @@ export function AgentsWorkspace({
             model_profile: agent.model_profile,
             context_policy: agent.context_policy,
             group_policy: agent.group_policy,
+            specialties: agent.specialties ?? [],
+            auto_participate: agent.auto_participate ?? true,
             approval_mode: agent.approval_mode ?? 'inherit',
             allowed_tools: agent.allowed_tools ?? [],
             max_requests: agent.max_requests,
@@ -366,6 +370,8 @@ export function AgentsWorkspace({
         persona_prompt: agent.persona_prompt,
         model: agent.model,
         provider_route: agent.provider_route,
+        specialties: agent.specialties ?? [],
+        auto_participate: agent.auto_participate ?? true,
         approval_mode: agent.approval_mode ?? 'inherit',
         allowed_tools: agent.allowed_tools ?? [],
         max_requests: agent.max_requests,
@@ -374,7 +380,7 @@ export function AgentsWorkspace({
         verifier_id: agent.verifier_id ?? '',
       });
       if (legacy.kind !== 'ok') {
-        setNotice(`复制失败：${legacy.detail}`);
+        setNotice(`复制失败：${authorErrorDetail(legacy.detail)}`);
         return;
       }
       notifySimulationsChanged();
@@ -412,6 +418,8 @@ export function AgentsWorkspace({
             model_profile: agent.model_profile,
             context_policy: agent.context_policy,
             group_policy: agent.group_policy,
+            specialties: agent.specialties ?? [],
+            auto_participate: agent.auto_participate ?? true,
             approval_mode: agent.approval_mode ?? 'inherit',
             allowed_tools: agent.allowed_tools ?? [],
             max_requests: agent.max_requests,
@@ -427,7 +435,7 @@ export function AgentsWorkspace({
     link.download = `${agent.name || agent.agent_id}.agent.json`;
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setNotice('已导出配置 JSON（不包含任何 API 密钥）。');
+    setNotice('已导出智能体设置，不含 API 密钥。');
   };
 
   const handleImportFile = async (file: File) => {
@@ -435,18 +443,18 @@ export function AgentsWorkspace({
     try {
       parsed = JSON.parse(await file.text()) as Record<string, unknown>;
     } catch {
-      setNotice('导入失败：请选择合法的智能体 JSON 配置文件。');
+      setNotice('无法导入，请选择导出的智能体设置文件（JSON）。');
       return;
     }
     const name = String(parsed.name || '').trim();
     if (!name) {
-      setNotice('导入失败：JSON 中缺少有效的 name 字段。');
+      setNotice('导入失败，请检查文件中是否填写了智能体名称。');
       return;
     }
     try {
       const res = await importAgentConfig(projectId, parsed);
       if (res.kind !== 'ok') {
-        setNotice(`导入失败：${res.detail}`);
+        setNotice(`导入失败：${authorErrorDetail(res.detail)}`);
         return;
       }
       notifySimulationsChanged();
@@ -461,15 +469,15 @@ export function AgentsWorkspace({
   // ── Standalone Shared Provider Credential Pool Management ──
   if (providersViewOpen && !selectedId) {
     return (
-      <section aria-label="模型供应商" data-testid="agents-workspace" className="flex h-full min-h-0 flex-col overflow-y-auto bg-page">
+      <section aria-label="模型服务" data-testid="agents-workspace" className="flex h-full min-h-0 flex-col overflow-y-auto bg-page">
         <div className="mx-auto flex w-full max-w-[920px] flex-col gap-5 px-6 py-6">
           <Breadcrumb
             items={[
               { label: '智能体', onClick: () => setProvidersViewOpen(false) },
-              { label: '模型供应商凭据池' },
+              { label: '模型服务' },
             ]}
           />
-          <h1 className="text-display font-semibold tracking-tight text-ink">模型供应商凭据池</h1>
+          <h1 className="text-display font-semibold tracking-tight text-ink">模型服务</h1>
           {notice ? <p role="status" className="rounded-control bg-accent-tint px-3 py-2 text-meta text-accent-ink">{notice}</p> : null}
           <ProviderPoolManager
             projectId={projectId}
@@ -592,18 +600,26 @@ export function AgentsWorkspace({
                   </select>
                 </label>
               ) : (
-                <p className="text-meta text-ink-3">主执笔固定为本项目默认主控智能体，可按需绑定默认视角实体。</p>
+                <p className="text-meta text-ink-3">主执笔是本项目的默认写作助手。你可以为它指定视角人物。</p>
               )}
-              {selectedAgent.role_kind === 'character' || isSelectedDefault ? (
+              {!isSelectedDefault && selectedAgent.role_kind !== 'character' && !selectedAgent.entity_id ? (
+                <CreativePreferences
+                  key={[projectId, selectedAgent.agent_id, selectedAgent.updated_at].join('/')}
+                  agent={selectedAgent}
+                  saving={saving}
+                  onSave={(patch) => void patchAgent(selectedAgent.agent_id, patch, '已保存协作偏好。')}
+                />
+              ) : null}
+              {selectedAgent.role_kind === 'character' || isSelectedDefault || selectedAgent.entity_id ? (
                 <label className="flex flex-col gap-1">
-                  <span className="text-meta font-medium text-ink-2">绑定故事实体（POV 隔离）</span>
+                  <span className="text-meta font-medium text-ink-2">指定视角人物（仅参考人物已知的信息）</span>
                   <select
-                    aria-label="绑定故事实体"
+                    aria-label="指定视角人物"
                     value={selectedAgent.entity_id}
                     onChange={(e) => void patchAgent(selectedAgent.agent_id, { entity_id: e.target.value })}
                     className="h-9 rounded-control border border-line bg-field px-2 text-ui text-ink"
                   >
-                    <option value="">不绑定特定实体</option>
+                    <option value="">不指定人物</option>
                     {entities.map((ent) => (
                       <option key={ent.id} value={ent.id}>{ent.name}（{ent.id}）</option>
                     ))}
@@ -624,7 +640,7 @@ export function AgentsWorkspace({
                     void patchAgent(
                       selectedAgent.agent_id,
                       { persona_prompt: soul_md, soul_md, soul_sections },
-                      '已保存指令并同步 SOUL.md。',
+                      '已保存写作指令。',
                     )
                   }
                 />
@@ -667,7 +683,7 @@ export function AgentsWorkspace({
                 void patchAgent(
                   selectedAgent.agent_id,
                   { provider_route, model, model_profile },
-                  '已更新模型供应商与模型。',
+                  '已更新模型服务和所用模型。',
                 )
               }
             />
@@ -676,7 +692,7 @@ export function AgentsWorkspace({
               policy={selectedAgent.context_policy ?? {}}
               saving={saving}
               onSave={(context_policy) =>
-                void patchAgent(selectedAgent.agent_id, { context_policy }, '已保存上下文与知识范围。')
+                void patchAgent(selectedAgent.agent_id, { context_policy }, '已保存可参考的资料。')
               }
             />
           ) : subPage === 'memory' ? (
@@ -695,7 +711,7 @@ export function AgentsWorkspace({
                 maxConsecutiveTurns={selectedAgent.max_consecutive_turns ?? 3}
                 runDeadlineSeconds={selectedAgent.run_deadline_seconds ?? null}
                 saving={saving}
-                onSave={(patch) => void patchAgent(selectedAgent.agent_id, patch, '已更新预算与熔断设置。')}
+                onSave={(patch) => void patchAgent(selectedAgent.agent_id, patch, '已更新用量与发言限制设置。')}
               />
             </div>
           ) : subPage === 'skills' ? (
@@ -737,7 +753,7 @@ export function AgentsWorkspace({
             />
           ) : subPage === 'approval' ? (
             <div className="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
-              <p className="text-meta text-ink-3">智能体授权只收窄、不突破当前会话上限。</p>
+              <p className="text-meta text-ink-3">智能体的权限不能超过当前对话允许的范围。</p>
               {([
                 { id: 'inherit' as const, label: '沿用默认', description: '跟随当前会话的授权模式。' },
                 ...AUTHORIZATION_MODE_OPTIONS.map((option) => ({
@@ -764,7 +780,7 @@ export function AgentsWorkspace({
             </div>
           ) : subPage === 'verifier' ? (
             <div className="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
-              <p className="mb-1 text-meta text-ink-3">勾选后将在群聊发言与快速试聊后执行确定性检查，未通过时显式提示。</p>
+              <p className="mb-1 text-meta text-ink-3">每次群聊发言或试聊后，按勾选的项目检查回复，发现问题会提醒你。</p>
               {availableVerifiers.map((verifier) => {
                 const checked = activeVerifierIds.includes(verifier.id);
                 return (
@@ -776,7 +792,7 @@ export function AgentsWorkspace({
                         const next = checked
                           ? activeVerifierIds.filter((id) => id !== verifier.id)
                           : [...activeVerifierIds, verifier.id];
-                        void patchAgent(selectedAgent.agent_id, { verifier_id: next.join(',') }, '已更新校验器设置。');
+                        void patchAgent(selectedAgent.agent_id, { verifier_id: next.join(',') }, '已更新回复检查设置。');
                       }}
                     />
                     <div className="min-w-0 flex-1">
@@ -902,7 +918,7 @@ export function AgentsWorkspace({
                       ) : null}
                       <button type="button" role="menuitem" onClick={() => setExportOpen((v) => !v)} className="flex items-center gap-2 rounded-control px-2 py-1 text-left text-ui text-ink transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent">
                         <Download className="size-4 text-ink-3" aria-hidden />
-                        导出 JSON (v2)
+                        导出设置（JSON）
                       </button>
                       {exportOpen ? (
                         <div className="flex flex-col gap-1 rounded-control bg-inset px-2 py-2 text-meta">
@@ -957,7 +973,7 @@ export function AgentsWorkspace({
             <div className="divide-y divide-line-soft overflow-hidden rounded-card border border-line bg-surface">
               <NavRow title="名称和颜色" value={selectedAgent.name} onClick={() => setSubPage('identity')} />
               <NavRow title="角色定位" value={isSelectedDefault ? '主执笔 / 主控' : (ROLE_LABELS[selectedAgent.role_kind] ?? selectedAgent.role_kind)} onClick={() => setSubPage('role')} />
-              <NavRow title="指令（SOUL.md）" description={soulPreview ? soulPreview.slice(0, 72) : '支持结构化表单与 Markdown 双模式编辑'} onClick={() => setSubPage('prompt')} />
+              <NavRow title="写作指令" description={soulPreview ? soulPreview.slice(0, 72) : '可分项填写，也可用 Markdown 编辑'} onClick={() => setSubPage('prompt')} />
               <NavRow title="对话风格" value={STYLE_LABELS[style] ?? style} onClick={() => setSubPage('style')} />
             </div>
           </section>
@@ -965,8 +981,8 @@ export function AgentsWorkspace({
           <section className="flex flex-col gap-2">
             <h2 className="text-meta font-semibold text-ink-3">它如何思考</h2>
             <div className="divide-y divide-line-soft overflow-hidden rounded-card border border-line bg-surface">
-              <NavRow title="AI 模型" description="模型选择、推理强度、采样参数与显式回退链。" value={modelSummary} monoValue onClick={() => setSubPage('model')} />
-              <NavRow title="上下文与知识范围" description="视角边界、自动注入项与历史窗口。" value={`窗口 ${selectedAgent.context_policy?.history_window ?? 24} 条`} monoValue onClick={() => setSubPage('context')} />
+              <NavRow title="AI 模型" description="选择模型、思考强度和备用模型。" value={modelSummary} monoValue onClick={() => setSubPage('model')} />
+              <NavRow title="可参考的资料" description="选择人物视角、可参考的资料和最近的对话条数。" value={`最近 ${selectedAgent.context_policy?.history_window ?? 24} 条`} monoValue onClick={() => setSubPage('context')} />
               <NavRow
                 title={isSelectedDefault ? '项目故事记忆' : '智能体私人笔记'}
                 description={isSelectedDefault
@@ -974,16 +990,16 @@ export function AgentsWorkspace({
                   : '仅对当前自定义智能体生效的工作笔记与补充记忆条目。'}
                 onClick={() => setSubPage('memory')}
               />
-              <NavRow title="预算与熔断" value={`${selectedAgent.max_requests} 次请求 · 连续 ${selectedAgent.max_consecutive_turns ?? 3} 轮`} monoValue onClick={() => setSubPage('budget')} />
+              <NavRow title="用量与发言限制" value={`${selectedAgent.max_requests} 次请求 · 连续 ${selectedAgent.max_consecutive_turns ?? 3} 轮`} monoValue onClick={() => setSubPage('budget')} />
             </div>
           </section>
 
           <section className="flex flex-col gap-2">
             <h2 className="text-meta font-semibold text-ink-3">它能使用什么</h2>
             <div className="divide-y divide-line-soft overflow-hidden rounded-card border border-line bg-surface">
-              <NavRow title="技能" description="独立开关内置/项目技能、安装私有副本或上传 .zip。" value={skillsValue} monoValue onClick={() => setSubPage('skills')} />
+              <NavRow title="技能" description="独立开关内置/项目技能、安装专属副本或上传 .zip。" value={skillsValue} monoValue onClick={() => setSubPage('skills')} />
               <NavRow title="动作" description="允许它使用的只读或黑板能力。" value={`${availableTools.length} 个中 ${tools.length} 个已开启`} monoValue onClick={() => setSubPage('tools')} />
-              <NavRow title="插件" description="区分全局插件与本智能体工具插件开关。" value={pluginsValue} monoValue onClick={() => setSubPage('plugins')} />
+              <NavRow title="插件" description="选择这个智能体能用的插件，或管理应用中的所有插件。" value={pluginsValue} monoValue onClick={() => setSubPage('plugins')} />
             </div>
           </section>
 
@@ -991,7 +1007,7 @@ export function AgentsWorkspace({
             <h2 className="text-meta font-semibold text-ink-3">它如何自主工作</h2>
             <div className="divide-y divide-line-soft overflow-hidden rounded-card border border-line bg-surface">
               <NavRow title="行动前询问" description="它何时先征求你的意见。" value={APPROVAL_LABELS[approval] ?? approval} onClick={() => setSubPage('approval')} />
-              <NavRow title="结果校验器" value={selectedAgent.verifier_id || '未启用'} monoValue onClick={() => setSubPage('verifier')} />
+              <NavRow title="回复检查" value={selectedAgent.verifier_id || '未启用'} monoValue onClick={() => setSubPage('verifier')} />
               {!isSelectedDefault ? (
                 <NavRow
                   title="群聊协作策略"
@@ -1005,7 +1021,7 @@ export function AgentsWorkspace({
           <section className="flex flex-col gap-2">
             <h2 className="text-meta font-semibold text-ink-3">运行环境</h2>
             <div className="divide-y divide-line-soft overflow-hidden rounded-card border border-line bg-surface">
-              <NavRow title="快速试聊" description="发送探测消息，查看实际生效模型、耗时与校验结果。" onClick={() => setSubPage('test')} />
+              <NavRow title="快速试聊" description="发送测试消息，查看所用模型、回复时间和检查结果。" onClick={() => setSubPage('test')} />
               <NavRow
                 title="独立环境"
                 description={isSelectedDefault ? '.storyide/agent/' : `.storyide/agents/${selectedAgent.agent_id}/`}
@@ -1028,7 +1044,7 @@ export function AgentsWorkspace({
           {!docked ? (
             <div className="flex flex-col gap-1">
               <h1 className="text-display font-semibold tracking-tight text-ink">智能体</h1>
-              <p className="text-ui text-ink-3">每个智能体（含默认主执笔）均按项目独立拥有名称、SOUL.md、记忆、私有技能与模型覆写。</p>
+              <p className="text-ui text-ink-3">你可以为本书的主执笔和其他智能体分别设置名字、写作指令、记忆、专属技能和模型。</p>
             </div>
           ) : null}
           <div className="flex items-center gap-2">
@@ -1147,15 +1163,15 @@ export function AgentsWorkspace({
           <h2 className="px-1 text-meta font-semibold text-ink-2">所有智能体共享</h2>
           <div className="flex items-center gap-3 rounded-card border border-line bg-surface px-4 py-3 transition-colors hover:border-line-strong">
             <div className="min-w-0 flex-1">
-              <div className="text-ui font-medium text-ink">模型供应商凭据池</div>
-              <div className="text-meta text-ink-3">集中管理各家 API Key、Base URL 与启停状态，不会改变全局默认模型。</div>
+              <div className="text-ui font-medium text-ink">模型服务</div>
+              <div className="text-meta text-ink-3">管理各家服务的 API 密钥和连接地址，也可以暂停某项服务。默认模型不会改变。</div>
             </div>
             <button
               type="button"
               onClick={() => setProvidersViewOpen(true)}
               className="shrink-0 rounded-control px-2 py-1 text-ui font-medium text-accent-ink transition-colors hover:bg-accent-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
-              管理供应商
+              管理模型服务
             </button>
           </div>
         </section>
@@ -1236,106 +1252,5 @@ function NavRow({
       ) : null}
       <NavArrowRight className="size-4 shrink-0 text-ink-3 transition-[transform,color] duration-150 group-hover:translate-x-0.5 group-hover:text-ink-2" aria-hidden />
     </button>
-  );
-}
-
-function BudgetEditor({
-  maxRequests,
-  maxOutputTokens,
-  maxConsecutiveTurns,
-  runDeadlineSeconds,
-  saving,
-  onSave,
-}: {
-  maxRequests: number;
-  maxOutputTokens: number | null;
-  maxConsecutiveTurns: number;
-  runDeadlineSeconds: number | null;
-  saving: boolean;
-  onSave: (patch: {
-    max_requests: number;
-    max_output_tokens?: number | null;
-    clear_max_output_tokens?: boolean;
-    max_consecutive_turns: number;
-    run_deadline_seconds?: number | null;
-    clear_run_deadline_seconds?: boolean;
-  }) => void;
-}) {
-  const [req, setReq] = useState(maxRequests);
-  const [tokens, setTokens] = useState(maxOutputTokens ? String(maxOutputTokens) : '');
-  const [consec, setConsec] = useState(maxConsecutiveTurns);
-  const [deadline, setDeadline] = useState(runDeadlineSeconds ? String(runDeadlineSeconds) : '');
-  return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <label className="flex flex-col gap-1">
-        <span className="text-meta text-ink-3">单场请求上限</span>
-        <input
-          type="number"
-          min={1}
-          max={128}
-          value={req}
-          onChange={(e) => setReq(Math.max(1, Math.min(128, Number(e.target.value) || 32)))}
-          className="h-9 rounded-control border border-line bg-field px-2 font-mono text-ui text-ink"
-        />
-      </label>
-      <label className="flex flex-col gap-1">
-        <span className="text-meta text-ink-3">单轮最大输出 Tokens</span>
-        <input
-          type="number"
-          min={64}
-          max={32768}
-          placeholder="不限"
-          value={tokens}
-          onChange={(e) => setTokens(e.target.value)}
-          className="h-9 rounded-control border border-line bg-field px-2 font-mono text-ui text-ink"
-        />
-      </label>
-      <label className="flex flex-col gap-1">
-        <span className="text-meta text-ink-3">连续发言熔断轮数</span>
-        <input
-          type="number"
-          min={1}
-          max={16}
-          value={consec}
-          onChange={(e) => setConsec(Math.max(1, Math.min(16, Number(e.target.value) || 3)))}
-          className="h-9 rounded-control border border-line bg-field px-2 font-mono text-ui text-ink"
-        />
-      </label>
-      <label className="flex flex-col gap-1">
-        <span className="text-meta text-ink-3">单次运行超时（秒）</span>
-        <input
-          type="number"
-          min={5}
-          max={600}
-          placeholder="默认"
-          value={deadline}
-          onChange={(e) => setDeadline(e.target.value)}
-          className="h-9 rounded-control border border-line bg-field px-2 font-mono text-ui text-ink"
-        />
-      </label>
-      <div className="flex justify-end sm:col-span-2">
-        <Button
-          size="sm"
-          variant="accent"
-          disabled={saving}
-          onClick={() => {
-            const parsedTokens = Number(tokens);
-            const parsedDeadline = Number(deadline);
-            onSave({
-              max_requests: req,
-              max_consecutive_turns: consec,
-              ...(tokens.trim() && Number.isFinite(parsedTokens)
-                ? { max_output_tokens: Math.max(64, Math.min(32768, Math.round(parsedTokens))) }
-                : { clear_max_output_tokens: true }),
-              ...(deadline.trim() && Number.isFinite(parsedDeadline)
-                ? { run_deadline_seconds: Math.max(5, Math.min(600, Math.round(parsedDeadline))) }
-                : { clear_run_deadline_seconds: true }),
-            });
-          }}
-        >
-          保存预算
-        </Button>
-      </div>
-    </div>
   );
 }

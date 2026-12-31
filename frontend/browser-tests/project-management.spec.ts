@@ -27,7 +27,7 @@ test('项目管理表单可创建项目，删除必须输入名称确认', async
     await switcher.getByRole('button', { name: '新建项目' }).click();
 
     await switcher.getByTestId('project-id-advanced').locator('summary').click();
-    const idInput = switcher.getByLabel('项目 ID');
+    const idInput = switcher.getByLabel('项目编号');
     await idInput.fill(projectId);
     await switcher.getByLabel('项目名称').fill(projectName);
     await switcher.getByLabel('项目说明（可选）').fill('HeroUI 项目管理浏览器验证');

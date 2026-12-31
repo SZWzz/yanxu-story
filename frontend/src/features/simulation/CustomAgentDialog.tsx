@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useState } from 'react';
 import { Plus, Refresh, Trash, Xmark } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
@@ -23,89 +24,24 @@ import {
   type ProviderPoolItem,
   type SimulationRoleKind,
   type SoulTemplate,
-  type VerifierDescriptor,
 } from '../../services/simulations';
 import { fetchEntities, type StoryEntityRow } from '../../services/story';
 import {
   composeSoulMarkdownClient,
   parseSoulMarkdownClient,
 } from '../agents/AgentSoulEditor';
-
-type DialogTab = 'identity' | 'model' | 'capabilities' | 'context' | 'budget';
-
-const TAB_ITEMS: Array<{ id: DialogTab; label: string }> = [
-  { id: 'identity', label: '身份与指令' },
-  { id: 'model', label: '模型与参数' },
-  { id: 'capabilities', label: '能力与权限' },
-  { id: 'context', label: '上下文与协作' },
-  { id: 'budget', label: '预算与熔断' },
-];
-
-const ROLE_OPTIONS: Array<{ value: SimulationRoleKind; label: string; hint: string }> = [
-  { value: 'analyst', label: '审校分析', hint: '核对设定、时间线与逻辑自洽' },
-  { value: 'critic', label: '节奏编辑', hint: '评估冲突密度、钩子与商业节奏' },
-  { value: 'character', label: '角色扮演', hint: '绑定故事实体并严格隔离认知盲区' },
-  { value: 'director', label: '导演裁判', hint: '调度回合秩序并提炼微节拍' },
-];
-
-const COLOR_OPTIONS: Array<{ value: AgentAvatarColor; label: string; swatch: string }> = [
-  { value: 'accent', label: '靛蓝', swatch: 'bg-accent text-accent-foreground' },
-  { value: 'neutral', label: '石墨', swatch: 'bg-hover-2 text-ink' },
-  { value: 'orange', label: '琥珀', swatch: 'bg-orange-tint text-orange' },
-  { value: 'green', label: '翡翠', swatch: 'bg-green-tint text-green' },
-  { value: 'red', label: '绯红', swatch: 'bg-red-tint text-red' },
-];
-
-const STYLE_OPTIONS: Array<{ value: AgentResponseStyle; label: string }> = [
-  { value: 'default', label: '默认' },
-  { value: 'concise', label: '简洁直接' },
-  { value: 'detailed', label: '细致推敲' },
-  { value: 'critical', label: '批判审校' },
-  { value: 'creative', label: '创意发散' },
-];
-
-const REASONING_OPTIONS = [
-  { value: '', label: '沿用供应商默认' },
-  { value: 'none', label: '关闭 / 无' },
-  { value: 'enabled', label: '开启思考模式' },
-  { value: 'minimal', label: '极低 (minimal)' },
-  { value: 'low', label: '低 (low)' },
-  { value: 'medium', label: '中 (medium)' },
-  { value: 'high', label: '高 (high)' },
-  { value: 'xhigh', label: '极高 (xhigh)' },
-  { value: 'max', label: '最大 (max)' },
-];
-
-const FALLBACK_TOOLS: Array<{ id: string; label: string; description: string }> = [
-  { id: 'read_chapters', label: '读取章节正文', description: '允许查看项目章节内容与摘要（只读）。' },
-  { id: 'read_story_entities', label: '读取故事设定与实体', description: '允许查询角色、势力、地点与世界观档案（只读）。' },
-  { id: 'read_blueprint', label: '读取全书与章节蓝图', description: '允许查阅大纲、卷目标与场景节拍（只读）。' },
-  { id: 'check_continuity', label: '连续性与冲突检查', description: '核查时间线、信息披露与角色认知一致性。' },
-  { id: 'blackboard_post', label: '发布共享黑板条目', description: '在群聊协作时把结论写入共享黑板供其他成员引用。' },
-];
-
-const FALLBACK_APPROVAL_MODES: Array<{ id: AgentApprovalMode; label: string; description: string }> = [
-  { id: 'inherit', label: '沿用默认', description: '跟随当前会话的默认授权模式。' },
-  { id: 'ask', label: '行动前询问', description: '涉及写入或重要操作前先征求你确认。' },
-  { id: 'auto', label: '自动执行只读', description: '只读分析与查询自动执行，写入仍需确认。' },
-  { id: 'full', label: '自主执行', description: '允许在授权工具范围内自主推进多步任务。' },
-];
-
-const FALLBACK_VERIFIERS: VerifierDescriptor[] = [
-  { id: 'non_empty', label: '非空回复校验', description: '确保输出不是空白文本。' },
-  { id: 'json_valid', label: 'JSON 结构校验', description: '要求回复为可解析的合法 JSON 对象。' },
-  { id: 'no_forbidden_terms', label: '文风禁忌词检查', description: '按项目文风卡的禁忌词列表检查输出。' },
-  { id: 'pov_leak_guard', label: 'POV 泄密检查', description: '检查角色发言是否意外泄露未授权信息。' },
-  { id: 'continuity_refs', label: '引用依据提示', description: '检查审校输出是否包含章节/设定引用。' },
-];
-
-const SOUL_FIELD_META: Array<{ key: keyof AgentSoulSections; label: string; placeholder: string; rows: number }> = [
-  { key: 'mission', label: '职责目标', placeholder: '它负责解决哪类写作、审校或推演问题？', rows: 2 },
-  { key: 'constraints', label: '硬性禁忌', placeholder: '每行一条，例如：不得改写正典设定、不得泄露未知视角信息', rows: 2 },
-  { key: 'tone', label: '语气与表达', placeholder: '例如：冷峻客观、直击要害、少说客套', rows: 1 },
-  { key: 'output_format', label: '输出格式', placeholder: '例如：按【严重/中等/提示】分级输出', rows: 1 },
-  { key: 'examples', label: '示范片段（可选）', placeholder: '贴一段你期望的回复风格示例', rows: 2 },
-];
+import {
+  COLOR_OPTIONS,
+  FALLBACK_APPROVAL_MODES,
+  FALLBACK_TOOLS,
+  FALLBACK_VERIFIERS,
+  REASONING_OPTIONS,
+  ROLE_OPTIONS,
+  SOUL_FIELD_META,
+  STYLE_OPTIONS,
+  TAB_ITEMS,
+  type DialogTab,
+} from './customAgentOptions';
 
 export function CustomAgentDialog({
   projectId,
@@ -285,8 +221,31 @@ export function CustomAgentDialog({
     setAvatarColor(tpl.avatar_color);
     setResponseStyle(tpl.response_style);
     setAllowedTools(tpl.allowed_tools);
-    if (tpl.role_kind === 'character') {
-      setContextPolicy((prev) => ({ ...prev, perspective: 'pov' }));
+    const isBlindReader =
+      tpl.id === 'blind_reader_reviewer'
+      || (tpl.allowed_tools.includes('blind_reader_review') && !tpl.allowed_tools.includes('read_blueprint'));
+    if (isBlindReader) {
+      setContextPolicy((prev) => ({
+        ...prev,
+        inject_blueprint: false,
+        inject_world_rules: false,
+        inject_resources: false,
+      }));
+    } else if (tpl.role_kind === 'character') {
+      setContextPolicy((prev) => ({
+        ...prev,
+        perspective: 'pov',
+        inject_blueprint: true,
+        inject_world_rules: true,
+        inject_resources: true,
+      }));
+    } else {
+      setContextPolicy((prev) => ({
+        ...prev,
+        inject_blueprint: true,
+        inject_world_rules: true,
+        inject_resources: true,
+      }));
     }
     const soul = soulTemplates.find((s) => s.id === tpl.soul_template_id);
     if (soul) applySoulTemplate(soul);
@@ -361,7 +320,7 @@ export function CustomAgentDialog({
       : await createCustomAgent(projectId, payload);
     setBusy(false);
     if (res.kind !== 'ok') {
-      setError(`保存失败：${res.detail}`);
+      setError(`保存失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     notifySimulationsChanged();
@@ -376,7 +335,7 @@ export function CustomAgentDialog({
     const res = await deleteCustomAgent(projectId, agent.agent_id);
     setBusy(false);
     if (res.kind !== 'ok') {
-      setError(`删除失败：${res.detail}`);
+      setError(`删除失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     notifySimulationsChanged();
@@ -573,10 +532,10 @@ export function CustomAgentDialog({
 
               {roleKind === 'character' ? (
                 <label className="flex flex-col gap-1">
-                  <span className="text-meta font-medium text-ink-2">绑定故事实体（用于 POV 隔离）</span>
+                  <span className="text-meta font-medium text-ink-2">指定视角人物（仅参考人物已知的信息）</span>
                   {entities.length > 0 ? (
                     <select
-                      aria-label="绑定故事实体"
+                      aria-label="指定视角人物"
                       value={entityId}
                       onChange={(e) => {
                         const id = e.target.value;
@@ -588,7 +547,7 @@ export function CustomAgentDialog({
                       }}
                       className="h-9 rounded-control border border-line bg-field px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
                     >
-                      <option value="">不绑定特定实体</option>
+                      <option value="">不指定人物</option>
                       {entities.map((ent) => (
                         <option key={ent.id} value={ent.id}>
                           {ent.name}（{ent.id}）
@@ -597,7 +556,7 @@ export function CustomAgentDialog({
                     </select>
                   ) : (
                     <input
-                      aria-label="绑定实体 ID"
+                      aria-label="人物资料编号"
                       placeholder="例如：ent_shen"
                       value={entityId}
                       onChange={(e) => setEntityId(e.target.value)}
@@ -610,7 +569,7 @@ export function CustomAgentDialog({
               {/* ── Dual Form + Markdown SOUL.md ── */}
               <div className="flex flex-col gap-2 rounded-card border border-line bg-page p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-ui font-medium text-ink">人设与指令（SOUL.md）</span>
+                  <span className="text-ui font-medium text-ink">人设与写作指令</span>
                   <div className="inline-flex items-center gap-1 rounded-control border border-line-soft bg-inset p-1">
                     <button
                       type="button"
@@ -620,7 +579,7 @@ export function CustomAgentDialog({
                         soulMode === 'form' ? 'bg-surface text-ink shadow-hairline' : 'text-ink-3 hover:text-ink',
                       )}
                     >
-                      结构化表单
+                      分项填写
                     </button>
                     <button
                       type="button"
@@ -637,7 +596,7 @@ export function CustomAgentDialog({
 
                 {soulTemplates.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1">
-                    <span className="text-meta text-ink-3">SOUL 模板：</span>
+                    <span className="text-meta text-ink-3">角色模板：</span>
                     {soulTemplates.map((tpl) => (
                       <button
                         key={tpl.id}
@@ -689,9 +648,9 @@ export function CustomAgentDialog({
             <div className="flex flex-col gap-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="flex flex-col gap-1">
-                  <span className="text-meta font-medium text-ink-2">模型供应商</span>
+                  <span className="text-meta font-medium text-ink-2">模型服务</span>
                   <select
-                    aria-label="选择供应商"
+                    aria-label="选择模型服务"
                     value={providerRoute}
                     onChange={(e) => {
                       const next = e.target.value;
@@ -786,7 +745,7 @@ export function CustomAgentDialog({
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-meta text-ink-2">上下文窗口覆写</span>
+                  <span className="text-meta text-ink-2">模型可读长度（Token）</span>
                   <input
                     type="number"
                     min={1024}
@@ -810,7 +769,7 @@ export function CustomAgentDialog({
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-meta text-ink-2">瞬时重试次数</span>
+                  <span className="text-meta text-ink-2">连接暂时失败时的重试次数</span>
                   <input
                     type="number"
                     min={0}
@@ -824,7 +783,7 @@ export function CustomAgentDialog({
 
               <div className="rounded-card border border-line bg-page p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-ui font-medium text-ink">故障回退策略</span>
+                  <span className="text-ui font-medium text-ink">模型不可用时</span>
                   <div className="inline-flex items-center gap-1 rounded-control border border-line-soft bg-inset p-1">
                     <button
                       type="button"
@@ -834,7 +793,7 @@ export function CustomAgentDialog({
                         fallbackPolicy === 'strict' ? 'bg-surface text-ink shadow-hairline' : 'text-ink-3 hover:text-ink',
                       )}
                     >
-                      严格报错（不静默切换）
+                      停止并提醒我，不切换模型
                     </button>
                     <button
                       type="button"
@@ -844,7 +803,7 @@ export function CustomAgentDialog({
                         fallbackPolicy === 'chain' ? 'bg-surface text-ink shadow-hairline' : 'text-ink-3 hover:text-ink',
                       )}
                     >
-                      显式回退链
+                      备用模型顺序
                     </button>
                   </div>
                 </div>
@@ -853,7 +812,7 @@ export function CustomAgentDialog({
                     {fallbackModels.map((fb, idx) => (
                       <div key={`${fb.provider}-${idx}`} className="flex flex-wrap items-center gap-2">
                         <select
-                          aria-label={`备选供应商 ${idx + 1}`}
+                          aria-label={`备选模型服务 ${idx + 1}`}
                           value={fb.provider}
                           onChange={(e) => {
                             const pid = e.target.value;
@@ -887,7 +846,7 @@ export function CustomAgentDialog({
                     ) : null}
                   </div>
                 ) : (
-                  <p className="mt-2 text-meta text-ink-3">所选供应商不可用时显式报错，绝不悄悄发给其他厂商。</p>
+                  <p className="mt-2 text-meta text-ink-3">所选服务不可用时会停止并提醒你，消息不会转发给其他服务。</p>
                 )}
               </div>
             </div>
@@ -927,7 +886,7 @@ export function CustomAgentDialog({
               </div>
 
               <div className="flex flex-col gap-2 border-t border-line-soft pt-3">
-                <span className="text-ui font-medium text-ink">审批与自主模式</span>
+                <span className="text-ui font-medium text-ink">授权模式</span>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {approvalOptions.map((opt) => (
                     <button
@@ -949,7 +908,7 @@ export function CustomAgentDialog({
               </div>
 
               <div className="flex flex-col gap-2 border-t border-line-soft pt-3">
-                <span className="text-ui font-medium text-ink">结果校验器（可选多选）</span>
+                <span className="text-ui font-medium text-ink">回复检查（可多选）</span>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {verifierOptions.map((v) => {
                     const checked = verifierIds.includes(v.id);
@@ -991,9 +950,9 @@ export function CustomAgentDialog({
             <div className="flex flex-col gap-4">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="flex flex-col gap-1">
-                  <span className="text-meta font-medium text-ink-2">默认视角边界</span>
+                  <span className="text-meta font-medium text-ink-2">默认视角</span>
                   <select
-                    aria-label="默认视角边界"
+                    aria-label="默认视角"
                     value={contextPolicy.perspective}
                     onChange={(e) =>
                       setContextPolicy((prev) => ({
@@ -1005,13 +964,13 @@ export function CustomAgentDialog({
                   >
                     <option value="author">全书作者视角</option>
                     <option value="chapter_bounded">截至当前章节进度</option>
-                    <option value="pov">绑定角色 POV 隔离</option>
+                    <option value="pov">只看视角人物知道的事</option>
                   </select>
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-meta font-medium text-ink-2">记忆写入策略</span>
+                  <span className="text-meta font-medium text-ink-2">如何保存记忆</span>
                   <select
-                    aria-label="记忆写入策略"
+                    aria-label="如何保存记忆"
                     value={contextPolicy.memory_write_mode}
                     onChange={(e) =>
                       setContextPolicy((prev) => ({
@@ -1023,11 +982,11 @@ export function CustomAgentDialog({
                   >
                     <option value="read_only">仅读取</option>
                     <option value="ask">提案待确认</option>
-                    <option value="auto">允许自动沉淀</option>
+                    <option value="auto">自动保存记忆</option>
                   </select>
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-meta font-medium text-ink-2">历史窗口条数（4–80）</span>
+                  <span className="text-meta font-medium text-ink-2">参考最近几条消息（4–80）</span>
                   <input
                     type="number"
                     min={4}
@@ -1043,7 +1002,7 @@ export function CustomAgentDialog({
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-meta font-medium text-ink-2">注入长期记忆上限（0–100）</span>
+                  <span className="text-meta font-medium text-ink-2">最多参考几条长期记忆（0–100）</span>
                   <input
                     type="number"
                     min={0}
@@ -1062,11 +1021,11 @@ export function CustomAgentDialog({
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {([
-                  ['inject_blueprint', '自动注入蓝图目标'],
-                  ['inject_world_rules', '自动注入世界观规则'],
-                  ['inject_style_card', '自动注入文风卡约束'],
-                  ['inject_resources', '自动注入资源账本'],
-                  ['inject_private_skills_body', '群聊直接注入私有技能正文'],
+                  ['inject_blueprint', '参考蓝图目标'],
+                  ['inject_world_rules', '参考世界观规则'],
+                  ['inject_style_card', '遵循文风卡要求'],
+                  ['inject_resources', '参考角色资源账本'],
+                  ['inject_private_skills_body', '群聊时使用专属技能全文'],
                 ] as const).map(([key, label]) => (
                   <label key={key} className="flex cursor-pointer items-center gap-2 rounded-control border border-line bg-page px-3 py-2 text-ui text-ink">
                     <input
@@ -1081,9 +1040,9 @@ export function CustomAgentDialog({
 
               <div className="grid grid-cols-1 gap-3 border-t border-line-soft pt-3 sm:grid-cols-2">
                 <label className="flex flex-col gap-1">
-                  <span className="text-meta font-medium text-ink-2">群聊发言触发方式</span>
+                  <span className="text-meta font-medium text-ink-2">何时在群聊中发言</span>
                   <select
-                    aria-label="群聊发言触发方式"
+                    aria-label="何时在群聊中发言"
                     value={groupPolicy.participation_mode}
                     onChange={(e) =>
                       setGroupPolicy((prev) => ({
@@ -1098,9 +1057,9 @@ export function CustomAgentDialog({
                   </select>
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-meta font-medium text-ink-2">Skip 沉默倾向</span>
+                  <span className="text-meta font-medium text-ink-2">发言积极性</span>
                   <select
-                    aria-label="Skip 沉默倾向"
+                    aria-label="发言积极性"
                     value={groupPolicy.skip_bias}
                     onChange={(e) =>
                       setGroupPolicy((prev) => ({
@@ -1146,9 +1105,9 @@ export function CustomAgentDialog({
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-meta font-medium text-ink-2">连续发言熔断轮数（1–16）</span>
+                  <span className="text-meta font-medium text-ink-2">连续发言上限（轮）（1–16）</span>
                   <input
-                    aria-label="连续发言熔断轮数"
+                    aria-label="连续发言上限（轮）"
                     type="number"
                     min={1}
                     max={16}
@@ -1177,11 +1136,11 @@ export function CustomAgentDialog({
                 <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   <div><dt className="text-ink-3">角色</dt><dd className="font-medium text-ink">{activeRoleLabel}</dd></div>
                   <div><dt className="text-ink-3">模型</dt><dd className="truncate font-mono text-ink">{modelSummary}</dd></div>
-                  <div><dt className="text-ink-3">回退</dt><dd className="text-ink">{fallbackPolicy === 'chain' ? `显式 ${fallbackModels.length} 项` : '严格报错'}</dd></div>
-                  <div><dt className="text-ink-3">视角</dt><dd className="text-ink">{contextPolicy.perspective === 'pov' ? 'POV 隔离' : contextPolicy.perspective === 'chapter_bounded' ? '按章节截断' : '全书作者'}</dd></div>
+                  <div><dt className="text-ink-3">备用模型</dt><dd className="text-ink">{fallbackPolicy === 'chain' ? `共 ${fallbackModels.length} 项` : '停止并提醒我'}</dd></div>
+                  <div><dt className="text-ink-3">视角</dt><dd className="text-ink">{contextPolicy.perspective === 'pov' ? '人物视角' : contextPolicy.perspective === 'chapter_bounded' ? '按章节截断' : '全书作者'}</dd></div>
                   <div><dt className="text-ink-3">动作权限</dt><dd className="font-mono text-ink">{allowedTools.length} 项</dd></div>
-                  <div><dt className="text-ink-3">校验器</dt><dd className="font-mono text-ink">{verifierIds.length} 项</dd></div>
-                  <div><dt className="text-ink-3">历史窗口</dt><dd className="font-mono text-ink">{contextPolicy.history_window ?? 24} 条</dd></div>
+                  <div><dt className="text-ink-3">回复检查</dt><dd className="font-mono text-ink">{verifierIds.length} 项</dd></div>
+                  <div><dt className="text-ink-3">参考的消息条数</dt><dd className="font-mono text-ink">{contextPolicy.history_window ?? 24} 条</dd></div>
                   <div><dt className="text-ink-3">预算</dt><dd className="font-mono text-ink">{maxRequests} 次 · {maxConsecutiveTurns} 轮</dd></div>
                 </dl>
               </div>
@@ -1215,7 +1174,7 @@ export function CustomAgentDialog({
             )
           ) : (
             <span className="text-meta text-ink-3">
-              已选：{allowedTools.length} 个动作 · {verifierIds.length} 个校验器 · 窗口 {contextPolicy.history_window ?? 24} 条
+              已选：{allowedTools.length} 个动作 · {verifierIds.length} 项回复检查 · 最近 {contextPolicy.history_window ?? 24} 条
             </span>
           )}
           <div className="ml-auto flex items-center gap-2">

@@ -45,8 +45,8 @@ export type ComposerImportFeedback = ImportItemResult | {
 };
 
 export const MAX_SELECTED_SKILLS = 8;
-export const NON_SKILL_SLASH_PREFIX = /^(?:compact|compress|summarize|settings?|model|config|provider|effort|thinking|reasoning|think|plan|goal|objective|plain|chat|default|draft|write|continue|review|audit|check|continuity|revise|canon|lore|complete|rewrite|edit|selection|guide|start|new|onboarding|target|pov|perspective|view|author|character|视角|目标|设置|压缩|思考|普通回答|按蓝图|审校|补全|局部重写|新作品)/iu;
-export const NON_POV_SLASH_PREFIX = /^(?:compact|compress|summarize|settings?|model|config|provider|effort|thinking|reasoning|think|plan|goal|objective|plain|chat|default|draft|write|continue|review|audit|check|continuity|revise|canon|lore|complete|rewrite|edit|selection|guide|start|new|onboarding|target|skill|skills|技能|目标|设置|压缩|思考|普通回答|按蓝图|审校|补全|局部重写|新作品)/iu;
+export const NON_SKILL_SLASH_PREFIX = /^(?:compact|compress|summarize|settings?|model|config|provider|effort|thinking|reasoning|think|plan|goal|objective|plain|chat|default|draft|write|continue|review|audit|check|continuity|revise|canon|lore|complete|rewrite|edit|selection|guide|start|new|onboarding|target|pov|perspective|view|author|character|视角|目标|设置|压缩|整理对话|思考|普通回答|按蓝图|审校|补全|局部重写|新作品)/iu;
+export const NON_POV_SLASH_PREFIX = /^(?:compact|compress|summarize|settings?|model|config|provider|effort|thinking|reasoning|think|plan|goal|objective|plain|chat|default|draft|write|continue|review|audit|check|continuity|revise|canon|lore|complete|rewrite|edit|selection|guide|start|new|onboarding|target|skill|skills|技能|目标|设置|压缩|整理对话|思考|普通回答|按蓝图|审校|补全|局部重写|新作品)/iu;
 
 export const CONTEXT_KIND_LABELS: Record<AgentContextSuggestionKind, string> = {
   document: '文档',
@@ -86,7 +86,7 @@ export const WORKFLOWS: ReadonlyArray<{
   commandHint: string;
   needsSelection?: boolean;
 }> = [
-  { key: 'plain', id: '', label: '普通回答', hint: '不绑定目标；成果可以读、精修，或改绑到一份文档后整篇写入', keywords: ['plain', 'chat', 'default'], commandHint: '/plain' },
+  { key: 'plain', id: '', label: '普通回答', hint: '无需指定文稿。你可以阅读、精修成果，或选择文档保存全文', keywords: ['plain', 'chat', 'default'], commandHint: '/plain' },
   ...AGENT_WORKFLOW_PRESETS.map((preset) => ({
     key: preset.id,
     id: preset.id,

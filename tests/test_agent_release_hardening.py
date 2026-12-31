@@ -192,7 +192,7 @@ def test_claim_loser_exits_instead_of_retrying_forever(tmp_path):
             attempt_id=turn["current_attempt_id"],
             run_id=claimed["run_id"],
         )
-        task = first._tasks[turn["id"]]
+        task = first._tasks["alpha", turn["id"]]
         await asyncio.wait_for(asyncio.shield(task), timeout=0.8)
 
     _run(run_loser())

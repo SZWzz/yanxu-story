@@ -1,3 +1,5 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
+import { skillTitle } from '../../lib/expertSkillLabels';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
@@ -128,11 +130,11 @@ function categoryLabel(category: string | undefined): string {
 
 function failureText(detail: string): string {
   if (detail === 'network') return '本地服务没有响应，技能目录暂时读不到。';
-  return detail;
+  return authorErrorDetail(detail);
 }
 
 /**
- * 设置 → Agent 技能。
+ * 设置 → 技能库。
  *
  * 列表是全宽两列卡片网格；点击卡片进入详情视图。项目技能卡片可卸载，卸载沿用
  * SkillRuntime 的 delete 预览 / 应用流程，移入可恢复的回收站。内置技能只读。
@@ -214,7 +216,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     else setViewState({ kind: 'failed', detail: result.detail });
   };
 
-  const backToList = () => {
+  const backToList = useCallback(() => {
     const name = selectedName;
     setSelectedName(null);
     setViewState({ kind: 'idle' });
@@ -225,7 +227,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     setUninstallError(null);
     setError(null);
     if (name) window.setTimeout(() => cardRefs.current[name]?.focus(), 0);
-  };
+  }, [selectedName]);
 
   const startCreate = () => {
     setSelectedName(null);
@@ -289,7 +291,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     const payload = buildManagePayload(editor);
     const name = payload.name;
     if (!name) {
-      setError('请填写技能名称（小写 kebab-case）。');
+      setError('请填写技能名称，只使用小写英文字母、数字和短横线。');
       return;
     }
     setBusy(true);
@@ -302,7 +304,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
       setPreviewStale(false);
     }
     else if (result.kind === 'unauthorized') setError('需要登录。');
-    else setError(result.detail);
+    else setError(authorErrorDetail(result.detail));
   };
 
   const applyPreview = async () => {
@@ -317,7 +319,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
       return;
     }
     if (result.kind === 'failed') {
-      setError(result.detail);
+      setError(authorErrorDetail(result.detail));
       return;
     }
     const applied = result.result;
@@ -348,12 +350,12 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     const result = await searchSettingsSkillStore(projectId, keyword);
     setBusy(false);
     if (result.kind !== 'ok') {
-      setStoreMessage(result.kind === 'unauthorized' ? '需要登录。' : result.detail);
+      setStoreMessage(result.kind === 'unauthorized' ? '需要登录。' : authorErrorDetail(result.detail));
       setStoreResults(null);
       return;
     }
     setStoreResults(result.items);
-    setStoreMessage(`共 ${result.total} 个结果（SkillHub 列表只是候选，安装前会下载校验）。`);
+    setStoreMessage(`共 ${result.total} 个结果。下载后会检查技能包，确认前不会安装。`);
   };
 
   const refresh = async () => {
@@ -389,7 +391,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     } else if (viewed.kind === 'unauthorized') {
       setError('需要登录。');
     } else {
-      setError(viewed.detail);
+      setError(authorErrorDetail(viewed.detail));
     }
   };
 
@@ -407,14 +409,14 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     if (previewResult.kind !== 'ok') {
       setBusy(false);
       if (previewResult.kind === 'unauthorized') setUninstallError('需要登录。');
-      else setUninstallError(previewResult.detail);
+      else setUninstallError(authorErrorDetail(previewResult.detail));
       return;
     }
     const applyResult = await applySettingsSkillManage(projectId, payload);
     setBusy(false);
     if (applyResult.kind !== 'ok') {
       if (applyResult.kind === 'unauthorized') setUninstallError('需要登录。');
-      else setUninstallError(applyResult.detail);
+      else setUninstallError(authorErrorDetail(applyResult.detail));
       return;
     }
     const applied = applyResult.result;
@@ -458,7 +460,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     });
     setBusy(false);
     if (result.kind !== 'ok') {
-      setError(result.kind === 'unauthorized' ? '需要登录。' : result.detail);
+      setError(result.kind === 'unauthorized' ? '需要登录。' : authorErrorDetail(result.detail));
       return;
     }
     const staged = result;
@@ -492,7 +494,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     });
     setBusy(false);
     if (result.kind !== 'ok') {
-      setAdaptMessage(result.kind === 'unauthorized' ? '需要登录后才能生成建议。' : `生成适配建议失败：${result.detail}`);
+      setAdaptMessage(result.kind === 'unauthorized' ? '需要登录后才能生成建议。' : `无法生成设置建议：${authorErrorDetail(result.detail)}`);
       return;
     }
     const adaptation = result;
@@ -508,7 +510,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     setInstallAllowedTools(suggestion.allowed_tools.join(', '));
     setInstallRequiresTools(suggestion.requires_tools.join(', '));
     setInstallPreviewStale(true);
-    setAdaptMessage('已填入 AI 建议：请检查分类、路由提示与工具声明，更新预览后再安装。工具声明只是元数据，不授予权限。');
+    setAdaptMessage('已填入 AI 建议。请核对分类、使用时机和工具，更新预览后再安装。选择工具不会自动授权。');
   };
 
   const runInstallPreview = async (payload: SkillInstallPayload) => {
@@ -521,7 +523,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
       setInstallPreviewStale(false);
     }
     else if (result.kind === 'unauthorized') setError('需要登录。');
-    else setError(result.detail);
+    else setError(authorErrorDetail(result.detail));
   };
 
   const chooseArchive = async (file: File | null) => {
@@ -531,7 +533,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
       return;
     }
     if (file.size <= 0 || file.size > 10 * 1024 * 1024) {
-      setError(file.size <= 0 ? 'Skill 压缩包是空的。' : 'Skill 压缩包不能超过 10 MB。');
+      setError(file.size <= 0 ? '技能压缩包是空的。' : '技能压缩包不能超过 10 MB。');
       return;
     }
     setError(null);
@@ -549,7 +551,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     setUploadingArchive(false);
     if (result.kind !== 'ok') {
       if (result.kind === 'unauthorized') setError('需要登录后才能安装技能。');
-      else setError(result.detail === 'network' ? '上传结果未确认，请重新选择压缩包。' : `Skill 压缩包上传失败：${result.detail}`);
+      else setError(result.detail === 'network' ? '上传结果未确认，请重新选择压缩包。' : `技能压缩包上传失败：${authorErrorDetail(result.detail)}`);
       return;
     }
     setInstallArchive(result.attachment);
@@ -587,7 +589,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
       return;
     }
     if (result.kind === 'failed') {
-      setError(result.detail);
+      setError(authorErrorDetail(result.detail));
       return;
     }
     const installed = result.result;
@@ -624,7 +626,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedName, editor, preview]);
+  }, [selectedName, editor, preview, backToList]);
 
   useEffect(() => {
     if (selectedName && viewState.kind === 'ready' && !editor && !preview) {
@@ -693,7 +695,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
     <>
       <header className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 flex-1">
-          <h2 className="text-title font-semibold text-ink">Agent 技能</h2>
+          <h2 className="text-title font-semibold text-ink">技能库</h2>
         </div>
         <div className="flex flex-wrap gap-2">
           <input
@@ -765,11 +767,11 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
                       ref={(node) => { cardRefs.current[skill.name] = node; }}
                       type="button"
                       className={`block w-full rounded-card p-3 text-left ${skill.source === 'project' ? 'pr-20' : 'pr-3'}`}
-                      aria-label={`查看技能 ${skill.name}`}
+                      aria-label={`查看技能 ${skillTitle(skill)}`}
                       onClick={() => void selectSkill(skill.name)}
                     >
                       <span className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-ui font-medium text-ink">{skill.name}</span>
+                        <span className="font-mono text-ui font-medium text-ink">{skillTitle(skill)}</span>
                         <span className="rounded-full border border-line px-2 py-0.5 text-meta text-ink-3">{sourceLabel(skill.source)}</span>
                         {staleNames.has(skill.name) ? (
                           <span className="rounded-full border border-orange/40 px-2 py-0.5 text-meta text-orange">长期未修改</span>
@@ -853,13 +855,13 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
         viewState.kind === 'loading' ? (
           <p role="status" className="text-ui text-ink-3">正在读取技能内容…</p>
         ) : viewState.kind === 'failed' ? (
-          <p role="alert" className="text-ui text-red">{viewState.detail}</p>
+          <p role="alert" className="text-ui text-red">{authorErrorDetail(viewState.detail)}</p>
         ) : viewState.kind === 'ready' ? (
           <>
             <header className="flex flex-wrap items-start gap-3">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 ref={detailHeadingRef} tabIndex={-1} className="break-all font-mono text-display font-semibold text-ink outline-none">{viewState.skill.name}</h2>
+                  <h2 ref={detailHeadingRef} tabIndex={-1} className="break-all font-mono text-display font-semibold text-ink outline-none">{skillTitle(viewState.skill)}</h2>
                   <span className="rounded-full border border-line px-2 py-0.5 text-meta text-ink-3">{sourceLabel(viewState.skill.source)}</span>
                   <span className="rounded-full border border-accent/30 bg-accent-tint px-2 py-0.5 text-meta text-accent-ink">{categoryLabel(viewState.skill.metadata?.category)}</span>
                 </div>
@@ -923,13 +925,13 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
                     </dd>
                     <dt className="text-ink-3">路径</dt>
                     <dd className="break-all font-mono text-meta text-ink-2">{viewState.skill.skill_path}</dd>
-                    <dt className="text-ink-3">指纹</dt>
+                    <dt className="text-ink-3">文件校验值</dt>
                     <dd className="break-all font-mono text-meta text-ink-2" title={viewState.skill.fingerprint}>{viewState.skill.fingerprint.slice(0, 16)}…</dd>
                     <dt className="text-ink-3">版本</dt>
-                    <dd className="text-ink-2">{viewState.skill.metadata?.version || '未声明'}</dd>
+                    <dd className="text-ink-2">{viewState.skill.metadata?.version || '未注明'}</dd>
                     <dt className="text-ink-3">许可</dt>
-                    <dd className="text-ink-2">{viewState.skill.metadata?.license || '未声明'}</dd>
-                    <dt className="text-ink-3">允许工具</dt>
+                    <dd className="text-ink-2">{viewState.skill.metadata?.license || '未注明'}</dd>
+                    <dt className="text-ink-3">可用工具</dt>
                     <dd className="text-ink-2">
                       {viewState.skill.metadata?.allowed_tools?.length ? (
                         <span className="flex flex-wrap gap-1">
@@ -937,9 +939,9 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
                             <span key={tool} className="rounded-chip bg-inset px-2 py-0.5 font-mono text-meta text-ink-2">{tool}</span>
                           ))}
                         </span>
-                      ) : '未声明'}
+                      ) : '未注明'}
                     </dd>
-                    <dt className="text-ink-3">依赖工具</dt>
+                    <dt className="text-ink-3">必需工具</dt>
                     <dd className="text-ink-2">
                       {viewState.skill.metadata?.requires_tools?.length ? (
                         <span className="flex flex-wrap gap-1">
@@ -947,18 +949,18 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
                             <span key={tool} className="rounded-chip bg-inset px-2 py-0.5 font-mono text-meta text-ink-2">{tool}</span>
                           ))}
                         </span>
-                      ) : '未声明'}
+                      ) : '未注明'}
                     </dd>
                   </dl>
                 </section>
 
-                <section aria-label="路由提示" className="rounded-card border border-line bg-surface p-3">
-                  <h3 className="text-ui font-semibold text-ink">路由提示</h3>
+                <section aria-label="使用时机" className="rounded-card border border-line bg-surface p-3">
+                  <h3 className="text-ui font-semibold text-ink">使用时机</h3>
                   {(() => {
                     const when = viewState.skill.metadata?.when_to_use ?? [];
                     const avoid = viewState.skill.metadata?.avoid_when ?? [];
                     if (when.length === 0 && avoid.length === 0) {
-                      return <p className="mt-2 text-ui text-ink-3">未设置路由提示。</p>;
+                      return <p className="mt-2 text-ui text-ink-3">未设置使用时机。</p>;
                     }
                     return (
                       <div className="mt-2 space-y-3">
@@ -991,7 +993,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
   ) : null;
 
   return (
-    <section aria-label="Agent 技能" data-testid="skills-settings-panel" className="space-y-4">
+    <section aria-label="技能库" data-testid="skills-settings-panel" className="space-y-4">
       {selectedName ? detailView : listView}
     </section>
   );

@@ -1,6 +1,8 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
+import { SettingsDetails } from './SettingsDetails';
 import {
   backupDownloadUrl,
   buildBackupFilename,
@@ -31,7 +33,7 @@ type HealthLoad =
 
 function healthStatusLabel(status: string): string {
   if (status === 'healthy') return '正常';
-  if (status === 'degraded') return '降级';
+  if (status === 'degraded') return '部分功能受限';
   return status || '未知';
 }
 
@@ -91,7 +93,7 @@ export function WorkspacePanel({
         setLoad({ kind: 'ready', root: result.config.workspaceRoot });
         return;
       }
-      setLoad({ kind: 'failed', detail: result.kind === 'ok' ? '后端没有报告工作区位置' : '读取工作区位置失败' });
+      setLoad({ kind: 'failed', detail: result.kind === 'ok' ? '无法确认工作区位置，请刷新工作区信息' : '读取工作区位置失败' });
     }).catch((error: unknown) => {
       if ((error as Error)?.name === 'AbortError') return;
       setLoad({ kind: 'failed', detail: '读取工作区位置失败' });
@@ -165,9 +167,9 @@ export function WorkspacePanel({
       const result = await bridge.switchWorkspace();
       if (result.kind === 'canceled') setNotice('已取消，工作区没有改变。');
       else if (result.kind === 'refused') setNotice(result.status.error?.message ?? '这个位置不能用作工作区。');
-      else if (result.kind === 'switched') setNotice('已切换工作区，本地引擎正在重启。');
+      else if (result.kind === 'switched') setNotice('已切换工作区，本地服务正在重启。');
     } catch {
-      setNotice('切换没有完成；工作区保持不变。');
+      setNotice('切换没有完成，工作区保持不变。');
     } finally {
       setBusy(false);
     }
@@ -185,9 +187,9 @@ export function WorkspacePanel({
     setNotice(null);
     try {
       await bridge.restartServer();
-      setNotice('已请求重启本地引擎。');
+      setNotice('已请求重启本地服务。');
     } catch {
-      setNotice('重启本地引擎失败，请稍后重试。');
+      setNotice('重启本地服务失败，请稍后重试。');
     } finally {
       setBusy(false);
     }
@@ -214,7 +216,7 @@ export function WorkspacePanel({
       setBackups(result.backups);
       return;
     }
-    setBackupsError(result.kind === 'unauthorized' ? '需要登录才能查看备份列表。' : result.detail);
+    setBackupsError(result.kind === 'unauthorized' ? '需要登录才能查看备份列表。' : authorErrorDetail(result.detail));
   }, [projectId]);
 
   useEffect(() => {
@@ -233,7 +235,7 @@ export function WorkspacePanel({
     const result = await restoreProjectBackup(projectId, restoreTarget.path, trimmed);
     setRestoring(false);
     if (result.kind !== 'ok') {
-      setNotice(result.kind === 'unauthorized' ? '需要登录后才能恢复备份。' : `恢复失败：${result.detail}`);
+      setNotice(result.kind === 'unauthorized' ? '需要登录后才能恢复备份。' : `恢复失败：${authorErrorDetail(result.detail)}`);
       return;
     }
     setRestoreTarget(null);
@@ -241,7 +243,7 @@ export function WorkspacePanel({
     if (result.restoredProjectId) {
       setLastRestored({ projectId: result.restoredProjectId, name: result.name || trimmed });
     }
-    setNotice(`已恢复为新项目「${result.name || trimmed}」（ID：${result.restoredProjectId || trimmed}），未覆盖当前文稿。`);
+    setNotice(`已恢复为新项目「${result.name || trimmed}」，未覆盖当前文稿。`);
     setReloadToken((value) => value + 1);
   };
 
@@ -252,13 +254,13 @@ export function WorkspacePanel({
     const result = await importProjectBackup(projectId, file);
     setImporting(false);
     if (result.kind !== 'ok') {
-      setNotice(result.kind === 'unauthorized' ? '需要登录后才能导入备份。' : `导入失败：${result.detail}`);
+      setNotice(result.kind === 'unauthorized' ? '需要登录后才能导入备份。' : `导入失败：${authorErrorDetail(result.detail)}`);
       return;
     }
     if (result.restoredProjectId) {
       setLastRestored({ projectId: result.restoredProjectId, name: result.name });
     }
-    setNotice(`已导入并恢复为新项目「${result.name}」（ID：${result.restoredProjectId}）。`);
+    setNotice(`已导入并恢复为新项目「${result.name}」。`);
     setReloadToken((value) => value + 1);
   };
 
@@ -277,7 +279,7 @@ export function WorkspacePanel({
       return;
     }
     if (result.kind === 'failed') {
-      setNotice(`备份失败：${result.detail}`);
+      setNotice(`备份失败：${authorErrorDetail(result.detail)}`);
       return;
     }
     const relIdx = result.path.indexOf('.storyide/backups/');
@@ -391,14 +393,14 @@ export function WorkspacePanel({
             ) : null}
             {health.health.harness?.installed ? (
               <div className="flex gap-2 text-ui">
-                <dt className="w-28 shrink-0 text-ink-3">引擎内核版本</dt>
+                <dt className="w-28 shrink-0 text-ink-3">AI 助手版本</dt>
                 <dd className="text-ink-2">{health.health.harness.installed}</dd>
               </div>
             ) : null}
             {health.health.code?.stale ? (
               <div className="flex gap-2 text-ui">
-                <dt className="w-28 shrink-0 text-ink-3">代码</dt>
-                <dd className="text-orange">进程代码落后于磁盘，需要重启</dd>
+                <dt className="w-28 shrink-0 text-ink-3">更新</dt>
+                <dd className="text-orange">发现程序更新，请重启本地服务。</dd>
               </div>
             ) : null}
             {health.health.backup ? (
@@ -424,10 +426,10 @@ export function WorkspacePanel({
               {status?.hadExistingVault ? ' · 已打开现有工作区' : ''}
             </p>
             {status?.error ? (
-              <p role="alert" className="text-ui text-red" data-testid="workspace-desktop-error">
+              <div role="alert" className="text-ui text-red" data-testid="workspace-desktop-error">
                 {status.error.message}
-                {status.error.detail ? `（${status.error.detail}）` : ''}
-              </p>
+                {status.error.detail ? <SettingsDetails title="查看错误详情">{status.error.detail}</SettingsDetails> : null}
+              </div>
             ) : null}
           </div>
         ) : null}
@@ -452,12 +454,12 @@ export function WorkspacePanel({
                 在文件管理器中打开
               </Button>
               <Button size="sm" variant="quiet" onClick={() => void restartEngine()} disabled={busy} data-testid="workspace-restart-engine">
-                重启本地引擎
+                重启本地服务
               </Button>
             </>
           ) : (
             <p className="text-ui text-ink-2" data-testid="workspace-browser-note">
-              浏览器版由启动命令决定位置（<code>NOTES_DIR</code>）；桌面版可在此更改。
+              浏览器版使用启动时指定的文件夹（<code>NOTES_DIR</code>）。桌面版可在这里更改位置。
             </p>
           )}
         </div>
@@ -465,7 +467,7 @@ export function WorkspacePanel({
           <p role="status" className="text-ui text-ink-2" data-testid="workspace-notice">{notice}</p>
         ) : null}
         <p className="text-meta text-ink-3">
-          更换位置不会移动旧数据；新项目建在当前工作区。
+          更换位置不会移动旧数据。新项目保存在当前工作区，切回原来的文件夹即可查看旧项目。
         </p>
       </section>
 
@@ -504,7 +506,7 @@ export function WorkspacePanel({
               role="status"
               className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-green/40 bg-green-tint/40 px-3 py-2 text-ui text-ink"
             >
-              <span>已恢复项目「{lastRestored.name}」（{lastRestored.projectId}），已在项目目录中登记。</span>
+              <span>已恢复「{lastRestored.name}」，现在可以从项目列表打开。</span>
               <Button
                 size="sm"
                 variant="accent"
@@ -520,7 +522,7 @@ export function WorkspacePanel({
             <p role="alert" className="text-meta text-orange">{backupsError}</p>
           ) : backups.length === 0 ? (
             <p className="rounded-control border border-dashed border-line bg-inset/40 px-3 py-2 text-meta text-ink-3">
-              暂无备份文件；点击上方「立即备份当前项目」生成第一份快照。
+              还没有备份。点击上方「立即备份当前项目」保存第一份副本。
             </p>
           ) : (
             <ul className="divide-y divide-line-soft rounded-card border border-line bg-page">
@@ -569,16 +571,16 @@ export function WorkspacePanel({
               className="space-y-3 rounded-card border border-accent-ring bg-accent-tint/30 p-3"
             >
               <p className="text-meta text-ink-2">
-                将 <span className="font-mono text-ink">{restoreTarget.filename}</span> 恢复为新项目并登记到项目目录（标识符基于{' '}
-                <span className="font-mono text-ink">{restoreName.trim() || '<副本名>'}</span>
-                ），不会覆盖当前正在写的文稿。
+                将 <span className="font-mono text-ink">{restoreTarget.filename}</span> 恢复为新项目{' '}
+                <span className="font-mono text-ink">{restoreName.trim() || '（请填写副本名称）'}</span>
+                ，不会覆盖当前正在写的文稿。
               </p>
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   aria-label="新副本名称"
                   value={restoreName}
                   onChange={(e) => setRestoreName(e.target.value)}
-                  placeholder="例如：alpha-restored"
+                  placeholder="例如：雾城旧稿"
                   className="h-8 min-w-[200px] flex-1 rounded-control border border-line-strong bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 />
                 <Button size="sm" variant="accent" disabled={restoring || !restoreName.trim()} onClick={() => void confirmRestore()}>

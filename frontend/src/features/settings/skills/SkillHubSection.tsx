@@ -23,7 +23,7 @@ export function SkillHubSection({
   return (
     <section aria-label="从 SkillHub 查找" className="space-y-2 rounded-card border border-line bg-surface p-4">
       <h3 className="text-ui font-semibold text-ink">从 SkillHub 查找技能</h3>
-      <p className="text-meta text-ink-3">在 SkillHub 商店搜索候选；选中后由宿主下载到私有暂存区并校验，再走上面的安装预览与确认。列表只是候选，不是已校验的包。</p>
+      <p className="text-meta text-ink-3">搜索结果尚未校验。点击「下载并预览」后，会先检查技能包。你确认后才会安装。</p>
       <form
         className="flex flex-wrap gap-2"
         onSubmit={(event) => {
@@ -45,7 +45,7 @@ export function SkillHubSection({
       </form>
       {message ? <p role="status" className="text-meta text-ink-2">{message}</p> : null}
       {results?.length ? (
-        <ul aria-label="SkillHub 候选" className="space-y-2">
+        <ul aria-label="SkillHub 搜索结果" className="space-y-2">
           {results.map((candidate) => (
             <li key={candidate.coordinate} className="flex flex-wrap items-start justify-between gap-2 rounded-control border border-line bg-field p-2">
               <div className="min-w-0 flex-1 text-ui text-ink">

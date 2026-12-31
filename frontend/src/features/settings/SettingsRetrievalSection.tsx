@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ProgressBar } from '@heroui/react';
 
@@ -38,6 +39,15 @@ export function isLocalRagPollingActive(status: LocalRagModelsStatus | null): bo
 }
 import { SettingsDetails } from './SettingsDetails';
 import { GroupFrame, settleSave, useSettingsResource } from './settingsShared';
+
+const MATCH_LABELS = { lexical: '关键词', dense: '相近的意思', graph: '故事关系' };
+const RERANK_LABELS: Record<string, string> = {
+  applied: '已应用',
+  succeeded: '已应用',
+  skipped: '已跳过',
+  unavailable: '暂不可用，保留原顺序',
+  failed: '排序失败',
+};
 
 const INDEX_PHASE_TEXT: Record<IndexPhase, string> = {
   missing: '尚未建立索引',
@@ -145,8 +155,8 @@ function IndexPanel({ projectId }: { projectId: string }) {
   const jobActive = job !== null && (job.status === 'queued' || job.status === 'running');
   const hasAnyIndexed = status !== null && (status.readyDocuments > 0 || status.dirtyDocuments > 0 || status.chunkCount > 0);
   const backendReasonLabel = status?.backendReason === 'extension-loading-disabled'
-    ? '未启用本地向量扩展'
-    : status?.backendReason;
+    ? '未开启本地加速'
+    : status?.backendReason ? '此设备暂时无法加速检索' : null;
   return (
     <section aria-label="索引" className="rounded-card border border-line bg-inset/40 p-4" data-testid="retrieval-index">
       <h3 className="mb-3 text-ui font-semibold text-ink">索引状态</h3>
@@ -162,7 +172,7 @@ function IndexPanel({ projectId }: { projectId: string }) {
           </div>
           <div className="flex gap-3"><dt className="w-16 shrink-0 text-ink-3">状态</dt><dd>{INDEX_PHASE_TEXT[status.phase]}</dd></div>
           <div className="flex gap-3">
-            <dt className="w-16 shrink-0 text-ink-3">覆盖</dt>
+            <dt className="w-16 shrink-0 text-ink-3">已整理</dt>
             <dd className="numeric">
               {hasAnyIndexed
                 ? `${status.readyDocuments} 篇就绪 · ${status.dirtyDocuments} 篇待刷新 · ${status.chunkCount} 段 · ${Math.round(status.coverage * 100)}%`
@@ -173,13 +183,13 @@ function IndexPanel({ projectId }: { projectId: string }) {
       )}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button size="sm" variant="secondary" disabled={busy} onClick={() => void refresh('changed')}>{busy ? '正在刷新…' : '刷新索引'}</Button>
-        <Button size="sm" variant="secondary" disabled={busy} onClick={() => void refresh('full')}>完整重建</Button>
+        <Button size="sm" variant="secondary" disabled={busy} onClick={() => void refresh('full')}>重建全部索引</Button>
         {jobActive && job ? <Button size="sm" variant="secondary" disabled={busy} onClick={() => void cancelJob(job.jobId)}>取消刷新</Button> : null}
         {activeJobId ? <Button size="sm" variant="quiet" disabled={busy} onClick={() => void checkJob(activeJobId)}>核对</Button> : null}
       </div>
-      <p className="mt-2 text-meta text-ink-3">刷新失败时会保留错误原因，需手动重试。</p>
+      <p className="mt-2 text-meta text-ink-3">刷新索引后，就能搜到最近修改的内容。刷新失败时，请查看提示并手动重试。</p>
       {job ? <p className="mt-1 text-ui text-ink-2">刷新任务：{INDEX_JOB_TEXT[job.status]}{job.errorCode ? `（${job.errorCode}）` : ''}</p> : null}
-      {problem ? <p role="alert" className="mt-1 text-ui text-red">{problem}</p> : null}
+      {problem ? <p role="alert" className="mt-1 text-ui text-red">{authorErrorDetail(problem)}</p> : null}
     </section>
   );
 }
@@ -222,7 +232,7 @@ export function RetrievalGroup({ projectId }: { projectId: string }) {
       setRuntimeNotice('已保存运行设置。');
       window.dispatchEvent(new CustomEvent(LOCAL_RAG_MODELS_CHANGED_EVENT));
     } else {
-      setRuntimeNotice(result.kind === 'unauthorized' ? '需要登录。' : `保存失败：${result.detail}`);
+      setRuntimeNotice(result.kind === 'unauthorized' ? '需要登录。' : `保存失败：${authorErrorDetail(result.detail)}`);
     }
     setSavingRuntime(false);
   };
@@ -235,7 +245,7 @@ export function RetrievalGroup({ projectId }: { projectId: string }) {
       setRuntimeNotice('已释放全部本地模型内存。');
       window.dispatchEvent(new CustomEvent(LOCAL_RAG_MODELS_CHANGED_EVENT));
     } else {
-      setRuntimeNotice(result.kind === 'unauthorized' ? '需要登录。' : `释放失败：${result.detail}`);
+      setRuntimeNotice(result.kind === 'unauthorized' ? '需要登录。' : `释放失败：${authorErrorDetail(result.detail)}`);
     }
     setStoppingAllModels(false);
   };
@@ -252,16 +262,16 @@ export function RetrievalGroup({ projectId }: { projectId: string }) {
       return;
     }
     setTrial(null);
-    setTrialError(result.kind === 'unauthorized' ? '需要登录。' : result.detail);
+    setTrialError(result.kind === 'unauthorized' ? '需要登录。' : authorErrorDetail(result.detail));
   };
-  if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">读取检索策略中…</p>;
-  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">检索策略读不到：{state.message}</p>;
+  if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">正在读取检索设置…</p>;
+  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">无法读取检索设置：{state.message}</p>;
   const value = state.value;
   const patch = (next: Parameters<typeof saveRetrievalSettings>[1]) => {
     setSaving(true);
     void saveRetrievalSettings(projectId, next).then((outcome) => {
       setSaving(false);
-      settleSave(outcome, setState, setNotice, '已保存；下一回合就按新的走。');
+      settleSave(outcome, setState, setNotice, '已保存，下次发送消息时生效。');
     });
   };
   return (
@@ -276,16 +286,16 @@ export function RetrievalGroup({ projectId }: { projectId: string }) {
       />
       <ProjectSelect
         label="检索方式"
-        description="混合 = 词面 + 向量 + 图三路合成。"
+        description="混合检索会按关键词、意思和故事关系查找内容。"
         value={value.retrievalMode}
-        options={[{ id: 'lexical', label: '词面' }, { id: 'hybrid', label: '混合' }]}
+        options={[{ id: 'lexical', label: '关键词' }, { id: 'hybrid', label: '混合' }]}
         onChange={(retrievalMode) => {
           if (retrievalMode !== null) patch({ retrievalMode });
         }}
       />
       <ProjectNumberField
         className="sm:max-w-[200px]"
-        label="单次返回条数"
+        label="每次最多显示几条"
         minValue={1}
         maxValue={100}
         value={value.maxResults}
@@ -295,17 +305,17 @@ export function RetrievalGroup({ projectId }: { projectId: string }) {
       <ProjectSwitch
           checked={value.includeStoryData}
           onChange={(checked) => patch({ includeStoryData: checked })}
-          label="把故事资料一起检索"
+          label="同时查找故事资料"
         />
-      <SettingsDetails title="检索调优与诊断">
+      <SettingsDetails title="调整检索偏好与试搜">
       <fieldset className="rounded-control border border-line p-3">
-        <legend className="px-1 text-ui text-ink-2">三路权重</legend>
+        <legend className="px-1 text-ui text-ink-2">优先匹配哪些内容</legend>
         <div className="grid gap-2 sm:grid-cols-3">
           {(['lexical', 'dense', 'graph'] as const).map((key) => (
             <ProjectNumberField
               key={key}
-              ariaLabel={`权重 ${key}`}
-              label={key === 'lexical' ? '词面 lexical' : key === 'dense' ? '向量 dense' : '图 graph'}
+              ariaLabel={`${MATCH_LABELS[key]}权重`}
+              label={MATCH_LABELS[key]}
               step={0.05}
               minValue={0}
               value={value.weights[key]}
@@ -321,19 +331,19 @@ export function RetrievalGroup({ projectId }: { projectId: string }) {
           ))}
         </div>
         <p className="mt-2 text-meta text-ink-3">
-          相对权重，不必和为 1；不能全为 0。
+          数值越大，越优先考虑这类结果。至少一项要大于 0。
         </p>
       </fieldset>
       <p className="text-meta text-ink-3">
-        索引范围 {value.indexScope || '未报'} · 中文分词{value.cjkSupport ? '已启用' : '未启用'}
+        索引范围为{value.indexScope === 'project_notes' ? '当前项目的文稿' : value.indexScope || '未知'} · 中文分词{value.cjkSupport ? '已启用' : '未启用'}
       </p>
 
       <fieldset className="rounded-control border border-line p-3" data-testid="retrieval-trial">
-        <legend className="px-1 text-ui text-ink-2">检索试跑</legend>
+        <legend className="px-1 text-ui text-ink-2">试搜当前项目</legend>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <ProjectTextField
             className="min-w-0 flex-1"
-            label="试跑用的一句话"
+            label="试搜内容"
             value={trialQuery}
             onChange={setTrialQuery}
             placeholder="她后来又回了一次城北驿站"
@@ -343,16 +353,16 @@ export function RetrievalGroup({ projectId }: { projectId: string }) {
             disabled={trialBusy || trialQuery.trim() === ''}
             onClick={() => void runTrial()}
           >
-            {trialBusy ? '正在试跑…' : '试跑'}
+            {trialBusy ? '正在试搜…' : '试搜'}
           </Button>
         </div>
         {trial ? (
           <dl className="mt-2 space-y-1 text-ui" data-testid="retrieval-trial-result">
-            <div className="flex gap-2"><dt className="w-24 shrink-0 text-ink-3">方式</dt><dd>{trial.retrievalMode}</dd></div>
+            <div className="flex gap-2"><dt className="w-24 shrink-0 text-ink-3">方式</dt><dd>{trial.retrievalMode === 'hybrid' ? '混合' : trial.retrievalMode === 'lexical' ? '关键词' : '未知'}</dd></div>
             <div className="flex gap-2"><dt className="w-24 shrink-0 text-ink-3">索引</dt><dd>{trial.index.chunkCount} 段</dd></div>
-            <div className="flex gap-2"><dt className="w-24 shrink-0 text-ink-3">重排</dt><dd>{trial.reranker.status === 'applied' ? '已应用' : trial.reranker.status}</dd></div>
+            <div className="flex gap-2"><dt className="w-24 shrink-0 text-ink-3">结果排序</dt><dd>{RERANK_LABELS[trial.reranker.status] ?? '结果未知'}</dd></div>
             <div className="flex gap-2">
-              <dt className="w-24 shrink-0 text-ink-3">手稿</dt>
+              <dt className="w-24 shrink-0 text-ink-3">文稿</dt>
               <dd>{trial.manuscripts.count} 条{trial.manuscripts.sample ? ` · 「${trial.manuscripts.sample.slice(0, 24)}」` : ''}</dd>
             </div>
             <div className="flex gap-2">
@@ -360,15 +370,15 @@ export function RetrievalGroup({ projectId }: { projectId: string }) {
               <dd>{trial.storyRecords.count} 条{trial.storyRecords.samples.length ? ` · ${trial.storyRecords.samples.join(' · ')}` : ''}</dd>
             </div>
             <div className="flex gap-2">
-              <dt className="w-24 shrink-0 text-ink-3">图</dt>
+              <dt className="w-24 shrink-0 text-ink-3">故事关系</dt>
               <dd>{trial.graphRecords.count} 条{trial.graphRecords.samples.length ? ` · ${trial.graphRecords.samples.join(' · ')}` : ''}</dd>
             </div>
           </dl>
         ) : null}
       </fieldset>
       </SettingsDetails>
-      {trialBusy ? <p role="status" className="text-meta text-ink-2">正在试跑检索…</p> : null}
-      {trialError ? <p role="alert" className="text-ui text-red">试跑读不到：{trialError}</p> : null}
+      {trialBusy ? <p role="status" className="text-meta text-ink-2">正在查找相关内容…</p> : null}
+      {trialError ? <p role="alert" className="text-ui text-red">试搜失败：{trialError}</p> : null}
       <IndexPanel projectId={projectId} />
       <LocalRagRuntimeControls
         status={localModels}
@@ -417,11 +427,11 @@ export function LocalRagModelManagerCard({
       : null;
   const sourceLabel =
     status?.engine.binarySource === 'bundled'
-      ? '内置运行时'
+      ? '使用随附程序'
       : status?.engine.binarySource === 'env'
         ? '自定义路径'
         : status?.engine.binarySource === 'path'
-          ? '系统 PATH'
+          ? '使用系统程序'
           : null;
   return (
     <section
@@ -432,9 +442,9 @@ export function LocalRagModelManagerCard({
         <div className="min-w-0">
           <p className="text-ui font-medium">{kind === 'embedding' ? 'Qwen3 向量模型' : 'Qwen3 重排模型'}</p>
           <p className="mt-1 text-meta text-ink-3">
-            仅“高级”来源使用；不会自动下载。
+            仅在「高级」模式下使用。需要时请手动下载。
             {sourceLabel ? ` · ${sourceLabel}` : ''}
-            {idleMinutes ? ` · 空闲 ${idleMinutes} 分钟自动卸载` : ''}
+            {idleMinutes ? ` · 空闲 ${idleMinutes} 分钟后自动释放内存` : ''}
           </p>
         </div>
         <div className="flex shrink-0 flex-wrap gap-2">
@@ -522,10 +532,10 @@ export function LocalRagModelManagerCard({
           ) : model.downloaded ? (
             <p role="status" className="text-meta text-ink-3">
               {model.running
-                ? `已下载并校验；推理服务运行中${model.port ? `（127.0.0.1:${model.port}）` : ''}。`
+                ? `已下载并校验，模型正在运行${model.port ? `（127.0.0.1:${model.port}）` : ''}。`
                 : model.idleStopped
-                  ? '已下载；上次因空闲已自动卸载，下次使用时自动启动。'
-                  : '已下载；首次使用时自动启动。'}
+                  ? '已下载。长时间未使用，已自动释放内存，下次使用时会重新启动。'
+                  : '已下载，首次使用时自动启动。'}
             </p>
           ) : model.status === 'partial' ? (
             <p role="status" className="text-meta text-ink-3">
@@ -536,12 +546,12 @@ export function LocalRagModelManagerCard({
               尚未下载（约 {(model.sizeBytes / (1024 * 1024)).toFixed(0)} MiB）。
             </p>
           ) : model.status === 'invalid' ? (
-            <p role="alert" className="text-meta text-red">文件与清单不符；重新下载或导入有效 GGUF 会替换它。</p>
+            <p role="alert" className="text-meta text-red">模型文件校验失败。请重新下载或导入正确的 GGUF 文件，替换当前文件。</p>
           ) : model.error ? (
-            <p role="alert" className="text-meta text-red">{model.error}</p>
+            <p role="alert" className="text-meta text-red">{authorErrorDetail(model.error)}</p>
           ) : null}
           {model.runtimeError ? (
-            <p role="alert" className="text-meta text-red">推理服务启动失败：{model.runtimeError}</p>
+            <p role="alert" className="text-meta text-red">本地模型启动失败：{authorErrorDetail(model.runtimeError)}</p>
           ) : null}
         </div>
       )}
@@ -559,7 +569,7 @@ const HF_MIRROR_PRESETS = [
 ];
 
 const IDLE_TIMEOUT_OPTIONS = [
-  { label: '不自动卸载', value: 0 },
+  { label: '不自动释放', value: 0 },
   { label: '5 分钟', value: 300 },
   { label: '15 分钟（默认）', value: 900 },
   { label: '30 分钟', value: 1800 },
@@ -601,14 +611,14 @@ export function LocalRagRuntimeControls({
       className="space-y-3 rounded-card border border-line bg-inset p-3 text-meta"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-ui font-medium text-ink">下载镜像与内存管理</span>
+        <span className="text-ui font-medium text-ink">模型下载与内存管理</span>
         <Button
           size="sm"
           variant="secondary"
           disabled={stoppingAll || runningCount === 0}
           onClick={onStopAll}
         >
-          {stoppingAll ? '正在释放…' : `释放全部内存${runningCount > 0 ? `（运行中 ${runningCount}）` : ''}`}
+          {stoppingAll ? '正在释放…' : `释放模型内存${runningCount > 0 ? `（运行中 ${runningCount}）` : ''}`}
         </Button>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -635,9 +645,9 @@ export function LocalRagRuntimeControls({
           </span>
         </label>
         <label className="grid gap-1 self-start text-meta text-ink-2">
-          <span>空闲自动卸载</span>
+          <span>空闲多久后释放内存</span>
           <select
-            aria-label="本地模型空闲卸载时间"
+            aria-label="本地模型空闲多久后释放内存"
             className="min-h-8 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink"
             value={idleSeconds}
             onChange={(event) => setIdleSeconds(Number(event.target.value))}

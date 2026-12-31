@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping
 
 from .agent_limits import serialized_size
@@ -61,14 +62,61 @@ APPLY_PROPOSALS_TOOL_NAME = "apply_story_proposals"
 REJECT_PROPOSALS_TOOL_NAME = "reject_story_proposals"
 
 
-def resolve_session_adoption_scope(store: Any, session_id: str) -> tuple[str, ...]:
+# A small whole-message grammar for skipping the second approval card. A
+# partial match (names, conditions, questions, quotes, etc.) cannot establish
+# an author decision. The normal preview remains available for all other text.
+_ADOPTION_COMMAND = re.compile(
+    r"(?:请|我)?(?:现在|再试一次)?(?:确认|同意)?"
+    r"(?:(?P<all>全部|全都)?(?:采用|采纳|批准)|(?P<post>把|将))"
+    r"(?:(?P<ref>这批|这一批|这些|这份|这条|这项|刚才|上面|上述|所有|全部)的?"
+    r"|这\s*(?P<count>[1-9][0-9]{0,2}|[一二两三四五六七八九十]{1,2})\s*[条项])?"
+    r"(?P<subject>人物关系|关系|人物|角色|故事线|事实|故事)?"
+    r"(?(count)(?:资料提案|提案|变更)?|(?:资料提案|资料|提案|待审变更))"
+    r"(?(post)(?P<post_all>全部|全都)?(?:采用|采纳|批准))[。！!.]?"
+)
+
+# Cover the Chinese counts up to the tool's twelve-proposal call limit.
+_ADOPTION_COUNTS = {name: i for i, name in enumerate((*"一二三四五六七八九十", "十一", "十二"), start=1)}
+_ADOPTION_COUNTS["两"] = 2
+
+
+def _matches_adoption_subject(proposal: Mapping[str, Any], subject: str | None) -> bool:
+    kind = proposal.get("kind")
+    if kind not in _DIRECT_STORY_PROPOSAL_KINDS:
+        return False
+    if subject in {"人物", "角色"}:
+        if kind not in {"entity_create", "entity_update", "entity_delete", "material_update"}:
+            return False
+        original = proposal.get("after" if kind == "entity_create" else "before")
+        return isinstance(original, Mapping) and original.get("kind") == "character"
+    if subject in {"关系", "人物关系"}:
+        return kind.startswith("relationship_")
+    if subject == "故事线":
+        return kind.startswith("thread_")
+    if subject == "事实":
+        return kind.startswith("fact_")
+    return True
+
+
+def resolve_session_adoption_scope(
+    store: Any,
+    session_id: str,
+    *,
+    author_prompt: str | None = None,
+    current_turn_id: str | None = None,
+) -> tuple[str, ...]:
     """Resolve the author's adoption reference to exactly one pending batch.
 
-    Returns the ids only when this session holds exactly one pending batch (a
-    batch is the proposals staged by one earlier turn). Several batches or none
-    stay unresolved, so the author is asked once instead of the server guessing.
+    The two-argument form only inventories the pending batch. For author-message
+    confirmation, match the entire instruction against this earlier batch and
+    require an unambiguous plural reference when multiple proposals are pending.
     """
 
+    command = None
+    if author_prompt is not None:
+        command = _ADOPTION_COMMAND.fullmatch(author_prompt.strip())
+        if command is None:
+            return ()
     prefix = f"{session_id}:"
     batches: dict[str, list[str]] = {}
     for proposal in store.list_proposals(status="pending"):
@@ -76,10 +124,24 @@ def resolve_session_adoption_scope(store: Any, session_id: str) -> tuple[str, ..
         if not operation_id.startswith(prefix):
             continue
         batch = operation_id[len(prefix):].split(":", 1)[0]
+        if command and (
+            not batch or batch == current_turn_id or not _matches_adoption_subject(proposal, command["subject"])
+        ):
+            return ()
         batches.setdefault(batch, []).append(str(proposal.get("id") or ""))
     if len(batches) != 1:
         return ()
-    return tuple(sorted(next(iter(batches.values()))))
+    ids = tuple(sorted(next(iter(batches.values()))))
+    if command and command["count"]:
+        count = command["count"]
+        if count != str(len(ids)) and _ADOPTION_COUNTS.get(count) != len(ids):
+            return ()
+    elif command and len(ids) > 1:
+        if command["ref"] in {"这份", "这条", "这项"}:
+            return ()
+        if not (command["all"] or command["post_all"] or command["ref"] in {"这批", "这一批", "这些", "所有", "全部"}):
+            return ()
+    return ids
 
 
 def _require_declared_apply_tool(ctx: AgentToolContext) -> Mapping[str, Any]:

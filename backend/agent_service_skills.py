@@ -54,6 +54,17 @@ class AgentSkillServiceMixin:
                 key in requested for key in ("context_version", "knowledge_mode")
             ),
         )
+        from .agent_environment import AgentEnvironment, DEFAULT_AGENT_ENV_ID
+
+        notes_root = Path(self.notes_root_provider(project_id)).resolve()
+        principal = (session.get("context") or {}).get("custom_agent_id") or DEFAULT_AGENT_ENV_ID
+        policy = AgentEnvironment(notes_root, principal).read_extensions()
+        snapshot = {
+            **snapshot,
+            "_agent_skills_mode": policy["skills_mode"],
+            "_agent_enabled_skills": policy["enabled_skills"],
+            "_agent_disabled_skills": policy["disabled_skills"],
+        }
         tool_context = AgentToolContext(
             project_id=project_id,
             session_id=session_id or "",
@@ -61,7 +72,7 @@ class AgentSkillServiceMixin:
             run_id="skill-catalog",
             attempt_id="skill-catalog",
             store=store.story_store,
-            notes_root=Path(self.notes_root_provider(project_id)).resolve(),
+            notes_root=notes_root,
             agent_store=store,
             workspace_root=Path(self.workspace_root_provider(project_id)).resolve(),
             context_snapshot=snapshot,
@@ -86,8 +97,10 @@ class AgentSkillServiceMixin:
     ) -> dict[str, Any]:
         """Return only safe, currently visible project Skill descriptors."""
 
+        from .agent_experts import EXPERTS, PROSE_REVIEWERS
         from .agent_tool_schemas import ListSkillsArgs
-        from .agent_tool_skills import list_skills
+        from .agent_tool_skills import _agent_skill_allowed, list_skills
+        from .licensing_gate import capability_denied
 
         tool_context = self._skill_tool_context(project_id, session_id, context, store=store)
         catalog = list_skills(
@@ -107,6 +120,11 @@ class AgentSkillServiceMixin:
             "project_id": project_id,
             "session_id": session_id,
             "items": items,
+            # Invitations use the bundled expert and the principal's switches,
+            # independently of skill search pagination or same-name project files.
+            "prose_reviewers": [] if capability_denied("agent.child_runs") else [
+                key for key in PROSE_REVIEWERS if _agent_skill_allowed(tool_context, EXPERTS[key]["skill"])
+            ],
             "has_more": len(items) >= 50,
         }
 

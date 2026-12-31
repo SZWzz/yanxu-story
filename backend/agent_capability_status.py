@@ -9,7 +9,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from typing import Any
+
+from .agent_limits import bounded_value, serialized_size
 
 
 CAPABILITY_STATUS_CONTEXT_KEY = "_agent_capability_status_v1"
@@ -99,7 +102,9 @@ def status_fields(
     }
 
 
-_CAPABILITY_ID = re.compile(r"^[a-z][a-z0-9_.-]{0,79}$")
+_CAPABILITY_ID = re.compile(
+    r"[a-z][a-z0-9_.-]{0,79}|external\.(?:mcp|plugin)\.[a-zA-Z0-9_-]{1,32}\.(?:read|propose|write)\.[0-9a-f]{16}"
+)
 _REQUEST_ID = re.compile(r"^cap_[0-9a-f]{32}$")
 _STATUS_ROW_FIELDS = (
     "status_schema_version",
@@ -121,6 +126,30 @@ _INTERNAL_STATUS_ROW_FIELDS = (
     "settled_run_id",
     "settled_attempt_id",
 )
+
+
+class DiscoveryResult(dict[str, Any]):
+    """The mapping is the bounded model view. Receipts travel separately to the host."""
+
+    def __init__(self, result: Mapping[str, Any], limit: int) -> None:
+        # Keep all three call-bound rows for the next batch and durable history.
+        # Only the public contract fields can reach tool details or status events.
+        self.statuses = [
+            {key: row[key] for key in _STATUS_ROW_FIELDS if key in row}
+            for row in result["groups"][:3] if isinstance(row, Mapping)
+        ]
+        if serialized_size(result) <= limit:
+            super().__init__(result)
+            return
+        # Drop redundant identifiers before truncating guidance. Every group
+        # (including a refusal mixed with valid requests) must remain readable.
+        keys = ("capability", "status", "resolution", "declaration_state", "reason_code",
+                "approval_requirement", "next_action")
+        visible = {"groups": [{key: row[key] for key in keys if key in row} for row in self.statuses]}
+        for key in ("next_step", "note"):
+            if key in result:
+                visible[key] = result[key]
+        super().__init__(bounded_value(visible, limit))
 
 
 def normalize_status_record(

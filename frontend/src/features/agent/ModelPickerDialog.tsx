@@ -68,7 +68,7 @@ function requestErrorMessage(result: Exclude<ModelCatalogResult, { kind: 'ok' }>
 
 function catalogWarning(catalog: ModelCatalog): string {
   return catalog.status === 'failed'
-    ? catalog.message || '服务商暂时没有返回模型清单，以下为服务端已知模型。'
+    ? catalog.message || '暂时无法从模型服务获取清单，以下是已知的模型。'
     : '';
 }
 
@@ -313,7 +313,6 @@ export function ModelPickerDialog({
       const maxHeight = Math.max(160, Math.min(PANEL_MAX_HEIGHT, viewportHeight - EDGE * 2));
       const listRect = listPanel.getBoundingClientRect();
       const rowRect = detailRowRef.current?.getBoundingClientRect();
-      const detailHeight = Math.min(optionsRef.current?.offsetHeight || 320, maxHeight);
       const roomLeft = listRect.left - EDGE - GAP;
       const roomRight = viewportWidth - EDGE - listRect.right - GAP;
       const sideRoom = Math.max(roomLeft, roomRight);
@@ -325,7 +324,11 @@ export function ModelPickerDialog({
       const anchorRect = anchor.getBoundingClientRect();
       const spaceAboveAnchor = Math.max(0, anchorRect.top - EDGE - GAP);
       const spaceBelowAnchor = Math.max(0, viewportHeight - anchorRect.bottom - EDGE - GAP);
-      const sideAvailableHeight = Math.max(160, Math.min(maxHeight, Math.max(spaceAboveAnchor, spaceBelowAnchor)));
+      // The trigger prefers the top. When the two sides differ by less than
+      // the gap, reserve only what fits above instead of forcing a flip.
+      const availableHeight = canFitBesideList && spaceAboveAnchor + GAP >= spaceBelowAnchor
+        ? Math.floor(spaceAboveAnchor) : Math.max(spaceAboveAnchor, spaceBelowAnchor);
+      const sideAvailableHeight = Math.max(160, Math.min(maxHeight, availableHeight));
       const popoverHeight = Math.min(
         viewportHeight - EDGE * 2,
         canFitBesideList
@@ -343,6 +346,12 @@ export function ModelPickerDialog({
       const surfaceBottom = canFitBesideList
         ? Math.min(viewportHeight - EDGE, listRect.top + popoverHeight)
         : viewportHeight - EDGE;
+      // On desktop keep the flyout aligned with its row. Scroll long settings
+      // inside the pane before moving it up to preserve a usable minimum height.
+      const detailMaxHeight = canFitBesideList
+        ? Math.min(maxHeight, Math.max(160, Math.floor(surfaceBottom - desiredTop)))
+        : Math.min(320, Math.max(140, viewportHeight - EDGE * 2 - Math.min(200, measuredListHeight)));
+      const detailHeight = Math.min(optionsRef.current?.offsetHeight || 320, detailMaxHeight);
       const detailY = Math.max(EDGE, Math.min(desiredTop, surfaceBottom - detailHeight));
       const rootRect = dialogRef.current?.getBoundingClientRect() ?? listRect;
       const next = {
@@ -352,9 +361,7 @@ export function ModelPickerDialog({
         detailInline,
         popoverHeight,
         maxHeight,
-        detailMaxHeight: detailInline
-          ? Math.min(320, Math.max(140, viewportHeight - EDGE * 2 - Math.min(200, measuredListHeight)))
-          : maxHeight,
+        detailMaxHeight,
       };
       setPosition((current) => Object.keys(next).every((key) => (
         current[key as keyof PickerPosition] === next[key as keyof PickerPosition]

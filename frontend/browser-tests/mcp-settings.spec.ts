@@ -65,7 +65,7 @@ test('the author can configure, discover and bind an external MCP server with no
     await section.getByLabel('显示名').fill('演示服务');
     await section.getByLabel('可执行程序').fill(backendPython(repoRoot));
     await section.getByLabel('参数（每行一个）').fill(`${demoServer}\n--stdio`);
-    await section.getByLabel('非秘密环境变量（KEY=value）').fill(`DEMO_STATE=${stateDir}`);
+    await section.getByLabel('普通环境变量（KEY=value）').fill(`DEMO_STATE=${stateDir}`);
     await section.getByRole('button', { name: '保存设置' }).click();
 
     // Saving configuration must not discover or connect anything.
@@ -73,7 +73,7 @@ test('the author can configure, discover and bind an external MCP server with no
     await expect(section.getByLabel('工具目录')).not.toBeVisible();
     expect(existsSync(join(stateDir, 'server.pid'))).toBe(false);
 
-    await section.getByRole('button', { name: '发现工具' }).click();
+    await section.getByRole('button', { name: '获取工具列表' }).click();
     const directory = section.getByLabel('工具目录');
     await expect(directory).toBeVisible();
     await expect(directory).toContainText('echo');
@@ -85,8 +85,8 @@ test('the author can configure, discover and bind an external MCP server with no
     await echoSwitch.focus();
     await echoSwitch.press('Space');
     await expect(echoSwitch).toBeChecked();
-    await section.getByRole('button', { name: '保存项目绑定' }).click();
-    await expect(section.getByTestId('mcp-settings-notice')).toContainText('绑定');
+    await section.getByRole('button', { name: '保存项目授权' }).click();
+    await expect(section.getByTestId('mcp-settings-notice')).toContainText('授权');
 
     const grants = await (await backend.api.get(`/api/projects/${projectId}/mcp-bindings`)).json();
     expect(grants.servers).toHaveLength(1);

@@ -74,3 +74,11 @@ describe('marketplace client', () => {
     });
   });
 });
+
+it('插件列表缺失时提示重新读取，不把数据不完整当成没有插件', async () => {
+  respond(200, {});
+  await expect(fetchMarketplace()).resolves.toEqual({
+    kind: 'failed',
+    detail: '无法读取插件市场的列表，请稍后刷新。',
+  });
+});

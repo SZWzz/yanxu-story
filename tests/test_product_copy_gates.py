@@ -50,6 +50,15 @@ def test_chapter_status_labels_exist_in_both_real_dictionaries():
         assert not missing, f"{name} 缺章节状态标签：{missing}"
 
 
+def test_public_story_copy_describes_actions_in_author_terms():
+    for name in LOCALIZED:
+        locale = json.loads((ROOT / "locales" / name).read_text(encoding="utf-8"))
+        for section in ("settings", "story"):
+            for key, value in locale[section].items():
+                for term in ("Story Commit", "ContextBuilder", "Agentic RAG", "allowlist", "正典", "幂等键"):
+                    assert term not in value, f"{name} {section}.{key}: {term}"
+
+
 def test_simplified_chinese_covers_the_story_surfaces_this_build_ships():
     """旧用例还断言 `app.js` 里的 fallbackTranslations 与模板插值，那半边随实现归档。
 

@@ -85,7 +85,7 @@ export function matchesComposerAutocompleteItem(
     const { namespace, arg } = parseSlashNamespace(trimmed);
     if (namespace) {
       const groupMatches = (namespace === 'pov' && item.group === '叙事视角')
-        || (namespace === 'skill' && item.group === 'Agent 技能')
+        || (namespace === 'skill' && item.group === '助手技能')
         || (namespace === 'target' && item.group === '目标');
       if (groupMatches) {
         if (!arg) return true;
@@ -136,7 +136,7 @@ export function matchComposerTrigger(
     const matchesKnownItem = slashItems.some((item) => matchesComposerAutocompleteItem(item, query, '/'));
     const { namespace } = parseSlashNamespace(query);
     const hasNamespaceGroup = (namespace === 'pov' && slashItems.some((item) => item.group === '叙事视角'))
-      || (namespace === 'skill' && slashItems.some((item) => item.group === 'Agent 技能'))
+      || (namespace === 'skill' && slashItems.some((item) => item.group === '助手技能'))
       || (namespace === 'target' && slashItems.some((item) => item.group === '目标'));
     if (!matchesKnownItem && !hasNamespaceGroup && !extraSlashMatch?.(query)) {
       return null;

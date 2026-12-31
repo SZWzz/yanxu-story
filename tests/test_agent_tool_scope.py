@@ -198,6 +198,33 @@ def test_reading_a_chapter_the_reader_has_not_reached_is_withheld_not_printed(tm
     assert result["withheld"][0]["reason"]
 
 
+def test_reading_another_chapter_does_not_replace_the_turns_viewer(tmp_path):
+    store, notes, shen, ahe, chapter, _secret, _pos = _novel(tmp_path)
+    other = store.create_chapter(note_path="章节/0002.md", title="第二章", pov_entity_id=ahe)
+    ctx = _pov_ctx(store, notes, chapter, tmp_path, viewer_entity_source="chapter_pov")
+    result = asyncio.run(_read_chapter(ctx, ReadChapterArgs(chapter_id=other["id"])))
+    assert result["scope"]["viewer_entity_id"] == shen
+
+
+def test_blueprint_lookup_hides_the_difference_between_missing_and_undisclosed(tmp_path):
+    store, notes, shen, _ahe, chapter, _secret, _pos = _novel(tmp_path, disclosed_at=9)
+    early = store.create_position(label="第一幕", ordinal=10)
+    ctx = _ctx(store, notes, {"scope": "pov", "viewer_entity_id": shen, "reader_position_id": early["id"]}, tmp_path)
+    registry = build_story_tool_registry()
+
+    def lookup(chapter_id):
+        return asyncio.run(run_gateway_tool(
+            registry, ctx, name="read_blueprint", tool_call_id=f"read-{chapter_id}",
+            args={"scope_key": f"chapter:{chapter_id}"},
+        ))
+
+    blocked, missing = lookup(chapter["id"]), lookup("missing_chapter")
+    assert blocked["details"] == missing["details"] == {"kind": "unavailable"}
+    assert blocked["content"] == missing["content"]
+    assert chapter["id"] in str(blocked[SCOPE_AUDIT_KEY])
+    assert SCOPE_AUDIT_KEY not in missing
+
+
 def test_the_file_tool_carries_the_same_gate_as_the_chapter_tool(tmp_path):
     """"直接读文件"不许成为第二条免检路径 —— 它是同一段正文的另一个入口。"""
     store, notes, _shen, _ahe, chapter, _secret, _position = _novel(tmp_path, disclosed_at=9)

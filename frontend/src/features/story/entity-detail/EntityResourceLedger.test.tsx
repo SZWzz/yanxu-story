@@ -92,9 +92,9 @@ describe('EntityResourceLedger', () => {
     const proposalBox = screen.getByTestId('resource-pending-proposals');
     expect(proposalBox.textContent).toContain('半枚青铜印信');
     expect(proposalBox.textContent).not.toContain('story_changeset');
-    expect(proposalBox.textContent).toContain('正典变更提案');
+    expect(proposalBox.textContent).toContain('设定变更提案');
 
-    fireEvent.click(screen.getByRole('button', { name: '确认入账并生成 Commit' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认入账并保存记录' }));
 
     await waitFor(() => {
       expect(acceptStoryChangesetProposal).toHaveBeenCalledWith('alpha', 'prop_res_1');

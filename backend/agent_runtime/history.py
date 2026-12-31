@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
 from ..agent_core.types import message_from_json, message_to_json
+from ..agent_store_util import operation_call_key, operation_effect
 from .envelope import ENGINE_ID
 
 __all__ = [
@@ -241,7 +242,7 @@ def migrate_history(
             "result": _json(row.get("result_json"), None),
         }
         for row in operations
-        if str(row.get("status") or "") in {"applied", "reconciled"}
+        if operation_effect(row) == "applied"
     )
 
     blocked_reason = _unresumable_reason(turns, interactions)
@@ -497,15 +498,14 @@ def _pending_batch(
     waiting = [turn for turn in turns if str(turn.get("status") or "") == "waiting_user"]
     pendings = [str(turn.get("pending_json") or "") for turn in waiting]
     unresolved = [row for row in interactions if str(row.get("status") or "") == "pending"]
-    landed = {str(row.get("tool_call_id") or "") for row in operations
-              if str(row.get("status") or "") in {"applied", "reconciled"}}
+    landed = {operation_call_key(row) for row in operations if operation_effect(row) == "applied"}
     approved_unlanded = [
         row for row in interactions
         if str(row.get("status") or "") == "resolved"
         and str(row.get("kind") or "") == "approval"
         and isinstance(_json(row.get("decision_json"), None), Mapping)
-        and bool(_json(row.get("decision_json"), None).get("approved"))
-        and str(row.get("tool_call_id") or "") not in landed
+        and _json(row.get("decision_json"), None).get("approved") is True
+        and operation_call_key(row) not in landed
     ]
     owed = unresolved + [row for row in approved_unlanded if row not in unresolved]
     if not owed and not any(pendings):
@@ -535,7 +535,7 @@ def _pending_batch(
                 "result": _json(op.get("result_json"), None),
             }
             for op in operations
-            if str(op.get("tool_call_id") or "") == call_id
+            if operation_call_key(op) == operation_call_key(row)
         ]
         batch.append(
             {
@@ -554,7 +554,7 @@ def _pending_batch(
                 "landed": landed_ops,
             }
         )
-    unexecuted = [item["tool_call_id"] for item in batch if not any(land["status"] == "applied" for land in item["landed"])]
+    unexecuted = [item["tool_call_id"] for item in batch if not any(operation_effect(land) == "applied" for land in item["landed"])]
     return {
         "batch_id": str((owed[0].get("batch_id") if owed else "") or projection.get("batch_id") or ""),
         "kind": str(projection.get("kind") or (owed[0].get("kind") if owed else "") or ""),
@@ -587,7 +587,7 @@ def assert_operations_safe(operations: Sequence[Mapping[str, Any]]) -> None:
         status = str(row.get("status") or "")
         if status not in _SAFE_STATUSES:
             raise MigrationBlocked("unknown_operation", f"{row.get('tool_call_id')} 的状态 {status or '(空)'} 无法识别")
-        if status in {"outcome_unknown", "running"}:
+        if operation_effect(row) in {"outcome_unknown", "running"}:
             raise MigrationBlocked(
                 "unknown_operation",
                 f"{row.get('tool_call_id')} 处于 {status}：写可能已发生而结果未记账，先由作者核对工作区",

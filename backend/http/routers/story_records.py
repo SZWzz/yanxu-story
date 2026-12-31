@@ -96,6 +96,39 @@ def _reject_caller_revision(data: dict) -> None:
         )
 
 
+def _story_write_error(error: StoryStateError) -> HTTPException:
+    """A document operation may have replaced the file before its outcome was lost."""
+    # Validation messages can also quote arbitrary, unsupported field names.
+    if str(error).startswith("operation outcome unknown:"):
+        return HTTPException(
+            status_code=503,
+            detail={"code": "outcome_unknown", "message": str(error)},
+        )
+    return story_http_error(error)
+
+
+def _update_story_profile(
+    entity_id: str,
+    data: dict,
+    project_id: str | None,
+    profile_type: str,
+    update_record: Callable[..., dict],
+) -> dict:
+    try:
+        _reject_caller_revision(data)
+        if data.keys() - {"profile", "expected_revision_id"}:
+            raise StoryStateError(f"unsupported {profile_type} profile request fields")
+        return update_record(
+            get_project_notes_dir(project_id, create=True),
+            get_story_store(project_id),
+            entity_id,
+            data.get("profile"),
+            expected_revision_id=data.get("expected_revision_id"),
+        )
+    except StoryStateError as exc:
+        raise _story_write_error(exc) from exc
+
+
 def get_story_review(project_id: str | None = None) -> ReviewService:
     context = get_project_context(project_id)
     return ReviewService(
@@ -188,12 +221,7 @@ async def update_story_world_rule_owner(
             expected_revision_id=expected_revision_id,
         )
     except StoryStateError as exc:
-        if "operation outcome unknown:" in str(exc):
-            raise HTTPException(
-                status_code=503,
-                detail={"code": "outcome_unknown", "message": str(exc)},
-            ) from exc
-        raise story_http_error(exc) from exc
+        raise _story_write_error(exc) from exc
 
 
 @api_router.get("/story/entities/{entity_id}/profile", tags=["Story"])
@@ -298,7 +326,11 @@ async def stage_story_changeset(
             return {
                 **staged,
                 "project_id": store.project_id,
-                "message": "已暂存为本章的变化候选；正典未修改，等待作者决定。",
+                "message": (
+                    "这份建议已采用，已核对修改记录。"
+                    if staged.get("status") == "committed"
+                    else "已暂存本章的修改建议。请先审阅，采用后才会更新设定。"
+                ),
             }
         staged = StoryEngineChangeService(
             store, get_project_notes_dir(project_id)
@@ -313,7 +345,11 @@ async def stage_story_changeset(
         return {
             **staged,
             "project_id": store.project_id,
-            "message": "已暂存为一份故事变更候选；正典未修改。作者采用后才会写入并记录一个 Story Commit。",
+            "message": (
+                "这份设定提案已采用，请在修改记录中查看。"
+                if staged.get("status") == "committed"
+                else "已暂存设定提案。请先审阅，采用后才会更新设定并留下修改记录。"
+            ),
         }
     except StoryEngineChangeError as exc:
         status_code = 409 if exc.code in {"validation_expired", "version_conflict", "operation_id_conflict"} else 400
@@ -328,8 +364,7 @@ async def stage_story_changeset(
 @api_router.post("/story/proposals/{proposal_id}/validate", tags=["Story"])
 async def validate_story_changeset(proposal_id: str, project_id: str | None = None):
     """Recompute a pending ChangeSet under its frozen, server-owned scope."""
-    from ...story_engine_apply import StoryEngineApplyError, validate_story_changeset_payload
-    from ...story_engine_changes import SCHEMA_VERSION
+    from ...story_engine_apply import StoryEngineApplyError, validate_story_changeset_proposal
 
     try:
         store = get_story_store(project_id)
@@ -337,16 +372,16 @@ async def validate_story_changeset(proposal_id: str, project_id: str | None = No
         if proposal is None or proposal.get("kind") != "story_changeset":
             raise HTTPException(
                 status_code=404,
-                detail={"code": "proposal_not_found", "message": "story changeset proposal not found"},
+                detail={"code": "proposal_not_found", "message": "在当前项目中找不到这份设定提案。"},
             )
         if proposal.get("status") != "pending":
             raise HTTPException(
                 status_code=409,
-                detail={"code": "proposal_stale", "message": "story changeset proposal is no longer pending"},
+                detail={"code": "proposal_stale", "message": "这份设定提案已不在待审阅列表中，请刷新后查看。"},
             )
-        preview = validate_story_changeset_payload(
+        preview = validate_story_changeset_proposal(
             store,
-            proposal.get("payload") or {},
+            proposal,
             notes_root=get_project_notes_dir(project_id),
             allow_file_backed=True,
         )
@@ -367,27 +402,9 @@ async def update_story_character_profile(
     data: dict,
     project_id: str | None = None,
 ):
-    try:
-        payload = dict(data)
-        _reject_caller_revision(payload)
-        expected_revision_id = payload.pop("expected_revision_id", None)
-        profile = payload.pop("profile", None)
-        if payload:
-            raise StoryStateError("unsupported character profile request fields")
-        return update_story_character_profile_record(
-            get_project_notes_dir(project_id, create=True),
-            get_story_store(project_id),
-            entity_id,
-            profile,
-            expected_revision_id=expected_revision_id,
-        )
-    except StoryStateError as exc:
-        if "operation outcome unknown:" in str(exc):
-            raise HTTPException(
-                status_code=503,
-                detail={"code": "outcome_unknown", "message": str(exc)},
-            ) from exc
-        raise story_http_error(exc) from exc
+    return _update_story_profile(
+        entity_id, data, project_id, "character", update_story_character_profile_record,
+    )
 
 
 @api_router.get("/story/entities/{entity_id}/world-rule-profile", tags=["Story"])
@@ -419,27 +436,9 @@ async def update_story_world_rule_profile(
     data: dict,
     project_id: str | None = None,
 ):
-    try:
-        payload = dict(data)
-        _reject_caller_revision(payload)
-        expected_revision_id = payload.pop("expected_revision_id", None)
-        profile = payload.pop("profile", None)
-        if payload:
-            raise StoryStateError("unsupported world-rule profile request fields")
-        return update_story_world_rule_profile_record(
-            get_project_notes_dir(project_id, create=True),
-            get_story_store(project_id),
-            entity_id,
-            profile,
-            expected_revision_id=expected_revision_id,
-        )
-    except StoryStateError as exc:
-        if "operation outcome unknown:" in str(exc):
-            raise HTTPException(
-                status_code=503,
-                detail={"code": "outcome_unknown", "message": str(exc)},
-            ) from exc
-        raise story_http_error(exc) from exc
+    return _update_story_profile(
+        entity_id, data, project_id, "world-rule", update_story_world_rule_profile_record,
+    )
 
 
 @api_router.get("/story/entities/{entity_id}/world-profile", tags=["Story"])
@@ -456,27 +455,9 @@ async def update_story_world_profile(
     data: dict,
     project_id: str | None = None,
 ):
-    try:
-        payload = dict(data)
-        _reject_caller_revision(payload)
-        expected_revision_id = payload.pop("expected_revision_id", None)
-        profile = payload.pop("profile", None)
-        if payload:
-            raise StoryStateError("unsupported world profile request fields")
-        return update_story_world_profile_record(
-            get_project_notes_dir(project_id, create=True),
-            get_story_store(project_id),
-            entity_id,
-            profile,
-            expected_revision_id=expected_revision_id,
-        )
-    except StoryStateError as exc:
-        if "operation outcome unknown:" in str(exc):
-            raise HTTPException(
-                status_code=503,
-                detail={"code": "outcome_unknown", "message": str(exc)},
-            ) from exc
-        raise story_http_error(exc) from exc
+    return _update_story_profile(
+        entity_id, data, project_id, "world", update_story_world_profile_record,
+    )
 
 
 @api_router.get("/story/entities/{entity_id}/organization-profile", tags=["Story"])
@@ -493,27 +474,9 @@ async def update_story_organization_profile(
     data: dict,
     project_id: str | None = None,
 ):
-    try:
-        payload = dict(data)
-        _reject_caller_revision(payload)
-        expected_revision_id = payload.pop("expected_revision_id", None)
-        profile = payload.pop("profile", None)
-        if payload:
-            raise StoryStateError("unsupported organization profile request fields")
-        return update_story_organization_profile_record(
-            get_project_notes_dir(project_id, create=True),
-            get_story_store(project_id),
-            entity_id,
-            profile,
-            expected_revision_id=expected_revision_id,
-        )
-    except StoryStateError as exc:
-        if "operation outcome unknown:" in str(exc):
-            raise HTTPException(
-                status_code=503,
-                detail={"code": "outcome_unknown", "message": str(exc)},
-            ) from exc
-        raise story_http_error(exc) from exc
+    return _update_story_profile(
+        entity_id, data, project_id, "organization", update_story_organization_profile_record,
+    )
 
 
 @api_router.get("/story/entities/{entity_id}/faction-profile", tags=["Story"])
@@ -526,27 +489,9 @@ async def get_story_faction_profile(entity_id: str, project_id: str | None = Non
 
 @api_router.patch("/story/entities/{entity_id}/faction-profile", tags=["Story"])
 async def update_story_faction_profile(entity_id: str, data: dict, project_id: str | None = None):
-    try:
-        payload = dict(data)
-        _reject_caller_revision(payload)
-        expected_revision_id = payload.pop("expected_revision_id", None)
-        profile = payload.pop("profile", None)
-        if payload:
-            raise StoryStateError("unsupported faction profile request fields")
-        return update_story_faction_profile_record(
-            get_project_notes_dir(project_id, create=True),
-            get_story_store(project_id),
-            entity_id,
-            profile,
-            expected_revision_id=expected_revision_id,
-        )
-    except StoryStateError as exc:
-        if "operation outcome unknown:" in str(exc):
-            raise HTTPException(
-                status_code=503,
-                detail={"code": "outcome_unknown", "message": str(exc)},
-            ) from exc
-        raise story_http_error(exc) from exc
+    return _update_story_profile(
+        entity_id, data, project_id, "faction", update_story_faction_profile_record,
+    )
 
 
 @api_router.get("/story/entities/{entity_id}/place-profile", tags=["Story"])
@@ -559,27 +504,9 @@ async def get_story_place_profile(entity_id: str, project_id: str | None = None)
 
 @api_router.patch("/story/entities/{entity_id}/place-profile", tags=["Story"])
 async def update_story_place_profile(entity_id: str, data: dict, project_id: str | None = None):
-    try:
-        payload = dict(data)
-        _reject_caller_revision(payload)
-        expected_revision_id = payload.pop("expected_revision_id", None)
-        profile = payload.pop("profile", None)
-        if payload:
-            raise StoryStateError("unsupported place profile request fields")
-        return update_story_place_profile_record(
-            get_project_notes_dir(project_id, create=True),
-            get_story_store(project_id),
-            entity_id,
-            profile,
-            expected_revision_id=expected_revision_id,
-        )
-    except StoryStateError as exc:
-        if "operation outcome unknown:" in str(exc):
-            raise HTTPException(
-                status_code=503,
-                detail={"code": "outcome_unknown", "message": str(exc)},
-            ) from exc
-        raise story_http_error(exc) from exc
+    return _update_story_profile(
+        entity_id, data, project_id, "place", update_story_place_profile_record,
+    )
 
 
 @api_router.get("/story/entities/{entity_id}/term-profile", tags=["Story"])
@@ -592,27 +519,9 @@ async def get_story_term_profile(entity_id: str, project_id: str | None = None):
 
 @api_router.patch("/story/entities/{entity_id}/term-profile", tags=["Story"])
 async def update_story_term_profile(entity_id: str, data: dict, project_id: str | None = None):
-    try:
-        payload = dict(data)
-        _reject_caller_revision(payload)
-        expected_revision_id = payload.pop("expected_revision_id", None)
-        profile = payload.pop("profile", None)
-        if payload:
-            raise StoryStateError("unsupported term profile request fields")
-        return update_story_term_profile_record(
-            get_project_notes_dir(project_id, create=True),
-            get_story_store(project_id),
-            entity_id,
-            profile,
-            expected_revision_id=expected_revision_id,
-        )
-    except StoryStateError as exc:
-        if "operation outcome unknown:" in str(exc):
-            raise HTTPException(
-                status_code=503,
-                detail={"code": "outcome_unknown", "message": str(exc)},
-            ) from exc
-        raise story_http_error(exc) from exc
+    return _update_story_profile(
+        entity_id, data, project_id, "term", update_story_term_profile_record,
+    )
 
 
 @api_router.post("/story/relation-types", tags=["Story"])
@@ -641,22 +550,9 @@ async def get_story_object_profile(entity_id: str, project_id: str | None = None
 
 @api_router.patch("/story/entities/{entity_id}/object-profile", tags=["Story"])
 async def update_story_object_profile(entity_id: str, data: dict, project_id: str | None = None):
-    try:
-        payload = dict(data)
-        _reject_caller_revision(payload)
-        expected_revision_id = payload.pop("expected_revision_id", None)
-        profile = payload.pop("profile", None)
-        if payload:
-            raise StoryStateError("unsupported object profile request fields")
-        return update_story_object_profile_record(
-            get_project_notes_dir(project_id, create=True),
-            get_story_store(project_id),
-            entity_id,
-            profile,
-            expected_revision_id=expected_revision_id,
-        )
-    except StoryStateError as exc:
-        raise story_http_error(exc) from exc
+    return _update_story_profile(
+        entity_id, data, project_id, "object", update_story_object_profile_record,
+    )
 
 
 @api_router.patch("/story/relation-types/{relation_type_id}", tags=["Story"])
@@ -706,7 +602,7 @@ async def create_story_entity(data: dict, project_id: str | None = None):
                 status_code=409,
                 detail={
                     "code": "entity_kind_not_creatable",
-                    "message": f"{definition.label}请使用专用资料入口。",
+                    "message": f"请到「{definition.label}」对应的资料页新建条目。",
                 },
             )
         store = get_story_store(project_id)
@@ -751,12 +647,7 @@ async def update_story_entity(entity_id: str, data: dict, project_id: str | None
             },
         )["entity"]
     except StoryStateError as exc:
-        if "operation outcome unknown:" in str(exc):
-            raise HTTPException(
-                status_code=503,
-                detail={"code": "outcome_unknown", "message": str(exc)},
-            ) from exc
-        raise story_http_error(exc) from exc
+        raise _story_write_error(exc) from exc
 
 
 @api_router.delete("/story/entities/{entity_id}", tags=["Story"])
@@ -886,12 +777,7 @@ async def update_story_relationship(
             **payload,
         )
     except StoryStateError as exc:
-        if "operation outcome unknown:" in str(exc):
-            raise HTTPException(
-                status_code=503,
-                detail={"code": "outcome_unknown", "message": str(exc)},
-            ) from exc
-        raise story_http_error(exc) from exc
+        raise _story_write_error(exc) from exc
 
 
 @api_router.delete("/story/relationships/{relationship_id}", tags=["Story"])
@@ -2177,7 +2063,7 @@ async def get_story_proposal(proposal_id: str, project_id: str | None = None):
         if proposal is None:
             raise HTTPException(
                 status_code=404,
-                detail={"code": "proposal_not_found", "message": "story proposal not found"},
+                detail={"code": "proposal_not_found", "message": "在当前项目中找不到这份提案。"},
             )
         return proposal
     except StoryStateError as exc:
@@ -2212,12 +2098,12 @@ async def update_story_proposal(
             if proposal.get("status") != "pending":
                 raise HTTPException(
                     status_code=409,
-                    detail={"code": "proposal_stale", "message": "only a pending story changeset can be rejected"},
+                    detail={"code": "proposal_stale", "message": "这份设定提案已处理，无法再拒绝。"},
                 )
             if set(data) != {"status"}:
                 raise HTTPException(
                     status_code=422,
-                    detail={"code": "invalid_request", "message": "story changeset rejection accepts only status"},
+                    detail={"code": "invalid_request", "message": "拒绝设定提案时不能同时修改其他内容。"},
                 )
             return store.set_proposal_status(
                 proposal_id,
@@ -2230,7 +2116,7 @@ async def update_story_proposal(
                 if set(data) - {"status"}:
                     raise HTTPException(
                         status_code=422,
-                        detail={"code": "invalid_request", "message": "story changeset adoption accepts only status"},
+                        detail={"code": "invalid_request", "message": "采用设定提案时不能同时修改其他内容。"},
                     )
                 return get_story_review(project_id).commit_agent_proposal(
                     proposal_id=proposal_id,
@@ -2257,4 +2143,9 @@ async def update_story_proposal(
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
     except ReviewError as exc:
+        if getattr(exc.__cause__, "code", None) == "validation_expired":
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "validation_expired", "message": "提案依据已变化，请刷新后重新核对。"},
+            ) from exc
         raise workflow_http_error(exc) from exc

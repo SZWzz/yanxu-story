@@ -74,7 +74,7 @@ function inspectWorkspace(candidate, options = {}) {
     return {
       kind: 'invalid',
       reason: 'relative',
-      detail: `工作区必须是绝对路径，收到的是「${expanded}」。`,
+      detail: `无法定位「${expanded}」。请重新选择文件夹，或填写完整的绝对路径。`,
     };
   }
 
@@ -84,12 +84,12 @@ function inspectWorkspace(candidate, options = {}) {
     stat = fs.statSync(root);
   } catch (error) {
     if (!error || error.code !== 'ENOENT') {
-      return { kind: 'invalid', reason: 'unreadable', detail: `${root} 无法读取：${error && error.code}` };
+      return { kind: 'invalid', reason: 'unreadable', detail: `无法读取「${root}」，请检查访问权限或选择其他文件夹。` };
     }
   }
 
   if (stat && !stat.isDirectory()) {
-    return { kind: 'invalid', reason: 'not-a-directory', detail: `${root} 已经存在，但不是文件夹。` };
+    return { kind: 'invalid', reason: 'not-a-directory', detail: `「${root}」是文件。请选择一个文件夹。` };
   }
 
   let created = false;
@@ -101,7 +101,7 @@ function inspectWorkspace(candidate, options = {}) {
       return {
         kind: 'invalid',
         reason: 'cannot-create',
-        detail: `${root} 无法创建：${(error && error.code) || 'unknown'}`,
+        detail: `无法创建「${root}」。请检查写入权限或更换位置。`,
       };
     }
   }
@@ -118,7 +118,7 @@ function inspectWorkspace(candidate, options = {}) {
   }
 
   if (!isWritableDirectory(canonical)) {
-    return { kind: 'invalid', reason: 'not-writable', detail: `${root} 不可写，请换一个文件夹。` };
+    return { kind: 'invalid', reason: 'not-writable', detail: `无法在「${root}」中保存作品，请换一个文件夹。` };
   }
 
   const marker = path.join(canonical, STATE_DIRECTORY);
@@ -130,7 +130,7 @@ function inspectWorkspace(candidate, options = {}) {
       return {
         kind: 'invalid',
         reason: 'vault-unreadable',
-        detail: `${marker} 无法读取：${(error && error.code) || 'unknown'}`,
+        detail: `无法读取「${marker}」中的写作记录，请检查访问权限。`,
       };
     }
   }
@@ -138,7 +138,7 @@ function inspectWorkspace(candidate, options = {}) {
     return {
       kind: 'invalid',
       reason: 'vault-not-directory',
-      detail: `${marker} 已经存在，但不是文件夹；这里不是一个可用的工作区。`,
+      detail: `「${marker}」与工作区所需的文件夹重名。请换一个位置，保留原文件。`,
     };
   }
 

@@ -3,9 +3,9 @@ import { startIsolatedBackend, type IsolatedBackend } from './isolatedBackend';
 
 let backend: IsolatedBackend;
 const options = [
-  ['请求批准', '普通写入前先请求你批准；高风险操作始终单独确认。'],
-  ['帮我批准', '新任务默认使用此模式：普通故事资料修改直接写入，高风险操作仍会请求批准。'],
-  ['完全访问权限', '允许直接使用全部已注册工具，仍受 Yanxu Story 安全边界约束。'],
+  ['请求批准', '修改前先问你。涉及删除等高风险操作时，会单独请你确认。'],
+  ['帮我批准', '新任务默认使用。可直接修改普通故事资料，改正文或进行高风险操作前仍会请你确认。'],
+  ['完全访问权限', '助手可以直接使用所有可用工具，包括改稿和删除内容。Yanxu Story 的安全限制仍然有效。'],
 ];
 test.beforeAll(async () => {
   backend = await startIsolatedBackend(4790);

@@ -195,6 +195,33 @@ def _dangling_marker_diagnostics(store: Any, notes_root: str | Path | None = Non
     return diagnostics
 
 
+def waivers_by_finding_id(store: Any, *, audit_id: str) -> dict[str, list[dict[str, Any]]]:
+    """Group author waivers by finding for one project audit, newest first."""
+
+    result: dict[str, list[dict[str, Any]]] = {}
+    with store._connect() as connection:
+        rows = connection.execute(
+            """
+            SELECT id, finding_id, reason, scope, created_at
+            FROM story_waivers
+            WHERE project_id = ? AND audit_id = ?
+            ORDER BY created_at DESC, id DESC
+            """,
+            (store.project_id, audit_id),
+        ).fetchall()
+    for row in rows:
+        fid = str(row["finding_id"])
+        result.setdefault(fid, []).append(
+            {
+                "id": str(row["id"]),
+                "reason": str(row["reason"] or ""),
+                "scope": str(row["scope"] or "chapter"),
+                "created_at": str(row["created_at"] or ""),
+            }
+        )
+    return result
+
+
 def list_diagnostics(store: Any, *, notes_root: str | Path | None = None) -> list[dict[str, Any]]:
         """Run cheap deterministic checks without invoking a model or provider."""
         diagnostics: list[dict[str, Any]] = []

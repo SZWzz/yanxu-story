@@ -75,6 +75,14 @@ beforeEach(() => {
 });
 
 describe('WorkflowSourceSelection', () => {
+  it('identifies the chosen text by its title and the active plan by the author’s own words', async () => {
+    renderSelection({ selectedKey: 'outline_draft:run_o1', blueprintPreview: '父亲把碗放回桌上。' });
+    await screen.findByText('第一版提纲');
+    const text = screen.getByRole('region', { name: '起草来源' }).textContent;
+    expect(text).toContain('父亲把碗放回桌上。');
+    expect(text).toContain('已选定：第一版提纲');
+    expect(text).not.toMatch(/run_o1|rev_bp_1|cccccccccccc|outline_draft/);
+  });
   it('offers only server-provided sources and hands the exact reference back', async () => {
     vi.mocked(fetchChapterWorkflow).mockResolvedValue({
       kind: 'ok',
@@ -137,7 +145,7 @@ describe('WorkflowSourceSelection', () => {
     renderSelection({ adoptedRevisionId: null, blueprintHash: null });
 
     expect(screen.queryByRole('button', { name: '按采用蓝图起草' })).toBeNull();
-    expect(screen.getByText(/工作副本不能当作「按采用蓝图起草」/)).toBeTruthy();
+    expect(screen.getByText(/请先采用一版蓝图，再按它起草正文/)).toBeTruthy();
   });
 
   it('appends to existing input instead of replacing it', async () => {
@@ -154,7 +162,7 @@ describe('WorkflowSourceSelection', () => {
     vi.mocked(fetchChapterWorkflow).mockResolvedValue({ kind: 'failed', detail: 'network' });
     renderSelection();
 
-    expect(await screen.findByText(/可选来源读取失败/)).toBeTruthy();
+    expect(await screen.findByText(/暂时读不到可选资料/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /按这份提纲起草/ })).toBeNull();
   });
 

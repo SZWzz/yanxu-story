@@ -34,11 +34,30 @@ it('计划入口按项目和会话匹配，首次会话挂载也能接住命令'
   await waitFor(() => expect(plans.getPlanCapability).toHaveBeenCalledTimes(3));
   expect(screen.queryByRole('dialog')).toBeNull();
 });
+it('计划步骤挂起等待批准时显示确认提示，区别于结果未知', async () => {
+  vi.mocked(plans.readPlanSteps).mockResolvedValue([
+    { step_id: 's1', title: '写文件', depends_on: [], state: 'claimed', run_status: 'suspended', material_decisions: [] },
+  ] as never);
+  render(<PlanPanel projectId="alpha" sessionId="session1" />);
+  const steps = await screen.findByRole('list', { name: '计划步骤' });
+  expect(steps.textContent).toContain('等待作者批准');
+  expect(steps.textContent).not.toMatch(/状态待核对|suspended/);
+});
+it('按标题说明需要先完成哪些步骤', async () => {
+  vi.mocked(plans.readPlanSteps).mockResolvedValue([
+    { step_id: 'step_abc', title: '读灯塔资料', depends_on: [], state: 'ready', material_decisions: [] },
+    { step_id: 'step_xyz', title: '整理线索', depends_on: ['step_abc'], state: 'pending', material_decisions: [] },
+  ] as never);
+  render(<PlanPanel projectId="alpha" sessionId="session1" />);
+  const steps = await screen.findByRole('list', { name: '计划步骤' });
+  expect(steps.textContent).toContain('先完成「读灯塔资料」');
+  expect(steps.textContent).not.toContain('step_abc');
+});
 it('批准前可以只读展开具体步骤说明和验收，不需要进入编辑', async () => {
   render(<PlanPanel projectId="alpha" sessionId="session1" />);
-  fireEvent.click(await screen.findByText('步骤说明与验收'));
+  fireEvent.click(await screen.findByText('步骤说明与完成标准'));
   expect(screen.getByText('只读取旧港灯塔，不改正文也不补充事实。')).toBeTruthy();
-  expect(screen.getByText('已生成待审产物')).toBeTruthy();
+  expect(screen.getByText('已生成待审成果')).toBeTruthy();
   expect(screen.getByRole('button', { name: '批准并执行此版本' })).toBeTruthy();
 });
 it('部署未开放计划时不用配置键污染普通对话', async () => {
@@ -74,16 +93,16 @@ it('ArtifactViewer 展开后点击收起产物不重发请求，且请求携带�
     new Response(JSON.stringify({ content: '待审摘要正文' }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
   );
   render(<PlanPanel projectId="alpha" sessionId="session1" />);
-  const viewBtn = await screen.findByRole('button', { name: '查看待审产物' });
+  const viewBtn = await screen.findByRole('button', { name: '查看待审成果' });
   fireEvent.click(viewBtn);
   expect(await screen.findByText('待审摘要正文')).toBeTruthy();
   expect(fetchSpy).toHaveBeenCalledTimes(1);
   expect(fetchSpy.mock.calls[0]?.[1]?.credentials).toBe('same-origin');
 
-  fireEvent.click(screen.getByRole('button', { name: '收起产物' }));
+  fireEvent.click(screen.getByRole('button', { name: '收起成果' }));
   expect(screen.queryByText('待审摘要正文')).toBeNull();
   expect(fetchSpy).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole('button', { name: '查看待审产物' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '查看待审成果' })).toBeTruthy();
   fetchSpy.mockRestore();
 });
 

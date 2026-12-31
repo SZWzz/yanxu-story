@@ -410,6 +410,8 @@ test('类型管理在暗色窄屏下保持滚动区与关闭操作可见', async
   const close = dialog.getByRole('button', { name: '关闭' });
   const body = dialog.locator('div.overflow-y-auto').first();
   await expect(dialog).toBeVisible();
+  // The dialog frame mounts before its type list. Measure the populated scroll area.
+  await expect(dialog.getByRole('button', { name: `改名${labels[labels.length - 1]}`, exact: true })).toBeVisible();
   await expect(close).toBeInViewport();
   await expect(page.locator('html')).toHaveClass(/dark/);
 

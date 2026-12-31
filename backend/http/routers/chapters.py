@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 
@@ -86,13 +87,16 @@ async def list_story_chapters(
     project_id: str | None = None,
     activity_days: int | None = None,
     timezone_offset_minutes: int = 0,
+    order: Literal['updated', 'manuscript'] = 'updated',
 ):
     try:
         if activity_days is not None and not 1 <= activity_days <= 371:
             raise HTTPException(status_code=422, detail="activity_days must be between 1 and 371")
         if not -720 <= timezone_offset_minutes <= 840:
             raise HTTPException(status_code=422, detail="timezone_offset_minutes is outside the supported range")
-        result = {"chapters": get_chapter_adapter(project_id).list(status=status)}
+        adapter = get_chapter_adapter(project_id)
+        chapters = adapter.store.chapter_sequence(status=status) if order == "manuscript" else adapter.list(status=status)
+        result = {"chapters": chapters}
         if activity_days is not None:
             result["activity"] = get_project_context(project_id).story_store.chapter_activity(
                 days=activity_days,
@@ -675,10 +679,13 @@ async def get_story_chapter_settlement(
             raise HTTPException(status_code=404, detail="chapter not found")
         notes_dir = get_project_notes_dir(project_id, create=False)
         service = ChapterSettlementService(context.story_store, notes_root=notes_dir)
+        effective = service.get_effective_settlement(chapter_id)
+        if effective and (proposal := service.canon_proposal_status(effective)):
+            effective["canon_proposal"] = proposal
         return {
             "project_id": context.story_store.project_id,
             "chapter_id": chapter_id,
-            "effective_settlement": service.get_effective_settlement(chapter_id),
+            "effective_settlement": effective,
             "latest_settlement": service.get_latest_settlement(chapter_id),
             "history": service.list_settlements(chapter_id, limit=limit),
         }
@@ -873,8 +880,9 @@ async def get_latest_story_chapter_blind_reader(
 async def get_latest_story_chapter_seam_review(
     chapter_id: str,
     project_id: str | None = None,
+    prev_chapter_id: str | None = None,
 ):
-    """Return the latest persisted seam review for a chapter (null if never run)."""
+    """Return the latest check for a chapter or the requested chapter pair."""
     try:
         context = get_project_context(project_id)
         if context.story_store.get_chapter(chapter_id) is None:
@@ -884,6 +892,7 @@ async def get_latest_story_chapter_seam_review(
             context.story_store,
             notes_dir,
             chapter_id=chapter_id,
+            prev_chapter_id=prev_chapter_id,
         )
         return {
             "project_id": context.story_store.project_id,

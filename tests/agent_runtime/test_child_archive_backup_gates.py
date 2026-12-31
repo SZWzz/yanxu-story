@@ -27,7 +27,7 @@ from test_backup_restore_gates import (  # noqa: E402
     _outside_vault_credentials,
     _project,
 )
-from test_project_deletion_gates import _create_project, client  # noqa: E402,F401
+from test_project_deletion_gates import _create_project  # noqa: E402
 
 BACKUP_NEW_TABLES = (
     "agent_v2_child_transcript_entries",
@@ -177,7 +177,7 @@ def test_the_child_archive_grant_and_result_survive_a_backup_and_restore(tmp_pat
     assert str(row["result"]["completion"]) not in {"complete", ""}
 
 
-def test_deleting_the_project_removes_the_child_archive_and_grants(client):
+def test_deleting_the_project_removes_the_child_archive_and_grants(api_client):
     """AC22 的删除面：走**产品删除路径**（HTTP + 项目目录），三张新表一起清干净。
 
     为什么不能用 `store.delete_project()`：那是数据库层的第一步，只删故事库的行；Agent 库的行
@@ -188,14 +188,14 @@ def test_deleting_the_project_removes_the_child_archive_and_grants(client):
     from backend import main
 
     project_id = "child-archive-delete"
-    _create_project(client, project_id)
+    _create_project(api_client, project_id)
     vault_root = Path(main.config["storage"]["notes_dir"]).resolve()
     store = StoryStateStore(vault_root, project_id=project_id)
     seeded = _seed_child_archive(store)
     agent_path = Path(store.agent_db_path)
     assert agent_path.is_file()
 
-    deleted = client.request(
+    deleted = api_client.request(
         "DELETE", f"/api/story/projects/{project_id}", json={"confirm": True}
     )
     assert deleted.status_code == 200, deleted.text

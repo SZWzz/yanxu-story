@@ -69,9 +69,9 @@ describe('StorySyncNotice', () => {
     expect(region.textContent).toContain('正文已保存');
     expect(region.textContent).toContain('同步待处理');
     expect(region.textContent).not.toContain('保存失败');
-    // The stable codes reach the author instead of staying a server-side field.
-    expect(region.textContent).toContain('duplicate_identity');
-    expect(region.textContent).toContain('cas_conflict');
+    expect(region.textContent).toContain('请选择要保留的条目');
+    expect(region.textContent).toContain('保存后文稿又有改动');
+    expect(region.textContent).not.toMatch(/duplicate_identity|cas_conflict|skipped|marker/);
   });
 
   it('offers only an open and a read-only requery — no pairing picker, no auto-repair', () => {
@@ -127,7 +127,7 @@ describe('StorySyncNotice', () => {
     fireEvent.click(screen.getByRole('button', { name: /重新查询/ }));
 
     expect(requery).toHaveBeenCalledWith('alpha', 'd1', 'op_1');
-    expect(await screen.findByText(/服务器回复：synced/)).toBeTruthy();
+    expect(await screen.findByText(/最新结果为已同步/)).toBeTruthy();
     // Read-only: the requery reports, it never repairs. Nothing was applied and nothing
     // was unfrozen behind the author's back.
     expect(useStorySyncNoticeStore.getState().notices[0].phase).toBe('held');
@@ -148,7 +148,7 @@ describe('StorySyncNotice', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /重新查询/ }));
 
-    expect(await screen.findByText(/本机已结算并解除同步冻结/)).toBeTruthy();
+    expect(await screen.findByText(/已恢复自动保存/)).toBeTruthy();
     expect(resolve).toHaveBeenCalledWith('d1');
   });
 
@@ -160,7 +160,7 @@ describe('StorySyncNotice', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /重新查询/ }));
 
-    expect(await screen.findByText(/本机仍未结算，不会自动写入/)).toBeTruthy();
+    expect(await screen.findByText(/仍无法核实，自动保存继续暂停/)).toBeTruthy();
   });
 
   it('tells the author when there is no persisted receipt to read back', async () => {
@@ -170,7 +170,7 @@ describe('StorySyncNotice', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /重新查询/ }));
 
-    expect(await screen.findByText(/没有已持久化的回执/)).toBeTruthy();
+    expect(await screen.findByText(/查不到这次同步的记录/)).toBeTruthy();
   });
 
   it('keeps one notice per project and document, and never leaks across projects', () => {
@@ -187,7 +187,7 @@ describe('StorySyncNotice', () => {
     other.unmount();
 
     renderNotice();
-    expect(screen.getByTestId('story-sync-notice').textContent).toContain('outcome_unknown');
+    expect(screen.getByTestId('story-sync-notice').textContent).toContain('上次同步的结果还不确定');
   });
 
   it('drops another project’s notices when the project changes', () => {

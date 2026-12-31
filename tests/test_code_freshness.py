@@ -126,3 +126,13 @@ def test_the_digest_ignores_mtime_only_changes(tmp_path):
     future = time.time() + 3600
     os.utime(target, (future, future))
     assert code_digest.source_digest(root) == first
+
+
+def test_a_pending_update_explains_how_to_keep_the_draft_safe(tmp_path, monkeypatch):
+    from backend import code_digest
+
+    (tmp_path / "app.py").write_text("VERSION = 2\n", encoding="utf-8")
+    monkeypatch.setattr(code_digest, "_STARTED_DIGEST", "old")
+    status = code_digest.describe_process_code(0, root=tmp_path)
+    assert status["stale"] is True
+    assert "先保存文稿，再重启写作服务" in status["detail"]

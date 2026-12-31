@@ -15,6 +15,7 @@ sidecar 读的是同一份（`backend/http/routers/licenses.py` 的 `/api/licens
 | `yanxu-story-frontend-third-party-notices.md` | 前端依赖与来源 | 精简摘要表（来源、版本与许可边界） |
 | `yanxu-story-backend-third-party-notices.md` | 后端依赖与离线浏览器库 | 精简摘要表（`requirements.txt` / `requirements-mcp.txt` / `vendor/`） |
 | `beautiful-ui-MIT.txt` | beautiful-ui | MIT 许可全文 |
+| [expert-skills-NOTICE.txt](expert-skills-NOTICE.txt) | 八位创作专家的内置技能 | 上游来源、改编范围、三份 MIT、Apache-2.0 与上游 NOTICE 原文 |
 | `frontend-bundled-licenses.txt` | 前端运行时闭包（自动生成） | 104 个运行时 npm 包完整许可原文 |
 | `backend-runtime-licenses.txt` | 后端直接运行时依赖（自动生成） | 18 个 Python 依赖完整许可原文 |
 

@@ -114,7 +114,7 @@ B 下：**174 passed, 6 failed in 34.01s**（vaultguard clean）。失败 node I
 | `tests/test_agent_durability.py::test_approval_decision_and_deferred_results_survive_restart` | 同上；approval 未持久化 |
 | `tests/test_agent_durability.py::test_retry_after_a_changed_provider_configuration_dials_the_current_one` | 同上；turn 记录为 `failed` 而非 `succeeded` |
 | `tests/test_agent_durability.py::test_checked_recovery_continuation_completes_as_a_separate_staged_artifact` | 同上 |
-| `tests/test_agent_durability.py::test_cancelled_partial_run_keeps_exact_candidate_bound_to_starting_source` | 同上（可见增量未先持久化，`agent_service.py:7251` 记录 `agent_failed` / `TypeError`） |
+| `tests/test_agent_durability.py::test_cancelled_partial_run_keeps_exact_candidate_bound_to_starting_source` | 同上（可见增量未先持久化，`agent_service_settlement.py#_settle_failed_run` 记录 `agent_failed` / `TypeError`） |
 
 **差异对照（关键证据）**：同样这 6 个 node ID 在源码 A 下（`PYTHONPATH=tests:packages/agent-harness/src`）
 
@@ -158,9 +158,9 @@ B 下：**103 passed in 14.29s**（vaultguard clean）。
 
 | 失败签名（对 23 个失败文件取 `--tb=line`） | 次数 | 归属 |
 | --- | --- | --- |
-| `TypeError: AgentLoopConfig.__init__() got an unexpected keyword argument 'project_context'`（`backend/agent_runtime/runner.py:2281`） | 18 次直接抛出 + 60 条 `agent_service.py:7251` `agent_failed` 日志 | **D1** |
+| `TypeError: AgentLoopConfig.__init__() got an unexpected keyword argument 'project_context'`（`backend/agent_runtime/runner.py:2281`） | 18 次直接抛出 + 60 条 `agent_service_settlement.py#_settle_failed_run` `agent_failed` 日志 | **D1** |
 | 回合失败后的下游断言（`status == 'failed'`、缺事件、缺审批行） | 33 | D1 下游 |
-| `Agent context compression failed … TypeError`（`backend/agent_service.py#context_projector`；基线当次记的是行号，改符号名以免漂移） | 9 | D1 下游（`context_projector` 走不到） |
+| `Agent context compression failed … TypeError`（`backend/agent_service_projection.py#_runtime_context_projector`；基线当次记的是行号，改符号名以免漂移） | 9 | D1 下游（`context_projector` 走不到） |
 | `TypeError: 'NoneType' object is not subscriptable`（已删除的历史文件 `tests/test_agent_tasks.py` 原第 259/319 行） | 5 | **未归因**，HA02 逐条查 |
 | 端点没收到请求 / `compression_failed` / `IndexError` / 正则不匹配 / 空列表断言 | 3/3/2/2/2 | **未归因**，HA02–HA03 逐条查 |
 | `sqlite3.OperationalError: disk I/O error` | 2 | 环境抖动，需复跑确认 |

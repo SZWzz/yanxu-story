@@ -770,6 +770,23 @@ def test_single_chat_custom_agent_runs_verifier_id_and_reports_results(tmp_path:
 # ---------------------------------------------------------------------------
 
 
+def test_custom_memory_always_uses_the_server_resolved_project_notes_root(tmp_path: Path) -> None:
+    from backend.agent_tool_contracts import AgentToolContext
+    from backend.agent_tool_memory import _custom_agent_env
+    from backend.story_state import StoryStateStore
+
+    current = tmp_path / "project"
+    previous = tmp_path / "old-project"
+    context = AgentToolContext(
+        project_id="alpha", session_id="session", turn_id="turn", run_id="run", attempt_id="attempt",
+        notes_root=current, store=StoryStateStore(tmp_path, project_id="alpha"),
+        context_snapshot={"_custom_agent_id": "editor", "_agent_env_root": str(previous)},
+    )
+    env = _custom_agent_env(context)
+    assert env.vault_root == current
+    assert not previous.exists()
+
+
 def test_memory_write_mode_read_only_ask_auto_and_isolation(tmp_path: Path) -> None:
     from backend.agent_tool_contracts import AgentToolContext
     from backend.agent_tool_outcomes import ToolDeferred, ToolRejected
@@ -886,7 +903,7 @@ def test_group_chat_memory_note_respects_memory_write_mode(
 
     ro_member = SimulationCastMember(actor_id=ro_agent["agent_id"], role_kind="analyst", name="只读员")
     ro_res = asyncio.run(sim_router._default_actor_invoker("proj-gm", ro_member)(ro_member, [{"role": "user", "content": "hi"}], {"room_mode": "group_chat"}))
-    assert any("read_only" in str(w) for w in ro_res["resource_warnings"])
+    assert "这个成员只能查看记忆，本次笔记没有保存。" in ro_res["resource_warnings"]
     assert not AgentEnvironment(vault, ro_agent["agent_id"]).list_facts()
 
     auto_member = SimulationCastMember(actor_id=auto_agent["agent_id"], role_kind="analyst", name="自记员")

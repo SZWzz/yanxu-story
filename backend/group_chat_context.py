@@ -29,6 +29,7 @@ TOOL_SHORT_LABELS: dict[str, str] = {
     "read_story_entities": "故事资料",
     "read_blueprint": "蓝图",
     "check_continuity": "连续性",
+    "blind_reader_review": "盲读审稿",
     "blackboard_post": "黑板",
     "propose_story_changes": "资料提案",
     "propose_blueprint_changes": "蓝图提案",

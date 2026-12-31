@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
@@ -8,7 +8,9 @@ import {
   continuitySourceKindLabel,
   continuityStatusLabel,
 } from '../../lib/authorLabels';
-import { fetchChapterSettlement, proposeCanonFromSettlement } from './services';
+import { fetchChapterSettlement } from './services';
+import { SettlementProposal } from './SettlementProposal';
+import { useChapterWorkflowChanges } from '../../state/chapterWorkflowChanges';
 import type {
   BlueprintContinuity,
   BlueprintContinuityEntryState,
@@ -23,36 +25,6 @@ const TRANSITION_OPTIONS = Object.entries(CONTINUITY_TRANSITION_MODE_LABELS).map
   id,
   label,
 }));
-
-const PROPOSAL_STATUS_LABELS: Record<string, string> = {
-  pending: '待作者采用',
-  proposed: '待作者采用',
-  committed: '已采用并写入正典',
-  adopted: '已采用',
-  rejected: '已驳回',
-  superseded: '已被取代',
-};
-
-const UNMATCHED_ITEM_KIND_LABELS: Record<string, string> = {
-  new_fact: '新事实',
-  resolved_thread: '已收束线索',
-};
-
-type UnmatchedSettlementItem = {
-  kind: string;
-  text: string;
-  reason?: string;
-  message?: string;
-};
-
-function proposalStatusLabel(status?: string | null): string {
-  if (!status) return '待作者采用';
-  return PROPOSAL_STATUS_LABELS[status] ?? status;
-}
-
-function unmatchedItemKindLabel(kind: string): string {
-  return UNMATCHED_ITEM_KIND_LABELS[kind] ?? kind;
-}
 
 function linesToList(value: string): string[] {
   return value
@@ -102,37 +74,10 @@ export function ChapterContinuitySection({
   const exit: BlueprintContinuityExitState = continuity.exit_state ?? {};
   const stale = isStaleContinuityStatus(continuityStatus);
   const [effectiveSettlement, setEffectiveSettlement] = useState<ChapterSettlementRecord | null>(null);
-  const [proposalBusy, setProposalBusy] = useState(false);
-  const [proposalNotice, setProposalNotice] = useState<string | null>(null);
-  const [proposalError, setProposalError] = useState<string | null>(null);
-  const [proposalLink, setProposalLink] = useState<string | null>(null);
-  const [unmatchedItems, setUnmatchedItems] = useState<UnmatchedSettlementItem[]>([]);
-  const scopeKey = `${projectId ?? ''}:${chapterId ?? ''}`;
-  const scopeKeyRef = useRef(scopeKey);
-  const mountedRef = useRef(true);
-
+  const [version, notify] = useChapterWorkflowChanges(projectId ?? '', 'settlement', chapterId);
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    scopeKeyRef.current = scopeKey;
     setEffectiveSettlement(null);
-    setProposalBusy(false);
-    setProposalNotice(null);
-    setProposalError(null);
-    setProposalLink(null);
-    setUnmatchedItems([]);
-  }, [projectId, chapterId, scopeKey]);
-
-  useEffect(() => {
-    if (!projectId || !chapterId || typeof fetchChapterSettlement !== 'function') {
-      setEffectiveSettlement(null);
-      return;
-    }
+    if (!projectId || !chapterId || typeof fetchChapterSettlement !== 'function') return;
     const controller = new AbortController();
     let active = true;
     void fetchChapterSettlement(projectId, chapterId, controller.signal)
@@ -147,49 +92,7 @@ export function ChapterContinuitySection({
       active = false;
       controller.abort();
     };
-  }, [projectId, chapterId, refreshToken]);
-
-  const settlementStale = effectiveSettlement?.freshness?.state === 'stale';
-  const settlementHasUpdates = Boolean(
-    (effectiveSettlement?.payload?.new_facts?.length ?? 0)
-    || (effectiveSettlement?.payload?.resolved_threads?.length ?? 0),
-  );
-
-  const proposeCanon = async () => {
-    if (!projectId || !chapterId || proposalBusy) return;
-    const targetScope = scopeKey;
-    setProposalBusy(true);
-    setProposalError(null);
-    setProposalNotice(null);
-    setProposalLink(null);
-    setUnmatchedItems([]);
-    const result = await proposeCanonFromSettlement(projectId, chapterId);
-    if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
-    setProposalBusy(false);
-    if (result.kind === 'ok') {
-      const nextUnmatched = Array.isArray(result.unmatched_items) ? result.unmatched_items : [];
-      setUnmatchedItems(nextUnmatched);
-      if (result.proposal) {
-        const nextLink = result.link
-          ?? (result.proposal.proposal_id
-            ? `yanxu://version/proposals?proposal=${encodeURIComponent(result.proposal.proposal_id)}`
-            : null);
-        setProposalLink(nextLink);
-        setProposalNotice(
-          `已生成待审正典同步提案（${proposalStatusLabel(result.proposal.status)}）。正典尚未修改。`,
-        );
-      } else {
-        setProposalLink(null);
-        setProposalNotice(result.message ?? '未找到可直接映射的正典变更项，请根据未匹配清单手动核对。');
-      }
-      return;
-    }
-    if (result.kind === 'unauthorized') {
-      setProposalError('登录状态已失效，无法生成正典同步提案。');
-      return;
-    }
-    setProposalError(result.message || '正典同步提案生成失败。');
-  };
+  }, [projectId, chapterId, refreshToken, version]);
 
   const updateContinuity = (patch: Partial<BlueprintContinuity>) => {
     const merged: BlueprintContinuity = {
@@ -273,7 +176,7 @@ export function ChapterContinuitySection({
             disabled={disabled}
             onClick={syncFromPredecessor}
           >
-            同步上一章出口到入场
+            沿用上一章结尾
           </Button>
         ) : null}
       </div>
@@ -288,81 +191,17 @@ export function ChapterContinuitySection({
         </div>
       ) : null}
 
-      {projectId && chapterId ? (
-        <div className="grid gap-2 rounded-control border border-line bg-surface p-2.5">
-          {settlementStale ? (
-            <p role="status" data-testid="canon-sync-stale-guidance" className="text-meta text-orange">
-              正文已改动，先重跑结算再同步。
-            </p>
-          ) : (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-meta text-ink-2">
-                {effectiveSettlement
-                  ? settlementHasUpdates
-                    ? '本章有效结算包含可同步的新事实或已解决线索。'
-                    : '本章有效结算暂无可同步的正典更新项。'
-                  : '本章暂无有效结算。'}
-              </p>
-              {effectiveSettlement && settlementHasUpdates ? (
-                <Button
-                  size="xs"
-                  variant="secondary"
-                  disabled={disabled || proposalBusy}
-                  onClick={() => { void proposeCanon(); }}
-                >
-                  {proposalBusy ? '正在整理提案…' : '生成正典同步提案'}
-                </Button>
-              ) : null}
-            </div>
-          )}
-          {proposalNotice ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <p role="status" data-testid="canon-sync-notice" className="text-meta text-green">
-                {proposalNotice}
-              </p>
-              {proposalLink && onOpenProposalLink ? (
-                <Button
-                  size="xs"
-                  variant="secondary"
-                  data-testid="canon-sync-proposal-link"
-                  onClick={() => onOpenProposalLink(proposalLink)}
-                >
-                  前往待审提案
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
-          {unmatchedItems.length > 0 ? (
-            <details
-              open={proposalLink === null || undefined}
-              data-testid="canon-sync-unmatched-list"
-              className="rounded-control border border-orange/30 bg-inset px-2.5 py-2 text-meta"
-            >
-              <summary className="cursor-pointer font-medium text-orange">
-                未匹配项（{unmatchedItems.length} 项）
-              </summary>
-              <ul className="mt-2 grid gap-1 text-ink-2">
-                {unmatchedItems.map((item, idx) => (
-                  <li key={`${item.kind}:${item.text}:${idx}`} className="flex flex-wrap items-baseline gap-2">
-                    <span className="rounded-chip border border-line bg-surface px-1.5 py-0.5 text-meta text-ink-2">
-                      {unmatchedItemKindLabel(item.kind)}
-                    </span>
-                    <span className="text-ink">{item.text}</span>
-                    {item.message || item.reason ? (
-                      <span className="text-ink-3">（{item.message || item.reason}）</span>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          ) : null}
-          {proposalError ? (
-            <p role="alert" data-testid="canon-sync-error" className="text-meta text-orange">
-              {proposalError}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
+      {projectId && chapterId && (
+        <SettlementProposal
+          key={JSON.stringify([projectId, chapterId, effectiveSettlement?.id])}
+          projectId={projectId}
+          chapterId={chapterId}
+          record={effectiveSettlement}
+          onStaged={() => notify('proposal')}
+          disabled={disabled}
+          onOpenProposalLink={onOpenProposalLink}
+        />
+      )}
 
       {!stale && continuityStatus?.warnings?.length ? (
         <ul className="grid gap-1 rounded-control border border-line bg-surface px-3 py-2 text-meta text-ink-2">
@@ -374,7 +213,7 @@ export function ChapterContinuitySection({
 
       {predecessorHandoff?.available && predecessorHandoff.exit_state ? (
         <p className="text-meta text-ink-2">
-          上游来源：{predecessorHandoff.chapter_title || '上一章'}（
+          承接自{predecessorHandoff.chapter_title || '上一章'}（
           {continuitySourceKindLabel(predecessorHandoff.source_kind)}）
           {predecessorHandoff.exit_state.time_anchor ? ` · 时间：${predecessorHandoff.exit_state.time_anchor}` : ''}
           {predecessorHandoff.exit_state.location ? ` · 地点：${predecessorHandoff.exit_state.location}` : ''}
@@ -400,24 +239,24 @@ export function ChapterContinuitySection({
       </div>
 
       <div className="grid gap-2 rounded-control border border-line bg-surface p-2">
-        <h5 className="text-meta font-medium text-ink-2">入场状态（开篇约束）</h5>
+        <h5 className="text-meta font-medium text-ink-2">章首情况</h5>
         <div className="grid gap-2 sm:grid-cols-3">
           <ProjectTextField
-            label="入场时间锚"
+            label="章首时间"
             value={entry.time_anchor ?? ''}
             disabled={disabled}
             placeholder="例如：雨夜三更"
             onChange={(value) => updateContinuity({ entry_state: { ...entry, time_anchor: value } })}
           />
           <ProjectTextField
-            label="入场地点"
+            label="章首地点"
             value={entry.location ?? ''}
             disabled={disabled}
             placeholder="例如：渡口茶棚"
             onChange={(value) => updateContinuity({ entry_state: { ...entry, location: value } })}
           />
           <ProjectTextField
-            label="入场情绪与关系"
+            label="章首情绪与关系"
             value={entry.emotional_state ?? ''}
             disabled={disabled}
             placeholder="例如：戒备未消"
@@ -426,7 +265,7 @@ export function ChapterContinuitySection({
         </div>
         <div className="grid gap-2 sm:grid-cols-2">
           <ProjectTextAreaField
-            label="入场视角已知（每行一条）"
+            label="章首视角人物知道的事（每行一条）"
             value={listToLines(entry.pov_knowledge)}
             rows={2}
             disabled={disabled}
@@ -447,24 +286,24 @@ export function ChapterContinuitySection({
       </div>
 
       <div className="grid gap-2 rounded-control border border-line bg-surface p-2">
-        <h5 className="text-meta font-medium text-ink-2">计划出口状态与章末钩子</h5>
+        <h5 className="text-meta font-medium text-ink-2">预计章末情况与悬念</h5>
         <div className="grid gap-2 sm:grid-cols-3">
           <ProjectTextField
-            label="出口时间锚"
+            label="章末时间"
             value={exit.time_anchor ?? ''}
             disabled={disabled}
             placeholder="例如：破晓前"
             onChange={(value) => updateContinuity({ exit_state: { ...exit, time_anchor: value } })}
           />
           <ProjectTextField
-            label="出口地点"
+            label="章末地点"
             value={exit.location ?? ''}
             disabled={disabled}
             placeholder="例如：城南码头"
             onChange={(value) => updateContinuity({ exit_state: { ...exit, location: value } })}
           />
           <ProjectTextField
-            label="出口情绪与关系"
+            label="章末情绪与关系"
             value={exit.emotional_state ?? ''}
             disabled={disabled}
             placeholder="例如：决意追查"
@@ -480,7 +319,7 @@ export function ChapterContinuitySection({
         />
         <div className="grid gap-2 sm:grid-cols-2">
           <ProjectTextAreaField
-            label="出口视角新增已知（每行一条）"
+            label="章末视角人物新得知的事（每行一条）"
             value={listToLines(exit.pov_knowledge)}
             rows={2}
             disabled={disabled}

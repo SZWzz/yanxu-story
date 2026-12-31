@@ -77,7 +77,7 @@ test('首次初始化三步独立于首页，浅深色三宽度，真实创建�
   await expect(page.getByRole('heading', { name: '可以从这里开始' })).toBeVisible();
   await expect(page.getByRole('region', { name: '作品起步指南' })).toHaveCount(0);
   await expect(page.getByText('已有内容？使用创作工具', { exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: '启动工作流：按蓝图写章节', exact: true }).click();
+  await page.getByRole('button', { name: '开始写作任务：按蓝图写章节', exact: true }).click();
   await expect(dialog).toBeVisible();
   expect((await (await api.get('/api/story/projects')).json()).projects).toHaveLength(0);
 
@@ -93,7 +93,7 @@ test('首次初始化三步独立于首页，浅深色三宽度，真实创建�
     await page.screenshot({ path: info.outputPath(`setup-workspace-${theme}-${width}.png`), animations: 'disabled' });
     await dialog.getByRole('button', { name: '使用此位置' }).click();
     await expect(dialog.getByLabel('作品名称', { exact: true })).toBeVisible();
-    await expect(dialog.getByLabel('项目 ID', { exact: true })).toHaveCount(0);
+    await expect(dialog.getByLabel('项目编号', { exact: true })).toHaveCount(0);
     await expect(dialog.getByRole('button', { name: /^(创建作品|保存名称)并继续$/ })).toBeInViewport();
     await page.screenshot({ path: info.outputPath(`setup-project-${theme}-${width}.png`), animations: 'disabled' });
     await dialog.getByRole('button', { name: '上一步' }).click();

@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../lib/authorLabels';
 export interface ChapterSummaryProposal {
   chapterId: string;
   revisionId: string | null;
@@ -52,7 +53,7 @@ export async function proposeChapterSummary(
     payload = null;
   }
   if (!response.ok) {
-    const parsed = parseErrorPayload(payload, `起草失败（HTTP ${response.status}）`);
+    const parsed = parseErrorPayload(payload, `起草失败（${authorErrorDetail(`http_${response.status}`)}）`);
     return { kind: 'failed', ...parsed };
   }
   const body = (payload ?? {}) as Record<string, unknown>;
@@ -128,7 +129,7 @@ export async function proposeChapterSummariesBatch(
     payload = null;
   }
   if (!response.ok) {
-    const parsed = parseErrorPayload(payload, `批量起草失败（HTTP ${response.status}）`);
+    const parsed = parseErrorPayload(payload, `批量起草失败（${authorErrorDetail(`http_${response.status}`)}）`);
     return { kind: 'failed', ...parsed };
   }
   const data = (payload ?? {}) as Record<string, unknown>;
@@ -193,7 +194,7 @@ export async function saveChapterSummary(
     payload = null;
   }
   if (!response.ok) {
-    const parsed = parseErrorPayload(payload, `保存失败（HTTP ${response.status}）`);
+    const parsed = parseErrorPayload(payload, `保存失败（${authorErrorDetail(`http_${response.status}`)}）`);
     return { kind: 'failed', ...parsed };
   }
   const data = (payload ?? {}) as Record<string, unknown>;

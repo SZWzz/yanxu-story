@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "6de12e05e5511e41786bac21144df5e48ee12382d377f859970b6d9c0e4f9ba4",
+  "category": "story-review",
+  "category_description": "连贯性、事实一致性、逻辑、校对与文稿质量审阅",
+  "when_to_use": [
+    "线索如何埋设、误导和回收"
+  ],
+  "avoid_when": [
+    "只想听读者的第一反应"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "4877a141d8aa6e9d278aa1d3182dfa333062e5752df823624950dcf379d51c58",
+  "category": "story-planning",
+  "category_description": "章节蓝图、剧情结构、目标与推进计划",
+  "when_to_use": [
+    "改动一个选择，推演后果与汇合"
+  ],
+  "avoid_when": [
+    "直接建图、采用或改动路线"
+  ]
+}

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { StoryEntityRow } from '../../../services/story';
@@ -76,6 +76,22 @@ afterEach(() => {
 });
 
 describe('MaterialTemplatePreview（AM18）', () => {
+  it('刷新令牌触发重读，迟到的空目录不能清掉新模板', async () => {
+    stubHappyPath();
+    let finish!: () => void;
+    vi.mocked(fetchMaterialTemplates).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ kind: 'ok', value: [] });
+    }));
+    const { rerender, onApplied } = renderSection();
+    rerender(<MaterialTemplatePreview
+      projectId="alpha" entity={ENTITY} typeKey="builtin:place" onApplied={onApplied} refreshToken={1}
+    />);
+    await screen.findByTestId('material-template-preview');
+    await act(async () => finish());
+    expect(fetchMaterialTemplates).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId('material-template-preview')).toBeTruthy();
+  });
+
   it('没有模板就整块不画', async () => {
     vi.mocked(fetchMaterialTemplates).mockResolvedValue({ kind: 'ok', value: [] });
     vi.mocked(fetchMaterialFields).mockResolvedValue({ kind: 'ok', value: [] });

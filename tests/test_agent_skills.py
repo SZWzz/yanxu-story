@@ -976,3 +976,21 @@ def test_http_settings_skill_install_routes(monkeypatch, tmp_path):
     assert preview.json()["skill_name"] == "archive-skill"
     assert applied.json()["status"] == "installed"
     assert (tmp_path / ".storyide" / "skills" / "archive-skill" / "SKILL.md").is_file()
+
+
+def test_chapter_planning_loads_only_its_own_workflow_skills(tmp_path):
+    context = _context(tmp_path)
+    context.context_snapshot.update(workflow="continue_chapter", _plot_phase="plan",
+                                     _team_collaboration_enabled=True)
+    prompt = instructions_for(context, base="base instructions")
+    assert "must load before substantive work): story-plan, story-plot" in prompt
+    assert "offloading chapter draft segments" not in prompt
+    assert "After create_story_narrative_run is authorized" not in prompt
+
+
+def test_creation_guidance_includes_plot_review_before_writing():
+    from backend.story_creation_guidance import creation_guidance_instructions
+
+    prompt = creation_guidance_instructions({"_creation_guidance": {"control": {"status": "active"}}})
+    assert "story-plot" in prompt
+    assert "确认走向并起草" in prompt

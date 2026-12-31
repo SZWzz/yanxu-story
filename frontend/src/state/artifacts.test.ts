@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { artifactsForTurn, useArtifactsStore } from './artifacts';
+import { useChapterReadVersions } from './chapterReadVersions';
+import { useDocumentsStore } from './documents';
 import {
   applyArtifact,
   fetchArtifact,
@@ -61,6 +63,8 @@ const page = (artifacts: AgentArtifactRow[], nextCursor: string | null = null, h
 beforeEach(() => {
   vi.clearAllMocks();
   useArtifactsStore.getState().reset();
+  useChapterReadVersions.getState().reset();
+  useDocumentsStore.getState().reset();
   vi.mocked(fetchArtifactPage).mockResolvedValue(page([row()]));
   vi.mocked(fetchArtifact).mockResolvedValue({ kind: 'ok', artifact: row({ content: '夜色压下来。' }) });
   vi.mocked(readDocument).mockResolvedValue({
@@ -125,6 +129,17 @@ describe('artifact store', () => {
     expect(useArtifactsStore.getState().notice).toBeNull();
   });
 
+  it.each([
+    ['nothing_to_change', ''],
+    ['invalid_patch', 'nothing to change'],
+  ])('explains an unchanged revision in Chinese (%s)', async (code, message) => {
+    const store = useArtifactsStore.getState();
+    await store.load('alpha', 's1');
+    vi.mocked(reviseArtifact).mockResolvedValueOnce({ kind: 'invalid', code, message });
+    await store.revise('alpha', 's1', 'a1', { expectedArtifactVersion: 1, title: '第一章结尾' });
+    expect(useArtifactsStore.getState().notice).toContain('没有改动');
+  });
+
   it('re-reads the page when the version it held was stale', async () => {
     await useArtifactsStore.getState().load('alpha', 's1');
     vi.mocked(reviseArtifact).mockResolvedValueOnce({ kind: 'conflict' });
@@ -183,6 +198,51 @@ describe('artifact store', () => {
     expect(useArtifactsStore.getState().projectId).toBeNull();
   });
 
+  it.each([
+    ['dirty', '未保存的修改'],
+    ['unknown', '保存结果尚未确认'],
+  ])('checks for %s editor changes at confirmation, after reading the target', async (state, message) => {
+    const store = useArtifactsStore.getState();
+    await store.load('alpha', 's1');
+    await store.readTarget('alpha', 's1', 'a1');
+    const docs = useDocumentsStore.getState();
+    docs.openDocument({ documentId: 'doc-1', path: 'drafts/ch1.md', content: '原正文', fingerprint: 'fp-new' });
+    if (state === 'dirty') docs.updateDraft('doc-1', '本地正文');
+    else docs.setSaveState('doc-1', { phase: 'unknown' });
+    vi.mocked(applyArtifact).mockResolvedValue({ kind: 'ok', status: 'applied' });
+
+    await store.apply('alpha', 's1', 'a1', { artifactVersion: 1, targetVersion: 'fp-new' });
+    expect(applyArtifact).not.toHaveBeenCalled();
+    expect(useArtifactsStore.getState().notice).toContain(message);
+    expect(useArtifactsStore.getState().pendingApply).toEqual({});
+  });
+
+  it('invalidates only the written chapter and only after confirmed application', async () => {
+    const store = useArtifactsStore.getState();
+    vi.mocked(fetchArtifactPage).mockResolvedValueOnce(page([row({ target_chapter_id: 'ch1' })]));
+    await store.load('alpha', 's1');
+    const { epochFor } = useChapterReadVersions.getState();
+    const args = { artifactVersion: 1, targetVersion: 'fp-new' };
+    vi.mocked(applyArtifact).mockResolvedValueOnce({ kind: 'ok', status: 'outcome_unknown' });
+    await store.apply('alpha', 's1', 'a1', args);
+    expect(epochFor({ projectId: 'alpha', chapterId: 'ch1' })).toBe(0);
+    vi.mocked(applyArtifact).mockResolvedValueOnce({
+      kind: 'ok', status: 'applied', artifact: row({ status: 'applied', target_chapter_id: 'ch1' }),
+    });
+    await store.apply('alpha', 's1', 'a1', args);
+    expect(epochFor({ projectId: 'alpha', chapterId: 'ch1' })).toBe(1);
+    expect(epochFor({ projectId: 'beta', chapterId: 'ch1' })).toBe(0);
+  });
+
+  it('非章节写入回执不能按智能体原目标刷新章节', async () => {
+    const store = useArtifactsStore.getState();
+    await store.load('alpha', 's1');
+    vi.mocked(applyArtifact).mockResolvedValueOnce({ kind: 'ok', status: 'applied',
+      artifact: row({ status: 'applied', target_chapter_id: 'ch1', applied_result: { chapter_id: null } }) });
+    await store.apply('alpha', 's1', 'a1', { artifactVersion: 1, targetVersion: 'fp-new' });
+    expect(useChapterReadVersions.getState().epochFor({ projectId: 'alpha', chapterId: 'ch1' })).toBe(0);
+  });
+
   it('applies with one request id and reuses it when the answer was lost', async () => {
     vi.mocked(applyArtifact).mockResolvedValue({ kind: 'failed', detail: 'network' });
     const first = await useArtifactsStore.getState().apply('alpha', 's1', 'a1', {
@@ -190,6 +250,7 @@ describe('artifact store', () => {
       targetVersion: 'fp-1',
     });
     expect(first).toBe('failed');
+    expect(useArtifactsStore.getState().notice).toContain('请先核对文稿');
     const requestId = vi.mocked(applyArtifact).mock.calls[0][3].requestId;
     expect(requestId).toMatch(/[0-9a-f-]{8,}/);
 
@@ -260,7 +321,7 @@ describe('artifact store', () => {
         targetVersion: 'fp-1',
       }),
     ).toBe('bad-placement');
-    expect(useArtifactsStore.getState().notice).toContain('认不出可写入的落点');
+    expect(useArtifactsStore.getState().notice).toContain('找不到原先引用的段落');
 
     // A refusal the server already answered must not be re-sent under the old id: the
     // next attempt is a fresh intent, so it mints a fresh operation id.
@@ -287,7 +348,7 @@ describe('artifact store', () => {
       }),
     ).toBe('outcome-unknown');
     expect(useArtifactsStore.getState().rows[0].status).toBe('staged');
-    expect(useArtifactsStore.getState().notice).toContain('未确认');
+    expect(useArtifactsStore.getState().notice).toContain('还不能确定修改是否已保存');
   });
 
   it('re-reads the page when the version it held was superseded by a revision', async () => {
@@ -374,6 +435,104 @@ describe('artifact store', () => {
     expect(useArtifactsStore.getState().targets.a1).toBeUndefined();
   });
 
+  it.each(['clean', 'editing', 'advanced'])('写入回执主动同步已开的本章，并保留迟到前的新编辑 %s', async mode => {
+    const docs = useDocumentsStore.getState();
+    docs.openDocument({ projectId: 'alpha', documentId: 'doc-1', path: 'drafts/ch1.md', content: '底稿', fingerprint: 'fp-1' });
+    const store = useArtifactsStore.getState();
+    await store.load('alpha', 's1');
+    vi.mocked(applyArtifact).mockResolvedValueOnce({
+      kind: 'ok', status: 'applied', artifact: row({ status: 'applied', target_chapter_id: 'ch1' }),
+    });
+    vi.mocked(readDocument).mockImplementationOnce(async () => {
+      if (mode === 'editing') docs.updateDraft('doc-1', '手写');
+      if (mode === 'advanced') docs.applyServerVersion('doc-1', '新版本', 'fp-3');
+      return { kind: 'ok', path: 'drafts/ch1.md', fingerprint: 'fp-2', content: '确认的正文', truncated: false };
+    });
+    await store.apply('alpha', 's1', 'a1', { artifactVersion: 1, targetVersion: 'fp-1' });
+    expect(readDocument).toHaveBeenCalledWith('alpha', 'doc-1');
+    expect(useDocumentsStore.getDraft('doc-1')?.draft).toBe(mode === 'editing' ? '手写' : mode === 'advanced' ? '新版本' : '确认的正文');
+    expect(!!useDocumentsStore.getState().conflictsById['doc-1']).toBe(mode === 'editing');
+  });
+
+  it('切到第三章会话后，第二章迟到的写入回执更新原稿与章节，不换掉当前草稿', async () => {
+    const store = useArtifactsStore.getState();
+    await store.load('alpha', 's1');
+    useDocumentsStore.getState().openDocument({
+      projectId: 'alpha', documentId: 'doc-1', path: 'drafts/ch1.md', content: '底稿', fingerprint: 'fp-1',
+    });
+    const nextRow = row({ session_id: 's2', artifact_id: 'a2', target_chapter_id: 'three' });
+    vi.mocked(fetchArtifactPage).mockResolvedValueOnce(page([nextRow]));
+    vi.mocked(applyArtifact).mockImplementationOnce(async () => {
+      await store.load('alpha', 's2');
+      return { kind: 'ok', status: 'applied', artifact: row({
+        status: 'applied', target_chapter_id: 'two', applied_result: { chapter_id: 'two' },
+      }) };
+    });
+    await store.apply('alpha', 's1', 'a1', { artifactVersion: 1 });
+    expect(useArtifactsStore.getState().rows).toEqual([nextRow]);
+    expect(useDocumentsStore.getDraft('doc-1')?.draft).toBe('原正文');
+    expect(useChapterReadVersions.getState().epochFor({ projectId: 'alpha', chapterId: 'two' })).toBe(1);
+    expect(useChapterReadVersions.getState().epochFor({ projectId: 'alpha', chapterId: 'three' })).toBe(0);
+  });
+
+  it.each(['compare', 'apply'])('重查已写入的成果同步审阅卡与章节，并清理旧预览和未决操作 %s', async mode => {
+    const store = useArtifactsStore.getState();
+    await store.load('alpha', 's1');
+    vi.mocked(previewArtifactApply).mockResolvedValueOnce({
+      kind: 'ok', status: 'ready', targetVersion: 'fp-new', placement: 'append', writtenText: '原正文追加',
+    });
+    await store.compare('alpha', 's1', 'a1');
+    vi.mocked(applyArtifact).mockResolvedValueOnce({ kind: 'failed', detail: 'network' });
+    await store.apply('alpha', 's1', 'a1', { artifactVersion: 1, targetVersion: 'fp-new' });
+    const applied = row({ status: 'applied', applied_result: { chapter_id: 'two' } });
+    if (mode === 'compare') {
+      vi.mocked(fetchArtifact).mockResolvedValueOnce({ kind: 'ok', artifact: applied });
+      vi.mocked(previewArtifactApply).mockResolvedValueOnce({ kind: 'ok', status: 'already_applied', detail: '已应用' });
+      await store.compare('alpha', 's1', 'a1', { refresh: true });
+      expect(applyArtifact).toHaveBeenCalledTimes(1);
+    } else {
+      vi.mocked(applyArtifact).mockResolvedValueOnce({ kind: 'ok', status: 'already_applied', artifact: applied });
+      expect(await store.apply('alpha', 's1', 'a1', { artifactVersion: 1 })).toBe('already-applied');
+    }
+    expect(useArtifactsStore.getState()).toMatchObject({ rows: [applied], pendingApply: {}, previews: {} });
+    expect(useArtifactsStore.getState().previews.a1).toBeUndefined();
+    expect(useArtifactsStore.getState().pendingApply.a1).toBeUndefined();
+    expect(useChapterReadVersions.getState().epochFor({ projectId: 'alpha', chapterId: 'two' })).toBe(1);
+  });
+
+  it('先收到已写入通知，加载中的旧列表不能把成果退回待审阅', async () => {
+    const store = useArtifactsStore.getState();
+    vi.mocked(fetchArtifact).mockResolvedValueOnce({ kind: 'ok', artifact: row({
+      status: 'applied', applied_result: { chapter_id: 'two' },
+    }) });
+    vi.mocked(fetchArtifactPage).mockImplementationOnce(async () => {
+      store.noteArtifactEvent('s1', 'artifact_applied', 'a1');
+      await Promise.resolve();
+      return page([row()]);
+    });
+    await store.load('alpha', 's1');
+    expect(useArtifactsStore.getState().rows.map(item => item.status)).toEqual(['applied']);
+    expect(useChapterReadVersions.getState().epochFor({ projectId: 'alpha', chapterId: 'two' })).toBe(1);
+  });
+
+  it('先收到已写入通知，丢失的 HTTP 回执不会把卡片改回未确认', async () => {
+    const store = useArtifactsStore.getState();
+    await store.load('alpha', 's1');
+    vi.mocked(fetchArtifact).mockResolvedValueOnce({ kind: 'ok', artifact: row({
+      status: 'applied', applied_result: { chapter_id: 'two' },
+    }) });
+    vi.mocked(applyArtifact).mockImplementationOnce(async () => {
+      store.noteArtifactEvent('s1', 'artifact_applied', 'a1');
+      await Promise.resolve();
+      return { kind: 'failed', detail: 'network' };
+    });
+    await store.apply('alpha', 's1', 'a1', { artifactVersion: 1 });
+    expect(useArtifactsStore.getState().rows[0].status).toBe('applied');
+    expect(useArtifactsStore.getState().notice).toBeNull();
+    expect(useArtifactsStore.getState().pendingApply.a1).toBeUndefined();
+    expect(useChapterReadVersions.getState().epochFor({ projectId: 'alpha', chapterId: 'two' })).toBe(1);
+  });
+
   it('does not write an apply answer that arrives after the author left', async () => {
     await useArtifactsStore.getState().load('alpha', 's1');
     let release: (value: { kind: 'ok'; status: 'applied'; artifact: AgentArtifactRow }) => void = () => {};
@@ -423,6 +582,90 @@ describe('artifact store', () => {
       placement: 'splice',
       writtenText: '第一章的开头。\n重写后的段落。',
     });
+  });
+
+  it('carries a server-proven replacement hash from preview through explicit confirmation', async () => {
+    const store = useArtifactsStore.getState();
+    await store.load('alpha', 's1');
+    vi.mocked(previewArtifactApply).mockResolvedValueOnce({
+      kind: 'ok', status: 'ready', placement: 'replace', targetVersion: 'fp-new',
+      writtenText: '整章重写', replacementHash: 'replacement-hash', reviewContent: '整章重写',
+    });
+    await store.compare('alpha', 's1', 'a1');
+    const preview = useArtifactsStore.getState().previews.a1;
+    expect(preview).toMatchObject({ replacementHash: 'replacement-hash', reviewContent: '整章重写' });
+    if (preview.kind !== 'ready') throw new Error('Missing ready preview');
+    expect(applyArtifact).not.toHaveBeenCalled();
+    vi.mocked(applyArtifact).mockResolvedValueOnce({ kind: 'ok', status: 'applied' });
+    await store.apply('alpha', 's1', 'a1', {
+      artifactVersion: 1, targetVersion: preview.targetVersion, replacementHash: preview.replacementHash,
+    });
+    expect(applyArtifact).toHaveBeenCalledWith('alpha', 's1', 'a1', expect.objectContaining({
+      artifactVersion: 1, targetVersion: 'fp-new', replacementHash: 'replacement-hash',
+    }));
+    expect(vi.mocked(applyArtifact).mock.calls[0][3]).not.toHaveProperty('reviewContent');
+  });
+
+  it('drops a pending target read after the author rebinds a revision to a different document', async () => {
+    const store = useArtifactsStore.getState();
+    await store.load('alpha', 's1');
+    let release = () => {};
+    vi.mocked(readDocument).mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({
+        kind: 'ok', path: 'old.md', content: '旧稿', fingerprint: 'fp-old', truncated: false,
+      });
+    }));
+    const old = store.compare('alpha', 's1', 'a1');
+    vi.mocked(reviseArtifact).mockResolvedValueOnce({
+      kind: 'ok', artifact: row({ artifact_version: 2, target_document_id: 'doc-2' }),
+    });
+    await store.revise('alpha', 's1', 'a1', { expectedArtifactVersion: 1, targetDocumentId: 'doc-2' });
+    vi.mocked(previewArtifactApply).mockResolvedValue({ kind: 'ok', status: 'stale', detail: '旧文稿' });
+    release();
+    expect(await old).toBe('failed');
+    expect(useArtifactsStore.getState().targets.a1).toBeUndefined();
+    expect(previewArtifactApply).not.toHaveBeenCalled();
+  });
+
+  it('drops a late preview after a revision, preserving the new preview', async () => {
+    const store = useArtifactsStore.getState();
+    await store.load('alpha', 's1');
+    const preview = { kind: 'ok', status: 'ready', placement: 'replace', targetVersion: 'fp-new' } as const;
+    let release = () => {};
+    vi.mocked(previewArtifactApply)
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        release = () => resolve({ ...preview, writtenText: '旧稿' });
+      }))
+      .mockResolvedValueOnce({ ...preview, writtenText: '新稿' });
+    const old = store.compare('alpha', 's1', 'a1');
+    await vi.waitFor(() => expect(previewArtifactApply).toHaveBeenCalledTimes(1));
+    vi.mocked(reviseArtifact).mockResolvedValueOnce({
+      kind: 'ok', artifact: row({ artifact_version: 2, content: '新稿' }),
+    });
+    await store.revise('alpha', 's1', 'a1', { expectedArtifactVersion: 1, content: '新稿' });
+    await store.compare('alpha', 's1', 'a1');
+    release();
+    expect(await old).toBe('failed');
+    expect(useArtifactsStore.getState().previews.a1).toMatchObject({ writtenText: '新稿' });
+  });
+
+  it('does not start an old session comparison against a cached target of another project', async () => {
+    const store = useArtifactsStore.getState();
+    vi.mocked(fetchArtifactPage).mockResolvedValueOnce(page([row({ project_id: 'beta', session_id: 's2' })]));
+    await store.load('beta', 's2');
+    await store.readTarget('beta', 's2', 'a1');
+    vi.mocked(previewArtifactApply).mockResolvedValue({ kind: 'ok', status: 'stale', detail: '旧会话' });
+    expect(await store.compare('alpha', 's1', 'a1')).toBe('failed');
+    expect(previewArtifactApply).not.toHaveBeenCalled();
+    expect(useArtifactsStore.getState().previews).toEqual({});
+  });
+
+  it('does not submit a confirmation from a previous project against the current view', async () => {
+    const store = useArtifactsStore.getState();
+    await store.load('alpha', 's1');
+    vi.mocked(applyArtifact).mockResolvedValueOnce({ kind: 'ok', status: 'applied' });
+    expect(await store.apply('beta', 's2', 'a1', { artifactVersion: 1, targetVersion: 'fp-new' })).toBe('failed');
+    expect(applyArtifact).not.toHaveBeenCalled();
   });
 
   it('keeps a refused preview visible and the write closed', async () => {

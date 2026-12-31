@@ -72,6 +72,7 @@ async def _run_chapter_settlement(ctx: AgentToolContext, args: Any) -> dict[str,
             "status": "failed",
             "error_code": exc.code,
             "error_message": exc.message,
+            "retryable": exc.code in {"provider_failed", "provider_timeout"},
             "settlement": exc.record,
             "scope": active,
         }
@@ -89,6 +90,12 @@ async def _run_chapter_seam_review(ctx: AgentToolContext, args: Any) -> dict[str
     prev_chapter_id = getattr(args, "prev_chapter_id", None)
     if prev_chapter_id:
         prev_chapter_id = str(prev_chapter_id).strip() or None
+
+    def check_predecessor(previous_id: str) -> None:
+        blocked = _chapter_verdict(ctx, active, previous_id)
+        if blocked is not None:
+            raise ToolRejected(f"seam_review_scope_withheld: {blocked['reason']}")
+
     try:
         seam_review = await asyncio.to_thread(
             run_seam_review,
@@ -96,6 +103,7 @@ async def _run_chapter_seam_review(ctx: AgentToolContext, args: Any) -> dict[str
             ctx.notes_root,
             chapter_id=chapter_id,
             prev_chapter_id=prev_chapter_id,
+            check_predecessor=check_predecessor,
         )
     except SeamReviewError as exc:
         return {
@@ -104,6 +112,7 @@ async def _run_chapter_seam_review(ctx: AgentToolContext, args: Any) -> dict[str
             "status": "failed",
             "error_code": exc.code,
             "error_message": exc.message,
+            "retryable": exc.code in {"provider_failed", "provider_timeout"},
             "scope": active,
         }
     return {
@@ -138,6 +147,7 @@ async def _run_blind_reader_review(ctx: AgentToolContext, args: Any) -> dict[str
             "status": "failed",
             "error_code": code,
             "error_message": message,
+            "retryable": code in {"provider_failed", "provider_timeout"},
             "scope": active,
         }
     return {

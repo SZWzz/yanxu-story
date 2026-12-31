@@ -48,16 +48,16 @@ export function ComposerCompressionDialog({
         <header className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
           <div className="min-w-0">
             <h2 id="context-compression-title" className="text-title font-semibold text-ink">
-              压缩上下文预览
+              对话摘要预览
             </h2>
             <p className="mt-1 text-ui text-ink-3">
-              摘要须由你确认后才会成为后续回合的上下文检查点。
+              先看看有没有漏掉重要情节或设定。你确认后，助手才会使用这份摘要。
             </p>
           </div>
           <Button
             size="xs"
             variant="quiet"
-            aria-label="关闭压缩预览"
+            aria-label="关闭摘要预览"
             onClick={onClose}
           >
             关闭
@@ -67,17 +67,17 @@ export function ComposerCompressionDialog({
         <div className="min-h-0 space-y-3 overflow-y-auto px-4 py-3">
           <p role="status" aria-live="polite" className="text-ui text-ink-2">
             {compressionBusy === 'generate' ? '正在生成摘要预览…'
-              : compressionBusy === 'check' ? '正在读取压缩操作状态…'
-                : compressionBusy === 'confirm' ? '正在确认上下文检查点…'
-                  : compressionBusy === 'cancel' ? '正在取消压缩操作…'
+              : compressionBusy === 'check' ? '正在检查摘要进度…'
+                : compressionBusy === 'confirm' ? '正在保存你确认的摘要…'
+                  : compressionBusy === 'cancel' ? '正在取消整理…'
                     : compressionUnknown || compressionOperation?.status === 'outcome_unknown'
-                      ? '结果未确认；现有上下文检查点没有改变。'
+                      ? '结果尚未确认，原有对话摘要没有改变。'
                       : compressionOperation?.status === 'running' ? '摘要正在生成…'
                         : compressionOperation?.status === 'preview_ready' ? '摘要已生成，等待你确认。'
                           : compressionOperation?.status === 'confirmed'
-                            ? `后续回合将使用第 ${compressionOperation.expected_checkpoint_version + 1} 版压缩上下文。`
-                            : compressionOperation?.status === 'canceled' ? '本次预览已取消；现有检查点没有改变。'
-                              : compressionOperation?.status === 'failed' ? '摘要生成失败；现有检查点没有改变。'
+                            ? `接下来的对话将使用第 ${compressionOperation.expected_checkpoint_version + 1} 版摘要。`
+                            : compressionOperation?.status === 'canceled' ? '已取消预览，原有对话摘要没有改变。'
+                              : compressionOperation?.status === 'failed' ? '摘要生成失败，原有对话摘要没有改变。'
                                 : '准备生成摘要预览…'}
           </p>
 
@@ -92,15 +92,15 @@ export function ComposerCompressionDialog({
 
           {compressionOperation?.status === 'preview_ready' ? (
             <div className="space-y-1 text-ui text-ink-2">
-              <p>这份摘要覆盖 {compressionOperation.covered_message_count} 条历史消息；基于检查点版本 {compressionOperation.expected_checkpoint_version}。</p>
-              <p>确认后，后续模型请求会用摘要替代这段已覆盖上下文，并接上新的对话。</p>
+              <p>这份摘要整理了 {compressionOperation.covered_message_count} 条历史消息。</p>
+              <p>继续对话时，助手会参考摘要和新消息，不再逐条读取这段历史。</p>
               <p>完整对话历史仍保留，可继续在时间线中查看。</p>
             </div>
           ) : compressionOperation?.status === 'confirmed' ? (
-            <p className="text-ui text-ink-2">完整对话历史仍保留；这次只更新后续模型读取的检查点。</p>
+            <p className="text-ui text-ink-2">你仍可查看完整对话。摘要只会影响助手接下来参考的内容。</p>
           ) : compressionOperation?.status === 'outcome_unknown' ? (
             <p className="text-ui text-ink-2">
-              原操作仍保留为未知结果。重试会新建一次摘要请求，可能再次调用模型；旧记录与现有检查点都会保留。
+              上一次整理结果仍然未知。重试会根据原对话重新生成摘要，可能再次消耗模型额度。原有摘要和记录都会保留。
             </p>
           ) : null}
 
@@ -114,7 +114,7 @@ export function ComposerCompressionDialog({
               compressionOperation?.status === 'running' ||
               (!compressionOperation && compressionOperationId)) ? (
               <Button size="sm" variant="quiet" disabled={compressionBusy !== null} onClick={() => void onCheck()}>
-                {compressionBusy === 'check' ? '检查中…' : '检查压缩状态'}
+                {compressionBusy === 'check' ? '检查中…' : '检查摘要进度'}
               </Button>
             ) : null}
             {compressionOperation?.status === 'preview_ready' ? (
@@ -133,7 +133,7 @@ export function ComposerCompressionDialog({
                   disabled={compressionBusy !== null}
                   onClick={() => void onConfirm()}
                 >
-                  确认压缩后续上下文
+                  确认使用这份摘要
                 </Button>
               </>
             ) : null}
@@ -144,7 +144,7 @@ export function ComposerCompressionDialog({
                 disabled={compressionBusy !== null}
                 onClick={() => void onBegin(compressionOperation.operation_id)}
               >
-                使用原始来源重试
+                用原对话重试
               </Button>
             ) : null}
             {(compressionOperation?.status === 'running' || compressionUnknown) && compressionOperationId ? (
@@ -154,7 +154,7 @@ export function ComposerCompressionDialog({
                 disabled={compressionBusy !== null}
                 onClick={() => void onCancel()}
               >
-                取消压缩
+                取消整理
               </Button>
             ) : null}
             {(compressionOperation?.status === 'failed' || compressionOperation?.status === 'canceled') ? (

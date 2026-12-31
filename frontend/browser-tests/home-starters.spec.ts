@@ -20,7 +20,7 @@ test('点「按蓝图写章节」直接建对话并开出第一轮，不回落�
   const sessionsBefore = (await (await request.get(`/api/agent/sessions?project_id=${project}`)).json()).sessions ?? [];
 
   await page.goto('/');
-  const card = page.getByRole('button', { name: '启动工作流：按蓝图写章节' });
+  const card = page.getByRole('button', { name: '开始写作任务：按蓝图写章节' });
   await expect(card).toBeVisible();
   await card.click();
 
@@ -43,8 +43,8 @@ test('点「按蓝图写章节」直接建对话并开出第一轮，不回落�
 test('「资料全量盘点」仍然进按批次续跑的工作流面板', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 940 });
   await page.goto('/');
-  await page.getByRole('button', { name: '启动工作流：资料全量盘点' }).click();
+  await page.getByRole('button', { name: '开始写作任务：核对全书资料' }).click();
   const versionPane = page.getByTestId('version-workspace');
   await expect(versionPane).toBeVisible({ timeout: 15_000 });
-  await expect(versionPane.getByRole('region', { name: '资料维护工作流' })).toBeVisible({ timeout: 15_000 });
+  await expect(versionPane.getByRole('region', { name: '资料核对与同步' })).toBeVisible({ timeout: 15_000 });
 });

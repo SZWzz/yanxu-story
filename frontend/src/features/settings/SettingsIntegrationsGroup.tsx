@@ -41,7 +41,7 @@ export function SettingsIntegrationsGroup({
           className="h-11 max-w-full sm:h-9"
         />
         <span className="text-meta text-ink-3" data-testid="integrations-scope-note">
-          搜索与工具服务全局生效；工具授权按当前项目独立配置。
+          所有项目共用搜索和外部工具服务。你可以为每个项目单独选择允许使用的工具。
         </span>
       </div>
       <div

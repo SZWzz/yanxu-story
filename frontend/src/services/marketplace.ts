@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../lib/authorLabels';
 /**
  * Client for the signed official plugin market.
  *
@@ -89,9 +90,9 @@ export async function fetchMarketplace(signal?: AbortSignal): Promise<MarketResu
   }
   if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
   const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) return { kind: 'failed', detail: detailOf(payload, `插件市场读取失败（http_${response.status}）。`) };
+  if (!response.ok) return { kind: 'failed', detail: detailOf(payload, `插件市场读取失败（${authorErrorDetail(`http_${response.status}`)}）。`) };
   const body = (payload ?? {}) as Record<string, unknown>;
-  if (!Array.isArray(body.plugins)) return { kind: 'failed', detail: '插件市场回执格式无法识别。' };
+  if (!Array.isArray(body.plugins)) return { kind: 'failed', detail: '无法读取插件市场的列表，请稍后刷新。' };
   return {
     kind: 'ok',
     catalog: {
@@ -133,11 +134,11 @@ export async function installMarketplacePlugin(
       };
     }
   }
-  if (!response.ok) return { kind: 'failed', detail: detailOf(payload, `安装没有完成（http_${response.status}）。`) };
+  if (!response.ok) return { kind: 'failed', detail: detailOf(payload, `安装没有完成（${authorErrorDetail(`http_${response.status}`)}）。`) };
   const body = (payload ?? {}) as Record<string, unknown>;
   const installed = body.installed as Record<string, unknown> | undefined;
   if (!installed || typeof installed.id !== 'string' || typeof installed.version !== 'string') {
-    return { kind: 'failed', detail: '安装回执格式无法识别。' };
+    return { kind: 'failed', detail: '暂时无法确认是否安装成功，请刷新插件列表核对。' };
   }
   return {
     kind: 'ok',

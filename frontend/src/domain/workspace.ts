@@ -8,6 +8,7 @@ export type WorkspaceSection =
   | 'story'
   | 'graph'
   | 'blueprint'
+  | 'plot'
   | 'delivery'
   | `plugin:${string}:${string}`;
 
@@ -33,6 +34,7 @@ export const WORKSPACE_SECTION_LABELS: Record<string, string> = {
   story: '故事资料',
   graph: '图谱',
   blueprint: '蓝图',
+  plot: '剧情图',
   delivery: '交付',
 };
 
@@ -44,12 +46,12 @@ export interface WorkspaceStatus {
 
 export function workspaceStatus(config: AppConfig): WorkspaceStatus {
   if (!config.story.projectId) {
-    return { label: '未绑定项目', detail: '当前没有可写入的项目，先创建或打开一个项目。' };
+    return { label: '尚未选择项目', detail: '请先创建或打开一个项目。' };
   }
   if (config.demoMode) {
-    return { label: '演示模式', detail: '请求受限，产出不会写入你的项目。' };
+    return { label: '演示模式', detail: '部分功能不可用，试用内容不会保存到你的项目。' };
   }
-  return { label: `项目 ${config.story.projectId}`, detail: `状态库 schema v${config.story.schemaVersion}` };
+  return { label: `项目 ${config.story.projectId}`, detail: '文稿和故事资料将保存在这个项目中。' };
 }
 
 export function displayName(config: AppConfig, fallback: string): string {

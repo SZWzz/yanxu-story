@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
@@ -6,6 +7,7 @@ import { ProjectSwitch } from '../../components/forms/ProjectSwitch';
 import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { isDesktopShell } from '../../services/desktop';
+import { SettingsDetails } from './SettingsDetails';
 import {
   deleteMcpServer,
   discoverMcpServer,
@@ -28,12 +30,22 @@ const PROTOCOLS = ['2025-11-25', '2026-07-28'] as const;
 
 const STATE_LABEL: Record<McpStatusState, string> = {
   disabled: '已停用',
-  dependency_missing: '缺少 SDK',
+  dependency_missing: '未安装 MCP 组件',
   idle: '已配置',
-  live: '连接中可用',
-  stale: '目录已失效',
+  live: '已连接',
+  stale: '工具列表已过期',
   failed: '失败',
   not_configured: '未配置',
+};
+
+const STATE_HINT: Record<McpStatusState, string> = {
+  disabled: '在「编辑」中启用服务后，即可获取工具列表。',
+  dependency_missing: '请先安装 MCP 组件。',
+  idle: '点击「获取工具列表」连接服务，再为本项目选择工具。',
+  live: '可以为本项目选择工具。',
+  stale: '工具列表未能完整加载，请重新获取。',
+  failed: '连接失败，请检查服务设置后重新获取工具列表。',
+  not_configured: '请先填写并保存服务设置。',
 };
 
 type ToolChoice = {
@@ -105,21 +117,21 @@ function keyValueLines(value: string): Record<string, string> {
 function noticeText(result: { kind: string; detail?: string; message?: string }): string {
   if (result.kind === 'unauthorized') return '需要登录后才能管理外部工具。';
   if (result.kind === 'refused') return result.message || '服务没有接受这次更改。';
-  return result.detail || '外部工具设置暂时无法读取。';
+  return result.detail ? authorErrorDetail(result.detail) : '外部工具设置暂时无法读取。';
 }
 
 function secretSummary(summary: McpServerSummary): string {
   const names = [...summary.secret_env, ...summary.secret_headers];
-  if (names.length === 0) return '无秘密';
+  if (names.length === 0) return '无需凭据';
   const missing = names.filter((name) => summary.secret_present[name] !== true);
-  if (missing.length === 0) return `${names.length} 个秘密已保存`;
-  return `缺少秘密值：${missing.join('、')}`;
+  if (missing.length === 0) return `${names.length} 项凭据已保存`;
+  return `请填写凭据：${missing.join('、')}`;
 }
 
 /**
  * 外部工具（MCP）设置：服务配置、显式发现、项目启用与工具绑定。
  *
- * 这一组**不执行任何业务工具**：保存配置只写用户级配置；目录读取必须由作者点「发现工具」；
+ * 这一组**不执行任何业务工具**：保存配置只写用户级配置；目录读取必须由作者点「获取工具列表」；
  * 绑定只写项目 grant。具体调用的审批与核对仍在 Timeline 上（复用既有 interaction）。
  */
 export function McpSettingsPanel({ projectId }: { projectId: string }) {
@@ -253,7 +265,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
     }
     setEditing(null);
     setSecretText('');
-    setNotice({ kind: 'status', text: `${result.value.display_name} 已保存。发现工具需要单独点击。` });
+    setNotice({ kind: 'status', text: `${result.value.display_name} 已保存。点击「获取工具列表」查看可用工具。` });
     await loadServers();
     await loadBindings();
   };
@@ -321,7 +333,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
     if (discovery?.serverId === summary.server_id) setDiscovery(null);
     setNotice({
       kind: 'status',
-      text: `${summary.display_name} 已删除；${result.value.revoked_grants} 个项目授权已撤销。`,
+      text: `${summary.display_name} 已删除，${result.value.revoked_grants} 个项目授权已撤销。`,
     });
     await loadServers();
     await loadBindings();
@@ -402,7 +414,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
     }
     setNotice({
       kind: 'status',
-      text: `已保存 ${bindings.length} 个工具的绑定。外部写操作在调用时仍需逐次批准。`,
+      text: `已保存本项目中 ${bindings.length} 个工具的授权。可能更改数据或对外操作时，每次都会请你确认。`,
     });
     await loadBindings();
   };
@@ -411,12 +423,12 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
     <section aria-label="外部工具（MCP）" className="w-full text-ui">
       <h2 className="text-title font-semibold">外部工具（MCP）</h2>
       <p className="mt-1 text-ui text-ink-2">
-        连接外部 MCP 服务。配置保存在本机；每个项目单独授权，不会自动连接。
+        保存设置不会自动连接 MCP 服务。设置保存在本机，每个项目单独授权。
       </p>
 
       {dependencyMissing ? (
         <p role="status" data-testid="mcp-dependency-missing" className="mt-2 text-ui text-ink-2">
-          当前部署没有安装可选的 MCP 组件，外部工具暂不可用；本地写作与本地工具不受影响。
+          尚未安装 MCP 组件，暂时无法使用外部工具。你仍可以写作和使用本地工具。
           {desktopShell ? '请更新桌面客户端或联系支持。' : <>安装提示：<code>{installHint}</code></>}
         </p>
       ) : null}
@@ -447,7 +459,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
             placeholder='{"mcpServers":{"demo":{"command":"npx","args":["-y","..."]}}}'
           />
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="primary" disabled={!jsonImportText.trim()} onClick={parseJsonImport}>解析并填入</Button>
+            <Button size="sm" variant="primary" disabled={!jsonImportText.trim()} onClick={parseJsonImport}>填入设置</Button>
             <Button size="sm" variant="quiet" onClick={() => setJsonImportOpen(false)}>取消</Button>
           </div>
         </div>
@@ -458,7 +470,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
         <div className="mt-4 rounded-card border border-dashed border-line bg-inset/40 px-5 py-8 text-center" data-testid="mcp-empty">
           <p className="text-ui font-medium text-ink">还没有配置外部工具服务</p>
           <p className="mt-1 text-meta text-ink-3">
-            连接 MCP 服务后，可在这里点击「发现工具」读取可用能力，再按项目授权给智能体使用。
+            添加服务后，点击「获取工具列表」，再选择允许助手在本项目中使用的工具。
           </p>
         </div>
       ) : null}
@@ -481,19 +493,20 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
                 <span className="text-meta text-ink-3">{secretSummary(server)}</span>
               </div>
               <p className="mt-1 text-meta text-ink-3">
-                {status?.state === 'failed' || status?.state === 'stale'
-                  ? status.last_error || status.reason
-                  : status?.reason || '尚未发现目录'}
+                {status ? STATE_HINT[status.state] : '尚未获取工具列表'}
               </p>
+              {(status?.state === 'failed' || status?.state === 'stale') && (status.last_error || status.reason) ? (
+                <SettingsDetails title="查看错误详情">{status.last_error || status.reason}</SettingsDetails>
+              ) : null}
               <p className="mt-1 text-meta text-ink-3">
-                项目授权：{grant ? `${grant.enabled ? '已启用' : '已停用'} · ${grant.bindings.length} 个工具 · rev ${grant.revision}` : '未授权'}
+                项目授权：{grant ? `${grant.enabled ? '已启用' : '已停用'} · ${grant.bindings.length} 个工具` : '未授权'}
               </p>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <Button
                   onClick={() => void runDiscovery(server)}
                   disabled={busyServer === server.server_id}
                 >
-                  {busyServer === server.server_id ? '正在发现…' : '发现工具'}
+                  {busyServer === server.server_id ? '正在获取…' : '获取工具列表'}
                 </Button>
                 <Button variant="secondary" onClick={() => startEdit(server)}>
                   编辑
@@ -546,7 +559,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
             label="服务 ID"
             value={editing.draft.server_id}
             onChange={(value) => patchDraft({ server_id: value })}
-            description="小写字母/数字/._-，最长 64；创建后不可改。"
+            description="最多 64 个字符，可用小写字母、数字和 . _ -，创建后不能更改。"
             readOnly={editing.mode === 'edit'}
             required
           />
@@ -556,11 +569,11 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
             onChange={(value) => patchDraft({ display_name: value })}
           />
           <ProjectSelect
-            label="传输"
+            label="连接方式"
             value={editing.draft.transport}
             options={[
-              { id: 'stdio', label: 'stdio（本地子进程）' },
-              { id: 'streamable_http', label: 'Streamable HTTP（远端/loopback）' },
+              { id: 'stdio', label: '本机程序（stdio）' },
+              { id: 'streamable_http', label: '网络地址（Streamable HTTP）' },
             ]}
             onChange={(value) => patchDraft({ transport: (value ?? 'stdio') as McpTransport })}
           />
@@ -576,7 +589,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
                 label="可执行程序"
                 value={editing.draft.command ?? ''}
                 onChange={(value) => patchDraft({ command: value })}
-                description="按 argv 直接启动，不经过 shell；这是宿主进程权限，不是项目沙箱。"
+                description="程序会以当前用户的权限直接运行，可能访问项目之外的文件。请只使用可信程序。"
                 required
               />
               <ProjectTextAreaField
@@ -591,23 +604,23 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
                 onChange={(value) => patchDraft({ cwd: value })}
               />
               <ProjectTextAreaField
-                label="非秘密环境变量（KEY=value）"
+                label="普通环境变量（KEY=value）"
                 value={Object.entries(editing.draft.env ?? {}).map(([key, value]) => `${key}=${value}`).join('\n')}
                 onChange={(value) => patchDraft({ env: keyValueLines(value) })}
                 rows={2}
               />
               <ProjectTextAreaField
-                label="秘密环境变量名（每行一个）"
+                label="存放凭据的环境变量名（每行一个）"
                 value={(editing.draft.secret_env ?? []).join('\n')}
                 onChange={(value) => patchDraft({ secret_env: lines(value) })}
                 rows={2}
-                description="只写名字；值在下方「秘密值」填写。"
+                description="这里只填名称。请在下方「凭据」中填写对应的值。"
               />
               <ProjectSwitch
-                label="继承宿主默认环境"
+                label="使用本机的默认环境变量"
                 checked={editing.draft.inherit_default_environment !== false}
                 onChange={(checked) => patchDraft({ inherit_default_environment: checked })}
-                description="默认只继承 HOME/PATH 等白名单，不会继承 Provider 密钥。"
+                description="只传递 HOME、PATH 等指定变量，不会传递模型服务密钥。"
               />
             </>
           ) : (
@@ -616,20 +629,20 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
                 label="服务地址"
                 value={editing.draft.url ?? ''}
                 onChange={(value) => patchDraft({ url: value })}
-                description="必须 https；明文 http 只允许显式允许的 loopback。不要把凭据写进 URL。"
+                description="远程服务必须使用 HTTPS。本机服务需单独允许才能使用 HTTP。请勿在地址中填写密钥。"
                 required
               />
               <ProjectTextAreaField
-                label="秘密请求头名（每行一个）"
+                label="包含凭据的请求头名称（每行一个）"
                 value={(editing.draft.secret_headers ?? []).join('\n')}
                 onChange={(value) => patchDraft({ secret_headers: lines(value) })}
                 rows={2}
               />
               <ProjectSwitch
-                label="允许 loopback 明文 HTTP"
+                label="允许本机服务使用未加密的 HTTP"
                 checked={editing.draft.allow_loopback_http === true}
                 onChange={(checked) => patchDraft({ allow_loopback_http: checked })}
-                description="仅用于本机服务；远端明文地址会被拒绝。"
+                description="仅限本机回环地址，远程地址仍需使用 HTTPS。"
               />
             </>
           )}
@@ -640,11 +653,11 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
           />
           <ProjectTextAreaField
             name="mcp-secrets"
-            label="秘密值（KEY=value，只写）"
+            label="凭据（KEY=value）"
             value={secretText}
             onChange={setSecretText}
             rows={2}
-            description="留空表示不改动；已保存的值不回显。"
+            description="每行填写一项。留空保留原值，保存后不再显示。"
           />
           <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" disabled={saving}>
@@ -690,11 +703,11 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
                       disabled={!tool.schema_ok}
                     />
                     <ProjectSelect
-                      label="效果"
+                      label="操作权限"
                       value={choice.effects}
                       options={[
                         { id: 'read', label: '只读' },
-                        { id: 'write', label: '有副作用（每次调用需批准）' },
+                        { id: 'write', label: '可能更改数据或对外操作（每次需确认）' },
                       ]}
                       onChange={(value) =>
                         setChoices((current) => ({
@@ -708,7 +721,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
                   {choice.selected && choice.effects === 'write' ? (
                     <div className="mt-2 flex flex-col gap-1 rounded-control border border-line p-2">
                       <span className="text-meta text-ink-3">
-                        核对配方（可选）：结果未知时只调用这个只读工具取证，不重跑写。
+                        可选择一个只读工具，在操作结果不明时核对结果。助手不会重复执行原操作。
                       </span>
                       <ProjectSelect
                         label="核对用的只读工具"
@@ -729,7 +742,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
                       {choice.verifyTool ? (
                         <>
                           <ProjectTextField
-                            label="原调用里的业务参数名"
+                            label="原操作中要核对的参数名"
                             value={choice.verifyArgument}
                             onChange={(value) =>
                               setChoices((current) => ({
@@ -737,10 +750,10 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
                                 [tool.name]: { ...choice, verifyArgument: value },
                               }))
                             }
-                            description="核对时会把这个参数从原调用里复制过去（例如 key）。"
+                            description="填写参数名（如 key），核对时会沿用原操作中该参数的值。"
                           />
                           <ProjectTextField
-                            label="证据字段（可留空=整个结构化结果）"
+                            label="核对结果中的字段名（留空则核对整个结果）"
                             value={choice.verifyField}
                             onChange={(value) =>
                               setChoices((current) => ({
@@ -758,7 +771,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
                                 [tool.name]: { ...choice, verifyAtLeast: value },
                               }))
                             }
-                            description="例如计数类证据填 1：≥1 视为已经落地。"
+                            description="例如填 1，表示查到的数量至少为 1 时，就确认原操作已生效。"
                           />
                         </>
                       ) : null}
@@ -767,7 +780,7 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
                   <p className="mt-1 text-meta text-ink-3">{tool.description}</p>
                   {!tool.schema_ok ? (
                     <p role="alert" className="mt-1 text-meta text-ink-3">
-                      参数 schema 不可用，不能绑定：{tool.schema_error}
+                      无法读取工具的参数说明，暂时不能授权。{tool.schema_error}
                     </p>
                   ) : null}
                 </li>
@@ -781,10 +794,10 @@ export function McpSettingsPanel({ projectId }: { projectId: string }) {
           />
           <div className="flex flex-wrap items-center gap-2">
             <Button onClick={() => void saveBinding()} disabled={saving}>
-              {saving ? '保存中…' : '保存项目绑定'}
+              {saving ? '保存中…' : '保存项目授权'}
             </Button>
             <span className="text-meta text-ink-3">
-              未勾选的工具不会被声明、也不能执行；绑定之后重新开始一回合才生效。
+              只允许助手使用勾选的工具。保存后，从下次发送消息起生效。
             </span>
           </div>
         </section>

@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight } from 'iconoir-react';
 import { Disclosure } from '@heroui/react';
@@ -222,7 +223,7 @@ export function EntityScopeSections({
         setPositionsHasMore(result.hasMore ?? false);
         setPositionsError(null);
       } else {
-        setPositionsError(result.kind === 'unauthorized' ? '登录状态已失效' : result.detail);
+        setPositionsError(result.kind === 'unauthorized' ? '登录状态已失效' : authorErrorDetail(result.detail));
       }
     });
     return () => {
@@ -243,7 +244,7 @@ export function EntityScopeSections({
       setPositions((current) => [...current, ...result.positions]);
       setPositionsHasMore(result.hasMore ?? false);
     } else {
-      setPositionsError(result.kind === 'unauthorized' ? '登录状态已失效' : result.detail);
+      setPositionsError(result.kind === 'unauthorized' ? '登录状态已失效' : authorErrorDetail(result.detail));
     }
   };
 
@@ -295,7 +296,7 @@ export function EntityScopeSections({
           ? '保存结果未知；正在重新读取，请核对后再继续。'
           : result.kind === 'unauthorized'
             ? '登录状态已失效。'
-            : result.detail);
+            : authorErrorDetail(result.detail));
     if (result.kind === 'unknown-outcome' || result.kind === 'not-found'
       || (result.kind === 'refused' && result.code === 'revision_conflict')) {
       setDisclosureNotice(result.kind === 'unknown-outcome'
@@ -511,7 +512,7 @@ export function EntityScopeSections({
           <Disclosure.Content>
             <Disclosure.Body className="mt-1 space-y-1 motion-reduce:transition-none">
               {visibility === '' ? <p>这一类资料没有逐条可见性；按故事轴与披露轴判。</p> : null}
-              <p>名单是作者侧数据：模型只拿到 visibility 与 pov_grant_count（报数不报名），名字不会进上下文。</p>
+              <p>只有你能查看名单。助手只知道可见范围和人数，看不到名单上的名字。</p>
               <p>披露轴与故事轴分开记——故事轴记「事情发生在哪一幕」，披露轴记「谁在第几幕知道」。两轴合用一个数，插叙就永远判不可用。</p>
             </Disclosure.Body>
           </Disclosure.Content>

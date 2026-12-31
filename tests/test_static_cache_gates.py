@@ -36,21 +36,6 @@ def static_app(tmp_path):
         yield client
 
 
-@pytest.fixture()
-def client(monkeypatch, tmp_path):
-    from backend.project_context import ProjectContextRegistry
-
-    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
-    monkeypatch.setitem(main.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
-    monkeypatch.setattr(
-        main,
-        "_project_contexts",
-        ProjectContextRegistry(default_project_id=main._story_project_id),
-    )
-    with TestClient(main.app) as test_client:
-        yield test_client
-
-
 def test_content_hashed_assets_may_be_cached_forever(static_app):
     response = static_app.get("/static/assets/index-AbCdEf12.js")
 
@@ -79,7 +64,7 @@ def test_a_version_query_still_works_for_older_callers(static_app):
     assert response.headers["cache-control"] == main.VersionedStaticFiles.IMMUTABLE
 
 
-def test_the_page_itself_revalidates_every_time(client):
+def test_the_page_itself_revalidates_every_time(api_client):
     """`/` 的响应头：每次都复核，命中 ETag 给 304。
 
     这一格量的是**构建产物**在不在（`resolve_static_root` 指向 `frontend/dist`，未构建时
@@ -87,21 +72,21 @@ def test_the_page_itself_revalidates_every_time(client):
     `test_the_workspace_html_names_only_assets_the_server_can_answer` 同一口径；CI 的 python job
     会先 `npm run build`，所以那一趟是真的在量响应头而不是在跳。
     """
-    page = client.get("/")
+    page = api_client.get("/")
     if page.status_code == 503:
         pytest.skip("frontend/dist has not been built in this working copy")
     assert page.status_code == 200
     assert page.headers["cache-control"] == "no-cache"
     etag = page.headers["etag"]
-    again = client.get("/", headers={"if-none-match": etag})
+    again = api_client.get("/", headers={"if-none-match": etag})
     assert again.status_code == 304
     assert again.headers["cache-control"] == "no-cache"
 
 
-def test_sw_js_retires_an_old_registration_instead_of_404(client):
+def test_sw_js_retires_an_old_registration_instead_of_404(api_client):
     """一个 404 会让浏览器留住旧 worker；留住的就是已经被删掉的那套界面。"""
 
-    worker = client.get("/sw.js")
+    worker = api_client.get("/sw.js")
 
     assert worker.status_code == 200
     assert worker.headers["content-type"].startswith("application/javascript")
@@ -111,10 +96,10 @@ def test_sw_js_retires_an_old_registration_instead_of_404(client):
         assert "caches.delete" in worker.text
 
 
-def test_the_workspace_html_names_only_assets_the_server_can_answer(client):
+def test_the_workspace_html_names_only_assets_the_server_can_answer(api_client):
     """入口 HTML 里引用的每个 /static 地址都必须真的存在 —— 假可用的来源。"""
 
-    page = client.get("/")
+    page = api_client.get("/")
     if page.status_code != 200:  # 未构建时页面本身就该给出可解释的 503
         assert page.status_code == 503
         pytest.skip("frontend/dist has not been built in this working copy")
@@ -124,7 +109,7 @@ def test_the_workspace_html_names_only_assets_the_server_can_answer(client):
     referenced = re.findall(r'(?:src|href)="(/static/[^"]+)"', page.text)
     assert referenced, "入口页面没有引用任何构建产物，这条门禁就没测到东西"
     for url in referenced:
-        asset = client.get(url)
+        asset = api_client.get(url)
         assert asset.status_code == 200, url
 
 

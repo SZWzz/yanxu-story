@@ -61,6 +61,7 @@ CANDIDATE_STATUS_TO_ITEM = {
 
 # Agent artifact kind → 成果 kind。只有明确属于本章规划的 kind 才进来。
 ARTIFACT_KIND_TO_ITEM = {
+    "chapter_continuation": "draft",
     "outline": "outline",
     "direction": "direction",
     "draft_candidate": "draft",
@@ -221,14 +222,16 @@ def _artifact_item(row: Mapping[str, Any], current_revision_id: str | None) -> d
     if kind is None:
         return None
     status = str(row.get("status") or "")
+    manifest = _decode(row.get("source_manifest_json")) or {}
+    base = manifest.get("plot_base_revision_id", row.get("base_fingerprint")) if isinstance(manifest, dict) else None
     return {
         "key": f"artifact:{row.get('session_id')}:{row.get('turn_id')}:{row.get('artifact_id')}",
         "kind": kind,
         "title": _title(row.get("title")) or "Agent 成果",
         "status": status,
         "updated_at": str(row.get("updated_at") or "") or str(row.get("created_at") or ""),
-        "freshness": _freshness(str(row.get("base_fingerprint") or "") or None, current_revision_id),
-        "base_revision_id": str(row.get("base_fingerprint") or "") or None,
+        "freshness": _freshness(str(base or "") or None, current_revision_id),
+        "base_revision_id": str(base or "") or None,
         "source_hash": str(row.get("content_sha256") or "") or None,
         "source_kind": None,
         "source_id": None,
@@ -280,7 +283,7 @@ class ChapterWorkflowService:
                 return []
             rows = connection.execute(
                 "SELECT artifact_id, session_id, turn_id, kind, title, target_chapter_id, "
-                "base_fingerprint, content_sha256, status, created_at, updated_at "
+                "base_fingerprint, content_sha256, source_manifest_json, status, created_at, updated_at "
                 "FROM agent_v2_artifacts "
                 "WHERE project_id = ? AND target_chapter_id = ? "
                 "ORDER BY updated_at DESC, artifact_id DESC LIMIT ?",
@@ -359,6 +362,15 @@ class ChapterWorkflowService:
                 "after_key": page_items[-1]["key"],
             })
 
+        # The next action follows the same visible order as plot handoff.
+        from .story_plot_continuity import visible_chapters
+
+        sequence = iter(visible_chapters(self.store))
+        following = None
+        for row in sequence:
+            if row["id"] == chapter_id:
+                following = next(sequence, None)
+                break
         latest_attempt = all_items[0] if all_items else None
         page = {
             "project_id": self.store.project_id,
@@ -368,6 +380,7 @@ class ChapterWorkflowService:
             "projection_fingerprint": fingerprint,
             "items": page_items,
             "latest_attempt": latest_attempt,
+            "next_chapter": {"id": following["id"], "title": following["title"]} if following else None,
             "next_cursor": next_cursor,
             "has_more": has_more,
         }

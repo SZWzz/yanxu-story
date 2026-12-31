@@ -68,7 +68,7 @@ browser **184 passed·34 failed·2 did not run**（基线 182·33·2）。复跑
 | 项 | 位置 |
 | --- | --- |
 | 新表（Agent schema **25 → 26**，同属项目库，随迁移/备份/恢复/删除） | `backend/agent_store_schema.py#create_tool_output_tables` |
-| 读写（内容寻址、按 `(project, session)` 隔离、`ON DELETE CASCADE`） | `backend/agent_store.py#put_tool_output/get_tool_output/holds_tool_output` |
+| 读写（内容寻址、按 `(project, session)` 隔离、`ON DELETE CASCADE`） | `backend/agent_store_artifacts.py#put_tool_output/get_tool_output/holds_tool_output` |
 | 包的 `ArtifactStore` 适配器 + 按上限缩放的视图 | `backend/agent_runtime/tool_output_store.py` |
 | **执行那一刻**先存原文再换视图（两处上限判定） | `backend/agent_tools.py#_offloaded_tool_result` |
 | 读回工具已进生产目录（store 由调用时会话现造） | `backend/agent_tool_registry.py` + `artifact_read_tool.py#session_artifact_read_tool`；路由能力行 `context.artifact` |

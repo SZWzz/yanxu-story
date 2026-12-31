@@ -11,9 +11,24 @@ from backend.story_blueprint_rules import (
     chapter_contract_patch,
     normalize_chapter_content,
 )
-from backend.story_cognition_hints import compute_onstage_cognition_gaps
+from backend.story_cognition_hints import compute_onstage_cognition_gaps, format_scene_beats_prompt
 from backend.story_review import ReviewService, content_fingerprint
 from backend.story_state import StoryStateStore
+
+
+def test_agent_scene_guidance_preserves_custom_types_and_author_intent():
+    from backend.agent_tool_schemas import StageBlueprintProposalArgs
+
+    prompt = format_scene_beats_prompt({"scene_beats": [
+        {"title": "饭后", "beat_kind": "余韵", "action": "父亲收碗。", "outcome": "她没有走。",
+         "emotion": "松了口气", "subtext": "不再催她", "hook_label": "悬念保留"},
+        {"title": "归家"},
+    ]})
+    for phrase in ("余韵", "父亲收碗。", "她没有走。", "松了口气", "不再催她", "悬念保留", "归家"):
+        assert phrase in prompt
+    assert "冲突" not in prompt
+    description = StageBlueprintProposalArgs.model_fields["content"].description
+    assert all(token in description for token in ("scene", "自定义", "action", "outcome", "emotion"))
 
 
 def test_chapter_scene_beats_preserve_legacy_hash_and_roundtrip_projection():

@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "527afab88b587c4ce33e53c49323cb7216aaf9eb3e0dac83719e2c709d80f595",
+  "category": "story-planning",
+  "category_description": "章节蓝图、剧情结构、目标与推进计划",
+  "when_to_use": [
+    "要把本章蓝图编成剧情图并交作者确认时。",
+    "要核对作者改图、局部推演或比较路线时。"
+  ],
+  "avoid_when": [
+    "仅规划章节蓝图时用 story-plan。",
+    "作者已确认并进入起草时用 story-write。"
+  ]
+}

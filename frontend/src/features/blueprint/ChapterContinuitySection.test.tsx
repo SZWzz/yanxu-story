@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { useChapterWorkflowChanges } from '../../state/chapterWorkflowChanges';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./services', async () => {
@@ -84,20 +85,20 @@ describe('ChapterContinuitySection', () => {
         }}
         continuityStatus={{
           state: 'predecessor_changed',
-          reason: '上游章节蓝图已改版，当前承接引用可能已过期。',
-          warnings: ['建议核对上游出口。'],
+          reason: '上一章的蓝图已更新，请核对本章的章首情况。',
+          warnings: ['请核对上一章的章末安排。'],
         }}
         onChange={onChange}
       />,
     );
 
     const banner = screen.getByTestId('continuity-stale-banner');
-    expect(banner.textContent).toContain('上游章节蓝图已改版');
-    expect(document.body.textContent).toContain('蓝图计划出口');
+    expect(banner.textContent).toContain('上一章的蓝图已更新');
+    expect(document.body.textContent).toContain('蓝图中的章末安排');
     expect(document.body.textContent).not.toContain('predecessor_changed');
     expect(document.body.textContent).not.toContain('blueprint_exit');
 
-    fireEvent.click(screen.getByRole('button', { name: '同步上一章出口到入场' }));
+    fireEvent.click(screen.getByRole('button', { name: '沿用上一章结尾' }));
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({
         continuity: expect.objectContaining({
@@ -139,12 +140,13 @@ describe('ChapterContinuitySection', () => {
       />,
     );
     await waitFor(() => {
-      expect(screen.getByTestId('canon-sync-stale-guidance').textContent).toContain('先重跑结算再同步');
+      expect(screen.getByTestId('canon-sync-stale-guidance').textContent).toContain('请先重新生成章末回顾，再同步设定');
     });
-    expect(screen.queryByRole('button', { name: '生成正典同步提案' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '生成设定提案' })).toBeNull();
   });
 
   it('offers the canon-sync button for a fresh settlement with new facts and triggers the proposal', async () => {
+    const { result } = renderHook(() => useChapterWorkflowChanges('proj-1', 'digest'));
     vi.mocked(services.fetchChapterSettlement).mockResolvedValue({
       kind: 'ok',
       value: {
@@ -172,14 +174,15 @@ describe('ChapterContinuitySection', () => {
         onChange={vi.fn()}
       />,
     );
-    const button = await screen.findByRole('button', { name: '生成正典同步提案' });
+    const button = await screen.findByRole('button', { name: '生成设定提案' });
     fireEvent.click(button);
     await waitFor(() => {
-      expect(services.proposeCanonFromSettlement).toHaveBeenCalledWith('proj-1', 'ch-1');
+      expect(services.proposeCanonFromSettlement).toHaveBeenCalledWith('proj-1', 'ch-1', 'settle-1');
       expect(screen.getByTestId('canon-sync-notice').textContent).toContain('待作者采用');
-      expect(screen.getByTestId('canon-sync-notice').textContent).toContain('正典尚未修改');
+      expect(screen.getByTestId('canon-sync-notice').textContent).toContain('设定尚未修改');
     });
     const linkButton = screen.getByTestId('canon-sync-proposal-link');
+    await waitFor(() => expect(result.current[0]).toBe(1));
     fireEvent.click(linkButton);
     expect(onOpenProposalLink).toHaveBeenCalledWith('yanxu://version/proposals?proposal=proposal-1');
   });
@@ -202,7 +205,7 @@ describe('ChapterContinuitySection', () => {
         { kind: 'new_fact', text: '旧码头暗门已开启', message: '未找到对应实体' },
         { kind: 'resolved_thread', text: '渡口暗号', reason: '无匹配故事线' },
       ],
-      message: '未找到可直接映射的正典变更项，请根据未匹配清单手动核对。',
+      message: '暂时无法判断该更新哪些设定，请核对未匹配的内容。',
       settlement_id: 'settle-1',
     });
     render(
@@ -213,7 +216,7 @@ describe('ChapterContinuitySection', () => {
         onChange={vi.fn()}
       />,
     );
-    fireEvent.click(await screen.findByRole('button', { name: '生成正典同步提案' }));
+    fireEvent.click(await screen.findByRole('button', { name: '生成设定提案' }));
     const unmatched = await screen.findByTestId('canon-sync-unmatched-list');
     expect(unmatched.hasAttribute('open')).toBe(true);
     expect(unmatched.textContent).toContain('新事实');
@@ -252,8 +255,10 @@ describe('ChapterContinuitySection', () => {
         onChange={vi.fn()}
       />,
     );
-    fireEvent.click(await screen.findByRole('button', { name: '生成正典同步提案' }));
-    expect((await screen.findByTestId('canon-sync-notice')).textContent).toContain('已采用并写入正典');
+    fireEvent.click(await screen.findByRole('button', { name: '生成设定提案' }));
+    expect((await screen.findByTestId('canon-sync-notice')).textContent).toContain('已采用并更新设定');
+    expect(screen.queryByTestId('canon-sync-proposal-link')).toBeNull();
+    expect(screen.getByTestId('canon-sync-notice').textContent).not.toContain('尚未修改');
 
     rerender(
       <ChapterContinuitySection

@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useState } from 'react';
 import { Modal } from '@heroui/react';
 import { Check, Copy, OpenNewWindow, Page, Xmark } from 'iconoir-react';
@@ -19,33 +20,33 @@ type ViewerState =
 const KNOWN_NOTICE_META: Record<string, { order: number; title: string; badge: string; description: string }> = {
   'yanxu-story-frontend-third-party-notices.md': {
     order: 1,
-    title: '前端第三方依赖许可清单',
+    title: '界面组件许可清单',
     badge: '摘要',
-    description: '前端直接依赖、来源与许可边界',
+    description: '界面中使用的组件、来源和许可',
   },
   'yanxu-story-backend-third-party-notices.md': {
     order: 2,
-    title: '后端与离线浏览器库许可清单',
+    title: '本地服务和离线功能许可清单',
     badge: '摘要',
-    description: 'Python 运行时依赖与随包浏览器库',
+    description: '本地服务和离线浏览所用的组件',
   },
   'beautiful-ui-MIT.txt': {
     order: 3,
     title: 'beautiful-ui 许可声明',
     badge: 'MIT',
-    description: '部分界面原语与交互模式参考',
+    description: '部分界面设计和操作方式的参考来源',
   },
   'frontend-bundled-licenses.txt': {
     order: 4,
-    title: '前端依赖完整许可原文',
+    title: '界面组件许可全文',
     badge: '原文合集',
-    description: '自动汇总的运行时 npm 包许可全文',
+    description: '应用界面所用组件的许可原文',
   },
   'backend-runtime-licenses.txt': {
     order: 5,
-    title: '后端依赖完整许可原文',
+    title: '本地服务组件许可全文',
     badge: '原文合集',
-    description: '自动汇总的 Python 依赖许可全文',
+    description: '本地服务所用 Python 组件的许可原文',
   },
 };
 
@@ -132,11 +133,11 @@ export function ThirdPartyNotices() {
       <h3 id="third-party-title" className="text-ui font-semibold text-ink">第三方许可</h3>
       {state.kind === 'loading' ? <p role="status" className="text-ui text-ink-2">正在读取许可全文…</p> : null}
       {state.kind === 'failed' ? (
-        <p role="status" className="text-ui text-ink-2">许可全文暂时无法读取（{state.detail}）。</p>
+        <p role="status" className="text-ui text-ink-2">许可全文暂时无法读取（{authorErrorDetail(state.detail)}）。</p>
       ) : null}
       {state.kind === 'ready' && state.notices.length === 0 ? (
         <p role="status" data-testid="third-party-empty" className="rounded-control border border-dashed border-line bg-inset/40 px-3 py-2 text-ui text-ink-2">
-          这份安装没有附带第三方许可全文；正式安装包必须带。
+          当前版本缺少第三方许可全文，请安装完整的正式版查看。
         </p>
       ) : null}
       {state.kind === 'ready' && availableNotices.length > 0 ? (
@@ -238,7 +239,7 @@ export function ThirdPartyNotices() {
                 <p role="status" className="py-8 text-center text-ui text-ink-3">正在加载许可内容…</p>
               ) : viewer.kind === 'failed' ? (
                 <div role="alert" className="space-y-3 rounded-card border border-red/30 bg-red-tint/30 p-4 text-ui text-ink">
-                  <p>暂时无法在应用内读取这份许可内容（{viewer.detail}）。</p>
+                  <p>暂时无法在应用内读取这份许可内容（{authorErrorDetail(viewer.detail)}）。</p>
                   {selected ? (
                     <a
                       href={noticeUrl(selected.name)}

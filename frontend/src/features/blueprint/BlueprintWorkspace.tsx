@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { authorErrorDetail } from '../../lib/authorLabels';
+import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { Label, SearchField } from '@heroui/react';
-import { List, NavArrowRight, Page, Plus, Search } from 'iconoir-react';
+import { ArrowLeft, List, Page, Plus, Search } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
 import { parseAppLink } from '../../domain/appLinks';
@@ -8,23 +9,21 @@ import { cn } from '../../lib/utils';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { useAgentStore } from '../../state/agent';
-import { BlueprintAgentActions } from './BlueprintAgentActions';
+import { workflowSourceFor } from '../../state/authorWorkflowSources';
+import { useChapterWorkflowChanges } from '../../state/chapterWorkflowChanges';
+import { usePlotNavigation } from '../plotNavigation';
+import { BlueprintAgentActions, writingExcerpt } from './BlueprintAgentActions';
 import { BookOutlineView } from './BookOutlineView';
 import { BlueprintEditor } from './BlueprintEditor';
+import { ChapterStatus } from '../chapters/ChapterStatus';
 import { ChapterStatusAction } from '../chapters/ChapterStatusAction';
-import { ChapterSettlementPanel } from './ChapterSettlementPanel';
-import { ChapterSeamReviewPanel } from './ChapterSeamReviewPanel';
-import { ChapterBlindReaderPanel } from './ChapterBlindReaderPanel';
-import { ChapterWorkflowDigestBar } from './ChapterWorkflowDigestBar';
-import { ChapterWorkflowPanel } from './ChapterWorkflowPanel';
-import { ChapterReviewBody } from '../agent/ChapterReviewReport';
-import { WorkflowSourceSelection } from './WorkflowSourceSelection';
+import { ChapterWorkflowWorkspace } from './ChapterWorkflowWorkspace';
 import { BranchSandboxPanel } from './BranchSandboxPanel';
-import { fetchBlueprintDrafts } from './services';
-import { chapterNotePath, chapterTitleFromInput, newOperationId } from './chapterPreparation';
-import { blueprintEditorIdentity, editorDraftDirty, useEditorDrafts } from './editorDrafts';
-import { fetchDocumentOperation } from '../../services/documents';
-import { createStoryChapter, fetchEntities } from '../../services/story';
+import { readStorageString, writeStorageString } from '../../lib/storage';
+import { clearCreativeHandoff, openCreativeHandoff, useCreativeHandoff } from '../../state/creativeHandoff';
+import { inviteBranchTeam } from '../../state/creativeTeam';
+import { useChapterCreation } from './useChapterCreation';
+import { fetchEntities, fetchStoryChapter } from '../../services/story';
 import { useDocumentsStore } from '../../state/documents';
 import { useTreeStore } from '../../state/tree';
 import { BlueprintChapterActions, BlueprintChapterDeleteDialog } from './BlueprintChapterActions';
@@ -32,9 +31,9 @@ import { useBlueprintStore } from './state';
 import {
   chapterIdOfScope,
   isBookScope,
+  type BlueprintContent,
   type BlueprintAlignment,
   type BlueprintChapterSummary,
-  type WorkflowLocator,
 } from './types';
 
 /**
@@ -64,17 +63,18 @@ function alignmentClass(alignment: BlueprintAlignment): string {
 export function BlueprintWorkspace({
   projectId,
   sessionId = null,
+  groupChatActive = false,
   onOpenDocument,
   onOpenStory,
   onOpenVersion,
   docked = false,
 }: {
   projectId: string;
-  /** 当前 Agent 会话；没有会话时仍可手工编辑蓝图，只是不能预填请求。 */
+  groupChatActive?: boolean;
   sessionId?: string | null;
   onOpenDocument: (path: string) => void;
   /** 引用与故事线跳到**既有**管理面（对话/故事资料/图谱/推演剧场），蓝图不另起一套。 */
-  onOpenStory?: (section: 'task' | 'story' | 'graph' | 'stage') => void;
+  onOpenStory?: (section: 'task' | 'story' | 'graph' | 'stage' | 'plot') => void;
   /** 打开版本管理（用于跳转审阅分支蓝图或正典提案）。 */
   onOpenVersion?: (
     tab?: 'proposals' | 'canon' | 'prose' | 'blueprint',
@@ -84,8 +84,9 @@ export function BlueprintWorkspace({
   /** 停靠在右侧 Dock 时隐藏页面自己的标题，避免与 Dock 标签重复。 */
   docked?: boolean;
 }) {
-  const composerDraft = useAgentStore((state) => (sessionId ? state.drafts[sessionId] ?? '' : ''));
-  const authorSource = useAgentStore((state) => state.authorWorkflowSource);
+  const canDiscuss = !groupChatActive && Boolean(sessionId || onOpenStory);
+  const composerDraft = useAgentStore(state => (sessionId ? state.drafts[sessionId] : state.homeDrafts[projectId]) ?? '');
+  const authorSource = useAgentStore(state => workflowSourceFor(state, projectId, sessionId));
   const authorSourceKey = authorSource
     ? `${String(authorSource.kind ?? '')}:${String(
       authorSource.candidate_id ?? authorSource.run_id ?? authorSource.blueprint_revision_id ?? '',
@@ -114,35 +115,79 @@ export function BlueprintWorkspace({
     void loadCurrent(projectId, scopeKey);
   }, [loadChapters, loadCurrent, projectId, scopeKey]);
   const [draftTitle, setDraftTitle] = useState('');
-  const [createMessage, setCreateMessage] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
   const [search, setSearch] = useState('');
   const [directoryOpen, setDirectoryOpen] = useState(false);
-  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [ideas, setIdeas] = useState(false);
+  const outlineOpen = isBookScope(scopeKey);
+  const [lastChapter, setLastChapter] = useState<BlueprintChapterSummary | null>(null);
+  const [comparison, setComparison] = useState<{text?: string; round?: string} | null>(null);
+  const transfer = useCreativeHandoff(s => s.pending);
+  const turnMarker = useAgentStore(s => {
+    const projection = sessionId && s.streams[sessionId]?.projection;
+    if (!projection) return '';
+    const id = projection.order.at(-1);
+    return id ? id + projection.turns[id]?.outcome : '';
+  });
+  const [passage, setPassage] = useState<{ title: string; text: string } | null>(null);
+  const [stageRequest, setStageRequest] = useState<typeof navigationRequest>(null);
   const [activeTab, setActiveTab] = useState<'plan' | 'sandbox' | 'workflow'>('plan');
-
-  const titleInput = useRef<HTMLInputElement>(null);
-  const visibleChapters = chapters.filter((chapter) => chapter.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const [addingChapter, setAddingChapter] = useState(false);
+  const { createChapter, creating, createMessage, setCreateMessage } = useChapterCreation(projectId, fromOutline => {
+    if (!fromOutline) setDraftTitle('');
+    setAddingChapter(false);
+    setPassage(null);
+    setIdeas(false);
+    setActiveTab('plan');
+    setDirectoryOpen(false);
+  });
+  useEffect(() => {
+    if (!isBookScope(scopeKey)) {
+      setPassage(null);
+      setIdeas(false);
+    }
+  }, [scopeKey]);
+  const contentCard = useRef<HTMLDivElement>(null);
+  const columns = useRef<HTMLDivElement>(null);
+  const confirming = passage !== null;
+  useLayoutEffect(() => {
+    if (contentCard.current) contentCard.current.scrollTop = 0;
+    if (columns.current) columns.current.scrollTop = 0;
+  }, [confirming, scopeKey, outlineOpen]);
+  const visibleChapters = chapters.filter((chapter) => (
+    chapter.title.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())
+  ));
+  const selectedChapter = chapters.find(chapter => chapter.scope_key === scopeKey);
+  const titleCounts = new Map<string, number>([['全书大纲', 1], ['灵感', 1]]);
+  for (const row of chapters) titleCounts.set(row.title, (titleCounts.get(row.title) ?? 0) + 1);
+  const chapterLabel = (row: BlueprintChapterSummary) => (titleCounts.get(row.title) ?? 0) > 1
+    ? row.title + ' · ' + row.note_path : row.title;
   const scopeOptions = [
     { id: 'outline', label: '全书大纲' },
-    { id: 'book', label: '全书蓝图' },
-    ...chapters.map((chapter) => ({ id: chapter.scope_key, label: chapter.title })),
+    { id: 'ideas', label: '灵感' },
+    ...chapters.map(chapter => ({ id: chapter.scope_key, label: chapterLabel(chapter) })),
   ];
-  const selectedChapter = chapters.find((chapter) => chapter.scope_key === scopeKey);
+  // A deep link can arrive before the directory or point past its loaded pages.
+  if (!outlineOpen && !selectedChapter) {
+    const title = current?.project_id === projectId && current.target_ref.scope_key === scopeKey
+      && current.content.kind === 'chapter' ? current.content.title : '';
+    scopeOptions.push({ id: scopeKey, label: title || '章节构思' });
+  }
   const [deleting, setDeleting] = useState<BlueprintChapterSummary | null>(null);
   const [chapterActionMessage, setChapterActionMessage] = useState<string | null>(null);
   const [actors, setActors] = useState<Array<{ id: string; name: string }>>([]);
   const [prefillNotice, setPrefillNotice] = useState<string | null>(null);
-  const [pendingBranchProposalCount, setPendingBranchProposalCount] = useState(0);
   const [proposalCheckNonce, setProposalCheckNonce] = useState(0);
   const [workflowSyncVersion, setWorkflowSyncVersion] = useState(0);
   const bumpWorkflowSync = useCallback(() => {
     setWorkflowSyncVersion((value) => value + 1);
   }, []);
-  const handleSettlementChanged = useCallback(() => {
-    refreshBlueprint();
-    bumpWorkflowSync();
-  }, [refreshBlueprint, bumpWorkflowSync]);
+  const [handoffVersion] = useChapterWorkflowChanges(projectId, 'blueprint');
+  const lastHandoff = useRef(handoffVersion);
+  useEffect(() => {
+    if (lastHandoff.current === handoffVersion) return;
+    lastHandoff.current = handoffVersion;
+    if (useBlueprintStore.getState().projectId === projectId && !isBookScope(scopeKey)) refreshBlueprint();
+  }, [handoffVersion, projectId, scopeKey, refreshBlueprint]);
   const handleOpenProposalLink = useCallback((link: string) => {
     if (!onOpenVersion) return;
     const target = parseAppLink(link);
@@ -156,8 +201,10 @@ export function BlueprintWorkspace({
 
   useEffect(() => {
     if (!navigationRequest || navigationRequest.projectId !== projectId) return;
-    setOutlineOpen(false);
+    setIdeas(false);
+    setPassage(null);
     setDirectoryOpen(false);
+    setStageRequest(navigationRequest);
     setActiveTab(navigationRequest.tab);
     if (scopeKey !== navigationRequest.scopeKey || (!current && currentStatus === 'idle')) {
       void loadCurrent(projectId, navigationRequest.scopeKey);
@@ -174,25 +221,8 @@ export function BlueprintWorkspace({
   ]);
 
   useEffect(() => {
-    if (!scopeKey || isBookScope(scopeKey) || typeof fetchBlueprintDrafts !== 'function') {
-      setPendingBranchProposalCount(0);
-      return;
-    }
-    const controller = new AbortController();
-    void fetchBlueprintDrafts(projectId, scopeKey, { limit: 20 }, controller.signal)
-      .then((res) => {
-        if (controller.signal.aborted || res.kind !== 'ok') return;
-        const count = res.value.items.filter(
-          (item) => item.status === 'proposed' && item.source?.kind === 'branch_sandbox',
-        ).length;
-        setPendingBranchProposalCount(count);
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, [projectId, scopeKey, proposalCheckNonce]);
-
-  useEffect(() => {
     let active = true;
+    setActors([]);
     void fetchEntities(projectId, { kind: 'character', status: 'active', limit: 60 })
       .then((res) => {
         if (!active || res.kind !== 'ok') return;
@@ -204,26 +234,101 @@ export function BlueprintWorkspace({
 
   // 每次进入蓝图面都重读章节目录：Agent 可在任务面新建章节，而蓝图 store 会跨工作面
   // 保留；只在整页刷新时清空缓存会让新章节暂时消失。**同一项目内**再进入时仍保留作者
-  // 已选作用域；切项目才默认回到全书蓝图。
+  // 已选章节，切项目后恢复该项目上次的位置。
   useEffect(() => {
     const state = useBlueprintStore.getState();
-    if (state.projectId !== projectId) {
-      void loadCurrent(projectId, 'book');
-      void loadChapters(projectId, null);
-      return;
-    }
-    void loadCurrent(projectId, state.scopeKey);
+    const switched = state.projectId !== projectId;
+    if (switched) setActiveTab('plan');
+    const recent = switched ? readStorageString('storyide:blueprint-position:' + projectId) : state.scopeKey;
+    const location = recent?.startsWith('chapter:') ? recent : 'book';
+    const explicit = state.navigationRequest?.projectId === projectId;
+    void loadCurrent(projectId, location).then(() => {
+      const live = useBlueprintStore.getState();
+      if (!explicit && live.projectId === projectId && live.scopeKey === location && live.currentStatus === 'not-found' && location !== 'book') {
+        setActiveTab('plan');
+        void loadCurrent(projectId, 'book');
+      }
+    });
     void loadChapters(projectId, null);
   }, [projectId, loadChapters, loadCurrent]);
-  useEffect(() => { setSearch(''); setDirectoryOpen(false); setDeleting(null); setChapterActionMessage(null); }, [projectId]);
+  useEffect(() => {
+    setSearch('');
+    setComparison(null);
+    setLastChapter(null);
+    setDirectoryOpen(false);
+    setDeleting(null);
+    setChapterActionMessage(null);
+    setDraftTitle('');
+    setAddingChapter(false);
+    setPassage(null);
+    setIdeas(false);
+    setPrefillNotice(null);
+  }, [projectId]);
 
-  const heading = isBookScope(scopeKey) ? '全书蓝图' : '章节蓝图';
+  useEffect(() => {
+    if (current?.project_id === projectId && current.target_ref.scope_key === scopeKey)
+      writeStorageString('storyide:blueprint-position:' + projectId, scopeKey);
+  }, [current, projectId, scopeKey]);
+
+  const openPlan = (next: string) => {
+    setDirectoryOpen(false);
+    setActiveTab('plan');
+    setAddingChapter(false);
+    if (selectedChapter) setLastChapter(selectedChapter);
+    setIdeas(next === 'ideas');
+    setComparison(null);
+    setPassage(null);
+    setCreateMessage(null);
+    setPrefillNotice(null);
+    const scope = next === 'outline' || next === 'ideas' ? 'book' : next;
+    if (scopeKey !== scope || !current || creating) void loadCurrent(projectId, scope);
+  };
+
+  const heading = outlineOpen ? ideas ? '灵感' : '全书大纲' : '章节构思';
   const chapterId = chapterIdOfScope(scopeKey);
+  const compare = (text: string) => {
+    setComparison({ text });
+    setActiveTab('sandbox');
+  };
+  useEffect(() => {
+    if (!transfer || transfer.projectId !== projectId || current?.project_id !== projectId) return;
+    if (transfer.kind === 'idea') {
+      if (outlineOpen && transfer.sessionId === sessionId) setIdeas(true);
+    } else if (transfer.chapterId === chapterId && transfer.kind !== 'chapterIdea') {
+      setComparison(transfer.kind === 'stage'
+        ? { text: '来自剧场的假设 · ' + transfer.source + '\n' + transfer.text }
+        : { round: transfer.sandboxId });
+      setActiveTab('sandbox');
+      clearCreativeHandoff(transfer);
+    }
+  }, [transfer, projectId, sessionId, chapterId, current, outlineOpen]);
+  const moreToolsMenu = <>
+    {chapterId && <Button size="sm" variant="quiet" onClick={() => setActiveTab('workflow')}>起草与审稿</Button>}
+    {chapterId && <Button size="sm" variant="quiet" onClick={() => compare('')}>换个走向</Button>}
+    {onOpenStory && <Button size="sm" variant="quiet" onClick={() => onOpenStory('stage')}>角色演绎剧场</Button>}
+  </>;
 
-  const handlePrefill = useCallback((text: string) => {
-    if (!sessionId) return;
-    useAgentStore.getState().setDraft(sessionId, text);
-    setPrefillNotice('已带入对话输入框，请审阅后发送。');
+  const handlePrefill = useCallback((text: string, checkMaterial = false) => {
+    if (!canDiscuss) return;
+    const agent = useAgentStore.getState();
+    const before = (sessionId ? agent.drafts[sessionId] : agent.homeDrafts[projectId]) ?? '';
+    // Everything following the excerpt marker is source material. Appending
+    // another instruction there would silently turn the new request into prose.
+    const preserveDraft = checkMaterial && /(?:^|\n)以下是我选的素材，保留原意。\r?\n「/.test(before);
+    const includesDraft = before.trim() && text.startsWith(before.trimEnd() + '\n\n');
+    const next = preserveDraft
+      ? includesDraft ? text.slice(before.trimEnd().length).trimStart() : text
+      : before.trim() && !includesDraft ? before + '\n\n' + text : text;
+    if (!preserveDraft) {
+      if (sessionId) agent.setDraft(sessionId, next);
+      else useAgentStore.setState({ homeDrafts: { ...agent.homeDrafts, [projectId]: next } });
+    }
+    const chapter = chapterId ? {
+      id: chapterId,
+      title: selectedChapter?.title || (current?.content.kind === 'chapter' && current.content.title) || '本章',
+    } : null;
+    agent.prefillComposer(next, { preserveDraft, targetSessionId: sessionId, blueprintTarget: { projectId, chapter } });
+    setPrefillNotice(preserveDraft ? '输入框里已有素材，请先选择保留哪次请求。' : '已带入对话输入框，请审阅后发送。');
     if (!docked) {
       onOpenStory?.('task');
     }
@@ -233,110 +338,63 @@ export function BlueprintWorkspace({
       );
       composer?.focus();
     }, 0);
-  }, [docked, onOpenStory, sessionId]);
+  }, [canDiscuss, chapterId, current, docked, onOpenStory, projectId, selectedChapter, sessionId]);
 
-  const openWorkflowLocator = useCallback((locator: WorkflowLocator) => {
-    if (locator.kind === 'agent_artifact') {
-      setPrefillNotice('已跳转到对话工作区查看该成果。');
-      onOpenStory?.('task');
-      return;
-    }
-    if (selectedChapter?.note_path) {
-      onOpenDocument(selectedChapter.note_path);
-      return;
-    }
-    onOpenVersion?.();
-  }, [onOpenDocument, onOpenStory, onOpenVersion, selectedChapter?.note_path]);
-
-  /**
-   * 新建章节（B07）：复用现有章创建服务（ChapterDocumentAdapter/DocumentService），带
-   * operation_id，默认空章 planned。结果未知时**不重发**：先刷新章节目录看它是否已经建好。
-   */
-  const createChapter = async () => {
-    const title = chapterTitleFromInput(draftTitle);
-    const notePath = chapterNotePath(title, chapters.map((row) => row.note_path));
-    const operationId = newOperationId();
-    setCreating(true);
-    setCreateMessage(null);
-    const result = await createStoryChapter(projectId, {
-      title,
-      note_path: notePath,
-      operation_id: operationId,
-    });
-    setCreating(false);
-    if (result.kind === 'ok') {
-      setDraftTitle('');
-      await loadChapters(projectId, null);
-      // 一次就拿到真实 chapter_id，并直接打开它的蓝图（不弹第二套「计划章节」身份）。
-      await loadCurrent(projectId, `chapter:${result.chapter.id}`);
-      setCreateMessage(`已新建章节「${result.chapter.title}」（${result.chapter.note_path}）并打开本章蓝图；它是空章，目标可留空。`);
-      return;
-    }
-    if (result.kind === 'unknown-outcome') {
-      // 结果未知先查**原 operation 的回执**（只读）：不再 POST 一次，也不凭猜测说建没建。
-      const receipt = await fetchDocumentOperation(projectId, operationId);
-      // 目录用这次读到的**返回值**：并发读取会跳过迟到的 set，不能等 store 落地再猜。
-      const rows = await loadChapters(projectId, null);
-      if (receipt.kind === 'ok' && receipt.status === 'applied') {
-        // 回执说已经落下了：按**发出去的那条 note_path** 在真实目录里认回这一章。
-        const created = rows.find((row) => row.note_path === notePath);
-        if (created) {
-          setDraftTitle('');
-          await loadCurrent(projectId, created.scope_key);
-          setCreateMessage(`新建回执显示已经建好「${created.title}」（${created.note_path}）；已打开它的蓝图，不要重复创建。`);
-          return;
-        }
-        setCreateMessage('新建回执显示已经建好，但目录里还没读到它；重新读取目录后再打开，不要重复创建。');
-        return;
-      }
-      if (receipt.kind === 'ok' && receipt.status === 'failed') {
-        setCreateMessage(
-          `上一次新建没有建成功${receipt.errorCode ? `（${receipt.errorCode}）` : ''}；可以换一个标题或路径重试。`,
-        );
-        return;
-      }
-      setCreateMessage('新建结果未知；已重新读取章节目录与操作回执，请确认是否已经建好，不要重复创建。');
-      return;
-    }
-    setCreateMessage(result.kind === 'refused'
-      ? `新建章节被拒绝：${result.message}`
-      : result.kind === 'unauthorized'
-        ? '需要登录才能新建章节。'
-        : '新建章节失败；可以换一个标题重试。');
+  const explore = (prompt: string) => {
+    if (!canDiscuss) return;
+    const agent = useAgentStore.getState();
+    agent.setWorkflow('');
+    agent.setAuthorWorkflowSource(null, projectId, sessionId);
+    const plot = usePlotNavigation.getState();
+    if (plot.attachment?.projectId === projectId && plot.attachment.sessionId === sessionId) plot.attach(null);
+    handlePrefill(prompt, true);
   };
 
-  /**
-   * 「以此提案编辑」由版本管理页发起：它把提案内容放进 `copyRequest`，这里等
-   * `current` 真的读完再种进编辑器。顺序有意义——编辑器挂载时自己会按服务端基线
-   * seed 一次，先种会被那一次覆盖掉。
-   */
-  const copyRequest = useBlueprintStore((state) => state.copyRequest);
-  const clearCopyRequest = useBlueprintStore((state) => state.clearCopyRequest);
-  useEffect(() => {
-    if (!copyRequest || !current) return;
-    if (copyRequest.projectId !== projectId || copyRequest.scopeKey !== scopeKey) return;
-    const identity = blueprintEditorIdentity(projectId, scopeKey);
-    const drafts = useEditorDrafts.getState();
-    const existing = drafts.read(identity);
-    if (existing && editorDraftDirty(existing)) {
-      // 作者自己的改动优先：不覆盖，只把请求作废。
-      clearCopyRequest();
-      return;
+  const prepareChapterPlot = (prompt: string) => {
+    if (!sessionId || !chapterId) return;
+    const chapterTitle = selectedChapter?.title || (current?.content.kind === 'chapter' ? current.content.title : undefined);
+    usePlotNavigation.getState().attach({ projectId, sessionId, chapterId, chapterTitle });
+    useAgentStore.getState().setAuthorWorkflowSource(null, projectId, sessionId);
+    useAgentStore.getState().setWorkflow('continue_chapter');
+    handlePrefill(prompt);
+  };
+
+  const writingActions = ideas || confirming || !canDiscuss || !current ? undefined
+    : (material: BlueprintContent, selection?: string) => (
+    <BlueprintAgentActions
+      selected={Boolean(selection)}
+      allowHomeDraft={canDiscuss && !sessionId}
+      onExplore={canDiscuss ? explore : undefined}
+      excerpt={selection || writingExcerpt(material)}
+      onCompare={chapterId ? compare : undefined}
+      onPlanChapter={prepareChapterPlot}
+      scopeKey={scopeKey}
+      sessionId={canDiscuss ? sessionId : null}
+      currentDraft={composerDraft}
+      chapterTitle={
+        selectedChapter?.title
+        || (current.content.kind === 'chapter' ? current.content.title : undefined)
+      }
+      chapterBeatsPrompt={
+        chapterId && current.content.kind === 'chapter'
+          ? `请依据《${selectedChapter?.title || current.content.title || chapterId}》的章节蓝图，先编排剧情图，等我确认后再起草正文。`
+          : undefined
+      }
+      onPrefill={explore}
+    />
+  );
+  const openManuscript = async () => {
+    if (selectedChapter?.note_path) return onOpenDocument(selectedChapter.note_path);
+    if (!chapterId) return;
+    const result = await fetchStoryChapter(projectId, chapterId);
+    const live = useBlueprintStore.getState();
+    if (live.projectId !== projectId || live.scopeKey !== scopeKey) return;
+    if (result.kind === 'ok' && result.chapter.project_id === projectId && result.chapter.id === chapterId && result.chapter.note_path) {
+      onOpenDocument(result.chapter.note_path);
+    } else {
+      setChapterActionMessage('暂时无法打开本章正文，请刷新章节目录后再试。');
     }
-    drafts.seed(
-      identity,
-      {
-        content: copyRequest.content,
-        // 基线是服务端当前那一版：副本本来就和已采用版本不同，标成脏才对——
-        // 干净的副本会被下一次基线 seed 悄悄盖掉。
-        baseContent: current.content,
-        baseContentHash: current.content_hash,
-        baseAdoptedRevisionId: current.adopted_revision_id,
-      },
-      { replace: true },
-    );
-    clearCopyRequest();
-  }, [copyRequest, current, projectId, scopeKey, clearCopyRequest]);
+  };
 
   return (
     <section aria-label="蓝图" className={cn('@container flex h-full min-h-0 w-full min-w-0 flex-col gap-4 overflow-hidden bg-surface', docked ? 'p-3' : 'p-3 @2xl:p-6')} data-testid="blueprint-workspace">
@@ -353,31 +411,24 @@ export function BlueprintWorkspace({
           ariaLabel="选择蓝图"
           labelClassName="sr-only"
           className="min-w-0 flex-1"
-          triggerClassName="h-9 min-w-0 rounded-control bg-field px-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          value={outlineOpen ? 'outline' : scopeKey}
+          triggerClassName="h-9 min-w-0 [&>span]:truncate pointer-coarse:min-h-11 rounded-control bg-field px-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          value={outlineOpen ? ideas ? 'ideas' : 'outline' : scopeKey}
           options={scopeOptions}
           onChange={(nextScope) => {
             if (!nextScope) return;
-            if (nextScope === 'outline') {
-              setOutlineOpen(true);
-              setDirectoryOpen(false);
-              return;
-            }
-            setOutlineOpen(false);
-            void loadCurrent(projectId, nextScope);
-            setDirectoryOpen(false);
+            openPlan(nextScope);
           }}
         />
-        <Button className="h-9 shrink-0 rounded-control!" size="sm" variant="quiet" aria-expanded={directoryOpen} onClick={() => setDirectoryOpen((value) => !value)}>章节目录</Button>
+        <Button className="h-9 shrink-0 rounded-control! pointer-coarse:min-h-11" size="sm" variant="quiet" aria-expanded={directoryOpen} onClick={() => setDirectoryOpen((value) => !value)}>章节目录</Button>
       </div>
-      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-4 overflow-y-auto @3xl:grid-cols-[280px_minmax(0,1fr)] @3xl:overflow-hidden" data-testid="blueprint-columns">
+      <div className="grid min-h-0 min-w-0 flex-1 auto-rows-max grid-cols-1 gap-4 overflow-y-auto @3xl:auto-rows-fr @3xl:grid-cols-[280px_minmax(0,1fr)] @3xl:overflow-hidden" ref={columns} data-testid="blueprint-columns">
       <section aria-label="章节目录" className={`${directoryOpen ? 'flex' : 'hidden'} min-h-0 min-w-0 flex-col gap-2 rounded-card border border-line-soft bg-page p-3 @3xl:flex`}>
         <header className="flex h-7 shrink-0 items-center gap-2">
           <h3 className="text-ui font-medium text-ink">章节目录</h3>
           <span className="font-mono text-meta text-ink-3">{nextCursor ? '已读 ' : ''}{chapters.length} 章</span>
-          <button type="button" aria-label="新建章节" className="grid size-6 place-items-center rounded-chip bg-accent-tint text-accent-ink hover:bg-hover-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => titleInput.current?.focus()}><Plus aria-hidden className="size-3.5" /></button>
+          <button type="button" aria-label="新建章节" title="新建章节" aria-expanded={addingChapter} className="ml-auto grid size-7 place-items-center rounded-chip bg-accent-tint text-accent-ink hover:bg-hover-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => setAddingChapter(v => !v)}><Plus aria-hidden className="size-3.5" /></button>
         </header>
-        <SearchField name="chapter-search" value={search} onChange={setSearch} variant="secondary" className="shrink-0">
+        {chapters.length > 0 && <SearchField name="chapter-search" value={search} onChange={setSearch} variant="secondary" className="shrink-0">
           <Label className="sr-only">搜索章节</Label>
           <SearchField.Group className="flex h-8 items-center gap-1.5 rounded-control bg-field px-2.5 text-ink-3">
             <SearchField.SearchIcon className="pointer-events-none size-3.5 shrink-0 text-ink-3">
@@ -386,15 +437,20 @@ export function BlueprintWorkspace({
             <SearchField.Input className="min-w-0 flex-1 bg-transparent text-ui text-ink outline-none placeholder:text-ink-3 focus-visible:ring-2 focus-visible:ring-accent" placeholder="搜索章节" />
             <SearchField.ClearButton aria-label="清空章节搜索" className="shrink-0 rounded-control p-1 text-ink-3 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
           </SearchField.Group>
-        </SearchField>
-        <button type="button" aria-label="全书大纲" aria-current={outlineOpen ? 'page' : undefined} className={`flex h-10 shrink-0 items-center gap-2 rounded-control px-2 text-left text-ui transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${outlineOpen ? 'bg-accent-tint font-medium text-accent-ink' : 'text-ink-2'}`} onClick={() => { setOutlineOpen(true); setDirectoryOpen(false); }}><List aria-hidden className="size-4" /><span>全书大纲</span><span className="ml-auto font-mono text-meta text-ink-3">{chapters.length} 章</span></button>
-        <button type="button" aria-label="全书蓝图" aria-current={!outlineOpen && isBookScope(scopeKey) ? 'page' : undefined} className={`flex h-10 shrink-0 items-center gap-2 rounded-control px-2 text-left text-ui transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${!outlineOpen && isBookScope(scopeKey) ? 'bg-accent-tint font-medium text-accent-ink' : 'text-ink-2'}`} onClick={() => { setOutlineOpen(false); setDirectoryOpen(false); void loadCurrent(projectId, 'book'); }}><Page aria-hidden className="size-4" /><span>全书蓝图</span><span className="ml-auto font-mono text-meta text-ink-3">6 项</span></button>
-        <div className="flex shrink-0 items-center gap-1.5">
+        </SearchField>}
+        <button type="button" aria-label="全书大纲" aria-current={outlineOpen && !ideas ? 'page' : undefined} className={`flex h-10 shrink-0 items-center gap-2 rounded-control px-2 text-left text-ui transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${outlineOpen && !ideas ? 'bg-accent-tint font-medium text-accent-ink' : 'text-ink-2'}`} onClick={() => openPlan('outline')}><List aria-hidden className="size-4" /><span>全书大纲</span></button>
+        <button type="button" aria-label="灵感" aria-current={outlineOpen && ideas ? 'page' : undefined} className={`flex h-10 shrink-0 items-center gap-2 rounded-control px-2 text-left text-ui transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${outlineOpen && ideas ? 'bg-accent-tint font-medium text-accent-ink' : 'text-ink-2'}`} onClick={() => openPlan('ideas')}><Page aria-hidden className="size-4" /><span>灵感</span></button>
+        {addingChapter && <div className="flex shrink-0 items-center gap-1.5">
           <ProjectTextField
             label="新建章节标题"
             labelClassName="sr-only"
             ariaLabel="新建章节标题"
-            inputRef={titleInput}
+            autoFocus
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === 'Escape') setAddingChapter(false);
+              if (event.key === 'Enter' && draftTitle.trim()) void createChapter(draftTitle);
+            }}
             className="min-w-0 flex-1"
             inputRowClassName="w-full"
             inputClassName="h-9 min-w-0 rounded-control border border-line-strong bg-field px-2.5 text-ui text-ink outline-none placeholder:text-ink-3 focus-visible:ring-2 focus-visible:ring-accent"
@@ -402,20 +458,21 @@ export function BlueprintWorkspace({
             value={draftTitle}
             onChange={setDraftTitle}
           />
-          <Button aria-label="新建章节并打开蓝图" className="h-9 shrink-0 rounded-control! bg-accent-ink px-3 dark:bg-accent dark:text-canvas" size="sm" variant="accent" disabled={creating} onClick={() => { void createChapter(); }}>{creating ? '新建中…' : '建立'}</Button>
-        </div>
-        {createMessage ? <p role="status" className="break-words text-ui text-ink-2">{createMessage}</p> : null}
+          <Button aria-label="新建章节并打开蓝图" className="h-9 shrink-0 rounded-control! bg-accent-ink px-3 dark:bg-accent dark:text-canvas" size="sm" variant="accent" disabled={creating} onClick={() => { void createChapter(draftTitle); }}>{creating ? '新建中…' : '建立'}</Button>
+        </div>}
         {chaptersStatus === 'loading' ? <p role="status" className="text-ui text-ink-3">正在读取章节…</p> : null}
         {chaptersStatus === 'failed' ? <div role="alert" className="text-ui text-red"><p>章节目录读取失败：{chaptersDetail}</p><Button size="sm" variant="quiet" onClick={() => { void loadChapters(projectId, null); }}>重新读取章节目录</Button></div> : null}
         {chaptersStatus === 'unauthorized' || chaptersStatus === 'not-found' ? <p role="alert" className="text-ui text-ink-2">{chaptersDetail}</p> : null}
         {chaptersDetail && chaptersStatus === 'loading' ? <p role="status" className="text-ui text-orange">{chaptersDetail}</p> : null}
-        {chaptersStatus === 'empty' ? <p className="text-ui text-ink-3">项目中还没有章节；全书蓝图仍可编辑与采用。</p> : null}
+
+        {chapters.length > 0 && <h4 className="mt-1 px-2 text-meta text-ink-3">已建章节</h4>}
         <ul className="flex min-h-0 flex-col gap-0.5 overflow-y-auto border-t border-line-soft pt-2">
           {visibleChapters.map((chapter) => (
-            <li key={chapter.chapter_id} data-blueprint-chapter={chapter.chapter_id} className={`flex h-9 min-w-0 shrink-0 items-center rounded-control pr-1 transition-colors ${!outlineOpen && scopeKey === chapter.scope_key ? 'bg-accent-tint font-medium text-accent-ink' : 'text-ink-2 hover:bg-hover'}`}>
-              <button type="button" aria-label={chapter.title} aria-current={!outlineOpen && scopeKey === chapter.scope_key ? 'page' : undefined} title={`${chapter.title} · ${ALIGNMENT_WORDS[chapter.alignment]}${chapter.alignment === 'external-change' || chapter.alignment === 'legacy' ? '；打开本章蓝图核对' : ''}`} className="flex h-9 min-w-0 flex-1 items-center gap-2 px-2 text-left text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => { setOutlineOpen(false); setDirectoryOpen(false); void loadCurrent(projectId, chapter.scope_key); }}>
+            <li key={chapter.chapter_id} data-blueprint-chapter={chapter.chapter_id} className={`flex h-9 min-w-0 shrink-0 items-center rounded-control pr-1 pointer-coarse:h-11 transition-colors ${!outlineOpen && scopeKey === chapter.scope_key ? 'bg-accent-tint font-medium text-accent-ink' : 'text-ink-2 hover:bg-hover'}`}>
+              <button type="button" aria-label={chapterLabel(chapter)} aria-current={!outlineOpen && scopeKey === chapter.scope_key ? 'page' : undefined} title={`${chapterLabel(chapter)} · ${ALIGNMENT_WORDS[chapter.alignment]}${chapter.alignment === 'external-change' || chapter.alignment === 'legacy' ? '；打开本章蓝图核对' : ''}`} className="flex h-9 min-w-0 flex-1 items-center gap-2 px-2 pointer-coarse:h-11 text-left text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" onClick={() => openPlan(chapter.scope_key)}>
                 <span aria-label={ALIGNMENT_WORDS[chapter.alignment]} className={`size-1.5 shrink-0 rounded-full ${chapter.alignment === 'adopted' ? 'bg-green' : chapter.alignment === 'external-change' ? 'bg-orange' : chapter.alignment === 'legacy' ? 'bg-accent' : 'bg-line-strong'}`} />
-                <span className="min-w-0 flex-1 truncate">{chapter.title}</span>
+                <span className="min-w-0 flex-1 truncate" dir="auto">{chapterLabel(chapter)}</span>
+                <ChapterStatus status={chapter.status} />
                 {chapter.alignment === 'external-change' || chapter.alignment === 'legacy' ? <span className={`shrink-0 rounded-chip px-1.5 py-0.5 text-meta ${chapter.alignment === 'external-change' ? 'bg-orange-tint text-orange' : 'bg-field text-ink-2'}`}>{chapter.alignment === 'external-change' ? '需比较' : '未采用'}</span> : null}
               </button>
               <BlueprintChapterActions chapter={chapter} onOpenDocument={onOpenDocument} onDelete={(opener) => { deleteOpener.current = opener; setDeleting(chapter); }} />
@@ -423,21 +480,16 @@ export function BlueprintWorkspace({
             </li>
           ))}
         </ul>
-        {search && visibleChapters.length === 0 && chapters.length > 0 ? <p role="status" className="text-ui text-ink-3">已加载章节中没有匹配结果{nextCursor ? '，可继续加载更多章节。' : '。'}</p> : null}
+        {search && visibleChapters.length === 0 && chapters.length > 0 ? (
+          <p role="status" className="text-ui text-ink-3">
+            已加载章节中没有匹配结果{nextCursor ? '，可继续加载更多章节。' : '。'}
+          </p>
+        ) : null}
         {nextCursor ? <Button size="sm" variant="quiet" className="shrink-0" onClick={() => { void loadChapters(projectId, nextCursor); }}>加载更多章节</Button> : null}
       </section>
-      <div className="min-h-0 min-w-0 rounded-card border border-line bg-surface @3xl:h-full @3xl:overflow-y-auto" data-testid="blueprint-content-card">
-        <div className="flex min-h-full min-w-0 flex-col gap-5 px-4 pt-4 @3xl:px-6 @3xl:pt-6">
-      {outlineOpen ? (
-        <BookOutlineView
-          projectId={projectId}
-          onOpenChapter={(nextScope) => {
-            setOutlineOpen(false);
-            void loadCurrent(projectId, nextScope);
-          }}
-        />
-      ) : (
-        <>
+      <div ref={contentCard} className="min-w-0 rounded-card border border-line bg-surface @3xl:h-full @3xl:min-h-0 @3xl:overflow-y-auto" data-testid="blueprint-content-card">
+        <div className="flex min-h-full min-w-0 flex-col gap-3 p-4 @3xl:p-6">
+      {createMessage && <p role="status" className="break-words text-ui text-ink-2">{createMessage}</p>}
       {currentStatus === 'loading' ? (
         <p role="status" className="text-ui text-ink-3">正在读取蓝图…</p>
       ) : null}
@@ -456,19 +508,19 @@ export function BlueprintWorkspace({
         <p role="alert" className="rounded-control bg-inset p-2 text-ui text-ink-2">{currentDetail}</p>
       ) : null}
 
-      {current ? (
+      {current?.project_id === projectId ? (
         <>
           {currentStatus === 'empty' ? (
             <p className="sr-only">
               {isBookScope(scopeKey)
-                ? '这个项目还没有写过全书蓝图；下面是空态，不是错误。'
+                ? '还没有全书蓝图。可以从一句故事梗概开始，也可以请助手拟一份草案。'
                 : '本章还没有规划；旧章的既有目标会原样显示。'}
             </p>
           ) : null}
           {current.diagnostics.length ? (
             <ul role="status" aria-label="蓝图诊断" className="rounded-control bg-inset p-2 text-ui text-orange">
               {current.diagnostics.map((item) => (
-                <li key={`${item.code}:${item.index ?? ''}`}>{item.detail ?? item.code}</li>
+                <li key={`${item.code}:${item.index ?? ''}`}>{authorErrorDetail(item.detail ?? item.code)}</li>
               ))}
             </ul>
           ) : null}
@@ -484,116 +536,93 @@ export function BlueprintWorkspace({
               </Button>
             </div>
           ) : null}
-          {pendingBranchProposalCount > 0 ? (
-            <div
-              role="status"
-              data-testid="pending-branch-proposal-banner"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-accent/30 bg-accent-tint px-3 py-2 text-ui text-ink"
-            >
-              <span>已有待审阅的分支蓝图提案（{pendingBranchProposalCount} 条），前往审阅采用。</span>
-              {onOpenVersion ? (
-                <Button size="xs" variant="secondary" onClick={() => onOpenVersion('proposals', 'proposals')}>
-                  前往提案收件箱
-                </Button>
-              ) : (
-                <span className="text-meta text-ink-2">请打开「版本管理 → 提案收件箱」</span>
-              )}
-            </div>
-          ) : null}
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <div className="relative min-w-0 max-w-full">
-              <div
-                role="tablist"
-                aria-label="蓝图视图"
-                aria-description="标签较多时可横向滚动查看更多"
-                className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto rounded-control bg-inset p-0.5"
-              >
-                {([
-                  ['plan', '规划编辑', '编辑章节目标、提纲与场景节拍'],
-                  ['sandbox', '剧情分支沙盒', '基于本章蓝图做 What-If 推演并生成蓝图提案'],
-                  ['workflow', '工作流与审稿', '查看起草上下文、修订与审稿记录'],
-                ] as const).map(([id, label, hint]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    title={hint}
-                    aria-selected={activeTab === id}
-                    onClick={() => setActiveTab(id)}
-                    className={
-                      activeTab === id
-                        ? 'h-7 shrink-0 whitespace-nowrap rounded-control bg-surface px-2.5 text-ui font-medium text-ink shadow-btn'
-                        : 'h-7 shrink-0 whitespace-nowrap rounded-control px-2.5 text-ui text-ink-2 hover:bg-hover'
-                    }
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <span
-                data-testid="blueprint-tab-scroll-hint"
-                aria-hidden
-                className="pointer-events-none absolute inset-y-0 right-0 flex w-8 items-center justify-end rounded-r-control bg-gradient-to-l from-surface via-surface/80 to-transparent pr-1 text-ink-3 @3xl:hidden"
-              >
-                <NavArrowRight className="size-3" />
-              </span>
-            </div>
-            {onOpenStory ? (
+          {activeTab !== 'plan' ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-3 border-b border-line-soft pb-3">
               <Button
                 size="sm"
-                variant="secondary"
-                className="shrink-0 whitespace-nowrap"
-                title="角色演绎剧场：多智能体扮演对话演练"
-                onClick={() => onOpenStory('stage')}
+                variant="quiet"
+                aria-label="返回蓝图"
+                className="shrink-0"
+                onClick={() => setActiveTab('plan')}
               >
-                进入角色演绎剧场
+                <ArrowLeft aria-hidden className="size-3.5" />
+                <span>返回蓝图</span>
               </Button>
-            ) : null}
-          </div>
+              <h3 className="min-w-0 truncate text-body font-semibold text-ink">
+                {activeTab === 'workflow' ? '起草与审稿' : '其他走向'}
+                {selectedChapter?.title ? ` · ${selectedChapter.title}` : ''}
+              </h3>
+            </div>
+          ) : null}
           {activeTab === 'plan' ? (
-          <>
-          <BlueprintEditor
-            projectId={projectId}
-            current={current}
-            chapters={chapters.map((row) => ({ id: row.chapter_id, title: row.title }))}
-            actors={actors}
-            onOpenStory={onOpenStory}
-            onOpenProposalLink={onOpenVersion ? handleOpenProposalLink : undefined}
-            settlementRefreshToken={workflowSyncVersion}
-            presentation={{
-              heading,
-              alignment: <span className={`rounded-chip bg-field px-2 py-1 text-meta ${alignmentClass(current.alignment)}`}>{ALIGNMENT_WORDS[current.alignment]}</span>,
-              onOpenDocument: selectedChapter?.note_path ? () => onOpenDocument(selectedChapter.note_path) : undefined,
-              chapterActions: selectedChapter ? <ChapterStatusAction projectId={projectId} chapterId={selectedChapter.chapter_id} status={selectedChapter.status} onChanged={async () => { await loadChapters(projectId, null); await loadCurrent(projectId, scopeKey); }} /> : undefined,
-            }}
-            onRefresh={refreshBlueprint}
-          />
-          {/* 提案审阅与版本历史在版本管理页；这里只留起草与工作流。 */}
-          <BlueprintAgentActions
-            scopeKey={scopeKey}
-            sessionId={sessionId}
-            currentDraft={composerDraft}
-            chapterBeatsPrompt={
-              chapterId && current.content.kind === 'chapter'
-                ? (() => {
-                    const outlineItems = Array.isArray(current.content.outline) ? current.content.outline : [];
-                    const beats = Array.isArray(current.content.scene_beats) ? current.content.scene_beats : [];
-                    const outlineLines = outlineItems.map((item, idx) => `${idx + 1}. ${item.text}`).join('；');
-                    const beatLines = beats
-                      .map((beat, idx) => `${idx + 1}. ${beat.title || beat.beat_kind}${beat.subtext ? `（${beat.subtext}）` : ''}`)
-                      .join('；');
-                    const title = selectedChapter?.title || current.content.title || chapterId;
-                    const parts = [
-                      outlineLines ? `提纲：${outlineLines}` : '',
-                      beatLines ? `场景节拍：${beatLines}` : '',
-                    ].filter(Boolean);
-                    return `请按《${title}》的章节规划与在场人物认知边界起草本章正文${parts.length ? `。${parts.join('；')}` : '。'}`;
-                  })()
-                : undefined
-            }
-            onPrefill={handlePrefill}
-          />
-          </>
+            <>
+              <BlueprintEditor
+                projectId={projectId}
+                onOpenHistory={onOpenVersion ? () => onOpenVersion('blueprint') : undefined}
+                proposalRefreshToken={turnMarker + ':' + proposalCheckNonce}
+                outline={outlineOpen ? (book, onChange, disabled) => (
+                  <>
+                    {passage && (
+                      <section className="grid min-w-0 gap-4" aria-label="选段建章">
+                        <ProjectTextField autoFocus label="新章标题" value={passage.title} disabled={creating}
+                          onChange={title => setPassage({ ...passage, title })} />
+                        <p className="max-h-56 overflow-auto whitespace-pre-wrap text-body leading-7 text-ink [overflow-wrap:anywhere]">{passage.text}</p>
+                        <p className="text-ui text-ink-2">保留大纲原文，只把这段放进新章的走向草稿。正文留空。</p>
+                        <div className="flex flex-wrap gap-2">
+                          <Button variant="accent" size="sm" disabled={creating || !passage.title.trim()} onClick={() => void createChapter(passage.title, passage.text)}>创建空章并带入章纲</Button>
+                          <Button variant="quiet" size="sm" disabled={creating} onClick={() => setPassage(null)}>取消建章</Button>
+                        </div>
+                      </section>
+                    )}
+                    <div hidden={confirming}>
+                      <BookOutlineView
+                        key={projectId}
+                        projectId={projectId}
+                        value={book.structure}
+                        onChange={structure => onChange({ ...book, structure })}
+                        disabled={disabled || creating}
+                        onOpenChapter={openPlan}
+                        ideas={ideas}
+                        inlineActions={writingActions ? selection => writingActions(book, selection) : undefined}
+                        sessionId={sessionId}
+                        onShowOriginal={() => setIdeas(false)}
+                        chapterName={lastChapter?.title}
+                        onUseIdea={lastChapter ? text => {
+                          openCreativeHandoff({ kind: 'chapterIdea', projectId, chapterId: lastChapter.chapter_id, text });
+                          openPlan(lastChapter.scope_key);
+                        } : undefined}
+                        onExplore={canDiscuss ? explore : undefined}
+                        currentDraft={composerDraft}
+                        onPrepareChapter={text => setPassage({
+                          title: Array.from(text.split('\n')[0].replace(/^(?:#{1,3}|>)\s+/, '')).slice(0, 40).join(''),
+                          text,
+                        })}
+                      />
+                    </div>
+                  </>
+                ) : undefined}
+                current={current}
+                chapters={chapters.map((row) => ({ id: row.chapter_id, title: row.title }))}
+                actors={actors}
+                onOpenStory={onOpenStory}
+                onOpenProposalLink={onOpenVersion ? handleOpenProposalLink : undefined}
+                settlementRefreshToken={workflowSyncVersion + handoffVersion}
+                presentation={{
+                  heading,
+                  onOpenOutline: () => openPlan('outline'),
+                  alignment: <span className={`rounded-chip bg-field px-2 py-1 text-meta ${alignmentClass(current.alignment)}`}>{ALIGNMENT_WORDS[current.alignment]}</span>,
+                  onOpenDocument: chapterId ? () => void openManuscript() : undefined,
+                  chapterActions: (selectedChapter || moreToolsMenu) ? (
+                    <>
+                      {selectedChapter ? <ChapterStatusAction projectId={projectId} chapterId={selectedChapter.chapter_id} status={selectedChapter.status} onChanged={async () => { await loadChapters(projectId, null); await loadCurrent(projectId, scopeKey); }} /> : null}
+                      {moreToolsMenu}
+                    </>
+                  ) : undefined,
+                }}
+                onRefresh={refreshBlueprint}
+                writingActions={writingActions}
+              />
+            </>
           ) : null}
           {activeTab === 'sandbox' ? (
             chapterId ? (
@@ -601,73 +630,81 @@ export function BlueprintWorkspace({
                 projectId={projectId}
                 chapterId={chapterId}
                 defaultOpen
+                sessionId={sessionId}
+                sceneContext={comparison?.text}
+                initialRound={comparison?.round}
+                onOpenGraph={graphId => {
+                  usePlotNavigation.getState().focus({ projectId, chapterId, sessionId, graphId });
+                  onOpenStory?.('plot');
+                }}
+                onPrefillTeam={canDiscuss ? (text, graphRef) => {
+                  explore(text);
+                  inviteBranchTeam(projectId, sessionId, chapterId, graphRef);
+                } : undefined}
                 onAdoptedDraft={() => {
                   setProposalCheckNonce((value) => value + 1);
                   void refreshBlueprint();
                 }}
-                onPrefillAgent={sessionId ? handlePrefill : undefined}
+                onPrefillAgent={sessionId && canDiscuss ? prepareChapterPlot : undefined}
+                onPrefillTrial={canDiscuss ? explore : undefined}
               />
             ) : (
-              <p className="rounded-control bg-inset p-3 text-ui text-ink-3">请先在左侧选择一章以启用剧情分支沙盒（基于本章蓝图做 What-If 推演并生成蓝图提案）。</p>
+              <div
+                className="flex flex-col gap-3 rounded-card border border-line bg-page p-4"
+                data-testid="sandbox-book-scope-empty"
+              >
+                <p className="text-ui text-ink-2">
+                  请先选择一个章节以启用分支推演，基于本章蓝图做剧情假设推演并生成蓝图提案。
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {chapters.length > 0 ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setIdeas(false);
+                        void loadCurrent(projectId, chapters[0]!.scope_key);
+                      }}
+                    >
+                      {`选择「${chapters[0]!.title || '未命名章节'}」`}
+                    </Button>
+                  ) : null}
+                  <Button size="sm" variant="quiet" onClick={() => openPlan('outline')}>
+                    在全书大纲中选章
+                  </Button>
+                </div>
+              </div>
             )
           ) : null}
           {activeTab === 'workflow' ? (
-            <>
-              <ChapterWorkflowDigestBar
-                projectId={projectId}
-                refreshToken={workflowSyncVersion}
-                onSettled={handleSettlementChanged}
-              />
-            </>
-          ) : null}
-          {activeTab === 'workflow' ? (
-            chapterId ? (
-              <>
-                <WorkflowSourceSelection
-                  projectId={projectId}
-                  chapterId={chapterId}
-                  adoptedRevisionId={current.adopted_revision_id}
-                  blueprintHash={current.content_hash}
-                  bookRevisionId={current.target_ref.book_revision_id}
-                  bookHash={current.target_ref.book_hash}
-                  baseRevisionId={current.chapter_revision_id}
-                  currentDraft={composerDraft}
-                  selectedKey={authorSourceKey}
-                  onSelect={(source) => { useAgentStore.getState().setAuthorWorkflowSource(source); }}
-                  onPrefill={handlePrefill}
-                />
-                <ChapterSettlementPanel
-                  projectId={projectId}
-                  chapterId={chapterId}
-                  refreshToken={workflowSyncVersion}
-                  onSettled={handleSettlementChanged}
-                />
-                <ChapterSeamReviewPanel
-                  projectId={projectId}
-                  chapterId={chapterId}
-                  onAuditChanged={bumpWorkflowSync}
-                />
-                <ChapterBlindReaderPanel
-                  projectId={projectId}
-                  chapterId={chapterId}
-                  onAuditChanged={bumpWorkflowSync}
-                />
-                <ChapterWorkflowPanel
-                  projectId={projectId}
-                  chapterId={chapterId}
-                  targetRef={current.target_ref}
-                  onOpenLocator={openWorkflowLocator}
-                />
-                <ChapterReviewBody projectId={projectId} chapterId={chapterId} refreshKey={scopeKey} />
-              </>
-            ) : (
-              <p className="rounded-control bg-inset p-3 text-ui text-ink-3">请先在左侧选择一章以查看工作流与审稿记录。</p>
-            )
+            <ChapterWorkflowWorkspace
+              projectId={projectId}
+              chapterId={chapterId}
+              chapters={chapters}
+              current={current}
+              composerDraft={composerDraft}
+              authorSourceKey={authorSourceKey}
+              workflowSyncVersion={workflowSyncVersion}
+              onSelectSource={(source) => {
+                if (!sessionId) return;
+                useAgentStore.getState().setAuthorWorkflowSource(source, projectId, sessionId);
+                const plot = usePlotNavigation.getState();
+                if (plot.attachment?.projectId === projectId && plot.attachment.sessionId === sessionId) plot.attach(null);
+                useAgentStore.getState().setWorkflow('');
+              }}
+              onPrefill={handlePrefill}
+              onAuditChanged={bumpWorkflowSync}
+              key={JSON.stringify([projectId, chapterId])}
+              stageRequest={stageRequest?.projectId === projectId && stageRequest.scopeKey === scopeKey ? stageRequest : null}
+              onSelectChapter={(nextScope) => {
+                setIdeas(false);
+                void loadCurrent(projectId, nextScope);
+              }}
+              onOpenOutline={() => openPlan('outline')}
+            />
           ) : null}
         </>
       ) : null}
-        </>
-      )}
         </div>
       </div>
       </div>
@@ -685,7 +722,7 @@ export function BlueprintWorkspace({
           if (live.projectId !== projectId) return;
           if (live.scopeKey === deleting.scope_key && !rows.some((row) => row.chapter_id === deleting.chapter_id)) await loadCurrent(projectId, 'book');
           if (useTreeStore.getState().projectId === projectId) void useTreeStore.getState().load(projectId);
-          document.querySelector<HTMLButtonElement>('[aria-label="全书蓝图"]')?.focus();
+          document.querySelector<HTMLButtonElement>('[aria-label="全书大纲"]')?.focus();
         }} /> : null}
     </section>
   );

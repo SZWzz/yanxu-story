@@ -10,9 +10,9 @@
 export const RECOVERY_RETENTION_DAYS = 30;
 
 /** 一份恢复记录属于哪种工作副本；顺序即规范化时的白名单。 */
-export type RecoveryKind = 'document' | 'candidate' | 'blueprint';
+export type RecoveryKind = 'document' | 'candidate' | 'blueprint' | 'plot';
 
-export const RECOVERY_KINDS: readonly RecoveryKind[] = ['document', 'candidate', 'blueprint'];
+export const RECOVERY_KINDS: readonly RecoveryKind[] = ['document', 'candidate', 'blueprint', 'plot'];
 
 export interface RecoveryRecord {
   /**

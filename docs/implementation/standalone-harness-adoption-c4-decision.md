@@ -19,7 +19,7 @@
 | `backend/agent_tools.py#AgentToolRegistry.execute`（约 1470 行）与回放分支（约 1328 行） | `if serialized_size(result) > _definition.max_result_chars: return payload_too_large(...)`；否则 `return _bounded(result, _definition.max_result_chars)` |
 | `backend/agent_limits.py#payload_too_large` | `{"error": "payload_too_large", "limit": N}` —— **整条结果被替换，原文彻底没有去处** |
 | `backend/agent_limits.py#bounded_value` | 结构性裁剪：字符串用 `_fit_string` 砍尾（留一个「…」），映射/序列**丢键丢元素**，不说丢了多少 |
-| `backend/agent_tool_contracts.py#ToolDefinition.max_result_chars` | 默认 **20,000**；上下文/规则文档两条是 **80,000**（`agent_tool_registry.py:114-115`）；待审提案 2,400 |
+| `backend/agent_tool_contracts.py#ToolDefinition.max_result_chars` | 默认 **20,000**；上下文/规则文档两条是 **80,000**（`backend/agent_tool_catalog_workspace.py#MAX_CONTEXT_TOOL_RESULT_CHARS` 和 `backend/agent_tool_catalog_story.py#MAX_STORY_RULES_TOOL_RESULT_CHARS`）；待审提案 2,400 |
 | `backend/agent_runtime/harness_gateway.py`（约 111 行） | 把同一个数当 `result_char_limit` 交给包的 `ToolDefinition` —— 但**包侧不执行这个上限**（见 §2 末） |
 
 两个失败模式，一个是"丢原文"，一个是"悄悄丢一部分"：
@@ -122,7 +122,7 @@
 
 - archive 是 `agent_v2_transcript_entries`（`payload_json`/`payload_bytes`/`payload_sha256`/
   `role`/`tool_call_id`/`visibility_json`）+ `agent_v2_transcript_chunks`（BLOB，带 sha256）；
-- **读回来时一律按消息解码**：`agent_store.py#_read_transcript_payload` 会
+- **读回来时一律按消息解码**：`backend/agent_store_transcript.py#_read_transcript_payload` 会
   `json.loads(payload)` 并校验字节数与 sha256，解不开就抛 `AgentConflict("原始记录无法解码")`
   —— 直接塞原始字节会把"历史重建/压缩/快照"这些读路径打成错误态；
 - `UNIQUE(project_id, session_id, sequence)` 与消息条目同一号段 → 内容寻址的 put 要么占号

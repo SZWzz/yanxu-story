@@ -54,10 +54,10 @@ for (const theme of ['light', 'dark'] as const) {
     await aside.getByRole('button', { name: '设置', exact: true }).click();
     const settings = page.getByTestId('settings-page');
     await expect(settings).toBeVisible();
-    const moreProviders = settings.getByRole('button', { name: /配置更多供应商/ });
+    const moreProviders = settings.getByRole('button', { name: /添加模型服务/ });
     if (await moreProviders.isVisible()) await moreProviders.click();
     await settings.getByTestId('shared-provider-pool').getByRole('button', { name: /OpenAI/i }).first().click();
-    const save = settings.getByRole('button', { name: '保存供应商配置', exact: true });
+    const save = settings.getByRole('button', { name: '保存设置', exact: true });
     expectAccessibleContrast(await measureContrast(save), `${theme} 保存主动作`);
     await expect(save).toHaveCSS('border-radius', '8px');
     await page.screenshot({ path: info.outputPath(`settings-${theme}.png`) });

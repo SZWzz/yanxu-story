@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../lib/authorLabels';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 
 import { forgetEditorState } from '../components/editor/editorStateCache';
@@ -12,6 +13,9 @@ import { compareNaturalNames } from '../domain/tree';
 import { promoteDraftToChapter } from '../services/chapterPromote';
 import { DocumentStartGuide, type DockStartSection } from './DocumentStartGuide';
 export type { DockStartSection };
+import { pendingDocumentDecision, useDockTabs } from './useDockTabs';
+import type { AppLinkTarget } from '../domain/appLinks';
+import { DocumentDockTabs, toolbarIconClass } from './DocumentDockTabs';
 import { DirtyTabCloseDialog } from './DirtyTabCloseDialog';
 import { NoteShareDialog } from '../components/editor/NoteShareDialog';
 import { RecoverableDraftsBanner, RecoveryPromptBanner } from './RecoveryPromptBanner';
@@ -19,14 +23,15 @@ import { useWritingPreferences } from '../state/writingPreferences';
 import { RemoteChange } from '../components/editor/RemoteChange';
 import { DocumentTree } from '../components/tree/DocumentTree';
 import { Button as HeroButton, ToggleButton } from '@heroui/react';
-import { ArrowLeft, Check, Collapse, Compass, Expand, ExpandLines, FloppyDisk, LayoutLeft, LayoutRight, List, MoreHoriz, NavArrowDown, NavArrowLeft, NavArrowRight, Page, SidebarCollapse, SidebarExpand, Xmark } from 'iconoir-react';
+import { Check, Collapse, ExpandLines, FloppyDisk, JournalPage, List, MoreHoriz, NavArrowDown, NavArrowLeft, NavArrowRight, Page, SidebarCollapse, SidebarExpand } from 'iconoir-react';
 import { WorkspaceEmptyState } from '../components/ui/WorkspaceEmptyState';
 import { mediaUrl } from '../domain/preview';
 import { shouldOverlayDockTree } from '../domain/layout';
 import { handleFocusTrapKey } from '../lib/focusTrap';
 import { textStats } from '../domain/markdown';
 import { draftRecoveryDecision } from '../domain/recovery';
-import { useDocumentsStore, type DocumentDraft } from '../state/documents';
+import { useDocumentsStore } from '../state/documents';
+import { useLayoutStore } from '../state/layout';
 import { useQuotedPassagesStore } from '../state/quotedPassages';
 import { recoveryStore } from '../services/recovery';
 import { readDocument } from '../services/documents';
@@ -34,6 +39,7 @@ import { fetchChapterWordTarget, saveChapterWordTarget } from '../services/story
 import { useProjectWordCount } from './useProjectWordCount';
 import { useOpenPathRequest } from './useOpenRequest';
 import { useTreeStore } from '../state/tree';
+import { ChapterStatus } from '../features/chapters/ChapterStatus';
 import { ChapterStatusAction } from '../features/chapters/ChapterStatusAction';
 import { ChapterPrewriteChecklistDrawer } from '../features/writing/ChapterPrewriteChecklistDrawer';
 import { ChapterContractSummarySection } from '../features/chapters/ChapterSummaryCard';
@@ -92,7 +98,6 @@ import type { EvidenceSelection } from '../state/documents';
 
 type Feedback = { tone: 'ok' | 'warn' | 'error'; text: string };
 const toolbarActionClass = 'inline-flex! h-11! min-h-11! sm:h-8! sm:min-h-8! min-w-0! items-center! justify-center! gap-2! rounded-control! px-2! text-ui! font-medium! shadow-none!';
-const toolbarIconClass = 'inline-flex! size-11! sm:size-8! min-w-0! shrink-0 items-center! justify-center! rounded-control! p-0! text-ink-2! shadow-none! hover:bg-hover';
 
 /**
  * The right-hand document workspace. It renders the *one* document state owner
@@ -108,6 +113,8 @@ export function DocumentDock({
   maximized,
   onToggleMaximize,
   onOpenBlueprint,
+  onOpenChapterPlot,
+  onOpenChapterWorkflow,
   onDiscussChapter,
   onReviewChapter,
   onClose,
@@ -121,6 +128,7 @@ export function DocumentDock({
   onQuickOpen,
   onOpenStoryTarget,
   onOpenDockSection,
+  onOpenSection, workspaceRoot, onOpenAppLink,
   showStartPage = false,
   startTabOpen = showStartPage,
   documentsTabOpen = !showStartPage,
@@ -136,6 +144,9 @@ export function DocumentDock({
   dockSectionLabelOf,
   showDocumentsContent = true,
 }: {
+  workspaceRoot?: string;
+  onOpenSection?: (section: DockSection) => void;
+  onOpenAppLink?: (target: AppLinkTarget) => void;
   /** 「开始」页里的“在右侧打开”入口：把对应页面停靠进右侧坞。 */
   onOpenDockSection?: (section: DockStartSection, face?: 'threads' | 'entities') => void;
   /** 右侧顶部按钮打开的是「开始」页；左侧导航/文稿入口打开的是原本文稿工作区。 */
@@ -172,12 +183,14 @@ export function DocumentDock({
   onToggleMaximize: () => void;
   /** 打开本章蓝图（B13）：由 shell 切面并带上这一章的作用域。 */
   onOpenBlueprint?: (chapterId: string) => void;
+  onOpenChapterPlot?: (chapterId: string) => void;
+  onOpenChapterWorkflow?: (chapterId: string) => void;
   /** 「讨论本章」：预填一句话给 agent，不替作者发送（B13）。 */
   onDiscussChapter?: (chapterId: string, title: string) => void;
   /**
    * 「审阅已保存正文」：审的是**已保存版本**，所以带出那一版的 id（草稿脏时尤其要说清）。
    */
-  onReviewChapter?: (chapterId: string, savedRevisionId: string | null) => void;
+  onReviewChapter?: (chapterId: string, savedRevisionId: string | null, title: string) => void;
   onClose: () => void;
   /** 草稿树那一栏的宽度（`domain/layout.dockTreeWidth(dockWidthPx)`）。 */
   treeWidthPx?: number;
@@ -190,7 +203,6 @@ export function DocumentDock({
   const openDocuments = useDocumentsStore((state) => state.openDocuments);
   const scopedDocuments = useMemo(() => openDocuments.filter(document => !document.projectId || document.projectId === projectId), [openDocuments, projectId]);
   const activeDocumentId = useDocumentsStore((state) => state.activeDocumentId);
-  const setActive = useDocumentsStore((state) => state.setActive);
   const updateDraft = useDocumentsStore((state) => state.updateDraft);
   const setSelection = useDocumentsStore((state) => state.setSelection);
   const setScrollTop = useDocumentsStore((state) => state.setScrollTop);
@@ -309,7 +321,7 @@ export function DocumentDock({
    * 覆盖层态的文件树是一层浮起来的抽屉，必须有出口：Escape 关、Tab 不逃到背后页面。
    * 并排态（`narrow === false`）不挂这些监听 —— 那时树是版面的一部分，不是浮层。
    */
-  const treeOverlayOpen = narrow && !treeCollapsed && !focused && !onStartPage;
+  const treeOverlayOpen = showDocumentsContent && narrow && !treeCollapsed && !focused && !onStartPage;
   const treePanelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!treeOverlayOpen) return;
@@ -330,7 +342,7 @@ export function DocumentDock({
     document.addEventListener('keydown', onKeyDown, true);
     return () => document.removeEventListener('keydown', onKeyDown, true);
   }, [treeOverlayOpen]);
-  const wantsChapterActions = Boolean(onOpenBlueprint || onDiscussChapter || onReviewChapter);
+  const wantsChapterActions = Boolean(onOpenSection || onOpenBlueprint || onOpenChapterPlot || onOpenChapterWorkflow || onDiscussChapter || onReviewChapter);
   const { chapterByPath, setChapterByPath } = useChapterByPath({
     projectId,
     enabled: wantsChapterActions,
@@ -459,11 +471,18 @@ export function DocumentDock({
       requestToken?: number,
       targetLine?: number,
     ) => {
-      const documentAtReadStart = useDocumentsStore.getState().openDocuments.find(
-        (document) => document.documentId === entry.documentId,
-      );
+      // A same-project remount can still consume the read. A project switch cannot.
+      const isCurrentProject = () => {
+        const activeProjectId = useLayoutStore.getState().activeProjectId;
+        return activeProjectId === null || activeProjectId === projectId;
+      };
+      const documentAtReadStart = useDocumentsStore.getDraft(entry.documentId);
       const result = await readDocument(projectId, entry.documentId);
+      if (!isCurrentProject()) return;
+      if (requestToken !== undefined && requestToken !== useDocumentsStore.getState().openRequestSequence) return;
       if (result.kind === 'ok') {
+        const openAtResponse = useDocumentsStore.getDraft(entry.documentId);
+        if (openAtResponse?.projectId && openAtResponse.projectId !== projectId) return;
         // The path the backend answers with wins over the one the tree row carried: a
         // rename that landed while the tree was stale must not re-open the old name.
         openDocument({
@@ -486,18 +505,25 @@ export function DocumentDock({
             result.fingerprint,
             documentAtReadStart.baseFingerprint,
           );
-        }
-        const local = await recoveryStore.load(projectId, entry.documentId).catch(() => null);
-        const decision = draftRecoveryDecision(local, {
-          content: result.content,
-          fingerprint: result.fingerprint,
-        });
-        if (decision.kind === 'restore' && local) {
-          recoverDraft(entry.documentId, local.draft);
-        } else if (decision.kind === 'ask' && local) {
-          proposeRecovery(entry.documentId, local.draft, local.savedAt);
-        } else if (decision.kind === 'discard' && local) {
-          await recoveryStore.remove(projectId, entry.documentId).catch(() => {});
+        } else if (!documentAtReadStart && !openAtResponse) {
+          // Only the request that opened the tab owns recovery. Editing or saving
+          // while IndexedDB is pending also supersedes the stored copy.
+          const opened = useDocumentsStore.getDraft(entry.documentId);
+          const local = await recoveryStore.load(projectId, entry.documentId).catch(() => null);
+          if (!isCurrentProject()) return;
+          const current = useDocumentsStore.getDraft(entry.documentId);
+          if (local && current?.projectId === projectId && !current.dirty
+            && current.revision === opened?.revision && current.baseFingerprint === result.fingerprint) {
+            const decision = draftRecoveryDecision(local, result);
+            if (decision.kind === 'restore') {
+              recoverDraft(entry.documentId, local.draft);
+            } else if (decision.kind === 'ask') {
+              proposeRecovery(entry.documentId, local.draft, local.savedAt);
+            } else if (decision.kind === 'discard') {
+              await recoveryStore.remove(projectId, entry.documentId).catch(() => {});
+              if (!isCurrentProject()) return;
+            }
+          }
         }
         if (targetLine !== undefined && requestToken !== undefined) {
           useDocumentsStore.getState().requestEditorSelection(
@@ -524,7 +550,7 @@ export function DocumentDock({
       // line the author is looking at, so the reason goes there.
       useTreeStore.setState({
         lastError:
-          result.kind === 'unauthorized' ? '需要登录后才能打开文档' : `无法打开 ${entry.path}：${result.detail}`,
+          result.kind === 'unauthorized' ? '需要登录后才能打开文档' : `无法打开 ${entry.path}：${authorErrorDetail(result.detail)}`,
       });
     },
     [projectId, openDocument, recoverDraft, proposeRecovery],
@@ -543,14 +569,23 @@ export function DocumentDock({
       if (request.selection || request.line !== undefined) setViewMode('edit');
       return openFromTree(entry, request.selection, request.token, request.line);
     },
-    onMissing: (path) => setFeedback({ tone: 'warn', text: `项目里找不到 ${path}` }),
+    onMissing: (path) => {
+      const tree = useTreeStore.getState();
+      if (tree.projectId !== projectId) return;
+      if (tree.status !== 'ready') {
+        setFeedback({ tone: 'warn', text: '文稿目录暂时无法读取，请稍后重试' });
+        return;
+      }
+      model.forgetMissing(path);
+      setFeedback({ tone: 'warn', text: `项目里找不到 ${path}` });
+    },
   });
 
   const saveNow = useCallback(async () => {
     const draft = useDocumentsStore.getDraft(activeDocumentId ?? '');
     if (!draft) return;
     if (draft.truncated) {
-      setFeedback({ tone: 'warn', text: '此文稿超过 2MB 已截断，当前为只读状态，无法保存' });
+      setFeedback({ tone: 'warn', text: '文稿超过 2 MB，只显示部分内容，暂时无法编辑和保存' });
       return;
     }
     if (!draft.dirty) {
@@ -565,14 +600,14 @@ export function DocumentDock({
         setFeedback({
           tone: 'ok',
           text: result.replayed
-            ? '已保存（同一操作已记录，未重复写入）'
+            ? '已保存，没有重复修改'
             : result.receiptPhase === 'synced'
               ? '已保存；手写条目已补 marker'
               : '已保存',
         });
         break;
       case 'queued':
-        setFeedback({ tone: 'warn', text: '当前版本正在保存，这段修改会紧接着发出去' });
+        setFeedback({ tone: 'warn', text: '正在保存上一版，随后会保存这次修改' });
         break;
       case 'no-changes':
         setFeedback({ tone: 'ok', text: '没有需要保存的修改' });
@@ -582,40 +617,44 @@ export function DocumentDock({
           tone: 'warn',
           text:
             result.reason === 'story-sync-pending'
-              ? '规则同步待处理：先处理它再保存这一版'
-              : '正在确认服务器版本，稍后再保存',
+              ? '请先核对资料同步结果，再保存这一版'
+              : '正在确认已保存版本，稍后再保存',
         });
         break;
       case 'conflict':
         // The server moved on. The draft stays dirty and untouched; §5.1 forbids
         // an overwrite, and the compare/merge surface is T12's.
-        setFeedback({ tone: 'warn', text: '服务器上已有新版本，你的草稿未被覆盖' });
+        setFeedback({ tone: 'warn', text: '已有更新的版本，你的草稿未被覆盖' });
         break;
       case 'unknown':
-        setFeedback({ tone: 'warn', text: '保存结果未知：先查询该操作，不要盲目重试' });
+        setFeedback({ tone: 'warn', text: '保存结果未知，请先核对最新版本，避免重复保存' });
         break;
       case 'unauthorized':
         setFeedback({ tone: 'error', text: '需要登录后才能保存' });
         break;
       default:
-        setFeedback({ tone: 'error', text: `保存失败：${result.detail}` });
+        setFeedback({ tone: 'error', text: `保存失败：${authorErrorDetail(result.detail)}` });
     }
   }, [activeDocumentId]);
 
-  const finalizeClose = (documentId: string, discard: boolean) => {
-    requestClose(documentId, { discard });
-    forgetEditorState(documentId);
-    recoverable.removeRecord(documentId);
-    void recoveryStore.remove(projectId, documentId).catch(() => {});
-    setPendingCloseId(null);
-  };
-
-  const closeDocument = (documentId: string) => {
-    const outcome = requestClose(documentId);
-    if (outcome === 'needs-confirmation') {
+  const closeDocument = (documentId: string, discard = false) => {
+    const store = useDocumentsStore.getState();
+    const target = store.openDocuments.find(doc => doc.documentId === documentId);
+    if (!target || (target.projectId && target.projectId !== projectId)) return;
+    // A clean editor may still have a conflicting local draft or a pending write.
+    if (pendingDocumentDecision(store, documentId)) {
+      setPendingCloseId(null);
+      onSelectDockView?.('documents');
+      store.setActive(documentId);
+      setFeedback({ tone: 'warn', text: store.recoveryPrompt?.documentId === documentId
+        ? '请先核对本机草稿，再关闭文稿' : '请先核对保存状态，再关闭文稿' });
+      return;
+    }
+    if (requestClose(documentId, { discard }) === 'needs-confirmation') {
       setPendingCloseId(documentId);
       return;
     }
+    setPendingCloseId(null);
     forgetEditorState(documentId);
     recoverable.removeRecord(documentId);
     void recoveryStore.remove(projectId, documentId).catch(() => {});
@@ -628,7 +667,7 @@ export function DocumentDock({
     const result = await promoteDraftToChapter(projectId, active.path, title);
     setPromoting(false);
     if (result.kind !== 'ok') {
-      setFeedback({ tone: 'error', text: result.kind === 'unauthorized' ? '需要登录后才能设为章节' : `设为故事章节失败：${result.kind === 'refused' ? result.message : result.detail}` });
+      setFeedback({ tone: 'error', text: result.kind === 'unauthorized' ? '需要登录后才能设为章节' : `设为故事章节失败：${result.kind === 'refused' ? result.message : authorErrorDetail(result.detail)}` });
       return;
     }
     const row = result.chapter;
@@ -647,11 +686,14 @@ export function DocumentDock({
     setFeedback({ tone: 'ok', text: '已设为故事章节，章节目标与审阅功能已解锁' });
   }, [active, projectId, promoting, setChapterByPath]);
 
-  const stats = useMemo(() => textStats(active?.draft ?? ''), [active?.draft]);
+  const draftText = active?.draft ?? '';
+  const selectionStart = active?.selection?.start;
+  const selectionEnd = active?.selection?.end;
+  const stats = useMemo(() => textStats(draftText), [draftText]);
   const selectedStats = useMemo(() => {
-    if (!active?.selection || active.selection.end <= active.selection.start) return null;
-    return textStats(active.draft.slice(active.selection.start, active.selection.end));
-  }, [active?.draft, active?.selection?.start, active?.selection?.end]);
+    if (selectionStart === undefined || selectionEnd === undefined || selectionEnd <= selectionStart) return null;
+    return textStats(draftText.slice(selectionStart, selectionEnd));
+  }, [draftText, selectionStart, selectionEnd]);
   const buildQuotedPassage = useCallback((documentId: string, range: { start: number; end: number }) => {
     const draft = useDocumentsStore.getDraft(documentId);
     if (!draft || range.end <= range.start) return null;
@@ -711,26 +753,43 @@ export function DocumentDock({
     );
   }, [activeDocumentId, stats.words]);
   const dockStyle = { '--manuscript-size': `${readingPreferences.fontSize}px`, '--manuscript-leading': readingPreferences.lineHeight, '--reading-max': `${readingPreferences.width}px` } as CSSProperties;
+  const model = useDockTabs({
+    projectId, workspaceRoot, documents: scopedDocuments, active, entries: chapterByPath,
+    showStartPage: onStartPage, startTabOpen, documentsTabOpen, dockPanels, dockView, onSelectDockView,
+    onSelectDocumentsTab, onShowStartPage, onCloseDocumentsTab: onCloseDocumentsTab ?? onClose,
+    onCloseDockPanel, onOpenSection, onOpenDocumentsWorkspace, dockSectionLabelOf, onClose: closeDocument,
+  });
+  // Dirty close decisions belong to the whole tab strip, including 开始 and background reviews.
+  const closeDialog = pendingCloseId ? (() => {
+        const closingDoc = scopedDocuments.find((doc) => doc.documentId === pendingCloseId);
+        if (!closingDoc) return null;
+        const closingTitle = chapterByPath[closingDoc.path]?.title || closingDoc.path.split('/').pop()?.replace(/\.md$/i, '') || closingDoc.path;
+        return (
+          <DirtyTabCloseDialog
+            title={closingTitle}
+            path={closingDoc.path}
+            saving={closingSaveBusy}
+            onCancel={() => setPendingCloseId(null)}
+            onDiscardAndClose={() => closeDocument(closingDoc.documentId, true)}
+            onSaveAndClose={() => {
+              setClosingSaveBusy(true);
+              void manualSave(closingDoc.documentId).then((res) => {
+                setClosingSaveBusy(false);
+                if (res.kind === 'saved' || res.kind === 'no-changes') {
+                  closeDocument(closingDoc.documentId, false);
+                } else {
+                  setPendingCloseId(null);
+                  setFeedback({ tone: 'warn', text: '保存未完成，已保留当前标签与草稿' });
+                }
+              });
+            }}
+          />
+        );
+      })() : null;
   const dockTabs = (
     <DocumentDockTabs
-      documents={scopedDocuments}
-      titles={chapterByPath}
-      activeDocumentId={activeDocumentId}
-      startPageActive={onStartPage}
-      startTabOpen={startTabOpen}
-      documentsTabOpen={documentsTabOpen}
-      dockPanels={dockPanels}
-      dockView={dockView}
-      onSelectDockView={onSelectDockView}
-      onSelectDocumentsTab={onSelectDocumentsTab}
-      onShowStartPage={onShowStartPage}
-      onCloseDocumentsTab={onCloseDocumentsTab ?? onClose}
-      onCloseDockPanel={onCloseDockPanel}
-      onPopOutDockPanel={onPopOutDockPanel}
-      dockSectionLabelOf={dockSectionLabelOf}
-      maximized={maximized}
-      onSelect={setActive}
-      onClose={closeDocument}
+      model={model} dockView={dockView} onPopOutDockPanel={onPopOutDockPanel}
+      dockSectionLabelOf={dockSectionLabelOf} maximized={maximized}
       onCloseWorkspace={onClose}
       onToggleMaximize={onToggleMaximize}
       dockSide={dockSide}
@@ -751,6 +810,7 @@ export function DocumentDock({
         className="@container relative flex min-h-0 min-w-0 shrink-0 flex-col overflow-hidden border-l border-line bg-page text-ink"
       >
         {!focused ? dockTabs : null}
+        {closeDialog}
       </section>
     );
   }
@@ -768,7 +828,16 @@ export function DocumentDock({
         className="@container relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden border-l border-line bg-page text-ink"
       >
         {dockTabs}
+        {closeDialog}
         <DocumentStartGuide
+          dockSide={dockSide}
+          projectId={projectId} onOpenAppLink={onOpenAppLink}
+          recent={model.recent} onOpenRecent={model.openRecent}
+          onOpenChapterContext={onOpenSection ? () => onOpenSection('context') : undefined}
+          manuscript={active ? {
+            title: activeTitle, path: active.path, characters: stats.characters,
+            saveStatus: savePhaseText(active.dirty, saveState), chapterStatus: chapterForActive?.status,
+          } : undefined}
           onOpenDocumentsWorkspace={onOpenDocumentsWorkspace}
           onSearch={onQuickOpen}
           onOpenStoryTarget={onOpenStoryTarget}
@@ -788,8 +857,9 @@ export function DocumentDock({
       className="@container relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden border-l border-line bg-page text-ink"
     >
       {!focused ? dockTabs : null}
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3 md:p-4">
-      <header className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-line-soft pb-2">
+      {closeDialog}
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-2 @xs:p-3 @lg:p-4 motion-safe:animate-[fade-in_120ms_ease-out]">
+      <header className="flex min-h-9 shrink-0 flex-wrap items-center gap-1 @xs:gap-2 border-b border-line-soft pb-2">
 
         <ToggleButton
           variant="ghost"
@@ -812,7 +882,7 @@ export function DocumentDock({
         ) : null}
         {focused ? <span className="shrink-0 text-meta text-ink-3">专注</span> : null}
         {onReturnWriting ? <HeroButton variant="ghost" size="sm" onPress={onReturnWriting} aria-label="返回写作文稿" className="min-h-11! text-ui! sm:min-h-8!">返回写作</HeroButton> : null}
-        <div role="group" aria-label="文稿操作" className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
+        <div role="group" aria-label="文稿操作" className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1 @xs:gap-2">
           {focused ? (
             <>
               <span
@@ -848,7 +918,7 @@ export function DocumentDock({
             </>
           ) : (
             <>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1 @xs:gap-2 @max-xs:[&>[role=group]_svg]:hidden">
                 <EditorViewModeToggle
                   mode={viewMode}
                   disabled={!active}
@@ -870,17 +940,18 @@ export function DocumentDock({
                   }
                 >
                   <HeroButton
-                    className={cn(toolbarActionClass, !canManualSave && 'text-ink-3! opacity-60!')}
+                    aria-label="保存"
+                    className={cn(toolbarActionClass, '@max-xs:w-11!', !canManualSave && 'text-ink-3! opacity-60!')}
                     variant="tertiary"
                     size="sm"
                     onPress={() => void saveNow()}
                     isDisabled={!canManualSave}
                   >
-                    <FloppyDisk className="size-4 shrink-0" aria-hidden /><span>保存</span>
+                    <FloppyDisk className="size-4 shrink-0" aria-hidden /><span className="@max-xs:sr-only">保存</span>
                   </HeroButton>
                 </span>
               </div>
-              <div role="group" aria-label="文稿布局" className="flex items-center gap-1 border-l border-line pl-2">
+              <div role="group" aria-label="文稿布局" className="hidden sm:flex items-center gap-1 border-l border-line pl-2">
                 {/* 窄屏工具条只有一行，放不下大纲和专注；那里改从「文稿更多选项」里开。 */}
                 <ToggleButton
                   variant="ghost"
@@ -974,6 +1045,27 @@ export function DocumentDock({
               本章蓝图
             </HeroButton>
           ) : null}
+          {onOpenChapterPlot && chapterForActive && (
+            <HeroButton variant="tertiary" size="sm" aria-label="打开本章剧情图" onPress={() => {
+              if (chapterMenu.current) chapterMenu.current.open = false;
+              onOpenChapterPlot(chapterForActive.id);
+            }}>
+              本章剧情图
+            </HeroButton>
+          )}
+          {onOpenChapterWorkflow && chapterForActive && (
+            <HeroButton
+              variant="tertiary"
+              size="sm"
+              onPress={() => {
+                if (chapterMenu.current) chapterMenu.current.open = false;
+                onOpenChapterWorkflow(chapterForActive.id);
+              }}
+              aria-description="打开本章起草、回顾、盲读和衔接检查，不会自动发送。"
+            >
+              起草与审稿
+            </HeroButton>
+          )}
           {onDiscussChapter && chapterForActive ? (
             <HeroButton
               variant="tertiary"
@@ -988,13 +1080,13 @@ export function DocumentDock({
             <HeroButton
               variant="tertiary"
               size="sm"
-              onPress={() => { if (chapterMenu.current) chapterMenu.current.open = false; onReviewChapter(chapterForActive.id, chapterForActive.savedRevisionId); }}
+              onPress={() => { if (chapterMenu.current) chapterMenu.current.open = false; onReviewChapter(chapterForActive.id, chapterForActive.savedRevisionId, chapterForActive.title); }}
               aria-label={
                 chapterForActive.savedRevisionId
                   ? `审阅已保存正文 ${chapterForActive.title}（保存版本 ${chapterForActive.savedRevisionId}）`
                   : `审阅已保存正文 ${chapterForActive.title}`
               }
-              aria-description="审的是服务器上已保存的那一版；屏幕上未保存的修改不在这次审阅里。"
+              aria-description="只审阅已保存的正文，不包括你还没保存的修改。"
             >
               {/* 脏稿就在旁边时，按钮自己把这件事说出来，不靠作者去猜。 */}
               {active?.dirty ? '审阅已保存正文（不含未保存修改）' : '审阅已保存正文'}
@@ -1056,33 +1148,7 @@ export function DocumentDock({
         />
       )}
 
-      {pendingCloseId ? (() => {
-        const closingDoc = scopedDocuments.find((doc) => doc.documentId === pendingCloseId);
-        if (!closingDoc) return null;
-        const closingTitle = chapterByPath[closingDoc.path]?.title || closingDoc.path.split('/').pop()?.replace(/\.md$/i, '') || closingDoc.path;
-        return (
-          <DirtyTabCloseDialog
-            title={closingTitle}
-            path={closingDoc.path}
-            saving={closingSaveBusy}
-            onCancel={() => setPendingCloseId(null)}
-            onDiscardAndClose={() => finalizeClose(closingDoc.documentId, true)}
-            onSaveAndClose={() => {
-              setClosingSaveBusy(true);
-              void manualSave(closingDoc.documentId).then((res) => {
-                setClosingSaveBusy(false);
-                if (res.kind === 'saved' || res.kind === 'no-changes') {
-                  finalizeClose(closingDoc.documentId, false);
-                } else {
-                  setPendingCloseId(null);
-                  setFeedback({ tone: 'warn', text: '保存未完成，已保留当前标签与草稿' });
-                }
-              });
-            }}
-          />
-        );
-      })() : null}
-
+      {!active && feedback && <p role="status" className="text-ui wrap-anywhere text-orange">{feedback.text}</p>}
       <div className="relative flex min-h-0 flex-1 gap-3">
         {treeOverlayOpen ? (
           // 覆盖层的遮罩：点它收起目录。它同时是"背后正文此刻不可点"的视觉交代 ——
@@ -1125,8 +1191,17 @@ export function DocumentDock({
               {!focused ? (
               <header className="shrink-0 border-b border-line-soft">
                 <div className="mx-auto w-full max-w-[var(--reading-max)] px-[clamp(16px,3cqi,40px)] py-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <h3 className="min-w-0 truncate text-title font-semibold tracking-tight text-ink" title={activeTitle}>{activeTitle}</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                    <div className="flex min-w-0 max-w-full items-center gap-2">
+                      <h3 className="min-w-0 truncate text-title font-semibold tracking-tight text-ink" title={activeTitle}>{activeTitle}</h3>
+                      {chapterForActive && <ChapterStatus status={chapterForActive.status} />}
+                      {chapterForActive && onOpenSection && (
+                        <button type="button" aria-label="本章资料" title="本章资料" onClick={() => onOpenSection('context')}
+                          className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-control px-2 text-meta font-medium text-accent-ink transition-colors hover:bg-accent-tint focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:min-h-11">
+                          <JournalPage aria-hidden className="size-4" />本章
+                        </button>
+                      )}
+                    </div>
                     {chapterForActive ? (
                       <div className="flex shrink-0 items-center gap-1" data-testid="chapter-neighbours">
                         <button
@@ -1314,7 +1389,7 @@ export function DocumentDock({
                       data-testid="truncated-document-banner"
                       className="mx-4 mt-2 rounded-control border border-orange/40 bg-orange/10 px-3 py-2 text-ui text-orange"
                     >
-                      此文稿超过 2MB，仅加载部分内容；为避免保存截断丢失正文，当前已设为只读。建议拆分章节后再编辑。
+                      文稿超过 2 MB，只显示部分内容。为避免丢失未显示的正文，已设为只读。请拆成较短的章节后再编辑。
                     </div>
                   ) : null}
                   <Suspense fallback={(
@@ -1334,7 +1409,12 @@ export function DocumentDock({
                       readOnly={active.truncated === true}
                       value={active.draft}
                       scrollTop={active.scrollTop}
-                      onChange={(value, edit) => updateDraft(active.documentId, value, edit)}
+                      onChange={(value, edit) => {
+                        // Rebinding a cached editor to the store echoes the initial value.
+                        // That synchronization must not advance the buffer revision.
+                        if (edit.programmatic && value === active.draft) return;
+                        updateDraft(active.documentId, value, edit);
+                      }}
                       onSelect={(selection) => setSelection(active.documentId, selection)}
                       onQuoteSelection={handleQuoteSelection}
                       onRewriteSelection={handleRewriteSelection}
@@ -1372,7 +1452,7 @@ export function DocumentDock({
               <p className="mx-4 flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t border-line py-2 font-mono text-meta text-ink-3" role="status">
                 <span>{savePhaseText(active.dirty, saveState)}</span>
                 <span>·</span>
-                <span title={`已剔除元数据、同步注释、链接地址与 Markdown 符号；中英文词数 ${stats.words}`}>正文 {stats.characters} 字</span>
+                <span title={`不统计文稿信息、同步标记、链接地址和排版符号。中英文词数 ${stats.words}`}>正文 {stats.characters} 字</span>
                 <span>·</span>
                 <span data-testid="dock-today-progress" title="按字数净增量累计；只记在本机">
                   今日 {writingProgress.today.toLocaleString('zh-CN')} 字
@@ -1448,240 +1528,4 @@ export function savePhaseText(
     if (!Number.isNaN(at.getTime())) return `已保存 ${at.toLocaleTimeString('zh-CN', { hour12: false })}`;
   }
   return '已同步';
-}
-
-function DocumentDockTabs({
-  documents,
-  titles,
-  activeDocumentId,
-  startPageActive,
-  startTabOpen,
-  documentsTabOpen,
-  dockPanels,
-  dockView,
-  onSelectDockView,
-  onSelectDocumentsTab,
-  onShowStartPage,
-  onCloseDocumentsTab,
-  onCloseDockPanel,
-  onPopOutDockPanel,
-  dockSectionLabelOf,
-  maximized,
-  onSelect,
-  onClose,
-  onCloseWorkspace,
-  onToggleMaximize,
-  dockSide,
-  onToggleDockSide,
-  dockSideHint,
-  dockSideLockedReason,
-}: {
-  titles: Record<string, { title: string }>;
-  documents: DocumentDraft[];
-  activeDocumentId: string | null;
-  /** 当前是否选中「开始」页；开始与文稿标签按是否打开显示，打开文稿后仍可切回开始。 */
-  startPageActive: boolean;
-  startTabOpen: boolean;
-  documentsTabOpen: boolean;
-  dockPanels: readonly DockSection[];
-  dockView: DockView;
-  onSelectDockView?: (view: DockView) => void;
-  onSelectDocumentsTab?: () => void;
-  onShowStartPage?: () => void;
-  onCloseDocumentsTab: () => void;
-  onCloseDockPanel?: (section: DockSection) => void;
-  onPopOutDockPanel?: (section: DockSection) => void;
-  dockSectionLabelOf?: (section: DockSection) => string;
-  maximized: boolean;
-  onSelect: (documentId: string) => void;
-  onClose: (documentId: string) => void;
-  onCloseWorkspace: () => void;
-  onToggleMaximize: () => void;
-  dockSide: 'right' | 'left';
-  onToggleDockSide?: () => void;
-  dockSideHint: string;
-  dockSideLockedReason: string | null;
-}) {
-  const documentsActive = dockView === 'documents';
-  const startSelected = documentsActive && startPageActive;
-  const documentsTabSelected = documentsActive && !startPageActive && !activeDocumentId;
-  const showStartTab = startTabOpen || startSelected;
-  const showDocumentsTab = documentsTabOpen;
-  const activeSectionLabel = dockView === 'documents' ? null : (dockSectionLabelOf?.(dockView) ?? dockView);
-  return (
-    <header className="flex min-h-10 shrink-0 items-stretch border-b border-line-soft bg-surface" data-testid="document-dock-chrome">
-      <div role="tablist" aria-label="已打开文档" className="flex min-w-0 flex-1 items-stretch overflow-x-auto">
-        {showStartTab ? (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={startSelected}
-            onClick={() => onShowStartPage?.()}
-            className={cn(
-              'flex shrink-0 items-center gap-1 border-r border-line-soft px-3 text-ui transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
-              startSelected ? 'bg-inset font-medium text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
-            )}
-          >
-            <Compass className="size-4 shrink-0" aria-hidden />
-            开始
-          </button>
-        ) : null}
-        {showDocumentsTab ? (
-          <div
-            className={cn(
-              'flex shrink-0 items-stretch border-r border-line-soft transition-colors',
-              documentsTabSelected ? 'bg-inset text-ink' : 'bg-surface text-ink-2 hover:bg-hover hover:text-ink',
-            )}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={documentsTabSelected}
-              onClick={() => (onSelectDocumentsTab ? onSelectDocumentsTab() : onSelectDockView?.('documents'))}
-              className={cn(
-                'flex shrink-0 items-center px-3 text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
-                documentsTabSelected && 'font-medium',
-              )}
-            >
-              文稿
-            </button>
-            <button
-              type="button"
-              aria-label="关闭文稿"
-              title="关闭文稿"
-              onClick={onCloseDocumentsTab}
-              className="my-auto mr-1 grid size-6 shrink-0 place-items-center rounded-control text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <Xmark className="size-3" aria-hidden />
-            </button>
-          </div>
-        ) : null}
-        {documents.map((document) => {
-          const selected = documentsActive && !startPageActive && document.documentId === activeDocumentId;
-          const label = titles[document.path]?.title || document.path.split('/').pop()?.replace(/\.md$/i, '') || document.path;
-          return (
-            <div
-              key={document.documentId}
-              className={cn(
-                'group flex shrink-0 items-stretch border-r border-line-soft transition-colors',
-                selected ? 'bg-inset text-ink' : 'bg-surface text-ink-2 hover:bg-hover hover:text-ink',
-              )}
-              onAuxClick={(event) => {
-                if (event.button !== 1) return;
-                event.preventDefault();
-                onClose(document.documentId);
-              }}
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                title={document.path}
-                aria-label={`${label}（${document.path}）`}
-                onClick={() => {
-                  onSelectDockView?.('documents');
-                  onSelect(document.documentId);
-                }}
-                className="flex min-w-0 max-w-[240px] flex-1 items-center gap-1 px-3 text-left text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
-              >
-                <span className={cn('truncate', selected && 'font-medium')}>{label}</span>
-                {document.dirty ? (
-                  <span aria-label="有未保存修改" title="未保存" className="size-1.5 shrink-0 rounded-full bg-orange" />
-                ) : null}
-              </button>
-              <button
-                type="button"
-                aria-label={`关闭 ${document.path}`}
-                title="关闭文稿"
-                onClick={() => onClose(document.documentId)}
-                className={cn(
-                  'my-auto mr-1 grid size-6 shrink-0 place-items-center rounded-control text-ink-3 transition-opacity hover:bg-hover-2 hover:text-ink focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent group-hover:opacity-100',
-                  selected ? 'opacity-100' : 'opacity-0',
-                )}
-              >
-                <Xmark className="size-3" aria-hidden />
-              </button>
-            </div>
-          );
-        })}
-        {dockPanels.map((section) => {
-          const selected = dockView === section;
-          const label = dockSectionLabelOf?.(section) ?? section;
-          return (
-            <div
-              key={section}
-              className={cn(
-                'group flex shrink-0 items-stretch border-r border-line-soft transition-colors',
-                selected ? 'bg-inset text-ink' : 'bg-surface text-ink-2 hover:bg-hover hover:text-ink',
-              )}
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={() => onSelectDockView?.(section)}
-                className="flex shrink-0 items-center px-3 text-ui focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
-              >
-                <span className={cn(selected && 'font-medium')}>{label}</span>
-              </button>
-              <button
-                type="button"
-                aria-label={`关闭${label}`}
-                title="关闭"
-                onClick={() => onCloseDockPanel?.(section)}
-                className="my-auto mr-1 grid size-6 shrink-0 place-items-center rounded-control text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                <Xmark className="size-3" aria-hidden />
-              </button>
-            </div>
-          );
-        })}
-      </div>
-      <div className="flex shrink-0 items-center gap-1 px-1">
-        {activeSectionLabel && onPopOutDockPanel && dockView !== 'documents' ? (
-          <button
-            type="button"
-            aria-label={`在中栏全屏打开${activeSectionLabel}`}
-            title="在中栏全屏打开"
-            onClick={() => onPopOutDockPanel(dockView)}
-            className="grid size-8 shrink-0 place-items-center rounded-control text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            <Expand className="size-4" aria-hidden />
-          </button>
-        ) : null}
-        <span className="inline-flex" title={dockSideHint}>
-          <ToggleButton
-            variant="ghost"
-            size="sm"
-            aria-label="文稿栏停靠方向"
-            aria-description={dockSideHint}
-            isSelected={dockSide === 'left'}
-            isDisabled={dockSideLockedReason !== null || onToggleDockSide === undefined}
-            onChange={() => onToggleDockSide?.()}
-            className={cn(toolbarIconClass, 'hidden! sm:inline-flex!')}
-          >
-            {dockSide === 'left' ? <LayoutLeft className="size-4" aria-hidden /> : <LayoutRight className="size-4" aria-hidden />}
-          </ToggleButton>
-        </span>
-        <button
-          type="button"
-          aria-label={maximized ? '返回任务' : '放大'}
-          title={maximized ? '返回任务，保留当前文稿' : '放大文稿'}
-          onClick={onToggleMaximize}
-          className="grid size-8 shrink-0 place-items-center rounded-control text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-        >
-          {maximized ? <ArrowLeft className="size-4" aria-hidden /> : <Expand className="size-4" aria-hidden />}
-        </button>
-        <button
-          type="button"
-          aria-label="收起文稿工作区"
-          title="收起文稿，保留草稿"
-          onClick={onCloseWorkspace}
-          className="grid size-8 shrink-0 place-items-center rounded-control text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-        >
-          <Xmark className="size-4" aria-hidden />
-        </button>
-      </div>
-    </header>
-  );
 }

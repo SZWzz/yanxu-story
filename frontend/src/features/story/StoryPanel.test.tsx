@@ -50,6 +50,7 @@ import { fetchMaterialHighlights, fetchMaterialLibrary, fetchMaterialTypes, patc
 import { __resetMaterialEditCoordinatorForTests } from './material-editing/materialEditCoordinator';
 import { __resetMaterialDraftStorageForTests, loadDraft } from './material-editing/materialDrafts';
 import { StoryPanel } from './StoryPanel';
+import { StoryThreadNodesPanel } from './StoryThreadNodesPanel';
 import { StoryEvidenceList } from './StoryEvidenceList';
 import type {
   StoryEntityRow,
@@ -350,7 +351,7 @@ describe('story panel', () => {
     expect(screen.queryByRole('region', { name: '资料库空状态' })).toBeNull();
     // 2026-11-23 第三轮审计 P2-2：正文说人话，原文进 `title`。
     const alert = screen.getByRole('alert');
-    expect(alert.textContent).toContain('读不到这一面');
+    expect(alert.textContent).toContain('故事资料读取失败');
     expect(alert.querySelector('[title="资料暂时无法读取"]')).toBeTruthy();
   });
 
@@ -865,7 +866,7 @@ describe('story panel', () => {
       'alpha', 'ent_1', { summary: '新简介' }, 'rev_ent_1',
     ));
     await waitFor(() => expect(detail.textContent).toContain('新简介'));
-    expect(screen.getByRole('status').textContent).toContain('结构化索引');
+    expect(screen.getByRole('status').textContent).toContain('故事资料');
   });
 
   it('loads the selected entity relationships and facts by stable ID and shows server evidence', async () => {
@@ -1035,9 +1036,9 @@ describe('story panel', () => {
     fireEvent.click(await within(detail).findByRole('button', { name: '编辑关系' }));
     fireEvent.change(within(detail).getByLabelText('关系说明'), { target: { value: '我的说明' } });
     fireEvent.click(within(detail).getByRole('button', { name: '保存关系' }));
-    expect(await within(detail).findByText('关系未保存。请读取服务器最新版，确认后再继续。')).toBeTruthy();
-    fireEvent.click(within(detail).getByRole('button', { name: '读取服务器最新版' }));
-    expect(await within(detail).findByText('服务器最新版：朋友 · 已结束 · 并发说明')).toBeTruthy();
+    expect(await within(detail).findByText('关系未保存。请读取最新保存的版本，确认后再继续。')).toBeTruthy();
+    fireEvent.click(within(detail).getByRole('button', { name: '读取最新保存的版本' }));
+    expect(await within(detail).findByText('最新保存的版本：朋友 · 已结束 · 并发说明')).toBeTruthy();
     fireEvent.click(within(detail).getByRole('button', { name: '保留草稿并基于最新版继续' }));
     const rebasedStatus = within(detail).getByRole('button', { name: /关系状态/ });
     expect(rebasedStatus.textContent).toContain('已结束');
@@ -1255,8 +1256,8 @@ describe('story panel', () => {
     fireEvent.change(within(detail).getByLabelText('资料简介'), { target: { value: '保留我的草稿' } });
     fireEvent.click(within(detail).getByRole('button', { name: '保存资料' }));
 
-    fireEvent.click(await within(detail).findByRole('button', { name: '读取服务器最新版' }));
-    expect(await within(detail).findByText(/服务器最新版：另一处刚更新/)).toBeTruthy();
+    fireEvent.click(await within(detail).findByRole('button', { name: '读取最新保存的版本' }));
+    expect(await within(detail).findByText(/最新保存的版本：另一处刚更新/)).toBeTruthy();
     fireEvent.click(within(detail).getByRole('button', { name: '保留草稿并基于最新版继续' }));
     expect(within(detail).getByLabelText('资料名称')).toHaveProperty('value', '林九并发更新');
     fireEvent.click(within(detail).getByRole('button', { name: '保存资料' }));
@@ -1355,7 +1356,7 @@ describe('story panel', () => {
     fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
     fireEvent.click(screen.getByRole('button', { name: '故事关联' }));
 
-    expect(await screen.findByText('关系读不到：network')).toBeTruthy();
+    expect(await screen.findByText('关系读不到：连接中断，请检查网络或写作服务是否已启动')).toBeTruthy();
     expect(screen.getByText('还没有登记相关事实。')).toBeTruthy();
   });
 
@@ -1423,9 +1424,9 @@ describe('story panel', () => {
 
     // 2026-11-23 第三轮审计 P2-2：文案改成作者能懂的，技术细节进 `title`。
     const alert = screen.getByRole('alert');
-    expect(alert.textContent).toContain('读不到这一面');
-    expect(alert.querySelector('[title="network"]')).toBeTruthy();
-    expect(screen.queryByText('这一面还没有条目。')).toBeNull();
+    expect(alert.textContent).toContain('故事资料读取失败');
+    expect(alert.querySelector('[title="连接中断，请检查网络或写作服务是否已启动"]')).toBeTruthy();
+    expect(screen.queryByText('还没有添加这类资料。')).toBeNull();
   });
 
   it('keeps a refused create off the list and tells the author why', async () => {
@@ -1828,7 +1829,7 @@ describe('事实与伏笔的写面', () => {
     });
     await openFace('故事线');
     fireEvent.click(screen.getByRole('button', { name: '编辑故事线 门外的人是谁' }));
-    await screen.findByText('第二章 · drafting · 第二章.md');
+    await screen.findByText('第二章 · 写作中 · 第二章.md');
     expect(screen.getByRole('button', { name: '移除关联 ent_old' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '移除章节关联 旧章节' })).toBeTruthy();
 
@@ -1851,6 +1852,24 @@ describe('事实与伏笔的写面', () => {
       '关联人物与章节',
     ));
     expect(screen.getByRole('status').textContent).toContain('commit_links');
+  });
+
+  it('展开中更换故事线或刷新令牌只重读一次，不随加载状态反复请求', async () => {
+    vi.mocked(fetchThreadNodes).mockResolvedValue({ kind: 'ok', nodes: [] });
+    vi.mocked(fetchStoryEvents).mockResolvedValue({ kind: 'ok', events: [] });
+    vi.mocked(fetchStoryPositions).mockResolvedValue({ kind: 'ok', positions: [] });
+    const props = {
+      projectId: 'alpha', threadId: 'first', expanded: true, refreshToken: 0, eventRefreshToken: 0,
+      onExpandedChange: vi.fn(), onEventCardsRendered: () => false, onOpenEvidence: vi.fn(), onOpenEvent: vi.fn(),
+    };
+    const { rerender } = render(<StoryThreadNodesPanel {...props} />);
+    await screen.findByText('这条故事线还没有进展记录。');
+    rerender(<StoryThreadNodesPanel {...props} threadId="second" />);
+    expect(fetchThreadNodes).toHaveBeenLastCalledWith('alpha', 'second');
+    rerender(<StoryThreadNodesPanel {...props} threadId="second" refreshToken={1} />);
+    rerender(<StoryThreadNodesPanel {...props} threadId="second" refreshToken={1} eventRefreshToken={1} />);
+    await screen.findByText('这条故事线还没有进展记录。');
+    expect(fetchThreadNodes).toHaveBeenCalledTimes(4);
   });
 
   it('节点读取故事内位置并跟随计划事件，不把计划写成已发生', async () => {
@@ -1887,7 +1906,7 @@ describe('事实与伏笔的写面', () => {
     await chooseProjectOption('关联事件', '门外人现身 · 计划中');
     await chooseProjectOption('故事位置', '第八章门廊');
     fireEvent.change(screen.getByLabelText('进展说明'), { target: { value: '身份尚未揭晓' } });
-    fireEvent.change(screen.getByLabelText('进展提交说明'), { target: { value: '登记节点' } });
+    fireEvent.change(screen.getByLabelText('进展登记说明'), { target: { value: '登记节点' } });
     expect(screen.getByText('这条进展将跟随事件记为“计划中，尚未发生”。')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '登记进展' }));
 
@@ -2223,8 +2242,8 @@ describe('事实与伏笔的写面', () => {
     fireEvent.click(await within(eventCards).findByRole('button', { name: `在项目事件中查看 ${target.title}` }));
 
     const projectEvents = await screen.findByRole('region', { name: '项目事件' });
-    expect(await within(projectEvents).findByText('关联事件读不到：network。')).toBeTruthy();
-    expect(within(projectEvents).queryByText('正在读取所选事件；如果它不在已读列表，将按事件 ID 精确读取。')).toBeNull();
+    expect(await within(projectEvents).findByText('关联事件读不到：连接中断，请检查网络或写作服务是否已启动。')).toBeTruthy();
+    expect(within(projectEvents).queryByText('正在查找所选事件…')).toBeNull();
   });
 
   it('作者可按当前 CAS 编辑节点并留下可恢复提交', async () => {
@@ -2249,7 +2268,7 @@ describe('事实与伏笔的写面', () => {
     fireEvent.click(screen.getByRole('button', { name: `编辑进展项 ${original.id}` }));
     await chooseProjectOption('进展阶段', '推进');
     fireEvent.change(screen.getByLabelText('进展说明'), { target: { value: '账簿在渡口出现过' } });
-    fireEvent.change(screen.getByLabelText('进展提交说明'), { target: { value: '线索推进到盘问' } });
+    fireEvent.change(screen.getByLabelText('进展修改说明'), { target: { value: '线索推进到盘问' } });
     fireEvent.click(screen.getByRole('button', { name: '保存进展' }));
 
     await waitFor(() => expect(patchThreadNode).toHaveBeenCalledWith(
@@ -2282,7 +2301,7 @@ describe('事实与伏笔的写面', () => {
     fireEvent.click(screen.getByRole('button', { name: `移除进展项 ${node.id}` }));
     const confirm = screen.getByRole('button', { name: '确认移除进展' }) as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText('进展移除提交说明'), { target: { value: '移除重复线索' } });
+    fireEvent.change(screen.getByLabelText('进展移除说明'), { target: { value: '移除重复线索' } });
     fireEvent.click(confirm);
 
     await waitFor(() => expect(deleteThreadNode).toHaveBeenCalledWith('alpha', node, '移除重复线索'));
@@ -2324,14 +2343,14 @@ describe('事实与伏笔的写面', () => {
     fireEvent.change(within(projectEvents).getByLabelText('事件简介'), { target: { value: '她把账簿放在门槛上' } });
     await chooseProjectOption('事件发生状态', '计划中，尚未发生', projectEvents);
     await chooseProjectOption('故事时点', '第八章门廊', projectEvents);
-    fireEvent.change(within(projectEvents).getByLabelText('事件提交说明'), { target: { value: '登记门外人现身' } });
+    fireEvent.change(within(projectEvents).getByLabelText('事件登记说明'), { target: { value: '登记门外人现身' } });
     fireEvent.click(within(projectEvents).getByRole('button', { name: '登记事件' }));
 
     await waitFor(() => expect(createStoryEvent).toHaveBeenCalledWith('alpha', {
       title: '门外人现身', summary: '她把账簿放在门槛上', positionId: 'pos_8', occurrence: 'planned',
     }, '登记门外人现身'));
     expect(within(projectEvents).getByRole('status').textContent).toContain('commit_evt');
-    expect(within(projectEvents).getByRole('status').textContent).toContain('不会自动生成进展');
+    expect(within(projectEvents).getByRole('status').textContent).toContain('请分别为它们添加进展');
     expect(createThreadNode).not.toHaveBeenCalled();
     fireEvent.click(within(projectEvents).getByRole('button', { name: '返回故事线' }));
     await chooseProjectOption('关联事件', '门外人现身 · 计划中');
@@ -2367,7 +2386,7 @@ describe('事实与伏笔的写面', () => {
     fireEvent.click(within(projectEvents).getByRole('button', { name: '编辑事件 门外人现身' }));
     fireEvent.change(within(projectEvents).getByLabelText('事件标题'), { target: { value: '门外人身份揭晓' } });
     await chooseProjectOption('事件发生状态', '已发生', projectEvents);
-    fireEvent.change(within(projectEvents).getByLabelText('事件提交说明'), { target: { value: '门外人已经现身' } });
+    fireEvent.change(within(projectEvents).getByLabelText('事件修改说明'), { target: { value: '门外人已经现身' } });
     fireEvent.click(within(projectEvents).getByRole('button', { name: '保存事件' }));
 
     await waitFor(() => expect(patchStoryEvent).toHaveBeenCalledWith(
@@ -2407,7 +2426,7 @@ describe('事实与伏笔的写面', () => {
     fireEvent.click(within(eventCards).getByRole('button', { name: '在项目事件中查看 门外人现身' }));
     const projectEvents = await screen.findByRole('region', { name: '项目事件' });
     fireEvent.click(within(projectEvents).getByRole('button', { name: '移除事件 门外人现身' }));
-    fireEvent.change(within(projectEvents).getByLabelText('事件移除提交说明'), { target: { value: '移除误记事件' } });
+    fireEvent.change(within(projectEvents).getByLabelText('事件移除说明'), { target: { value: '移除误记事件' } });
     fireEvent.click(within(projectEvents).getByRole('button', { name: '确认移除事件 门外人现身' }));
 
     await waitFor(() => expect(deleteStoryEvent).toHaveBeenCalledWith(
@@ -2435,11 +2454,11 @@ describe('事实与伏笔的写面', () => {
     const projectEvents = await screen.findByRole('region', { name: '项目事件' });
     fireEvent.click(within(projectEvents).getByRole('button', { name: '新增项目事件' }));
     fireEvent.change(within(projectEvents).getByLabelText('事件标题'), { target: { value: '门外人现身' } });
-    fireEvent.change(within(projectEvents).getByLabelText('事件提交说明'), { target: { value: '登记门外人现身' } });
+    fireEvent.change(within(projectEvents).getByLabelText('事件登记说明'), { target: { value: '登记门外人现身' } });
     const save = within(projectEvents).getByRole('button', { name: '登记事件' }) as HTMLButtonElement;
     fireEvent.click(save);
 
-    expect(await within(projectEvents).findByText('事件写入结果未知。请重新读取事件核对，再决定是否重试。')).toBeTruthy();
+    expect(await within(projectEvents).findByText('暂时无法确认事件是否已保存。请先刷新事件列表，避免重复登记。')).toBeTruthy();
     expect(save.disabled).toBe(true);
     fireEvent.click(within(projectEvents).getByRole('button', { name: '重新读取事件列表' }));
     await waitFor(() => expect(fetchStoryEvents).toHaveBeenCalledTimes(2));
@@ -2458,7 +2477,7 @@ describe('事实与伏笔的写面', () => {
     fireEvent.click(screen.getByRole('button', { name: '查看章节进展' }));
     await screen.findByText('这条故事线还没有进展记录。');
 
-    fireEvent.change(screen.getByLabelText('进展提交说明'), { target: { value: '登记这条节点' } });
+    fireEvent.change(screen.getByLabelText('进展登记说明'), { target: { value: '登记这条节点' } });
     fireEvent.click(screen.getByRole('button', { name: '登记进展' }));
     expect(await screen.findByText('进展登记结果未知。请重新读取进展核对，再决定是否重试。')).toBeTruthy();
     expect(createThreadNode).toHaveBeenCalledTimes(1);
@@ -2694,7 +2713,7 @@ describe('资料库标签（AM06 收尾）', () => {
 /**
  * 2026-11-23 第三轮审计 P2-1 / P2-2 / P2-3。
  *
- * 故事资料面在 API 失败时只把错误塞进空态文案（「读不到这一面：entities 不是一行列表」），
+ * 故事资料面在 API 失败时只把错误塞进空态文案（「故事资料读取失败：entities 不是一行列表」），
  * 没有重试入口 —— 而图谱面有「重新读取图谱」、交付面有「重新检查」。
  * 文案本身也是给开发者看的（`entities 不是一行列表`、`http_500`）。
  * 慢网络下「读取中」不是 `role="status"`，读屏听不到。
@@ -2704,13 +2723,13 @@ describe('故事资料面的失败与加载态', () => {
     vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'failed', detail: 'network' });
     await mount();
 
-    const retry = screen.getByRole('button', { name: '重新读取这一面' });
+    const retry = screen.getByRole('button', { name: '重新读取资料' });
     expect(retry).toBeTruthy();
 
     // 点它真的会重读，并且读到之后错误消失。
     vi.mocked(fetchEntities).mockResolvedValue({ kind: 'ok', entities: [], options: [], hasMore: false });
     fireEvent.click(retry);
-    await waitFor(() => expect(screen.queryByText(/读不到/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/故事资料读取失败/)).toBeNull());
   });
 
   it('错误文案说人话，不把内部字段名丢给作者', async () => {
@@ -2722,7 +2741,7 @@ describe('故事资料面的失败与加载态', () => {
     expect(alert.textContent).not.toContain('不是一行列表');
     // 仍然说清楚"没读到"，不假装是空。
     expect(alert.textContent).toMatch(/读不到|读取失败/);
-    expect(screen.queryByText('这一面还没有条目。')).toBeNull();
+    expect(screen.queryByText('还没有添加这类资料。')).toBeNull();
   });
 
   it('读取中是 live region，读屏能听到', async () => {

@@ -54,7 +54,12 @@ export function MaterialCandidatePreview({
 }) {
   const [rows, setRows] = useState<MaterialCandidateRow[]>([]);
   const [selected, setSelected] = useState<string[] | null>(null);
-  const [preview, setPreview] = useState<MaterialCandidatePreview | null>(null);
+  const [resolved, setPreview] = useState<{
+    projectId: string;
+    selection: string[];
+    value: MaterialCandidatePreview;
+  } | null>(null);
+  const preview = resolved?.value;
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -89,6 +94,12 @@ export function MaterialCandidatePreview({
     () => selected ?? current?.changed_fields ?? [],
     [selected, current],
   );
+  // Keep the checkboxes visible during a refresh. Only the matching response can authorize its selection.
+  const canApply = !busy && activeSelection.length > 0
+    && resolved?.projectId === projectId && resolved.selection === activeSelection
+    && preview?.applyable && preview.proposal_id === proposalId && preview.entity_id === entity.id
+    && preview.selected_paths.length === activeSelection.length
+    && activeSelection.every((path) => preview.selected_paths.includes(path));
 
   useEffect(() => {
     if (!proposalId) {
@@ -101,7 +112,7 @@ export function MaterialCandidatePreview({
         const result = await fetchMaterialCandidatePreview(projectId, proposalId, activeSelection);
         if (cancelled) return;
         if (result.kind === 'ok') {
-          setPreview(result.value);
+          setPreview({ projectId, selection: activeSelection, value: result.value });
         } else {
           setPreview(null);
           setError('候选预览读取失败，暂时不要采用。');
@@ -128,7 +139,7 @@ export function MaterialCandidatePreview({
   };
 
   const apply = async () => {
-    if (!current || !preview) return;
+    if (!current || !preview || !canApply) return;
     setBusy(true);
     setError(null);
     let result: Awaited<ReturnType<typeof applyMaterialCandidate>>;
@@ -150,7 +161,7 @@ export function MaterialCandidatePreview({
       setNotice(
         result.value.replayed
           ? '这份候选之前已经采用过，已回到同一次资料改动。'
-          : '已采用所选字段，并记录了一条 Story Commit。',
+          : '已采用所选属性并保存修改记录。',
       );
       onEntityReloaded(result.value.entity);
       if (result.value.applied_paths.some((path) => path.startsWith('new_attribute:'))) {
@@ -258,7 +269,7 @@ export function MaterialCandidatePreview({
   return (
     <section aria-label="资料候选" data-testid="material-candidates" className="border-t border-line pt-3">
       <div className="flex items-baseline justify-between gap-2">
-        <h3 className="text-ui font-medium text-ink-2">资料候选（来自 Agent，尚未写入）</h3>
+        <h3 className="text-ui font-medium text-ink-2">助手建议的资料修改（尚未采用）</h3>
         {rows.length > 1 ? (
           <span className="text-meta text-ink-2">另有 {rows.length - 1} 条待处理</span>
         ) : null}
@@ -320,7 +331,7 @@ export function MaterialCandidatePreview({
         <Button
           size="xs"
           variant="quiet"
-          disabled={busy || activeSelection.length === 0 || !preview.applyable}
+          disabled={!canApply}
           onClick={() => void apply()}
         >
           采用所选

@@ -120,6 +120,12 @@ beforeEach(() => {
 });
 
 describe('ChapterTaskPanel', () => {
+  it('从指令打开详情也能直接收起，不用再输入指令', async () => {
+    const close = vi.fn();
+    render(<ChapterTaskPanel {...baseProps} showToggle={false} onClose={close} />);
+    fireEvent.click(await screen.findByRole('button', { name: '关闭章节面板' }));
+    expect(close).toHaveBeenCalledOnce();
+  });
   it('starts collapsed and does not fetch chapter records until opened', () => {
     render(<ChapterTaskPanel {...baseProps} />);
 
@@ -134,13 +140,13 @@ describe('ChapterTaskPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '本章任务' }));
 
-    expect(await screen.findByText('当前任务未绑定章节。')).toBeTruthy();
+    expect(await screen.findByText('当前任务尚未选择章节。')).toBeTruthy();
     expect(fetchChapters).toHaveBeenCalledWith('alpha');
     expect(screen.getByRole('combobox', { name: '选择章节' })).toBeTruthy();
   });
 
   it('keeps a chapter with no goals or body writable and creates a session bound to it', async () => {
-    const first = chapter('ch-1', { title: '无蓝图章节' });
+    const first = chapter('ch-1', { title: '无蓝图章节', status: 'planned' });
     vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [first] });
     vi.mocked(fetchStoryChapter).mockResolvedValue(detailFor(first, ''));
     vi.mocked(createSession).mockResolvedValue({ kind: 'ok', session: session('new-task', 'ch-1') });
@@ -154,6 +160,7 @@ describe('ChapterTaskPanel', () => {
     fireEvent.change(screen.getByRole('combobox', { name: '选择章节' }), { target: { value: 'ch-1' } });
 
     await screen.findByText(/未设置章节目标/);
+    expect(screen.getByLabelText('章节状态').textContent).toBe('待写作');
     expect(screen.getByText('尚无正文')).toBeTruthy();
     expect(screen.getByRole('button', { name: '打开章节文稿' }).hasAttribute('disabled')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: '为此章新建任务' }));
@@ -289,7 +296,7 @@ describe('ChapterTaskPanel', () => {
     />);
     fireEvent.click(screen.getByRole('button', { name: '本章任务' }));
 
-    expect(await screen.findByText('章节或写作上下文已变化；请刷新参考资料后再确认来源。')).toBeTruthy();
+    expect(await screen.findByText('章节或相关资料有变化，请刷新参考资料后再确认来源。')).toBeTruthy();
     expect(screen.getByRole('button', { name: '打开章节文稿' }).hasAttribute('disabled')).toBe(false);
   });
 
@@ -342,8 +349,8 @@ describe('ChapterTaskPanel', () => {
     fireEvent.change(screen.getByRole('combobox', { name: '选择章节' }), { target: { value: 'ch-2' } });
     await screen.findByRole('heading', { name: '第二章' });
 
-    expect(screen.getByText(/当前任务绑定 第一章，正在查看 第二章/)).toBeTruthy();
-    expect(screen.getByText(/不能当作本章有效来源/)).toBeTruthy();
+    expect(screen.getByText(/你正在查看「第二章」。下方资料对应的是任务所选的「第一章」/)).toBeTruthy();
+    expect(screen.getByText(/无法用于当前章节/)).toBeTruthy();
     expect(screen.queryByText('本次参考资料预览当前有效。')).toBeNull();
   });
 
@@ -381,4 +388,18 @@ describe('ChapterTaskPanel', () => {
       title: '写作：第二章', chapterId: 'ch-2', authorizationMode: 'auto',
     }));
   });
+});
+
+it.each([['review', '待审阅'], ['archived', '已归档'], ['completed', '已完成']])('绑定章节 %s 的写作状态与正文保存情况可同时查看', async (status, label) => {
+  const current = chapter('ch-2', { title:'第二章', status });
+  vi.mocked(fetchChapters).mockResolvedValue({kind:'ok',chapters:[current]});
+  vi.mocked(fetchStoryChapter).mockResolvedValue(detailFor(current, '保存的文字'));
+  render(<ChapterTaskPanel {...baseProps} modelSummary={{ tone: 'ok', label: '已连接' }}
+    sessionId="s2" chapterId="ch-2" showToggle={false} />);
+  expect(await screen.findByText('正文已有保存版本')).toBeTruthy();
+  expect(screen.getByLabelText('章节状态').textContent).toBe(label);
+  expect(screen.getByLabelText('章节正文状态').textContent).toContain('5 字');
+  expect(screen.queryByText(/你可以继续写作/)).toBeNull();
+  expect(screen.queryByRole('button', {name:'当前任务已关联本章'})).toBeNull();
+  expect(screen.getByRole('heading', {name:'第二章'})).toBeTruthy();
 });

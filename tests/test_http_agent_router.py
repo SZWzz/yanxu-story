@@ -19,7 +19,13 @@ def test_agent_routes_live_in_a_main_independent_router():
     # 2026-12-21 技能商店宿主接口三条（SkillHub 搜索 / 下载检查 / AI 适配建议），故 84。
     # 2026-12-28 下线 17 条多目标任务路由（/agent/tasks*），新增 2 条团队协作路由，故 69。
     # 2026-12-29 新增子任务 transcript 读取路由（.../child-runs/{child_run_id}/transcript），故 70。
-    assert len(routes) == 70
+    # 2026-12-30 新增剧情图成果暂存为待审正文的入口。
+    # 子代理对话支持作者直接追问。
+    assert len(routes) == 72
+    question = "/agent/sessions/{session_id}/turns/{turn_id}/child-runs/{child_run_id}/messages"
+    assert [route.methods for route in routes if route.path == question] == [{"POST"}]
+    draft = "/agent/sessions/{session_id}/artifacts/{artifact_id}/stage-draft"
+    assert [route.methods for route in routes if route.path == draft] == [{"POST"}]
     paths = {route.path for route in routes}
     assert "/agent/context-suggestions" in paths
     assert "/agent/memory" in paths

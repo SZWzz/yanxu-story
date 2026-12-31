@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useCallback, useEffect, useState } from 'react';
 import { AlertDialog, Description, Form, Label, ListBox, Modal } from '@heroui/react';
 import { Xmark } from 'iconoir-react';
@@ -73,7 +74,7 @@ export function ProjectSwitcher({
     const result = await fetchProjectCatalog();
     if (result.kind === 'ok') setState({ kind: 'ready', catalog: result.catalog });
     else if (result.kind === 'unauthorized') setState({ kind: 'failed', message: '需要登录。' });
-    else setState({ kind: 'failed', message: result.detail });
+    else setState({ kind: 'failed', message: authorErrorDetail(result.detail) });
   }, []);
 
   useEffect(() => {
@@ -412,26 +413,26 @@ function NewProjectPanel({
         ariaLabel="项目名称"
         value={name}
         onChange={setName}
-        description="输入作品名即可创建，系统会自动生成唯一项目 ID。"
+        description="输入作品名即可创建。项目编号会自动生成。"
       />
       <details className="rounded-control border border-line bg-inset px-3 py-2" data-testid="project-id-advanced">
         <summary className="cursor-pointer text-meta font-medium text-ink-2">
-          高级：自定义项目 ID{manualId ? `（${manualId}）` : '（可选，留空自动生成）'}
+          自定义项目编号{manualId ? `（${manualId}）` : '（可选，留空自动生成）'}
         </summary>
         <div className="mt-2">
           <ProjectTextField
-            label="项目 ID"
-            ariaLabel="项目 ID"
+            label="项目编号"
+            ariaLabel="项目编号"
             value={projectId}
             onChange={setProjectId}
             className="font-mono"
             invalid={idState === 'invalid' || idState === 'taken'}
             description={(
               <span role="status" data-testid="project-id-state" className={idState === 'available' ? 'text-green' : idState === 'claims-unclaimed' ? 'text-orange' : idState === 'invalid' || idState === 'taken' ? 'text-red' : ''}>
-                {idState === 'auto' ? '留空时自动生成合法 ASCII ID；手动指定需字母或数字开头，只能用字母、数字、. _ -，最多 64 个字符。' : null}
-                {idState === 'invalid' ? '这个 ID 不合规：字母或数字开头，只能用字母、数字、. _ -，最多 64 个字符。' : null}
+                {idState === 'auto' ? '留空可自动生成。自填时请以英文字母或数字开头，可用英文字母、数字和 . _ -，最多 64 个字符。' : null}
+                {idState === 'invalid' ? '请以英文字母或数字开头，只用英文字母、数字和 . _ -，最多 64 个字符。' : null}
                 {idState === 'available' ? '可用' : null}
-                {idState === 'taken' ? `已被占用：已经有一个项目用「${manualId}」这个 ID 了。换一个，或者先删掉那一个。` : null}
+                {idState === 'taken' ? `已有项目使用编号「${manualId}」。请换一个编号或留空自动生成。` : null}
                 {idState === 'claims-unclaimed' ? `会接手未命名项目：${manualId} 是一个还没命名的项目，里面的 ${countsLabel(claims!)}会保留，只是换个名字。` : null}
               </span>
             )}
@@ -483,7 +484,7 @@ function DeleteProjectPanel({
     } else if (result.kind === 'unauthorized') {
       setBackupNotice('需要登录后才能备份项目。');
     } else {
-      setBackupNotice(`备份失败：${result.detail}`);
+      setBackupNotice(`备份失败：${authorErrorDetail(result.detail)}`);
     }
   };
 
@@ -521,7 +522,7 @@ function DeleteProjectPanel({
           </AlertDialog.Header>
           <AlertDialog.Body className="flex flex-col gap-3 py-3">
             <p className="text-ui text-ink-2">
-              这个项目在磁盘上的文稿文件、回收区、交付件，以及全部 Story 数据都会删除。
+              这个项目的所有文稿、回收区内容、导出的书稿和故事资料都会被删除。
             </p>
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-inset px-3 py-2">
               <p className="text-meta text-ink-2">不能撤销，也没有回收站。建议先备份。</p>

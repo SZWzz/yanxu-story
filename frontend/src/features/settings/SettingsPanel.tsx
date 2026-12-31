@@ -1,4 +1,5 @@
 import { reasoningOptionLabel } from '../../lib/reasoningLabels';
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { SettingsDetails } from './SettingsDetails';
 import { type Ref, useEffect, useRef, useState } from 'react';
 import { Description, Input, Label, ListBox, Select, TextField } from '@heroui/react';
@@ -90,13 +91,18 @@ function compatibleReasoningEffort(value: string, options: ReasoningEffortOption
   return options.some((option) => option.value === value) ? value : defaultReasoningEffort(options);
 }
 
+function savedWindowOverride(settings: ModelSettings): string {
+  return settings.contextWindowSource === 'manual' && settings.contextWindow !== null
+    ? String(settings.contextWindow) : '';
+}
+
 function contextWindowSourceLabel(source: string): string {
   if (source === 'provider') return '服务商默认';
   if (source === 'zhipu-docs') return '智谱官方文档';
   if (source === 'models.dev') return '模型目录默认';
   if (source === 'mixed') return '多个来源';
-  if (source === 'manual') return '手动覆盖';
-  return '当前配置值';
+  if (source === 'manual') return '手动设置';
+  return '当前设置';
 }
 
 function reasoningEffortOptionsForModel(
@@ -160,7 +166,7 @@ export function SettingsPanel({
   const [fastProvider, setFastProvider] = useState('');
   const [fastModel, setFastModel] = useState('');
   const [fastNotice, setFastNotice] = useState<string | null>(null);
-  const previousFastRef = useRef<{ provider: string; model: string } | null>(null);
+  const previousDiscardToken = useRef(discardToken);
   const [contextWindowOverride, setContextWindowOverride] = useState('');
   const [providerCatalog, setProviderCatalog] = useState<{
     kind: 'loading' | 'ready' | 'failed'; providers: ProviderOption[]; message: string;
@@ -202,13 +208,18 @@ export function SettingsPanel({
 
   useEffect(() => {
     if (!settings) return;
-    const previous = previousSettingsRef.current;
+    const discard = discardToken !== undefined && discardToken !== previousDiscardToken.current;
+    previousDiscardToken.current = discardToken;
+    const previous = discard ? null : previousSettingsRef.current;
     previousSettingsRef.current = settings;
-    setContextWindowOverride(
-      settings.contextWindowSource === 'manual' && settings.contextWindow !== null
-        ? String(settings.contextWindow)
-        : '',
-    );
+    if (discard) setFastNotice(null);
+    setFastProvider((current) => !previous || current === (previous.subagentFastProvider ?? '')
+      ? settings.subagentFastProvider ?? '' : current);
+    setFastModel((current) => !previous || current === (previous.subagentFastModel ?? '')
+      ? settings.subagentFastModel ?? '' : current);
+    const sameModel = previous?.provider === settings.provider && previous.model === settings.model;
+    setContextWindowOverride((current) => sameModel && current !== savedWindowOverride(previous)
+      ? current : savedWindowOverride(settings));
     setDraftLoaded(true);
     setDraft((current) => {
       const provider = !previous || current.provider === previous.provider
@@ -234,7 +245,11 @@ export function SettingsPanel({
           : reasoningEffort,
       };
     });
-  }, [settings]);
+  }, [settings, discardToken]);
+
+  // The model is a request hint. Typing it must not reload the provider catalog.
+  const catalogModel = useRef(draft.model);
+  useEffect(() => { catalogModel.current = draft.model; }, [draft.model]);
 
   // 换 provider 之后模型清单就不再是上一家的了；列不出来时保留手填那一格，并把服务端的话说出来。
   useEffect(() => {
@@ -249,10 +264,11 @@ export function SettingsPanel({
       reasoningEffortOptionsByModel: {},
     });
     const timeout = window.setTimeout(() => {
+      const requestedModel = catalogModel.current;
       void fetchProviderModels(projectId, {
         provider: draft.provider,
         ...(draft.baseUrl ? { baseUrl: draft.baseUrl } : {}),
-        ...(draft.model ? { model: draft.model } : {}),
+        ...(requestedModel ? { model: requestedModel } : {}),
         ...(draft.apiKey ? { apiKey: draft.apiKey } : {}),
       }).then((result) => {
         if (!live) return;
@@ -263,12 +279,13 @@ export function SettingsPanel({
             provider: result.catalog.provider,
             models: result.catalog.models,
             message: result.catalog.status === 'failed'
-              ? result.catalog.message ?? result.catalog.code ?? '模型清单没列出来'
+              ? result.catalog.message ?? result.catalog.code ?? '无法获取模型列表'
               : '',
             modelMetadata: result.catalog.modelMetadata ?? {},
             reasoningEffortOptionsByModel,
           });
           setDraft((current) => {
+            if (current.model !== requestedModel) return current;
             const currentModelIsListed = result.catalog.models.includes(current.model);
             const model = current.model && (currentModelIsListed || current.provider !== 'command-code')
               ? current.model
@@ -378,12 +395,7 @@ export function SettingsPanel({
       ),
     }));
     setContextWindowOverride(
-      model === settings?.model
-        && draft.provider === settings?.provider
-        && settings.contextWindowSource === 'manual'
-        && settings.contextWindow !== null
-        ? String(settings.contextWindow)
-        : '',
+      model === settings?.model && draft.provider === settings.provider ? savedWindowOverride(settings) : '',
     );
   };
 
@@ -399,29 +411,6 @@ export function SettingsPanel({
     if (!setupOnly) return;
     onDirtyChange?.(draftDirty);
   }, [setupOnly, draftDirty, onDirtyChange]);
-  useEffect(() => {
-    if (discardToken === undefined || !settings) return;
-    const usesBinaryThinkingMode = settings.reasoningEffortOptions.some(
-      (option) => option.value === 'enabled',
-    );
-    const reasoningEffort = usesBinaryThinkingMode ? settings.effectiveReasoningEffort : settings.reasoningEffort;
-    setDraft({
-      provider: settings.provider,
-      baseUrl: settings.baseUrl,
-      model: settings.model,
-      apiKey: '',
-      reasoningEffort: settings.provider === 'command-code'
-        ? compatibleReasoningEffort(reasoningEffort, COMMAND_CODE_REASONING_EFFORT_OPTIONS)
-        : reasoningEffort,
-    });
-    setContextWindowOverride(
-      settings.contextWindowSource === 'manual' && settings.contextWindow !== null
-        ? String(settings.contextWindow)
-        : '',
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [discardToken]);
-
   const submit = async () => {
     const patch: Parameters<typeof save>[0] = {};
     if (draft.provider && draft.provider !== settings?.provider) patch.provider = draft.provider;
@@ -464,18 +453,6 @@ export function SettingsPanel({
     }
   };
 
-  useEffect(() => {
-    if (!settings) return;
-    const nextSavedFast = {
-      provider: settings.subagentFastProvider ?? '',
-      model: settings.subagentFastModel ?? '',
-    };
-    const prevFast = previousFastRef.current;
-    previousFastRef.current = nextSavedFast;
-    setFastProvider((current) => (!prevFast || current === prevFast.provider ? nextSavedFast.provider : current));
-    setFastModel((current) => (!prevFast || current === prevFast.model ? nextSavedFast.model : current));
-  }, [settings]);
-
   const savedFastProvider = settings?.subagentFastProvider ?? '';
   const savedFastModel = settings?.subagentFastModel ?? '';
   const fastDirty = !setupOnly && Boolean(settings) && (
@@ -486,14 +463,6 @@ export function SettingsPanel({
     if (setupOnly) return;
     onDirtyChange?.(poolDirty || fastDirty);
   }, [setupOnly, poolDirty, fastDirty, onDirtyChange]);
-  useEffect(() => {
-    if (setupOnly || discardToken === undefined) return;
-    setFastProvider(savedFastProvider);
-    setFastModel(savedFastModel);
-    setFastNotice(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [discardToken, setupOnly]);
-
   const submitFastSubagent = async () => {
     setFastNotice(null);
     const outcome = await save({
@@ -501,10 +470,10 @@ export function SettingsPanel({
       subagentFastModel: fastModel.trim(),
     });
     if (outcome === 'ok') {
-      setFastNotice('已保存快速子代理设置。');
+      setFastNotice('已保存协作助手的快速模型设置。');
       return;
     }
-    setFastNotice(useSettingsStore.getState().notice || '保存快速子代理设置失败。');
+    setFastNotice(useSettingsStore.getState().notice || '保存协作助手的快速模型设置失败。');
   };
 
   if (!setupOnly) {
@@ -530,15 +499,15 @@ export function SettingsPanel({
           className="rounded-card border border-line bg-surface p-4"
           data-testid="fast-subagent-settings"
         >
-          <h3 className="text-ui font-semibold text-ink">快速子代理模型（可选）</h3>
+          <h3 className="text-ui font-semibold text-ink">协作助手的快速模型（可选）</h3>
           <p className="mt-1 text-meta text-ink-3">
-            供快速档位子代理使用；留空则跟随主模型并仅关闭深度推理。
+            协作助手处理快速任务时使用这个模型。留空会沿用主模型并关闭深度推理。
           </p>
           <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1">
-              <span className="text-meta font-medium text-ink-2">供应商</span>
+              <span className="text-meta font-medium text-ink-2">模型服务</span>
               <select
-                aria-label="快速子代理供应商"
+                aria-label="协作助手的快速模型服务"
                 value={fastProvider}
                 onChange={(event) => {
                   setFastProvider(event.target.value);
@@ -560,13 +529,13 @@ export function SettingsPanel({
             <label className="flex flex-col gap-1">
               <span className="text-meta font-medium text-ink-2">模型名称（可选）</span>
               <input
-                aria-label="快速子代理模型名称"
+                aria-label="协作助手的快速模型名称"
                 value={fastModel}
                 onChange={(event) => {
                   setFastModel(event.target.value);
                   setFastNotice(null);
                 }}
-                placeholder="留空则使用所选供应商默认模型"
+                placeholder="留空则使用该服务的默认模型"
                 className="h-9 rounded-control border border-line-strong bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
               />
             </label>
@@ -585,7 +554,7 @@ export function SettingsPanel({
               disabled={saving || !fastDirty}
               onClick={() => void submitFastSubagent()}
             >
-              {saving ? '保存中…' : '保存快速子代理设置'}
+              {saving ? '保存中…' : '保存协作助手的快速模型设置'}
             </Button>
           </div>
         </div>
@@ -617,7 +586,7 @@ export function SettingsPanel({
 
         {detail ? (
           <p role="alert" className="mt-3 rounded-control bg-orange-tint px-3 py-2 text-ui text-orange">
-            读不到设置：{detail}
+            无法读取设置：{authorErrorDetail(detail)}
           </p>
         ) : null}
         {notice ? (
@@ -650,10 +619,10 @@ export function SettingsPanel({
                 setContextWindowOverride('');
               }}
             />
-            {providerCatalog.kind === 'loading' ? <span className="text-meta text-ink-3">正在读取服务商目录…</span> : null}
+            {providerCatalog.kind === 'loading' ? <span className="text-meta text-ink-3">正在读取服务商列表…</span> : null}
             {providerCatalog.kind === 'failed' ? (
               <span role="status" data-testid="provider-catalog-note" className="text-meta text-ink-3">
-                服务商目录暂不可用（{providerCatalog.message}）
+                暂时无法获取服务商列表（{authorErrorDetail(providerCatalog.message)}）
               </span>
             ) : null}
           </div>
@@ -664,7 +633,7 @@ export function SettingsPanel({
                 label="模型"
                 value={draft.model}
                 placeholder="选择或输入模型名"
-                description="可输入目录之外的模型名。"
+                description="也可以手动输入列表中没有的模型名。"
                 options={[
                   ...(!draft.model || catalog.models.includes(draft.model)
                     ? []
@@ -681,26 +650,26 @@ export function SettingsPanel({
                 onChange={changeModel}
               />
             )}
-            {catalog.kind === 'loading' ? <span className="text-meta text-ink-3">正在列模型…</span> : null}
+            {catalog.kind === 'loading' ? <span className="text-meta text-ink-3">正在获取模型列表…</span> : null}
             {catalog.kind === 'failed' || catalog.message !== '' ? (
               <span role="status" data-testid="model-catalog-note" className="text-meta text-ink-3">
-                模型清单：{catalog.kind === 'failed' ? '没列出来' : '按服务端给的算'}（{catalog.message}）
+                {catalog.kind === 'failed' ? '无法获取模型列表，可手动输入模型名' : '已使用服务商提供的模型列表'}（{authorErrorDetail(catalog.message)}）
               </span>
             ) : null}
           </div>
           {draft.provider === 'local-openai' ? (
             <p className="sm:col-span-2 text-meta text-ink-3" data-testid="local-model-note">
-              本地模型通常不需要 API 密钥；默认连接本机 127.0.0.1:11434（Ollama 的 OpenAI 兼容端点），
-              也可改成 LM Studio 或 llama.cpp 的地址。该服务需要你先在另一进程启动。
+              本地模型通常不需要 API 密钥。请先启动 Ollama，默认地址为 127.0.0.1:11434。
+              如果使用 LM Studio 或 llama.cpp，请启动对应服务并填写它的地址。
             </p>
           ) : null}
           <ProjectTextField
             className="sm:col-span-2"
-            label={`API 密钥（${settings?.hasApiKey ? '已配置' : '未配置'}；写入后不再回显）`}
+            label={`API 密钥（${settings?.hasApiKey ? '已配置' : '未配置'}，保存后不再显示）`}
             type="password"
             autoComplete="off"
             value={draft.apiKey}
-            placeholder={settings?.hasApiKey ? '已配置；输入新密钥以替换' : '未配置'}
+            placeholder={settings?.hasApiKey ? '已配置，输入新密钥以替换' : '未配置'}
             onChange={(apiKey) => setDraft((current) => ({ ...current, apiKey }))}
           />
           <SettingsSelect
@@ -716,8 +685,8 @@ export function SettingsPanel({
           />
         </div>
 
-        <SettingsDetails title="高级连接参数" className="mt-4">
-          {settings ? <p data-testid="model-config-diagnostics" className="break-words text-meta text-ink-3 sm:col-span-2">连接标识：{settings.provider} · {settings.status}</p> : null}
+        <SettingsDetails title="高级连接设置" className="mt-4">
+          {settings ? <p data-testid="model-config-diagnostics" className="break-words text-meta text-ink-3 sm:col-span-2">排查连接问题时可提供以下信息：{settings.provider} · {settings.status}</p> : null}
           <TextField className="flex min-w-0 flex-col gap-1 text-meta text-ink-3 sm:col-span-2">
             <Label className="text-meta text-ink-3">上下文长度</Label>
             <span className="text-ui text-ink" data-testid="context-window-summary">{contextWindowSummary}</span>
@@ -748,10 +717,10 @@ export function SettingsPanel({
             </div>
             <Description className={invalidContextWindowOverride ? 'text-meta text-orange' : 'text-meta text-ink-3'}>
               {invalidContextWindowOverride
-                ? '请输入正整数令牌数。'
+                ? '请输入大于零的整数，单位为 token。'
                 : hasProviderContextWindow
-                  ? '已填入当前模型的默认值；修改后保存为手动覆盖。'
-                  : '服务商未提供默认值，可手动填写覆盖。'}
+                  ? '已填入模型默认值。修改并保存后，将按你填写的长度限制输入和回复。'
+                  : '服务商未提供默认值，可按模型说明填写。'}
             </Description>
           </TextField>
           <ProjectTextField
@@ -759,7 +728,7 @@ export function SettingsPanel({
             ariaLabel="服务地址"
             label="服务地址（Base URL）"
             value={draft.baseUrl}
-            placeholder="切换服务商后留空会使用服务端默认地址"
+            placeholder="留空使用服务商的默认地址"
             onChange={(baseUrl) => setDraft((current) => ({ ...current, baseUrl }))}
           />
         </SettingsDetails>
@@ -789,20 +758,23 @@ export function SettingsPanel({
           >
             测试连接
           </Button>
-          <span data-testid="connection-verdict" role="status" className="min-w-0 max-w-full break-words text-ui text-ink-2">
+          <div data-testid="connection-verdict" role="status" className="min-w-0 max-w-full break-words text-ui text-ink-2">
             {test.kind === 'unreachable'
-              ? `${TEST_LABEL.unreachable}：${test.message || '服务商返回错误'}（${test.code}）`
+              ? <>
+                  {TEST_LABEL.unreachable}，请检查服务地址、模型名称和密钥。
+                  <SettingsDetails title="查看连接详情">{test.message}（{test.code}）</SettingsDetails>
+                </>
               : test.kind === 'failed'
-                ? `${TEST_LABEL.failed}：${test.detail}`
+                ? `${TEST_LABEL.failed}：${authorErrorDetail(test.detail)}`
                 : test.kind === 'connected'
                   ? `${TEST_LABEL.connected}：${test.provider}/${test.model}`
                   : TEST_LABEL[test.kind]}
-          </span>
+          </div>
           {draft.provider === 'fake' || draft.provider === 'offline' ? (
             <span data-testid="connection-test-note" className="basis-full text-meta text-ink-3">
               {draft.provider === 'fake'
-                ? '模拟模式不会访问服务商或消耗 token。'
-                : '离线模式不会发起网络请求。'}
+                ? '模拟模式不会连接服务商，也不会消耗模型额度。'
+                : '离线模式不会联网。'}
             </span>
           ) : null}
         </div>

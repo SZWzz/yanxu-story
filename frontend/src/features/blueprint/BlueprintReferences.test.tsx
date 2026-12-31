@@ -125,7 +125,7 @@ describe('蓝图引用（B07）：按 id 核对，删掉的显示缺失，不按
       />,
     );
 
-    await waitFor(() => expect(screen.getByText(/没能到达服务端/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/连接中断，尚未核对引用/)).toBeTruthy());
   });
 
   it('keeps thread plans pointed at their own face', async () => {

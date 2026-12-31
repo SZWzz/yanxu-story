@@ -44,6 +44,21 @@ def blueprint_proposal_link(proposal_id: str | None) -> str | None:
     return proposal_link(proposal_id)
 
 
+def plot_link(
+    chapter_id: str, *, graph_id: str | None = None, node_id: str | None = None
+) -> str | None:
+    if not _safe_id(chapter_id) or (graph_id is not None and not _safe_id(graph_id)):
+        return None
+    if node_id is not None and (not graph_id or not _safe_id(node_id)):
+        return None
+    link = f"yanxu://plot/chapter/{chapter_id}"
+    if graph_id:
+        link += f"?graph={graph_id}"
+    if node_id:
+        link += f"&node={node_id}"
+    return link if len(link) <= 256 else None
+
+
 def blueprint_link(scope_key: str, *, tab: str = "plan") -> str | None:
     if scope_key == "book":
         return "yanxu://blueprint/book"
@@ -110,6 +125,7 @@ __all__ = [
     "canon_proposal_session_id",
     "conversation_link",
     "delivery_link",
+    "plot_link",
     "proposal_link",
     "proposals_inbox_link",
 ]

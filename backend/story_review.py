@@ -31,6 +31,14 @@ CHAPTER_GOAL_LIMIT = 32
 CHAPTER_GOAL_TEXT_LIMIT = 20_000
 CHAPTER_GOAL_REPORT_BYTES = 512 * 1024
 CHAPTER_GOAL_STATUSES = {"completed", "unmet", "unknown"}
+_STYLE_HINTS = {
+    "template.transition": "同一过渡语多次出现，可以看看这里能否直接转入下一幕。",
+    "punctuation.mixed_quotes_or_ellipsis": "文中混用了不同的标点写法，请核对是否需要统一。",
+    "degeneration.repeated_openings": "连续几段的开头相似，请看看是否符合你想要的节奏。",
+    "rhythm.comma-density": "这句较长，停顿也多。试着分成两句，读一读是否更顺。",
+    "surface.repeated-softeners": "这句话多次使用缓和语气的词，可以试着删去几处。",
+    "surface.action-adverb-stack": "这句话里修饰动作的词较多，试着保留最能体现人物特点的词。",
+}
 
 
 class ReviewError(RuntimeError):
@@ -142,14 +150,13 @@ def _deceased_onstage_findings(store: Any, chapter_id: str) -> list[dict[str, An
             continue
         if not death_order < current_order:
             continue
-        death_order_label = int(death_order) if death_order.is_integer() else death_order
         findings.append(
             {
                 "rule_id": "continuity.deceased_onstage",
                 "severity": "warning",
                 "message": (
-                    f"角色【{entity.get('name') or entity_id}】已登记在第 {death_order_label} 章/位次死亡，"
-                    "但在本章物理出场名单中再次出现（若为幽灵/幻觉/复活可标记豁免）。"
+                    f"根据人物档案，「{entity.get('name') or '未命名人物'}」在本章之前已经去世，"
+                    "但本章蓝图仍安排了这个人物出场。如果是回忆、幻觉或复活等有意安排，可以忽略此项。"
                 ),
                 "source": {
                     "entity_id": entity_id,
@@ -538,6 +545,28 @@ class ReviewService:
             return {"state": "stale", "reason": "source_unavailable"}
         if current != str(audit.get("input_fingerprint") or ""):
             return {"state": "stale", "reason": "source_material_changed"}
+        # The ordinary audit context only covers the target chapter. The digest,
+        # finding list and individual reports must also agree about earlier prose.
+        report = audit.get("report") or {}
+        manual = report.get("manual_report") or {}
+        if not isinstance(manual, Mapping):
+            manual = {}
+        if report.get("seam_fingerprint"):
+            from .story_seam_review import _source_matches
+
+            if not _source_matches(
+                self.store, self.notes_root, manual.get("prev_chapter_id"), chapter_id, report["seam_fingerprint"],
+            ):
+                return {"state": "stale", "reason": "seam_source_changed"}
+        elif manual.get("kind") == "seam_review" and manual.get("prev_chapter_id"):
+            return {"state": "stale", "reason": "seam_source_unverified"}
+        if report.get("blind_reader_source"):
+            from .story_blind_reader import reader_window_matches
+
+            if not reader_window_matches(self.store, self.notes_root, chapter_id, report["blind_reader_source"]):
+                return {"state": "stale", "reason": "reader_window_changed"}
+        elif manual.get("kind") == "blind_reader" and manual.get("window_chapter_ids") != [chapter_id]:
+            return {"state": "stale", "reason": "reader_window_unverified"}
         return {"state": "fresh", "reason": ""}
 
     def _with_audit_freshness(
@@ -560,7 +589,7 @@ class ReviewService:
                     {
                         "rule_id": "contract.forbidden",
                         "severity": "error",
-                        "message": "正文包含章节契约禁止的内容",
+                        "message": "正文中出现了本章要求避开的内容，请对照本章目标检查。",
                         "source": {"field": "forbidden", "chapter_revision_id": context["chapter_revision_id"]},
                     }
                 )
@@ -570,7 +599,7 @@ class ReviewService:
                     {
                         "rule_id": str(diagnostic.get("code", "story.diagnostic")),
                         "severity": "error",
-                        "message": str(diagnostic.get("message") or diagnostic.get("code") or "故事检查失败"),
+                        "message": str(diagnostic.get("message") or "故事资料检查未通过，请核对相关设定。"),
                         "source": dict(diagnostic),
                     }
                 )
@@ -586,8 +615,8 @@ class ReviewService:
                     "rule_id": "thread.payoff_overdue",
                     "severity": "warning",
                     "message": (
-                        f"伏笔【{item['title']}】已超期未兑现"
-                        f"（原定第 {target_bound} 章前，当前第 {payoff_report['current_chapter_order']} 章，已超 {item['overdue_by']} 章）"
+                        f"伏笔「{item['title']}」原定最迟在第 {target_bound} 章回收，"
+                        f"到第 {payoff_report['current_chapter_order']} 章仍未回收，已推迟 {item['overdue_by']} 章。"
                     ),
                     "source": {
                         "thread_id": item["thread_id"],
@@ -635,7 +664,7 @@ class ReviewService:
                             {
                                 "rule_id": "style.signal_warning",
                                 "severity": "info",
-                                "message": f"文风信号提示（{sig['rule_id']}）：{sig['excerpt']}",
+                                "message": f"{_STYLE_HINTS.get(sig['rule_id'], '请核对这段的文风。')}「{sig['excerpt']}」",
                                 "source": sig,
                             }
                         )
@@ -644,7 +673,7 @@ class ReviewService:
                             {
                                 "rule_id": "style.alignment_hint",
                                 "severity": "info",
-                                "message": f"文风节奏核对：{note}",
+                                "message": note,
                                 "source": {"metrics": prose_check["metrics"]},
                             }
                         )
@@ -673,6 +702,8 @@ class ReviewService:
         chapter_revision_id: str,
         run_rules: bool = True,
         report: Mapping[str, Any] | None = None,
+        seam_fingerprint: str | None = None,
+        blind_reader_source: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         context = self._context(chapter_id, chapter_revision_id)
         audit_id = f"audit_{uuid.uuid4().hex}"
@@ -687,6 +718,12 @@ class ReviewService:
             "findings": findings,
             "manual_report": dict(report or {}),
         }
+        # Only the seam runner binds an audit to both manuscripts. A generic
+        # caller may supply any manual_report, including its own "kind".
+        if seam_fingerprint:
+            audit_report["seam_fingerprint"] = seam_fingerprint
+        if blind_reader_source:
+            audit_report["blind_reader_source"] = dict(blind_reader_source)
         now = _now()
         with self.store._connect() as connection:
             connection.execute(
@@ -785,6 +822,27 @@ class ReviewService:
             for row in rows
         ]
 
+    def latest_observation_audits(self) -> list[dict[str, Any]]:
+        """Select the latest per chapter and kind before checking freshness."""
+        with self.store._connect() as connection:
+            rows = connection.execute(
+                """WITH ranked AS (
+                       SELECT id, row_number() OVER (
+                           PARTITION BY chapter_id, json_extract(report_json, '$.manual_report.kind')
+                           ORDER BY created_at DESC, rowid DESC
+                       ) AS rank
+                       FROM story_audits WHERE project_id=? AND (
+                           json_extract(report_json, '$.mode')='server_rules'
+                           OR json_extract(report_json, '$.manual_report.kind') IS NOT NULL
+                       )
+                   )
+                   SELECT a.* FROM story_audits a JOIN ranked r ON r.id=a.id
+                   WHERE r.rank=1 AND a.project_id=? ORDER BY a.created_at DESC, a.rowid DESC""",
+                (self.store.project_id, self.store.project_id),
+            ).fetchall()
+        cache: dict[tuple[str, str], str | None] = {}
+        return [self._with_audit_freshness(self._audit(row), cache) for row in rows]
+
     def list_findings(self, *, audit_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
         clauses = ["project_id = ?"]
         params: list[Any] = [self.store.project_id]
@@ -799,7 +857,16 @@ class ReviewService:
                 f"""
                 SELECT f.*, a.chapter_id AS audit_chapter_id,
                        a.chapter_revision_id AS audit_chapter_revision_id,
-                       a.input_fingerprint AS audit_input_fingerprint
+                       a.input_fingerprint AS audit_input_fingerprint,
+                       json_object(
+                           'seam_fingerprint', json_extract(a.report_json, '$.seam_fingerprint'),
+                           'blind_reader_source', json_extract(a.report_json, '$.blind_reader_source'),
+                           'manual_report', json_object(
+                               'kind', json_extract(a.report_json, '$.manual_report.kind'),
+                               'prev_chapter_id', json_extract(a.report_json, '$.manual_report.prev_chapter_id'),
+                               'window_chapter_ids', json_extract(a.report_json, '$.manual_report.window_chapter_ids')
+                           )
+                       ) AS audit_sources
                 FROM story_findings f
                 LEFT JOIN story_audits a ON a.id = f.audit_id AND a.project_id = f.project_id
                 WHERE {' AND '.join('f.' + clause for clause in clauses)}
@@ -808,6 +875,7 @@ class ReviewService:
                 params,
             ).fetchall()
         current_fingerprints: dict[tuple[str, str], str | None] = {}
+        freshness: dict[str, dict[str, str]] = {}
         result: list[dict[str, Any]] = []
         for row in rows:
             item = self._finding(row)
@@ -815,12 +883,15 @@ class ReviewService:
                 "chapter_id": row["audit_chapter_id"],
                 "chapter_revision_id": row["audit_chapter_revision_id"],
                 "input_fingerprint": row["audit_input_fingerprint"],
+                "report": _decode(item.pop("audit_sources"), {}),
             }
-            item["freshness"] = (
-                self._audit_freshness(audit, current_fingerprints)
-                if audit["chapter_id"] is not None
-                else {"state": "stale", "reason": "audit_missing"}
-            )
+            if item["audit_id"] not in freshness:
+                freshness[item["audit_id"]] = (
+                    self._audit_freshness(audit, current_fingerprints)
+                    if audit["chapter_id"] is not None
+                    else {"state": "stale", "reason": "audit_missing"}
+                )
+            item["freshness"] = freshness[item["audit_id"]]
             for key in ("audit_chapter_id", "audit_chapter_revision_id", "audit_input_fingerprint"):
                 item.pop(key, None)
             result.append(item)
@@ -1171,21 +1242,27 @@ class ReviewService:
             for item in self.store.list_relationships()
         }
         selected_relationships: set[tuple[str, str, str]] = set()
+        selected_settlement_items: set[tuple[str, str]] = set()
         for proposal in proposals:
             kind = str(proposal.get("kind") or "").strip().lower()
             if kind == "story_changeset":
                 payload = proposal.get("payload")
                 if not isinstance(payload, Mapping):
                     raise ReviewError("story changeset proposal payload must be an object")
-                from .story_engine_apply import validate_story_changeset_payload
+                from .story_engine_apply import validate_story_changeset_proposal
 
                 try:
-                    validate_story_changeset_payload(
+                    preview = validate_story_changeset_proposal(
                         self.store,
-                        payload,
+                        proposal,
                         notes_root=self.notes_root,
                         allow_file_backed=allow_file_backed,
                     )
+                    if source := preview.get("settlement_review"):
+                        items = {(source["settlement_id"], action["action_id"]) for action in preview["actions"]}
+                        if items & selected_settlement_items:
+                            raise ReviewError("validation_expired: 所选提案中有重复的章末回顾变更。")
+                        selected_settlement_items.update(items)
                 except StoryStateError as error:
                     raise ReviewError(f"proposal validation failed: {error}") from error
                 continue

@@ -46,6 +46,17 @@ entry names say what the author is trying to do, not how long the work is:
 | `story-import` | rebuilding characters, timelines and threads from the author's old manuscript | `references/reconstruction.md` |
 | `story-cover` | cover art direction and prompts (no image tool is declared) | `references/design.md` |
 | `webnovel-corpus` | optional deterministic TXT chapter splitting, conservative cleaning, descriptive statistics | references and scripts listed in its SKILL.md |
+| `expert-structure`, `expert-plot`, `expert-world` | check narrative progress, explore the consequences of a choice or test a world rule | method and example in each SKILL.md |
+| `expert-character`, `expert-continuity`, `expert-suspense` | examine motivation, track an inconsistency or check the timing of a reveal | method and example in each SKILL.md |
+| `expert-style`, `expert-reader` | listen for a change in voice or report a first reading | method and example in each SKILL.md |
+
+The application loads one bundled method for each built-in specialist. Project files
+cannot replace the instructions of a built-in child. A custom agent can pin up to
+two enabled methods in `expert_skills` in its extension settings. A shadowed name
+cannot be pinned. Using a reading method in an existing conversation does not
+isolate that agent from spoilers. Use the built-in reader for a restricted view.
+See the [author guide](guide/agent.md#给自定义助手固定专家方法) and
+[source and license notices](licenses/expert-skills-NOTICE.txt).
 
 Every built-in entry declares its category in a fingerprint-bound
 `.storyide-routing.json` (planning, writing, review, research, import, cover or

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from backend.story_blueprint_service import BlueprintConflict
+from backend.story_blueprint_service import BlueprintConflict, BlueprintValidationError
 from backend.story_state import StoryStateStore
 
 
@@ -64,6 +64,8 @@ def test_one_operation_id_cannot_be_reused_for_different_input(tmp_path):
         _save(service, scope_key, _content("完全不同的目标"), "op_save_1")
 
     assert conflict.value.code == "operation_conflict"
+    assert "核对" in conflict.value.message
+    assert "操作号" not in conflict.value.message
 
 
 def test_editing_a_draft_requires_the_revision_it_read(tmp_path):
@@ -78,6 +80,12 @@ def test_editing_a_draft_requires_the_revision_it_read(tmp_path):
         "base_book_revision_id": None,
         "draft_id": saved["draft_id"],
     }
+
+    with pytest.raises(BlueprintValidationError) as missing:
+        service.save_draft(**base, operation_id="op_missing_revision")
+    assert missing.value.code == "revision_required"
+    assert "蓝图草稿的版本" in missing.value.message
+    assert "expected_draft_revision" not in missing.value.message
 
     updated = service.save_draft(**base, expected_draft_revision=1, operation_id="op_save_2")
     assert updated["revision"] == 2

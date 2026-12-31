@@ -1,15 +1,17 @@
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAgentStore } from '../../state/agent';
 import { streamStatus } from '../../domain/agentStream';
 import { projectTurnTranscript } from '../../domain/turnTranscript';
 import type { TurnView } from '../../domain/agentStream';
 import type { AgentEventPayload } from '../../domain/agentStream';
-import type { AppLinkTarget } from '../../domain/appLinks';
+import { isAppLinkId, type AppLinkTarget } from '../../domain/appLinks';
 import { fetchTurnOperations } from '../../services/agent';
 import type { AgentOperationRow } from '../../services/agent';
 import { ArtifactList } from './Artifacts';
-import { childRunStatusLabel, ChildRuns, waitingHeading } from './ChildRuns';
+import { CreativeTeamResult, creativeReport } from './CreativeTeamResult';
+import { childThreads } from './childThreads';
+import { ChildRuns, waitingHeading } from './ChildRuns';
 import { ChapterReviewReport } from './ChapterReviewReport';
 import {
   answerSources,
@@ -19,13 +21,13 @@ import {
   toolDisplayLabel,
 } from './timeline/eventProjection';
 import { extractTurnProposalLinks } from './timeline/proposalLinks';
+import { extractTurnDockLinks } from './timeline/dockLinks';
 import {
   AgentActivity,
   completedRunDurationMs,
-  completedTaskDurationMs,
   ExecutionLog,
   processedDurationLabel,
-  taskStartAt,
+  latestRunStart,
   turnTokenUsageLabel,
 } from './timeline/ExecutionActivity';
 import { ExecutionProcessGroup, groupTranscriptParts } from './timeline/ExecutionProcessGroup';
@@ -34,6 +36,7 @@ import { APPROVAL_ACTION_LABELS } from './timeline/argLine';
 import { UnknownRecovery } from './timeline/UnknownRecovery';
 import { TurnOutcomeCard } from './timeline/TurnOutcomeCard';
 import { AnswerBody, AnswerFooter } from './timeline/AnswerCard';
+import { UserPrompt } from './timeline/UserPrompt';
 import { isProviderConfigFailure } from './timeline/errorClassification';
 import { requestCompressionDialog } from './composerCompressionRequest';
 import { triggerAgentStreamReconnect } from './useAgentStream';
@@ -87,7 +90,8 @@ export function Timeline({
    * 时（点「按蓝图写章节」直接开跑就是这个状态）会撞上 "Maximum update depth exceeded"。
    */
   const optimisticMessage = useAgentStore((state) => (sessionId ? state.optimisticMessages[sessionId] : undefined));
-  const pendingRequest = useAgentStore((state) => (sessionId ? state.pending[sessionId] : undefined));
+  const pendingRequest = useAgentStore(state =>
+    sessionId && state.pending[sessionId]?.projectId === projectId ? state.pending[sessionId] : undefined);
   const submissionStatusOfSession = useAgentStore((state) => (sessionId ? state.submissions[sessionId]?.status : undefined));
   const submittingSession = useAgentStore((state) => (sessionId ? Boolean(state.submitting[sessionId]) : false));
   const pendingMessage = useMemo(() => {
@@ -105,7 +109,6 @@ export function Timeline({
       context: pendingRequest.context,
     };
   }, [optimisticMessage, pendingRequest, sessionId, submissionStatusOfSession, submittingSession]);
-  const submittedAtByTurn = useAgentStore((state) => state.submittedAtByTurn);
   const detail = useAgentStore((state) => state.detail);
   const sessions = useAgentStore((state) => state.sessions);
   const [localDiagnosticsOpen, setLocalDiagnosticsOpen] = useState(false);
@@ -121,10 +124,12 @@ export function Timeline({
     onDiagnosticsOpenChange?.(open);
   };
   const session = sessions.find((row) => row.id === sessionId) ?? null;
+  const linkedChapterId = session?.project_id === projectId ? session.chapter_id : null;
 
+  const hasStream = Boolean(stream);
   useLayoutEffect(() => {
     const timeline = timelineRef.current;
-    if (!timeline || !stream || !sessionId) return;
+    if (!timeline || !hasStream || !sessionId) return;
     if (previousSessionId.current !== sessionId) {
       previousSessionId.current = sessionId;
       shouldAutoFollow.current = true;
@@ -132,7 +137,7 @@ export function Timeline({
     }
     if (!shouldAutoFollow.current) return;
     timeline.scrollTop = timeline.scrollHeight;
-  }, [sessionId, stream?.projection.lastSequence, stream?.projection.order.length, pendingMessage?.id]);
+  }, [sessionId, hasStream, stream?.projection.lastSequence, stream?.projection.order.length, pendingMessage?.id]);
 
   /**
    * 每个回合的事件数组必须**按回合**稳定（2026-11-22 审计 P2-11）。
@@ -247,7 +252,7 @@ export function Timeline({
             role="status"
             className="inline-flex items-center rounded-chip border border-orange/25 bg-orange-tint/55 px-2 py-0.5 text-orange"
           >
-            第 {stream.projection.missingFrom}–{stream.projection.missingTo} 条事件缺失，正在从持久记录补齐
+            第 {stream.projection.missingFrom}–{stream.projection.missingTo} 条记录缺失，正在从历史记录中补齐
           </span>
         )}
         {stream.projection.historyTruncated ? (
@@ -258,11 +263,15 @@ export function Timeline({
             历史过程记录未完整恢复，可展开技术诊断查看。
           </span>
         ) : null}
-        {session?.chapter_id ? (
-          <span className="inline-flex items-center rounded-chip bg-inset px-2 py-0.5 text-ink-2">
-            章节 {session.chapter_id}
-          </span>
-        ) : null}
+        {linkedChapterId && onOpenAppLink ? (
+          <Button
+            size="xs"
+            variant="quiet"
+            onClick={() => onOpenAppLink({ kind: 'blueprint-chapter', chapterId: linkedChapterId, tab: 'plan' })}
+          >
+            本章蓝图
+          </Button>
+        ) : linkedChapterId ? <span>已关联章节</span> : null}
         {!hideDiagnosticsTrigger ? (
           <Button
             size="xs"
@@ -285,15 +294,17 @@ export function Timeline({
           <span className="min-w-0 break-all">
             游标 #{stream.projection.lastSequence} · {stream.projection.events.length} 条事件 ·{' '}
             {turns.length} 个回合 · 项目 {projectId} · 任务 {sessionId}
+            {linkedChapterId ? ` · 章节 ${linkedChapterId}` : null}
           </span>
-          <button
-            type="button"
+          <Button
+            variant="quiet"
+            size="xs"
             aria-label="收起技术诊断"
             onClick={() => setDiagnosticsOpen(false)}
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="shrink-0 font-sans"
           >
-            ×
-          </button>
+            收起
+          </Button>
         </div>
       ) : null}
 
@@ -345,7 +356,6 @@ export function Timeline({
                   projectId={projectId}
                   sessionId={sessionId}
                   turn={turn}
-                  submittedAt={submittedAtByTurn[turn.turnId] ?? null}
                   isLatestTurn={index === turns.length - 1 && !pendingMessage}
                   approvalHost={turn.turnId === activeWaitingTurnId ? approvalHost : null}
                   events={eventsByTurn.get(turn.turnId) ?? NO_EVENTS}
@@ -404,7 +414,6 @@ const TurnRow = memo(function TurnRow({
   projectId,
   sessionId,
   turn,
-  submittedAt,
   isLatestTurn,
   approvalHost,
   events,
@@ -417,7 +426,6 @@ const TurnRow = memo(function TurnRow({
   projectId: string;
   sessionId: string;
   turn: TurnView;
-  submittedAt: number | null;
   isLatestTurn: boolean;
   approvalHost: HTMLDivElement | null;
   events: AgentEventPayload[];
@@ -438,7 +446,8 @@ const TurnRow = memo(function TurnRow({
   const [retryNeedsReview, setRetryNeedsReview] = useState(false);
   // 本轮被挡的记忆：作者看不到它，就分不清"没生效"和"不存在"。
   const memoryNotice = memoryScopeNotice(events);
-  const running = turn.outcome === 'running';
+  const queued = turn.outcome === 'running' && turn.queued;
+  const running = turn.outcome === 'running' && !queued;
   const inFlight = turn.outcome === 'running' || turn.outcome === 'waiting';
   const finished = !inFlight && turn.outcome !== 'none';
   const currentAttempt = turn.attempts.length === 0
@@ -456,23 +465,42 @@ const TurnRow = memo(function TurnRow({
       && currentAttempt?.status === 'succeeded'
       && !currentAttemptHasTools,
   );
-  const processedDurationMs = turn.assistantText && !inFlight
-    ? submittedAt !== null
-      ? completedTaskDurationMs(events, submittedAt)
-      : completedRunDurationMs(events)
-    : null;
+  const processedDurationMs = turn.assistantText && !inFlight ? completedRunDurationMs(events) : null;
   const tokenUsageLabel = turnTokenUsageLabel(turn);
-  const startedAt = running ? taskStartAt(events, submittedAt) : null;
+  const startedAt = running ? latestRunStart(events, currentAttempt?.started_at) : null;
+  const { assistantText, answerFinal, outcome } = turn;
   const transcript = useMemo(
-    () => projectTurnTranscript(events, turn),
-    [events, turn.assistantText, turn.answerFinal, turn.outcome],
+    () => projectTurnTranscript(events, { assistantText, answerFinal, outcome }),
+    [events, assistantText, answerFinal, outcome],
   );
-  const renderItems = useMemo(() => groupTranscriptParts(transcript), [transcript]);
-  const thoughtCount = transcript.filter(part => part.kind === 'thinking').length;
-  const hasProcessGroup = renderItems.some(item => item.kind === 'process');
-  const nonAnswerGroupCount = renderItems.filter(item => item.kind !== 'answer').length;
+  const renderItems = useMemo(() => {
+    const members = creativeReport(turn)?.members;
+    const threads = childThreads(turn.childRuns).filter(({ root }) =>
+      !members?.some(member => member.child_run_id === root.child_run_id));
+    return groupTranscriptParts(transcript, threads);
+  }, [transcript, turn]);
+  const nonAnswerGroupCount = renderItems.filter(item => item.kind === 'thinking' || item.kind === 'process').length;
   const turnCalls = useMemo(() => executionCalls(events), [events]);
-  const proposalLinks = useMemo(() => extractTurnProposalLinks(turnCalls), [turnCalls]);
+  const proposalLinks = useMemo(() => extractTurnProposalLinks(turnCalls, projectId), [projectId, turnCalls]);
+  const dockLinks = useMemo(() => extractTurnDockLinks(projectId, turn, turnCalls), [projectId, turn, turnCalls]);
+
+  function renderProcess(item: Extract<(typeof renderItems)[number], { kind: 'process' }>) {
+    return (
+      <ExecutionProcessGroup
+        steps={item.steps}
+        callsCount={item.callsCount}
+        thinkingCount={item.thinkingCount}
+        durationEvents={nonAnswerGroupCount === 1 ? events : undefined}
+        running={running && !item.closed}
+        outcome={turn.outcome}
+        isLast={item.isLast}
+        childRuns={turn.childRuns}
+        onOpenVersion={onOpenVersion}
+        onOpenNarrativeTarget={onOpenNarrativeTarget}
+        onOpenAppLink={onOpenAppLink}
+      />
+    );
+  }
 
   async function requestRetry() {
     const result = await retry(projectId, sessionId, turn.turnId);
@@ -503,9 +531,9 @@ const TurnRow = memo(function TurnRow({
       });
       if (result === 'ok') {
         const message = action.answer !== undefined
-          ? '已提交回答，Agent 正在继续'
+          ? '已提交回答，AI 助手正在继续'
           : action.decision === 'approve'
-            ? '已批准，Agent 正在继续'
+            ? '已批准，AI 助手正在继续'
             : '已拒绝';
         setInteractionResults((current) => ({
           ...current,
@@ -538,31 +566,29 @@ const TurnRow = memo(function TurnRow({
   );
 
   return (
-    <li className="flex flex-col gap-2" data-turn={turn.turnId} data-outcome={turn.outcome}>
+    <li className="flex flex-col gap-2" data-turn={turn.turnId} data-outcome={queued ? 'queued' : turn.outcome}>
       {isSubagentWakeup ? (
-        <SubagentWakeupBanner context={turn.context ?? {}} prompt={turn.prompt} />
+        <div data-testid="subagent-wakeup-banner" className="px-1 text-meta text-ink-2">主对话自动继续</div>
       ) : turnQuotes.length > 0 ? (
         <div className="flex flex-col items-end gap-1">
           <UserMessageQuotes quotes={turnQuotes} onOpenDocument={onOpenDocument} />
-          {turn.prompt ? (
-            <p className="max-w-[min(var(--answer-max),88%)] self-end rounded-card border border-accent-ring/35 bg-accent-tint/85 px-4 py-3 text-body whitespace-pre-wrap break-words text-ink">
-              {turn.prompt}
-            </p>
-          ) : null}
+          <UserPrompt text={turn.prompt} />
         </div>
-      ) : turn.prompt ? (
-        <p className="max-w-[min(var(--answer-max),88%)] self-end rounded-card border border-accent-ring/35 bg-accent-tint/85 px-4 py-3 text-body whitespace-pre-wrap break-words text-ink">
-          {turn.prompt}
-        </p>
-      ) : null}
+      ) : <UserPrompt text={turn.prompt} />}
 
-      {running ? (
+      {queued ? (
+        <p role="status" className="text-ui text-ink-2">排队中</p>
+      ) : running ? (
         <AgentActivity startedAt={startedAt} label={runningActivityLabel(events)} />
       ) : null}
 
-      {thoughtCount === 0 && !hasProcessGroup ? <ExecutionLog events={events} running={running} outcome={turn.outcome} /> : null}
+      <CreativeTeamResult projectId={projectId} sessionId={sessionId} turn={turn} onOpenAppLink={onOpenAppLink} />
+      {!queued && !nonAnswerGroupCount && !turn.childRuns.length ? <ExecutionLog events={events} running={running} outcome={turn.outcome} /> : null}
       <div data-testid="turn-transcript" className="flex w-full flex-col gap-3">
-        {renderItems.map((item) => (
+        {renderItems.map((item) => item.kind === 'children' ? (
+          <ChildRuns key={item.key} projectId={projectId} sessionId={sessionId} turnId={turn.turnId}
+            children={turn.childRuns} threads={item.threads} />
+        ) : (
           <div key={item.key} data-transcript-kind={item.kind} className="min-w-0">
             {item.kind === 'thinking' ? (
               <ExecutionLog
@@ -571,21 +597,7 @@ const TurnRow = memo(function TurnRow({
                 running={running && !item.part.closed}
                 outcome={item.part.closed && item.partIndex < transcript.length - 1 ? 'succeeded' : turn.outcome}
               />
-            ) : item.kind === 'process' ? (
-              <ExecutionProcessGroup
-                steps={item.steps}
-                callsCount={item.callsCount}
-                thinkingCount={item.thinkingCount}
-                durationEvents={nonAnswerGroupCount === 1 ? events : undefined}
-                running={running && !item.closed}
-                outcome={turn.outcome}
-                isLast={item.isLast}
-                childRuns={turn.childRuns}
-                onOpenVersion={onOpenVersion}
-                onOpenNarrativeTarget={onOpenNarrativeTarget}
-                onOpenAppLink={onOpenAppLink}
-              />
-            ) : (
+            ) : item.kind === 'process' ? renderProcess(item) : (
               <div className="max-w-[var(--answer-max)]">
                 <AnswerBody
                   projectId={projectId}
@@ -610,7 +622,11 @@ const TurnRow = memo(function TurnRow({
               key={item.proposalId}
               type="button"
               onClick={() => {
-                if (onOpenAppLink) onOpenAppLink(item.target);
+                if (onOpenAppLink && item.scopeKey === 'book')
+                  onOpenAppLink({ kind: 'blueprint-book', reviewId: item.proposalId });
+                else if (onOpenAppLink && item.scopeKey?.startsWith('chapter:') && isAppLinkId(item.scopeKey.slice(8)))
+                  onOpenAppLink({ kind: 'blueprint-chapter', chapterId: item.scopeKey.slice(8), tab: 'plan', reviewId: item.proposalId });
+                else if (onOpenAppLink) onOpenAppLink(item.target);
                 else onOpenVersion?.('proposals', 'proposals', item.proposalId);
               }}
               className="inline-flex items-center gap-1 rounded-control border border-line bg-surface px-2.5 py-1 text-ui text-accent-ink transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
@@ -622,6 +638,20 @@ const TurnRow = memo(function TurnRow({
       ) : null}
       {turn.assistantText ? (
         <div className="max-w-[var(--answer-max)]">
+          {dockLinks.length > 0 && (
+            <div className="flex flex-wrap gap-x-3 gap-y-1">
+              {dockLinks.map((link, index) => {
+                if ('target' in link ? !onOpenAppLink : !onOpenDocument) return null;
+                return (
+                  <button key={index} type="button" title={link.label}
+                    className="max-w-full truncate rounded-control px-1 py-1 text-ui text-accent-ink hover:bg-hover focus-visible:ring-2 focus-visible:ring-accent"
+                    onClick={() => 'target' in link ? onOpenAppLink?.(link.target) : onOpenDocument?.(link.path)}>
+                    {link.label} <span aria-hidden>→</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {processedDurationMs !== null ? (
             <p
               data-testid="processed-time"
@@ -638,11 +668,12 @@ const TurnRow = memo(function TurnRow({
           ) : null}
           {memoryNotice ? (
             <p data-testid="memory-scope-notice" className="mt-1 px-1 text-meta text-ink-3">
-              记忆：本轮 {memoryNotice.withheld + memoryNotice.unjudged} 条被挡（{memoryNotice.reason}）
+              本轮有 {memoryNotice.withheld + memoryNotice.unjudged} 条记忆未使用（{memoryNotice.reason}）
             </p>
           ) : null}
           {!running ? (
             <AnswerFooter
+              onOpenAppLink={isSubagentWakeup ? undefined : onOpenAppLink}
               prompt={turn.prompt}
               text={turn.assistantText}
               projectId={projectId}
@@ -679,6 +710,7 @@ const TurnRow = memo(function TurnRow({
           projectId={projectId}
           sessionId={sessionId}
           turn={turn}
+          isLatestTurn={isLatestTurn}
           finished={finished}
           retryNeedsReview={retryNeedsReview}
           onCompressContext={() => requestCompressionDialog(projectId, sessionId)}
@@ -694,154 +726,10 @@ const TurnRow = memo(function TurnRow({
         </TurnOutcomeCard>
       ) : null}
 
-      <ChildRuns
-        projectId={projectId}
-        sessionId={sessionId}
-        turnId={turn.turnId}
-        children={turn.childRuns ?? []}
-        onChanged={() => void useAgentStore.getState().refreshSession(projectId, sessionId)}
-      />
       <ArtifactList projectId={projectId} sessionId={sessionId} turnId={turn.turnId} attempts={turn.attempts} />
     </li>
   );
 });
-
-function SubagentWakeupBanner({
-  context,
-  prompt,
-}: {
-  context: Record<string, unknown>;
-  prompt: string;
-}) {
-  const [open, setOpen] = useState(false);
-  const payloadId = `subagent-wakeup-${useId().replace(/:/g, '')}`;
-  const childRole = typeof context.child_role === 'string' && context.child_role.trim()
-    ? context.child_role.trim()
-    : '';
-  const childRunId = typeof context.child_run_id === 'string' && context.child_run_id.trim()
-    ? context.child_run_id.trim()
-    : '';
-  const childStatus = typeof context.child_status === 'string' && context.child_status.trim()
-    ? context.child_status.trim()
-    : '';
-  const childRunIds = Array.isArray(context.child_run_ids)
-    ? context.child_run_ids
-      .map((item) => (typeof item === 'string' ? item.trim() : ''))
-      .filter((item) => item.length > 0)
-    : [];
-  const childSummaries = Array.isArray(context.child_summaries)
-    ? context.child_summaries
-      .map((entry) => {
-        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
-        const row = entry as Record<string, unknown>;
-        const id = typeof row.child_run_id === 'string' ? row.child_run_id.trim() : '';
-        if (!id) return null;
-        return {
-          child_run_id: id,
-          role: typeof row.role === 'string' && row.role.trim() ? row.role.trim() : '',
-          status: typeof row.status === 'string' && row.status.trim() ? row.status.trim() : '',
-          completion: typeof row.completion === 'string' && row.completion.trim() ? row.completion.trim() : '',
-        };
-      })
-      .filter((item): item is NonNullable<typeof item> => item !== null)
-    : [];
-  const declaredCount = typeof context.child_count === 'number' && Number.isFinite(context.child_count) && context.child_count > 0
-    ? Math.floor(context.child_count)
-    : 0;
-  const childCount = declaredCount || Math.max(childRunIds.length, childSummaries.length);
-  const isMultiChild = childCount > 1;
-  const summaryItems = childSummaries.length > 0
-    ? childSummaries
-    : childRunIds.map((id) => ({ child_run_id: id, role: '', status: '', completion: '' }));
-  const visibleSummaries = summaryItems.slice(0, 4);
-  const overflowCount = Math.max(0, Math.max(childCount, summaryItems.length) - visibleSummaries.length);
-
-  const dotClass = isMultiChild
-    ? summaryItems.some((item) => item.status === 'running' || item.status === 'planned')
-      ? 'bg-orange'
-      : summaryItems.some((item) => item.status === 'failed' || item.status === 'outcome_unknown')
-        ? 'bg-red'
-        : summaryItems.length > 0 && summaryItems.every((item) => item.status === 'succeeded')
-          ? 'bg-green'
-          : 'bg-ink-3'
-    : childStatus === 'succeeded'
-      ? 'bg-green'
-      : childStatus === 'running' || childStatus === 'planned'
-        ? 'bg-orange'
-        : childStatus === 'failed' || childStatus === 'outcome_unknown'
-          ? 'bg-red'
-          : 'bg-ink-3';
-
-  return (
-    <div
-      data-testid="subagent-wakeup-banner"
-      className="max-w-[var(--answer-max)] rounded-card border border-line-soft bg-inset/70 px-3 py-2 text-meta text-ink-2"
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className={cn('size-2 shrink-0 rounded-full', dotClass)} aria-hidden />
-        <span className="font-medium text-ink">
-          {isMultiChild ? `子代理回报自动唤醒（${childCount} 个完成）` : '子代理回报自动唤醒'}
-        </span>
-        {isMultiChild ? (
-          <>
-            {visibleSummaries.map((item) => (
-              <span
-                key={item.child_run_id}
-                className="inline-flex items-center gap-1 rounded-chip bg-surface px-1.5 py-0.5 text-meta text-ink-2"
-              >
-                <span className={item.role ? 'font-medium' : 'font-mono'}>
-                  {item.role || item.child_run_id.slice(0, 12)}
-                </span>
-                {item.status ? (
-                  <span className="text-ink-3">{childRunStatusLabel(item.status)}</span>
-                ) : null}
-              </span>
-            ))}
-            {overflowCount > 0 ? (
-              <span className="rounded-chip bg-surface px-1.5 py-0.5 text-meta font-medium text-ink-3">
-                +{overflowCount}
-              </span>
-            ) : null}
-          </>
-        ) : (
-          <>
-            {childRole ? (
-              <span className="rounded-chip bg-surface px-1.5 py-0.5 text-meta font-medium text-ink-2">
-                {childRole}
-              </span>
-            ) : null}
-            {childRunId ? (
-              <span className="font-mono text-ink-3">{childRunId}</span>
-            ) : null}
-            {childStatus ? (
-              <span className="text-ink-3">{childRunStatusLabel(childStatus)}</span>
-            ) : null}
-          </>
-        )}
-        {prompt ? (
-          <button
-            type="button"
-            aria-expanded={open}
-            aria-controls={payloadId}
-            onClick={() => setOpen((value) => !value)}
-            className="ml-auto text-meta text-ink-3 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            {open ? '收起详情' : '查看详情'}
-          </button>
-        ) : null}
-      </div>
-      {open && prompt ? (
-        <pre
-          id={payloadId}
-          data-testid="subagent-wakeup-payload"
-          className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-control border border-line-soft bg-surface p-2 text-meta text-ink-2"
-        >
-          {prompt}
-        </pre>
-      ) : null}
-    </div>
-  );
-}
 
 function AppliedOperationReview({
   projectId,
@@ -856,7 +744,7 @@ function AppliedOperationReview({
   const [operations, setOperations] = useState<AgentOperationRow[]>([]);
   const [error, setError] = useState('');
 
-  async function load() {
+  const load = useCallback(async () => {
     setPhase('loading');
     const result = await fetchTurnOperations(projectId, sessionId, turnId);
     if (result.kind === 'ok') {
@@ -864,15 +752,13 @@ function AppliedOperationReview({
       setPhase('ready');
       return;
     }
-    setError(result.kind === 'failed' ? result.detail : result.kind === 'unauthorized' ? '未授权' : '这一回合已经不在了');
+    setError(result.kind === 'failed' ? result.detail : result.kind === 'unauthorized' ? '未授权' : '找不到这轮对话');
     setPhase('failed');
-  }
+  }, [projectId, sessionId, turnId]);
 
   useEffect(() => {
     void load();
-    // The panel is mounted only after the server explicitly refuses an unsafe retry.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, sessionId, turnId]);
+  }, [load]);
 
   const applied = operations.filter((operation) => {
     if (operation.status === 'applied') return true;
@@ -886,9 +772,9 @@ function AppliedOperationReview({
       className="flex max-w-[var(--answer-max)] flex-col gap-3 rounded-card border border-orange/25 bg-orange-tint/35 px-4 py-3 text-ui text-ink"
     >
       <p role="status" className="leading-relaxed text-ink">
-        这个旧回合缺少安全的继续记录。核对已落地的结果后，请新建请求继续。
+        这轮对话缺少继续所需的记录。请先核对已完成的修改，再发一条新消息继续。
       </p>
-      {phase === 'loading' ? <p className="text-meta text-ink-2">正在读取已落地内容…</p> : null}
+      {phase === 'loading' ? <p className="text-meta text-ink-2">正在读取已完成的修改…</p> : null}
       {phase === 'failed' ? (
         <InlineNotice
           tone="error"
@@ -900,14 +786,14 @@ function AppliedOperationReview({
             </Button>
           }
         >
-          读取已落地内容失败：{error}
+          无法读取已完成的修改：{error}
         </InlineNotice>
       ) : null}
       {phase === 'ready' ? (
         applied.length === 0 ? (
-          <p className="text-meta text-ink-2">账本中没有已确认落地的操作。</p>
+          <p className="text-meta text-ink-2">目前没有确认已生效的修改。</p>
         ) : (
-          <ol className="flex flex-col gap-2" aria-label="已落地的操作结果">
+          <ol className="flex flex-col gap-2" aria-label="已生效的操作结果">
             {applied.map((operation) => {
               const result = typeof operation.result === 'string'
                 ? operation.result
@@ -920,7 +806,7 @@ function AppliedOperationReview({
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium text-ink">{toolDisplayLabel(operation.tool_name)}</span>
                     <span className="rounded-chip bg-green-tint px-1.5 py-0.5 text-meta font-medium text-green">
-                      已落地
+                      已生效
                     </span>
                   </div>
                   {operation.preview?.target ? (
@@ -967,17 +853,9 @@ function PendingMessageRow({
       {quotes.length > 0 ? (
         <div className="flex flex-col items-end gap-1">
           <UserMessageQuotes quotes={quotes} onOpenDocument={onOpenDocument} />
-          {message.prompt ? (
-            <p className="max-w-[min(var(--answer-max),88%)] self-end rounded-card border border-accent-ring/35 bg-accent-tint/85 px-4 py-3 text-body whitespace-pre-wrap break-words text-ink">
-              {message.prompt}
-            </p>
-          ) : null}
+          <UserPrompt text={message.prompt} />
         </div>
-      ) : message.prompt ? (
-        <p className="max-w-[min(var(--answer-max),88%)] self-end rounded-card border border-accent-ring/35 bg-accent-tint/85 px-4 py-3 text-body whitespace-pre-wrap break-words text-ink">
-          {message.prompt}
-        </p>
-      ) : null}
+      ) : <UserPrompt text={message.prompt} />}
     </li>
   );
 }
@@ -1029,7 +907,7 @@ function InteractionDetail({
   const heading = waitingHeading(activeKind, toolName);
 
   if (activeKind === 'child_wait') {
-    // 子代理任务无需作者回复或批准；进度与取消入口直接在时间线内的「子代理任务」条呈现，
+    // 子代理任务无需作者回复或批准；点击调用记录可在右栏查看进度和取消任务，
     // 不在输入框上方重复弹出占位的浮空卡片。
     return null;
   }
@@ -1098,8 +976,8 @@ function isChildWaitOnly(waiting: TurnView['waiting']): boolean {
 
 export function streamLabel(status: string, _sessionState = ''): string {
   if (status === 'unauthorized') return '需要登录';
-  if (status === 'failed') return '事件流读取失败';
-  if (status === 'retry') return '事件流中断，正在续传';
+  if (status === 'failed') return '无法获取最新进度';
+  if (status === 'retry') return '连接中断，正在恢复进度';
   if (status === 'connecting') return '连接中';
   if (status === 'closed') return '';
   // 常规态的「已连接」只作屏幕阅读器与自动化测试的就绪信号，页眉里视觉隐藏（含运行态，不再显示“正在接收事件”）；

@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../../lib/authorLabels';
 import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../../components/ui/Button';
@@ -35,15 +36,15 @@ type PagedListing<T> =
 
 export function failureText(result: { kind: string; detail?: string }) {
   if (result.kind === 'unauthorized') return '登录状态已失效';
-  return result.detail || '读取失败';
+  return authorErrorDetail(result.detail || '读取失败');
 }
 
 export function storyWriteFailureText(result: { kind: string; message?: string; detail?: string }): string {
-  if (result.kind === 'refused') return result.message || '服务端拒绝了这次修改。';
+  if (result.kind === 'refused') return result.message || '未能保存，请核对修改内容。';
   if (result.kind === 'not-found') return '这条记录已经不存在。';
   if (result.kind === 'unauthorized') return '登录状态已失效。';
   if (result.kind === 'unknown-outcome') return '保存结果未知。';
-  return result.detail || '保存失败。';
+  return authorErrorDetail(result.detail || '保存失败。');
 }
 
 export function cognitionTargetKey(recordType: string, recordId: string): string {
@@ -211,7 +212,7 @@ export function RelationshipPhases({
       </Button>
       {expanded ? <div id={`relationship-phases-${relationshipId}`} className="mt-2">
         {episodes.kind === 'loading' ? <p role="status" className="text-ui text-ink-3">读取故事阶段中…</p> : null}
-        {episodes.kind === 'failed' ? <p role="status" className="text-ui text-red">阶段读不到：{episodes.detail}</p> : null}
+        {episodes.kind === 'failed' ? <p role="status" className="text-ui text-red">阶段读不到：{authorErrorDetail(episodes.detail)}</p> : null}
         {episodePageError ? <p role="alert" className="text-ui text-red">后续故事阶段读不到：{episodePageError}</p> : null}
       {episodes.kind === 'ok' && episodes.rows.length === 0 ? (
         <p className="text-ui text-ink-3">还没有登记阶段。</p>
@@ -353,7 +354,7 @@ export function RelationshipCard({
     setLatest({ kind: 'idle' });
     setMessage(outcome === 'unknown-outcome'
       ? '关系保存结果未知。请先重新读取核对，再决定是否继续。'
-      : '关系未保存。请读取服务器最新版，确认后再继续。');
+      : '关系未保存。请读取最新保存的版本，确认后再继续。');
   };
 
   const readLatest = async () => {
@@ -459,10 +460,10 @@ export function RelationshipCard({
           />
           {message ? <p role="status" className="text-ui text-ink-2">{message}</p> : null}
           {latest.kind === 'loading' ? <p role="status" className="text-ui text-ink-3">正在读取关系最新版…</p> : null}
-          {latest.kind === 'failed' ? <p role="alert" className="text-ui text-red">关系读不到：{latest.detail}</p> : null}
+          {latest.kind === 'failed' ? <p role="alert" className="text-ui text-red">关系读不到：{authorErrorDetail(latest.detail)}</p> : null}
           {latest.kind === 'ready' ? (
             <div className="rounded-chip bg-inset p-2 text-ui text-ink-2">
-              <p>服务器最新版：{storyRelationTypeLabel(latest.row.relation_type, relationTypes)} · {storyRelationshipStatusLabel(latest.row.status)}{latest.row.notes ? ` · ${latest.row.notes}` : ''}</p>
+              <p>最新保存的版本：{storyRelationTypeLabel(latest.row.relation_type, relationTypes)} · {storyRelationshipStatusLabel(latest.row.status)}{latest.row.notes ? ` · ${latest.row.notes}` : ''}</p>
               <Button size="sm" variant="ghost" className="mt-1" onClick={rebaseDraft}>
                 保留草稿并基于最新版继续
               </Button>
@@ -474,7 +475,7 @@ export function RelationshipCard({
             </Button>
             {conflict ? (
               <Button size="sm" variant="ghost" disabled={latest.kind === 'loading'} onClick={() => void readLatest()}>
-                读取服务器最新版
+                读取最新保存的版本
               </Button>
             ) : null}
             <Button size="sm" variant="ghost" disabled={saving} onClick={cancelEdit}>取消编辑</Button>

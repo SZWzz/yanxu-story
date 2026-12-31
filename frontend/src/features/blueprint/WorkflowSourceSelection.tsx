@@ -2,7 +2,13 @@ import { useEffect, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { fetchChapterWorkflow } from './workflowService';
-import type { ChapterWorkflowItem } from './types';
+import type { AuthorWorkflowSource, ChapterWorkflowItem } from './types';
+
+function sourceKey(source: AuthorWorkflowSource): string {
+  if (source.kind === 'candidate_review') return `candidate_review:${source.candidate_id}`;
+  if (source.kind === 'outline_draft') return `outline_draft:${source.run_id}`;
+  return `blueprint_draft:${source.blueprint_revision_id}`;
+}
 
 /**
  * 作者选来源（B10）。
@@ -26,18 +32,21 @@ export function WorkflowSourceSelection({
   projectId,
   chapterId,
   adoptedRevisionId,
+  blueprintPreview,
   blueprintHash,
   bookRevisionId,
   bookHash,
   baseRevisionId,
   currentDraft,
   selectedKey,
+  refreshToken,
   onSelect,
   onPrefill,
 }: {
   projectId: string;
   chapterId: string;
   adoptedRevisionId: string | null;
+  blueprintPreview?: string;
   blueprintHash: string | null;
   bookRevisionId: string | null;
   bookHash: string | null;
@@ -45,6 +54,7 @@ export function WorkflowSourceSelection({
   currentDraft: string;
   /** 当前已选来源的稳定键（没有就是 null）。 */
   selectedKey: string | null;
+  refreshToken?: number;
   onSelect: (source: Record<string, unknown> | null, key: string | null) => void;
   onPrefill: (text: string) => void;
 }) {
@@ -61,14 +71,18 @@ export function WorkflowSourceSelection({
           ? '需要登录才能读取可选来源。'
           : result.kind === 'not-found'
             ? '本章不存在或不可见。'
-            : '可选来源读取失败；可以直接发送，服务端不会自行挑来源。');
+            : '暂时读不到可选资料。你仍可以发送，助手不会替你选择。');
         return;
       }
       setItems(result.page.items.filter((item) => item.selection_source !== null));
       setMessage(null);
-    }).catch(() => {});
+    }).catch(() => {
+      if (!active) return;
+      setItems([]);
+      setMessage('暂时读不到可选资料。请稍后重新打开本章。');
+    });
     return () => { active = false; };
-  }, [projectId, chapterId]);
+  }, [projectId, chapterId, refreshToken]);
 
   const choose = (source: Record<string, unknown>, key: string) => {
     onSelect(source, key);
@@ -96,28 +110,24 @@ export function WorkflowSourceSelection({
    * 让作者重新选或清掉 —— 而不是让他带着一份可能已经过期的来源按发送再吃 409。
    * 作者写的要求不在这里经手：那一份草稿归 Composer。
    */
-  const blueprintKey = adoptedRevisionId ? `blueprint_draft:${adoptedRevisionId}` : null;
-  const freshKeys = new Set<string>();
+  const labels = new Map<string, string>();
   for (const item of items ?? []) {
     const source = item.selection_source;
     if (!source) continue;
-    const key = source.kind === 'candidate_review'
-      ? `candidate_review:${source.candidate_id}`
-      : source.kind === 'outline_draft'
-        ? `outline_draft:${source.run_id}`
-        : `blueprint_draft:${source.blueprint_revision_id}`;
-    freshKeys.add(key);
+    labels.set(sourceKey(source), item.title);
   }
-  if (blueprintKey) freshKeys.add(blueprintKey);
+  if (blueprintSource) labels.set(`blueprint_draft:${adoptedRevisionId}`, '本章已采用的蓝图');
   const selectedIsFresh =
-    selectedKey === null || freshKeys.has(selectedKey) || items === null;
+    selectedKey === null || labels.has(selectedKey) || items === null;
 
   return (
     <section aria-label="起草来源" className="mt-2 rounded-control border border-line p-2" data-testid="workflow-source-selection">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-ui font-semibold text-ink">起草/审阅的来源</h3>
+        <h3 className="text-ui font-semibold text-ink">这次想用哪一版？</h3>
         <span className="text-ui text-ink-3">
-          {selectedKey ? `已选定：${selectedKey}` : '未指定来源时，服务端不会自行挑一份'}
+          {selectedKey
+            ? labels.has(selectedKey) ? `已选定：${labels.get(selectedKey)}` : items ? '请重新选择' : '正在核对选择…'
+            : '未指定时，助手不会替你选择'}
         </span>
         {selectedKey ? (
           <Button
@@ -133,8 +143,8 @@ export function WorkflowSourceSelection({
 
       {blueprintSource ? (
         <div className="mt-1 flex flex-wrap items-center gap-2 text-ui">
-          <span className="text-ink-2">采用蓝图 {adoptedRevisionId}</span>
-          <span className="text-ink-3">{blueprintHash?.slice(0, 12)}</span>
+          <span className="text-ink-3">已采用的蓝图</span>
+          <span className="min-w-36 flex-1 line-clamp-2 whitespace-pre-line break-words text-ink">{blueprintPreview}</span>
           <Button
             size="xs"
             variant="quiet"
@@ -144,7 +154,7 @@ export function WorkflowSourceSelection({
           </Button>
         </div>
       ) : (
-        <p className="mt-1 text-ui text-ink-3">本章还没有采用版本；工作副本不能当作「按采用蓝图起草」。</p>
+        <p className="mt-1 text-ui text-ink-3">本章还没有采用的蓝图。请先采用一版蓝图，再按它起草正文。</p>
       )}
 
       {!selectedIsFresh ? (
@@ -160,10 +170,9 @@ export function WorkflowSourceSelection({
       {items?.length ? (
         <ul className="mt-1">
           {items.map((item) => {
-            const source = item.selection_source as Record<string, unknown>;
-            const key = `${String(source.kind)}:${String(source.kind) === 'candidate_review'
-              ? source.candidate_id
-              : source.run_id}`;
+            const source = item.selection_source;
+            if (!source) return null;
+            const key = sourceKey(source);
             const label = String(source.kind) === 'candidate_review' ? '审阅这个候选' : '按这份提纲起草';
             return (
               <li
@@ -188,7 +197,7 @@ export function WorkflowSourceSelection({
       ) : null}
       {message ? <p role="status" className="mt-1 text-ui text-ink-2">{message}</p> : null}
       <p className="mt-1 text-meta text-ink-3">
-        选定的是服务端给出的那一份；发送后它会被冻结，之后的修改不会改变这次请求的来源。
+        本次起草以发送时选定的版本为准，之后的修改不影响这次起草。
       </p>
     </section>
   );

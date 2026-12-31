@@ -9,6 +9,38 @@ const project = (events: AgentEventPayload[], text = '', outcome = 'running' as 
   projectTurnTranscript(events, { assistantText: text, answerFinal: outcome !== 'running', outcome });
 
 describe('chronological turn transcript', () => {
+  it('drops only the rejected attempt’s streamed answer and keeps earlier answers, tools and the retry', () => {
+    const events = [
+      e(1, 'run_started'),
+      e(2, 'assistant_message_delta', { text_delta: '请确认。' }),
+      e(3, 'run_waiting'),
+      { ...e(4, 'run_started'), attempt_id: 'a2' },
+      { ...e(5, 'assistant_thinking_delta', { thinking_delta: '核对资料' }), attempt_id: 'a2' },
+      { ...e(6, 'tool_requested', { tool_call_id: 'read-1', tool_name: 'read_chapter' }), attempt_id: 'a2' },
+      { ...e(7, 'assistant_message_delta', { text_delta: 'stream error: ' }), attempt_id: 'a2' },
+      { ...e(8, 'assistant_message_delta', { text_delta: 'stream disconnected before completion' }), attempt_id: 'a2' },
+      { ...e(9, 'run_failed', { code: 'provider_invalid_output', partial_text: null }), attempt_id: 'a2' },
+    ];
+    const failed = projectTurnTranscript(events, {
+      assistantText: 'stream error: stream disconnected before completion', answerFinal: false, outcome: 'failed',
+    });
+    expect(failed.map(p => p.kind)).toEqual(['answer', 'thinking', 'tools']);
+    expect(failed[0]).toMatchObject({ text: '请确认。' });
+    const retried = projectTurnTranscript([...events,
+      { ...e(10, 'run_retry'), attempt_id: 'a3' },
+      { ...e(11, 'assistant_message_delta', { text_delta: '正常回复' }), attempt_id: 'a3' },
+    ], { assistantText: '正常回复', answerFinal: false, outcome: 'running' });
+    expect(retried.filter(p => p.kind === 'answer').map(p => p.text)).toEqual(['请确认。', '正常回复']);
+  });
+
+  it('keeps a partial answer that the failed event explicitly preserves', () => {
+    const parts = projectTurnTranscript([
+      e(1, 'assistant_message_delta', { text_delta: '半段正文' }),
+      e(2, 'run_failed', { code: 'provider_invalid_output', partial_text: '半段正文' }),
+    ], { assistantText: '', answerFinal: false, outcome: 'failed' });
+    expect(parts).toEqual([expect.objectContaining({ kind: 'answer', text: '半段正文' })]);
+  });
+
   it('keeps thinking, answers and tool batches in their actual order, merging only adjacent deltas', () => {
     const parts = project([
       e(1, 'run_started'), e(2, 'context_dispatched'),

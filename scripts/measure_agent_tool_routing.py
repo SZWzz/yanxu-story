@@ -27,6 +27,11 @@ from backend.agent_tools import AgentToolRegistry, build_story_tool_registry
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_FILES = (
     "backend/agent_tool_registry.py",
+    "backend/agent_tool_catalog_workspace.py",
+    "backend/agent_tool_catalog_story.py",
+    "backend/agent_tool_catalog_plot.py",
+    "backend/agent_tool_catalog_writing.py",
+    "backend/agent_tool_catalog_collaboration.py",
     "backend/agent_tool_contracts.py",
     "backend/agent_tool_schemas.py",
     "backend/agent_tools.py",
@@ -34,6 +39,8 @@ SOURCE_FILES = (
     "backend/agent_runtime/extensions.py",
     "backend/agent_runtime/tool_exposure.py",
     "backend/agent_runtime/runner.py",
+    "backend/agent_runtime/model_dispatch.py",
+    "backend/agent_service_environment.py",
     "scripts/measure_agent_tool_routing.py",
 )
 DEFAULT_OUTPUT = "docs/implementation/tool-routing-final-snapshot-2026-10-08.json"

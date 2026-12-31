@@ -149,6 +149,15 @@ def resolve_predecessor_handoff(
     }
 
 
+def handoff_chapter_label(handoff: Mapping[str, Any]) -> str:
+    """An explicitly selected chapter need not be the immediately previous one."""
+
+    if not handoff.get("explicit_target"):
+        return "上一章"
+    title = str(handoff.get("chapter_title") or "").strip()
+    return f"「{title}」" if title else "指定章节"
+
+
 def evaluate_continuity_status(
     chapter_content: Mapping[str, Any] | None,
     predecessor_handoff: Mapping[str, Any] | None,
@@ -159,6 +168,7 @@ def evaluate_continuity_status(
     if not handoff.get("chapter_id"):
         return {"state": "no_predecessor", "reason": "", "warnings": []}
 
+    previous = handoff_chapter_label(handoff)
     content = chapter_content if isinstance(chapter_content, Mapping) else {}
     continuity = content.get("continuity")
     continuity = continuity if isinstance(continuity, Mapping) else {}
@@ -177,19 +187,19 @@ def evaluate_continuity_status(
     if inherited_bp_rev and inherited_bp_rev != pred_bp_rev:
         return {
             "state": "predecessor_changed",
-            "reason": "上游章节蓝图已改版，当前承接引用可能已过期。",
-            "warnings": ["建议核对上游章节的最新出口状态并更新本章入场状态。"],
+            "reason": f"{previous}的蓝图已更新，请核对本章的章首情况。",
+            "warnings": [f"请对照{previous}最新的章末安排，看看本章开头能否接上。"],
         }
 
     if continuity and pred_settle_id and inherits_from.get("settlement_id") != pred_settle_id:
         return {
             "state": "settlement_updated",
-            "reason": "上游章节已有新的结算状态，当前承接引用需核对。",
-            "warnings": ["建议以最新结算出口为准更新本章入场状态。"],
+            "reason": f"{previous}的章末回顾已更新，请核对本章开头能否接上。",
+            "warnings": ["请对照最新的章末回顾，核对本章的章首情况。"],
         }
 
     stale_warning = (
-        ["上游结算基于旧版正文生成，建议重新生成或核对上游结算。"]
+        [f"{previous}的回顾可能与当前正文不符，建议核对或重新生成章末回顾。"]
         if handoff.get("settlement_stale")
         else []
     )
@@ -198,24 +208,24 @@ def evaluate_continuity_status(
         warnings = list(stale_warning)
         if not transition_note:
             label = CONTINUITY_TRANSITION_MODE_LABELS.get(transition_mode, transition_mode)
-            warnings.append(f"已标记为「{label}」，建议补充过渡说明以便写作保持连贯。")
+            warnings.append(f"本章选择了「{label}」，建议在「过渡说明」里写清两章如何衔接。")
         return {
             "state": "explicit_jump",
-            "reason": f"本章采用「{CONTINUITY_TRANSITION_MODE_LABELS.get(transition_mode, transition_mode)}」过渡。",
+            "reason": f"本章的过渡方式是「{CONTINUITY_TRANSITION_MODE_LABELS.get(transition_mode, transition_mode)}」。",
             "warnings": warnings,
         }
 
     if (not continuity or not entry_state) and pred_exit:
         return {
             "state": "unlinked",
-            "reason": "上游章节已定义出口状态，但本章尚未填写入场状态。",
+            "reason": f"请对照{previous}的结尾，填写本章的「章首情况」。",
             "warnings": stale_warning,
         }
 
     if transition_mode == "direct" and pred_exit:
         missing_anchors: list[str] = []
         if str(pred_exit.get("time_anchor") or "").strip() and not str(entry_state.get("time_anchor") or "").strip():
-            missing_anchors.append("时间锚")
+            missing_anchors.append("时间")
         if str(pred_exit.get("location") or "").strip() and not str(entry_state.get("location") or "").strip():
             missing_anchors.append("地点")
         if pred_exit.get("open_threads") and not entry_state.get("open_threads"):
@@ -224,10 +234,10 @@ def evaluate_continuity_status(
             joined = "、".join(missing_anchors)
             return {
                 "state": "entry_drift",
-                "reason": f"直接承接模式下，本章入场状态缺少：{joined}。",
+                "reason": f"本章紧接{previous}，但「章首情况」中还没写明{joined}。",
                 "warnings": [
                     *stale_warning,
-                    f"上游出口包含{joined}，建议在本章入场状态中明确承接方式。",
+                    f"请对照{previous}的结尾，在「章首情况」中补充{joined}。",
                 ],
             }
 

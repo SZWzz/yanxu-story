@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchEntity, type StoryEntityRow } from '../../../services/story';
@@ -92,6 +92,74 @@ async function chooseOption(label: string, option: string) {
 }
 
 describe('MaterialFieldsSection', () => {
+  it('保存成功后忽略保存前发出的目录刷新', async () => {
+    const props = { projectId: 'alpha', entity: PLACE, onEntityReloaded: vi.fn(), defaultExpanded: true };
+    const { rerender } = render(<MaterialFieldsSection {...props} />);
+    await screen.findByText('渡船');
+    fireEvent.click(screen.getByRole('button', { name: '编辑扩展属性' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '交通' }), { target: { value: '公路' } });
+    let finish!: () => void;
+    vi.mocked(fetchMaterialValues).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({
+        kind: 'ok', value: {
+          entity_id: PLACE.id, revision_id: PLACE.revision_id,
+          definitions: [definition()], values: { mfield_1: '渡船' },
+        },
+      });
+    }));
+    rerender(<MaterialFieldsSection {...props} refreshToken={1} />);
+    fireEvent.click(screen.getByRole('button', { name: '保存扩展属性' }));
+    await screen.findByText('公路');
+    await act(async () => finish());
+    expect(screen.queryByText('公路')).toBeTruthy();
+    expect(screen.queryByText('正在读取扩展属性…')).toBeNull();
+  });
+
+  it('刷新目录时保留同一条资料的未保存输入和原始版本', async () => {
+    const props = { projectId: 'alpha', entity: PLACE, onEntityReloaded: vi.fn(), defaultExpanded: true };
+    const { rerender } = render(<MaterialFieldsSection {...props} />);
+    await screen.findByText('渡船');
+    fireEvent.click(screen.getByRole('button', { name: '编辑扩展属性' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '交通' }), { target: { value: '公路' } });
+    vi.mocked(fetchMaterialValues).mockResolvedValueOnce({
+      kind: 'ok', value: {
+        entity_id: PLACE.id, revision_id: 'remote_revision',
+        definitions: [definition()], values: { mfield_1: '铁路' },
+      },
+    });
+    rerender(<MaterialFieldsSection {...props} refreshToken={1} />);
+    await waitFor(() => expect(screen.queryByText('正在读取扩展属性…')).toBeNull());
+    expect(fetchMaterialValues).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('textbox', { name: '交通' })).toHaveProperty('value', '公路');
+    fireEvent.click(screen.getByRole('button', { name: '保存扩展属性' }));
+    expect(writeMaterialValues).toHaveBeenCalledWith('alpha', PLACE.id, { mfield_1: '公路' }, PLACE.revision_id);
+  });
+
+  it('切换项目后不沿用同名资料的编辑状态', async () => {
+    const props = { projectId: 'alpha', entity: PLACE, onEntityReloaded: vi.fn(), defaultExpanded: true };
+    const { rerender } = render(<MaterialFieldsSection {...props} />);
+    await screen.findByText('渡船');
+    fireEvent.click(screen.getByRole('button', { name: '编辑扩展属性' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '交通' }), { target: { value: '未保存' } });
+    rerender(<MaterialFieldsSection {...props} projectId="beta" entity={{ ...PLACE, project_id: 'beta' }} />);
+    expect(screen.queryByRole('textbox', { name: '交通' })).toBeNull();
+    await screen.findByText('渡船');
+    expect(fetchMaterialValues).toHaveBeenLastCalledWith('beta', PLACE.id);
+  });
+
+  it('刷新后忽略迟到的属性读取', async () => {
+    let finish!: () => void;
+    vi.mocked(fetchMaterialValues).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ kind: 'failed', detail: '旧读取失败' });
+    }));
+    const props = { projectId: 'alpha', entity: PLACE, onEntityReloaded: vi.fn(), defaultExpanded: true };
+    const { rerender } = render(<MaterialFieldsSection {...props} />);
+    rerender(<MaterialFieldsSection {...props} refreshToken={1} />);
+    await screen.findByText('渡船');
+    await act(async () => finish());
+    expect(screen.queryByText('旧读取失败')).toBeNull();
+  });
+
   it('写作阅读先显示已填的简短属性和数字零，长属性按需展开，编辑时保留全部字段', async () => {
     vi.mocked(fetchMaterialValues).mockResolvedValueOnce({ kind: 'ok', value: {
       entity_id: PLACE.id, revision_id: PLACE.revision_id,

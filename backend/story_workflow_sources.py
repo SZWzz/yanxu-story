@@ -202,9 +202,11 @@ def freeze_workflow_source(store: Any, notes_root: Any, ref: Mapping[str, Any]) 
     if normalized["kind"] == "candidate_review":
         from .story_narrative import NarrativeStore
 
-        candidate = NarrativeStore(store).get_candidate(str(normalized["candidate_id"]))
+        candidate = NarrativeStore(store, notes_root=notes_root).get_candidate(str(normalized["candidate_id"]))
         if str(candidate.get("chapter_id") or "") != base["chapter_id"]:
             raise WorkflowSourceUnavailable("workflow_source_unavailable", "候选不属于本章。")
+        if candidate.get("status") != "staged" or (candidate.get("freshness") or {}).get("state") == "stale":
+            raise WorkflowSourceStale("workflow_source_stale", "候选或其生成依据已变化，请重新选择待审稿。")
         current_hash = str(candidate.get("content_hash") or content_fingerprint(str(candidate.get("content") or "")))
         if current_hash != normalized["candidate_hash"]:
             raise WorkflowSourceStale("workflow_source_stale", "候选内容已变化；请重新选择来源。")

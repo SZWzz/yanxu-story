@@ -282,7 +282,7 @@ def test_a_wider_read_lands_in_history_and_the_next_pov_turn_does_not_carry_it(t
                 "alpha",
                 session["id"],
                 request_id="req-pov",
-                content="接着往下写",
+                content="接着写这一段",
                 context={"scope": "pov", "chapter_id": chapter["id"]},
             )
             for _ in range(900):
@@ -339,7 +339,7 @@ def test_the_context_a_stub_provider_actually_received_matches_its_manifest(tmp_
                 "chapter_id": chapter["id"],
                 "scope": "pov",
                 "selection": "甲板上只剩风声。",
-                "query": "接着往下写",
+                "query": "接着写这一段",
                 "context_char_budget": 9_000,
             }
             preview = service.preview_context("alpha", session["id"], context=context)
@@ -351,7 +351,7 @@ def test_the_context_a_stub_provider_actually_received_matches_its_manifest(tmp_
                 "alpha",
                 session["id"],
                 request_id="req-k06-manifest",
-                content="接着往下写",
+                content="接着写这一段",
                 context=context,
             )
             for _ in range(900):
@@ -458,7 +458,7 @@ def test_a_pov_turn_does_not_receive_memory_it_cannot_be_told_about(tmp_path):
                 "alpha",
                 session["id"],
                 request_id="req-k06-memory",
-                content="接着往下写",
+                content="接着写这一段",
                 context={
                     "chapter_id": chapter["id"],
                     "scope": "pov",

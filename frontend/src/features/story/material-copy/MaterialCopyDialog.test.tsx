@@ -133,8 +133,8 @@ describe('MaterialCopyDialog（AM20）', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '确认复制' }));
 
-    expect((await screen.findByRole('alert')).textContent).toContain('先读回执核对');
-    fireEvent.click(screen.getByRole('button', { name: '核对回执' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('先核对复制结果');
+    fireEvent.click(screen.getByRole('button', { name: '核对复制结果' }));
 
     await waitFor(() => expect(reconcileMaterialOperation).toHaveBeenCalledTimes(1));
     expect((await screen.findByTestId('material-copy-notice')).textContent).toContain('ent_new');

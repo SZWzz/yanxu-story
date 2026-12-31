@@ -624,7 +624,7 @@ def test_the_client_names_exactly_the_statuses_the_service_can_answer():
     起因是 `bad_placement`（C-AR-12 的落点拒绝）：后端会答，客户端的 `APPLY_STATUSES`
     漏了它，于是作者看到的是一条「结果未确认」——而服务器其实已经明确答过一次
     「不会写」。两边各抄一份清单迟早再次走偏，所以这里让 python 一侧同时读**服务代码**
-    与**前端源码**：装配点里以 `status` 为键出现的字面量集合，必须等于 `agent.ts` 里那份
+    与**前端源码**：装配点里以 `status` 为键出现的字面量集合，必须等于 `agent/artifacts.ts` 里那份
     清单（`ready` 是预览通道的专属答案，客户端另有类型，不参与本条）。
     """
 
@@ -654,7 +654,7 @@ def test_the_client_names_exactly_the_statuses_the_service_can_answer():
                     if isinstance(literal, ast.Constant) and isinstance(literal.value, str)
                 }
 
-    client = (root / "frontend" / "src" / "services" / "agent.ts").read_text(encoding="utf-8")
+    client = (root / "frontend" / "src" / "services" / "agent" / "artifacts.ts").read_text(encoding="utf-8")
     listed = re.search(r"const APPLY_STATUSES: readonly string\[\] = \[(.*?)\];", client, re.S)
     assert listed is not None, "APPLY_STATUSES 清单不见了，客户端会把所有答案当成「未认识」"
     known = set(re.findall(r"'([a-z_]+)'", listed.group(1)))

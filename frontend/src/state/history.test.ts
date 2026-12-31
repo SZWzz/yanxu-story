@@ -66,7 +66,7 @@ describe('history store', () => {
     await useHistoryStore.getState().load('alpha');
     const state = useHistoryStore.getState();
     expect(state.commits).toEqual([]);
-    expect(state.detail).toContain('network');
+    expect(state.detail).toContain('连接中断');
   });
 
   it('opens the diff the server computed, and a stale answer cannot overwrite a newer one', async () => {

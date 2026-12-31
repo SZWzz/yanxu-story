@@ -206,8 +206,8 @@ test('资料版本冲突会重读当前版本并保留草稿，未编辑字段�
   expect(concurrent.status()).toBe(200);
 
   await detail.getByRole('button', { name: '保存资料' }).click();
-  await detail.getByRole('button', { name: '读取服务器最新版' }).click();
-  await expect(detail).toContainText('服务器最新版：服务器最新摘要');
+  await detail.getByRole('button', { name: '读取最新保存的版本' }).click();
+  await expect(detail).toContainText('最新保存的版本：服务器最新摘要');
   await detail.getByRole('button', { name: '保留草稿并基于最新版继续' }).click();
   await expect(detail.getByRole('textbox', { name: '名称' })).toHaveValue(`${name}-并发更新`);
   await detail.getByRole('button', { name: '保存资料' }).click();
@@ -341,8 +341,9 @@ test('读不到的那一面说"读不到"，不说"没有"', async ({ page }) =>
   await page.route('**/api/story/entities?**', (route) => route.abort());
   await openStoryFace(page);
 
-  await expect(page.getByText(/读不到这一面/)).toBeVisible();
-  await expect(page.getByText('这一面还没有条目。')).toBeHidden();
+  await expect(page.getByText(/故事资料读取失败/)).toBeVisible();
+  await expect(page.getByText('还没有添加这类资料。')).toBeHidden();
+  await expect(page.getByText('从一条故事资料开始')).toBeHidden();
   await page.unroute('**/api/story/entities?**');
 });
 
@@ -468,13 +469,13 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   await expect(page.getByTestId('version-collection-entities')).toContainText('1 新增');
 
   // ⑤ 确认回退正典：正文留着新写的那一段，结构化索引回到那一版。
-  await page.getByRole('button', { name: '确认回退正典' }).click();
-  const confirmDialog = page.getByRole('dialog', { name: '确认回退正典' });
+  await page.getByRole('button', { name: '确认恢复设定' }).click();
+  const confirmDialog = page.getByRole('dialog', { name: '确认恢复设定' });
   await expect(confirmDialog).toBeVisible();
-  await confirmDialog.getByRole('button', { name: '确认回退', exact: true }).click();
+  await confirmDialog.getByRole('button', { name: '确认恢复', exact: true }).click();
   await expect(
-    page.getByTestId('version-diff').getByRole('status').filter({ hasText: '已回退正典' }),
-  ).toContainText('已回退正典');
+    page.getByTestId('version-diff').getByRole('status').filter({ hasText: '已恢复设定' }),
+  ).toContainText('已恢复设定');
 
   const gone = (await (
     await request.get(
@@ -494,13 +495,13 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   expect(await commitCount()).toBeGreaterThan(commitsAfterCreate);
 });
 
-test('读不到故事历史时说"读不到"，不说"还没有提交"', async ({ page }) => {
+test('读不到故事历史时说"读不到"，不说"还没有保存过设定版本"', async ({ page }) => {
   await page.route('**/api/story/commits?**', (route) => route.abort());
   await page.goto('/');
   await page.getByTestId('app-nav-rail').getByRole('button', { name: /^版本管理/ }).click();
 
-  await expect(page.getByText(/读不到正典历史/)).toBeVisible();
-  await expect(page.getByText(/还没有提交/)).toBeHidden();
+  await expect(page.getByText(/无法读取设定版本/)).toBeVisible();
+  await expect(page.getByText(/还没有保存过设定版本/)).toBeHidden();
   await page.unroute('**/api/story/commits?**');
 });
 test('事实那一面能从界面登记并改状态：写进去的与读回来的都以服务端为准', async ({ page, request }) => {
@@ -623,9 +624,9 @@ test('作者登记的事件带 Story Commit，可供多条故事线复用且不�
   await chooseProjectOption(page, '事件发生状态', '计划中', projectEvents);
   await chooseProjectOption(page, '故事时点（故事内顺序，可选）', new RegExp(`第八章门廊-${stamp}`), projectEvents);
   await projectEvents.getByText('自定义变更说明（可选，留空自动生成）').click();
-  await projectEvents.getByRole('textbox', { name: '本次事件提交说明（Story Commit）' }).fill(commitMessage);
+  await projectEvents.getByRole('textbox', { name: '事件登记说明' }).fill(commitMessage);
   await projectEvents.getByRole('button', { name: '登记事件' }).click();
-  await expect(projectEvents.getByRole('status')).toContainText('Story Commit');
+  await expect(projectEvents.getByRole('status')).toContainText('修改记录');
 
   const events = (await (await request.get(`/api/story/events?project_id=${project}`)).json()).events;
   const created = events.find((event: { title: string }) => event.title === eventTitle);
@@ -694,9 +695,9 @@ test('作者可编辑与移除共享事件；节点同步，Story Commit 可恢�
   await projectEvents.getByLabel('事件简介').fill('她递来盖着盐渍的信封');
   await chooseProjectOption(page, '事件发生状态', '已发生', projectEvents);
   await projectEvents.getByText('自定义变更说明（可选，留空自动生成）').click();
-  await projectEvents.getByRole('textbox', { name: '本次事件修改说明（Story Commit）' }).fill(editMessage);
+  await projectEvents.getByRole('textbox', { name: '事件修改说明' }).fill(editMessage);
   await projectEvents.getByRole('button', { name: '保存事件' }).click();
-  await expect(projectEvents.getByRole('status')).toContainText('事件已更新；Story Commit');
+  await expect(projectEvents.getByRole('status')).toContainText('事件已更新；修改记录');
 
   const updated = (await (await request.get(`/api/story/events?project_id=${project}`)).json())
     .events.find((item: { id: string }) => item.id === event.id);
@@ -709,12 +710,12 @@ test('作者可编辑与移除共享事件；节点同步，Story Commit 可恢�
   expect(afterEditNodes[0].revision_id).not.toBe(initialNode.revision_id);
   const commitsAfterEdit = (await (await request.get(`/api/story/commits?project_id=${project}`)).json()).commits;
   const editCommit = commitsAfterEdit.find((item: { message: string }) => item.message === editMessage);
-  expect(editCommit, '事件编辑没有创建可恢复的 Story Commit').toBeTruthy();
+  expect(editCommit, '事件编辑没有创建可恢复的 修改记录').toBeTruthy();
 
   await projectEvents.getByRole('button', { name: `移除事件 ${updatedTitle}` }).click();
-  await projectEvents.getByRole('textbox', { name: '事件移除提交说明（Story Commit）' }).fill(deleteMessage);
+  await projectEvents.getByRole('textbox', { name: '事件移除说明' }).fill(deleteMessage);
   await projectEvents.getByRole('button', { name: `确认移除事件 ${updatedTitle}` }).click();
-  await expect(projectEvents.getByRole('status')).toContainText('事件已移除；Story Commit');
+  await expect(projectEvents.getByRole('status')).toContainText('事件已移除；修改记录');
   const afterDeleteEvents = (await (await request.get(`/api/story/events?project_id=${project}`)).json()).events;
   expect(afterDeleteEvents.some((item: { id: string }) => item.id === event.id)).toBe(false);
   const afterDeleteNodes = (await (await request.get(
@@ -762,9 +763,9 @@ test('作者可提交、编辑和恢复故事线节点，计划事件状态始�
   await line.getByRole('button', { name: '查看章节进展' }).click();
   await chooseProjectOption(page, '关联事件', new RegExp(eventTitle), line);
   await line.getByLabel('进展说明').fill(initialNote);
-  await line.getByRole('textbox', { name: '本次进展提交说明（Story Commit）' }).fill(createMessage);
+  await line.getByRole('textbox', { name: '进展登记说明' }).fill(createMessage);
   await line.getByRole('button', { name: '登记进展' }).click();
-  await expect(line.getByRole('status')).toContainText('Story Commit');
+  await expect(line.getByRole('status')).toContainText('修改记录');
 
   const createdNodes = (await (await request.get(
     `/api/story/threads/${threadId}/nodes?project_id=${project}`,
@@ -778,9 +779,9 @@ test('作者可提交、编辑和恢复故事线节点，计划事件状态始�
   await line.getByRole('button', { name: `编辑进展项 ${node.id}` }).click();
   await chooseProjectOption(page, '进展阶段', '推进', line);
   await line.getByLabel('进展说明').fill(updatedNote);
-  await line.getByRole('textbox', { name: '本次进展修改说明（Story Commit）' }).fill(editMessage);
+  await line.getByRole('textbox', { name: '进展修改说明' }).fill(editMessage);
   await line.getByRole('button', { name: '保存进展' }).click();
-  await expect(line.getByRole('status')).toContainText('Story Commit');
+  await expect(line.getByRole('status')).toContainText('修改记录');
   const updatedNodes = (await (await request.get(
     `/api/story/threads/${threadId}/nodes?project_id=${project}`,
   )).json()).nodes;
@@ -791,9 +792,9 @@ test('作者可提交、编辑和恢复故事线节点，计划事件状态始�
   expect(editCommit).toBeTruthy();
 
   await line.getByRole('button', { name: `移除进展项 ${node.id}` }).click();
-  await line.getByRole('textbox', { name: '移除进展提交说明（Story Commit）' }).fill(deleteMessage);
+  await line.getByRole('textbox', { name: '进展移除说明' }).fill(deleteMessage);
   await line.getByRole('button', { name: '确认移除进展' }).click();
-  await expect(line.getByRole('status')).toContainText('Story Commit');
+  await expect(line.getByRole('status')).toContainText('修改记录');
   expect((await (await request.get(
     `/api/story/threads/${threadId}/nodes?project_id=${project}`,
   )).json()).nodes).toEqual([]);

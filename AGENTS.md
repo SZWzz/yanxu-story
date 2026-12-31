@@ -32,7 +32,7 @@ references only and must not be restored as parallel runtimes.
   why it is not fixed now. `STORYIDE_IGNORE_KNOWN_RED=1` disables the marker to see the raw red
   set. 2026-12-02 baseline was 26; after P0 the list is **empty** (the mechanism stays so a future
   regression can be quarantined with a date and a task id instead of being silently tolerated).
-- Real-vault guard (opt-in): `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard` — fails if any test opens or mutates `data/.storyide/`. Not autouse because a running Yanxu Story server would trip it legitimately; run it whenever a change touches app startup, `main.config`, or anything that builds a `TestClient`.
+- Real-vault guard (opt-in): `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard` — run it whenever a change touches app startup, `main.config`, or anything that builds a `TestClient`. It blocks audited access to `data/.storyide/` in pytest and Python children that inherit the guard. A separate running server does not trigger it. Use throwaway vaults for native programs and isolated interpreters as well.
 - Frontend install: `npm --prefix frontend ci`
 - Frontend typecheck/build: `npm --prefix frontend run typecheck`, `npm --prefix frontend run build`
 - Frontend tests: `npm --prefix frontend test`

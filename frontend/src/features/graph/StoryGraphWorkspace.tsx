@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NavArrowDown } from 'iconoir-react';
 
@@ -71,14 +72,7 @@ import {
   WithheldDetail,
 } from './GraphInspectorPanels';
 
-export function StoryGraphWorkspace({
-  projectId,
-  projectName,
-  onOpenEntity,
-  onOpenChapter,
-  onOpenMaterials,
-  docked = false,
-}: {
+type GraphWorkspaceProps = {
   projectId: string;
   projectName: string;
   onOpenEntity: (entityId: string) => void;
@@ -87,7 +81,21 @@ export function StoryGraphWorkspace({
   onOpenMaterials?: () => void;
   /** 停靠在右侧 Dock 时隐藏页面自己的标题，避免与 Dock 标签重复。 */
   docked?: boolean;
-}) {
+};
+
+export function StoryGraphWorkspace(props: GraphWorkspaceProps) {
+  // Project-local filters, focus and the previous projection must change together.
+  return <ProjectGraph key={props.projectId} {...props} />;
+}
+
+function ProjectGraph({
+  projectId,
+  projectName,
+  onOpenEntity,
+  onOpenChapter,
+  onOpenMaterials,
+  docked = false,
+}: GraphWorkspaceProps) {
   const resolvedTheme = useThemeStore((state) => state.resolved);
   const [range, setRange] = useState<RangeMode>('full');
   const [viewerEntityId, setViewerEntityId] = useState('');
@@ -140,29 +148,28 @@ export function StoryGraphWorkspace({
   const graphCanvas = useRef<HTMLDivElement | null>(null);
   const [canvasWidth, setCanvasWidth] = useState(CANVAS_WIDTH);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    let current = true;
     setRefreshing(true);
-    const result = focus
-      ? await fetchStoryGraph(projectId, {
+    const request = focus
+      ? fetchStoryGraph(projectId, {
         mode: 'focus',
         focusType: focus.type,
         focusId: focus.id,
         depth,
       })
       : range === 'pov' && viewerEntityId !== ''
-        ? await fetchStoryGraph(projectId, { mode: 'pov', viewerEntityId })
-        : await fetchStoryGraph(projectId, { mode: 'full' });
-    setRefreshing(false);
-    if (result.kind === 'ok') {
-      setListing({ kind: 'ready', value: result.graph });
-      return;
-    }
-    setListing({ kind: 'failed', message: failureMessage(result) });
+        ? fetchStoryGraph(projectId, { mode: 'pov', viewerEntityId })
+        : fetchStoryGraph(projectId, { mode: 'full' });
+    void request.then((result) => {
+      if (!current) return;
+      setRefreshing(false);
+      setListing(result.kind === 'ok'
+        ? { kind: 'ready', value: result.graph }
+        : { kind: 'failed', message: failureMessage(result) });
+    });
+    return () => { current = false; };
   }, [projectId, focus, range, viewerEntityId, depth, reloadToken]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   useEffect(() => {
     let live = true;
@@ -182,14 +189,6 @@ export function StoryGraphWorkspace({
       live = false;
     };
   }, [projectId]);
-
-  useEffect(() => {
-    setStoredGraphPositions({ projectId, positions: readGraphPositions(projectId) });
-    setAllLabels(null);
-    setEmphasizeSelection(true);
-    setLocateRequest(null);
-  }, [projectId]);
-
 
   const graph = listing.kind === 'ready' ? listing.value : null;
   const showAllLabels = allLabels ?? (graph?.edges.length ?? 0) <= 30;
@@ -413,7 +412,7 @@ export function StoryGraphWorkspace({
         return flowNode ? [flowNode] : [];
       });
     return [...materialNodes, ...withheldNodes];
-  }, [connectMode, connectionSourceId, highlightedNodeKeys, projectId, points, selected, visibleNodes, withheld]);
+  }, [connectMode, connectionSourceId, focus, highlightedNodeKeys, projectId, points, selected, visibleNodes, withheld]);
 
   useEffect(() => {
     setFlowNodes((current) => {
@@ -532,7 +531,7 @@ export function StoryGraphWorkspace({
         setConnectionSourceId(null);
         setReloadToken((token) => token + 1);
       } else if (result.kind === 'unknown-outcome') {
-        setConnectionMessage({ kind: 'error', text: '关系写入结果未知，正在重读图谱核对；请先不要重复连线。' });
+        setConnectionMessage({ kind: 'error', text: '正在核对关系是否保存，请先不要重复连线。' });
         setConnectMode(false);
         setConnectionSourceId(null);
         setReloadToken((token) => token + 1);
@@ -543,11 +542,11 @@ export function StoryGraphWorkspace({
             ? '登录状态已失效。'
             : result.kind === 'not-found'
               ? '其中一份资料已不存在，请刷新图谱后重试。'
-              : result.detail;
+              : authorErrorDetail(result.detail);
         setConnectionMessage({ kind: 'error', text: `关系没有保存：${message}` });
       }
     } catch {
-      setConnectionMessage({ kind: 'error', text: '关系写入结果未知，请重读图谱核对后再继续。' });
+      setConnectionMessage({ kind: 'error', text: '暂时无法确认关系是否保存，请刷新图谱后核对。' });
       setConnectMode(false);
       setConnectionSourceId(null);
       setReloadToken((token) => token + 1);
@@ -973,7 +972,7 @@ export function StoryGraphWorkspace({
       {listing.kind === 'failed' ? (
         <div className="flex flex-wrap items-center gap-3 text-ui">
           <p role="alert" className="min-w-0 break-words text-red">图谱读不到：{listing.message}</p>
-          <Button size="sm" variant="quiet" disabled={refreshing} onClick={() => void load()}>重新读取图谱</Button>
+          <Button size="sm" variant="quiet" disabled={refreshing} onClick={() => setReloadToken((token) => token + 1)}>重新读取图谱</Button>
         </div>
       ) : null}
 
@@ -1022,7 +1021,7 @@ export function StoryGraphWorkspace({
                   setConnectionBusy(false);
                   if (result.kind === 'ok') {
                     setConnectionMessage({ kind: 'status', text: '已登记资料关系，图谱已更新。' });
-                    await load();
+                    setReloadToken((token) => token + 1);
                   } else {
                     setConnectionMessage({ kind: 'error', text: `关系登记失败：${failureMessage(result)}` });
                   }

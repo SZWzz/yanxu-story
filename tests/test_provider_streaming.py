@@ -262,13 +262,18 @@ def test_legacy_disabled_provider_can_be_reenabled_in_an_account_namespace(tmp_p
     assert credentials.get_provider_api_key("deepseek") == "sk-saved"
 
 
-def test_disconnect_retry_deadline_uses_wall_clock_contract() -> None:
+def test_disconnect_retry_deadline_uses_wall_clock_contract(monkeypatch) -> None:
     """The retry helper compares the same wall-clock deadline as dispatch."""
-    import ast
-    from pathlib import Path
-    path = Path("backend/agent_runtime/runner.py")
-    source = path.read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    # The deadline is created with time.time(); a monotonic comparison can
-    # never expire it. Guard the semantic invariant, not an implementation name.
-    assert "time.monotonic() >= self._deadline_at" not in source
+    import asyncio
+    from types import SimpleNamespace
+
+    from backend.agent_runtime import model_dispatch, runner
+
+    # Simulate a wall clock far ahead of the process monotonic clock.
+    clock = SimpleNamespace(time=lambda: 1_800_000_000, monotonic=lambda: 10)
+    monkeypatch.setattr(model_dispatch, "time", clock)
+    monkeypatch.setattr(runner, "time", clock)
+    for deadline, expired in ((1_800_000_001, False), (1_800_000_000, True), (1_799_999_999, True)):
+        harness = SimpleNamespace(_deadline_at=deadline)
+        assert runner.CoreHarness._deadline_expired(harness) is expired
+        assert asyncio.run(model_dispatch._sleep_with_cancel(0, None, deadline)) is (not expired)

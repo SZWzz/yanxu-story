@@ -11,10 +11,19 @@
 
 const MACHINE_SUFFIX = /\s*\[(?:agent|document|story)-operation:[^\]]*\]\s*$/u;
 
-/** 只剥末尾那一段带方括号的机器后缀；正文里出现的方括号不动。 */
+/** 转换系统自带的标题和机器后缀。原记录仍用于核对操作，保留作者填写的说明。 */
 export function humanCommitMessage(message: string): string {
   const trimmed = String(message ?? '').trim();
   if (!trimmed) return '未记录的改动';
   const withoutMachineSuffix = trimmed.replace(MACHINE_SUFFIX, '').trim();
+  switch (withoutMachineSuffix) {
+    case 'Agent 已确认的故事变更': return '助手已确认的设定修改';
+    case '作者确认采用故事变更集': return '已采用一组故事资料修改';
+    case '作者确认的故事变更': return '已确认故事资料修改';
+    case '作者采用资料候选': return '已采用资料建议';
+  }
+  if (/^作者采用资料候选（(?:proposal|candidate)_[a-zA-Z0-9_-]+）$/u.test(withoutMachineSuffix)) {
+    return '已采用资料建议';
+  }
   return withoutMachineSuffix || trimmed;
 }

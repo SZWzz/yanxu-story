@@ -1,3 +1,7 @@
+import type {
+  ActionOutcome, AgentContextSelection, ComposerPrefillOptions, OptimisticAgentMessage, PendingSubmission, SubmitOutcome,
+} from './agentSubmission';
+export { messageWritePolicy, type ActionOutcome, type AgentContextSelection, type OptimisticAgentMessage, type SubmitOutcome } from './agentSubmission';
 import { create } from 'zustand';
 
 import {
@@ -23,19 +27,23 @@ import {
   sendMessage,
   setAuthorizationMode,
   type AgentSessionRow,
+  type SessionAttention,
   type AgentMessageSubmission,
   type AgentMessageSubmissionSnapshot,
   type SendResult,
+  type TurnResult,
   type AgentSkillArchiveAttachment,
-  type AgentSkillReference,
   type AgentWorkflow,
   type ArchiveFilter,
   type AuthorizationMode,
 } from '../services/agent';
 import { useChatDefaultsStore } from './chatDefaults';
 import type { SelectionContext } from './documents';
-import type { QuotedPassage } from './quotedPassages';
+import { passageContext, type QuotedPassage } from './quotedPassages';
+import { usePlotNavigation } from './plotNavigation';
+import type { DraftTarget } from '../features/agent/chapterTask';
 import { createSessionOpenCoordinator } from './agentSessionOpen';
+import { selectWorkflowSource, sourceWorkflow, workflowSourceFor, type SourceSelection } from './authorWorkflowSources';
 
 /**
  * The Agent workspace's own state owner (T14, main plan §8).
@@ -65,73 +73,15 @@ export interface StreamState {
   planWake?: number;
 }
 
-export type SubmitOutcome =
-  | 'accepted'
-  | 'preparing'
-  | 'submission-terminal'
-  | 'failed'
-  | 'unauthorized'
-  | 'not-found'
-  | 'request-conflict'
-  | 'context-stale'
-  | 'outcome-unknown'
-  | 'no-draft'
-  /** 上一笔还在飞：这一次点击是空操作（F03 验收「请求待定不能重复提交」）。 */
-  | 'in-flight';
-export type ActionOutcome = 'ok' | 'failed' | 'unauthorized' | 'not-found';
-
-export interface AgentContextSelection {
-  scene: 'chapter_generation' | 'continuity_review';
-  knowledgeMode?: 'author' | 'character' | 'inherit';
-  workScope?: 'project' | 'chapter' | 'selection';
-  chapterId?: string;
-  sourceIds: string[];
-  excludedSourceIds: string[];
-  mentionedReferences?: ReadonlyArray<{ sourceId: string; kind: string; label: string; detail?: string }>;
-  storyPositionId?: string;
-  readerPositionId?: string;
-  viewerEntityId?: string;
-  contextPreparationId?: string;
-  contextFingerprint?: string;
-  targetSelection?: { kind: 'chapter' | 'document'; id: string };
-  reasoningEffort?: string;
-  skills?: AgentSkillReference[];
-  quotedPassages?: readonly QuotedPassage[];
-}
-
-interface PendingSubmission {
-  requestId: string;
-  content: string;
-  submittedAt?: number;
-  originalDraft?: string;
-  /** Exact draft text present when this immutable request was created. */
-  draftSnapshot?: string;
-  workflow?: AgentWorkflow;
-  targetSelection?: { kind: 'chapter' | 'document'; id: string };
-  reasoningEffort?: string;
-  skills?: AgentSkillReference[];
-  skillArchives?: AgentSkillArchiveAttachment[];
-  context: Record<string, unknown>;
-}
-
-export interface OptimisticAgentMessage {
-  id: string;
-  prompt: string;
-  submittedAt: number;
-  status: 'running' | 'checking';
-  quotedPassages?: readonly QuotedPassage[];
-}
-
 const PAGE_SIZE = 20;
 
-function newRequestId(): string {
+export function newRequestId(): string {
   const random = globalThis.crypto;
   if (random && typeof random.randomUUID === 'function') return random.randomUUID();
   return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-interface AgentState {
-  projectId: string | null;
+interface AgentState extends SourceSelection {
   generation: number;
 
   status: 'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized';
@@ -143,9 +93,9 @@ interface AgentState {
   search: string;
   archive: ArchiveFilter;
 
-  activeSessionId: string | null;
   streams: Record<string, StreamState>;
   drafts: Record<string, string>;
+  composerTargets: Record<string, DraftTarget>;
   homeDrafts: Record<string, string>;
   optimisticMessages: Record<string, OptimisticAgentMessage>;
   submittedAtByTurn: Record<string, number>;
@@ -155,24 +105,20 @@ interface AgentState {
   /** Network activity is separate from a retained idempotency snapshot. */
   submitting: Record<string, boolean>;
   /**
-   * 作者在蓝图里选定的来源引用（B10）：只存服务端给出的那份引用对象，原样随下一条消息发送，
-   * 本地不算 hash、不改内容。发送被接受后清空；结果未知时保留（重试复用同一份 idempotency 快照）。
-   */
-  authorWorkflowSource: Record<string, unknown> | null;
-  /**
    * 文稿侧的就近动作只**预填**一句话（B13）：写进这条请求，Composer 落到当前草稿槽
    * （有会话落会话草稿、没会话落未绑定草稿）。token 递增，所以同一句话可重复预填。
    * 这里**不是**发送通道：预填之后要不要发，由作者按发送键决定。
    */
-  composerRequest: { text: string; token: number; preserveDraft?: boolean; targetSessionId?: string | null } | null;
-  prefillComposer: (text: string, options?: boolean | { preserveDraft?: boolean; targetSessionId?: string | null }) => void;
+  composerRequest: ({ text: string; token: number } & ComposerPrefillOptions) | null;
+  prefillComposer: (text: string, options?: boolean | ComposerPrefillOptions) => void;
   clearComposerRequest: () => void;
-  setAuthorWorkflowSource: (source: Record<string, unknown> | null) => void;
+  setAuthorWorkflowSource: (source: Record<string, unknown> | null, projectId?: string, sessionId?: string | null) => void;
 
   reset: () => void;
   forgetProject: (projectId: string) => void;
 
   loadSessions: (projectId: string, options?: { archive?: ArchiveFilter }) => Promise<void>;
+  refreshBackgroundAttention: (projectId: string, signal: AbortSignal) => Promise<void>;
   loadMore: () => Promise<void>;
   setSearch: (projectId: string, needle: string) => Promise<void>;
   setArchive: (projectId: string, archive: ArchiveFilter) => Promise<void>;
@@ -256,6 +202,20 @@ const submissionChecksInFlight = new Set<string>();
 const autoTitlesInFlight = new Set<string>();
 const ACTIVE_SUBMISSION_STATUSES = new Set(['waiting_predecessor', 'preparing', 'compacting']);
 
+function projectedAttention(projection: StreamProjection): SessionAttention | null | undefined {
+  if (projection.missingFrom !== null) return undefined;
+  const last = projection.order.at(-1);
+  const turn = last ? projection.turns[last] : undefined;
+  if (!turn || turn.outcome === 'none') return undefined;
+  if (turn.outcome === 'running') return turn.queued ? 'queued' : 'running';
+  if (turn.outcome === 'waiting' || turn.outcome === 'unknown' || turn.outcome === 'failed') return turn.outcome;
+  return null;
+}
+
+export function isBackgroundRun(row: AgentSessionRow, activeSessionId: string | null) {
+  return row.id !== activeSessionId && (row.attention === 'running' || row.attention === 'queued');
+}
+
 const base = create<AgentState>()((set, get) => {  // Every async result carries the generation it was produced under; a stale one
   // is dropped instead of painting a project the author has already left.
   const current = (projectId: string) => {
@@ -272,7 +232,13 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       detail: null,
       planWake: 0,
     };
-    set({ streams: { ...streams, [sessionId]: { ...existing, ...patch } } });
+    const attention = patch.projection && projectedAttention(patch.projection);
+    let sessions = get().sessions;
+    if (attention !== undefined && attention !== projectedAttention(existing.projection)) {
+      sessions = sessions.map(row => row.id === sessionId && row.project_id === get().projectId
+        ? { ...row, attention } : row);
+    }
+    set({ streams: { ...streams, [sessionId]: { ...existing, ...patch } }, sessions });
   }
 
   function upsertSession(row: AgentSessionRow) {
@@ -283,7 +249,9 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       return;
     }
     const next = [...sessions];
-    next[index] = row;
+    // Title and settings responses can omit the list-only attention field.
+    next[index] = row.attention === undefined && sessions[index].attention !== undefined
+      ? { ...row, attention: sessions[index].attention } : row;
     set({ sessions: next });
   }
 
@@ -352,11 +320,24 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         ? currentSession
         : { ...session, title: fallbackTitle };
     if (acceptedSession.project_id === projectId) upsertSession(acceptedSession);
+    // A durable request can be accepted by the polling path, without returning
+    // to the send handler. Consume only the exact one-turn selection it carried.
+    const plot = usePlotNavigation.getState();
+    const consumed = request.plotAttachment && request.plotAttachment === plot.attachment;
+    if (consumed) plot.attach(null);
     const currentDraft = get().drafts[sessionId] ?? '';
     const nextDraft = request.draftSnapshot === undefined || currentDraft === request.draftSnapshot
       ? ''
       : currentDraft;
-    set({ drafts: { ...get().drafts, [sessionId]: nextDraft }, authorWorkflowSource: null });
+    set(state => ({
+      drafts: { ...state.drafts, [sessionId]: nextDraft },
+      ...(isActiveSession(projectId, sessionId) && request.workflow && state.workflow === request.workflow
+        && (!request.plotAttachment || consumed) && !nextDraft && !workflowSourceFor(state, projectId, sessionId)
+        ? { workflow: '' as const } : {}),
+      ...(request.context.author_workflow_source &&
+        request.context.author_workflow_source === workflowSourceFor(state, projectId, sessionId)
+        ? selectWorkflowSource(state, null, projectId, sessionId) : {}),
+    }));
     const stream = get().streams[sessionId];
     const optimisticMessage = get().optimisticMessages[sessionId];
     const submittedAt = request.submittedAt ?? optimisticMessage?.submittedAt;
@@ -392,34 +373,64 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
   }
 
   function submissionOutcome(sessionId: string, submission: AgentMessageSubmissionSnapshot): SubmitOutcome {
+    const request = get().pending[sessionId];
+    const ref = request?.context.plot_ref;
+    if (ref && request.requestId === submission.request_id && submission.session_id === sessionId
+        && submission.status === 'failed' && submission.error_code === 'plot_draft_ready' && !submission.turn && !submission.turn_id) {
+      // The server resolved this request to an existing draft. No turn or retry is owed.
+      removePendingSubmission(sessionId);
+      get().clearOptimisticMessage(sessionId);
+      if (get().drafts[sessionId] === request.draftSnapshot) get().setDraft(sessionId, '');
+      if (isActiveSession(request.projectId, sessionId)) set({ detail: '' });
+      return 'plot-draft-ready';
+    }
     storeSubmission(sessionId, submission, submission.turn);
     if (ACTIVE_SUBMISSION_STATUSES.has(submission.status)) {
       set({ detail: '' });
       return 'preparing';
     }
     if (submission.status === 'queued') {
-      const request = get().pending[sessionId];
       const session = get().sessions.find((row) => row.id === sessionId);
       if (request && session && submission.turn) {
         return acceptPendingSubmission(session.project_id, sessionId, request, session, submission.turn);
       }
-      set({ detail: '请求已进入队列，但回合信息尚未同步；正在保留原请求以便核对。' });
+      set({ detail: '消息已排队，正在核对对话进度。' });
       return 'outcome-unknown';
     }
     const optimisticMessage = get().optimisticMessages[sessionId];
     if (submission.status === 'outcome_unknown') {
       if (optimisticMessage) get().setOptimisticMessageStatus(sessionId, optimisticMessage.id, 'checking');
     } else {
-      const request = get().pending[sessionId];
       const currentDraft = get().drafts[sessionId] ?? '';
       if (request?.originalDraft && currentDraft === '') {
         set({ drafts: { ...get().drafts, [sessionId]: request.originalDraft } });
       }
       get().clearOptimisticMessage(sessionId);
     }
-    const message = submission.error_message || '上下文准备未完成，可核对后重试原请求。';
+    const message = submission.error_message || '所需资料尚未准备好，请核对后重试。';
     set({ detail: message });
     return 'submission-terminal';
+  }
+
+  const isActiveSession = (projectId: string, sessionId: string) =>
+    current(projectId) && get().activeSessionId === sessionId;
+
+  async function performTurnAction(
+    projectId: string,
+    sessionId: string,
+    action: () => Promise<TurnResult>,
+    refreshAfterSuccess = false,
+  ): Promise<ActionOutcome> {
+    const generation = get().generation;
+    const result = await action();
+    if (get().generation !== generation) return 'failed';
+    // A late result belongs to its caller. Only the visible session owns the
+    // composer notice and can request a fresh snapshot.
+    if (isActiveSession(projectId, sessionId)) {
+      set({ detail: result.kind === 'ok' ? '' : result.kind === 'failed' ? result.detail : result.kind });
+      if (refreshAfterSuccess && result.kind === 'ok') await get().refreshSession(projectId, sessionId);
+    }
+    return result.kind;
   }
 
   let listGeneration = 0;
@@ -429,7 +440,9 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     getStreamProjection: (sessionId) => get().streams[sessionId]?.projection,
     getStreamKeys: () => Object.keys(get().streams),
     getSessions: () => get().sessions,
-    setActiveSession: (projectId, sessionId) => set({ activeSessionId: sessionId, projectId }),
+    setActiveSession: (projectId, sessionId) => set(state => ({
+      activeSessionId: sessionId, projectId, authorWorkflowSource: workflowSourceFor(state, projectId, sessionId),
+    })),
     closeStream: (sessionId) => get().closeStream(sessionId),
     patchStream,
     requestAutoTitle,
@@ -449,6 +462,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     activeSessionId: null,
     streams: {},
     drafts: {},
+    composerTargets: {},
     homeDrafts: {},
     optimisticMessages: {},
     submittedAtByTurn: {},
@@ -456,6 +470,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     pending: {},
     submitting: {},
     authorWorkflowSource: null,
+    authorWorkflowSources: {},
     composerRequest: null,
     workflow: '' as AgentWorkflow,
 
@@ -476,6 +491,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         activeSessionId: null,
         streams: {},
         drafts: {},
+        composerTargets: {},
         homeDrafts: {},
         optimisticMessages: {},
         submittedAtByTurn: {},
@@ -483,6 +499,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         pending: {},
         submitting: {},
         authorWorkflowSource: null,
+        authorWorkflowSources: {},
         composerRequest: null,
         workflow: '' as AgentWorkflow,
       }));
@@ -499,6 +516,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       const archive = options.archive ?? get().archive;
       set((state) => ({
         projectId,
+        authorWorkflowSource: workflowSourceFor(state, projectId, state.activeSessionId),
         generation: state.generation,
         archive,
         status: 'loading',
@@ -526,6 +544,40 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         hasMore: result.hasMore,
         loadingMore: false,
       });
+    },
+
+    // The active conversation owns the only event stream. Check the list for
+    // outstanding background turns without changing selection, cursors or filters.
+    refreshBackgroundAttention: async (projectId, signal) => {
+      const { sessions, activeSessionId, generation, archive, search } = get();
+      const watched = sessions.filter(row => row.project_id === projectId && isBackgroundRun(row, activeSessionId));
+      if (!watched.length || !current(projectId)) return;
+      const pending = new Set(watched.map(row => row.id));
+      const updates = new Map<string, SessionAttention | null>();
+      let cursor: string | null = null;
+      const limit = Math.min(200, Math.max(PAGE_SIZE, sessions.length));
+      for (let offset = 0; offset < sessions.length && pending.size; offset += limit) {
+        const result = await fetchSessionPage(projectId, { limit, cursor, archive, search }, signal);
+        if (signal.aborted || !current(projectId) || get().generation !== generation ||
+            get().archive !== archive || get().search !== search || result.kind !== 'ok') return;
+        for (const row of result.sessions) {
+          if (row.project_id === projectId && pending.delete(row.id) && row.attention !== undefined) {
+            updates.set(row.id, row.attention);
+          }
+        }
+        if (!result.hasMore || !result.nextCursor) break;
+        cursor = result.nextCursor;
+      }
+      const latest = get();
+      let changed = false;
+      const rows = latest.sessions.map(row => {
+        const attention = updates.get(row.id);
+        if (attention === undefined || attention === row.attention || !watched.includes(row) ||
+            row.id === latest.activeSessionId) return row;
+        changed = true;
+        return { ...row, attention };
+      });
+      if (changed) set({ sessions: rows });
     },
 
     loadMore: async () => {
@@ -568,7 +620,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     closeStream: (sessionId) => {
       sessionOpen.abort(sessionId);
       patchStream(sessionId, { status: 'closed' });
-      if (get().activeSessionId === sessionId) set({ activeSessionId: null });
+      if (get().activeSessionId === sessionId) set({ activeSessionId: null, authorWorkflowSource: null });
     },
 
     setStreamStatus: (sessionId, status, detail = null) => {
@@ -592,6 +644,9 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     },
 
     refreshSession: async (projectId, sessionId) => {
+      // A regeneration or child-run action can finish after navigation. Only
+      // openSession may select a conversation and close the previous stream.
+      if (!isActiveSession(projectId, sessionId)) return;
       await sessionOpen.open(projectId, sessionId, { force: true });
     },
 
@@ -632,13 +687,13 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
 
     prefillComposer: (text, options) => {
       if (!text.trim()) return;
-      const preserveDraft = typeof options === 'boolean' ? options : options?.preserveDraft;
-      const targetSessionId = typeof options === 'object' && options !== null ? options.targetSessionId : undefined;
-      set({ composerRequest: { text, token: (get().composerRequest?.token ?? 0) + 1, preserveDraft, targetSessionId } });
+      const settings = typeof options === 'boolean' ? { preserveDraft: options } : options;
+      set({ composerRequest: { text, token: (get().composerRequest?.token ?? 0) + 1, ...settings } });
     },
     clearComposerRequest: () => set({ composerRequest: null }),
 
-    setAuthorWorkflowSource: (authorWorkflowSource) => set({ authorWorkflowSource }),
+    setAuthorWorkflowSource: (source, projectId, sessionId) =>
+      set(state => selectWorkflowSource(state, source, projectId, sessionId)),
 
     setWorkflow: (workflow) => set({ workflow }),
 
@@ -650,6 +705,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         get().sessions.find((row) => row.id === sessionId)?.title ?? '',
       ).trim();
       const existing = get().pending[sessionId];
+      if (existing && existing.projectId !== projectId) return 'context-stale';
       const attachedArchives = existing?.skillArchives ?? skillArchives?.map((archive) => ({ ...archive })) ?? [];
       const archiveFilename = attachedArchives[0]?.filename;
       const content = draftContent || (archiveFilename ? `请安装附件中的 Skill 压缩包：${archiveFilename}` : '');
@@ -659,7 +715,10 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       if (!content && !existing) return 'no-draft';
       const flight = `${projectId} ${sessionId}`;
       if (submitsInFlight.has(flight)) return 'in-flight';
-      const workflow = get().workflow;
+      const source = workflowSourceFor(get(), projectId, sessionId);
+      if (!existing && contextSelection?.authorWorkflowSource !== undefined &&
+          contextSelection.authorWorkflowSource !== source) return 'context-stale';
+      const workflow = sourceWorkflow(source, get().workflow);
       const scene =
         contextSelection?.scene ??
         (workflow === 'continuity_check' ? 'continuity_review' : 'chapter_generation');
@@ -675,14 +734,16 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       );
       const context: Record<string, unknown> = {
         context_version: 2,
+        ...(contextSelection?.creativeTeam && !workflow && knowledgeMode === 'author' && !source && !contextSelection.plotRef
+          ? { creative_team: contextSelection.creativeTeam } : {}),
+        ...(contextSelection?.writePolicy ? { write_policy: contextSelection.writePolicy } : {}),
         work_scope: workScope,
         knowledge_mode: knowledgeMode,
         ...(contextSelection?.chapterId ? { chapter_id: contextSelection.chapterId } : {}),
         scene,
         query: requestContent,
-        ...(get().authorWorkflowSource
-          ? { author_workflow_source: get().authorWorkflowSource }
-          : {}),
+        ...(contextSelection?.plotRef ? { plot_ref: contextSelection.plotRef } : {}),
+        ...(source ? { author_workflow_source: source } : {}),
         source_ids: contextSelection?.sourceIds ?? [],
         excluded_source_ids: contextSelection?.excludedSourceIds ?? [],
         ...(contextSelection?.mentionedReferences?.length
@@ -713,33 +774,15 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         ...(contextSelection?.contextFingerprint
           ? { context_fingerprint: contextSelection.contextFingerprint }
           : {}),
-        ...(selection
-          ? {
-              selection: {
-                document_id: selection.documentId,
-                path: selection.path,
-                fingerprint: selection.fingerprint,
-                dirty: selection.dirty,
-                start: selection.start,
-                end: selection.end,
-                text: selection.text,
-              },
-            }
-          : {}),
-        ...(contextSelection?.quotedPassages?.length
-          ? {
-              quoted_passages: contextSelection.quotedPassages.map((item) => ({
-                document_id: item.documentId,
-                path: item.path,
-                ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}),
-                start: item.start,
-                end: item.end,
-                text: item.text,
-              })),
-            }
-          : {}),
+        ...passageContext(selection, contextSelection?.quotedPassages),
       };
+      const plot = usePlotNavigation.getState().attachment;
+      const linkedPlot = plot?.projectId === projectId && plot.sessionId === sessionId &&
+        plot.chapterId === contextSelection?.chapterId && !source &&
+        (plot.ref ? plot.ref.graph_id === contextSelection.plotRef?.graph_id : workflow === 'continue_chapter');
       const request: PendingSubmission = existing ?? {
+        ...(linkedPlot ? { plotAttachment: plot } : {}),
+        projectId,
         requestId: newRequestId(),
         content: requestContent,
         submittedAt: options?.submittedAt ?? get().optimisticMessages[sessionId]?.submittedAt ?? Date.now(),
@@ -785,7 +828,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
           if (get().generation !== generation) return 'failed';
           if (reconciled.kind === 'ok') {
             const outcome = submissionOutcome(sessionId, reconciled.submission);
-            if (outcome === 'accepted' || outcome === 'preparing' || outcome === 'outcome-unknown') return outcome;
+            if (outcome !== 'submission-terminal') return outcome;
             result = await retryMessageSubmission(projectId, sessionId, request.requestId);
           } else if (reconciled.kind === 'not-found') {
             // No durable record exists. Reposting the immutable ID is safe and lets
@@ -819,7 +862,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       }
       if (get().generation !== generation) return 'failed';
       if (result.kind === 'unknown' || (result.kind === 'failed' && result.detail === 'network')) {
-        set({ detail: '提交结果未知。输入已保留；点击“核对并重试原请求”将复用原请求。' });
+        set({ detail: '发送结果待核对，已保留你的输入。点击「核对后重试」可检查发送结果，避免重复发送。' });
         const optimisticMessage = get().optimisticMessages[sessionId];
         if (optimisticMessage) get().setOptimisticMessageStatus(sessionId, optimisticMessage.id, 'checking');
         return 'outcome-unknown';
@@ -830,9 +873,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         return 'preparing';
       }
       if (result.kind === 'submission-terminal') {
-        storeSubmission(sessionId, result.submission);
-        set({ detail: result.submission.error_message || '上下文准备未完成，可核对后重试原请求。' });
-        return 'submission-terminal';
+        return submissionOutcome(sessionId, { ...result.submission, turn: null });
       }
       if (result.kind === 'accepted') {
         if (shouldGenerateTitle) {
@@ -857,7 +898,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
 
     refreshPendingSubmission: async (projectId, sessionId) => {
       const request = get().pending[sessionId];
-      if (!request) return 'no-draft';
+      if (request?.projectId !== projectId) return 'no-draft';
       const flight = `${projectId} ${sessionId}`;
       if (submissionChecksInFlight.has(flight)) return 'in-flight';
       submissionChecksInFlight.add(flight);
@@ -874,7 +915,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
           return 'unauthorized';
         }
         if (result.kind === 'not-found') {
-          set({ detail: '暂时查不到这条请求；重试时会复用原请求编号核对。' });
+          set({ detail: '暂时查不到发送记录。重试时会先核对，避免重复发送。' });
           return 'outcome-unknown';
         }
         set({ detail: result.kind === 'conflict' ? result.message : result.detail });
@@ -886,7 +927,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
 
     cancelPendingSubmission: async (projectId, sessionId) => {
       const request = get().pending[sessionId];
-      if (!request) return 'not-found';
+      if (request?.projectId !== projectId) return 'not-found';
       const result = await cancelMessageSubmission(projectId, sessionId, request.requestId);
       if (get().pending[sessionId]?.requestId !== request.requestId) return 'ok';
       if (result.kind === 'not-found') {
@@ -942,42 +983,17 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       set({ detail: '' });
     },
 
-    requestCancel: async (projectId, sessionId, turnId) => {
-      const generation = get().generation;
-      const result = await cancelTurn(projectId, sessionId, turnId);
-      if (get().generation !== generation) return 'failed';
-      if (result.kind !== 'ok') { set({ detail: result.kind === 'failed' ? result.detail : result.kind }); return result.kind === 'not-found' ? 'not-found' : 'failed'; }
-      set({ detail: '' });
-      return 'ok';
-    },
+    requestCancel: (projectId, sessionId, turnId) =>
+      performTurnAction(projectId, sessionId, () => cancelTurn(projectId, sessionId, turnId)),
 
-    requestInteraction: async (projectId, sessionId, turnId, interaction) => {
-      const generation = get().generation;
-      const result = await resolveInteraction(projectId, { sessionId, turnId, ...interaction });
-      if (get().generation !== generation) return 'failed';
-      if (result.kind !== 'ok') { set({ detail: result.kind === 'failed' ? result.detail : result.kind }); return result.kind === 'not-found' ? 'not-found' : result.kind === 'unauthorized' ? 'unauthorized' : 'failed'; }
-      set({ detail: '' });
-      return 'ok';
-    },
+    requestInteraction: (projectId, sessionId, turnId, interaction) =>
+      performTurnAction(projectId, sessionId, () => resolveInteraction(projectId, { sessionId, turnId, ...interaction })),
 
-    requestRetry: async (projectId, sessionId, turnId) => {
-      const generation = get().generation;
-      const result = await retryTurn(projectId, sessionId, turnId);
-      if (get().generation !== generation) return 'failed';
-      if (result.kind !== 'ok') { set({ detail: result.kind === 'failed' ? result.detail : result.kind }); return result.kind === 'not-found' ? 'not-found' : 'failed'; }
-      set({ detail: '' });
-      return 'ok';
-    },
+    requestRetry: (projectId, sessionId, turnId) =>
+      performTurnAction(projectId, sessionId, () => retryTurn(projectId, sessionId, turnId)),
 
-    requestRegenerate: async (projectId, sessionId, turnId) => {
-      const generation = get().generation;
-      const result = await regenerateTurn(projectId, sessionId, turnId);
-      if (get().generation !== generation) return 'failed';
-      if (result.kind !== 'ok') { set({ detail: result.kind === 'failed' ? result.detail : result.kind }); return result.kind === 'not-found' ? 'not-found' : result.kind === 'unauthorized' ? 'unauthorized' : 'failed'; }
-      set({ detail: '' });
-      await get().refreshSession(projectId, sessionId);
-      return 'ok';
-    },
+    requestRegenerate: (projectId, sessionId, turnId) =>
+      performTurnAction(projectId, sessionId, () => regenerateTurn(projectId, sessionId, turnId), true),
 
     createSession: (projectId, title, chapterId, context) => createSessionRow(projectId, title, chapterId, context),
 
@@ -1036,10 +1052,12 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         sessions: get().sessions.filter((item) => item.id !== sessionId),
         streams: omitSession(get().streams),
         drafts: omitSession(get().drafts),
+        composerTargets: omitSession(get().composerTargets),
         submissions: omitSession(get().submissions),
         pending: omitSession(get().pending),
         submitting: omitSession(get().submitting),
         activeSessionId: get().activeSessionId === sessionId ? null : get().activeSessionId,
+        ...selectWorkflowSource(get(), null, projectId, sessionId),
       });
       await get().loadSessions(projectId);
       return 'ok';

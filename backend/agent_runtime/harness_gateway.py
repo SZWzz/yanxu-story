@@ -28,6 +28,7 @@ The equivalence with the direct call is asserted call-by-call in
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -85,6 +86,12 @@ def _passthrough_exceptions() -> tuple[type[BaseException], ...]:
 
 
 PASSTHROUGH_EXCEPTIONS: tuple[type[BaseException], ...] = ()
+
+
+def _budget_identity(value: str) -> str:
+    """Keep legacy keys unless a composite exceeds TypedBudgetDispatch's byte limit."""
+    raw = value.encode("utf-8")
+    return value if len(raw) <= 256 else "tool-sha256:" + hashlib.sha256(raw).hexdigest()
 
 
 def _effects(definition: Any) -> frozenset[ToolEffect]:
@@ -287,12 +294,12 @@ class HarnessToolPath:
                 # 已释放的 reservation 会被幂等读回，批准后的写入反而被预算拒绝。
                 dispatch_attempt = str(getattr(tool_context, "attempt_id", "") or "")
                 reservation = await meter.reserve(
-                    dispatch_identity=(
+                    dispatch_identity=_budget_identity(
                         f"tool:{operation_id}:{dispatch_attempt}"
                         if dispatch_attempt
                         else f"tool:{operation_id}"
                     ),
-                    request_instance=operation_id,
+                    request_instance=_budget_identity(operation_id),
                 )
                 if reservation is None:
                     raise ToolRejected(

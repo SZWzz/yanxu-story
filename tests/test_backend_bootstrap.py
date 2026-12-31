@@ -308,6 +308,8 @@ def test_root_reports_ui_not_built(main_module, static_root):
 
     assert response.status_code == 503, response.text[:500]
     assert response.json()["code"] == "ui_not_built"
+    assert "写作界面" in response.json()["message"]
+    assert "重新安装" in response.json()["hint"]
 
 
 def test_non_api_page_route_also_reports_ui_not_built(main_module, static_root):

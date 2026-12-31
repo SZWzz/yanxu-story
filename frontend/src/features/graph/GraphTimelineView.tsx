@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useState } from 'react';
 import { Clock } from 'iconoir-react';
 
@@ -26,7 +27,7 @@ export function GraphTimelineView({ projectId }: { projectId: string }) {
         setDetail(null);
         setTimeline(result.timeline);
       } else {
-        setDetail(result.kind === 'failed' ? result.detail : '需要登录。');
+        setDetail(result.kind === 'failed' ? authorErrorDetail(result.detail) : '需要登录。');
       }
     });
     return () => { cancelled = true; };
@@ -79,7 +80,7 @@ export function GraphTimelineView({ projectId }: { projectId: string }) {
             <Clock className="size-5" aria-hidden />
           </span>
           <p className="font-medium text-ink">还没有故事时点</p>
-          <p className="max-w-[360px] text-meta text-ink-3">在上方展开「时间约定与时点管理」配置历法，或让 Agent 登记故事位置后，这里会按发生顺序排出来。</p>
+          <p className="max-w-[360px] text-meta text-ink-3">在上方设置故事历法，或请助手标出事件发生的时间，就能在这里按先后顺序查看。</p>
         </div>
       ) : (
         <>

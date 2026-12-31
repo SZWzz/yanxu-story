@@ -122,6 +122,8 @@ def test_deceased_entity_onstage_after_death_triggers_warning(tmp_path):
     assert finding["rule_id"] == "continuity.deceased_onstage"
     assert finding["severity"] == "warning"
     assert "沈青" in finding["message"]
+    assert "本章蓝图" in finding["message"] and "忽略" in finding["message"]
+    assert not any(term in finding["message"] for term in ("物理出场", "位次", "豁免"))
     assert finding["source"]["entity_id"] == entity["id"]
     assert finding["source"]["death_order"] == 1
     assert finding["source"]["current_order"] == 3

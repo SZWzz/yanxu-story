@@ -295,9 +295,11 @@ def test_evaluate_continuity_status_all_states():
         },
     }
 
-    assert evaluate_continuity_status({}, pred)["state"] == "unlinked"
+    unlinked = evaluate_continuity_status({}, pred)
+    assert unlinked["state"] == "unlinked"
+    assert "上一章" in unlinked["reason"] and "章首情况" in unlinked["reason"]
 
-    assert evaluate_continuity_status(
+    changed = evaluate_continuity_status(
         {
             "continuity": {
                 "transition_mode": "direct",
@@ -306,10 +308,13 @@ def test_evaluate_continuity_status_all_states():
             }
         },
         pred,
-    )["state"] == "predecessor_changed"
+    )
+    assert changed["state"] == "predecessor_changed"
+    assert changed["reason"] == "上一章的蓝图已更新，请核对本章的章首情况。"
+    assert "章末安排" in changed["warnings"][0]
 
     pred_settled = {**pred, "source_kind": "author_edited", "settlement_id": "set_2"}
-    assert evaluate_continuity_status(
+    updated = evaluate_continuity_status(
         {
             "continuity": {
                 "transition_mode": "direct",
@@ -318,7 +323,10 @@ def test_evaluate_continuity_status_all_states():
             }
         },
         pred_settled,
-    )["state"] == "settlement_updated"
+    )
+    assert updated["state"] == "settlement_updated"
+    assert "上一章的章末回顾已更新" in updated["reason"]
+    assert "章首情况" in updated["warnings"][0]
 
     jump = evaluate_continuity_status(
         {
@@ -344,7 +352,8 @@ def test_evaluate_continuity_status_all_states():
         pred,
     )
     assert drift["state"] == "entry_drift"
-    assert drift["warnings"]
+    assert "章首情况" in drift["reason"]
+    assert "地点、未决线索" in drift["warnings"][0]
 
     aligned = evaluate_continuity_status(
         {
@@ -357,6 +366,23 @@ def test_evaluate_continuity_status_all_states():
         pred,
     )
     assert aligned["state"] == "aligned"
+
+
+def test_continuity_hints_identify_a_selected_chapter_even_if_it_is_not_the_previous_one():
+    handoff = {
+        "chapter_id": "ch1",
+        "chapter_title": "渡口",
+        "explicit_target": True,
+        "settlement_stale": True,
+        "exit_state": {"time_anchor": "子夜"},
+    }
+    content = {"continuity": {"entry_state": {"location": "茶棚"}}}
+    status = evaluate_continuity_status(content, handoff)
+    assert status["state"] == "entry_drift"
+    assert "渡口" in status["warnings"][0]
+    assert "重新生成章末回顾" in status["warnings"][0]
+    assert "时间" in status["reason"]
+    assert all("上一章" not in text and "时间锚" not in text for text in [status["reason"], *status["warnings"]])
 
 
 def test_draft_freshness_marks_proposal_stale_when_predecessor_blueprint_changes(tmp_path):
@@ -399,7 +425,8 @@ def test_draft_freshness_marks_proposal_stale_when_predecessor_blueprint_changes
 
     draft_after = svc.draft(staged["proposal"]["id"])
     assert draft_after["freshness"]["state"] == "stale"
-    assert "上游章节" in draft_after["freshness"]["reason"]
+    assert "第1章" in draft_after["freshness"]["reason"]
+    assert "衔接" in draft_after["freshness"]["reason"]
 
     # Chapter 2 current also reports diagnostic when adopted with stale pointer
     cur2_fresh = svc.current(f"chapter:{ch2['id']}")

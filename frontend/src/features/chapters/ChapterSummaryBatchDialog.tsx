@@ -203,7 +203,7 @@ export function ChapterSummaryBatchDialog({
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
           <div>
             <h2 className="text-title font-semibold text-ink">批量补全缺失的章节摘要</h2>
-            <p className="text-meta text-ink-3">仅生成只读草案，不会自动修改任何章节或正典。</p>
+            <p className="text-meta text-ink-3">仅生成只读草案，不会自动修改任何章节或设定。</p>
           </div>
           <Button size="sm" variant="quiet" onClick={handleClose}>关闭</Button>
         </header>

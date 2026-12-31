@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
-from .agent_child_policy import DEFAULT_CHILD_CONCURRENCY, normalize_target_scope
+from .agent_child_policy import (
+    DEFAULT_CHILD_CONCURRENCY,
+    PLOT_REVIEW_PREFIX,
+    child_staging_restriction,
+    normalize_target_scope,
+    verified_child_scope,
+)
+from .agent_contracts import AUTHOR_CHILD_PREFIX, public_child_run, public_expert_kind
 from .agent_core.types import Model
 from .agent_store import AgentConflict
 from .agent_store import AgentStore
 from .agent_tool_scope import resolve_turn_scope
 from .agent_tools import AgentToolContext
 from .agent_tools import AgentToolRegistry
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -33,12 +40,15 @@ class AgentChildServiceMixin:
         provider: str,
         budget_ledger: Any = None,
         parent_remaining_budget: float | None = None,
+        parent_request_reserve: int | None = 1,
     ) -> Any:
         """这一跑的只读子任务入口：**登记**由它做，执行交给驱动（`run_pending_child_runs`）。
 
         它**不建 stream factory**：这一跑的主执行只允许创建一个本地 stream（`test_core_service_flow`
         有这条守卫），而登记根本不需要模型面。真正的执行在驱动里另建实例（那条路不在回合内，也在
         自己的执行槽里）。
+
+        默认给主代理留一次收尾请求。已结束主任务的作者追问可传 0，固定额度的专用审查传 None。
         """
 
         import uuid as _uuid
@@ -60,7 +70,7 @@ class AgentChildServiceMixin:
         scope_fact = build_scope_fact({**snapshot, **resolved})
         scope = ChildMaterialScope(story_store, scope_fact)
         root_task_id = str(context.turn_id)
-        # SA01c：生产入口的额度必须来自真实根余额。没有余额行时先建一份（默认 32，部署可更低）。
+        # 无 typed 账时仍走原有的固定额度准入。
         parent_remaining = (
             float(parent_remaining_budget)
             if parent_remaining_budget is not None
@@ -71,6 +81,15 @@ class AgentChildServiceMixin:
             if budget_ledger is not None
             else (None, None)
         )
+
+        async def available_requests() -> int:
+            # 以委派当时的余额为准。两份账都含子任务预留，取较小值，不能重复扣减。
+            live = await budget_ledger.balance(root_task_id=root_task_id, limit=self.agent_root_request_limit)
+            available = int(live["available"])
+            local = store.get_root_budget(root_task_id)
+            if local is not None:
+                available = min(available, int(local["available"]))
+            return max(0, available - int(parent_request_reserve or 0))
 
         return ReadonlyChildRunner(
             registry=registry,
@@ -93,16 +112,19 @@ class AgentChildServiceMixin:
             material_reader=material_reader(scope),
             # SA01a：子运行自带根绑定与绝对期限（登记时算一次，之后不刷新）。
             root_task_id=root_task_id,
-            deadline_at=self._child_deadline_for(store, context),
+            deadline_factory=lambda: self._child_deadline_for(store, context),
             root_budget_limit=float(self.agent_root_request_limit),
             grant_reserver=reserver,
             grant_settler=settler,
+            available_requests=(
+                available_requests if budget_ledger is not None and parent_request_reserve is not None else None
+            ),
             on_schedule_background=lambda: self.schedule_child_driver(project_id),
             on_cancel_child=lambda turn_id, cid: self.cancel_child_run(
                 project_id, session_id, turn_id, cid
             ),
             live_progress_lookup=lambda cid: dict(
-                getattr(self, "_live_child_progress", {}).get(str(cid)) or {}
+                getattr(self, "_live_child_progress", {}).get((project_id, str(cid))) or {}
             ) or None,
         )
 
@@ -138,33 +160,24 @@ class AgentChildServiceMixin:
         return reserver, settler
 
     def _child_deadline_for(self, store: AgentStore, context: AgentToolContext) -> str:
-        """子运行的绝对期限 = min(父运行期限, 子默认期限)，锚定父 attempt 的 `created_at`。
-
-        绝对时刻，不是每次重试「现在 + N 秒」：子任务、恢复与新 attempt 都不得把它往后推。
-        """
+        """子任务从本次登记起计时，父任务的期限仍锚定原 attempt。重放和恢复沿用已存期限。"""
 
         parent_seconds = self.agent_run_deadline_seconds
         child_seconds = getattr(self, "child_deadline_seconds", None)
-        candidates: list[float] = []
-        if parent_seconds is not None and float(parent_seconds) > 0:
-            candidates.append(float(parent_seconds))
+        now = datetime.now(timezone.utc)
+        deadlines: list[datetime] = []
         if child_seconds is not None and float(child_seconds) > 0:
-            candidates.append(float(child_seconds))
-        if not candidates:
-            return ""
-        effective_seconds = min(candidates)
-        attempt = store.get_attempt(str(context.attempt_id or "")) or {}
-        created = str(attempt.get("created_at") or "").strip()
-        if created:
+            deadlines.append(now + timedelta(seconds=float(child_seconds)))
+        if parent_seconds is not None and float(parent_seconds) > 0:
+            attempt = store.get_attempt(str(context.attempt_id or "")) or {}
             try:
-                started = datetime.fromisoformat(created)
+                started = datetime.fromisoformat(str(attempt.get("created_at") or "").strip())
             except ValueError:
-                started = datetime.now(timezone.utc)
-        else:
-            started = datetime.now(timezone.utc)
-        if started.tzinfo is None:
-            started = started.replace(tzinfo=timezone.utc)
-        return (started + timedelta(seconds=effective_seconds)).isoformat()
+                started = now
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            deadlines.append(started + timedelta(seconds=float(parent_seconds)))
+        return min(deadlines).isoformat() if deadlines else ""
 
     async def run_pending_child_runs(
         self,
@@ -247,7 +260,7 @@ class AgentChildServiceMixin:
                 handled_ids.add(child_run_id)
                 claimed_row = dict(claimed["run"])
                 claimed_batch.append((claimed_row, dict(claimed["attempt"]), requeued))
-                self._emit_child_progress(project_id, claimed_row, activity="已启动，正在准备上下文")
+                self._emit_child_progress(project_id, claimed_row, activity="协作助手正在整理参考资料。")
                 c_turn_id = str(claimed_row.get("parent_turn_id") or "")
                 c_session_id = str(claimed_row.get("session_id") or turn.get("session_id") or "")
                 if c_session_id and c_turn_id:
@@ -295,15 +308,35 @@ class AgentChildServiceMixin:
                                 worker_id=worker_id,
                             )
                 async with semaphore:
-                    return await self._run_one_child_run(
-                        project_id,
-                        store,
-                        c_row,
-                        requeued_as_orphan=c_requeued,
-                        orphan_grace_seconds=orphan_grace_seconds,
-                        attempt=c_attempt,
-                        worker_id=worker_id,
-                    )
+                    try:
+                        return await self._run_one_child_run(
+                            project_id,
+                            store,
+                            c_row,
+                            requeued_as_orphan=c_requeued,
+                            orphan_grace_seconds=orphan_grace_seconds,
+                            attempt=c_attempt,
+                            worker_id=worker_id,
+                        )
+                    except Exception:
+                        cid = str(c_row.get("child_run_id") or "")
+                        if not cid.startswith(AUTHOR_CHILD_PREFIX) or not c_attempt:
+                            raise
+                        # Provider construction may fail before the runner takes
+                        # over. Never re-dispatch a question with an uncertain result.
+                        charged = store.child_charged_requests(cid)
+                        try:
+                            terminal = store.complete_child_attempt(
+                                c_attempt["attempt_id"], worker_id=worker_id,
+                                lease_token=c_attempt["lease_token"],
+                                status="outcome_unknown" if charged else "failed",
+                                error_code="child_outcome_unknown" if charged else "provider_unavailable",
+                            )
+                        except AgentConflict:
+                            terminal = store.get_child_run(cid) or {}
+                            if terminal.get("status") not in store.CHILD_TERMINAL_STATUSES:
+                                raise
+                        return await self._settle_terminal_child_run(project_id, store, terminal)
 
             batch_reports = await asyncio.gather(
                 *[_exec_claimed(c_row, c_attempt, c_requeued) for c_row, c_attempt, c_requeued in claimed_batch]
@@ -341,6 +374,7 @@ class AgentChildServiceMixin:
             "instruction": str(row.get("instruction") or "")[:200],
             "role": str(options.get("role") or "")[:80],
             "subagent_type": str(options.get("subagent_type") or "")[:64],
+            **public_expert_kind(options),
             "model_tier": str(options.get("model_tier") or "inherit"),
             "execution_mode": str(options.get("execution_mode") or "sync"),
             "target_scope": str(options.get("target_scope") or "")[:120],
@@ -367,6 +401,7 @@ class AgentChildServiceMixin:
                 "granted",
                 "current_tool",
                 "activity",
+                "error_code",
             ):
                 if key in extra:
                     payload[key] = extra[key]
@@ -379,9 +414,9 @@ class AgentChildServiceMixin:
             if str(payload.get("status") or "running") in {
                 "succeeded", "failed", "cancelled", "outcome_unknown"
             }:
-                live_progress.pop(child_run_id, None)
+                live_progress.pop((project_id, child_run_id), None)
             else:
-                live_progress[child_run_id] = {
+                live_progress[(project_id, child_run_id)] = {
                     "charged": float(payload.get("charged") or 0.0),
                     "granted": float(payload.get("granted") or 0.0),
                     "current_tool": str(payload.get("current_tool") or ""),
@@ -401,7 +436,7 @@ class AgentChildServiceMixin:
             return
 
     def _resolve_child_custom_agent_overlay(
-        self, project_id: str, custom_agent_id: str, notes_root: Path
+        self, store: AgentStore, custom_agent_id: str, notes_root: Path
     ) -> str:
         """读取项目内自定义智能体的 SOUL.md / persona_prompt（仅作低优先级偏好覆层）。"""
 
@@ -410,10 +445,9 @@ class AgentChildServiceMixin:
             return ""
         try:
             from .agent_environment import AgentEnvironment
-            from .agent_simulations import simulation_store_for_runtime
+            from .agent_simulations import get_story_custom_agent
 
-            sim_store = simulation_store_for_runtime()
-            custom_agent = sim_store.get_agent(project_id, agent_id)
+            custom_agent = get_story_custom_agent(store.story_store, agent_id)
         except Exception:  # noqa: BLE001
             return ""
         if custom_agent is None or custom_agent.get("enabled") is False:
@@ -462,10 +496,9 @@ class AgentChildServiceMixin:
         if custom_agent_id:
             try:
                 from .agent_environment import resolve_endpoint_for_agent
-                from .agent_simulations import simulation_store_for_runtime
+                from .agent_simulations import get_story_custom_agent
 
-                sim_store = simulation_store_for_runtime()
-                custom_agent = sim_store.get_agent(project_id, custom_agent_id)
+                custom_agent = get_story_custom_agent(store.story_store, custom_agent_id)
             except Exception as exc:  # noqa: BLE001 - 显式指定的子代理必须可解析；会话级安全回退
                 if explicit_child_agent:
                     raise RuntimeError(f"child-custom-agent-unavailable: {custom_agent_id}") from exc
@@ -604,6 +637,9 @@ class AgentChildServiceMixin:
         orphan_grace_seconds: float = 300.0,
         attempt: Mapping[str, Any] | None = None,
         worker_id: str = "",
+        scoped_materials: Mapping[str, Mapping[str, Any]] | None = None,
+        creative_material: str = "",
+        dispatch_allowed: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         from .agent_child_runner import ReadonlyChildRunner
         from .agent_child_scope import CHILD_SCOPE_UNPROVABLE, ChildMaterialScope, material_reader
@@ -652,12 +688,23 @@ class AgentChildServiceMixin:
         )
         notes_root = Path(self.notes_root_provider(project_id)).resolve()
         custom_agent_overlay = (
-            self._resolve_child_custom_agent_overlay(project_id, child_custom_agent_id, notes_root)
+            self._resolve_child_custom_agent_overlay(store, child_custom_agent_id, notes_root)
             if child_custom_agent_id
             else ""
         )
         subagent_type = str(row_options.get("subagent_type") or "").strip().lower()
-        if subagent_type and hasattr(store, "get_session_subagent_definition"):
+        prose_excerpts = ()
+        if row_options.get("builtin_expert") and "read_chapter" in (row.get("tools") or ()):
+            from .agent_experts import PROSE_REVIEWERS, prose_review_material
+
+            if subagent_type in PROSE_REVIEWERS:
+                previous_id = row_options.get("continued_from_child_run_id")
+                previous = store.get_child_run(previous_id) if previous_id else None
+                if not previous_id or (previous and previous["parent_turn_id"] == row["parent_turn_id"]):
+                    creative_material, prose_excerpts = prose_review_material(
+                        scope, turn, creative_material, followup=bool(previous_id),
+                    )
+        if subagent_type and not row_options.get("builtin_expert") and hasattr(store, "get_session_subagent_definition"):
             try:
                 sub_def = store.get_session_subagent_definition(session_id, subagent_type)
             except Exception:  # noqa: BLE001
@@ -677,6 +724,10 @@ class AgentChildServiceMixin:
             parent_session.get("authorization_mode") or "auto"
         )
         child_context_snapshot = dict(scope.context_snapshot())
+        # Also cover pending rows admitted before the continuation grant was narrowed.
+        parent_snapshot = turn.get("context")
+        if isinstance(parent_snapshot, Mapping) and child_staging_restriction(parent_snapshot):
+            child_context_snapshot["write_policy"] = "no_write"
         parent_attempt_id = str(row.get("parent_attempt_id") or "")
         if parent_attempt_id:
             child_context_snapshot["_operation_attempt_id"] = parent_attempt_id
@@ -711,6 +762,7 @@ class AgentChildServiceMixin:
                 root_task_id=root_task_id,
                 session_id=session_id,
                 limit=float(self.agent_root_request_limit),
+                dispatch_limit=int(self.agent_root_dispatch_limit),
             )
             _reserver, settle = self._child_grant_hooks(ledger, root_task_id=root_task_id)
             await settle(spawn_identity, state, actual, note)
@@ -779,7 +831,8 @@ class AgentChildServiceMixin:
             child_run_id_factory=lambda: child_run_id,
             scope_validator=scope.allowed,
             # 带 `explain` 的读取器：读不到时要能分清「范围没提供」与「这一跑缺项」。
-            material_reader=material_reader(scope),
+            material_reader=scoped_materials.get if scoped_materials is not None else material_reader(scope),
+            dispatch_allowed=dispatch_allowed,
             call_id=str(row.get("call_id") or ""),
             model_action_id=str(row.get("model_action_id") or ""),
             grant_settler=settler,
@@ -787,7 +840,18 @@ class AgentChildServiceMixin:
             settings_snapshot=settings,
             on_progress=_on_child_progress,
             custom_agent_overlay=custom_agent_overlay,
+            creative_material=creative_material,
+            prose_excerpts=prose_excerpts,
         )
+        if child_run_id.startswith(AUTHOR_CHILD_PREFIX):
+            from .agent_plot_reviewer import bind_review_findings
+
+            try:
+                await bind_review_findings(self, store, session_id, row, runner)
+            except AgentConflict:
+                # Without a verified binding, execute's preflight will fail the
+                # claimed attempt and release its grant before any dispatch.
+                runner.plot_findings_ref = ""
         payload = await runner.execute(
             child_run_id,
             attempt=attempt,
@@ -800,6 +864,8 @@ class AgentChildServiceMixin:
             "payload": dict(payload),
             "parent": settled,
             "requeued_as_orphan": requeued_as_orphan,
+            "provider": provider,
+            "model": model_id,
         }
 
     async def _settle_terminal_child_run(
@@ -848,16 +914,12 @@ class AgentChildServiceMixin:
         row: Mapping[str, Any],
         turn: Mapping[str, Any],
     ) -> Mapping[str, Any] | None:
-        """这条孩子该按哪份范围事实跑：先读行上的持久事实，再试**原持久父快照**的确定性回填。
+        """仅无范围事实和指纹的旧行可回填。子任务可能比父任务更窄，损坏时不得退回父范围。"""
 
-        两条都拿不出时回 `None`（= 不可核验）—— 调用方只能走失败/阻塞，不能猜一个范围。
-        """
-
-        from .agent_child_scope import verify_scope_fact
-
-        fact = verify_scope_fact(row.get("scope_fact"))
-        if fact is not None:
-            return fact
+        if row.get("scope_fact") is not None or row.get("scope_fingerprint"):
+            return verified_child_scope(
+                row.get("scope_fact"), expected_fingerprint=str(row.get("scope_fingerprint") or ""),
+            )
         return self._backfill_child_scope_fact(store, row, turn)
 
     def _backfill_child_scope_fact(
@@ -892,11 +954,7 @@ class AgentChildServiceMixin:
             **source,
             "chapter_id": source.get("chapter_id") or snapshot.get("chapter_id") or "",
         }
-        fact = build_scope_fact(candidate)
-        if fact.get("scope") == "pov" and not fact.get("viewer_entity_id"):
-            # 缺视角人物的 POV 档无法证明当时能读什么（也不许降级成作者档）。
-            return None
-        return fact
+        return verified_child_scope(build_scope_fact(candidate))
 
     async def _fail_unprovable_child_run(
         self,
@@ -915,7 +973,7 @@ class AgentChildServiceMixin:
         payload: dict[str, Any] = {
             "status": "failed",
             "code": CHILD_SCOPE_UNPROVABLE,
-            "reason": "这条子任务没有可核验的服务端资料范围事实：不按当前默认配置或作者档补算范围，也不调用模型。",
+            "reason": "无法确认协作助手可查阅的资料范围。本次没有向模型发送请求，也没有改用默认设置或作者视角。",
             "findings": "",
             "sources": [],
             "source": source,
@@ -972,7 +1030,7 @@ class AgentChildServiceMixin:
         payload: dict[str, Any] = {
             "status": "failed",
             "code": REFUSAL_CUSTOM_AGENT_UNAVAILABLE,
-            "reason": f"指定的自定义智能体不可用或已禁用：{custom_agent_id}",
+            "reason": f"你选择的智能体「{custom_agent_id}」不可用或已停用，无法参与协作。",
             "findings": "",
             "sources": [],
             "source": source,
@@ -1021,7 +1079,7 @@ class AgentChildServiceMixin:
         store = self._store(project_id)
         turn = store.get_turn(turn_id)
         if turn is None or str(turn.get("session_id") or "") != str(session_id):
-            raise KeyError("agent turn not found")
+            raise KeyError("找不到这轮对话。")
         pending = [
             row for row in store.list_child_runs(turn_id) if str(row.get("status") or "") in {"planned", "running"}
         ]
@@ -1030,13 +1088,13 @@ class AgentChildServiceMixin:
         settled: list[dict[str, Any]] = []
         for row in pending:
             if isinstance(live_progress, dict):
-                live_progress.pop(str(row.get("child_run_id") or ""), None)
+                live_progress.pop((project_id, str(row.get("child_run_id") or "")), None)
             # 根账本上的那份划拨也要收掉：未派发的释放，已经在跑的按未知保留（不退）。
             await self._settle_child_grant_for_row(store, row, {"status": "cancelled"})
             payload = {
                 "status": "cancelled",
                 "code": "child_cancelled",
-                "reason": "作者取消了这次只读子任务。",
+                "reason": "作者已取消协作助手的这项任务。",
                 "source": {"child_run_id": str(row.get("child_run_id") or "")},
             }
             settled.append(await self._settle_child_wait(project_id, store, row, payload))
@@ -1053,27 +1111,25 @@ class AgentChildServiceMixin:
         归属在服务端核对：项目/会话/回合/孩子四层都对得上才动；终态的孩子原样回读，不改写。
         """
 
-        from .agent_contracts import public_child_run
-
         store = self._store(project_id)
         turn = store.get_turn(turn_id)
         if turn is None or str(turn.get("session_id") or "") != str(session_id):
-            raise KeyError("agent turn not found")
+            raise KeyError("找不到这轮对话。")
         row = store.get_child_run(child_run_id)
         if row is None or str(row.get("parent_turn_id") or "") != str(turn_id):
-            raise KeyError("child run not found")
+            raise KeyError("找不到这项协作任务。")
         if str(row.get("status") or "") in {"succeeded", "failed", "cancelled", "outcome_unknown"}:
             return {"child": public_child_run(row), "changed": False, "settled": None}
 
         cancelled = store.cancel_child_run(child_run_id, error_code="author_cancelled")
         live_progress = getattr(self, "_live_child_progress", None)
         if isinstance(live_progress, dict):
-            live_progress.pop(child_run_id, None)
+            live_progress.pop((project_id, child_run_id), None)
         await self._settle_child_grant_for_row(store, row, {"status": "cancelled"})
         payload = {
             "status": "cancelled",
             "code": "child_cancelled",
-            "reason": "作者取消了这次只读子任务。",
+            "reason": "作者已取消协作助手的这项任务。",
             "source": {"child_run_id": child_run_id},
         }
         settled = await self._settle_child_wait(project_id, store, cancelled, payload)
@@ -1083,6 +1139,99 @@ class AgentChildServiceMixin:
             "changed": True,
             "settled": settled,
         }
+
+    async def send_child_message(
+        self, project_id: str, session_id: str, turn_id: str, child_run_id: str,
+        *, request_id: str, message: str,
+    ) -> dict[str, Any]:
+        """Continue a finished child under the original root, without resuming the parent."""
+
+        from .agent_child_policy import CONTINUE_CHILD_TOOL, DEFAULT_CHILD_POLICY, SEND_SUBAGENT_MESSAGE_TOOL
+        from .agent_plot_reviewer import bind_review_findings
+        from .agent_service_environment import RunEnvironment
+        from .agent_service_run_state import CoreRunFailed
+        from .story_canonical import canonical_hash
+
+        store = self._store(project_id)
+        session = store.get_session(session_id)
+        turn = store.get_turn(turn_id)
+        if not session or not turn or turn["session_id"] != session_id:
+            raise KeyError("找不到这轮对话。")
+        source = store.get_child_run(child_run_id)
+        if not source or source["parent_turn_id"] != turn_id:
+            raise KeyError("找不到这项协作任务。")
+        instruction = message.strip()
+        if not instruction or not request_id.strip() or len(message) > 4_000 or len(request_id) > 160:
+            raise ValueError("无法发送追问。请检查问题是否为空或超过 4000 个字符。")
+        # Resolve replays before checking the current budget or allocating another grant.
+        cid = AUTHOR_CHILD_PREFIX + canonical_hash([project_id, session_id, turn_id, request_id])
+
+        def checked_response(row):
+            if (
+                row["parent_turn_id"] != turn_id
+                or row["instruction"] != instruction
+                or row["options"].get("continued_from_child_run_id") != child_run_id
+            ):
+                raise AgentConflict("这次追问的编号已被其他消息使用。请先核对协作助手的对话记录。")
+            return {"child": public_child_run(row)}
+
+        existing = store.get_child_run(cid)
+        if existing:
+            return checked_response(existing)
+        if not self._accepting or session.get("archived"):
+            raise AgentConflict("暂时无法在这段对话中追问协作助手。")
+        if source["status"] not in {"succeeded", "failed"}:
+            raise AgentConflict("只有任务已完成或已失败时，才能向协作助手追问。")
+        attempt = store.get_attempt(source["parent_attempt_id"]) or {}
+        if attempt.get("turn_id") != turn_id or attempt.get("session_id") != session_id:
+            raise AgentConflict("无法确认协作助手原来负责的任务，不能继续追问。")
+        snapshot = dict(turn.get("context") or {})
+        snapshot["chapter_id"] = turn.get("chapter_id") or snapshot.get("chapter_id")
+        context = AgentToolContext(
+            project_id=project_id, session_id=session_id, turn_id=turn_id,
+            run_id=attempt["run_id"], attempt_id=attempt["id"],
+            store=store.story_store, agent_store=store,
+            notes_root=Path(self.notes_root_provider(project_id)),
+            context_snapshot={**snapshot, "write_policy": "no_write"},
+            authorization_mode=session["authorization_mode"],
+        )
+        try:
+            environment = RunEnvironment.load(store, session, context)
+            context, _, registry = environment.scope_tools(context, [], self.registry_factory)
+        except CoreRunFailed as exc:
+            raise AgentConflict(exc.message) from exc
+        if not {CONTINUE_CHILD_TOOL, SEND_SUBAGENT_MESSAGE_TOOL}.intersection(context.available_tool_names or ()):
+            raise AgentConflict("当前智能体无权向协作助手追问。")
+
+        ledger = await self._budget_ledger(project_id)
+        await ledger.ensure_root(
+            root_task_id=turn_id, session_id=session_id,
+            limit=self.agent_root_request_limit, dispatch_limit=self.agent_root_dispatch_limit,
+        )
+        runner = self._child_delegator_for_run(
+            project_id=project_id, session_id=session_id, store=store, context=context,
+            registry=registry, settings=attempt.get("config") or {}, provider=turn.get("provider") or "",
+            budget_ledger=ledger,
+            parent_request_reserve=int(turn["status"] in {"queued", "running", "waiting_user"}),
+        )
+        runner.auto_enable_team = False
+        runner.child_run_id_factory = lambda: cid
+        await bind_review_findings(self, store, session_id, source, runner)
+        # An author can ask days after the old attempt. Only a new question gets a
+        # new deadline; its retries and recovery retain the persisted absolute time.
+        seconds = min((t for t in (self.child_deadline_seconds, self.agent_run_deadline_seconds) if t), default=None)
+        deadline = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat() if seconds else ""
+        started = await runner.continue_from({
+            "child_run_id": child_run_id, "instruction": instruction,
+            "call_id": cid, "model_action_id": f"author:{cid}",
+            "budget": DEFAULT_CHILD_POLICY.budget_units["model_requests"],
+            "execution_mode": "sync", "deadline_at": deadline,
+        })
+        row = store.get_child_run(cid)
+        if not row:
+            raise AgentConflict(str(started.get("reason") or "暂时无法向协作助手发送追问。"))
+        self.schedule_child_driver(project_id)
+        return checked_response(row)
 
     async def read_child_result(
         self,
@@ -1103,10 +1252,10 @@ class AgentChildServiceMixin:
         store = self._store(project_id)
         turn = store.get_turn(turn_id)
         if turn is None or str(turn.get("session_id") or "") != str(session_id):
-            raise KeyError("agent turn not found")
+            raise KeyError("找不到这轮对话。")
         row = store.get_child_run(child_run_id)
         if row is None or str(row.get("parent_turn_id") or "") != str(turn_id):
-            raise KeyError("child run not found")
+            raise KeyError("找不到这项协作任务。")
         result = row.get("result") if isinstance(row.get("result"), Mapping) else {}
         ref = str(result.get("result_ref") or "")
         if not ref:
@@ -1125,11 +1274,11 @@ class AgentChildServiceMixin:
             }
         raw = store.get_tool_output(session_id, ref)
         if raw is None:
-            raise KeyError("child result artifact not found")
+            raise KeyError("找不到协作助手的完整答复。")
         digest = hashlib.sha256(raw).hexdigest()
         expected = str(result.get("result_sha256") or ref.removeprefix("sha256:"))
         if digest != expected:
-            raise AgentConflict("child result artifact does not match its recorded digest")
+            raise AgentConflict("协作助手的完整答复与保存时的记录不符，无法显示。")
         text = raw.decode("utf-8", errors="replace")
         start = max(0, int(offset))
         window = max(1, min(int(limit), 200_000))
@@ -1164,10 +1313,10 @@ class AgentChildServiceMixin:
         store = self._store(project_id)
         turn = store.get_turn(turn_id)
         if turn is None or str(turn.get("session_id") or "") != str(session_id):
-            raise KeyError("agent turn not found")
+            raise KeyError("找不到这轮对话。")
         row = store.get_child_run(child_run_id)
         if row is None or str(row.get("parent_turn_id") or "") != str(turn_id):
-            raise KeyError("child run not found")
+            raise KeyError("找不到这项协作任务。")
 
         archive = store.list_child_transcript_entries(child_run_id)
         cap = max(1, min(int(limit), 120))
@@ -1189,7 +1338,35 @@ class AgentChildServiceMixin:
                 return "".join(parts).strip()
             return ""
 
-        for message in list(archive.get("messages") or ()):
+        messages = archive.get("messages") or []
+        continued = (row.get("options") or {}).get("continued_from_child_run_id")
+        if continued:
+            from .agent_child_policy import CHILD_PROFILES
+            from .agent_child_runner import child_task_header
+
+            # RB01 retains the replayed exchanges. Find the newest matching task
+            # before applying the display limit, skipping any later steering or
+            # output recovery prompts. A queued staged run may execute read-only.
+            instruction = row["instruction"].strip()
+            options = row.get("options") or {}
+            if options.get("builtin_expert") and options.get("subagent_type") == "expert_reader":
+                from .agent_experts import reader_followup
+
+                instruction = reader_followup(instruction)
+            headers = tuple(child_task_header(profile, instruction) + "\n\n" for profile in CHILD_PROFILES)
+            for index in reversed(range(len(messages))):
+                item = messages[index]
+                if not isinstance(item, Mapping) or item.get("role") != "user":
+                    continue
+                text = _extract_text(item.get("content"))
+                if text == instruction or text.startswith(headers):
+                    messages = messages[index:]
+                    break
+            else:
+                # A partial archive without this task cannot attest to any of its steps.
+                messages = []
+
+        for message in messages:
             if len(steps) >= cap:
                 break
             if not isinstance(message, Mapping):
@@ -1198,6 +1375,12 @@ class AgentChildServiceMixin:
             if role == "system":
                 continue
             if role == "user":
+                if child_run_id.startswith(PLOT_REVIEW_PREFIX) or (continued and not seen_task):
+                    # Keep private review snapshots and prior-context fallbacks out of task summaries.
+                    if not seen_task:
+                        steps.append({"kind": "task", "summary": row["instruction"][:400]})
+                        seen_task = True
+                    continue
                 text = _extract_text(message.get("content"))
                 if not text:
                     continue
@@ -1314,6 +1497,7 @@ class AgentChildServiceMixin:
         tool_call_count = sum(1 for step in indexed_steps if step.get("kind") == "tool_call")
         return {
             "child_run_id": child_run_id,
+            "child": public_child_run(row),
             "complete": bool(archive.get("complete")),
             "entry_count": int(archive.get("entry_count") or 0),
             "thinking_count": thinking_count,
@@ -1351,7 +1535,14 @@ class AgentChildServiceMixin:
         child_run_id = str(row.get("child_run_id") or "")
         live_progress = getattr(self, "_live_child_progress", None)
         if isinstance(live_progress, dict) and child_run_id:
-            live_progress.pop(child_run_id, None)
+            live_progress.pop((project_id, child_run_id), None)
+        if child_run_id.startswith(AUTHOR_CHILD_PREFIX):
+            # The terminal transaction wrote child_result. Wake the session
+            # stream to read that sequence without resolving any parent call.
+            turn = store.get_turn(str(row["parent_turn_id"]))
+            if turn:
+                self._publish(project_id, turn["session_id"], {"type": "child_result"})
+            return {"woke": False, "reason": "author follow-up"}
         interaction = store.find_child_wait_interaction(
             str(row.get("parent_turn_id") or ""),
             call_id=str(row.get("call_id") or ""),

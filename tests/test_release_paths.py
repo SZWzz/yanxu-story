@@ -13,30 +13,12 @@ import re
 import subprocess
 from pathlib import Path
 
-import pytest
-from fastapi.testclient import TestClient
-
 from backend import main
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOCKERFILE = REPO_ROOT / "Dockerfile"
 QUALITY = REPO_ROOT / ".github" / "workflows" / "quality.yml"
 VENDOR_LOCK = REPO_ROOT / "scripts" / "vendor_lock.json"
-
-
-@pytest.fixture()
-def client(monkeypatch, tmp_path):
-    from backend.project_context import ProjectContextRegistry
-
-    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
-    monkeypatch.setitem(main.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
-    monkeypatch.setattr(
-        main,
-        "_project_contexts",
-        ProjectContextRegistry(default_project_id=main._story_project_id),
-    )
-    with TestClient(main.app) as test_client:
-        yield test_client
 
 
 def _make_share(client) -> str:
@@ -48,12 +30,12 @@ def _make_share(client) -> str:
     return create_share_token(str(notes), "对外.md", "light")
 
 
-def test_a_served_share_page_refuses_to_ship_an_empty_frame(client, unvendored_export_assets):
+def test_a_served_share_page_refuses_to_ship_an_empty_frame(api_client, unvendored_export_assets):
     """正文是浏览器里由 marked.js 拼出来的，库不在就等于发一个空壳 —— 那要说清楚。"""
 
-    token = _make_share(client)
+    token = _make_share(api_client)
 
-    refused = client.get(f"/share/{token}", params={"project_id": main._story_project_id})
+    refused = api_client.get(f"/share/{token}", params={"project_id": main._story_project_id})
 
     assert refused.status_code == 503
     detail = refused.json()["detail"]
@@ -61,10 +43,10 @@ def test_a_served_share_page_refuses_to_ship_an_empty_frame(client, unvendored_e
     assert "scripts/vendor_assets.py" in detail["fix"]
 
 
-def test_a_served_share_page_loads_only_local_libraries(client, vendored_export_assets):
-    token = _make_share(client)
+def test_a_served_share_page_loads_only_local_libraries(api_client, vendored_export_assets):
+    token = _make_share(api_client)
 
-    served = client.get(f"/share/{token}", params={"project_id": main._story_project_id})
+    served = api_client.get(f"/share/{token}", params={"project_id": main._story_project_id})
 
     assert served.status_code == 200, served.text
     assert "公开分享的正文" in served.text
@@ -73,11 +55,11 @@ def test_a_served_share_page_loads_only_local_libraries(client, vendored_export_
     assert "cdnjs.cloudflare.com" not in served.text
 
 
-def test_a_vendored_install_previews_from_local_libraries(client, vendored_export_assets):
+def test_a_vendored_install_previews_from_local_libraries(api_client, vendored_export_assets):
     notes = Path(main.get_project_notes_dir(main._story_project_id, create=True))
     (notes / "预览.md").write_text("# 预览\n正文\n", encoding="utf-8")
 
-    served = client.get(
+    served = api_client.get(
         "/api/export/预览.md", params={"project_id": main._story_project_id, "download": "false"}
     )
 
@@ -86,11 +68,11 @@ def test_a_vendored_install_previews_from_local_libraries(client, vendored_expor
     assert "cdn.jsdelivr.net" not in served.text
 
 
-def test_the_print_preview_refuses_without_the_offline_libraries(client, unvendored_export_assets):
+def test_the_print_preview_refuses_without_the_offline_libraries(api_client, unvendored_export_assets):
     notes = Path(main.get_project_notes_dir(main._story_project_id, create=True))
     (notes / "预览.md").write_text("# 预览\n正文\n", encoding="utf-8")
 
-    refused = client.get(
+    refused = api_client.get(
         "/api/export/预览.md", params={"project_id": main._story_project_id, "download": "false"}
     )
 
@@ -98,12 +80,12 @@ def test_the_print_preview_refuses_without_the_offline_libraries(client, unvendo
     assert refused.json()["detail"]["code"] == "vendor_assets_missing"
 
 
-def test_a_downloaded_export_has_to_render_anywhere(client):
+def test_a_downloaded_export_has_to_render_anywhere(api_client):
     """下载走的文件离开这台机器，所以它必须自带可寻址的库，而不是指向我方 /static。"""
 
-    _make_share(client)
+    _make_share(api_client)
 
-    download = client.get(
+    download = api_client.get(
         "/api/export/out.md", params={"project_id": main._story_project_id, "download": "true"}
     )
 
@@ -112,13 +94,13 @@ def test_a_downloaded_export_has_to_render_anywhere(client):
     assert "cdn.jsdelivr.net" in download.text
 
 
-def test_downloading_a_chapter_with_a_chinese_name_works(client):
+def test_downloading_a_chapter_with_a_chinese_name_works(api_client):
     """中文文件名是这部产品的主用法；头部只能装 latin-1，所以过去直接 500。"""
 
     notes = Path(main.get_project_notes_dir(main._story_project_id, create=True))
     (notes / "第七章-雪夜.md").write_text("# 第七章\n雪夜正文\n", encoding="utf-8")
 
-    download = client.get(
+    download = api_client.get(
         "/api/export/第七章-雪夜.md",
         params={"project_id": main._story_project_id, "download": "true"},
     )
@@ -545,7 +527,7 @@ def test_every_script_that_prints_chinese_pins_its_stdout():
     assert offenders == [], f"这些仪器会打印非 ASCII 却没钉 stdout：{offenders}"
 
 
-def test_static_mount_never_serves_src_digest(client, monkeypatch, tmp_path):
+def test_static_mount_never_serves_src_digest(api_client, monkeypatch, tmp_path):
     """即使旧构建残留了 frontend/dist/.src-digest.json，/static 也不得把它暴露出去。"""
 
     (tmp_path / ".src-digest.json").write_text('{"files":{"src/secret.test.tsx":"abc"}}', encoding="utf-8")
@@ -558,8 +540,8 @@ def test_static_mount_never_serves_src_digest(client, monkeypatch, tmp_path):
     else:
         raise AssertionError("static mount missing")
 
-    assert client.get("/static/.src-digest.json").status_code == 404
-    assert client.get("/static/ok.txt").status_code == 200
+    assert api_client.get("/static/.src-digest.json").status_code == 404
+    assert api_client.get("/static/ok.txt").status_code == 200
 
 
 def test_packaging_hygiene_removes_internal_traces_and_dead_report():

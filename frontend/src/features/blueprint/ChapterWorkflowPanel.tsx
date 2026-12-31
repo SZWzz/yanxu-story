@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
-import { errorCodeLabel, runStatusLabel } from '../../lib/authorLabels';
+import { authorErrorDetail, errorCodeLabel, runStatusLabel } from '../../lib/authorLabels';
 import { retryAndRunNarrativeRun } from '../../services/story';
+import { useChapterActions } from '../chapters/ChapterActions';
+import { ChapterResult } from './ChapterResult';
 import { proposalFromSource } from './services';
 import { fetchChapterWorkflow, isFailedAttempt, locatorLabel } from './workflowService';
 import type { AuthorBlueprintTarget, ChapterWorkflowItem, WorkflowLocator } from './types';
@@ -47,15 +49,22 @@ export function ChapterWorkflowPanel({
   projectId,
   chapterId,
   targetRef,
+  refreshToken,
+  inspectResults,
   onOpenLocator,
 }: {
   projectId: string;
   chapterId: string;
   /** 当前章节蓝图的冻结目标；有它才允许把 AI 提纲成果转成本章大纲提案。 */
   targetRef?: AuthorBlueprintTarget | null;
+  refreshToken?: number;
+  inspectResults?: boolean;
   /** 由调用方接真实 owner（候选/审稿/会话成果）；不传就只显示，不画假按钮。 */
   onOpenLocator?: (locator: WorkflowLocator) => void;
 }) {
+  const actions = useChapterActions();
+  const [proposalId, setProposalId] = useState<string>();
+  const [opened, setOpened] = useState<string | null>(null);
   const [items, setItems] = useState<ChapterWorkflowItem[] | null>(null);
   const [latest, setLatest] = useState<ChapterWorkflowItem | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -101,7 +110,7 @@ export function ChapterWorkflowPanel({
     setMessage(result.kind === 'refused'
       ? result.message
       : result.kind === 'failed'
-        ? `成果读取失败：${result.detail}`
+        ? `成果读取失败：${authorErrorDetail(result.detail)}`
         : '本章不存在或不可见。');
   };
 
@@ -127,7 +136,7 @@ export function ChapterWorkflowPanel({
       }
     } else if (result.kind === 'unknown-outcome') {
       await load(null);
-      setMessage('重试回执暂时无法确认；已只读核对原运行状态，没有再次提交。请刷新成果后再决定下一步。');
+      setMessage('暂时无法确认重试结果，未重复提交。请刷新成果后再决定是否重试。');
     } else {
       setMessage(result.kind === 'refused'
         ? `重试被拒绝：${result.message}`
@@ -135,7 +144,7 @@ export function ChapterWorkflowPanel({
           ? '登录状态已失效，无法重试本次运行。'
           : result.kind === 'not-found'
             ? '本次运行已不存在；请刷新成果。'
-            : `重试失败：${result.detail}`);
+            : `重试失败：${authorErrorDetail(result.detail)}`);
     }
     retryInFlight.current = false;
     setRetrying(false);
@@ -143,6 +152,7 @@ export function ChapterWorkflowPanel({
 
   const convertOutline = async (item: ChapterWorkflowItem) => {
     if (!targetRef || !item.source_id || !item.source_hash || convertingKey) return;
+    setProposalId(undefined);
     setConvertingKey(item.key);
     setConvertMessage(null);
     setConvertError(null);
@@ -155,9 +165,15 @@ export function ChapterWorkflowPanel({
       source_hash: item.source_hash,
       operation_id: operationId,
     });
+    if (scopeKeyRef.current !== projectId + ':' + chapterId) return;
     setConvertingKey(null);
     if (result.kind === 'ok') {
-      setConvertMessage('已生成待审提案；请到「版本管理 → 提案」中采用为本章大纲。');
+      if (actions?.projectId === projectId && result.value.project_id === projectId && result.value.scope_key === 'chapter:' + chapterId) {
+        setProposalId(result.value.proposal.id);
+        setConvertMessage('已生成待审提案。');
+        return;
+      }
+      setConvertMessage('已生成待审提案；请到「版本管理 → 提案与盘点 → 待审提案」中采用为本章大纲。');
       return;
     }
     if (result.kind === 'conflict') {
@@ -165,7 +181,7 @@ export function ChapterWorkflowPanel({
       return;
     }
     if (result.kind === 'unknown') {
-      setConvertError('结果未知；请到「版本管理 → 提案」核对是否已生成，不要重复提交。');
+      setConvertError('结果未知；请到「版本管理 → 提案与盘点 → 待审提案」核对是否已生成，不要重复提交。');
       return;
     }
     if (result.kind === 'unauthorized') {
@@ -182,7 +198,7 @@ export function ChapterWorkflowPanel({
   useEffect(() => {
     void load(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, chapterId]);
+  }, [projectId, chapterId, refreshToken]);
 
   return (
     <section aria-label="本章成果" className="mt-2 rounded-control border border-line p-2" data-testid="chapter-workflow">
@@ -210,7 +226,7 @@ export function ChapterWorkflowPanel({
           <Button size="xs" variant="quiet" disabled={retrying} onClick={() => { void retryLatest(); }}>
             {retrying ? '正在重试…' : '重试最近一次'}
           </Button>
-          {retrying ? <span role="status" className="text-ui text-ink-3">正在按原运行输入重试；结果尚未完成前不会重复提交。</span> : null}
+          {retrying ? <span role="status" className="text-ui text-ink-3">正在用原来的材料重试，请等待结果。</span> : null}
         </div>
       ) : null}
 
@@ -251,10 +267,16 @@ export function ChapterWorkflowPanel({
                     {convertingKey === item.key ? '正在生成…' : '转为本章大纲提案'}
                   </Button>
                 ) : null}
-              {onOpenLocator ? (
-                <Button size="xs" variant="quiet" onClick={() => onOpenLocator(item.locator)}>
+              {(onOpenLocator || inspectResults) && (item.locator.kind !== 'narrative_run' || item.status === 'succeeded') ? (
+                <Button size="xs" variant="quiet" onClick={() => onOpenLocator ? onOpenLocator(item.locator) : setOpened(item.key)}>
                   打开
                 </Button>
+              ) : null}
+              {inspectResults && opened === item.key ? (
+                <div className="min-w-0 basis-full">
+                  <ChapterResult key={JSON.stringify([projectId, chapterId, item.locator, item.source_hash])}
+                    projectId={projectId} chapterId={chapterId} item={item} onClose={() => setOpened(null)} />
+                </div>
               ) : null}
             </li>
           ))}
@@ -265,6 +287,11 @@ export function ChapterWorkflowPanel({
         <Button className="mt-2" size="sm" variant="quiet" onClick={() => { void load(cursor); }}>加载更多成果</Button>
       ) : null}
       {convertMessage ? <p role="status" className="mt-1 text-ui text-green">{convertMessage}</p> : null}
+      {proposalId && actions?.projectId === projectId && (
+        <Button size="sm" variant="secondary" onClick={() => actions.open({
+          kind: 'blueprint-chapter', chapterId, tab: 'plan', reviewId: proposalId,
+        })}>审阅本章大纲提案</Button>
+      )}
       {convertError ? <p role="alert" className="mt-1 text-ui text-red">{convertError}</p> : null}
       {message && status === 'ready' ? <p role="status" className="mt-1 text-ui text-orange">{message}</p> : null}
       <p className="mt-1 text-meta text-ink-3">

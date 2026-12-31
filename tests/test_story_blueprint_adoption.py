@@ -77,6 +77,112 @@ CHAPTER_CONTENT = {
 }
 
 
+def test_outline_carries_direction_goals_threads_and_summary_without_merging_into_prose(tmp_path):
+    env = Env(tmp_path)
+    env.store.update_chapter(env.chapter_id, contract={"summary": "正文摘要"})
+    previous = env.save_chapter_draft(dict(CHAPTER_CONTENT))
+    first = env.blueprints.adopt(**env.adopt_args(previous["draft_id"]))
+    assert env.blueprints.outline()["items"][0]["summary"] == "正文摘要"
+    scene = {
+        "id": "s1", "title": "饭后", "beat_kind": "余韵",
+        "action": "父亲收碗。", "outcome": "她没有走。", "emotion": "放松",
+    }
+    plan = {
+        **CHAPTER_CONTENT, "direction": "她没有走。", "outline": [], "scene_beats": [scene],
+        "summary": "蓝图里设想的结局",
+        "thread_plans": [{"thread_id": "home", "note": "回家"}],
+        "references": [{"kind": "thread", "id": "home"}, {"kind": "thread", "id": "secrets"},
+                       {"kind": "entity", "id": "father"}],
+    }
+    saved = env.save_chapter_draft(plan, "save_scene")
+    result = env.blueprints.adopt(**env.adopt_args(saved["draft_id"], "adopt_scene"))
+    row, = env.blueprints.outline()["items"]
+    assert row["alignment"] == "adopted"
+    assert row["content_hash"] == result["content_hash"]
+    assert row["thread_ids"] == ["home", "secrets"]
+    assert row["direction"] == plan["direction"]
+    assert row["summary"] == plan["summary"]
+    assert row["goals"] == plan["goals"]
+    assert row["scene_beats"][0]["outcome"] == scene["outcome"]
+    assert env.current()["content"]["summary"] == plan["summary"]
+    assert env.store.get_chapter(env.chapter_id)["contract"]["summary"] == "正文摘要"
+    env.blueprints.restore(
+        revision_id=first["revision_id"], expected_current_hash=result["content_hash"],
+        expected_adopted_revision_id=result["revision_id"], operation_id="restore_old",
+    )
+    assert env.current()["content_hash"] == first["content_hash"]
+    assert env.current()["alignment"] == "adopted"
+
+
+@pytest.mark.parametrize("change", ["hash", "revision", "book"])
+def test_fresh_client_cannot_adopt_a_manual_draft_against_a_different_base(tmp_path, change):
+    env = Env(tmp_path)
+    draft = env.save_chapter_draft(dict(CHAPTER_CONTENT))
+    original = env.current()
+    if change == "hash":
+        env.store.update_chapter(env.chapter_id, contract={"goals": [{"id": "g2", "text": "另一稿"}]})
+    elif change == "revision":
+        same = env.save_chapter_draft(original["content"], "save_same")
+        env.blueprints.adopt(**env.adopt_args(same["draft_id"], "adopt_same"))
+        assert env.current()["content_hash"] == original["content_hash"]
+    else:
+        book = env.save_book_draft({"premise": "她没回家"})
+        env.blueprints.adopt(
+            draft_id=book["draft_id"], expected_draft_revision=1,
+            expected_current_hash=env.book_current()["content_hash"], expected_adopted_revision_id=None,
+            operation_id="adopt_book",
+        )
+        assert env.current()["content_hash"] == original["content_hash"]
+        assert env.current()["adopted_revision_id"] == original["adopted_revision_id"]
+
+    latest = env.current()
+    with pytest.raises(BlueprintConflict) as exc:
+        env.blueprints.adopt(**env.adopt_args(draft["draft_id"]))
+    assert exc.value.code == "blueprint_stale"
+    assert env.current() == latest
+    preserved = env.blueprints.draft(draft["draft_id"])
+    assert preserved["status"] == "editing"
+    assert preserved["freshness"]["state"] == "stale"
+    rows = env.blueprints.drafts(env.scope_key)["items"]
+    assert next(item for item in rows if item["id"] == draft["draft_id"])["freshness"]["state"] == "stale"
+    assert env.blueprints.operation("op_adopt_1")["status"] == "absent"
+
+
+def test_legacy_draft_without_a_base_is_readable_but_cannot_overwrite_current(tmp_path):
+    env = Env(tmp_path)
+    repo.insert_draft(
+        env.store, draft_id="old", scope_key=env.scope_key, revision=1, origin="manual", status="editing",
+        content=CHAPTER_CONTENT, content_hash="old-hash", base_content_hash="", base_adopted_revision_id=None,
+        base_book_revision_id=None,
+    )
+    draft = env.blueprints.draft("old")
+    assert draft["content"] == CHAPTER_CONTENT
+    assert draft["freshness"]["state"] == "unverifiable"
+    with pytest.raises(BlueprintConflict) as exc:
+        env.blueprints.adopt(**env.adopt_args("old"))
+    assert exc.value.code == "blueprint_stale"
+    assert env.blueprints.history(env.scope_key)["items"] == []
+
+
+@pytest.mark.parametrize("field", ["base_adopted_revision_id", "base_book_revision_id"])
+def test_new_copy_keeps_the_version_the_author_checked_even_when_the_hash_matches(tmp_path, field):
+    env = Env(tmp_path)
+    current = env.current()
+    base = {
+        "base_adopted_revision_id": current["adopted_revision_id"],
+        "base_book_revision_id": current["target_ref"]["book_revision_id"],
+    }
+    base[field] = "an-earlier-version"
+    with pytest.raises(BlueprintConflict) as exc:
+        env.blueprints.save_draft(
+            scope_key=env.scope_key, content=CHAPTER_CONTENT, base_content_hash=current["content_hash"],
+            operation_id="copy_from_graph", **base,
+        )
+    assert exc.value.code == "blueprint_stale"
+    assert env.blueprints.drafts(env.scope_key)["items"] == []
+    assert env.blueprints.operation("copy_from_graph")["status"] == "absent"
+
+
 def test_adoption_is_metadata_only(tmp_path):
     env = Env(tmp_path)
     saved = env.save_chapter_draft(dict(CHAPTER_CONTENT))

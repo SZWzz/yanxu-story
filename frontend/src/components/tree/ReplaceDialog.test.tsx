@@ -35,7 +35,7 @@ describe('跨全书替换', () => {
 
     fireEvent.change(screen.getByLabelText('查找'), { target: { value: '林九' } });
     fireEvent.change(screen.getByLabelText('替换为'), { target: { value: '示例人物' } });
-    fireEvent.click(screen.getByRole('button', { name: '预览命中' }));
+    fireEvent.click(screen.getByRole('button', { name: '预览替换' }));
 
     await waitFor(() => expect(replaceInDocuments).toHaveBeenCalledWith('alpha', {
       find: '林九', replace: '示例人物', dryRun: true,
@@ -62,7 +62,7 @@ describe('跨全书替换', () => {
     fireEvent.change(screen.getByLabelText('查找'), { target: { value: '林九' } });
     fireEvent.change(screen.getByLabelText('替换为'), { target: { value: '示例人物' } });
     // 先预览让「全部替换」可用
-    fireEvent.click(screen.getByRole('button', { name: '预览命中' }));
+    fireEvent.click(screen.getByRole('button', { name: '预览替换' }));
     await screen.findByText(/第一章\.md/);
     fireEvent.click(screen.getByRole('button', { name: '全部替换' }));
 
@@ -77,7 +77,7 @@ describe('跨全书替换', () => {
     render(<ReplaceDialog projectId="alpha" onClose={vi.fn()} />);
     fireEvent.change(screen.getByLabelText('查找'), { target: { value: '林九' } });
     fireEvent.change(screen.getByLabelText('替换为'), { target: { value: '林九' } });
-    expect(screen.getByRole('button', { name: '预览命中' })).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: '预览替换' })).toHaveProperty('disabled', true);
   });
 
   it('不承诺可在回收区撤销，且修改查找/替换后重置预览禁用替换按钮', async () => {
@@ -97,7 +97,7 @@ describe('跨全书替换', () => {
 
     fireEvent.change(screen.getByLabelText('查找'), { target: { value: '林九' } });
     fireEvent.change(screen.getByLabelText('替换为'), { target: { value: '陈默' } });
-    fireEvent.click(screen.getByRole('button', { name: '预览命中' }));
+    fireEvent.click(screen.getByRole('button', { name: '预览替换' }));
     await screen.findByText(/第一章\.md · 1 处/);
 
     const applyButton = screen.getByRole('button', { name: '全部替换' });
@@ -145,7 +145,7 @@ describe('跨全书替换', () => {
     fireEvent.change(screen.getByLabelText('替换为'), { target: { value: '卷$1' } });
     fireEvent.click(screen.getByRole('checkbox', { name: '区分大小写' }));
     fireEvent.click(screen.getByRole('checkbox', { name: '正则模式' }));
-    fireEvent.click(screen.getByRole('button', { name: '预览命中' }));
+    fireEvent.click(screen.getByRole('button', { name: '预览替换' }));
 
     await waitFor(() => expect(replaceInDocuments).toHaveBeenCalledWith('alpha', {
       find: '第(\\d+)章',

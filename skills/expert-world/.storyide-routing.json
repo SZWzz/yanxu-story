@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "1629887c2be423e5680a666160fb0f7146ad37b59bb704b4aa30e1177d891a50",
+  "category": "story-planning",
+  "category_description": "章节蓝图、剧情结构、目标与推进计划",
+  "when_to_use": [
+    "检验设定的边界、代价和例外"
+  ],
+  "avoid_when": [
+    "只查事实或准备录入设定"
+  ]
+}

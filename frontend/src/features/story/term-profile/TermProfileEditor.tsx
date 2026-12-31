@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { authorErrorDetail } from '../../../lib/authorLabels';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ProjectTextAreaField } from '../../../components/forms/ProjectTextAreaField';
 import { Button } from '../../../components/ui/Button';
@@ -36,10 +37,10 @@ function sameDraft(left: TermProfileDraft, right: TermProfileDraft): boolean {
 }
 
 function resultError(result: { kind: string; message?: string; detail?: string }): string {
-  if (result.kind === 'refused') return result.message ?? '服务器拒绝了这项修改。';
+  if (result.kind === 'refused') return result.message ?? '无法保存这次修改，请检查内容和权限。';
   if (result.kind === 'not-found') return '术语资料已不存在，请重新读取。';
   if (result.kind === 'unauthorized') return '当前没有修改术语档案的权限。';
-  return result.detail ?? '术语档案读取或保存失败。';
+  return authorErrorDetail(result.detail ?? '术语档案读取或保存失败。');
 }
 
 export function TermProfileEditor({
@@ -64,11 +65,11 @@ export function TermProfileEditor({
   const identityRef = useRef({ projectId, entityId: entity.id });
   const aliasCount = termAliasesFromDraft(draft.aliases).length;
 
-  const updateLoaded = (next: LoadState) => {
+  const updateLoaded = useCallback((next: LoadState) => {
     loadedRef.current = next;
     if (next.kind === 'ready') identityRef.current = { projectId, entityId: entity.id };
     setLoaded(next);
-  };
+  }, [projectId, entity.id]);
 
   const updateDraft = (next: TermProfileDraft) => {
     draftRef.current = next;
@@ -106,7 +107,7 @@ export function TermProfileEditor({
             setNotice('术语版本已更新；未保存的档案草稿已保留。');
           } else {
             setConflictProfile(result.profile);
-            setError('术语版本已变化；未保存草稿已保留，请核对服务器最新版。');
+            setError('术语版本已变化；未保存草稿已保留，请核对最新保存的版本。');
           }
           return;
         }
@@ -123,7 +124,7 @@ export function TermProfileEditor({
       else updateLoaded({ kind: 'failed', detail });
     });
     return () => { active = false; };
-  }, [projectId, entity.id, entity.revision_id, reloadToken]);
+  }, [projectId, entity.id, entity.revision_id, updateLoaded, reloadToken]);
 
   const save = async () => {
     if (loaded.kind !== 'ready' || saving || reconcileRequired || conflictProfile) return;
@@ -146,13 +147,13 @@ export function TermProfileEditor({
     setSaving(false);
     if (result.kind === 'unknown-outcome' || (result.kind === 'refused' && result.code === 'revision_conflict')) {
       setReconcileRequired(true);
-      setError(result.kind === 'unknown-outcome' ? '保存结果未知，正在读取服务器版本…' : resultError(result));
+      setError(result.kind === 'unknown-outcome' ? '保存结果未知，正在读取已保存版本…' : resultError(result));
       const latest = await fetchTermProfile(projectId, entity.id);
       if (latest.kind === 'ok') {
         setConflictProfile(latest.profile);
-        setNotice('服务器版本已读取；核对后可使用最新版作为保存基线，草稿会保留。');
+        setNotice('已读到最新版本。核对后可在这一版上继续保存，你的草稿会保留。');
       } else {
-        setNotice('未能读取服务器最新版；保存已暂停，请先重新核对结果。');
+        setNotice('未能读取最新保存的版本；保存已暂停，请先重新核对结果。');
       }
       return;
     }
@@ -215,7 +216,7 @@ export function TermProfileEditor({
       {loaded.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取术语档案…</p> : null}
       {loaded.kind === 'failed' ? (
         <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-ui text-red">术语档案读取失败：{loaded.detail}</p>
+          <p role="alert" className="text-ui text-red">术语档案读取失败：{authorErrorDetail(loaded.detail)}</p>
           <Button size="xs" variant="quiet" onClick={() => setReloadToken((value) => value + 1)}>重新读取</Button>
         </div>
       ) : null}
@@ -229,7 +230,7 @@ export function TermProfileEditor({
             setConflictProfile(null);
             setReconcileRequired(false);
             setError(null);
-            setNotice('已使用服务器最新版本作为保存基线；草稿已保留。');
+            setNotice('将基于最新版本保存。你的草稿已保留。');
           }}
         >
           使用最新版并保留草稿
@@ -244,7 +245,7 @@ export function TermProfileEditor({
               if (latest.kind === 'ok') {
                 setConflictProfile(latest.profile);
                 setError(null);
-                setNotice('服务器版本已读取；核对后可使用最新版作为保存基线，草稿会保留。');
+                setNotice('已读到最新版本。核对后可在这一版上继续保存，你的草稿会保留。');
               } else {
                 setError(`仍无法核对术语档案：${resultError(latest)}`);
               }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .agent_core.cancellation import CancellationToken
 from .agent_core.types import Model
-from .agent_interaction_host import resolve_pending_decision
+from .agent_interaction_host import matches_interaction, resolve_pending_decision
 from .agent_runtime.history import core_history_json
 from .agent_tools import AgentToolContext
 from .agent_tools import AgentToolRegistry
@@ -350,8 +350,7 @@ class AgentPlanServiceMixin:
                 return False
             if interaction_id or tool_call_id:
                 return any(
-                    (interaction_id and str(item.get("id")) == str(interaction_id))
-                    or (tool_call_id and str(item.get("tool_call_id")) == str(tool_call_id))
+                    matches_interaction(item, interaction_id, tool_call_id)
                     for item in candidate_items
                 )
             return any(str(item.get("status") or "") == "pending" for item in candidate_items)
@@ -443,28 +442,20 @@ class AgentPlanServiceMixin:
         if not turn_id:
             raise KeyError("plan step interaction not found")
         items = store.list_interactions(turn_id)
-        target = next(
-            (
-                item
-                for item in items
-                if (interaction_id and str(item.get("id")) == str(interaction_id))
-                or (tool_call_id and str(item.get("tool_call_id")) == str(tool_call_id))
-            ),
-            None,
-        )
-        if target is None:
+        if not interaction_id and not tool_call_id:
             raise KeyError("plan step interaction not found")
         # 具体审批的决定必须带上 pending 项里的 preview/args 基线；否则恢复时会被判成
         # `approval_revalidation_required`，批准等于没批。
         resolution = resolve_pending_decision(
             items,
             pending_kind="approval",
-            interaction_id=str(target.get("id") or ""),
-            tool_call_id=str(target.get("tool_call_id") or ""),
-            approved=bool(approved),
+            interaction_id=interaction_id,
+            tool_call_id=tool_call_id,
+            approved=approved,
             answer=None,
             reason=str(reason or ""),
         )
+        target = resolution.selected
         store.resolve_interaction(
             turn_id=turn_id,
             interaction_id=str(target.get("id") or ""),

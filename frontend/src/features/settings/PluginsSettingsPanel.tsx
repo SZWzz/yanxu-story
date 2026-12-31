@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { storyEntityKindLabel } from '../story/storyLabels';
 import { PluginSettingsForm } from './PluginSettingsForm';
+import { SettingsDetails } from './SettingsDetails';
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { fetchMarketplace, installMarketplacePlugin, marketSummary, marketVersion, type MarketPlugin } from '../../services/marketplace';
 import {
   fetchPlugins,
@@ -29,9 +31,9 @@ const PERMISSION_LABELS: Record<string, string> = {
   'notes:read': '读取正文',
   'notes:write': '改写正文',
   network: '联网',
-  storage: '私有存储',
-  log: '写日志',
-  'provider:read': '读取模型供应商密钥',
+  storage: '插件自己的数据',
+  log: '记录运行日志',
+  'provider:read': '读取模型服务密钥',
 };
 
 function notifyPluginsChanged(): void {
@@ -49,7 +51,7 @@ function materialBaseKindLabel(baseKind: string): string {
 
 function failureText(detail: string): string {
   if (detail === 'network') return '本地服务没有响应，插件状态暂时读不到。';
-  return detail.startsWith('http_') ? `插件列表读取失败（${detail}）。` : detail;
+  return `无法读取插件列表。${authorErrorDetail(detail)}`;
 }
 
 /**
@@ -172,7 +174,7 @@ export function PluginsSettingsPanel() {
       setState({ kind: 'unauthorized' });
       return;
     }
-    setNotice(result.detail);
+    setNotice(authorErrorDetail(result.detail));
   };
 
   const switchPlugin = useCallback(async (plugin: PluginSummary) => {
@@ -198,9 +200,7 @@ export function PluginsSettingsPanel() {
       setState({ kind: 'unauthorized' });
       return;
     }
-    setNotice(result.detail.startsWith('http_')
-      ? `没有切换成功（${result.detail}）。`
-      : `没有切换成功：${result.detail}`);
+    setNotice(`未能确认插件状态，请刷新列表。${authorErrorDetail(result.detail)}`);
   }, [pendingId]);
 
   const chooseFile = async (file: File | null) => {
@@ -221,7 +221,7 @@ export function PluginsSettingsPanel() {
       setState({ kind: 'unauthorized' });
       return;
     }
-    setNotice(result.detail);
+    setNotice(authorErrorDetail(result.detail));
   };
 
   const confirmInstall = async () => {
@@ -246,7 +246,7 @@ export function PluginsSettingsPanel() {
       setState({ kind: 'unauthorized' });
       return;
     }
-    setNotice(result.detail);
+    setNotice(authorErrorDetail(result.detail));
   };
 
   const confirmUninstall = async (plugin: PluginSummary) => {
@@ -270,7 +270,7 @@ export function PluginsSettingsPanel() {
       setState({ kind: 'unauthorized' });
       return;
     }
-    setNotice(result.detail);
+    setNotice(authorErrorDetail(result.detail));
   };
 
   return (
@@ -293,7 +293,7 @@ export function PluginsSettingsPanel() {
             }}
           />
           <Button size="sm" variant="secondary" onClick={() => setMarketOpen((open) => !open)}>
-            {marketOpen ? '收起发现' : '发现插件'}
+            {marketOpen ? '收起插件市场' : '发现插件'}
           </Button>
           <Button
             size="sm"
@@ -315,13 +315,16 @@ export function PluginsSettingsPanel() {
       </header>
 
       {state.kind === 'ready' && !state.sandboxAvailable ? (
-        <p
+        <div
           role="alert"
           data-testid="plugin-sandbox-unavailable-banner"
           className="rounded-card border border-orange/40 bg-orange-tint px-4 py-3 text-ui text-orange"
         >
-          {state.sandboxUnavailableReason || '当前平台缺少 Python 插件隔离沙盒；Python 插件暂不可安装或启用，纯声明式插件可即装即用。'}
-        </p>
+          此设备暂时无法安全运行 Python 插件，其他插件仍可安装和使用。
+          {state.sandboxUnavailableReason ? (
+            <SettingsDetails title="查看限制原因">{state.sandboxUnavailableReason}</SettingsDetails>
+          ) : null}
+        </div>
       ) : null}
 
       {marketOpen ? (
@@ -333,7 +336,7 @@ export function PluginsSettingsPanel() {
             </span>
           </header>
           {marketState.kind === 'loading' ? <p role="status" className="text-ui text-ink-2">正在读取插件市场…</p> : null}
-          {marketState.kind === 'failed' ? <p role="alert" className="text-ui text-red">{marketState.detail}</p> : null}
+          {marketState.kind === 'failed' ? <p role="alert" className="text-ui text-red">{authorErrorDetail(marketState.detail)}</p> : null}
           {marketState.kind === 'ready' && marketState.plugins.length === 0 ? (
             <p className="text-ui text-ink-2">市场里还没有插件。</p>
           ) : null}
@@ -437,19 +440,19 @@ export function PluginsSettingsPanel() {
             </div>
           </dl>
           {isDeclarativeReview ? (
-            <p className="text-meta text-ink-3">纯声明式插件：不启动 Python 进程，所有平台即装即用。</p>
+            <p className="text-meta text-ink-3">此插件无需运行 Python 代码，安装后即可使用。</p>
           ) : reviewBlockedBySandbox ? (
             <p
               role="alert"
               data-testid="plugin-python-sandbox-block"
               className="rounded-control border border-orange/40 bg-orange-tint px-3 py-2 text-meta text-orange"
             >
-              该插件包含 Python 运行时，需要操作系统隔离沙盒才能安装与启用。当前平台缺少可用沙盒，仅纯声明式插件可即装即用。
+              此插件需要运行 Python 代码。当前系统的安全隔离功能不可用，暂时无法安装或启用。
             </p>
           ) : null}
           {review.inspection.manifest.mountedSkills?.length ? (
             <div>
-              <p className="text-meta text-ink-3">挂载技能（只读）</p>
+              <p className="text-meta text-ink-3">随附技能（只读）</p>
               <ul className="mt-1 space-y-1 text-ui text-ink-2" data-testid="plugin-review-skills">
                 {review.inspection.manifest.mountedSkills.map((item) => (
                   <li key={item.path}>{item.title || item.name} · <span className="font-mono text-meta">{item.path}</span></li>
@@ -479,7 +482,7 @@ export function PluginsSettingsPanel() {
           ) : null}
           {review.inspection.manifest.blueprintFields?.length ? (
             <div>
-              <p className="text-meta text-ink-3">章节蓝图字段槽</p>
+              <p className="text-meta text-ink-3">章节蓝图新增栏目</p>
               <ul className="mt-1 space-y-1 text-ui text-ink-2" data-testid="plugin-review-blueprint-fields">
                 {review.inspection.manifest.blueprintFields.map((item) => (
                   <li key={item.key}>{item.label} · <span className="font-mono text-meta">{item.key}</span></li>
@@ -592,7 +595,7 @@ export function PluginsSettingsPanel() {
                     </Button>
                   </div>
                 </div>
-                {failed ? <p className="text-meta text-orange">{plugin.error}</p> : null}
+                {failed ? <p className="text-meta text-orange">{authorErrorDetail(plugin.error)}</p> : null}
                 {!hasSettingsPage && settingsFor === plugin.id && plugin.settingsSchema ? (
                   <PluginSettingsForm
                     pluginId={plugin.id}
@@ -603,7 +606,7 @@ export function PluginsSettingsPanel() {
                 ) : null}
                 {uninstallFor === plugin.id ? (
                   <div className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2 text-ui text-ink-2">
-                    <span>卸载会删除插件包与它的私有存储，确定吗？</span>
+                    <span>卸载会删除插件包和插件保存的数据。确定卸载吗？</span>
                     <Button
                       size="xs"
                       variant="danger"

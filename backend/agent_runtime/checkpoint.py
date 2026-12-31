@@ -30,7 +30,8 @@ from ..agent_core.types import (
     message_to_json,
 )
 from ..agent_store import AgentConflict
-from ..agent_tools import AgentToolContext, AgentToolRegistry, _tool_args_hash
+from ..agent_store_util import operation_effect
+from ..agent_tools import AgentToolContext, AgentToolRegistry, ToolDefinition, _tool_args_hash
 from ..agent_tool_outcomes import ToolArgsInvalid, ToolCancelled, ToolRejected
 from .envelope import CHECKPOINT_SCHEMA_VERSION, ENGINE_ID, HostOutcome, PendingInteraction, RunCheckpoint
 from .resume_messages import assemble_resume_messages
@@ -48,6 +49,7 @@ __all__ = [
     "plan_resume",
     "resume_suspended_turn",
     "tools_fingerprint",
+    "tools_fingerprint_for_definitions",
 ]
 
 MAX_KNOWN_SCHEMA_VERSION = CHECKPOINT_SCHEMA_VERSION
@@ -67,11 +69,17 @@ def tools_fingerprint(
     tool_names: Sequence[str] | None = None,
 ) -> str:
     """模型此刻能用的工具集指纹。暂停后工具集变了，旧 checkpoint 就不该被恢复。"""
-    digest = hashlib.sha256()
     allowed = None if tool_names is None else set(tool_names)
-    for definition in sorted(registry.visible_definitions(context), key=lambda item: item.name):
-        if allowed is not None and definition.name not in allowed:
-            continue
+    return tools_fingerprint_for_definitions([
+        definition for definition in registry.visible_definitions(context)
+        if allowed is None or definition.name in allowed
+    ])
+
+
+def tools_fingerprint_for_definitions(definitions: Sequence[ToolDefinition]) -> str:
+    """Hash an exact checkpoint subset, including frozen bindings, without granting access."""
+    digest = hashlib.sha256()
+    for definition in sorted(definitions, key=lambda item: item.name):
         # 参数 schema 与说明都算进去：只比名字的话，「同名工具换了参数」会被当成没变。
         # 冻结绑定（MCP）再算进去：它变了就是另一个定义，旧暂停不能续。
         shape_payload: dict[str, Any] = {
@@ -195,7 +203,7 @@ def checkpoint_from_legacy_batch(
         str(land.get("tool_call_id") or "")
         for item in items
         for land in (item.get("landed") or ())
-        if str(land.get("status") or "") in {"applied", "reconciled"}
+        if operation_effect(land) == "applied"
     }
     owed = [item for item in items if str(item.get("tool_call_id") or "") not in landed]
     # transcript 给的是**中立 JSON**（codec 的输出形状就是 dict），而 checkpoint 存的是 core 消息

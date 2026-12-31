@@ -224,6 +224,9 @@ def test_every_mutating_tool_is_journaled(tmp_path):
         "stage_story_changeset",
         "stage_chapter_draft_segment",
         "finalize_chapter_draft",
+        # PlotService persists the per-turn creation key and each batch operation
+        # before returning a candidate. Approval and manuscript writes stay separate.
+        "stage_plot_graph",
         "delegate_staged_task",
         "run_chapter_settlement",
         "run_chapter_seam_review",
@@ -245,6 +248,10 @@ def test_every_mutating_tool_is_journaled(tmp_path):
         if definition.access in {"mutate", "propose"}
         and not definition.requires_approval
     } == durable_proposal_stagers
+    # 只允许分批建图直接进入候选账本。将本工具改成正典写入时不能沿用同名豁免。
+    stage = next(item for item in registry.definitions() if item.name == "stage_plot_graph")
+    assert stage.access == "propose" and stage.sequential
+    assert stage.side_effects == ("candidate_write",) and not stage.auto_commit_on_approval
 
 
 def test_every_agent_table_is_covered_by_backup_and_project_deletion(tmp_path):

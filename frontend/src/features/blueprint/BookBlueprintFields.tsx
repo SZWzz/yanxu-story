@@ -1,74 +1,77 @@
 import type { BookBlueprintContent } from './types';
+import { BookCharacterVoiceCardsSection } from './BookCharacterVoiceCardsSection';
 import { BookStyleAndIsolationSection } from './BookStyleAndIsolationSection';
-import { Button } from '../../components/ui/Button';
 import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
 
-/**
- * 全书蓝图字段（B07 + 可编译文风引擎 + 拆书防串味隔离）。
- *
- * 纯受控表单：内容由调用方持有（工作副本 owner），这里只负责作者字段与可读标签，不自己
- * 存一份 state，也不做 hash/版本判断 —— 那些是服务端和 owner 的事。
- */
-
-const TEXT_FIELDS: { key: keyof BookBlueprintContent; label: string; rows: number; hint?: string }[] = [
-  { key: 'premise', label: '创作前提', rows: 3 },
-  { key: 'themes', label: '主题', rows: 2 },
-  { key: 'synopsis', label: '故事梗概', rows: 5 },
-  { key: 'structure', label: '整体结构', rows: 3, hint: '卷册结构本版不做；这里只写整体安排。' },
-  { key: 'style_requirements', label: '风格要求', rows: 2 },
-  { key: 'author_notes', label: '作者备注', rows: 3 },
-];
-
+// A scene and a loose outline are enough to begin. The other planning fields
+// stay available without becoming a checklist for opening a book.
 export function BookBlueprintFields({
   projectId,
   content,
+  actors = [],
+  hideStructure = false,
   disabled,
   onChange,
 }: {
   projectId?: string;
   content: BookBlueprintContent;
+  actors?: ReadonlyArray<{ id: string; name: string }>;
   disabled?: boolean;
+  hideStructure?: boolean;
   onChange: (next: BookBlueprintContent) => void;
 }) {
-  const scrollTo = (id: string) => {
-    document.getElementById(id)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-  };
-
+  const tools = [
+    ['禁用词', content.style_profile?.custom_banned_phrases?.length],
+    ['隔离词', content.reference_isolation?.forbidden_proper_nouns?.length],
+    ['样稿', content.style_profile?.voice_exemplars?.length],
+    ['对照', content.style_profile?.contrast_pairs?.length],
+  ].filter(([, count]) => count).map(([label, count]) => label + ' ' + count).join(' · ');
+  const textField = (key: 'premise' | 'structure' | 'themes' | 'synopsis' | 'style_requirements' | 'author_notes',
+    label: string, rows: number, placeholder?: string) => (
+    <ProjectTextAreaField label={label} value={content[key]} rows={rows} disabled={disabled}
+      placeholder={placeholder} description={key === 'structure' ? '与全书大纲共用同一份文字。' : undefined}
+      className="text-ui font-medium text-ink-2"
+      textareaClassName="mt-1 min-h-12 w-full resize-y rounded-control border border-line bg-surface px-3 py-2 text-body font-normal leading-7 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
+      onChange={value => onChange({ ...content, [key]: value })} />
+  );
   return (
-    <div className="grid gap-3" data-testid="book-blueprint-editor">
-      <nav aria-label="全书蓝图分段跳转" className="flex flex-wrap items-center gap-2 border-b border-line-soft pb-2">
-        <Button size="xs" variant="quiet" onClick={() => scrollTo('book-core-fields')}>
-          核心设定
-        </Button>
-        <Button size="xs" variant="quiet" onClick={() => scrollTo('book-style-isolation')}>
-          文风与拆书
-        </Button>
-      </nav>
-
-      <div id="book-core-fields" className="grid gap-2">
-        {TEXT_FIELDS.map((field) => (
-          <ProjectTextAreaField
-            key={String(field.key)}
-            label={field.label}
-            value={String(content[field.key] ?? '')}
-            rows={field.rows}
-            disabled={disabled}
-            description={field.hint}
-            className="text-ui font-medium text-ink-2"
-            textareaClassName="mt-1 min-h-11 w-full resize-y rounded-control border border-line-strong bg-surface px-2 py-1.5 text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60"
-            onChange={(value) => onChange({ ...content, [field.key]: value })}
-          />
-        ))}
+    <div className="grid min-w-0 gap-3" data-testid="book-blueprint-editor">
+      <div id="book-core-fields" className="grid gap-4">
+        {textField('premise', '创作前提', 4, '是哪一个画面、人物或念头，让你想写这个故事？')}
+        {!hideStructure && textField('structure', '整体结构', 5, '故事会往哪里走？可以只写你想好的部分。')}
       </div>
-
-      <div id="book-style-isolation">
-        <BookStyleAndIsolationSection
+      <details className="blueprint-fold">
+        <summary>梗概、主题与备注</summary>
+        <div className="grid gap-3 py-3">
+          {textField('synopsis', '故事梗概', 5)}
+          {textField('themes', '主题', 2)}
+          {textField('author_notes', '作者备注', 3)}
+        </div>
+      </details>
+      <details data-testid="book-voice-cards-disclosure" className="blueprint-fold">
+        <summary>角色声音卡{content.character_voice_cards?.length ? (
+          <span className="ml-2 text-meta text-ink-3">已配 {content.character_voice_cards.length} 张</span>
+        ) : null}</summary>
+        <BookCharacterVoiceCardsSection
           projectId={projectId}
           content={content}
+          actors={actors}
           disabled={disabled}
           onChange={onChange}
         />
-      </div>
+      </details>
+      <details data-testid="book-style-isolation-disclosure" className="blueprint-fold">
+        <summary>文风与参考作品{tools && <span className="ml-2 text-meta text-ink-3">{tools}</span>}</summary>
+        <div className="grid gap-3 py-3">
+          {textField('style_requirements', '风格要求', 3)}
+          <BookStyleAndIsolationSection
+            projectId={projectId}
+            content={content}
+            disabled={disabled}
+            onChange={onChange}
+          />
+        </div>
+      </details>
     </div>
   );
 }

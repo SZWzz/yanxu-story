@@ -21,6 +21,13 @@ export interface AgentEventPayload {
   payload?: Record<string, unknown>;
 }
 
+/** Only an explicit null disowns the streamed text. Older events can omit partial_text. */
+export function rejectsStreamedAnswer(event: AgentEventPayload): boolean {
+  return event.type === 'run_failed'
+    && event.payload?.code === 'provider_invalid_output'
+    && event.payload.partial_text === null;
+}
+
 export interface AgentContextState {
   schema_version: 1;
   revision: number;
@@ -122,11 +129,13 @@ export interface AgentChildRunView {
   profile: 'readonly-analysis' | 'staged-collaboration' | string;
   instruction: string;
   role?: string;
+  expert_kind?: 'project' | 'builtin';
   subagent_type?: string;
   model_tier?: 'inherit' | 'fast' | string;
   execution_mode?: 'sync' | 'background' | string;
   target_scope?: string;
   continued_from_child_run_id?: string;
+  author_followup?: boolean;
   progress?: AgentChildRunProgress | null;
   tools: string[];
   material_refs: string[];
@@ -193,12 +202,16 @@ export interface AgentChildRunView {
 export interface TurnView {
   turnId: string;
   outcome: TurnOutcome;
+  /** A queued turn still owns the composer and can be canceled, but has no running activity. */
+  queued?: boolean;
   prompt: string;
   /** Optional turn context metadata (e.g. `trigger: 'subagent_wakeup'`, `child_run_id`, `child_run_ids`, `child_count`, `child_summaries`, `child_role`, `child_status`). */
   context?: Record<string, unknown> | null;
   assistantText: string;
   /** True once a completed answer arrived; late deltas must not rewrite it. */
   answerFinal: boolean;
+  /** A stale snapshot of this attempt must not restore rejected preview text. */
+  answerRejected?: boolean;
   /**
    * The first durable sequence that mentioned this turn, or null while all we have is
    * its row. This is the transcript's sort key: a long session arrives as an *oldest*
@@ -208,6 +221,7 @@ export interface TurnView {
   firstSequence: number | null;
   errorCode: string | null;
   errorMessage: string | null;
+  retryable?: boolean;
   waiting: Record<string, unknown> | null;
   attemptCount: number;
   attempts: AgentAttemptView[];
@@ -254,6 +268,7 @@ const TURN_STATUS_BY_NAME: Record<string, TurnOutcome> = {
   canceled: 'canceled',
   cancelled: 'canceled',
   expired: 'expired',
+  outcome_unknown: 'unknown',
   unknown: 'unknown',
 };
 
@@ -474,6 +489,8 @@ function applyChildProgress(state: StreamProjection, event: AgentEventPayload): 
   const currentTool = nonEmptyString(payload.current_tool);
   const activity = nonEmptyString(payload.activity);
   const role = nonEmptyString(payload.role);
+  const expertKind = payload.expert_kind === 'project' || payload.expert_kind === 'builtin'
+    ? payload.expert_kind : undefined;
   const subagentType = nonEmptyString(payload.subagent_type);
   const modelTier = nonEmptyString(payload.model_tier);
   const executionMode = nonEmptyString(payload.execution_mode);
@@ -482,6 +499,7 @@ function applyChildProgress(state: StreamProjection, event: AgentEventPayload): 
   const toolCallId = nonEmptyString(payload.tool_call_id);
   const incomingStatus = nonEmptyString(payload.status) ?? nonEmptyString(event.status) ?? 'running';
 
+  const errorCode = isTerminalChildStatus(incomingStatus) ? nonEmptyString(payload.error_code) : undefined;
   const hasToolField = 'current_tool' in payload;
   const hasActivityField = 'activity' in payload;
   const keepPreviousTool = !hasToolField && activity === undefined && Boolean(existing?.progress?.current_tool);
@@ -530,10 +548,12 @@ function applyChildProgress(state: StreamProjection, event: AgentEventPayload): 
     const updated: AgentChildRunView = {
       ...existing,
       status: nextStatus,
+      ...(errorCode ? { error_code: errorCode } : {}),
       budget_used: nextBudgetUsed,
       ...(nextBudget !== undefined ? { budget: nextBudget } : {}),
       ...(toolCallId && !existing.tool_call_id ? { tool_call_id: toolCallId } : {}),
       ...(role ? { role } : {}),
+      ...(expertKind ? { expert_kind: expertKind } : {}),
       ...(subagentType ? { subagent_type: subagentType } : {}),
       ...(modelTier ? { model_tier: modelTier } : {}),
       ...(executionMode ? { execution_mode: executionMode } : {}),
@@ -569,9 +589,11 @@ function applyChildProgress(state: StreamProjection, event: AgentEventPayload): 
     child_run_id: childRunId,
     ...(toolCallId ? { tool_call_id: toolCallId } : {}),
     status: incomingStatus,
+    ...(errorCode ? { error_code: errorCode } : {}),
     profile: nonEmptyString(payload.profile) ?? 'readonly-analysis',
     instruction: typeof payload.instruction === 'string' ? payload.instruction : '',
     ...(role ? { role } : {}),
+    ...(expertKind ? { expert_kind: expertKind } : {}),
     ...(subagentType ? { subagent_type: subagentType } : {}),
     ...(modelTier ? { model_tier: modelTier } : {}),
     ...(executionMode ? { execution_mode: executionMode } : {}),
@@ -596,21 +618,31 @@ function mergeChildRuns(
   const existingById = new Map(existing.map((item) => [item.child_run_id, item]));
   return incoming.slice(0, 12).map((row) => {
     const previous = existingById.get(row.child_run_id);
-    const withMode = !row.execution_mode && previous?.execution_mode
-      ? { ...row, execution_mode: previous.execution_mode }
-      : row;
-    if (isTerminalChildStatus(withMode.status)) {
-      return { ...withMode, progress: null };
+    // A progress event may know the identity before an older snapshot does.
+    const current = previous ? {
+      ...row,
+      ...(!row.execution_mode && previous.execution_mode ? { execution_mode: previous.execution_mode } : {}),
+      ...(!row.expert_kind && previous.expert_kind ? { expert_kind: previous.expert_kind } : {}),
+      ...(!row.subagent_type && previous.subagent_type ? { subagent_type: previous.subagent_type } : {}),
+      ...(!row.role && previous.role ? { role: previous.role } : {}),
+    } : row;
+    if (isTerminalChildStatus(current.status)) {
+      return { ...current, progress: null };
     }
-    if (withMode.progress) return withMode;
+    // A snapshot requested before a timeout may arrive after its final progress frame.
+    if (previous && isTerminalChildStatus(previous.status)) return previous;
+    if (current.progress) return current;
     if (previous && !isTerminalChildStatus(previous.status) && previous.progress) {
-      return { ...withMode, progress: previous.progress };
+      return { ...current, progress: previous.progress };
     }
-    return withMode;
+    return current;
   });
 }
 
 export function applyEvent(state: StreamProjection, event: AgentEventPayload): StreamProjection {
+  // Control frames repeat a durable watermark. Reserving that sequence here
+  // would discard the real event when its historical replay page arrives.
+  if (event.type === 'heartbeat' || event.type === 'recovery_required') return state;
   // Ephemeral progress frames carry sequence=0 and must never advance lastSequence,
   // touch eventCursor, enter durable events, or trigger gap markers.
   if (event.type === 'child_progress') {
@@ -619,7 +651,7 @@ export function applyEvent(state: StreamProjection, event: AgentEventPayload): S
   const sequence = Number(event.sequence);
   if (!Number.isFinite(sequence)) return state;
   if (state.events.some((item) => item.sequence === sequence)) {
-    // A replay (reconnect from an older cursor, duplicate notification, heartbeat).
+    // A replay (reconnect from an older cursor or duplicate notification).
     return state;
   }
   if (sequence < state.lastSequence && !insideRecordedHole(state, sequence)) {
@@ -668,10 +700,21 @@ export function applyEvent(state: StreamProjection, event: AgentEventPayload): S
     }
   }
 
-  if (event.type === 'heartbeat') return next;
-
   const turnId = String(event.turn_id ?? '');
   if (!turnId) return next;
+
+  // A truncated stream can lack run_started but still prove execution began.
+  if (next.turns[turnId]?.queued && ['model_started', 'tool_requested', 'tool_finished',
+    'assistant_thinking_delta', 'assistant_message_delta', 'assistant_message_completed'].includes(event.type)) {
+    next = withTurn(next, turnId, { queued: false }, sequence);
+  }
+
+  if (event.type === 'creative_team_settled') {
+    const known = turnOf(next, turnId);
+    return withTurn(next, turnId, {
+      context: { ...known.context, creative_team_result: event.payload?.creative_team_result },
+    }, sequence);
+  }
 
   if (event.type === 'child_result') {
     const childRunId = nonEmptyString(event.payload?.child_run_id);
@@ -725,6 +768,7 @@ export function applyEvent(state: StreamProjection, event: AgentEventPayload): S
       : known.attempts;
     // The backend's failure payloads are {code, message, retryable, partial_text}.
     return withTurn(next, turnId, {
+      ...failureAnswerState(event, known),
       outcome: terminal,
       waiting: null,
       attempts,
@@ -824,12 +868,13 @@ export function applyEvent(state: StreamProjection, event: AgentEventPayload): S
     return withTurn(next, turnId, {
       assistantText: textOf(event.payload),
       answerFinal: true,
+      answerRejected: false,
     }, sequence);
   }
 
   if (event.type === 'assistant_message_delta') {
     const turn = turnOf(next, turnId);
-    if (turn.answerFinal) return next;
+    if (turn.answerFinal || turn.answerRejected) return next;
     // 契约的键是 text_delta（后端 `agent_runtime/event_projection.py`，pre-P10 的
     // `agent_service` 同一格）；读默认的 'text' 会把每一帧都当成空串 —— 界面照常「跑完」，
     // 作者一个字的增量都看不见。
@@ -839,8 +884,11 @@ export function applyEvent(state: StreamProjection, event: AgentEventPayload): S
   if (event.type === 'run_queued' || event.type === 'run_started' || event.type === 'run_retry') {
     const patch: Partial<TurnView> = {
       outcome: 'running',
+      queued: event.type !== 'run_started' && event.status !== 'running',
       assistantText: '',
       answerFinal: false,
+      answerRejected: false,
+      retryable: undefined,
     };
     if (event.type === 'run_retry') patch.attemptCount = (next.turns[turnId]?.attemptCount ?? 0) + 1;
     const attemptId = String(event.attempt_id ?? '');
@@ -860,7 +908,7 @@ export function applyEvent(state: StreamProjection, event: AgentEventPayload): S
           (typeof payload.trigger === 'string' ? payload.trigger : null)
           ?? existingAttempt?.trigger
           ?? (event.type === 'run_retry' ? 'retry' : 'submit'),
-        status: event.status ?? 'queued',
+        status: event.status ?? (event.type === 'run_started' ? 'running' : 'queued'),
         retry_of_attempt_id:
           typeof payload.retry_of_attempt_id === 'string'
             ? payload.retry_of_attempt_id
@@ -886,6 +934,13 @@ export function applyEvent(state: StreamProjection, event: AgentEventPayload): S
 
 export function applyEvents(state: StreamProjection, events: AgentEventPayload[]): StreamProjection {
   return events.reduce((current, event) => applyEvent(current, event), state);
+}
+
+function failureAnswerState(event: AgentEventPayload, turn: TurnView): Partial<TurnView> {
+  return {
+    retryable: typeof event.payload?.retryable === 'boolean' ? event.payload.retryable : undefined,
+    ...(rejectsStreamedAnswer(event) && !turn.answerFinal ? { assistantText: '', answerRejected: true } : {}),
+  };
 }
 
 /**
@@ -931,6 +986,15 @@ export function mergeReplayEvents(state: StreamProjection, incoming: AgentEventP
     const known = turns[turnId];
     let nextTurn = known;
 
+    if (event.type === 'run_failed' && event.payload?.code === 'provider_invalid_output' && known.outcome === 'failed') {
+      const currentAttempt = known.attempts.at(-1);
+      // Public replay can omit both IDs. Do not apply an older attempt's
+      // rejection to a subsequent retry when the owner is ambiguous.
+      const singleAttempt = Math.max(known.attemptCount, known.attempts.length, currentAttempt?.attempt_no ?? 0) <= 1;
+      if (event.attempt_id && currentAttempt ? currentAttempt.id === event.attempt_id : singleAttempt) {
+        nextTurn = { ...nextTurn, ...failureAnswerState(event, known) };
+      }
+    }
     if (known.firstSequence === null || event.sequence < known.firstSequence) {
       nextTurn = { ...nextTurn, firstSequence: event.sequence };
       orderChanged = true;
@@ -1001,6 +1065,7 @@ export function noteAcceptedTurn(
   return withTurn(state, turnId, {
     prompt: prompt || known.prompt,
     outcome: known.outcome === 'none' ? 'running' : known.outcome,
+    queued: known.outcome === 'none' || known.queued,
   });
 }
 
@@ -1023,7 +1088,7 @@ export function streamStatus(state: StreamProjection): SessionStatus {
 export function eventLabels(turn: TurnView | { outcome: TurnOutcome }): string {
   switch (turn.outcome) {
     case 'running':
-      return '正在执行';
+      return 'queued' in turn && turn.queued ? '排队中' : '正在执行';
     case 'waiting':
       return '等待你的确认';
     case 'succeeded':
@@ -1130,15 +1195,23 @@ export function reduceTimeline(body: TimelineBody, existing: StreamProjection = 
     const attemptChanged = Boolean(
       latestIncomingAttemptId && latestKnownAttemptId && latestIncomingAttemptId !== latestKnownAttemptId,
     );
+    const answerRejected = !attemptChanged && known.answerRejected && outcome !== 'succeeded';
     const incomingContext = plainRecord(turn.context);
     const mergedContext = incomingContext
       ? { ...(known.context ?? {}), ...incomingContext }
       : known.context ?? null;
+    // The snapshot arrives before the failure event, sometimes without any replay.
+    // A confirmed draft that returned no usable output is back in plot review.
+    const needsConfirmation = outcome === 'failed' && turn.error_code === 'provider_invalid_output'
+      && Boolean(mergedContext?._plot_confirmation_id);
     state = withTurn(state, turnId, {
       outcome,
+      queued: turn.status ? turn.status === 'queued' : known.queued,
       prompt: String(turn.prompt ?? '') || known.prompt,
       ...(mergedContext ? { context: mergedContext } : {}),
-      assistantText: attemptChanged ? assistantText : assistantText || known.assistantText,
+      answerRejected,
+      retryable: needsConfirmation ? false : attemptChanged ? undefined : known.retryable,
+      assistantText: answerRejected ? '' : attemptChanged ? assistantText : assistantText || known.assistantText,
       answerFinal: attemptChanged ? outcome === 'succeeded' : outcome === 'succeeded' ? true : known.answerFinal,
       errorCode: (turn.error_code as string | null) ?? known.errorCode,
       errorMessage: (turn.error_message as string | null) ?? known.errorMessage,

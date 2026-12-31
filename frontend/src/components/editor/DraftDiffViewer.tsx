@@ -17,7 +17,7 @@ export interface DraftDiffViewerProps {
  */
 export function DraftDiffViewer({
   beforeLabel = '你的草稿',
-  afterLabel = '服务器版本',
+  afterLabel = '已保存版本',
   before,
   after,
   className,

@@ -99,7 +99,7 @@ describe('memory panel', () => {
     render(<MemoryPanel projectId="alpha" />);
 
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('读不到记忆面：network');
+    expect(alert.textContent).toContain('暂时无法读取记忆：连接中断');
   });
 });
 

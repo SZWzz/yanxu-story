@@ -25,8 +25,8 @@ export function RecoveryPromptBanner({
     >
       <div className="flex flex-wrap items-center gap-2">
         <span>
-          本机还有一份 {Number.isFinite(when.getTime()) ? when.toLocaleString('zh-CN') : '更早'} 保存的未提交草稿，
-          而服务器版本已经变化。要先看本机版本吗？
+          本机还有一份 {Number.isFinite(when.getTime()) ? when.toLocaleString('zh-CN') : '更早'} 保存的未保存的草稿，
+          而已保存版本已经变化。要先看本机版本吗？
         </span>
         <span className="ml-auto flex flex-wrap items-center gap-1">
           {serverContent !== null ? (
@@ -43,13 +43,13 @@ export function RecoveryPromptBanner({
             用本机草稿
           </HeroButton>
           <HeroButton variant="tertiary" size="sm" onPress={onDismiss}>
-            保留服务器版本
+            保留已保存版本
           </HeroButton>
         </span>
       </div>
       {comparing && serverContent !== null ? (
         <DraftDiffViewer
-          beforeLabel="服务器版本"
+          beforeLabel="已保存版本"
           afterLabel="本机草稿"
           before={serverContent}
           after={prompt.draft}

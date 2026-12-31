@@ -169,7 +169,8 @@ def test_the_history_face_is_reachable_from_the_story_panel() -> None:
     )
     # A restore is a canon write: the only path to it runs through the confirmation button.
     canon_tab = _read(CANON_TAB)
-    assert "确认回退正典" in canon_tab and "只回退结构化状态" in canon_tab
+    assert "确认恢复设定" in canon_tab and "恢复故事设定和章节信息。正文、修订历史和提案都不变。" in canon_tab
+    assert "采用的蓝图将恢复到所选版本" in canon_tab and "正文不会改变" in canon_tab
     assert "restoring !== null" in canon_tab, "确认按钮没有防重复提交：一次点击只能有一次写"
 
 

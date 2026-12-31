@@ -92,7 +92,7 @@ describe('WorldRuleProfileEditor', () => {
     fireEvent.change(effect, { target: { value: '术法威力下降' } });
     fireEvent.click(screen.getByRole('button', { name: '保存规则设定' }));
 
-    expect(await screen.findByText('已读取服务器最新版本；你的草稿仍保留，请核对后再保存。')).toBeTruthy();
+    expect(await screen.findByText('已读取最新保存的版本；你的草稿仍保留，请核对后再保存。')).toBeTruthy();
     expect(effect).toHaveProperty('value', '术法威力下降');
     expect(fetchWorldRuleProfile).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole('button', { name: '保存规则设定' }));

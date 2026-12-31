@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { AlertDialog, Dropdown } from '@heroui/react';
 import { MoreHoriz, Page, Trash } from 'iconoir-react';
@@ -146,7 +147,7 @@ export function BlueprintChapterDeleteDialog({ projectId, chapter, onClose, onDe
       operation.current = null;
       rememberOperation(operationKey, null);
       setPhase('ready');
-      setMessage(result.kind === 'unauthorized' ? '需要登录才能删除章节。' : result.kind === 'needs-confirmation' ? '目标路径已变为目录，已停止删除；请在文稿中核对。' : `删除未完成：${result.detail}`);
+      setMessage(result.kind === 'unauthorized' ? '需要登录才能删除章节。' : result.kind === 'needs-confirmation' ? '目标路径已变为目录，已停止删除；请在文稿中核对。' : `删除未完成：${authorErrorDetail(result.detail)}`);
     } catch {
       // 本地核对失败发生在提交之前，已发送操作则只能核对回执。
       if (operation.current) { setPhase('unknown'); setMessage('删除结果尚未确认，请核对这次操作；不会重复提交。'); }

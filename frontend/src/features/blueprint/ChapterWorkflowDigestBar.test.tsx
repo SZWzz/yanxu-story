@@ -17,6 +17,7 @@ vi.mock('../../services/retrieval', async () => {
   };
 });
 
+import { ChapterActions } from '../chapters/ChapterActions';
 import { ChapterWorkflowDigestBar } from './ChapterWorkflowDigestBar';
 import * as services from './services';
 import { saveStoryProject } from '../../services/retrieval';
@@ -43,6 +44,21 @@ describe('ChapterWorkflowDigestBar', () => {
     vi.clearAllMocks();
   });
 
+  it('把待回顾、原提醒、待审设定分别送到对应的章和提案', async () => {
+    const actions = { projectId: 'proj-1', sessionId: null, task: vi.fn(), workflow: vi.fn(), open: vi.fn(), document: vi.fn() };
+    vi.mocked(services.fetchObservationDigest).mockResolvedValue({ kind: 'ok', value: makeDigest({
+      chapter_titles: { 'ch-1': '雾', 'ch-2': '船' },
+      observations: [{ kind: 'blind_reader', chapter_id: 'ch-2', audit_id: 'au', finding_id: 'fi', message: '过渡太快' }],
+      pending_canon_proposal_ids: ['original'],
+    }) });
+    render(<ChapterActions.Provider value={actions}><ChapterWorkflowDigestBar projectId="proj-1" /></ChapterActions.Provider>);
+    fireEvent.click(await screen.findByRole('button', { name: '回顾《雾》' }));
+    fireEvent.click(screen.getByRole('button', { name: '盲读《船》' }));
+    fireEvent.click(screen.getByRole('button', { name: '审阅设定提案' }));
+    expect(actions.workflow.mock.calls).toEqual([['ch-1', 'continuity'], ['ch-2', 'review']]);
+    expect(actions.open).toHaveBeenCalledWith({ kind: 'version-proposals', proposalId: 'original' });
+  });
+
   it('renders aggregated counts and triggers batch settlements', async () => {
     vi.mocked(services.fetchObservationDigest).mockResolvedValue({ kind: 'ok', value: makeDigest() });
     vi.mocked(services.runObservationDigestSettlements).mockResolvedValue({
@@ -59,7 +75,7 @@ describe('ChapterWorkflowDigestBar', () => {
     expect(screen.getByTestId('digest-observation-breakdown').textContent).toContain('盲读 1');
     expect(screen.getByTestId('digest-cadence-mode-badge').textContent).toContain('连续草稿模式');
 
-    fireEvent.click(screen.getByRole('button', { name: '一键补跑待结算章节' }));
+    fireEvent.click(screen.getByRole('button', { name: '补齐章末回顾' }));
     await waitFor(() => {
       expect(services.runObservationDigestSettlements).toHaveBeenCalledWith('proj-1');
       expect(screen.getByRole('status').textContent).toContain('成功 2 章');

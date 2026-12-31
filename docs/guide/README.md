@@ -1,39 +1,31 @@
-# 使用指南
+# 写作指南
 
-本指南面向使用砚叙故事台写作的作者。每个功能有独立页面，按“适合什么时候打开 / 入口在哪里 / 推荐使用路径 / 关键操作 / 边界与注意事项 / 常见问题 / 相关文档”组织。
+第一次打开砚叙故事台，可以直接新建项目、写下一段正文。写作、整理设定和导出成稿都可以离线完成。
 
-开发与实现细节不放在这里：见 [文档导航](../README.md) 与 [开发档案](../DEVELOPMENT.md)。
+[English guide](README.en.md) · [下载与安装](installation.md) · [常见问题](faq.md) · [故障排查](troubleshooting.md)
 
-## 从哪里开始
+## 从第一章开始
 
-- 第一次使用：先看 [安装与启动](installation.md)，再看 [工作区与项目](workspace.md) 和 [文稿与章节](manuscripts.md)。
-- 写长篇：按 [文稿与章节](manuscripts.md) → [故事资料](story-materials.md) → [蓝图](blueprints.md) → [交付](delivery.md) 的顺序读。
-- 用 Agent：看 [Agent 与授权](agent.md)，再按需看 [检索与本地模型](retrieval.md) 与 [插件与技能](plugins.md)。
-- 桌面版：看 [桌面端](desktop.md)。
-- 备份与升级：看 [备份、升级与恢复](backup-upgrade.md)。
-- 遇到问题：先看 [常见问题](faq.md)，再看 [故障排查](troubleshooting.md)。
+1. 在[工作区](workspace.md)选一个存放作品的文件夹。给这本书新建一个项目，书名以后还能改。
+2. 打开[文稿](manuscripts.md)，点目录上方的 **＋**。可以从空白文稿开始，也可以导入已有的 Word、纯文本或 Markdown 稿件。
+3. 写完一段，等保存完成。打开[故事资料](story-materials.md)，记下主角的目标、秘密和第一次出场的章节。
+4. 在 **设置 → 项目与工作区** [备份当前项目](backup-upgrade.md)。换电脑前，把备份下载到另一处。
 
-## 功能文档
+## 接下来想做什么
 
-| 文档 | 内容 |
+| 想做的事 | 从这里开始 |
 | --- | --- |
-| [安装与启动](installation.md) | 环境要求、源码运行、Docker、本地模型、检索加速与桌面安装包 |
-| [工作区与项目](workspace.md) | 工作区、项目切换、项目隔离、项目设置与删除 |
-| [文稿与章节](manuscripts.md) | Markdown 编辑、预览、保存、自动保存、章节、修订、章节任务与审阅 |
-| [故事资料](story-materials.md) | 人物、地点、组织、世界规则、物件、术语、关系、事实、故事线、事件、资料档案、时间线、图谱与资料库 |
-| [蓝图](blueprints.md) | 全书 / 章节蓝图、版本、AI 提案、作者采用、章节创建与恢复 |
-| [交付](delivery.md) | Markdown / HTML / EPUB / DOCX、预检、问题定位与交付历史 |
-| [Agent 与授权](agent.md) | 会话、流式事件、工具调用、计划、子任务、长任务、记忆、目标、技能、MCP 与三种授权模式 |
-| [检索与本地模型](retrieval.md) | 词法 / 混合检索、向量、重排、Qwen3 本地高级模型、`sqlite-vec` 与本地生成模型 |
-| [插件与技能](plugins.md) | 签名 `.yxplugin`、子进程沙箱、权限、安装 / 升级 / 卸载与 Agent Skills |
-| [桌面端](desktop.md) | Electron 壳、工作区选择、Python sidecar、安装器与未签名 / ad-hoc 签名构建 |
-| [备份、升级与恢复](backup-upgrade.md) | 项目 ZIP、`diagnose` / `preflight` / `upgrade` / `restore` 与回退副本 |
-| [常见问题](faq.md) | 第一次使用、模型、数据、Agent、检索、插件与桌面版的常见疑问 |
-| [故障排查](troubleshooting.md) | 模型连接、本地模型、检索、插件、保存冲突、升级与桌面启动问题 |
+| 安装、更新应用或换一个作品文件夹 | [桌面端](desktop.md) |
+| 找到上次写到的地方，切换到另一本书 | [工作区与项目](workspace.md) |
+| 导入存稿、拆章、查字数或比较修订稿 | [文稿与章节](manuscripts.md) |
+| 核对人物关系、事件先后和伏笔出处 | [故事资料与图谱](story-materials.md) |
+| 从一句话写大纲、用故事板排场景、让智能体拟一版，或找回旧稿 | [蓝图与大纲](blueprints.md) |
+| 调整场景顺序、推演不同走向，选好路线再起草 | [剧情图](chapter-plot.md) |
+| 从讨论本章到确认写入、回顾、连写和交付 | [和助手写完一章](chapter-workflow.md) |
+| 请 AI 帮忙读稿，决定哪些内容可直接修改 | [AI 助手与授权](agent.md) |
+| 让助手找到相关原文，决定哪些资料可以发给外部服务 | [检索与本地模型](retrieval.md) |
+| 保存自己的写作方法、安装工具、检查权限 | [插件与技能](plugins.md) |
+| 选几章寄给编辑，或把整本书制作成电子书 | [导出与交付](delivery.md) |
+| 换机、升级前备份或从旧稿恢复一个副本 | [备份、升级与恢复](backup-upgrade.md) |
 
-## 文档约定
-
-- 本目录是**用户文档**：解释界面在哪里、怎么操作、边界是什么。
-- 开发、架构、验收与历史记录在 `docs/implementation/`、`docs/architecture/`、`docs/superpowers/`；它们不是用户入口。
-- 截图来自仓库内的界面验证记录，使用合成示例数据；界面与当前发布版可能略有差异。
-- 当前正式版本为 `0.6.3`（pre-1.0）；接口、数据形状与界面仍可能变化，升级前请备份 vault。
+指南里的截图使用示例作品。不同版本的按钮和位置可能略有变化。升级前请先备份作品。

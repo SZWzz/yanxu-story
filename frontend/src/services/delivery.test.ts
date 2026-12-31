@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createDelivery,
   deliveryDownloadHref,
+  fetchDeliveryAudit,
   fetchWordCount,
   listDeliveries,
   previewDelivery,
@@ -55,6 +56,21 @@ afterEach(() => {
 });
 
 describe('delivery client', () => {
+  it('requires the exact project, report and finding when following a preflight warning', async () => {
+    const body = { project_id: 'alpha', id: 'audit_1', chapter_id: 'c2', freshness: { state: 'fresh' },
+      report: { manual_report: { summary: '报告摘要' } },
+      findings: [{ id: 'f1', message: '雨伞去向', source: { suggestion: '补一句交代' } }] };
+    respond(200, body);
+    expect(await fetchDeliveryAudit('alpha', 'audit_1', 'f1')).toMatchObject({
+      kind: 'ok', summary: '报告摘要', findings: [{ id: 'f1', message: '雨伞去向', suggestion: '补一句交代' }],
+    });
+    expect(calls[0].url).toBe('/api/story/audits/audit_1?project_id=alpha');
+    for (const changed of [{ project_id: 'beta' }, { id: 'other' }, { findings: [] }]) {
+      respond(200, { ...body, ...changed });
+      expect((await fetchDeliveryAudit('alpha', 'audit_1', 'f1')).kind).toBe('failed');
+    }
+  });
+
   it('asks preflight and the listing for one named project', async () => {
     respond(200, READY);
     await previewDelivery('alpha', 'markdown');

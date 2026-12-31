@@ -30,7 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Iterator, Mapping
 
 from yanxu_harness.errors import ContractError
 from yanxu_harness.tools.execution import (
@@ -57,6 +57,7 @@ from yanxu_harness.tools.outcomes import (
     ToolOutcome,
 )
 
+from ..agent_store_util import operation_effect
 from .neutral_result import NEUTRAL_STATE_TO_EFFECT as _NEUTRAL_TO_EFFECT, neutral_outcome
 
 __all__ = [
@@ -88,6 +89,14 @@ def args_fingerprint(arguments: Mapping[str, Any]) -> str:
     """
     payload = json.dumps(dict(arguments), ensure_ascii=False, sort_keys=True, default=str)
     return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class _LedgerLookup:
+    """A scoped read. A conflict must never look like a missing operation."""
+
+    row: Mapping[str, Any] | None = None
+    conflict: str = ""
 
 
 @dataclass
@@ -156,29 +165,28 @@ class HostToolGatewayBackend:
     async def observe(self, intent: ToolIntent) -> ObservedOperation:
         """Read one operation's authoritative state. Never writes, never runs a handler."""
 
-        scope = self._ledger_scope(intent)
-        if scope is None:
-            return ObservedOperation(
-                observation=OperationObservation.UNAVAILABLE,
-                operation_id=intent.operation_id,
-                detail="this call has no host operation journal, so the outcome cannot be read",
-            )
-        journal, _context = scope
         try:
-            row = journal.get_operation(intent.operation_id)
-        except Exception as exc:  # noqa: BLE001 - any read failure is "cannot answer"
+            lookup = self._lookup_operation(intent)
+        except Exception as exc:
             return ObservedOperation(
                 observation=OperationObservation.UNAVAILABLE,
                 operation_id=intent.operation_id,
                 detail=f"the host ledger could not be read ({type(exc).__name__}: {exc})",
             )
+        if lookup is None or lookup.conflict:
+            return ObservedOperation(
+                observation=OperationObservation.UNAVAILABLE,
+                operation_id=intent.operation_id,
+                detail=lookup.conflict if lookup is not None else "this call has no host operation journal",
+            )
+        row = lookup.row
         if row is None:
             return ObservedOperation(
                 observation=OperationObservation.ABSENT,
                 operation_id=intent.operation_id,
                 detail="the host ledger holds no intent for this binding",
             )
-        if _proven_non_application(row):
+        if operation_effect(row) == "not_applied":
             # 账本用业务证据证明了上一笔**从未落地**（`reconcile_operation(decision="not_applied")`）：
             # 这是“账本确认这里没有效果”，所以按 absent 答 —— 宿主自己的重试路径也是这么判的
             # （agent_tools 会为这种情形重新划一个只属于本次 retry 的 operation id）。
@@ -211,24 +219,25 @@ class HostToolGatewayBackend:
         read is not absence: this raises instead of authorising the call.
         """
 
-        scope = self._ledger_scope(intent)
-        if scope is None:
-            # 这种调用没有账本可问（宿主上下文没带 operation journal）：与本次改动之前一样直接执行。
-            # 不去拦它：没有账本就没什么可重复的已成事实；而恢复路径的保守规则由 `observe` 那一侧
-            # 承担 —— 同一个后端对同一绑定会答 `unavailable`，`review()` 就绝不会把它当成「没发生」。
+        try:
+            lookup = self._lookup_operation(intent)
+        except Exception as exc:
+            raise ContractError(
+                f"{intent.operation_id}: the host ledger could not be read ({type(exc).__name__})"
+            ) from exc
+        if lookup is None:
+            # Intentionally journal-free embedded hosts still execute through
+            # their own gateway. A failed context lookup never reaches here.
             return AdmissionResult(
                 AdmissionDecision.ADMITTED,
                 intent.operation_id,
-                detail="this call has no host operation journal, so there is no ledger to admit against",
+                detail="this call has no host operation journal",
             )
-        journal, _context = scope
-        try:
-            row = journal.get_operation(intent.operation_id)
-        except Exception as exc:  # noqa: BLE001 - "I could not ask" must not become "go ahead"
-            raise ContractError(
-                f"{intent.operation_id}: the host ledger could not be read "
-                f"({type(exc).__name__}: {exc}); refusing to treat an unreadable ledger as absence"
-            ) from exc
+        if lookup.conflict:
+            return AdmissionResult(
+                AdmissionDecision.BINDING_CONFLICT, intent.operation_id, detail=lookup.conflict,
+            )
+        row = lookup.row
         if row is None:
             return AdmissionResult(
                 AdmissionDecision.ADMITTED,
@@ -238,14 +247,7 @@ class HostToolGatewayBackend:
                     "it atomically when the call runs"
                 ),
             )
-        mismatch = self._binding_mismatch(intent, row)
-        if mismatch:
-            return AdmissionResult(
-                AdmissionDecision.BINDING_CONFLICT,
-                intent.operation_id,
-                detail=f"the operation id is bound to a different call ({mismatch})",
-            )
-        if _proven_non_application(row):
+        if operation_effect(row) == "not_applied":
             return AdmissionResult(
                 AdmissionDecision.ADMITTED,
                 intent.operation_id,
@@ -333,34 +335,34 @@ class HostToolGatewayBackend:
 
     # -- internals ------------------------------------------------------
 
-    def _ledger_scope(self, intent: ToolIntent) -> tuple[Any, Any] | None:
-        """The host journal this call would be recorded in, or ``None`` when there is none."""
-
-        try:
-            context = self.context_factory(None, intent)
-        except Exception:  # noqa: BLE001 - a scope that cannot be built is not a ledger
-            return None
+    def _lookup_operation(self, intent: ToolIntent) -> _LedgerLookup | None:
+        """Use the same identity checks for recovery and dispatch, before interpreting any verdict."""
+        context = self.context_factory(None, intent)
         journal = getattr(context, "operation_journal", None)
-        return None if journal is None else (journal, context)
+        if journal is None:
+            return None
+        for owner in (context, journal):
+            if getattr(owner, "project_id", intent.namespace) != intent.namespace:
+                return _LedgerLookup(conflict="host project_id differs from the call namespace")
+        if intent.session_id and getattr(context, "session_id", intent.session_id) != intent.session_id:
+            return _LedgerLookup(conflict="host session_id differs from the call session")
+        row = journal.get_operation(intent.operation_id)
+        if row is None:
+            return _LedgerLookup()
 
-    def _binding_mismatch(self, intent: ToolIntent, row: Mapping[str, Any]) -> str:
-        """Which identity field disagrees, or "" when the row is this very call.
-
-        The host fingerprints the **raw** model arguments (its gateway hashes what the model
-        asked for, not the validated dump with defaults filled in), so the comparison uses the
-        same function rather than the harness-side ``intent.args_hash``.
-        """
-
-        expected_args = _host_args_hash(intent.raw_arguments) if intent.raw_arguments else intent.args_hash
-        for label, actual, wanted in (
-            ("tool_name", str(row.get("tool_name") or ""), intent.tool_name),
-            ("tool_call_id", str(row.get("tool_call_id") or ""), intent.call_id),
-            ("args_hash", str(row.get("args_hash") or ""), expected_args),
-            ("project_id", str(row.get("project_id") or ""), intent.namespace),
+        # Attempts can change on resume. The host turn, call and raw input
+        # (including an empty object) must still identify the original effect.
+        for field, expected in (
+            ("operation_id", intent.operation_id),
+            ("project_id", intent.namespace),
+            ("turn_id", getattr(context, "turn_id", "")),
+            ("tool_name", intent.tool_name),
+            ("tool_call_id", intent.call_id),
+            ("args_hash", _host_args_hash(intent.raw_arguments)),
         ):
-            if actual != wanted:
-                return f"{label}: ledger has {actual!r}, call says {wanted!r}"
-        return ""
+            if str(row.get(field) or "") != expected:
+                return _LedgerLookup(conflict=f"the operation is bound to a different call ({field})")
+        return _LedgerLookup(row=row)
 
     async def execute(
         self,
@@ -480,33 +482,20 @@ def _as_mapping(arguments: Any) -> Mapping[str, Any]:
 # 投影出来的 `Approval` / `ToolReceipt` 只是让 harness 侧的诊断、对账和验收能读懂宿主说了什么，
 # 而不是替它做决定 —— 所以这里没有任何写方法。
 
-#: 宿主编账的状态 → harness 的显式副作用状态。`reconciled` 只有在宿主拿业务证据改写过之后才存在，
-#: 所以它是成功；`outcome_unknown` 保持未知，**不**升级。
+#: 核对状态本身不证明操作成功。只有核对结果能说明写入是否发生。
 OPERATION_EFFECT_STATES: dict[str, EffectState] = {
     "planned": EffectState.QUEUED,
     "running": EffectState.RUNNING,
     "applied": EffectState.SUCCEEDED,
     "failed": EffectState.FAILED,
     "outcome_unknown": EffectState.UNKNOWN,
-    "reconciled": EffectState.SUCCEEDED,
+    "reconciled": EffectState.UNKNOWN,
     "stale": EffectState.CANCELLED,
 }
 
 #: 未结算的宿主状态：账本里有意向、但没有任何回执能证明效果发生与否。
 _OPEN_OPERATION_STATUSES = frozenset({"planned", "running"})
 
-
-def _proven_non_application(row: Mapping[str, Any]) -> bool:
-    """账本用业务证据证明了这一笔从未落地（`reconcile_operation(decision="not_applied")`）。
-
-    这不是“未知”：宿主把核对结论写在了 result 里，所以它可以安全地作为一次新尝试重跑，
-    而不会把已经发生过的效果做两遍（宿主自己在 agent_tools 里就是这么判的）。
-    """
-
-    if str(row.get("status") or "") != "reconciled":
-        return False
-    result = row.get("result")
-    return isinstance(result, Mapping) and str(result.get("reconciled_as") or "") == "not_applied"
 
 #: 宿主交互状态 → harness 批准状态。`stale` 不是「被拒绝」也不是「还开着」：它是被新版本取代，
 #: 所以按过期处理，host 下次必须重新问。
@@ -518,6 +507,19 @@ INTERACTION_APPROVAL_STATES: dict[str, ApprovalStatus] = {
 }
 
 _HARNESS_ONLY_STATUSES = frozenset({"deferred"})
+
+
+def _valid_approval_decision(row: Mapping[str, Any]) -> bool:
+    decision = row.get("decision")
+    return row.get("status") != "resolved" or (
+        isinstance(decision, Mapping) and isinstance(decision.get("approved"), bool)
+    )
+
+
+def _approval_rows(store: Any, turn_id: str) -> Iterator[Mapping[str, Any]]:
+    for row in store.list_interactions(turn_id, include_resolved=True):
+        if row.get("kind") == "approval" and _valid_approval_decision(row):
+            yield row
 
 
 def approval_from_interaction(
@@ -534,13 +536,17 @@ def approval_from_interaction(
     resolved interaction whose decision says ``approved: false`` is a denial, not
     an approval — the harness must not have to guess which one it is.
     """
+    # Standalone callers historically passed an approval without a kind.
+    # The mixed host ledger always requires an explicit kind in _approval_rows.
+    if row.get("kind", "approval") != "approval" or not _valid_approval_decision(row):
+        raise ContractError("expected an approval interaction with a boolean approved decision when resolved")
     status_value = str(row.get("status") or "pending")
     status = INTERACTION_APPROVAL_STATES.get(status_value)
     if status is None:
         raise ContractError(f"unknown host interaction status {status_value!r}")
-    decision = dict(row.get("decision") or {})
-    if status is ApprovalStatus.APPROVED and not bool(decision.get("approved")):
-        status = ApprovalStatus.DENIED
+    decision = row["decision"] if isinstance(row.get("decision"), Mapping) else {}
+    if status is ApprovalStatus.APPROVED:
+        status = ApprovalStatus.APPROVED if decision.get("approved") is True else ApprovalStatus.DENIED
     # 交互行本身不存 args hash（那在 operation 行上）；宿主判定用的是
     # `_tool_args_hash(raw_args)`，所以投影要用**同一个**函数算，否则两侧的指纹对不上，
     # 一次已经批准的调用会被读成「参数变了」。
@@ -576,6 +582,9 @@ def receipt_from_operation(row: Mapping[str, Any]) -> ToolReceipt:
     if state is None:
         raise ContractError(f"unknown host operation status {status_value!r}")
     result = row.get("result")
+    if status_value == "reconciled":
+        verdict = operation_effect(row)
+        state = EffectState.FAILED if verdict == "not_applied" else OPERATION_EFFECT_STATES[verdict]
     if state is EffectState.SUCCEEDED and result is None:
         # The host records the *verdict* on this row and the payload in the tool
         # result message. The projection says where the payload is rather than
@@ -632,7 +641,7 @@ class HostLedgerReader:
     policy_version: str = "host-ledger/1"
 
     def approvals(self, turn_id: str) -> tuple[Approval, ...]:
-        """Every interaction of one turn, newest decision included."""
+        """Only typed approvals, including their latest valid decisions."""
         return tuple(
             approval_from_interaction(
                 row,
@@ -640,7 +649,7 @@ class HostLedgerReader:
                 tool_version=self.tool_version_of(str(row.get("tool_name") or "")),
                 policy_version=self.policy_version,
             )
-            for row in self.store.list_interactions(turn_id, include_resolved=True)
+            for row in _approval_rows(self.store, turn_id)
         )
 
     def pending_approvals(self, turn_id: str) -> tuple[Approval, ...]:
@@ -710,7 +719,7 @@ class AgentStoreApprovalStore:
     policy_version: str = "host-ledger/1"
 
     async def get(self, key: str) -> Approval | None:
-        for row in self.store.list_interactions(self.turn_id, include_resolved=True):
+        for row in _approval_rows(self.store, self.turn_id):
             approval = self._project(row)
             if approval.binding.key() == key:
                 return approval
@@ -731,12 +740,11 @@ class AgentStoreApprovalStore:
     async def decide(
         self, key: str, status: ApprovalStatus, decided_by: str, note: str = ""
     ) -> Approval:
-        if status not in {ApprovalStatus.APPROVED, ApprovalStatus.DENIED}:
+        if status is not ApprovalStatus.APPROVED and status is not ApprovalStatus.DENIED:
             raise ContractError(
-                f"only an author decision (approved/denied) can be recorded here; got {status.value}. "
-                "expiry is the host's own scheduled transition"
+                "only an author decision (approved/denied) can be recorded here"
             )
-        for row in self.store.list_interactions(self.turn_id, include_resolved=True):
+        for row in _approval_rows(self.store, self.turn_id):
             approval = self._project(row)
             if approval.binding.key() != key:
                 continue
@@ -756,10 +764,7 @@ class AgentStoreApprovalStore:
         raise ContractError(f"{key}: no host interaction matches this approval")
 
     def all(self) -> tuple[Approval, ...]:
-        return tuple(
-            self._project(row)
-            for row in self.store.list_interactions(self.turn_id, include_resolved=True)
-        )
+        return tuple(self._project(row) for row in _approval_rows(self.store, self.turn_id))
 
     def _project(self, row: Mapping[str, Any]) -> Approval:
         return approval_from_interaction(

@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from yanxu_harness.goals import GoalRecord, GoalSnapshot, GoalService, SqliteGoalStore
 
 from .agent_goal_evidence import GoalEvidenceStore
 from .bootstrap.runtime import current_runtime
+
+_SERVICE_LOCK = Lock()
 
 
 def goal_store_path(runtime: Any) -> Path:
@@ -18,22 +23,48 @@ def goal_store_path(runtime: Any) -> Path:
 
 def goal_evidence_for_runtime(runtime: Any | None = None) -> GoalEvidenceStore:
     runtime = runtime or current_runtime()
-    store = getattr(runtime, "goal_evidence", None)
-    if store is None:
-        notes_dir = Path(str((runtime.config.get("storage") or {}).get("notes_dir") or "data"))
-        store = GoalEvidenceStore(notes_dir / ".storyide" / "goal_evidence.sqlite3")
-        runtime.goal_evidence = store
-    return store
+    path = goal_store_path(runtime).with_name("goal_evidence.sqlite3").expanduser().resolve()
+    with _SERVICE_LOCK:
+        store = getattr(runtime, "goal_evidence", None)
+        if store is None or getattr(store, "path", path) != path:
+            store = GoalEvidenceStore(path)
+            runtime.goal_evidence = store
+        return store
 
 
 def goal_service_for_runtime(runtime: Any | None = None) -> GoalService:
     runtime = runtime or current_runtime()
-    service = getattr(runtime, "goal_service", None)
-    if service is None:
-        store = SqliteGoalStore(goal_store_path(runtime))
-        service = GoalService(store)
-        runtime.goal_service = service
-    return service
+    return _runtime_service(runtime, goal_store_path(runtime).expanduser().resolve())
+
+
+def _runtime_service(runtime: Any, path: Path) -> GoalService:
+    # Keep the cached service and its vault identity together across worker threads.
+    with _SERVICE_LOCK:
+        service = getattr(runtime, "goal_service", None)
+        if service is None or getattr(runtime, "goal_service_path", path) != path:
+            service = GoalService(SqliteGoalStore(path))
+            runtime.goal_service = service
+            runtime.goal_service_path = path
+        return service
+
+
+@contextmanager
+def goal_service_for_store(store: Any | None) -> Iterator[GoalService]:
+    """Use the tool's vault even when the worker has another app runtime bound."""
+    if store is None:  # Compatibility for callers injecting just an app runtime.
+        yield goal_service_for_runtime()
+        return
+    path = (Path(store.state_dir) / "goals.sqlite3").resolve()
+    try:
+        runtime = current_runtime()
+    except RuntimeError:  # A standalone agent may have no ASGI app.
+        runtime = None
+    if runtime is not None and goal_store_path(runtime).expanduser().resolve() == path:
+        yield _runtime_service(runtime, path)
+        return
+    # A detached call must neither open nor replace the other runtime's store.
+    with closing(SqliteGoalStore(path)) as local_store:
+        yield GoalService(local_store)
 
 
 def goal_payload(record: GoalRecord) -> dict[str, Any]:

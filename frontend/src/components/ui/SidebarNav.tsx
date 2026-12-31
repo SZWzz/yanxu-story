@@ -4,6 +4,7 @@ import {
   BookStack,
   Compass,
   Delivery,
+  GitBranch,
   GitCommit,
   GraphUp,
   Group,
@@ -40,11 +41,12 @@ import type { WorkspaceSection } from '../../domain/workspace';
  * 三条不动的纪律（F01–F07 已经量过，重排不许弄丢）：
  *   - 折叠态里隐形的内容必须一起退出 Tab 序列（`inert`），否则键盘作者会走进一条看不见字的 36px 窄栏；
  *   - 失败的列表读作“读不到”，不读作“没有任务”；
- *   - 任务行上的标记来自服务端四种真状态，旧失败不一直挂红。
+ *   - 任务行上的标记来自服务端状态，旧失败不一直挂红。
  */
 
-/** 四种真状态各说各的话：一句"待处理"把"等你点一下"和"服务端没确认"混成了同一格。 */
+/** 区分等待作者、队列等待、实际执行与不同的异常状态。 */
 const ATTENTION_LABEL: Record<SessionAttention, string> = {
+  queued: '排队中',
   waiting: '等你的确认',
   running: '正在执行',
   unknown: '结果未确认',
@@ -54,6 +56,7 @@ const ATTENTION_LABEL: Record<SessionAttention, string> = {
 /** 任务行里的状态**只用圆点承担颜色**（规范 §1.5）：文字一律 ink-3，
  * 颜色是线索不是正文。 */
 const ATTENTION_DOT: Record<SessionAttention, string> = {
+  queued: 'bg-ink-3',
   waiting: 'bg-orange',
   running: 'bg-ink-3',
   unknown: 'bg-orange',
@@ -279,6 +282,7 @@ export function SidebarNav({
             <CollapsedAction icon={<Group className="size-[18px]" aria-hidden />} label="推演剧场" active={workspaceNavVisible && workspaceSection === 'stage'} onClick={() => onWorkspaceSelect('stage')} />
             <CollapsedAction icon={<GraphUp className="size-[18px]" aria-hidden />} label="图谱" active={workspaceNavVisible && workspaceSection === 'graph'} onClick={() => onWorkspaceSelect('graph')} />
             <CollapsedAction icon={<Compass className="size-[18px]" aria-hidden />} label="蓝图" active={workspaceNavVisible && workspaceSection === 'blueprint'} onClick={() => onWorkspaceSelect('blueprint')} />
+            <CollapsedAction icon={<GitBranch className="size-[18px]" aria-hidden />} label="剧情图" active={workspaceNavVisible && workspaceSection === 'plot'} onClick={() => onWorkspaceSelect('plot')} />
             <CollapsedAction icon={<Delivery className="size-[18px]" aria-hidden />} label="交付" active={workspaceNavVisible && workspaceSection === 'delivery'} onClick={() => onWorkspaceSelect('delivery')} />
             {pluginPages.slice(0, 3).map((page) => (
               <CollapsedAction
@@ -629,6 +633,12 @@ export function SidebarNav({
             active={workspaceNavVisible && workspaceSection === 'blueprint'}
             badgeDot={hasDirtyNarrativeDraft}
             onClick={() => onWorkspaceSelect('blueprint')}
+          />
+          <NavItem
+            icon={<GitBranch className="size-[18px] shrink-0" aria-hidden />}
+            label="剧情图"
+            active={workspaceNavVisible && workspaceSection === 'plot'}
+            onClick={() => onWorkspaceSelect('plot')}
           />
           <NavItem
             icon={<Delivery className="size-[18px] shrink-0" aria-hidden />}

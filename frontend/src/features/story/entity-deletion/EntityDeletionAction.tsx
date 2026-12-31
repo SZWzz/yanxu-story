@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../../lib/authorLabels';
 import { useEffect, useRef, useState } from 'react';
 import { AlertDialog } from '@heroui/react';
 
@@ -63,7 +64,7 @@ export function EntityDeletionDialog({ projectId, entity, onEntityReloaded, onDe
     } else if (result.kind === 'unauthorized') {
       setNotice({ tone: 'error', text: '登录状态已失效，无法核对资料。' });
     } else {
-      setNotice({ tone: 'error', text: `资料仍待核对：${result.detail}` });
+      setNotice({ tone: 'error', text: `资料仍待核对：${authorErrorDetail(result.detail)}` });
     }
   };
 
@@ -90,7 +91,7 @@ export function EntityDeletionDialog({ projectId, entity, onEntityReloaded, onDe
       setNeedsReconciliation(true);
       setNotice({
         tone: 'error',
-        text: '服务器没有明确返回删除结果。为避免重复操作，请先重新读取核对。',
+        text: '删除结果待确认。请先刷新列表，避免重复删除。',
       });
       return;
     }
@@ -104,10 +105,10 @@ export function EntityDeletionDialog({ projectId, entity, onEntityReloaded, onDe
       return;
     }
     if (result.kind === 'refused') {
-      setNotice({ tone: 'error', text: `服务器拒绝删除：${result.message}` });
+      setNotice({ tone: 'error', text: `无法删除：${result.message}` });
       return;
     }
-    setNotice({ tone: 'error', text: `删除资料失败：${result.detail}` });
+    setNotice({ tone: 'error', text: `删除资料失败：${authorErrorDetail(result.detail)}` });
   };
 
   return (

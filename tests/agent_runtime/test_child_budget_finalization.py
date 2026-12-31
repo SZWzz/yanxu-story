@@ -20,6 +20,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from backend.agent_child_runner import ReadonlyChildRunner
 from backend.agent_store import AgentStore
 from backend.agent_core.types import StopReason
@@ -198,6 +200,7 @@ def test_the_last_granted_request_is_a_finalization_turn_with_tightened_tools(tm
     assert payload["budget"]["charged"] == 3.0 and payload["budget"]["remaining"] == 0.0, payload["budget"]
     # 收尾请求里模型又要探索：这是被明确拒绝的探索，要留证据，且不因此多发一次。
     assert payload["budget_violations"], "收尾时的新探索没有被记下来"
+    assert any("整理最终结论时不能再使用工具" in item for item in payload["unverified"])
     assert journal.child_charged_requests(str(payload["source"]["child_run_id"])) == 3.0
 
 
@@ -324,13 +327,14 @@ def test_a_context_overflow_retry_passes_the_same_budget_gate(tmp_path):
     assert len(retried) == 2, "闸门只该被问两次（首次 + 重发前）"
 
 
-def test_a_provider_failure_is_not_reported_as_a_budget_stop(tmp_path):
+@pytest.mark.parametrize("budget", [1, 3])
+def test_a_provider_failure_is_not_reported_as_a_budget_stop(tmp_path, budget):
     """RB-AC13：Provider 故障、取消与额度耗尽各自保留，不混成一种。"""
 
     _story, journal, _turn, context = _setup(tmp_path)
     stream = core_script(error="provider_unavailable: 上游连接失败")
     runner = _runner(journal, context, stream)
-    payload = _run(runner.delegate(_request()))
+    payload = _run(runner.delegate(_request(budget=budget)))
 
     assert payload["status"] == "failed", payload
     assert payload["completion"] == "none", payload

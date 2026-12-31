@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 
+import { documentWriteBlockers } from '../domain/documentWriteBlockers';
+import { authorErrorDetail } from '../lib/authorLabels';
 import {
   applyArtifact,
   fetchArtifact,
@@ -10,6 +12,8 @@ import {
   type ArtifactPlacement,
 } from '../services/agent';
 import { newOperationId, readDocument } from '../services/documents';
+import { chapterWritten, writtenChapterId } from './chapterWrite';
+import { notifyChapterWorkflow } from './chapterWorkflowChanges';
 
 /**
  * The reviewable objects a session produced (T15) and the one way they reach a file
@@ -59,7 +63,14 @@ export type CompareOutcome = TargetOutcome | 'refused' | 'not-found' | 'precondi
 
 /** The write the server would perform, or the refusal it would answer with. */
 export type PreviewEntry =
-  | { kind: 'ready'; placement: ArtifactPlacement; writtenText: string; targetVersion: string }
+  | {
+      kind: 'ready';
+      placement: ArtifactPlacement;
+      writtenText: string;
+      targetVersion: string;
+      replacementHash?: string;
+      reviewContent?: string;
+    }
   | { kind: 'refused'; status: string; detail: string };
 
 export const PLACEMENT_LABEL: Record<ArtifactPlacement, string> = {
@@ -75,6 +86,13 @@ export interface TargetRead {
   path: string;
   content: string;
   fingerprint: string;
+}
+
+interface DraftReview {
+  version: number;
+  editedText?: string;
+  savedCandidate?: string;
+  appliedCandidate?: string;
 }
 
 export interface ArtifactsState {
@@ -95,12 +113,15 @@ export interface ArtifactsState {
   loadingMore: boolean;
   /** Bodies are fetched one at a time: a list is not a way to move every answer. */
   bodies: Record<string, AgentArtifactRow>;
+  /** Session-local edits and candidate links survive closing the comparison tab. */
+  reviews: Record<string, DraftReview>;
+  updateReview: (row: AgentArtifactRow, patch: Partial<Omit<DraftReview, 'version'>>) => void;
   loadingBody: string | null;
   revising: string | null;
   /** Target reads, keyed by artifact. A card with no read has nothing to compare or apply. */
   targets: Record<string, TargetRead>;
   loadingTarget: string | null;
-  /** The server-computed write per artifact; absent until the author opens 对比. */
+  /** The server-computed write per artifact, valid only for the reviewed revision and target. */
   previews: Record<string, PreviewEntry>;
   previewing: string | null;
   applying: string | null;
@@ -112,7 +133,7 @@ export interface ArtifactsState {
   openBody: (projectId: string, sessionId: string, artifactId: string) => Promise<void>;
   recordRecoveryContinuation: (artifact: AgentArtifactRow) => void;
   readTarget: (projectId: string, sessionId: string, artifactId: string) => Promise<TargetOutcome>;
-  compare: (projectId: string, sessionId: string, artifactId: string) => Promise<CompareOutcome>;
+  compare: (projectId: string, sessionId: string, artifactId: string, options?: { refresh?: boolean }) => Promise<CompareOutcome>;
   revise: (
     projectId: string,
     sessionId: string,
@@ -123,10 +144,10 @@ export interface ArtifactsState {
     projectId: string,
     sessionId: string,
     artifactId: string,
-    args: { artifactVersion: number; targetVersion?: string | null },
+    args: { artifactVersion: number; targetVersion?: string | null; replacementHash?: string },
   ) => Promise<ApplyOutcome>;
   /** Called for each durable `artifact_*` frame the open session receives. */
-  noteArtifactEvent: (sessionId: string, type: string) => void;
+  noteArtifactEvent: (sessionId: string, type: string, artifactId?: string) => void;
   forgetProject: (projectId: string) => void;
   reset: () => void;
 }
@@ -143,6 +164,7 @@ const base = {
   loadingMore: false,
   notice: null as string | null,
   bodies: {} as Record<string, AgentArtifactRow>,
+  reviews: {} as Record<string, DraftReview>,
   loadingBody: null,
   revising: null,
   targets: {} as Record<string, TargetRead>,
@@ -165,11 +187,11 @@ const REFUSALS: Partial<Record<ApplyOutcome, string>> = {
   'already-applied': '这份成果已经应用过了；要再写一次，先精修出一个新版本。',
   'not-staged': '这份成果已经不在待审阅状态，不能应用。',
   'stale-version': '成果已经修订过，你审阅的那一版作废了。',
-  incomplete: '未完成的流式内容不能应用。',
-  'awaiting-target': '这份成果还没有绑定目标文档，先修订并选定要写入的文档。',
-  integrity: '成果正文与记录的指纹不符，已拒绝写入。',
+  incomplete: '内容还没生成完，暂时无法应用。',
+  'awaiting-target': '请先修订这份内容，并选择要保存到哪篇文稿。',
+  integrity: '这份内容与审阅时不同，未修改文稿。请重新核对。',
   'target-missing': '目标文档不在了，成果保持待审阅。',
-  'bad-placement': '这份成果认不出可写入的落点（没有引用区间，或落点不是被引用的那一版），已拒绝写入。',
+  'bad-placement': '找不到原先引用的段落，未修改文稿。请核对文稿版本和引用位置。',
 };
 
 export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
@@ -178,12 +200,40 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
     return state.projectId === projectId && state.sessionId === sessionId;
   };
 
-  const putRow = (artifact: AgentArtifactRow) =>
-    set((state) => ({
-      rows: state.rows.some((row) => row.artifact_id === artifact.artifact_id)
-        ? state.rows.map((row) => (row.artifact_id === artifact.artifact_id ? artifact : row))
-        : [...state.rows, artifact],
-    }));
+  // The POST, the durable stream and a manual recheck can arrive in any order.
+  // Only the originating session owns the card. The chapter belongs to the project.
+  function acceptApplied(projectId: string, sessionId: string, id: string, artifact: AgentArtifactRow) {
+    const state = get();
+    if ((state.projectId !== null && state.projectId !== projectId) || artifact.project_id !== projectId ||
+        artifact.session_id !== sessionId || artifact.artifact_id !== id || artifact.status !== 'applied') return false;
+    const visible = mine(projectId, sessionId) || state.projectId === null;
+    const row = visible && state.rows.find(item => item.artifact_id === id);
+    if (row && row.status === 'applied') return true;
+    if (visible) {
+      set({
+        rows: row ? state.rows.map(item => item === row ? artifact : item) : [...state.rows, artifact],
+        bodies: without(state.bodies, id),
+        previews: without(state.previews, id),
+        pendingApply: without(state.pendingApply, id),
+        applying: state.applying === id ? null : state.applying,
+        previewing: state.previewing === id ? null : state.previewing,
+        loadingTarget: state.loadingTarget === id ? null : state.loadingTarget,
+        notice: state.pendingApply[id] ? null : state.notice,
+      });
+    }
+    const chapterId = writtenChapterId(artifact);
+    if (chapterId) chapterWritten(projectId, chapterId,
+      artifact.applied_result?.path ?? (visible ? state.targets[id]?.path : undefined),
+      artifact.applied_result?.document_id ?? artifact.target_document_id);
+    return true;
+  }
+
+  async function recheckApplied(projectId: string, sessionId: string, id: string) {
+    if (get().rows.some(row => row.artifact_id === id && row.status === 'applied')) return true;
+    const result = await fetchArtifact(projectId, sessionId, id);
+    return get().projectId === projectId && result.kind === 'ok' &&
+      acceptApplied(projectId, sessionId, id, result.artifact);
+  }
 
   async function fetchInto(projectId: string, sessionId: string, cursor?: string | null) {
 
@@ -200,10 +250,13 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
       set({ status: 'failed', detail: result.detail });
       return result;
     }
+    // A live receipt may have beaten this page. Applied rows are terminal.
+    const applied = new Map(get().rows.filter(row => row.status === 'applied').map(row => [row.artifact_id, row]));
+    const page = result.artifacts.map(row => applied.get(row.artifact_id) ?? row);
     set((state) => ({
       status: 'ready',
       detail: '',
-      rows: cursor ? [...state.rows, ...result.artifacts] : result.artifacts,
+      rows: cursor ? [...state.rows, ...page.filter(row => !applied.has(row.artifact_id))] : page,
       nextCursor: result.nextCursor,
       hasMore: result.hasMore,
       loadingMore: false,
@@ -213,6 +266,15 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
 
   return {
     ...base,
+
+    updateReview: (row, patch) => {
+      const { artifact_id: id, artifact_version: version } = row;
+      if (!mine(row.project_id, row.session_id) ||
+          !get().rows.some(item => item.artifact_id === id && item.artifact_version === version)) return;
+      const { reviews } = get();
+      const prior = reviews[id]?.version === version ? reviews[id] : undefined;
+      set({ reviews: { ...reviews, [id]: { ...prior, ...patch, version } } });
+    },
 
     reset: () => set((state) => ({ ...base, generation: state.generation + 1 })),
 
@@ -234,6 +296,7 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
         generation: current.generation + 1,
         status: 'loading',
         notice: sameView ? current.notice : null,
+        reviews: sameView ? current.reviews : {},
       }));
       await fetchInto(projectId, sessionId);
     },
@@ -253,7 +316,7 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
       if (get().generation !== generation || !mine(projectId, sessionId)) return;
       set({ loadingBody: null });
       if (result.kind === 'ok') set((state) => ({ bodies: { ...state.bodies, [artifactId]: result.artifact } }));
-      else set({ detail: result.kind === 'failed' ? result.detail : result.kind });
+      else set({ detail: result.kind === 'failed' ? authorErrorDetail(result.detail) : result.kind });
     },
 
     recordRecoveryContinuation: (artifact) => set((state) => {
@@ -269,6 +332,7 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
     }),
 
     readTarget: async (projectId, sessionId, artifactId) => {
+      if (!mine(projectId, sessionId)) return 'failed';
       const known = get().targets[artifactId];
       if (known) return 'ok';
       const row = get().rows.find((item) => item.artifact_id === artifactId);
@@ -279,14 +343,14 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
       const generation = get().generation;
       set({ loadingTarget: artifactId });
       const result = await readDocument(projectId, row.target_document_id);
-      if (get().generation !== generation || !mine(projectId, sessionId)) return 'failed';
-      set({ loadingTarget: null });
+      if (get().generation !== generation || !get().rows.includes(row)) return 'failed';
+      if (get().loadingTarget === artifactId) set({ loadingTarget: null });
       if (result.kind !== 'ok') {
         set({
           notice:
             result.kind === 'unauthorized'
               ? '登录状态已失效，请重新登录后再读取目标文档。'
-              : `读不到目标文档：${result.detail}`,
+              : `读不到目标文档：${authorErrorDetail(result.detail)}`,
         });
         return result.kind === 'unauthorized' ? 'unauthorized' : 'failed';
       }
@@ -312,22 +376,32 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
       return 'ok';
     },
 
-    compare: async (projectId, sessionId, artifactId) => {
+    compare: async (projectId, sessionId, artifactId, options) => {
+      if (!mine(projectId, sessionId)) return 'failed';
+      if (options?.refresh) {
+        set(state => ({
+          targets: without(state.targets, artifactId),
+          previews: without(state.previews, artifactId),
+        }));
+      }
+      const { generation, rows } = get();
+      const row = rows.find((item) => item.artifact_id === artifactId);
       const read = await get().readTarget(projectId, sessionId, artifactId);
       if (read !== 'ok') return read;
-      const row = get().rows.find((item) => item.artifact_id === artifactId);
       const target = get().targets[artifactId];
-      if (!row || !target) return 'failed';
-      const generation = get().generation;
+      // Revising replaces the immutable row even if the session stays open.
+      if (!row || !target || get().generation !== generation || !get().rows.includes(row)) return 'failed';
       set({ previewing: artifactId });
       const result = await previewArtifactApply(projectId, sessionId, artifactId, {
         artifactVersion: row.artifact_version,
         targetVersion: target.fingerprint,
       });
-      if (get().generation !== generation) return 'failed';
-      set({ previewing: null });
+      if (get().generation !== generation || !get().rows.includes(row) || get().targets[artifactId] !== target) {
+        return 'failed';
+      }
+      if (get().previewing === artifactId) set({ previewing: null });
       if (result.kind === 'failed' || result.kind === 'unauthorized') {
-        set({ detail: result.kind === 'failed' ? result.detail : '' });
+        set({ detail: result.kind === 'failed' ? authorErrorDetail(result.detail) : '' });
         return result.kind;
       }
       if (result.kind === 'not-found' || result.kind === 'precondition-required') return result.kind;
@@ -340,10 +414,16 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
               placement: result.placement,
               writtenText: result.writtenText,
               targetVersion: result.targetVersion,
+              ...(result.replacementHash ? { replacementHash: result.replacementHash } : {}),
+              ...(result.reviewContent !== undefined ? { reviewContent: result.reviewContent } : {}),
             },
           },
         }));
         return 'ok';
+      }
+      if (result.status === 'already_applied') {
+        if (await recheckApplied(projectId, sessionId, artifactId)) return 'refused';
+        if (get().generation !== generation || !get().rows.includes(row)) return 'failed';
       }
       set((state) => ({
         previews: { ...state.previews, [artifactId]: { kind: 'refused', status: result.status, detail: result.detail } },
@@ -353,6 +433,13 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
 
     revise: async (projectId, sessionId, artifactId, patch) => {
       const result = await reviseArtifact(projectId, sessionId, artifactId, patch);
+      if (result.kind === 'ok') {
+        const row = result.artifact;
+        if (row.project_id === projectId && row.session_id === sessionId && row.artifact_id === artifactId &&
+            row.status === 'discarded' && row.target_chapter_id && row.source_manifest.plot_confirmation_id) {
+          notifyChapterWorkflow(projectId, 'narrative', row.target_chapter_id);
+        }
+      }
       set({ revising: null });
       if (!mine(projectId, sessionId)) return 'failed';
       if (result.kind === 'ok') {
@@ -360,7 +447,10 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
           rows: state.rows.map((row) => (row.artifact_id === artifactId ? result.artifact : row)),
           bodies: { ...state.bodies, [artifactId]: result.artifact },
           // A new version is a different write: the server has to compute it again.
+          targets: without(state.targets, artifactId),
           previews: without(state.previews, artifactId),
+          loadingTarget: state.loadingTarget === artifactId ? null : state.loadingTarget,
+          previewing: state.previewing === artifactId ? null : state.previewing,
           notice: null,
         }));
         return 'ok';
@@ -377,17 +467,24 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
         return 'not-editable';
       }
       if (result.kind === 'invalid') {
-        set({ notice: result.message || result.code });
+        const unchanged = result.code === 'nothing_to_change' || result.message === 'nothing to change';
+        set({ notice: unchanged ? '没有改动，无需保存。' : result.message || result.code });
         return 'invalid';
       }
       if (result.kind === 'precondition-required') return 'precondition-required';
       if (result.kind === 'not-found') return 'not-found';
       if (result.kind === 'unauthorized') return 'unauthorized';
-      set({ detail: result.detail });
+      set({ detail: authorErrorDetail(result.detail) });
       return 'failed';
     },
 
     apply: async (projectId, sessionId, artifactId, args) => {
+      if (get().projectId !== null && !mine(projectId, sessionId)) return 'failed';
+      const blocked = documentWriteBlockers(get().targets[artifactId]?.path, '这份草稿');
+      if (blocked) {
+        set({ notice: blocked });
+        return 'failed';
+      }
       const held = get().pendingApply[artifactId];
       const requestId = held ?? newOperationId();
       // An answer for a view nobody is looking at must not be written into it, but the
@@ -399,11 +496,17 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
         artifactVersion: args.artifactVersion,
         requestId,
         targetVersion: args.targetVersion ?? null,
+        ...(args.replacementHash ? { replacementHash: args.replacementHash } : {}),
       });
       if (get().generation !== generation) {
-        set({ applying: null });
+        if (get().projectId === projectId && result.kind === 'ok' && result.artifact &&
+            (result.status === 'applied' || result.status === 'already_applied')) {
+          acceptApplied(projectId, sessionId, artifactId, result.artifact);
+        }
         return 'failed';
       }
+      if (!get().pendingApply[artifactId] && get().rows.some(row =>
+        row.artifact_id === artifactId && row.status === 'applied')) return 'already-applied';
       const finish = (patch: Partial<ArtifactsState>, outcome: ApplyOutcome) => {
         set({ applying: null, ...patch });
         return outcome;
@@ -420,32 +523,37 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
           {
             notice:
               result.kind === 'unauthorized'
-                ? '登录状态已失效，这次应用没有被送达，成果仍是待审阅。'
-                : '这次应用没有送达，成果仍是待审阅。再点一次会用同一个请求号，不会多写一遍。',
+                ? '登录状态已失效，请重新登录后核对文稿。'
+                : '暂时无法确认修改是否已保存。请先核对文稿，再决定是否重试。',
           },
           result.kind,
         );
       }
       if (result.kind !== 'ok') {
-        return finish({ notice: `这次应用没有被受理（${result.kind}）。` }, result.kind);
+        return finish({ notice: '未能应用这次修改，请核对文稿和待审内容。' }, result.kind);
       }
 
       const outcome = result.status.replace(/_/g, '-') as ApplyOutcome;
-      if (outcome === 'applied') {
-        if (result.artifact) putRow(result.artifact);
+      if (outcome === 'applied' || outcome === 'already-applied') {
+        const row = get().rows.find(item => item.artifact_id === artifactId);
+        const applied = result.artifact ?? (row && { ...row, status: 'applied' as const,
+          applied_operation_id: result.operationId ?? null });
+        if (!applied || !acceptApplied(projectId, sessionId, artifactId, applied)) {
+          return finish({ notice: '未能核对写入回执，请重新核对文稿。' }, 'outcome-unknown');
+        }
         return finish(
           {
-            notice: result.replayed ? '这一笔已经写过，服务器按同一个请求号回放，没有第二次写入。' : null,
+            notice: result.replayed ? '这次修改之前已保存，没有重复写入。' : null,
             pendingApply: spent(),
             previews: without(get().previews, artifactId),
           },
-          'applied',
+          outcome,
         );
       }
       if (outcome === 'outcome-unknown') {
         return finish(
           {
-            notice: `这一笔写入的结果未确认（${result.detail || 'journal still running'}）。成果保持待审阅，重试会用同一个请求号。`,
+            notice: `还不能确定修改是否已保存（${authorErrorDetail(result.detail)}）。这份内容仍待审阅。请先核对文稿，再决定是否重试。`,
           },
           outcome,
         );
@@ -471,11 +579,15 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
       return finish({ notice: REFUSALS[outcome] || result.detail || null, pendingApply: spent() }, outcome);
     },
 
-    noteArtifactEvent: (sessionId, type) => {
+    noteArtifactEvent: (sessionId, type, artifactId) => {
       const state = get();
-      if (state.sessionId !== sessionId) return;
+      if (state.sessionId !== sessionId || !state.projectId) return;
+      if (type === 'artifact_applied' && artifactId) {
+        void recheckApplied(state.projectId, sessionId, artifactId);
+        return;
+      }
       if (type !== 'artifact_staged' && type !== 'artifact_revised' && type !== 'recovery_candidate_continued') return;
-      void get().load(state.projectId as string, sessionId);
+      void get().load(state.projectId, sessionId);
     },
   };
 });

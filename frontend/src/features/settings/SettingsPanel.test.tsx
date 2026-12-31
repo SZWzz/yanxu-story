@@ -118,6 +118,37 @@ beforeEach(() => {
 });
 
 describe('settings panel', () => {
+  it('does not replace a CommandCode model typed while its catalog was loading', async () => {
+    vi.mocked(fetchModelSettings).mockResolvedValueOnce({
+      kind: 'ok', settings: { ...settings, provider: 'command-code' },
+    });
+    let finish!: (result: Awaited<ReturnType<typeof fetchProviderModels>>) => void;
+    vi.mocked(fetchProviderModels).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={vi.fn()} />);
+    await waitFor(() => expect(fetchProviderModels).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('模型'), { target: { value: 'my-model' } });
+    finish({
+      kind: 'ok',
+      catalog: { status: 'succeeded', provider: 'command-code', models: ['default'], source: 'remote', metadataSource: '' },
+    });
+    expect((await screen.findByRole('combobox') as HTMLInputElement).value).toBe('my-model');
+  });
+
+  it('reads the latest model when a delayed catalog request starts without refetching per edit', async () => {
+    render(<SettingsPanel setupOnly projectId="alpha" onClose={vi.fn()} />);
+    await screen.findByRole('combobox');
+    vi.mocked(fetchProviderModels).mockClear();
+    fireEvent.change(screen.getByLabelText(/API 密钥/), { target: { value: 'draft-key' } });
+    fireEvent.change(screen.getByLabelText('模型'), { target: { value: 'next-model' } });
+    await waitFor(() => expect(fetchProviderModels).toHaveBeenCalledTimes(1));
+    expect(fetchProviderModels).toHaveBeenCalledWith('alpha', expect.objectContaining({
+      apiKey: 'draft-key', model: 'next-model',
+    }));
+    const model = await screen.findByRole('combobox');
+    fireEvent.change(model, { target: { value: 'another-model' } });
+    expect(screen.getByRole('combobox')).toBe(model);
+  });
+
   it('推理选项显示中文，协议值保持原样', async () => {
     render(<SettingsPanel setupOnly projectId="alpha" onClose={vi.fn()} />);
     const effort = await screen.findByRole('button', { name: /推理强度/ });
@@ -167,17 +198,32 @@ describe('settings panel', () => {
     });
     await waitFor(() => expect(model).toHaveProperty('value', 'draft-model'));
   });
+  it('preserves a window override draft across unrelated settings refreshes until discarded', async () => {
+    const props = { setupOnly: true, projectId: 'alpha', onClose: vi.fn() };
+    const { rerender } = render(<SettingsPanel {...props} discardToken={0} />);
+    await screen.findByRole('combobox');
+    fireEvent.click(screen.getByText('高级连接设置').closest('summary')!);
+    const input = screen.getByLabelText('模型上下文窗口') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '32768' } });
+    act(() => {
+      useSettingsStore.setState({ settings: { ...settings, timeoutSeconds: 45 }, status: 'ready' });
+    });
+    expect(input.value).toBe('32768');
+    rerender(<SettingsPanel {...props} discardToken={1} />);
+    expect(input.value).toBe('');
+  });
+
   it('keeps technical connection overrides folded without discarding their draft', async () => {
     render(<SettingsPanel setupOnly projectId="alpha" onClose={() => {}} />);
     await screen.findByRole('textbox', { name: /模型/ });
-    const disclosure = screen.getByText('高级连接参数').closest('details')!;
+    const disclosure = screen.getByText('高级连接设置').closest('details')!;
     expect(disclosure.open).toBe(false);
-    fireEvent.click(screen.getByText('高级连接参数').closest('summary')!);
+    fireEvent.click(screen.getByText('高级连接设置').closest('summary')!);
     const input = screen.getByRole('textbox', { name: /服务地址/ });
     fireEvent.change(input, { target: { value: 'https://draft.example/v1' } });
-    fireEvent.click(screen.getByText('高级连接参数').closest('summary')!);
+    fireEvent.click(screen.getByText('高级连接设置').closest('summary')!);
     expect(disclosure.open).toBe(false);
-    fireEvent.click(screen.getByText('高级连接参数').closest('summary')!);
+    fireEvent.click(screen.getByText('高级连接设置').closest('summary')!);
     expect(screen.getByRole('textbox', { name: /服务地址/ })).toHaveProperty('value', 'https://draft.example/v1');
     expect(saveModelSettings).not.toHaveBeenCalled();
   });
@@ -207,7 +253,7 @@ describe('settings panel', () => {
 
   it('嵌入完整设置页时只保留外层返回入口', async () => {
     render(<SettingsPanel projectId="alpha" onClose={() => {}} embedded />);
-    await screen.findByRole('heading', { name: '模型供应商', level: 2 });
+    await screen.findByRole('heading', { name: '模型服务', level: 2 });
     expect(screen.queryByRole('button', { name: /^关闭$/ })).toBeNull();
   });
 
@@ -230,20 +276,20 @@ describe('settings panel', () => {
     });
 
     render(<SettingsPanel projectId="alpha" onClose={() => {}} embedded />);
-    expect(await screen.findByRole('heading', { name: '快速子代理模型（可选）' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: '协作助手的快速模型（可选）' })).toBeTruthy();
 
-    const providerSelect = screen.getByLabelText('快速子代理供应商') as HTMLSelectElement;
+    const providerSelect = screen.getByLabelText('协作助手的快速模型服务') as HTMLSelectElement;
     expect(providerSelect.value).toBe('');
     expect(within(providerSelect).getByRole('option', { name: '跟随主模型（仅关闭深度推理）' })).toBeTruthy();
     await waitFor(() =>
       expect(within(providerSelect).getByRole('option', { name: /DeepSeek（deepseek）/ })).toBeTruthy(),
     );
 
-    const modelInput = screen.getByLabelText('快速子代理模型名称') as HTMLInputElement;
+    const modelInput = screen.getByLabelText('协作助手的快速模型名称') as HTMLInputElement;
     fireEvent.change(providerSelect, { target: { value: 'deepseek' } });
     fireEvent.change(modelInput, { target: { value: 'deepseek-chat' } });
 
-    const saveBtn = screen.getByRole('button', { name: '保存快速子代理设置' });
+    const saveBtn = screen.getByRole('button', { name: '保存协作助手的快速模型设置' });
     fireEvent.click(saveBtn);
 
     await waitFor(() => expect(saveModelSettings).toHaveBeenCalledWith('alpha', {
@@ -568,6 +614,7 @@ describe('settings panel', () => {
     fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
     await waitFor(() => expect(screen.getByTestId('connection-verdict').textContent).toContain('连不上'));
     expect(screen.getByTestId('connection-verdict').textContent).toContain('provider_unavailable');
+    expect(screen.getByText(/provider_unavailable/).closest('details')?.open).toBe(false);
   });
 
   it('names a simulated answer as simulated, and a real one as the provider it is', async () => {

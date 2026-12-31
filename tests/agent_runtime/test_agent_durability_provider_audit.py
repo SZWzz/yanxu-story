@@ -330,10 +330,6 @@ def test_core_harness_resume_mounts_output_continuation_follow_ups(tmp_path):
     async def scenario():
         from backend.agent_runtime.checkpoint import checkpoint_from_pause
         from backend.agent_runtime.history import core_history_json
-        from backend.agent_tool_provenance import policy_fingerprint, policy_for_context
-
-        del policy_fingerprint, policy_for_context
-        from backend.agent_tool_provenance import policy_fingerprint, policy_for_context
 
         exec_ctx, plan, _lg, _im = await harness._begin(ctx, None, lambda _e: asyncio.sleep(0))
         instr_fp = fingerprint_value(
@@ -603,12 +599,12 @@ def test_agent_task_host_stale_forget_does_not_pop_replacement_state():
                 await gate2.wait()
 
         host.schedule_turn("alpha", "s1", {"id": "t1"}, run_turn=runner, attempt_id="a1")
-        task1 = host.tasks["t1"]
+        task1 = host.tasks["alpha", "t1"]
         # Simulate a replacement task taking over the same turn_id before task1's done callback runs.
         task2 = asyncio.create_task(gate2.wait())
-        host.tasks["t1"] = task2
-        host.running_attempts["t1"] = "a2"
-        host.pending["t1"] = {
+        host.tasks["alpha", "t1"] = task2
+        host.running_attempts["alpha", "t1"] = "a2"
+        host.pending["alpha", "t1"] = {
             "project_id": "alpha",
             "session_id": "s1",
             "turn": {"id": "t1"},
@@ -620,9 +616,9 @@ def test_agent_task_host_stale_forget_does_not_pop_replacement_state():
         await task1
         await asyncio.sleep(0)
 
-        assert host.tasks.get("t1") is task2
-        assert host.running_attempts.get("t1") == "a2"
-        assert "t1" in host.pending
+        assert host.tasks.get(("alpha", "t1")) is task2
+        assert host.running_attempts.get(("alpha", "t1")) == "a2"
+        assert ("alpha", "t1") in host.pending
 
         gate2.set()
         await task2

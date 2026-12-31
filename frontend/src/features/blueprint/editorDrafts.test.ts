@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
+import { useChapterWorkflowChanges } from '../../state/chapterWorkflowChanges';
 
 import {
   editorDraftDirty,
@@ -240,4 +242,73 @@ describe('blueprint editor drafts', () => {
     await removeEditorDraft(identity);
     expect(await recoveryStore.load('alpha', key)).toBeNull();
   });
+});
+
+describe('blueprint revisions after recovery or adoption', () => {
+  it('orders a slow local write before clearing a successfully saved draft', async () => {
+    store().seed(identity, { content: chapter('之前'), baseContentHash: 'a', baseAdoptedRevisionId: null });
+    store().edit(identity, chapter('别在保存成功后再恢复'));
+    const originalSave = recoveryStore.save.bind(recoveryStore);
+    let finish!: () => void;
+    const delayed = vi.spyOn(recoveryStore, 'save').mockImplementationOnce(async record => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      await originalSave(record);
+    });
+    try {
+      const local = persistEditorDraft(identity, store().read(identity)!);
+      const clear = removeEditorDraft(identity);
+      finish();
+      await Promise.all([local, clear]);
+      expect(await loadEditorDraft(identity)).toBeNull();
+    } finally {
+      delayed.mockRestore();
+      await removeEditorDraft(identity);
+    }
+  });
+
+  it('preserves the exact full-book and chapter revision when a local edit is recovered', async () => {
+    const draft = chapter('旧稿');
+    store().seed(identity, {
+      content: draft, baseContentHash: 'same-hash', baseAdoptedRevisionId: 'rev_work',
+      baseBookRevisionId: 'rev_book', serverDraftId: 'draft', serverRevision: 4,
+    });
+    store().edit(identity, chapter('改了一句'));
+    await persistEditorDraft(identity, store().read(identity)!);
+    expect(await loadEditorDraft(identity)).toMatchObject({
+      content: { purpose: '改了一句' }, baseFingerprint: 'same-hash',
+      baseAdoptedRevisionId: 'rev_work', baseBookRevisionId: 'rev_book',
+    });
+    await removeEditorDraft(identity);
+  });
+
+  it('detaches the adopted revision so the next edit saves a new draft', () => {
+    const {result} = renderHook(() => [
+      useChapterWorkflowChanges('alpha', 'plot')[0], useChapterWorkflowChanges('other', 'plot')[0],
+    ]);
+    store().seed(identity, {
+      content: chapter('旧稿'), baseContentHash: 'a', baseAdoptedRevisionId: null,
+      serverDraftId: 'draft', serverRevision: 4,
+    });
+    expect(result.current).toEqual([0,0]);
+    act(() => store().settleAdopted(identity, { draftId: 'draft', revision: 4, contentHash: 'b', adoptedRevisionId: 'rev_1' }));
+    expect(result.current).toEqual([1,0]);
+    expect(store().read(identity)).toMatchObject({
+      serverDraftId: null, serverRevision: null, baseContentHash: 'b', baseAdoptedRevisionId: 'rev_1',
+    });
+    store().edit(identity, chapter('改了一句'));
+    expect(store().read(identity)?.dirty).toBe(true);
+    expect(result.current).toEqual([1,0]);
+  });
+});
+
+it('restores the last edited manual revision for a guarded update after reloading', async () => {
+  const manual = { content: chapter('手稿'), baseContentHash:'initial', baseAdoptedRevisionId:'r1',
+    serverDraftId:'other', serverContentHash:'other-v5', serverRevision:5 };
+  store().seed(identity, manual);
+  store().edit(identity, chapter('改手稿'));
+  await persistEditorDraft(identity, store().read(identity)!);
+  expect(await loadEditorDraft(identity)).toMatchObject({
+    content: chapter('改手稿'), baseContent: manual.content, serverDraftId:'other', serverRevision:5, serverContentHash:'other-v5',
+  });
+  await removeEditorDraft(identity);
 });

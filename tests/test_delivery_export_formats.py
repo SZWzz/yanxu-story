@@ -42,6 +42,28 @@ def test_epub_and_docx_are_declared_formats():
     assert {"epub", "docx"} <= DELIVERY_FORMATS
 
 
+@pytest.mark.parametrize("fmt", ["epub", "docx"])
+def test_binary_renderer_works_in_memory_and_preserves_escaped_text(fmt):
+    from backend import story_delivery_renderers
+
+    render = getattr(story_delivery_renderers, f"render_{fmt}")
+    assert render is getattr(NarrativeStore, f"_render_{fmt}")
+    raw = render(
+        "星光 & <雨>", [("卷首 <一>", "一 & 二\n<街角>")],
+        author="苏 & 陈", description="<故事>", language="zh-Hant",
+        cover=(b"image data", "jpg", "image/jpeg"),
+    )
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        chapter = "OEBPS/chapter-1.xhtml" if fmt == "epub" else "word/document.xml"
+        metadata = "OEBPS/content.opf" if fmt == "epub" else "docProps/core.xml"
+        cover = "OEBPS/cover.jpg" if fmt == "epub" else "word/media/cover.jpg"
+        assert archive.read(cover) == b"image data"
+        prose = list(ElementTree.fromstring(archive.read(chapter)).itertext())
+        assert prose[-3:] == ["卷首 <一>", "一 & 二", "<街角>"]
+        fields = set(ElementTree.fromstring(archive.read(metadata)).itertext())
+        assert {"星光 & <雨>", "苏 & 陈", "<故事>", "zh-Hant"} <= fields
+
+
 def test_epub_is_a_zip_with_mimetype_first_and_uncompressed(tmp_path):
     """EPUB 规范：`mimetype` 必须是**第一个**条目且不压缩，否则阅读器拒收。"""
     artifact = make_delivery(tmp_path, "epub")

@@ -81,7 +81,7 @@ describe('delivery store', () => {
 
     expect(await useDeliveryStore.getState().create()).toBe('refused');
     expect(useDeliveryStore.getState().artifacts).toEqual([]);
-    expect(useDeliveryStore.getState().notice).toContain('delivery_blocked');
+    expect(useDeliveryStore.getState().notice).toContain('先处理交付检查中的问题');
   });
 
   it('treats an unanswered create as unconfirmed, not as a failure to retry silently', async () => {
@@ -89,7 +89,7 @@ describe('delivery store', () => {
     vi.mocked(createDelivery).mockResolvedValueOnce({ kind: 'failed', detail: 'network' });
 
     expect(await useDeliveryStore.getState().create()).toBe('failed');
-    expect(useDeliveryStore.getState().notice).toContain('没有送达');
+    expect(useDeliveryStore.getState().notice).toContain('请先查看交付记录');
     expect(useDeliveryStore.getState().creating).toBe(false);
   });
 
@@ -111,5 +111,25 @@ describe('delivery store', () => {
     useDeliveryStore.getState().setFormat('html');
     await useDeliveryStore.getState().load('alpha');
     expect(previewDelivery).toHaveBeenLastCalledWith('alpha', 'html');
+  });
+
+  it('never generates for a new selection using an old ready verdict after the new preview failed', async () => {
+    await useDeliveryStore.getState().load('alpha');
+    useDeliveryStore.getState().setSelectedChapterIds(['c2']);
+    vi.mocked(previewDelivery).mockResolvedValueOnce({ kind: 'failed', detail: 'offline' });
+    await useDeliveryStore.getState().load('alpha');
+    expect(useDeliveryStore.getState().preview).toBeNull();
+    expect(await useDeliveryStore.getState().create()).toBe('failed');
+    expect(createDelivery).not.toHaveBeenCalled();
+  });
+
+  it('discards selected chapters and draft permission when leaving a project', async () => {
+    await useDeliveryStore.getState().load('alpha');
+    useDeliveryStore.getState().setSelectedChapterIds(['alpha-only']);
+    useDeliveryStore.getState().setAllowDrafts(true);
+    useDeliveryStore.getState().forgetProject('alpha');
+    await useDeliveryStore.getState().load('beta');
+    expect(previewDelivery).toHaveBeenLastCalledWith('beta', 'markdown');
+    expect(useDeliveryStore.getState().allowDrafts).toBe(false);
   });
 });

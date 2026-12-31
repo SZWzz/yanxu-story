@@ -5,7 +5,7 @@
     "flag": "🇬🇧"
   },
   "app": {
-    "tagline": "A local-first workspace for long-form writing"
+    "tagline": "Write your novel and keep your story notes on your computer"
   },
   "common": {
     "save": "Save",
@@ -44,8 +44,8 @@
     "search_placeholder": "Search notes...",
     "search_hint": "Type to search your notes",
     "clear_search": "Clear search",
-    "drag_hint": "💡 Drag=Move",
-    "root_folder": "📂 Root folder",
+    "drag_hint": "Drag a file to move it",
+    "root_folder": "📂 Top-level folder",
     "no_notes": "No notes yet. Create your first note!",
     "no_notes_yet": "No notes or folders yet.",
     "create_first": "Create your first note or folder!",
@@ -72,8 +72,8 @@
     "filtered_notes": "Filtered Notes"
   },
   "editor": {
-    "placeholder": "Start writing in markdown...",
-    "drop_hint": "💡 Drop here to insert at cursor position...",
+    "placeholder": "Start writing here…",
+    "drop_hint": "Drop here to insert at the cursor",
     "mode_edit": "Edit",
     "mode_split": "Split",
     "mode_preview": "Preview",
@@ -107,7 +107,7 @@
     "folder_name": "Folder Name",
     "input_placeholder": "Folder name",
     "prompt_name_in_folder": "Create subfolder in \"{{folder}}\".",
-    "prompt_name_with_path": "Use slashes in the path to nest folders (e.g. \"Projects\" or \"Work/2025\").",
+    "prompt_name_with_path": "For a folder inside another folder, try “Manuscript/Part One”.",
     "prompt_rename": "Rename folder \"{{name}}\" to:",
     "rename_modal_title": "Rename folder",
     "rename_modal_description": "Enter the new name for the folder \"{{name}}\".",
@@ -173,7 +173,7 @@
   "tags": {
     "title": "Tags",
     "no_tags": "No tags found",
-    "hint": "Add tags using YAML frontmatter",
+    "hint": "Add tags to the YAML section at the top of your document",
     "no_matches": "No notes match selected tags",
     "clear_all": "Clear tag filters",
     "filter_by": "Filter by {{tag}} ({{count}} notes)"
@@ -181,13 +181,13 @@
   "outline": {
     "title": "Outline",
     "no_headings": "No headings found",
-    "hint": "Add headings using # syntax"
+    "hint": "Start a line with # and a space to add a heading"
   },
   "backlinks": {
-    "title": "Backlinks",
-    "no_backlinks": "No backlinks found",
+    "title": "Documents that link here",
+    "no_backlinks": "No documents link here yet",
     "hint": "Other notes will appear here when they link to this note",
-    "select_note": "Select a note to see backlinks",
+    "select_note": "Select a document to see where it is referenced",
     "more_refs": "more"
   },
   "stats": {
@@ -220,10 +220,10 @@
   },
   "login": {
     "title": "Login",
-    "tagline": "A local-first workspace for long-form writing",
+    "tagline": "Write your novel and keep your story notes on your computer",
     "password_placeholder": "Enter your password",
     "unlock_button": "🔓 Unlock",
-    "footer": "🔒 Runs in your environment",
+    "footer": "🔒 Sign in to open your workspace",
     "error_incorrect_password": "Incorrect password. Please try again."
   },
   "drawing": {
@@ -269,10 +269,10 @@
     "title": "Language"
   },
   "syntax_highlight": {
-    "title": "Editor Syntax Highlight",
-    "description": "Colourise markdown syntax in editor",
-    "enable": "Enable syntax highlighting",
-    "disable": "Disable syntax highlighting"
+    "title": "Highlight Markdown formatting",
+    "description": "Use colour to distinguish headings, bold text and other formatting",
+    "enable": "Show formatting colours",
+    "disable": "Hide formatting colours"
   },
   "settings": {
     "account": "Account",
@@ -290,17 +290,17 @@
     "new_button_option_folder": "New folder",
     "new_button_option_template": "New note from template",
     "new_button_option_drawing": "New drawing",
-    "auto_fill_note_title": "Auto-fill title with timestamp",
-    "auto_fill_note_title_desc": "yyyymmddHHMMSS. Enter to accept, type to replace.",
+    "auto_fill_note_title": "Use the current date and time as the title",
+    "auto_fill_note_title_desc": "The title uses year, month, day, hour, minute and second in order. Press Enter to keep it or type over it.",
     "smart_scroll_sync": "Smart scroll sync",
-    "smart_scroll_sync_desc": "Aligns headings, images and tables between panes. Off uses percentage scrolling."
+    "smart_scroll_sync_desc": "Keep headings, images and tables aligned between the text and preview. Turn this off to scroll both by the same percentage."
   },
   "homepage": {
     "title": "Home",
     "welcome": "Welcome to Yanxu Story",
-    "get_started": "Create something to get started",
+    "get_started": "Start your first manuscript",
     "no_notes_title": "No notes yet",
-    "no_notes_desc": "Create your first note or folder",
+    "no_notes_desc": "Create a document or folder to begin",
     "folder_empty": "This folder is empty",
     "note_singular": "note",
     "note_plural": "notes",
@@ -330,7 +330,7 @@
   },
   "support": {
     "enjoying_demo": "Support this project",
-    "deploy_own": "Deploy your own instance",
+    "deploy_own": "Set up your own workspace",
     "thank_you": "Thank you for your support! 💚"
   },
   "demo": {

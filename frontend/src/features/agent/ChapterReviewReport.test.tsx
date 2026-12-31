@@ -123,6 +123,16 @@ beforeEach(() => {
 });
 
 describe('chapter review report', () => {
+  it('describes review findings by message and urgency without exposing rule IDs', async () => {
+    renderReport({ ...freshProjection, findings: [
+      { rule_id: 'word_choice_02', severity: 'warning', message: '结尾重复出现同一个比喻' },
+    ] });
+    const findings = await screen.findByRole('region', { name: '审稿发现' });
+    expect(findings.textContent).toContain('警告');
+    expect(findings.textContent).not.toMatch(/warning|word_choice_02/);
+    expect(within(findings).getByRole('checkbox', { name: '纳入修稿：结尾重复出现同一个比喻' })).toBeTruthy();
+  });
+
   it('shows goal judgements without preselecting unmet or unknown items', async () => {
     renderReport();
 
@@ -203,7 +213,7 @@ describe('chapter review report', () => {
     await waitFor(() => expect((screen.getByRole('checkbox', { name: '纳入修稿：解释主角为何迟疑' }) as HTMLInputElement).checked).toBe(true));
     fireEvent.click(screen.getByRole('button', { name: '确认并生成修稿' }));
 
-    const retry = await screen.findByRole('button', { name: '核对并重试原请求' });
+    const retry = await screen.findByRole('button', { name: '核对后重试' });
     expect(confirmChapterReviewRevision).toHaveBeenCalledTimes(1);
     fireEvent.click(retry);
     await waitFor(() => expect(confirmChapterReviewRevision).toHaveBeenCalledTimes(2));
@@ -381,7 +391,7 @@ describe('chapter review report', () => {
     fireEvent.click(screen.getByRole('button', { name: '清空修稿选择' }));
     expect((screen.getByRole('checkbox', { name: '纳入修稿：解释主角为何迟疑' }) as HTMLInputElement).checked).toBe(false);
     expect(extra.value).toBe('保留原来的叙述视角。');
-    expect(screen.getByText(/选择与意见暂存在本机/)).toBeTruthy();
+    expect(screen.getByText(/你的选择和意见会保存在本机/)).toBeTruthy();
     expect(fetchLatestNarrativeReviewReport).toHaveBeenCalledTimes(2);
   });
 
@@ -577,6 +587,7 @@ describe('chapter review report', () => {
     renderReport(stale);
 
     expect(await screen.findByText(/章节版本已变化/)).toBeTruthy();
+    expect(screen.queryByText(/chapter_revision_changed/)).toBeNull();
     expect(screen.getAllByRole('button', { name: '查看原文' }).every((button) => (button as HTMLButtonElement).disabled)).toBe(true);
     expect((screen.getByRole('checkbox', { name: '纳入修稿：密信内容必须出现' }) as HTMLInputElement).disabled).toBe(true);
     expect(useDocumentsStore.getState().openRequest).toBeNull();

@@ -23,7 +23,7 @@ import { ProseTab } from './ProseTab';
 type Tab = 'canon' | 'prose' | 'blueprint' | 'proposals';
 
 const TABS: { id: Tab; label: string; icon: typeof GitCommit }[] = [
-  { id: 'canon', label: '正典检查点', icon: GitCommit },
+  { id: 'canon', label: '设定版本', icon: GitCommit },
   { id: 'prose', label: '正文版本', icon: Page },
   { id: 'blueprint', label: '蓝图版本', icon: Book },
   { id: 'proposals', label: '提案与盘点', icon: Label },
@@ -64,12 +64,12 @@ export function VersionWorkspace({
         'flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line-soft bg-surface px-5 py-2',
         docked && 'min-h-10 gap-x-2 px-3 py-1.5',
       )}>
-        <h1 className={cn(
-          'shrink-0 whitespace-nowrap text-display font-semibold tracking-tight text-ink',
-          docked && 'text-body',
-        )}>版本管理</h1>
+        <h1 className={docked ? 'sr-only' : 'shrink-0 whitespace-nowrap text-display font-semibold tracking-tight text-ink'}>版本管理</h1>
         <div
-          className="flex max-w-full min-w-0 items-center gap-1 overflow-x-auto rounded-control bg-inset p-0.5"
+          className={cn(
+            'flex max-w-full min-w-0 items-center gap-1 overflow-x-auto rounded-control bg-inset p-0.5',
+            docked && 'w-full @max-xs:gap-0',
+          )}
           role="tablist"
           aria-label="版本管理视图"
         >
@@ -103,13 +103,13 @@ export function VersionWorkspace({
                   const sibling = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex];
                   sibling?.focus();
                 }}
-                className={
-                  active
-                    ? 'flex h-7 items-center gap-1 rounded-control bg-surface px-2.5 text-ui text-ink shadow-btn focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent'
-                    : 'flex h-7 items-center gap-1 rounded-control px-2.5 text-ui text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent'
-                }
+                className={cn(
+                  'flex shrink-0 items-center justify-center gap-1 rounded-control text-ui whitespace-nowrap focus-visible:outline-none focus-visible:inset-ring-2 focus-visible:inset-ring-accent',
+                  docked ? 'min-h-8 grow px-1.5 @max-xs:px-1 @max-xs:text-meta @md:px-2.5 pointer-coarse:min-h-11' : 'h-7 px-2.5',
+                  active ? 'bg-surface text-ink shadow-btn' : 'text-ink-2 hover:bg-hover',
+                )}
               >
-                <Icon width={13} height={13} aria-hidden="true" />
+                <Icon width={13} height={13} aria-hidden="true" className={docked ? 'hidden @md:block' : undefined} />
                 {item.label}
               </button>
             );
@@ -124,9 +124,10 @@ export function VersionWorkspace({
       <div className="min-h-0 flex-1">
         {tab === 'canon' ? <CanonTab projectId={projectId} /> : null}
         {tab === 'prose' ? <ProseTab projectId={projectId} /> : null}
-        {tab === 'blueprint' ? <BlueprintTab projectId={projectId} /> : null}
+        {tab === 'blueprint' ? <BlueprintTab key={JSON.stringify([projectId, navigationToken])} projectId={projectId} onOpenBlueprint={onOpenBlueprint} /> : null}
         {tab === 'proposals' ? (
           <ProposalsTab
+            key={JSON.stringify([projectId, navigationToken])}
             projectId={projectId}
             onOpenBlueprint={onOpenBlueprint}
             onSelectTask={onSelectTask}

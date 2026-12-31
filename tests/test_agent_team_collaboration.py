@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from backend import licensing, main
 from backend.agent_child_policy import (
+    ChildRequest,
     DEFAULT_CHILD_CONCURRENCY,
     DEFAULT_CHILD_POLICY,
     DEFAULT_ROOT_REQUEST_LIMIT,
@@ -66,21 +67,6 @@ def _license_document(private: Ed25519PrivateKey, features: list[str]) -> dict:
 
 
 @pytest.fixture()
-def client(monkeypatch, tmp_path):
-    from backend.project_context import ProjectContextRegistry
-
-    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
-    monkeypatch.setitem(main.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
-    monkeypatch.setattr(
-        main,
-        "_project_contexts",
-        ProjectContextRegistry(default_project_id=main._story_project_id),
-    )
-    with TestClient(main.app) as test_client:
-        yield test_client
-
-
-@pytest.fixture()
 def license_writer(monkeypatch, tmp_path):
     private, public_hex = _keypair()
     path = tmp_path / "config" / "license.json"
@@ -107,13 +93,13 @@ def _create_session(client: TestClient, project_id: str | None = None) -> dict:
     return body["session"] if "session" in body else body
 
 
-def test_default_state_and_author_toggle_roundtrip(client: TestClient) -> None:
-    session = _create_session(client)
+def test_default_state_and_author_toggle_roundtrip(api_client: TestClient) -> None:
+    session = _create_session(api_client)
     sid = session["id"]
     assert session["team_collaboration_enabled"] is False
     assert session["team_collaboration_source"] == "none"
 
-    get_resp = client.get(f"/api/agent/sessions/{sid}/team-collaboration")
+    get_resp = api_client.get(f"/api/agent/sessions/{sid}/team-collaboration")
     assert get_resp.status_code == 200, get_resp.text
     data = get_resp.json()
     assert data["enabled"] is False
@@ -121,12 +107,13 @@ def test_default_state_and_author_toggle_roundtrip(client: TestClient) -> None:
     assert data["licensed"] is True
     assert data["policy"]["max_children_per_parent"] == DEFAULT_CHILD_POLICY.max_children_per_parent
     assert data["policy"]["max_concurrency"] == DEFAULT_CHILD_CONCURRENCY
+    assert data["policy"]["default_child_budget"] == ChildRequest(instruction="核对").budget_amount
     assert data["policy"]["root_request_limit"] == DEFAULT_ROOT_REQUEST_LIMIT
     assert data["counts"]["total"] == 0
     assert data["counts"]["active"] == 0
     assert data["child_runs"] == []
 
-    enable_resp = client.patch(
+    enable_resp = api_client.patch(
         f"/api/agent/sessions/{sid}/team-collaboration",
         json={"enabled": True},
     )
@@ -136,16 +123,16 @@ def test_default_state_and_author_toggle_roundtrip(client: TestClient) -> None:
     assert enabled["source"] == "author"
 
     # Session list & timeline reflect persisted state.
-    timeline = client.get(f"/api/agent/sessions/{sid}").json()
+    timeline = api_client.get(f"/api/agent/sessions/{sid}").json()
     assert timeline["session"]["team_collaboration_enabled"] is True
     assert timeline["session"]["team_collaboration_source"] == "author"
 
-    sessions = client.get("/api/agent/sessions").json()["sessions"]
+    sessions = api_client.get("/api/agent/sessions").json()["sessions"]
     matched = next(item for item in sessions if item["id"] == sid)
     assert matched["team_collaboration_enabled"] is True
     assert matched["team_collaboration_source"] == "author"
 
-    disable_resp = client.patch(
+    disable_resp = api_client.patch(
         f"/api/agent/sessions/{sid}/team-collaboration",
         json={"enabled": False},
     )
@@ -155,15 +142,15 @@ def test_default_state_and_author_toggle_roundtrip(client: TestClient) -> None:
     assert disabled["source"] == "none"
 
 
-def test_team_collaboration_respects_project_isolation(client: TestClient) -> None:
-    beta_resp = client.post("/api/story/projects", json={"name": "隔离测试项目", "project_id": "beta"})
+def test_team_collaboration_respects_project_isolation(api_client: TestClient) -> None:
+    beta_resp = api_client.post("/api/story/projects", json={"name": "隔离测试项目", "project_id": "beta"})
     assert beta_resp.status_code in {200, 201}, beta_resp.text
     beta_id = beta_resp.json().get("project_id") or beta_resp.json().get("id") or beta_resp.json().get("project", {}).get("id")
-    session = _create_session(client)
+    session = _create_session(api_client)
     sid = session["id"]
-    other_get = client.get(f"/api/agent/sessions/{sid}/team-collaboration?project_id={beta_id}")
+    other_get = api_client.get(f"/api/agent/sessions/{sid}/team-collaboration?project_id={beta_id}")
     assert other_get.status_code == 404
-    other_patch = client.patch(
+    other_patch = api_client.patch(
         f"/api/agent/sessions/{sid}/team-collaboration?project_id={beta_id}",
         json={"enabled": True},
     )
@@ -171,21 +158,21 @@ def test_team_collaboration_respects_project_isolation(client: TestClient) -> No
 
 
 def test_team_collaboration_license_gate(
-    client: TestClient,
+    api_client: TestClient,
     monkeypatch,
     license_writer,
 ) -> None:
     monkeypatch.setitem(main.config["licensing"], "enforce", True)
-    session = _create_session(client)
+    session = _create_session(api_client)
     sid = session["id"]
 
     # GET always succeeds and reports licensed=False so UI can show CapabilityNotice gracefully.
-    get_resp = client.get(f"/api/agent/sessions/{sid}/team-collaboration")
+    get_resp = api_client.get(f"/api/agent/sessions/{sid}/team-collaboration")
     assert get_resp.status_code == 200, get_resp.text
     assert get_resp.json()["licensed"] is False
 
     # Enabling without agent.child_runs returns 403 license_required.
-    blocked = client.patch(
+    blocked = api_client.patch(
         f"/api/agent/sessions/{sid}/team-collaboration",
         json={"enabled": True},
     )
@@ -195,7 +182,7 @@ def test_team_collaboration_license_gate(
     assert detail["capability"] == "agent.child_runs"
 
     # Disabling stays allowed even when unlicensed.
-    disabled = client.patch(
+    disabled = api_client.patch(
         f"/api/agent/sessions/{sid}/team-collaboration",
         json={"enabled": False},
     )
@@ -204,10 +191,10 @@ def test_team_collaboration_license_gate(
 
     # With agent.child_runs license, GET shows licensed=True and PATCH succeeds.
     license_writer(["agent.child_runs"])
-    licensed_get = client.get(f"/api/agent/sessions/{sid}/team-collaboration")
+    licensed_get = api_client.get(f"/api/agent/sessions/{sid}/team-collaboration")
     assert licensed_get.status_code == 200
     assert licensed_get.json()["licensed"] is True
-    allowed = client.patch(
+    allowed = api_client.patch(
         f"/api/agent/sessions/{sid}/team-collaboration",
         json={"enabled": True},
     )
@@ -377,8 +364,8 @@ def test_team_collaboration_prompt_guidance(tmp_path: Path) -> None:
     assert canonical_instructions_for_fingerprint(enabled_text) == canonical_instructions_for_fingerprint(unlicensed_text)
 
 
-def test_team_collaboration_budget_and_counts_endpoint(client: TestClient, tmp_path: Path) -> None:
-    session = _create_session(client)
+def test_team_collaboration_budget_and_counts_endpoint(api_client: TestClient, tmp_path: Path) -> None:
+    session = _create_session(api_client)
     sid = session["id"]
     story_store = StoryStateStore(tmp_path, project_id=main._story_project_id)
     store = AgentStore(story_store)
@@ -418,7 +405,8 @@ def test_team_collaboration_budget_and_counts_endpoint(client: TestClient, tmp_p
         root_task_id=turn_id,
         root_budget_limit=32.0,
     )
-    resp = client.get(f"/api/agent/sessions/{sid}/team-collaboration")
+    store.reserve_root_budget(turn_id, task_id=turn_id, amount=26, dispatch_identity="rest")
+    resp = api_client.get(f"/api/agent/sessions/{sid}/team-collaboration")
     assert resp.status_code == 200, resp.text
     payload = resp.json()
     assert payload["active_turn_id"] == turn_id
@@ -430,6 +418,7 @@ def test_team_collaboration_budget_and_counts_endpoint(client: TestClient, tmp_p
     assert payload["budget"]["child_used"] == 0.0
     assert len(payload["child_runs"]) == 1
     assert payload["child_runs"][0]["child_run_id"] == "child_stats_1"
+    assert payload["budget"]["root_remaining"] == 0.0, payload["budget"]
 
 
 def test_fresh_db_has_no_task_tables_and_v33_migrates_cleanly(tmp_path: Path) -> None:

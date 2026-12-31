@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -122,6 +122,35 @@ function renderWorkspace(onOpenEntity = vi.fn()) {
 }
 
 describe('StoryGraphWorkspace', () => {
+  it('切换项目时立即清空旧图谱，不用旧项目焦点查询新项目', async () => {
+    const props = { projectId: 'alpha', projectName: '旧项目', onOpenEntity: vi.fn() };
+    const { rerender } = render(<StoryGraphWorkspace {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: '示例人物' }));
+    fireEvent.click(screen.getByRole('button', { name: '以它为焦点看邻域' }));
+    await waitFor(() => expect(fetchStoryGraph).toHaveBeenCalledTimes(2));
+    vi.mocked(fetchStoryGraph).mockResolvedValueOnce({
+      kind: 'ok', graph: projection({ project_id: 'beta', nodes: [], edges: [] }),
+    });
+    rerender(<StoryGraphWorkspace {...props} projectId="beta" projectName="新项目" />);
+    expect(screen.queryByRole('button', { name: '示例人物' })).toBeNull();
+    expect(fetchStoryGraph).toHaveBeenLastCalledWith('beta', { mode: 'full' });
+    await screen.findByText(/0 个节点 · 0 条关系 · 全项目/);
+  });
+
+  it('切回全项目后，迟到的焦点请求不能覆盖当前图谱', async () => {
+    renderWorkspace();
+    fireEvent.click(await screen.findByRole('button', { name: '示例人物' }));
+    let finish!: () => void;
+    vi.mocked(fetchStoryGraph).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ kind: 'ok', graph: projection({ nodes: [], edges: [] }) });
+    }));
+    fireEvent.click(screen.getByRole('button', { name: '以它为焦点看邻域' }));
+    fireEvent.click(await screen.findByRole('button', { name: '切回全项目' }));
+    await waitFor(() => expect(fetchStoryGraph).toHaveBeenCalledTimes(3));
+    await act(async () => finish());
+    expect(screen.queryByRole('button', { name: '示例人物' })).toBeTruthy();
+  });
+
   it('选中节点默认突出直接关联，可恢复全图且不改变服务端读取范围', async () => {
     renderWorkspace();
     fireEvent.click(await screen.findByRole('button', { name: '示例人物' }));

@@ -95,7 +95,9 @@ describe('McpSettingsPanel', () => {
 
     expect(await screen.findByText('Demo')).toBeTruthy();
     expect(screen.getByTestId('mcp-state-demo').textContent).toBe('已配置');
-    expect(screen.getByText('1 个秘密已保存')).toBeTruthy();
+    expect(screen.getByText(/点击「获取工具列表」连接服务/)).toBeTruthy();
+    expect(screen.queryByText(/no connection is held/)).toBeNull();
+    expect(screen.getByText('1 项凭据已保存')).toBeTruthy();
     expect(screen.queryByText(/DEMO_TOKEN=/)).toBeNull();
   });
 
@@ -114,7 +116,7 @@ describe('McpSettingsPanel', () => {
 
     const notice = await screen.findByTestId('mcp-dependency-missing');
     expect(notice.textContent).toContain("pip install 'yanxu-harness[mcp]'");
-    expect(screen.getByTestId('mcp-state-demo').textContent).toBe('缺少 SDK');
+    expect(screen.getByTestId('mcp-state-demo').textContent).toBe('未安装 MCP 组件');
   });
 
   it('saves configuration without running discovery or any business tool', async () => {
@@ -144,7 +146,7 @@ describe('McpSettingsPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '添加服务' }));
     fireEvent.change(await screen.findByLabelText('服务 ID'), { target: { value: 'files' } });
     fireEvent.change(screen.getByLabelText('可执行程序'), { target: { value: 'python3' } });
-    fireEvent.change(screen.getByLabelText('秘密值（KEY=value，只写）'), { target: { value: 'DEMO_TOKEN=secret-value' } });
+    fireEvent.change(screen.getByLabelText('凭据（KEY=value）'), { target: { value: 'DEMO_TOKEN=secret-value' } });
     fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
 
     await waitFor(() => expect(saveMcpServer).toHaveBeenCalledTimes(1));
@@ -158,7 +160,7 @@ describe('McpSettingsPanel', () => {
     await screen.findByText('Demo');
 
     expect(discoverMcpServer).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '发现工具' }));
+    fireEvent.click(screen.getByRole('button', { name: '获取工具列表' }));
 
     expect(await screen.findByText('工具目录：demo')).toBeTruthy();
     expect(discoverMcpServer).toHaveBeenCalledTimes(1);
@@ -166,10 +168,10 @@ describe('McpSettingsPanel', () => {
 
     const bumpSwitch = screen.getByRole('switch', { name: 'bump' });
     fireEvent.click(bumpSwitch);
-    const effectSelects = screen.getAllByLabelText('效果');
+    const effectSelects = screen.getAllByLabelText('操作权限');
     fireEvent.click(effectSelects[1]);
-    fireEvent.click(await screen.findByRole('option', { name: '有副作用（每次调用需批准）' }));
-    fireEvent.click(screen.getByRole('button', { name: '保存项目绑定' }));
+    fireEvent.click(await screen.findByRole('option', { name: '可能更改数据或对外操作（每次需确认）' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存项目授权' }));
 
     await waitFor(() => expect(saveProjectMcpBinding).toHaveBeenCalledTimes(1));
     const [, payload] = vi.mocked(saveProjectMcpBinding).mock.calls[0];
@@ -197,10 +199,10 @@ describe('McpSettingsPanel', () => {
     });
     render(<McpSettingsPanel projectId="alpha" />);
 
-    expect(await screen.findByText('目录已失效')).toBeTruthy();
-    expect(
-      screen.getByText('McpProtocolError: the tool directory repeated a pagination cursor'),
-    ).toBeTruthy();
+    expect(await screen.findByText('工具列表已过期')).toBeTruthy();
+    expect(screen.getByText(/工具列表未能完整加载/)).toBeTruthy();
+    const reason = screen.getByText('McpProtocolError: the tool directory repeated a pagination cursor');
+    expect(reason.closest('details')?.open).toBe(false);
   });
 
   it('deletes a server only after inline confirmation and reports revoked grants', async () => {
@@ -251,7 +253,7 @@ describe('McpSettingsPanel', () => {
           }),
         },
       });
-      fireEvent.click(screen.getByRole('button', { name: '解析并填入' }));
+      fireEvent.click(screen.getByRole('button', { name: '填入设置' }));
       expect((await screen.findByLabelText('服务 ID') as HTMLInputElement).value).toBe('notes');
       expect((screen.getByLabelText('可执行程序') as HTMLInputElement).value).toBe('npx');
     } finally {
@@ -265,26 +267,26 @@ describe('McpSettingsPanel 核对配方（外部 unknown 的唯一出口）', ()
   it('写工具可以声明核对用的只读工具与判定规则，并随绑定一起保存', async () => {
     render(<McpSettingsPanel projectId="alpha" />);
     await screen.findByText('Demo');
-    fireEvent.click(screen.getByRole('button', { name: '发现工具' }));
+    fireEvent.click(screen.getByRole('button', { name: '获取工具列表' }));
     await screen.findByText('工具目录：demo');
 
     // 打开 bump 的绑定并把效果改成「有副作用」。
     const bumpSwitch = screen.getByRole('switch', { name: 'bump' });
     await waitFor(() => expect((bumpSwitch as HTMLInputElement).disabled).toBe(false));
     fireEvent.click(bumpSwitch);
-    const effectSelects = screen.getAllByLabelText('效果');
+    const effectSelects = screen.getAllByLabelText('操作权限');
     fireEvent.click(effectSelects[1]);
-    fireEvent.click(await screen.findByRole('option', { name: '有副作用（每次调用需批准）' }));
+    fireEvent.click(await screen.findByRole('option', { name: '可能更改数据或对外操作（每次需确认）' }));
 
     // 配方：用 read_counter 核对，把原调用的 key 传过去，count ≥ 1 视为落地。
     const verifySelect = await screen.findByLabelText('核对用的只读工具');
     fireEvent.click(verifySelect);
     fireEvent.click(await screen.findByRole('option', { name: 'read_counter' }));
-    fireEvent.change(screen.getByLabelText('原调用里的业务参数名'), { target: { value: 'key' } });
-    fireEvent.change(screen.getByLabelText('证据字段（可留空=整个结构化结果）'), { target: { value: 'count' } });
+    fireEvent.change(screen.getByLabelText('原操作中要核对的参数名'), { target: { value: 'key' } });
+    fireEvent.change(screen.getByLabelText('核对结果中的字段名（留空则核对整个结果）'), { target: { value: 'count' } });
     fireEvent.change(screen.getByLabelText('至少达到（数值）'), { target: { value: '1' } });
 
-    fireEvent.click(screen.getByRole('button', { name: '保存项目绑定' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存项目授权' }));
 
     await waitFor(() => expect(saveProjectMcpBinding).toHaveBeenCalledTimes(1));
     const [, payload] = vi.mocked(saveProjectMcpBinding).mock.calls[0];
@@ -299,7 +301,7 @@ describe('McpSettingsPanel 核对配方（外部 unknown 的唯一出口）', ()
   it('读工具不出现核对配方，避免把只读绑定写成需要审批的写', async () => {
     render(<McpSettingsPanel projectId="alpha" />);
     await screen.findByText('Demo');
-    fireEvent.click(screen.getByRole('button', { name: '发现工具' }));
+    fireEvent.click(screen.getByRole('button', { name: '获取工具列表' }));
     await screen.findByText('工具目录：demo');
     fireEvent.click(screen.getByRole('switch', { name: 'echo' }));
 

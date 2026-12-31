@@ -101,7 +101,7 @@ class SidecarSupervisor {
         this.state = 'stopped';
         throw new SidecarError(
           'sidecar-spawn-failed',
-          '无法启动本地引擎进程。',
+          '无法启动本地服务，请重试。',
           `${config.command}: ${(error && error.message) || error}`,
         );
       }
@@ -158,7 +158,7 @@ class SidecarSupervisor {
       if (generation !== this._generation) {
         await this._terminate(2000);
         this.state = 'stopped';
-        throw new SidecarError('sidecar-cancelled', '本地引擎启动已取消。');
+        throw new SidecarError('sidecar-cancelled', '本地服务启动已取消。');
       }
 
       if (health.ok) {
@@ -175,7 +175,7 @@ class SidecarSupervisor {
         this.state = 'stopped';
         throw new SidecarError(
           'sidecar-spawn-failed',
-          '无法启动本地引擎进程。',
+          '无法启动本地服务，请重试。',
           spawnError.message || String(spawnError),
         );
       }
@@ -183,7 +183,7 @@ class SidecarSupervisor {
       const rawReason = String(health.reason || 'failed').replace(/_/g, '-');
       lastError = new SidecarError(
         rawReason.startsWith('sidecar-') ? rawReason : `sidecar-${rawReason}`,
-        exited ? '本地引擎在完成启动前退出了。' : '本地引擎没有通过健康检查。',
+        exited ? '本地服务在启动时意外退出，请重试。' : '本地服务尚未就绪，暂时无法打开工作区。',
         [detail, this.stderr.trim()].filter(Boolean).join('\n'),
       );
 
@@ -197,7 +197,7 @@ class SidecarSupervisor {
     }
 
     this.state = 'stopped';
-    throw lastError || new SidecarError('sidecar-failed', '本地引擎启动失败。');
+    throw lastError || new SidecarError('sidecar-failed', '本地服务启动失败。');
   }
 
   /**

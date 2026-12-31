@@ -10,12 +10,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Literal, Mapping
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal, Mapping
 
 from pydantic import BaseModel, ValidationError
 
 from .agent_tool_outcomes import ToolArgsInvalid
 from .story_state import StoryStateStore
+
+if TYPE_CHECKING:
+    from .agent_runtime.declaration_plan import DeclarationPlan
 
 
 # ``author_action`` is authorized by the current turn's explicit author intent;
@@ -23,6 +26,9 @@ from .story_state import StoryStateStore
 ToolAccess = Literal["read", "propose", "mutate", "author_action"]
 ToolHandler = Callable[["AgentToolContext", BaseModel], Any | Awaitable[Any]]
 ToolPreview = Callable[["AgentToolContext", BaseModel], Mapping[str, Any]]
+
+# Keep small deployments compatible with single-tool MCP/plugin workflows.
+EXTERNAL_PREFETCH_LIMIT = 2
 
 
 @dataclass(frozen=True)
@@ -90,6 +96,8 @@ class AgentToolContext:
     #: 会按签名把它交给 `execute`；委派身份（`derive_spawn_identity(parent, model_action, call_id)`）
     #: 要它，否则「同一段文字出现在另一个动作里」就分不开了。没有批次的调用者为空串。
     model_action_id: str = ""
+    # Never serialized into the context snapshot or inherited as an author grant.
+    declaration_plan: DeclarationPlan | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -156,6 +164,10 @@ class ToolDefinition:
             raise ValueError(
                 f"{self.name}: exactly one of args_model / raw_arguments must be provided"
             )
+
+    @property
+    def bound_external(self) -> bool:
+        return self.category in {"mcp.external", "plugin"} and bool(self.binding_metadata)
 
 
 def validate_tool_arguments(definition: ToolDefinition, raw_args: Mapping[str, Any]) -> Any:

@@ -22,16 +22,16 @@ function config(overrides: Partial<AppConfig> = {}): AppConfig {
 }
 
 describe('workspaceStatus', () => {
-  it('names the bound project and its schema version', () => {
+  it('identifies the open project and where work is saved', () => {
     expect(workspaceStatus(config())).toEqual({
       label: '项目 alpha',
-      detail: '状态库 schema v1',
+      detail: '文稿和故事资料将保存在这个项目中。',
     });
   });
 
   it('reports a missing project instead of implying writes are safe', () => {
     expect(workspaceStatus(config({ story: { ...config().story, projectId: '' } })).label).toBe(
-      '未绑定项目',
+      '尚未选择项目',
     );
   });
 

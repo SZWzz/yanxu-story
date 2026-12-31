@@ -31,3 +31,9 @@ plugins/packages/
 plugins/plugin_config.json
 plugins/packages-src/
 plugins/contrib/
+
+# Built-in skill methods and resources ship without development tests or caches.
+skills/**/tests/
+skills/**/__pycache__/
+skills/**/.pytest_cache/
+skills/**/.DS_Store

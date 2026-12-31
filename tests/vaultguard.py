@@ -1,63 +1,55 @@
-"""Opt-in guard: fail the run if any test opens or mutates the real vault.
+"""Opt-in real vault guard: PYTHONPATH=tests .venv/bin/python -m pytest -p vaultguard.
 
-Not autouse, because a live StoryIDE server touching its own database during the
-run would make it fail for the wrong reason. To use it (from the repo root)::
-
-    PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard -s
-
-It records the real vault's timestamps and sizes at session start, notes which test
-was running whenever any of them moves, and exits non-zero if there was a single
-mover. `-wal` and `-shm` matter as much as the database file: opening a WAL database
-updates them even for a read-only connection, which is how a test that "only reads"
-still reads the author's actual writing.
+Attribute I/O to the test process, not to the timestamp of a database also used
+by a live server. This covers Python audit events and Python children inheriting
+PYTHONPATH. It is not an OS sandbox for native executables or isolated children.
 """
 
+import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
-WATCHED = ("story.sqlite3", "story.sqlite3-wal", "story.sqlite3-shm")
+from vaultguard_bootstrap.vault_io import VaultGuard
 
-_repo_root = Path(__file__).resolve().parents[1]
-_vault = _repo_root / "data" / ".storyide"
-_baseline: dict[str, float] = {}
-_offenders: list[tuple[str, str, float]] = []
-_current = ["(startup)"]
+_TESTS = Path(__file__).resolve().parent
+_LOG = pytest.StashKey[Path]()
 
 
-def _facts():
-    found = {}
-    for name in WATCHED:
-        path = _vault / name
-        try:
-            stat = path.stat()
-        except OSError:
-            continue
-        found[name] = float(stat.st_mtime_ns)
-    return found
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    roots = [str(_TESTS.parent / "data" / ".storyide")]
+    # A throwaway checkout should also protect the original working directory.
+    if extra := os.environ.get("STORYIDE_VAULTGUARD_EXTRA_ROOT"):
+        roots.append(str(Path(extra).resolve()))
+    temp = TemporaryDirectory(prefix="yanxu-guard-")
+    config.add_cleanup(temp.cleanup)
+    log = config.stash[_LOG] = Path(temp.name) / "blocked.jsonl"
+    guard = VaultGuard(roots, log)
+    guard.install()
+    config.add_cleanup(guard.disable)
+    env = pytest.MonkeyPatch()
+    config.add_cleanup(env.undo)
+    env.setenv("_YANXU_PYTEST_GUARD", json.dumps([roots, str(log)]))
+    env.setenv("PYTHONPATH", str(_TESTS / "vaultguard_bootstrap"), prepend=os.pathsep)
 
 
 def pytest_sessionstart(session):
-    _baseline.update(_facts())
+    # Run after test cleanups and pytest_unconfigure, before deleting our log.
+    log = session.config.stash[_LOG]
+    session.config.add_cleanup(lambda: _check_accesses(session, log))
 
 
-@pytest.hookimpl(trylast=True)
-def pytest_runtest_logreport(report):
-    if report.when == "setup":
-        _current[0] = report.nodeid
-    for name, value in _facts().items():
-        previous = _baseline.get(name)
-        if previous is not None and value > previous:
-            _offenders.append((_current[0], name, value))
-            _baseline[name] = value
-
-
-def pytest_sessionfinish(session, exitstatus):
-    if not _offenders:
-        print(f"\n[vaultguard] clean: no test touched {_vault}")
+def _check_accesses(session, log):
+    if not log.exists():
+        print("\n[vaultguard] clean: no guarded vault access detected")
         return
-    print(f"\n[vaultguard] {len(_offenders)} touches of the real vault:")
-    for nodeid, name, _ in _offenders:
-        print(f"  {nodeid}  ->  data/.storyide/{name}")
-    session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    entries = log.read_text(encoding="utf-8").splitlines()
+    print(f"\n[vaultguard] {len(entries)} blocked vault accesses:")
+    for line in entries:
+        case, event, name = json.loads(line)
+        print(f"  {case}  ->  {event} {name}")
+    if session.exitstatus == pytest.ExitCode.OK:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED

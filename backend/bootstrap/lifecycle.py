@@ -109,13 +109,16 @@ def create_lifespan(runtime: AppRuntime, hooks: LifecycleHooks):
                     await asyncio.to_thread(shutdown_models)
             except Exception as exc:
                 logger.warning("Local RAG model shutdown failed: %s", type(exc).__name__)
-            try:
-                service = runtime.agent_service
-                shutdown = getattr(service, "shutdown", None)
-                if callable(shutdown):
-                    await shutdown()
-            except Exception as exc:
-                logger.warning("Agent service shutdown failed: %s", type(exc).__name__)
+            # Every vault owner must settle before the shared MCP runtime closes.
+            inactive_services = getattr(runtime, "inactive_agent_services", {})
+            for service in (runtime.agent_service, *inactive_services.values()):
+                try:
+                    shutdown = getattr(service, "shutdown", None)
+                    if callable(shutdown):
+                        await shutdown()
+                except Exception as exc:
+                    logger.warning("Agent service shutdown failed: %s", type(exc).__name__)
+            inactive_services.clear()
             try:
                 # New dispatch is already stopped (the agent service ran first); now close
                 # the manager bounded and let it reap its stdio process groups.

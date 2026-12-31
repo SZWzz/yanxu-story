@@ -518,6 +518,33 @@ def test_provider_batching_emits_first_text_and_flushes_small_slow_frames() -> N
     assert terminal["type"] == "done"
 
 
+@pytest.mark.parametrize("terminal", ["done", "error", None])
+def test_plot_reviewer_short_stream_checks_queue_after_reader_exit(terminal):
+    """The last provider frame can arrive between observing Empty and checking is_alive."""
+    from backend.agent_runtime.provider import _Parser
+
+    stream = OpenAICompatStream(_Parser("stub", "test"))
+    sent = object()
+
+    class Reader:
+        def is_alive(self):
+            if terminal:
+                stream._push(terminal, sent)
+            return False
+
+    async def scenario():
+        stream.attach(asyncio.get_running_loop(), asyncio.Event())
+        stream._thread = Reader()
+        stream._finished = True
+        return await stream._next_item()
+
+    kind, received = asyncio.run(scenario())
+    if terminal:
+        assert (kind, received) == (terminal, sent)
+    else:
+        assert kind == "error" and "EOF" in received.error_message
+
+
 def test_provider_stream_coalesces_pending_thread_wakeups_without_dropping_frames() -> None:
     class Loop:
         def __init__(self):
@@ -924,6 +951,82 @@ def test_cancellation_before_the_first_frame_yields_aborted() -> None:
     assert final.stop_reason is StopReason.ABORTED
 
 
+@pytest.mark.parametrize("when", ["before_start", "during_key_lookup"])
+def test_cancelled_dispatch_never_sends_project_text(when) -> None:
+    token = CancellationToken("cancel-dispatch")
+    lookups = []
+    if when == "before_start":
+        token.cancel("作者停止")
+
+    async def resolve_key(provider):
+        lookups.append(provider)
+        token.cancel("作者停止")
+        return SENTINEL_KEY
+
+    with WireFixture([stream_plan(delta(content="未发送"), done_frame())]) as fixture:
+        fn = fn_for(fixture, api_key="", get_api_key=resolve_key)
+
+        async def scenario():
+            stream = await fn(Model(id="fixture-model"), transcript(user("项目隐私")), {"signal": token})
+            events = [event["type"] async for event in stream]
+            if stream._thread:
+                stream._thread.join(timeout=2)
+            return events, await stream.result()
+
+        kinds, final = run(asyncio.wait_for(scenario(), timeout=3))
+    assert requests_of() == []
+    assert len(lookups) == int(when == "during_key_lookup")
+    assert kinds == ["error"] and final.stop_reason is StopReason.ABORTED
+
+
+@pytest.mark.parametrize("failure", ["invalid_port", "invalid_header", "deep_json", "deep_arguments"])
+def test_provider_reader_validation_failure_delivers_an_error_terminal(failure) -> None:
+    nested = "[" * 20_000 + "]" * 20_000
+    malformed = "data: " + nested + "\n\n"
+    if failure == "deep_arguments":
+        malformed = delta(tool_calls=[{"index": 0, "id": "c1", "function": {"name": "stage", "arguments": nested}}])
+    with WireFixture([stream_plan(malformed, done_frame())]) as fixture:
+        options = {}
+        if failure == "invalid_port":
+            options["base_url"] = "http://127.0.0.1:invalid/v1"
+        elif failure == "invalid_header":
+            options["api_key"] = "privateHeaderValue\ninvalid"
+        fn = fn_for(fixture, **options)
+
+        async def scenario():
+            stream = await fn(Model(id="fixture-model"), transcript(user("问")))
+            events = [event["type"] async for event in stream]
+            return events, await stream.result()
+
+        kinds, final = run(asyncio.wait_for(scenario(), timeout=2))
+    assert kinds[-1] == "error" and final.stop_reason is StopReason.ERROR
+    assert (final.error_message or "").startswith("provider_failed:")
+    assert "privateHeaderValue" not in final.error_message
+
+
+@pytest.mark.parametrize("shape", ["single_line", "multiline", "separate_events"])
+def test_provider_limits_each_sse_event_in_wire_bytes(monkeypatch, shape) -> None:
+    from backend.agent_runtime import provider
+
+    monkeypatch.setattr(provider, "MAX_SSE_EVENT_BYTES", 512)
+    short = delta(content="上一段")
+    large = delta(content="界" * 120)
+    if shape == "multiline":
+        large = large.replace('"choices":', '\ndata: "choices":')
+        assert all(len(line) < 512 for line in large.encode().splitlines())
+    if shape == "separate_events":
+        large = short * 5
+    with WireFixture([stream_plan(short, large, delta(finish_reason="stop"), done_frame())]) as fixture:
+        kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    if shape == "separate_events":
+        assert kinds[-1] == "done" and final.stop_reason is StopReason.STOP
+        assert final.content[0].text == "上一段" * 6
+    else:
+        assert kinds[-1] == "error" and final.stop_reason is StopReason.ERROR
+        assert final.content[0].text == "上一段"
+        assert "provider_failed" in final.error_message and "SSE" in final.error_message
+
+
 def test_cancellation_mid_stream_stops_within_one_frame() -> None:
     """计划 §4.4「等待有界清理」：取消到真正停手之间最多再读一帧。"""
     token = CancellationToken("run-y")
@@ -1159,6 +1262,40 @@ def test_capability_row_routes_command_code_efforts_through_the_wire_field() -> 
 # --- provider 错误正文里的凭据：不许变成失败信息的一部分 --------------------------
 
 PROVIDER_ECHOED_SECRET = "sk-SYNTHETIC-leak-me-9f3a"
+
+
+@pytest.mark.parametrize("source", ["http", "openai-chat-completions", "openai-responses", "anthropic-messages"])
+def test_error_preview_masks_the_exact_request_key_before_clipping(source) -> None:
+    key = "customGatewayCredential98765"
+    error = {"message": f"rejected {key} for project 42"}
+    if source == "http":
+        plan = {"kind": "status", "code": 401, "body": {"error": error}}
+    else:
+        payload = {"type": "error", "error": error}
+        if source == "openai-responses":
+            payload = {"type": "response.failed", "response": {"error": error}}
+        plan = stream_plan(frame("data: " + json.dumps(payload) + "\n\n"))
+
+    with WireFixture([plan]) as fixture:
+        fn = fn_for(fixture, endpoint_kind=None if source == "http" else source)
+        _kinds, final = call_stream(fn, [user("问")], options={"api_key": key})
+    assert requests_of()[0]["headers"]["authorization"] == f"Bearer {key}"
+    assert final.stop_reason is StopReason.ERROR
+    message = final.error_message or ""
+    assert key not in message
+    assert "rejected" in message and "[redacted" in message
+    assert message.startswith("provider_auth_failed:" if source == "http" else "provider_failed:")
+
+
+def test_bounded_http_error_body_does_not_expose_a_clipped_credential_prefix() -> None:
+    prefix = "opaquePrivateGatewayCredential"
+    key = prefix + "k" * 2048
+    plan = {"kind": "status", "code": 401, "message": f"rejected {key}"}
+    with WireFixture([plan]) as fixture:
+        _kinds, final = call_stream(fn_for(fixture, api_key=key), [user("问")])
+    message = final.error_message or ""
+    assert message.startswith("provider_auth_failed:")
+    assert prefix not in message
 
 
 def test_a_provider_error_body_cannot_carry_a_credential_into_the_failure_text() -> None:

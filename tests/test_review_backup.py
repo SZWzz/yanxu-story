@@ -106,6 +106,32 @@ def test_unwaived_finding_blocks_until_author_waives_same_revision(tmp_path):
     assert committed["commit"]["id"]
 
 
+def test_review_waivers_are_scoped_to_project_and_audit_and_newest_first(tmp_path):
+    from backend import story_blind_reader, story_seam_review
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    with store._connect() as connection:
+        connection.executemany(
+            """
+            INSERT INTO story_waivers (id, project_id, audit_id, finding_id, reason, created_at, input_fingerprint)
+            VALUES (?, ?, ?, 'finding', ?, ?, 'snapshot')
+            """,
+            [
+                ("old", "alpha", "audit", "旧说明", "2026-12-20"),
+                ("b", "alpha", "audit", "最新说明", "2026-12-21"),
+                ("a", "alpha", "audit", "补充", "2026-12-21"),
+                ("other", "alpha", "other-audit", "另一次审阅", "2026-12-22"),
+                ("foreign", "beta", "audit", "其他项目", "2026-12-23"),
+            ],
+        )
+    for module in (story_blind_reader, story_seam_review):
+        waivers = module._waivers_by_finding_id(store, audit_id="audit")
+        assert [row["id"] for row in waivers["finding"]] == ["b", "a", "old"]
+        assert waivers["finding"][0] == {
+            "id": "b", "reason": "最新说明", "scope": "chapter", "created_at": "2026-12-21",
+        }
+
+
 def test_stale_audit_and_corrupt_backup_never_publish_partial_state(tmp_path):
     store, adapter, chapter = _review_project(tmp_path)
     review = ReviewService(store, notes_root=tmp_path)

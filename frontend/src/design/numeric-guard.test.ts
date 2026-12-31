@@ -26,6 +26,16 @@ interface Readout {
 
 const READOUTS: Readout[] = [
   {
+    what: '当前对话面板 · 对话计数',
+    file: 'components/ui/ConversationPanel.tsx',
+    anchor: 'data-testid="conversation-count"',
+  },
+  {
+    what: '当前对话面板 · 主执笔与自定义智能体的任务时间和状态',
+    file: 'components/ui/ConversationPanel.tsx',
+    anchor: 'data-testid="sidebar-task-meta"',
+  },
+  {
     what: '轨道 · 对话计数',
     file: 'components/ui/SidebarNav.tsx',
     anchor: 'data-testid="conversation-count"',
@@ -39,7 +49,7 @@ const READOUTS: Readout[] = [
   {
     what: '文稿栏 · 状态行（已保存 / 词 / 字 / 选中）',
     file: 'shell/DocumentDock.tsx',
-    anchor: 'savePhaseText(active.dirty, saveState)',
+    anchor: '<span>{savePhaseText(active.dirty, saveState)}</span>',
   },
   {
     what: '故事资料 · 分组计数',

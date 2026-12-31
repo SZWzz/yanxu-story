@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { MoreHoriz, NavArrowRight } from 'iconoir-react';
 
@@ -1258,13 +1259,13 @@ export function EntityDetailPanel({
         ) : null}
         {editing && reconcileRequired ? (
           <section aria-label="资料版本冲突处理" className="mb-3 rounded-chip border border-line-strong bg-surface p-2">
-            <p className="text-ui text-ink-2">保存未确认。草稿仍保留；先读取服务器版本，再明确选择是否用它作为新版本基础。</p>
-            {reconciliation.kind === 'failed' ? <p role="alert" className="mt-1 text-ui text-red">读取失败：{reconciliation.detail}</p> : null}
+            <p className="text-ui text-ink-2">保存未确认。草稿仍保留；先读取已保存版本，再明确选择是否用它作为新版本基础。</p>
+            {reconciliation.kind === 'failed' ? <p role="alert" className="mt-1 text-ui text-red">读取失败：{authorErrorDetail(reconciliation.detail)}</p> : null}
             {reconciliation.kind === 'ready' ? (
               <div className="mt-2 rounded-chip border border-line bg-inset p-2 text-ui">
-                <p>服务器最新版：{reconciliation.entity.summary || '（暂无简介）'}</p>
+                <p>最新保存的版本：{reconciliation.entity.summary || '（暂无简介）'}</p>
                 <p className="mt-1">你的草稿：{draft.summary || '（暂无简介）'}</p>
-                <p className="mt-1 text-ink-3">服务器版本号：{reconciliation.entity.revision_id}</p>
+                <p className="mt-1 text-ink-3">已保存版本号：{reconciliation.entity.revision_id}</p>
                 <Button size="sm" className="mt-2" onClick={rebaseDraft}>保留草稿并基于最新版继续</Button>
               </div>
             ) : null}
@@ -1275,7 +1276,7 @@ export function EntityDetailPanel({
               disabled={reconciliation.kind === 'loading'}
               onClick={() => void readLatest()}
             >
-              {reconciliation.kind === 'loading' ? '正在读取…' : '读取服务器最新版'}
+              {reconciliation.kind === 'loading' ? '正在读取…' : '读取最新保存的版本'}
             </Button>
           </section>
         ) : null}
@@ -1496,7 +1497,7 @@ export function EntityDetailPanel({
             ) : null}
           </div>
           {relationships.kind === 'loading' ? <p role="status" className="mt-1 text-ui text-ink-3">读取关系中…</p> : null}
-          {relationships.kind === 'failed' ? <p role="status" className="mt-1 text-ui text-red">关系读不到：{relationships.detail}</p> : null}
+          {relationships.kind === 'failed' ? <p role="status" className="mt-1 text-ui text-red">关系读不到：{authorErrorDetail(relationships.detail)}</p> : null}
           {relationships.kind === 'ok' && relationships.rows.length === 0 ? (
             <p className="mt-1 text-ui text-ink-3">还没有登记关联关系。</p>
           ) : null}
@@ -1554,7 +1555,7 @@ export function EntityDetailPanel({
                 <Button size="sm" variant="ghost" onClick={() => void searchCounterparts()}>搜索另一端</Button>
               </div>
               {counterparts.kind === 'loading' ? <p role="status" className="mt-1 text-ui text-ink-3">正在搜索资料…</p> : null}
-              {counterparts.kind === 'failed' ? <p role="alert" className="mt-1 text-ui text-red">候选资料读不到：{counterparts.detail}</p> : null}
+              {counterparts.kind === 'failed' ? <p role="alert" className="mt-1 text-ui text-red">候选资料读不到：{authorErrorDetail(counterparts.detail)}</p> : null}
               <div className="mt-2 grid gap-2 sm:grid-cols-3">
                 <ProjectSelect
                   label="关系另一端"
@@ -1636,7 +1637,7 @@ export function EntityDetailPanel({
           </div>
           {factEditorNotice ? <p role="status" className="mt-1 text-ui text-ink-2">{factEditorNotice}</p> : null}
           {facts.kind === 'loading' ? <p role="status" className="mt-1 text-ui text-ink-3">读取事实中…</p> : null}
-          {facts.kind === 'failed' ? <p role="status" className="mt-1 text-ui text-red">事实读不到：{facts.detail}</p> : null}
+          {facts.kind === 'failed' ? <p role="status" className="mt-1 text-ui text-red">事实读不到：{authorErrorDetail(facts.detail)}</p> : null}
           {facts.kind === 'ok' && facts.rows.length === 0 ? (
             <p className="mt-1 text-ui text-ink-3">还没有登记相关事实。</p>
           ) : null}
@@ -1828,7 +1829,7 @@ export function EntityDetailPanel({
           </div>
           {cognitionEditorNotice ? <p role="status" className="mt-1 text-ui text-ink-2">{cognitionEditorNotice}</p> : null}
           {cognitions.kind === 'loading' ? <p role="status" className="mt-1 text-ui text-ink-3">读取认知摘要中…</p> : null}
-          {cognitions.kind === 'failed' ? <p role="alert" className="mt-1 text-ui text-red">认知摘要读不到：{cognitions.detail}</p> : null}
+          {cognitions.kind === 'failed' ? <p role="alert" className="mt-1 text-ui text-red">认知摘要读不到：{authorErrorDetail(cognitions.detail)}</p> : null}
           {cognitions.kind === 'ok' && cognitions.rows.length === 0 ? (
             <p className="mt-1 text-ui text-ink-3">未登记认知；不能据此判断人物知情或不知情。</p>
           ) : null}
@@ -1961,7 +1962,7 @@ export function EntityDetailPanel({
                 </Button>
               ) : null}
               {cognitionPositions.kind === 'loading' ? <p role="status" className="text-meta text-ink-3 sm:col-span-2">正在读取故事位置…</p> : null}
-              {cognitionPositions.kind === 'failed' ? <p role="alert" className="text-meta text-red sm:col-span-2">故事位置读不到：{cognitionPositions.detail}</p> : null}
+              {cognitionPositions.kind === 'failed' ? <p role="alert" className="text-meta text-red sm:col-span-2">故事位置读不到：{authorErrorDetail(cognitionPositions.detail)}</p> : null}
               {cognitionPositionsPageError ? <p role="alert" className="text-meta text-red sm:col-span-2">后续故事位置读不到：{cognitionPositionsPageError}</p> : null}
               {cognitionEditorError ? <p role="alert" className="text-ui text-red sm:col-span-2">{cognitionEditorError}</p> : null}
               <div className="flex flex-wrap gap-2 sm:col-span-2">

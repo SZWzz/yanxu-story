@@ -100,6 +100,8 @@ const THREAD_STATUS_LABELS: Record<string, string> = {
 const CHAPTER_STATUS_LABELS: Record<string, string> = {
   planned: '待写作',
   drafting: '写作中',
+  review: '待审阅',
+  archived: '已归档',
   completed: '已完成',
 };
 

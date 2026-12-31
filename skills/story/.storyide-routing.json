@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "skill_fingerprint": "37f1371116125ea5527a33d3afb6c3811cdfc044e8a2454645830bef41d9ce18",
+  "skill_fingerprint": "35ce046d37795d1998fc374c157a0a8b07b05b0e35900b1cd66b168baad69bff",
   "category": "story-planning",
   "category_description": "章节蓝图、剧情结构、目标与推进计划",
   "when_to_use": [
@@ -9,6 +9,6 @@
   ],
   "avoid_when": [
     "已有明确单项任务时直接加载对应技能。",
-    "要写正文或做规划时用 story-write / story-plan。"
+    "写章依次用 story-plan、story-plot，作者确认后用 story-write。"
   ]
 }

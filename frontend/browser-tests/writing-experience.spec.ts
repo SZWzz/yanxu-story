@@ -62,22 +62,19 @@ for (const theme of ['light', 'dark'] as const) {
       await navigate('蓝图');
       const readsOnly: string[] = [];
       page.on('request', event => { if (event.method() !== 'GET' && /\/api\/story\/blueprints\//.test(event.url())) readsOnly.push(event.url()); });
-      const expandField = page.getByRole('button', { name: '展开创作前提' });
-      await expect(expandField).toHaveAttribute('aria-expanded', 'false');
-      const field = page.locator(`[id="${await expandField.getAttribute('aria-controls')}"]`);
-      const collapsedHeight = await field.evaluate(node => node.getBoundingClientRect().height);
-      await page.screenshot({ path: info.outputPath(`blueprint-overview-${theme}-${width}.png`) });
-      await expandField.click();
-      expect(await field.evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThan(collapsedHeight * 2);
-      await page.getByRole('button', { name: '定位执行' }).click();
-      const execution = page.getByRole('region', { name: '执行', exact: true });
-      await expect(execution).toBeFocused();
-      const navBox = (await page.getByRole('navigation', { name: '蓝图阅读导航' }).boundingBox())!;
-      const sectionBox = (await execution.boundingBox())!;
-      expect(sectionBox.y).toBeGreaterThanOrEqual(navBox.y + navBox.height - 2);
-      await page.getByRole('tab', { name: '全文', exact: true }).click();
+      await expect(page.getByRole('navigation', { name: '蓝图阅读导航' })).toHaveCount(0);
+      await expect(page.getByRole('tab', { name: '全文', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: '展开创作前提' })).toHaveCount(0);
       await expect(page.getByRole('button', { name: '展开故事梗概' })).toHaveCount(0);
+      const workspace = page.getByTestId('blueprint-workspace');
+      await expect(workspace.getByLabel('大纲原文')).toHaveValue('三卷结构');
+      await workspace.getByRole('button', { name:'更多', exact:true }).click();
+      await workspace.getByRole('button', { name:'返回阅读' }).click();
+      const field = page.getByRole('region', { name: '立意', exact: true }).locator('dd').first();
       expect(await field.textContent()).toBe(premise);
+      expect(await field.evaluate(node => node.scrollHeight <= node.clientHeight + 1)).toBe(true);
+      await expect(page.getByRole('region', { name: '执行', exact: true })).toBeVisible();
+      await page.screenshot({ path: info.outputPath(`blueprint-reading-${theme}-${width}.png`) });
       expect(readsOnly).toEqual([]);
 
       await navigate('图谱');
@@ -105,14 +102,14 @@ for (const theme of ['light', 'dark'] as const) {
       await page.screenshot({ path: info.outputPath(`settings-${theme}-${width}.png`) });
       // Inspect the retrieval group and confirm its tuning disclosure starts closed.
       if (await page.getByRole('navigation', { name: '设置分组' }).isVisible()) {
-        await page.getByRole('button', { name: '知识检索与路由', exact: true }).click();
+        await page.getByRole('button', { name: '知识检索与工具选择', exact: true }).click();
       } else {
         await page.getByRole('button', { name: /设置分组/ }).click();
-        await page.getByRole('option', { name: /知识检索与路由/ }).click();
+        await page.getByRole('option', { name: /知识检索与工具选择/ }).click();
       }
-      const tuning = page.locator('details').filter({ has: page.getByText('检索调优与诊断', { exact: true }) });
+      const tuning = page.locator('details').filter({ has: page.getByText('调整检索偏好与试搜', { exact: true }) });
       await expect(tuning).not.toHaveAttribute('open');
-      await expect(page.getByText('单次返回条数', { exact: true })).toBeVisible();
+      await expect(page.getByText('每次最多显示几条', { exact: true })).toBeVisible();
       await tuning.locator('summary').click();
       await expect(page.getByTestId('retrieval-trial')).toBeVisible();
       await tuning.locator('summary').click();

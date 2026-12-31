@@ -68,6 +68,7 @@ from ..agent_context_policy import (
 )
 from .request_budget import BudgetRejectedStream, RequestBudgetExceeded, inspect_request_budget
 from .stream_diagnostics import StreamDiagnostics
+from .compact_tools import ToolProjection, project_tools
 
 __all__ = [
     "CAPABILITY_MATRIX",
@@ -83,6 +84,9 @@ __all__ = [
 PROTOCOL = "openai-chat-completions"
 MAX_ERROR_BODY_CHARS = 400
 MAX_ERROR_MESSAGE_CHARS = 600
+# Limit one SSE line and the data lines buffered until a blank separator.
+# Long chapters can still stream through any number of complete events.
+MAX_SSE_EVENT_BYTES = 16 * 1024 * 1024
 
 # 作者界面按这一格决定给哪句话、哪颗按钮（稍后重试 / 换 Key / 补额度）。它 0.4.0 就存在，
 # 那时挂在旧引擎的异常类型上；P10 移除旧循环时搬到这里，代码一个没改。
@@ -278,6 +282,7 @@ class _Parser:
     provider: str
     api: str = "openai-chat-completions"
     tool_names: dict[str, str] = field(default_factory=dict)
+    projection: ToolProjection | None = None
     text: list[str] = field(default_factory=list)
     thinking: list[str] = field(default_factory=list)
     calls: dict[int, dict[str, Any]] = field(default_factory=dict)
@@ -375,7 +380,7 @@ def _parse_arguments(raw: str) -> tuple[dict[str, Any], bool]:
         return {}, False
     try:
         value = json.loads(text)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return {}, True
     return (value, False) if isinstance(value, dict) else ({"value": value}, False)
 
@@ -670,15 +675,17 @@ class OpenAICompatStream:
                 if self.cancel_requested():
                     self.request_stop()
                     return ("error", self._aborted())
-                if self._finished and self._thread is not None and not self._thread.is_alive():
-                    return ("error", self._fail_eof())
+                # The reader may have queued the final frame and exited since
+                # get_nowait(). Only an empty queue *after* exit proves EOF.
+                exited = self._finished and self._thread is not None and not self._thread.is_alive()
                 self._wake.clear()
                 # A producer can enqueue between the first empty check and clear().
                 # Recheck before waiting so that notification cannot be lost.
                 try:
                     return self._items.get_nowait()
                 except queue.Empty:
-                    pass
+                    if exited:
+                        return ("error", self._fail_eof())
                 try:
                     await asyncio.wait_for(self._wake.wait(), timeout=0.25)
                 except asyncio.TimeoutError:
@@ -792,25 +799,28 @@ class OpenAICompatStreamFn:
 
     # --- 请求构造 --------------------------------------------------------------
 
-    def build_payload(self, model: Any, transcript: list[Any], options: Mapping[str, Any]) -> dict[str, Any]:
+    def build_payload(self, model: Any, transcript: list[Any], options: Mapping[str, Any],
+                      *, projection: ToolProjection | None = None) -> dict[str, Any]:
         """payload 的两半（messages / tools）都从**同一份 core transcript** 来。
 
         先把消息转成 wire 形状再用它推工具集会推空 —— 工具声明住在 core 的 system 消息上，
         转成 wire 之后那份信息就不在参数里了（第一版正是这么漏掉 tools 的）。
         """
         _tool_name_map(transcript)
-        messages = _to_wire_messages(transcript)
+        projection = projection or project_tools(get_current_tools(transcript))
+        transcript = projection.history(transcript)
         model_id = self.model_name or getattr(model, "id", "") or ""
         if self.endpoint_kind == OPENAI_RESPONSES:
-            payload = _responses_payload(model_id, transcript, options)
+            payload = _responses_payload(model_id, transcript, options, projection=projection)
         elif self.endpoint_kind == ANTHROPIC_MESSAGES:
             payload = _anthropic_messages_payload(
                 model_id,
                 transcript,
                 enable_prompt_cache=self.enable_prompt_cache,
+                projection=projection,
             )
         else:
-            payload = {"model": model_id, "messages": messages, "stream": True}
+            payload = {"model": model_id, "messages": _to_wire_messages(transcript), "stream": True}
             tools = [
                 {
                     "type": "function",
@@ -820,7 +830,7 @@ class OpenAICompatStreamFn:
                         "parameters": dict(declaration.parameters or {}),
                     },
                 }
-                for declaration in get_current_tools(transcript)
+                for declaration in projection.declarations
             ]
             if tools:
                 payload["tools"] = tools
@@ -915,6 +925,7 @@ class OpenAICompatStreamFn:
             provider=self.provider,
             api=self.endpoint_kind,
             tool_names=_tool_name_map(transcript),
+            projection=project_tools(get_current_tools(transcript)),
         )
         stream = OpenAICompatStream(
             parser,
@@ -924,9 +935,12 @@ class OpenAICompatStreamFn:
         stream.token = (options or {}).get("signal")
         loop = asyncio.get_running_loop()
         stream.attach(loop, asyncio.Event())
+        if stream.cancel_requested():
+            stream.reject_locally(stream._aborted())
+            return stream
 
         try:
-            payload = self.build_payload(model, transcript, options)
+            payload = self.build_payload(model, transcript, options, projection=parser.projection)
         except RequestBudgetExceeded as exc:
             rejected = BudgetRejectedStream(model, exc.report)
             stream.reject_locally(await rejected.result())
@@ -937,10 +951,10 @@ class OpenAICompatStreamFn:
         if self.header_builder:
             headers.update(dict(self.header_builder(payload)))
 
-        token = options.get("signal")
+        secret = headers.get("Authorization", "").removeprefix("Bearer ")
         reader = threading.Thread(
             target=self._read_in_thread,
-            args=(stream, payload, headers, token),
+            args=(stream, payload, headers, secret),
             name="agent-openai-compat-stream",
             daemon=True,
         )
@@ -951,27 +965,32 @@ class OpenAICompatStreamFn:
     # --- 工作线程：stdlib 阻塞读，逐帧交给事件循环 ------------------------------
 
     def _read_in_thread(self, stream: OpenAICompatStream, payload: dict[str, Any],
-                        headers: dict[str, str], token: Any) -> None:
+                        headers: dict[str, str], secret: str) -> None:
         from http.client import HTTPSConnection, HTTPConnection
 
-        parser = stream._parser
-        parts = urlsplit(stream_endpoint(self.base_url, self.endpoint_path))
-        port = parts.port or (443 if parts.scheme == "https" else 80)
-        connection = (HTTPSConnection if parts.scheme == "https" else HTTPConnection)(
-            parts.hostname, port, timeout=self.timeout_seconds
-        )
-        stream._set_connection(connection)
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        connection = None
         stream._transport.begin()
         try:
+            parts = urlsplit(stream_endpoint(self.base_url, self.endpoint_path))
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+            connection = (HTTPSConnection if parts.scheme == "https" else HTTPConnection)(
+                parts.hostname, port, timeout=self.timeout_seconds
+            )
+            stream._set_connection(connection)
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            # Key lookup and request preparation can race a stop from the author.
+            if stream.cancel_requested():
+                stream._fail("cancelled before sending the provider request", aborted=True)
+                return
             connection.request("POST", parts.path or "/", body=body, headers=headers)
             response = connection.getresponse()
-            stream._transport.headers(response, headers.get("Authorization", "").removeprefix("Bearer "))
+            stream._transport.headers(response, secret)
             if response.status != 200:
                 detail = _read_bounded(response)
                 # **分类吃原文，外发吃红过的那一份**：额度那几条判据靠正文里的英文标记，
                 # 先把正文红了会把「补额度」错报成「稍后重试」—— 顺序有一条用例钉住。
                 code, guidance = classify_http_failure(response.status, detail)
+                detail = _mask_credential(detail, secret, clipped=len(detail) == MAX_ERROR_BODY_CHARS)
                 stream._fail(
                     f"{guidance}（provider returned HTTP {response.status}: {error_preview(detail)}）",
                     code=code,
@@ -979,52 +998,49 @@ class OpenAICompatStreamFn:
                 )
                 return
             if not _is_event_stream(response.getheader("content-type")):
+                content_type = _mask_credential(response.getheader("content-type") or "<missing>", secret)
                 stream._fail("模型服务没有按流式应答这次请求（provider answered a non-stream content type for a "
-                             f"streaming request: {response.getheader('content-type') or '<missing>'}）",
+                             f"streaming request: {content_type}）",
                              code="provider_failed", diagnostic_reason="protocol_error")
                 return
-            self._pump_sse(stream, response, token)
+            self._pump_sse(stream, response, secret)
         except (TimeoutError, socket.timeout) as exc:
             if stream.cancel_requested():
                 stream._fail("cancelled while reading the provider stream", aborted=True)
             else:
-                stream._fail(f"模型服务超时，请稍后重试。（provider request timed out: {exc}）",
+                stream._fail(f"模型服务超时，请稍后重试。（provider request timed out: {_mask_credential(str(exc), secret)}）",
                              code="provider_timeout")
         except (OSError, http_error_types()) as exc:  # 连接被重置 / DNS / 半路断
             if stream.cancel_requested():
                 stream._fail("cancelled while reading the provider stream", aborted=True)
             else:
                 stream._fail(f"模型服务连接失败，请检查模型配置。（provider stream interrupted: "
-                             f"{type(exc).__name__}: {exc}）", code="provider_unavailable")
+                             f"{type(exc).__name__}: {_mask_credential(str(exc), secret)}）", code="provider_unavailable")
+        except Exception as exc:
+            # HTTP header validation errors can contain the raw Authorization value.
+            # A reader exception must always reach the consumer as a terminal event.
+            if stream.cancel_requested():
+                stream._fail("cancelled while reading the provider stream", aborted=True)
+            else:
+                stream._fail(f"模型服务请求或响应格式无效，请检查接口地址和请求头。（{type(exc).__name__}）",
+                             code="provider_failed", diagnostic_reason="protocol_error")
         finally:
-            stream._clear_connection(connection)
-            try:
-                connection.close()
-            except OSError:
-                pass
+            stream._finished = True
+            if connection is not None:
+                stream._clear_connection(connection)
+                try:
+                    connection.close()
+                except OSError:
+                    pass
 
-    def _pump_sse(self, stream: OpenAICompatStream, response: Any, token: Any) -> None:
-        parser = stream._parser
+    def _pump_sse(self, stream: OpenAICompatStream, response: Any, secret: str) -> None:
         data_lines: list[str] = []
+        event_bytes = pending_chars = 0
         while True:
             if stream.cancel_requested():
                 stream._fail("cancelled while reading the provider stream", aborted=True)
                 return
-            try:
-                raw = response.readline()
-            except (TimeoutError, socket.timeout) as exc:
-                stream._fail(
-                    f"模型服务超时，请稍后重试。（provider stream timed out: {exc}）",
-                    code="provider_timeout",
-                )
-                return
-            except Exception as exc:  # socket 层任何异常都要变成终态，不能抛给循环
-                if stream.cancel_requested():
-                    stream._fail("cancelled while reading the provider stream", aborted=True)
-                else:
-                    stream._fail(f"模型服务连接失败，请检查模型配置。（provider stream interrupted: "
-                                             f"{type(exc).__name__}: {exc}）", code="provider_unavailable")
-                return
+            raw = response.readline(MAX_SSE_EVENT_BYTES + 1)
             if not raw:
                 # EOF 也要发**终态帧**，不能只是让迭代结束：core 与宿主都按
                 # 「done 或 error 收尾」的契约走，静默结束会被读成「说完了」。
@@ -1033,12 +1049,19 @@ class OpenAICompatStreamFn:
                                          code="provider_failed", diagnostic_reason="eof")
                 return
             stream._transport.received(raw)
+            if raw.startswith(b"data:"):
+                event_bytes += len(raw)
+            if max(len(raw), event_bytes) > MAX_SSE_EVENT_BYTES:
+                stream._fail("模型服务返回的单个 SSE 事件过大，请分段重试。",
+                             code="provider_failed", diagnostic_reason="protocol_error")
+                return
             line = raw.decode("utf-8", "replace").rstrip("\r\n")
             if line == "":
                 if data_lines:
                     stream._transport.pending(0)
-                    outcome = self._dispatch(stream, "\n".join(data_lines))
+                    outcome = self._dispatch(stream, "\n".join(data_lines), secret)
                     data_lines = []
+                    event_bytes = pending_chars = 0
                     if outcome == "done":
                         stream._finished = True
                         stream._push("stop")
@@ -1051,17 +1074,19 @@ class OpenAICompatStreamFn:
                 continue  # SSE 注释/心跳
             if not line.startswith("data:"):
                 continue  # 不认的字段（event:/id:/retry:）不影响正文
-            data_lines.append(line[5:].lstrip())
-            stream._transport.pending(sum(map(len, data_lines)) + len(data_lines) - 1)
+            data = line[5:].lstrip()
+            pending_chars += len(data) + (1 if data_lines else 0)
+            data_lines.append(data)
+            stream._transport.pending(pending_chars)
 
-    def _dispatch(self, stream: OpenAICompatStream, data: str) -> str:
+    def _dispatch(self, stream: OpenAICompatStream, data: str, secret: str = "") -> str:
         parser = stream._parser
         if data.strip() == "[DONE]":
             stream._transport.frame(done=True)
             return self._finish_stream(stream)
         try:
             payload = json.loads(data)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             stream._transport.frame()
             stream._fail(f"模型服务送来的流里有一段读不出来的 JSON（provider sent unparseable json in the "
                                      f"stream: {exc}）", code="provider_failed", diagnostic_reason="protocol_error")
@@ -1074,7 +1099,7 @@ class OpenAICompatStreamFn:
         if self.endpoint_kind == OPENAI_CHAT_COMPLETIONS and isinstance(payload.get("error"), Mapping):
             error = payload["error"]
             code = "provider_context_overflow" if _is_structured_context_overflow(error) else "provider_failed"
-            detail = _safe(str(error.get("message") or error.get("code") or error.get("type") or "provider stream error"))
+            detail = _safe(str(error.get("message") or error.get("code") or error.get("type") or "provider stream error"), secret)
             stream._fail(
                 _context_overflow_guidance() if code == "provider_context_overflow" else f"模型服务流式请求失败（{detail[:240]}）",
                 code=code,
@@ -1082,11 +1107,11 @@ class OpenAICompatStreamFn:
             return "error"
         terminal = False
         if self.endpoint_kind == ANTHROPIC_MESSAGES:
-            payload, terminal, failed = self._anthropic_frame(stream, parser, payload)
+            payload, terminal, failed = self._anthropic_frame(stream, parser, payload, secret)
             if failed:
                 return "error"
         elif self.endpoint_kind == OPENAI_RESPONSES:
-            payload, terminal, failed = self._responses_frame(stream, parser, payload)
+            payload, terminal, failed = self._responses_frame(stream, parser, payload, secret)
             if failed:
                 return "error"
         if payload is None:
@@ -1120,6 +1145,20 @@ class OpenAICompatStreamFn:
                 diagnostic_reason="protocol_error",
             )
             return "error"
+        # Leave a truncated batch intact. The harness must emit one error result
+        # per call, even when the final arguments ended before the operation id.
+        if parser.projection and parser.projection.members and snapshot.stop_reason is not StopReason.LENGTH:
+            try:
+                decoded = []
+                for block in snapshot.content:
+                    if isinstance(block, ToolCall):
+                        name, args = parser.projection.decode(block.name, block.arguments)
+                        block = replace(block, name=name, arguments=args)
+                    decoded.append(block)
+                snapshot = replace(snapshot, content=decoded)
+            except ValueError:
+                stream._fail("模型调用的操作未在本批工具中声明。", diagnostic_reason="protocol_error")
+                return "error"
         stream._transport.finish("terminal", parser)
         stream._push("done", snapshot)
         return "done"
@@ -1129,6 +1168,7 @@ class OpenAICompatStreamFn:
         stream: OpenAICompatStream,
         parser: _Parser,
         payload: dict[str, Any],
+        secret: str = "",
     ) -> tuple[dict[str, Any] | None, bool, bool]:
         frame_type = str(payload.get("type") or "")
         choices: list[dict[str, Any]] = []
@@ -1137,7 +1177,7 @@ class OpenAICompatStreamFn:
 
         if frame_type == "error":
             error = payload.get("error") if isinstance(payload.get("error"), Mapping) else {}
-            detail = _safe(str(error.get("message") or error.get("type") or "Anthropic Messages stream failed"))
+            detail = _safe(str(error.get("message") or error.get("type") or "Anthropic Messages stream failed"), secret)
             code = "provider_context_overflow" if _is_structured_context_overflow(error) else "provider_failed"
             stream._fail(
                 _context_overflow_guidance() if code == "provider_context_overflow" else f"模型服务流式请求失败（{detail[:240]}）",
@@ -1208,6 +1248,7 @@ class OpenAICompatStreamFn:
         stream: OpenAICompatStream,
         parser: _Parser,
         payload: dict[str, Any],
+        secret: str = "",
     ) -> tuple[dict[str, Any] | None, bool, bool]:
         frame_type = str(payload.get("type") or "")
         patch: dict[str, Any] = {}
@@ -1329,7 +1370,7 @@ class OpenAICompatStreamFn:
             response = payload.get("response") if isinstance(payload.get("response"), Mapping) else {}
             error = payload.get("error") or response.get("error") or {}
             error = error if isinstance(error, Mapping) else {}
-            detail = _safe(str(error.get("message") or error.get("code") or "Responses stream failed"))
+            detail = _safe(str(error.get("message") or error.get("code") or "Responses stream failed"), secret)
             code = "provider_context_overflow" if _is_structured_context_overflow(error) else "provider_failed"
             stream._fail(
                 _context_overflow_guidance() if code == "provider_context_overflow" else f"模型服务流式请求失败（{detail[:240]}）",
@@ -1420,7 +1461,8 @@ def build_wire_payload(
 ) -> dict[str, Any]:
     """Build the canonical OpenAI-compatible payload used by both gates."""
     _tool_name_map(transcript)
-    messages = _to_wire_messages(transcript)
+    projection = project_tools(get_current_tools(transcript))
+    messages = _to_wire_messages(projection.history(transcript))
     wire_model = str(model_name or getattr(model, "id", "") or "")
     payload: dict[str, Any] = {"model": wire_model, "messages": messages, "stream": True}
     provider_name = normalize_provider_name(provider or getattr(model, "provider", "") or "")
@@ -1443,7 +1485,7 @@ def build_wire_payload(
                 "parameters": dict(declaration.parameters or {}),
             },
         }
-        for declaration in get_current_tools(transcript)
+        for declaration in projection.declarations
     ]
     if tools:
         payload["tools"] = tools
@@ -1502,7 +1544,8 @@ def _to_wire_message(message: Any) -> dict[str, Any] | None:
     raise ValueError(f"Provider Adapter 不认识 role {role!r}：自定义消息必须在进边界前被 convertToLlm 翻译掉")
 
 
-def _responses_payload(model_id: str, transcript: list[Any], options: Mapping[str, Any]) -> dict[str, Any]:
+def _responses_payload(model_id: str, transcript: list[Any], options: Mapping[str, Any],
+                       *, projection: ToolProjection | None = None) -> dict[str, Any]:
     input_items: list[dict[str, Any]] = []
     for message in transcript:
         role = getattr(message, "role", None)
@@ -1544,8 +1587,9 @@ def _responses_payload(model_id: str, transcript: list[Any], options: Mapping[st
             "name": _wire_tool_name(declaration.name),
             "description": declaration.description,
             "parameters": dict(declaration.parameters or {}),
+            **({"strict": False} if projection and declaration.name in projection.members else {}),
         }
-        for declaration in get_current_tools(transcript)
+        for declaration in (projection.declarations if projection else get_current_tools(transcript))
     ]
     if tools:
         payload["tools"] = tools
@@ -1570,6 +1614,7 @@ def _anthropic_messages_payload(
     transcript: list[Any],
     *,
     enable_prompt_cache: bool = True,
+    projection: ToolProjection | None = None,
 ) -> dict[str, Any]:
     systems: list[str] = []
     messages: list[dict[str, Any]] = []
@@ -1666,7 +1711,7 @@ def _anthropic_messages_payload(
             "description": declaration.description,
             "input_schema": dict(declaration.parameters or {}),
         }
-        for declaration in get_current_tools(transcript)
+        for declaration in (projection.declarations if projection else get_current_tools(transcript))
     ]
     if tools:
         if cache_active:
@@ -1775,13 +1820,32 @@ def _is_event_stream(value: Any) -> bool:
     return "text/event-stream" in str(value or "").lower()
 
 
-def _safe(message: str) -> str:
+def _mask_credential(message: str, secret: str, *, clipped: bool = False) -> str:
+    """Mask this request's exact bearer value, including JSON-escaped HTTP echoes."""
+    if not secret:
+        return message
+    escaped = json.dumps(secret, ensure_ascii=False)[1:-1]
+    if clipped:
+        # A bounded HTTP read can stop inside a long key. Remove any matching
+        # suffix before it can survive the shorter diagnostic preview.
+        for start in range(len(message)):
+            tail = message[start:]
+            if secret.startswith(tail) or escaped.startswith(tail):
+                message = message[:start] + "[redacted credential]"
+                break
+    if escaped != secret:
+        message = message.replace(escaped, "[redacted credential]")
+    return message.replace(secret, "[redacted credential]")
+
+
+def _safe(message: str, secret: str = "") -> str:
     """外发前的最后一道闸：**先红掉凭据形状，再截断、压平**。
 
     顺序不能反：截断可能正好把前缀切掉（`…k-abcdefghij`）让形状匹配失效。这条是三条
     失败信息（HTTP 正文、非流式 content-type、异常串）共同的出口，所以异常里带的
     `https://user:pass@host` 也一并过闸。
     """
+    message = _mask_credential(message, secret)
     return redact_secrets(message)[:MAX_ERROR_MESSAGE_CHARS].replace("\n", " ")
 
 

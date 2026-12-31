@@ -40,7 +40,7 @@ describe('GroupChatCreateDialog agent selection', () => {
           default_agent: makeAgent({
             agent_id: 'default',
             is_default: true,
-            name: '主执笔 Agent',
+            name: '主执笔',
             role_kind: 'director',
             max_requests: 24,
           }),
@@ -57,7 +57,7 @@ describe('GroupChatCreateDialog agent selection', () => {
     const onCreated = vi.fn();
     render(<GroupChatCreateDialog projectId="proj-1" onClose={vi.fn()} onCreated={onCreated} />);
 
-    const defaultCheckbox = await screen.findByRole('checkbox', { name: '选择 主执笔 Agent' });
+    const defaultCheckbox = await screen.findByRole('checkbox', { name: '选择 主执笔' });
     const reviewCheckbox = screen.getByRole('checkbox', { name: '选择 连续性审校' });
     expect(screen.getByText(/主执笔 · 主持/)).toBeTruthy();
 
@@ -72,7 +72,7 @@ describe('GroupChatCreateDialog agent selection', () => {
       title: '二人会诊',
       room_mode: 'group_chat',
       cast: [
-        expect.objectContaining({ actor_id: 'default', name: '主执笔 Agent', role_kind: 'director', max_requests: 24 }),
+        expect.objectContaining({ actor_id: 'default', name: '主执笔', role_kind: 'director', max_requests: 24 }),
         expect.objectContaining({ actor_id: 'ag_review', name: '连续性审校', role_kind: 'analyst', max_requests: 8 }),
       ],
     });
@@ -83,7 +83,7 @@ describe('GroupChatCreateDialog agent selection', () => {
       if (String(input).endsWith('/simulations/agents')) {
         return json({
           project_id: 'proj-1',
-          default_agent: makeAgent({ agent_id: 'default', is_default: true, name: '主执笔 Agent', role_kind: 'director' }),
+          default_agent: makeAgent({ agent_id: 'default', is_default: true, name: '主执笔', role_kind: 'director' }),
           agents: [
             makeAgent({ agent_id: 'ag_on', name: '在线审校', enabled: true }),
             makeAgent({ agent_id: 'ag_off', name: '停用编辑', enabled: false }),
@@ -103,7 +103,7 @@ describe('GroupChatCreateDialog agent selection', () => {
       if (String(input).endsWith('/simulations/agents')) {
         return json({
           project_id: 'proj-1',
-          default_agent: makeAgent({ agent_id: 'default', is_default: true, name: '主执笔 Agent', role_kind: 'director' }),
+          default_agent: makeAgent({ agent_id: 'default', is_default: true, name: '主执笔', role_kind: 'director' }),
           agents: [],
         });
       }
@@ -111,7 +111,7 @@ describe('GroupChatCreateDialog agent selection', () => {
     }));
 
     render(<GroupChatCreateDialog projectId="proj-1" onClose={vi.fn()} onCreated={vi.fn()} />);
-    expect(await screen.findByRole('checkbox', { name: '选择 主执笔 Agent' })).toBeTruthy();
+    expect(await screen.findByRole('checkbox', { name: '选择 主执笔' })).toBeTruthy();
     expect(screen.getByRole('status').textContent).toContain('再创建');
   });
 

@@ -140,10 +140,10 @@ test('图谱打开资料的深链在资料面异步挂载后仍选中指定条�
 
 test('创作起步的资料盘点入口进入版本管理提案与盘点工作流', async ({ page }) => {
   await openDefaultWorkspace(page);
-  await page.getByRole('button', { name: '启动工作流：资料全量盘点', exact: true }).click();
+  await page.getByRole('button', { name: '开始写作任务：核对全书资料', exact: true }).click();
   const versionPane = page.getByTestId('version-workspace');
   await expect(versionPane).toBeVisible({ timeout: 10_000 });
-  await expect(versionPane.getByRole('region', { name: '资料维护工作流' })).toBeVisible({ timeout: 10_000 });
+  await expect(versionPane.getByRole('region', { name: '资料核对与同步' })).toBeVisible({ timeout: 10_000 });
 });
 
 const featureFailures = [

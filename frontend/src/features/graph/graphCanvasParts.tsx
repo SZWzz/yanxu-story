@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useRef, useState } from 'react';
 import {
   Handle,
@@ -330,6 +331,6 @@ export function FitGraphOnScope({ scopeKey, nodeCount, locateRequest }: {
 export function failureMessage(result: { kind: string; message?: string; detail?: string }) {
   if (result.kind === 'unauthorized') return '登录状态已失效';
   if (result.kind === 'not-found') return '焦点资料已不存在，请重新选择。';
-  if (result.kind === 'refused') return result.message ?? '服务端拒绝了这次读取。';
-  return result.detail ?? '未知错误';
+  if (result.kind === 'refused') return result.message ?? '暂时无法查看这项资料。';
+  return authorErrorDetail(result.detail ?? '未知错误');
 }

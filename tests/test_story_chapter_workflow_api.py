@@ -140,3 +140,15 @@ def test_workflow_route_uses_the_shared_budget_owner_at_64_kib():
     assert route.max_response_bytes == BUDGET_BYTES == 64 * 1024
     # 同一个预算 owner（类属性来自 StoryRecordBudgetRoute），不是第二套实现。
     assert route.max_request_bytes > 0
+
+
+def test_chapter_picker_can_follow_the_same_order_as_continuation(client, tmp_path):
+    _project(client)
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    for name in ["第十章", "第三章", "第二章"]:
+        store.create_chapter(note_path=f"第一卷/{name}.md", title=name)
+    response = client.get("/api/story/chapters?project_id=alpha&order=manuscript")
+    assert response.status_code == 200
+    assert [row["title"] for row in response.json()["chapters"]] == ["第二章", "第三章", "第十章"]
+    unchanged = client.get("/api/story/chapters?project_id=alpha")
+    assert [row["id"] for row in unchanged.json()["chapters"]] == [row["id"] for row in store.list_chapters()]

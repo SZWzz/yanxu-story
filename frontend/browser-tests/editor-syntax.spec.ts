@@ -7,6 +7,7 @@
  */
 
 import { expect, test } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 const DOC = [
   '# 第一章 序章',
@@ -23,6 +24,7 @@ const DOC = [
 ].join('\n');
 
 test('语法主题记号：标记退淡、正文唯一主角、accent 只给链接与当前行号', async ({ page, request }) => {
+  await ensureExistingStoryWorkspace(request);
   const project = (await (await request.get('/api/config')).json()).story.projectId;
   const stamp = Date.now();
   const path = `语法记号-${stamp}.md`;
@@ -35,7 +37,7 @@ test('语法主题记号：标记退淡、正文唯一主角、accent 只给链�
   await page.goto('/');
   await page.getByTestId('app-nav-rail').getByRole('button', { name: '文稿', exact: true }).click();
   await page.getByRole('button', { name: '刷新', exact: true }).click();
-  await page.getByRole('treeitem', { name: new RegExp(path.slice(0, 6)) }).click();
+  await page.getByRole('treeitem', { name: path.replace(/\.md$/, '') }).click();
   const content = page.locator('.cm-content');
   await expect(content).toBeVisible();
   await expect(content).toContainText('第一章 序章');

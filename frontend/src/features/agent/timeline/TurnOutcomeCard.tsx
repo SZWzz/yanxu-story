@@ -9,10 +9,13 @@ import {
   type TurnFailureKind,
 } from './errorClassification';
 import { CopyDiagnosticsButton } from './UnknownRecovery';
+import { useArtifactsStore } from '../../../state/artifacts';
+import { focusPlotDraft, pendingPlotDraft } from '../plotDraftFocus';
+import { isMaterialMentionFailure } from '../../../state/creativeTeam';
 
 const FAILURE_CATEGORY_LABEL: Partial<Record<TurnFailureKind, string>> = {
-  context_overflow: '上下文超限',
-  rate_limited: '请求限流',
+  context_overflow: '内容过长',
+  rate_limited: '请求过于频繁',
   timeout: '响应超时',
   provider_config: '模型连接',
   conflict: '状态冲突',
@@ -33,7 +36,7 @@ function outcomeLabel(outcome: TurnView['outcome']): string {
     case 'expired':
       return '确认已过期';
     case 'unknown':
-      return '结果未确认（服务端没有确认这一版已落地）';
+      return '结果未确认';
     default:
       return '排队中';
   }
@@ -107,6 +110,7 @@ export function TurnOutcomeCard({
   projectId,
   sessionId,
   turn,
+  isLatestTurn,
   finished,
   retryNeedsReview,
   onCompressContext,
@@ -117,6 +121,7 @@ export function TurnOutcomeCard({
   projectId: string;
   sessionId: string;
   turn: TurnView;
+  isLatestTurn: boolean;
   finished: boolean;
   retryNeedsReview: boolean;
   onCompressContext: () => void;
@@ -128,16 +133,24 @@ export function TurnOutcomeCard({
   const isWarning = turn.outcome === 'unknown' || turn.outcome === 'waiting';
   const failureKind = classifyTurnFailure(turn.errorCode);
   const categoryLabel = turn.outcome === 'failed' ? FAILURE_CATEGORY_LABEL[failureKind] : undefined;
-  const displayError = formatTurnFailureMessage(turn.errorCode, turn.errorMessage);
+  const ref = turn.context?.plot_ref as { graph_id?: unknown; revision?: unknown } | undefined;
+  const draft = useArtifactsStore(state => turn.outcome === 'failed' && turn.errorCode === 'agent_loop_circuit_open'
+    && typeof ref?.graph_id === 'string' && typeof ref.revision === 'number'
+    ? pendingPlotDraft(state.rows, projectId, sessionId, ref.graph_id, ref.revision) : undefined);
+  const mistakenInvite = isMaterialMentionFailure(turn);
+  const displayError = mistakenInvite
+    ? '上次把资料引用误当成了助手邀请。' + (isLatestTurn ? '点「重试」可保留原问题和引用。' : '如需继续，请重新引用资料并发送。')
+    : draft
+    ? '这次操作重复尝试后已停止。之前的草稿仍在，可在右栏核对后确认写入。'
+    : formatTurnFailureMessage(turn.errorCode, turn.errorMessage);
   const showCompress = failureKind === 'context_overflow';
   const showSettings = isProviderConfigFailure(turn.errorCode) && Boolean(onOpenSettings);
-  const showRetry = finished && turn.outcome !== 'unknown' && !retryNeedsReview && failureKind !== 'conflict';
+  const retryBlocked = (turn.errorCode === 'provider_invalid_output' && turn.retryable === false) || (mistakenInvite && !isLatestTurn);
+  const showRetry = finished && !draft && turn.outcome !== 'unknown' && !retryNeedsReview && failureKind !== 'conflict' && !retryBlocked;
   const hasPrimaryFix = showCompress || showSettings;
   const hasActions = showCompress || showSettings || showRetry;
   const hasDiagnostics = Boolean(turn.errorCode || turn.errorMessage);
-  const showRawTrace = Boolean(
-    turn.errorMessage && (turn.errorMessage.includes('provider=') || turn.errorMessage.includes('诊断：')),
-  );
+  const showRawTrace = Boolean(turn.errorMessage && displayError !== turn.errorMessage);
 
   return (
     <section
@@ -179,6 +192,12 @@ export function TurnOutcomeCard({
               {displayError}
             </p>
           ) : null}
+          {draft && (
+            <Button size="sm" variant="secondary" className="self-start"
+              onClick={() => focusPlotDraft(projectId, sessionId, String(ref?.graph_id), Number(ref?.revision))}>
+              查看待审草稿
+            </Button>
+          )}
         </div>
       </div>
 
@@ -212,7 +231,7 @@ export function TurnOutcomeCard({
             <div className="flex flex-wrap items-center gap-2">
               {showCompress ? (
                 <Button size="xs" variant="secondary" onClick={onCompressContext}>
-                  压缩上下文
+                  整理对话
                 </Button>
               ) : null}
               {showSettings && onOpenSettings ? (

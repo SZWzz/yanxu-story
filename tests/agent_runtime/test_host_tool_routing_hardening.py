@@ -32,7 +32,6 @@ from backend.agent_tools import (
 )
 from backend.agent_store import AgentConflict
 from backend.agent_runtime.extensions import core_tools_for
-from backend.agent_runtime.runner import _record_author_adoption_confirmation
 
 
 class _EmptyArgs(BaseModel):
@@ -261,7 +260,7 @@ def test_agent_service_dropped_plugin_tool_preserves_custom_agent_allowed_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """Verify the dropped_plugin_tool branch intersects with allowed_tool_names."""
-    import backend.agent_service as service_mod
+    import backend.agent_service_environment as service_mod
 
     # Read the source lines around dropped_plugin_tool only via executing a tiny
     # behavioral test through AgentService._run_attempt is heavy; instead build
@@ -289,7 +288,7 @@ def test_agent_service_dropped_plugin_tool_preserves_custom_agent_allowed_tools(
     assert "stage_entity_change" not in {
         d.name for d in registry.visible_definitions(ctx)
     }
-    # Ensure agent_service.py actually sets and intersects allowed_tool_names.
+    # Ensure the run environment actually sets and intersects allowed_tool_names.
     source = Path(service_mod.__file__).read_text(encoding="utf-8")
     assert "allowed_tool_names=" in source
     assert "context.allowed_tool_names" in source
@@ -490,10 +489,12 @@ def test_expand_exposure_syncs_capacity_and_prevents_multi_batch_budget_bypass(
 
     exposed_ctx, _tools, manifest = asyncio.run(harness._prepare_exposure(ctx, "你好"))
     # Set a tight budget that fits the first expansion but NOT a second one.
-    cap_tokens = exposed_ctx.context_snapshot["_tool_routing_declaration_tokens"]
     g1 = "materials.read.entities"
     g2 = "materials.read.timeline"
-    tight_budget = manifest.schema_estimated_tokens + int(cap_tokens[g1]) + 10
+    members = exposed_ctx.context_snapshot["_tool_routing_capability_tools"]
+    tight_budget = exposed_ctx.declaration_plan.tokens(
+        set(manifest.selected_tool_names) | set(members["materials.read"]) | set(members[g1])
+    ) + 10
     exposed_ctx = replace(
         exposed_ctx,
         context_snapshot={
@@ -631,20 +632,14 @@ def test_request_tool_capabilities_uses_live_authorization_mode(tmp_path: Path):
     assert row3["approval_requirement"] == "required_by_mode"
 
 
-def test_prepare_exposure_records_author_confirmation_before_building_routing_trace(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    import backend.agent_runtime.runner as runner_mod
-
-    monkeypatch.setattr(
-        runner_mod,
-        "resolve_session_adoption_scope",
-        lambda _store, _session_id: ["prop-1"],
-    )
+def _adoption_fixture(tmp_path: Path):
     registry = build_story_tool_registry()
     journal = _FakeJournal()
-    journal.turns["turn-1"] = {"id": "turn-1", "context": {}}
-    store = _FakeStore()
+    journal.turns["turn-1"] = {
+        "id": "turn-1", "context": {}, "session_id": "sess-1",
+        "current_attempt_id": "att-1", "prompt": "确认采纳提案",
+    }
+    store = _FakeStore([{"id": "prop-1", "kind": "entity_create", "operation_id": "sess-1:prior:stage"}])
     ctx = _make_context(
         tmp_path,
         available_tool_names=frozenset(d.name for d in registry.visible_definitions()),
@@ -654,13 +649,31 @@ def test_prepare_exposure_records_author_confirmation_before_building_routing_tr
         worker_id="w-1",
         lease_token="lease-1",
     )
+    return registry, journal, ctx
+
+
+def test_preparing_declarations_cannot_sign_even_a_matching_author_message(tmp_path: Path):
+    registry, journal, ctx = _adoption_fixture(tmp_path)
     harness = CoreHarness(registry, stream_fn=_scripted_stream(), routing_mode="routed")
+    _, _, manifest = asyncio.run(harness._prepare_exposure(ctx, "确认采纳提案"))
+    assert not journal.record_calls
+    requirements = manifest.routing_trace["authorization"]["requirements"]
+    assert any(row["tool_name"] == "apply_story_proposals" and row["decision"] == "approval_required"
+               for row in requirements)
+
+
+def test_preparation_reports_an_existing_author_confirmation_without_reissuing_it(tmp_path: Path):
+    registry, journal, ctx = _adoption_fixture(tmp_path)
+    harness = CoreHarness(registry, stream_fn=_scripted_stream(), routing_mode="routed")
+    journal.record_author_confirmation(
+        session_id=ctx.session_id, turn_id=ctx.turn_id, attempt_id=ctx.attempt_id, proposal_ids=["prop-1"],
+    )
 
     _exposed_ctx, _tools, manifest = asyncio.run(
         harness._prepare_exposure(ctx, "确认采纳提案")
     )
 
-    assert journal.record_calls, "author confirmation should have been recorded"
+    assert len(journal.record_calls) == 1
     requirements = (manifest.routing_trace or {}).get("authorization", {}).get("requirements", [])
     adopt_rows = [row for row in requirements if row.get("tool_name") == "apply_story_proposals"]
     assert adopt_rows, f"expected apply_story_proposals in routing_trace requirements: {requirements}"
@@ -668,36 +681,14 @@ def test_prepare_exposure_records_author_confirmation_before_building_routing_tr
     assert adopt_rows[0]["source"] == "author_confirmation"
 
 
-def test_prepare_exposure_does_not_record_confirmation_when_semantic_cancelled(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    import backend.agent_runtime.runner as runner_mod
-
-    monkeypatch.setattr(
-        runner_mod,
-        "resolve_session_adoption_scope",
-        lambda _store, _session_id: ["prop-1"],
-    )
-
+def test_prepare_exposure_does_not_record_confirmation_when_semantic_cancelled(tmp_path: Path):
     class CancellingRouter:
         respects_semantic_priority = True
 
         async def route(self, *_args: Any, **_kwargs: Any) -> Any:
             raise asyncio.CancelledError
 
-    registry = build_story_tool_registry()
-    journal = _FakeJournal()
-    journal.turns["turn-1"] = {"id": "turn-1", "context": {}}
-    store = _FakeStore()
-    ctx = _make_context(
-        tmp_path,
-        available_tool_names=frozenset(d.name for d in registry.visible_definitions()),
-        authorization_mode="ask",
-        store=store,
-        journal=journal,
-        worker_id="w-1",
-        lease_token="lease-1",
-    )
+    registry, journal, ctx = _adoption_fixture(tmp_path)
     harness = CoreHarness(
         registry,
         stream_fn=_scripted_stream(),
@@ -716,34 +707,15 @@ def test_prepare_exposure_does_not_record_confirmation_when_semantic_cancelled(
 def test_prepare_exposure_does_not_record_confirmation_on_invalid_selection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    import backend.agent_runtime.runner as runner_mod
-
-    monkeypatch.setattr(
-        runner_mod,
-        "resolve_session_adoption_scope",
-        lambda _store, _session_id: ["prop-1"],
-    )
-    registry = build_story_tool_registry()
-    journal = _FakeJournal()
-    journal.turns["turn-1"] = {"id": "turn-1", "context": {}}
-    store = _FakeStore()
-    ctx = _make_context(
-        tmp_path,
-        available_tool_names=frozenset(d.name for d in registry.visible_definitions()),
-        authorization_mode="ask",
-        store=store,
-        journal=journal,
-        worker_id="w-1",
-        lease_token="lease-1",
-    )
+    registry, journal, ctx = _adoption_fixture(tmp_path)
     harness = CoreHarness(registry, stream_fn=_scripted_stream(), routing_mode="routed")
     monkeypatch.setattr(
         harness._exposure_controller,
         "fit_declarations_to_window",
-        lambda *_args, **_kwargs: (set(), set()),
+        lambda *_args, **_kwargs: ({"not_a_deployed_tool"}, set()),
     )
 
-    with pytest.raises(AgentConflict):
+    with pytest.raises(AgentConflict, match="no longer visible"):
         asyncio.run(harness._prepare_exposure(ctx, "确认采纳提案"))
 
     assert journal.record_calls == []

@@ -357,7 +357,7 @@ async def test_agent_service_shutdown_awaits_and_clears_owned_background_tasks()
         await hold.wait()
 
     task = asyncio.create_task(owned_work())
-    service._tasks["owned-turn"] = task
+    service._tasks["alpha", "owned-turn"] = task
     await started.wait()
 
     await service.shutdown(grace_seconds=0.01)
@@ -391,7 +391,7 @@ async def test_agent_service_shutdown_closes_budget_ledgers_after_tasks_drain():
         closed_during_task = control.closed
 
     task = asyncio.create_task(settling_work())
-    service._tasks["settling-turn"] = task
+    service._tasks["alpha", "settling-turn"] = task
     await started.wait()
 
     await service.shutdown(grace_seconds=0.2)

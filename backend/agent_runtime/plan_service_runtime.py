@@ -265,8 +265,9 @@ def make_plan_step_runner_factory(
                         str(item.get("tool_call_id")): item
                         for item in interactions
                         if str(item.get("status")) == "resolved"
+                        and item.get("kind") == "approval"
                         and isinstance(item.get("decision"), dict)
-                        and bool(item["decision"].get("approved"))
+                        and item["decision"].get("approved") is True
                     }
                     declined = {
                         str(item.get("tool_call_id")): dict(item.get("decision") or {})
@@ -274,7 +275,7 @@ def make_plan_step_runner_factory(
                         if str(item.get("status")) == "resolved"
                         and str(item.get("kind") or "") == "approval"
                         and isinstance(item.get("decision"), dict)
-                        and not bool(item["decision"].get("approved"))
+                        and item["decision"].get("approved") is False
                     }
                     runtime_context = _replace(
                         context, approved_interactions=approved, declined_interactions=declined

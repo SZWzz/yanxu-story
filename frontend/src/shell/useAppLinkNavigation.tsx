@@ -1,15 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 
 import { Button } from '../components/ui/Button';
-import type { AppLinkTarget } from '../domain/appLinks';
+import { isAppLinkId, type AppLinkTarget } from '../domain/appLinks';
 import type { WorkspaceSection } from '../domain/workspace';
+import { isReviewableDraft } from '../features/agent/draftTarget';
 import { useBlueprintStore } from '../features/blueprint/state';
+import { usePlotNavigation } from '../features/plotNavigation';
 import { useAgentStore } from '../state/agent';
+import { useArtifactsStore } from '../state/artifacts';
 import { useDeliveryStore } from '../state/delivery';
 import { useDocumentsStore } from '../state/documents';
+import { useDraftReviewStore, type DraftTarget } from '../state/draftReview';
 import { useLayoutStore } from '../state/layout';
-import type { DockSection, DockView } from './DockedSectionPanel';
+import { isConversationPanel, type DockSection, type DockView } from './DockedSectionPanel';
 
 type VersionTab = 'canon' | 'prose' | 'blueprint' | 'proposals';
 type ProposalsView = 'proposals' | 'workflows';
@@ -124,6 +128,7 @@ export function useVersionNavigation({
   }, [versionOpen]);
 
   const popOutDockPanel = useCallback((section: DockSection) => {
+    if (isConversationPanel(section) || section === 'context') return;
     if (section === 'version') {
       openVersion(versionTab, versionProposalsView, versionTargetProposalId);
       return;
@@ -148,6 +153,8 @@ export function useVersionNavigation({
 
 export function useAppLinkNavigation({
   projectId,
+  sessionId,
+  navigationEpoch: sharedEpoch,
   tasks,
   workspaceSection,
   openInDock,
@@ -162,6 +169,8 @@ export function useAppLinkNavigation({
   setVersionNavToken,
 }: {
   projectId: string;
+  sessionId: string | null;
+  navigationEpoch?: MutableRefObject<number>;
   tasks: readonly { id: string }[];
   workspaceSection: WorkspaceSection;
   openInDock: (section: DockSection) => void;
@@ -169,13 +178,78 @@ export function useAppLinkNavigation({
   setWorkspaceSection: Dispatch<SetStateAction<WorkspaceSection>>;
   requireProject: () => boolean;
   withMaterialGuard: (reason: 'switch-workspace', action: () => void) => void;
-  selectTask: (taskId: string) => void;
+  selectTask: (taskId: string, onSelected?: () => void) => void;
   setVersionTab: Dispatch<SetStateAction<VersionTab>>;
   setVersionProposalsView: Dispatch<SetStateAction<ProposalsView>>;
   setVersionTargetProposalId: Dispatch<SetStateAction<string | null>>;
   setVersionNavToken: Dispatch<SetStateAction<number>>;
 }) {
+  const localEpoch = useRef(0);
+  const navigationEpoch = sharedEpoch ?? localEpoch;
+  const scope = useRef(0);
+  useLayoutEffect(() => () => { scope.current += 1; }, [projectId, sessionId]);
   const [appLinkNotice, setAppLinkNotice] = useState<string | null>(null);
+  const [origin, setOrigin] = useState<(DraftTarget & { draftEpoch?: number }) | null>(null);
+  useEffect(() => {
+    if (!origin) return;
+    if (origin.projectId !== projectId) { setOrigin(null); return; }
+    const { draftEpoch, ...target } = origin;
+    const priorDraft = useDraftReviewStore.getState().selected;
+    const current = () => draftEpoch === undefined ||
+      (draftEpoch === navigationEpoch.current && priorDraft === useDraftReviewStore.getState().selected);
+    const missingDraft = () => {
+      setOrigin(null);
+      if (current()) setAppLinkNotice('未找到这份待审草稿，可能已处理或无法读取。请刷新后重试。');
+    };
+    const timeout = window.setTimeout(() => {
+      if (draftEpoch !== undefined) return missingDraft();
+      setOrigin(null);
+      if (origin.sessionId === sessionId) setAppLinkNotice('原对话已打开，暂未找到该回合的成果卡。请从本章成果查看原件。');
+    }, 6000);
+    if (origin.sessionId !== sessionId) return () => window.clearTimeout(timeout);
+    const locate = () => {
+      const card = Array.from(document.querySelectorAll<HTMLElement>('[data-artifact]')).find(element =>
+        element.dataset.artifact === origin.artifactId && element.closest<HTMLElement>('[data-turn]')?.dataset.turn === origin.turnId);
+      if (!card) return;
+      if (draftEpoch === undefined) card.focus({ preventScroll: true });
+      card.scrollIntoView?.({ block: 'center' });
+      setOrigin(null);
+    };
+    if (draftEpoch !== undefined) {
+      // The start page lists up to 40 project artifacts; the conversation loads 20 at a time.
+      // Read at most one more page. A DOM match alone must never authorize a review.
+      let requestedMore = false;
+      let finished = false;
+      const checkDraft = () => {
+        if (finished) return;
+        if (!current()) { setOrigin(null); return; }
+        const state = useArtifactsStore.getState();
+        if (state.projectId !== projectId || state.sessionId !== sessionId || state.status === 'loading' || state.status === 'idle') return;
+        if (state.status !== 'ready') return missingDraft();
+        const row = state.rows.find(item => item.artifact_id === target.artifactId);
+        if (!row && state.loadingMore) return;
+        if (!row && !requestedMore && state.hasMore && state.nextCursor) {
+          requestedMore = true;
+          void state.loadMore();
+          return;
+        }
+        finished = true;
+        const review = state.reviews[target.artifactId];
+        if (!row || row.project_id !== projectId || row.session_id !== sessionId || row.turn_id !== target.turnId ||
+          !isReviewableDraft(row) || (review?.version === row.artifact_version && review?.appliedCandidate)) return missingDraft();
+        locate();
+        setOrigin(null);
+        useDraftReviewStore.getState().openDraft(target);
+      };
+      const unsubscribe = useArtifactsStore.subscribe(checkDraft);
+      checkDraft();
+      return () => { unsubscribe(); window.clearTimeout(timeout); };
+    }
+    const observer = new MutationObserver(locate);
+    observer.observe(document.body, { childList: true, subtree: true });
+    locate();
+    return () => { observer.disconnect(); window.clearTimeout(timeout); };
+  }, [origin, projectId, sessionId, navigationEpoch]);
 
   const openDockedTarget = useCallback((section: DockSection) => {
     setCenterSurface('task');
@@ -207,6 +281,26 @@ export function useAppLinkNavigation({
   const handleOpenAppLink = useCallback((target: AppLinkTarget) => {
     if (!requireProject()) return;
     setAppLinkNotice(null);
+    setOrigin(null);
+    if (target.kind === 'story-entity') {
+      if (!isAppLinkId(target.entityId)) return;
+      const generation = scope.current;
+      withMaterialGuard('switch-workspace', () => {
+        if (scope.current !== generation) return;
+        const epoch = ++navigationEpoch.current;
+        const current = () => scope.current === generation && navigationEpoch.current === epoch;
+        void import('../state/story').then(({ useStoryStore }) => {
+          if (!current()) return;
+          const story = useStoryStore.getState();
+          story.setFace('entities');
+          story.requestEntityOpen(target.entityId);
+          openDockedTarget('story');
+        }, () => {
+          if (current()) setAppLinkNotice('资料界面暂时无法加载，请重试。');
+        });
+      });
+      return;
+    }
     if (target.kind === 'version-proposals') {
       withMaterialGuard('switch-workspace', () => {
         setVersionTab('proposals');
@@ -222,7 +316,17 @@ export function useAppLinkNavigation({
         const store = useBlueprintStore.getState();
         store.requestNavigation(projectId, 'book', 'plan');
         void store.loadCurrent(projectId, 'book');
+        if (target.reviewId) store.requestReview(projectId, 'book', target.reviewId);
         openDockedTarget('blueprint');
+      });
+      return;
+    }
+    if (target.kind === 'plot') {
+      withMaterialGuard('switch-workspace', () => {
+        usePlotNavigation.getState().focus({
+          projectId, sessionId, chapterId: target.chapterId, graphId: target.graphId ?? '', nodeId: target.nodeId, ...(target.batch && { batch: true }),
+        });
+        openDockedTarget('plot');
       });
       return;
     }
@@ -230,8 +334,10 @@ export function useAppLinkNavigation({
       withMaterialGuard('switch-workspace', () => {
         const scope = `chapter:${target.chapterId}`;
         const store = useBlueprintStore.getState();
-        store.requestNavigation(projectId, scope, target.tab);
+        if (target.stage) store.requestNavigation(projectId, scope, target.tab, target.stage);
+        else store.requestNavigation(projectId, scope, target.tab);
         void store.loadCurrent(projectId, scope);
+        if (target.reviewId) store.requestReview(projectId, scope, target.reviewId);
         openDockedTarget('blueprint');
       });
       return;
@@ -250,16 +356,33 @@ export function useAppLinkNavigation({
     }
     if (target.kind === 'conversation') {
       const exists = tasks.some((task) => task.id === target.sessionId)
-        || useAgentStore.getState().sessions.some((session) => session.id === target.sessionId);
+        || useAgentStore.getState().sessions.some((session) => session.project_id === projectId && session.id === target.sessionId);
       if (!exists) {
         setAppLinkNotice('未找到对应对话，可能已被删除或不在当前项目中。');
         return;
       }
+      if (target.openDraft) {
+        const { sessionId, artifactId, turnId } = target;
+        // These are opaque identifiers from the project summary, never URL parameters.
+        if (!sessionId.trim() || !artifactId?.trim() || !turnId?.trim()) {
+          setAppLinkNotice('草稿来源不完整，请从原会话查看。');
+          return;
+        }
+        selectTask(sessionId, () => {
+          setOrigin({ projectId, sessionId, artifactId, turnId, draftEpoch: navigationEpoch.current });
+        });
+        return;
+      }
+      if (target.artifactId && target.turnId) {
+        setOrigin({ projectId, sessionId: target.sessionId, artifactId: target.artifactId, turnId: target.turnId });
+      }
       selectTask(target.sessionId);
     }
   }, [
+    navigationEpoch,
     openDockedTarget,
     projectId,
+    sessionId,
     requireProject,
     selectTask,
     setVersionNavToken,

@@ -1291,7 +1291,7 @@ def _events(service: AgentService, session_id: str) -> list[str]:
     return [_type(event) for event in service.timeline("alpha", session_id)["events"]]
 
 
-def test_required_unregistered_capability_failure_is_visible_in_public_timeline(tmp_path):
+def test_unregistered_capability_is_diagnostic_without_a_failed_turn(tmp_path):
     from backend.agent_tools import build_story_tool_registry
 
     store = StoryStateStore(tmp_path, project_id="alpha")
@@ -1299,7 +1299,8 @@ def test_required_unregistered_capability_failure_is_visible_in_public_timeline(
     registry = AgentToolRegistry(
         [definition for definition in registered.definitions() if definition.name != "read_chapter"]
     )
-    stream = stepping(_said(_text("不应调用模型。")))
+    reply = "当前无法读取第三章，请提供原文。"
+    stream = stepping(_said(_text(reply)))
     journal = AgentStore(store)
     service = AgentService(
         lambda _project_id: store,
@@ -1316,28 +1317,20 @@ def test_required_unregistered_capability_failure_is_visible_in_public_timeline(
         session["id"],
         "missing-required-chapter-read",
         "读取第三章。",
-        {"failed"},
+        {"succeeded", "failed"},
         context={"scope": "author"},
     )
 
     timeline = service.timeline("alpha", session["id"])
-    failures = [event for event in timeline["events"] if event["type"] == "run_failed"]
-    durable_failures = [
-        event for event in journal.list_events(session["id"], limit=500)
-        if _type(event) == "run_failed"
-    ]
-    assert turn["status"] == "failed"
-    assert turn["error_code"] == "task_capability_unavailable"
-    assert len(failures) == 1
-    assert failures[0]["payload"]["code"] == "task_capability_unavailable"
-    assert "chapter.read" in failures[0]["payload"]["message"]
-    assert len(durable_failures) == 1
-    assert durable_failures[0]["payload"] == failures[0]["payload"]
+    assert turn["status"] == "succeeded"
+    assert turn["assistant_text"] == reply
+    assert "run_failed" not in {event["type"] for event in timeline["events"]}
+    assert "run_failed" not in {_type(event) for event in journal.list_events(session["id"], limit=500)}
     manifest = service._store("alpha").get_turn(turn["id"])["context"]["_agent_tool_exposure_manifest"]
     assert [row for row in manifest["capability_availability"] if row[0] == "chapter.read"] == [
         ["chapter.read", False, "not_registered"]
     ]
-    assert stream.calls == [], "必需能力不可用时，不应进入 Provider 请求或能力发现循环"
+    assert len(stream.calls) == 1
     assert not any(event["type"].startswith("capability_") for event in timeline["events"])
 
 
@@ -1759,7 +1752,7 @@ def test_an_author_stop_on_a_core_turn_lands_as_canceled_once(tmp_path):
         await service.cancel("alpha", session["id"], submission.turn["id"])
         # 等 worker 真的退出再读时间线：`cancel()` 自己就把终态写下去了，不等就等于
         # 只验了「按下停止之后状态是 canceled」，验不到「引擎回来的那份事实被正确落库」。
-        worker = service._tasks.get(submission.turn["id"])  # noqa: SLF001 - 用例要知道 worker 什么时候退出
+        worker = service._tasks.get(("alpha", submission.turn["id"]))  # noqa: SLF001 - 用例要知道 worker 什么时候退出
         if worker is not None:
             await asyncio.wait_for(worker, timeout=5)
         turn = await _settle(service, session["id"], {"canceled", "failed", "succeeded"})
@@ -2341,7 +2334,7 @@ def test_cancelling_a_suspended_core_batch_leaves_nothing_to_approve(tmp_path):
 
     async def go():
         await service.cancel("alpha", session["id"], turn["id"])
-        worker = service._tasks.get(turn["id"])  # noqa: SLF001 - 等 worker 真退出再读账本
+        worker = service._tasks.get(("alpha", turn["id"]))  # noqa: SLF001 - 等 worker 真退出再读账本
         if worker is not None:
             await asyncio.wait_for(worker, timeout=5)
         return await _settle(service, session["id"], {"canceled"})

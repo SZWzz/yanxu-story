@@ -50,7 +50,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await backend?.stop(); });
 
-test('蓝图四行概览按实际溢出展开，全文不截断，浅深色三宽度', async ({ page }, info) => {
+test('蓝图全文直显不截断，无多余阅读导航，浅深色三宽度无横向溢出', async ({ page }, info) => {
   test.setTimeout(90000);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto(backend.origin);
@@ -61,20 +61,18 @@ test('蓝图四行概览按实际溢出展开，全文不截断，浅深色三�
     await expect(page.getByTestId('workspace-status')).toBeVisible();
     await page.getByRole('button', { name: '蓝图', exact: true }).first().click();
     const card = page.getByTestId('blueprint-content-card');
+    await card.getByRole('button', { name: '全书设定', exact: true }).click();
+    await expect(card.getByRole('textbox', { name: '创作前提' })).toHaveValue(premise);
+    await card.getByRole('button', { name: '更多', exact: true }).click();
+    await card.getByRole('button', { name: '返回阅读', exact: true }).click();
     const field = card.getByRole('region', { name: '立意', exact: true }).locator('dd').first();
-    const expand = card.getByRole('button', { name: '展开创作前提', exact: true });
-    await expect(expand).toBeVisible();
-    const geometry = await field.evaluate(element => ({ height: element.clientHeight, line: Number.parseFloat(getComputedStyle(element).lineHeight) }));
-    expect(geometry.height / geometry.line).toBeLessThanOrEqual(4.1);
-    expect(geometry.height / geometry.line).toBeGreaterThanOrEqual(3.8);
-    await page.screenshot({ path: info.outputPath('blueprint-overview-' + theme + '-' + width + '.png'), animations: 'disabled' });
-    await expand.click();
+    await expect(card.getByRole('navigation', { name: '蓝图阅读导航' })).toHaveCount(0);
+    await expect(card.getByRole('tab', { name: '概览', exact: true })).toHaveCount(0);
+    await expect(card.getByRole('tab', { name: '全文', exact: true })).toHaveCount(0);
+    await expect(card.getByRole('button', { name: '展开创作前提', exact: true })).toHaveCount(0);
     expect(await field.textContent()).toBe(premise);
-    expect((await field.boundingBox())!.height).toBeGreaterThan(geometry.height);
-    await card.getByRole('button', { name: '收起创作前提', exact: true }).click();
-    await card.getByRole('tab', { name: '全文', exact: true }).click();
     expect(await field.evaluate(element => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
-    await card.getByRole('tab', { name: '概览', exact: true }).click();
+    await page.screenshot({ path: info.outputPath('blueprint-reading-' + theme + '-' + width + '.png'), animations: 'disabled' });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   }
   const current = await (await backend.api.get('/api/story/blueprints/current?scope_key=book&project_id=' + project)).json();

@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GitCommit, Label } from 'iconoir-react';
 
@@ -73,7 +74,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
     if (mine !== generation.current) return;
     setLoading(false);
     if (result.kind !== 'ok') {
-      setDetail(result.kind === 'failed' ? result.detail : '读取失败');
+      setDetail(result.kind === 'failed' ? authorErrorDetail(result.detail) : '读取失败');
       return;
     }
     setCommits(result.page.commits);
@@ -135,7 +136,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
       if (mine !== diffGeneration.current) return;
       setDiffLoading(false);
       if (result.kind !== 'ok') {
-        setDetail(result.kind === 'failed' ? result.detail : '差异读取失败');
+        setDetail(result.kind === 'failed' ? authorErrorDetail(result.detail) : '差异读取失败');
         return;
       }
       setDetail('');
@@ -159,10 +160,10 @@ export function CanonTab({ projectId }: { projectId: string }) {
       setRestoring(null);
       setConfirmCommit(null);
       if (result.kind !== 'ok') {
-        setNotice(result.kind === 'failed' ? result.detail : '恢复没有完成');
+        setNotice(result.kind === 'failed' ? authorErrorDetail(result.detail) : '恢复没有完成');
         return;
       }
-      setNotice(`已回退正典，并留下一条「${humanCommitMessage(result.commit.message)}」`);
+      setNotice(`已恢复设定，并新增修改记录「${humanCommitMessage(result.commit.message)}」`);
       await load();
       const storyState = useStoryStore.getState();
       if (storyState.projectId === projectId) {
@@ -184,7 +185,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
       if (!clean) return;
       const result = await createCommitTag(projectId, commitId, clean);
       if (result.kind !== 'ok') {
-        setNotice(result.kind === 'failed' ? result.detail : '标记没有保存');
+        setNotice(result.kind === 'failed' ? authorErrorDetail(result.detail) : '标记没有保存');
         return;
       }
       setTagging('');
@@ -198,7 +199,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
     async (name: string) => {
       const result = await deleteCommitTag(projectId, name);
       if (result.kind !== 'ok') {
-        setNotice(result.kind === 'failed' ? result.detail : '标记没有删除');
+        setNotice(result.kind === 'failed' ? authorErrorDetail(result.detail) : '标记没有删除');
         return;
       }
       await load();
@@ -214,11 +215,11 @@ export function CanonTab({ projectId }: { projectId: string }) {
     const result = await createCommit(projectId, submitted);
     setCreatingCheckpoint(false);
     if (result.kind !== 'ok') {
-      setNotice(result.kind === 'refused' ? result.message : result.kind === 'failed' ? result.detail : '存为新版本未能完成');
+      setNotice(result.kind === 'refused' ? result.message : result.kind === 'failed' ? authorErrorDetail(result.detail) : '存为新版本未能完成');
       return;
     }
     setCheckpointMessage((current) => (current === submitted ? '' : current));
-    setNotice(`已保存正典检查点「${result.row.message}」；正文不会被改动。`);
+    setNotice(`已保存设定版本「${result.row.message}」；正文不会被改动。`);
     await load();
   }, [checkpointMessage, creatingCheckpoint, projectId, load]);
 
@@ -328,8 +329,8 @@ export function CanonTab({ projectId }: { projectId: string }) {
           </div>
           <input
             type="search"
-            aria-label="搜索提交消息"
-            placeholder="搜索提交消息…"
+            aria-label="搜索修改说明"
+            placeholder="搜索修改说明…"
             value={searchQuery}
             className="h-7 w-full rounded-control border border-line bg-field px-2 text-ui text-ink placeholder:text-ink-3"
             onChange={(event) => {
@@ -346,11 +347,11 @@ export function CanonTab({ projectId }: { projectId: string }) {
             }}
           />
         </div>
-        <div role="listbox" aria-label="正典检查点" className="min-h-0 flex-1 overflow-auto py-1" data-testid="version-timeline">
+        <div role="listbox" aria-label="设定版本" className="min-h-0 flex-1 overflow-auto py-1" data-testid="version-timeline">
           {loading ? <p className="px-3 py-2 text-ui text-ink-3">读取中…</p> : null}
           {detail ? <p className="px-3 py-2 text-ui text-orange">{detail}</p> : null}
           {searchQuery.trim() && filteredCommits.length === 0 ? (
-            <p className="px-3 py-2 text-ui text-ink-3">没有匹配「{searchQuery.trim()}」的提交记录。</p>
+            <p className="px-3 py-2 text-ui text-ink-3">没有匹配「{searchQuery.trim()}」的修改记录。</p>
           ) : null}
           {filteredCommits.map((row, index) => {
             const previous = filteredCommits[index - 1];
@@ -496,7 +497,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
               </select>
             </div>
 
-            {diffLoading ? <p className="text-ui text-ink-3">服务端正在算差异…</p> : null}
+            {diffLoading ? <p className="text-ui text-ink-3">正在比较两个版本…</p> : null}
             {!diffLoading && diff && changed.length === 0 && !diff.projectChanged ? (
               <p className="text-ui text-ink-3">这一版与对比对象没有差异。</p>
             ) : null}
@@ -520,22 +521,22 @@ export function CanonTab({ projectId }: { projectId: string }) {
                 disabled={restoring !== null}
                 onClick={() => setConfirmCommit(selectedCommit)}
               >
-                {restoring ? '正在回退…' : '确认回退正典'}
+                {restoring ? '正在恢复…' : '确认恢复设定'}
               </Button>
               <span className="text-meta text-ink-3">
-                只回退结构化状态；正文、修订链与提案都不动。
+                恢复故事设定和章节信息。正文、修订历史和提案都不变。
               </span>
             </div>
             <ConfirmRestoreDialog
               open={confirmCommit !== null}
-              title="确认回退正典"
+              title="确认恢复设定"
               targetLabel={
                 confirmCommit
                   ? `${humanCommitMessage(confirmCommit.message)}（${localDateTime(confirmCommit.created_at)}）`
                   : ''
               }
-              impact="将用该检查点的结构化正典状态覆盖当前设定（实体、关系、事实、故事线与蓝图指针），并自动保留一条新的回退记录；正文文件不会被改动。"
-              confirmLabel="确认回退"
+              impact="故事资料、关系、事实、故事线和采用的蓝图将恢复到所选版本。章节标题、状态、视角和出场人物等信息也会恢复。正文不会改变。这次恢复会记入修改记录。"
+              confirmLabel="确认恢复"
               busy={restoring !== null}
               onCancel={() => setConfirmCommit(null)}
               onConfirm={() => {
@@ -560,15 +561,15 @@ export function CanonTab({ projectId }: { projectId: string }) {
             ) : null}
           </>
         ) : detail ? (
-          <p role="alert" className="text-ui text-orange">读不到正典历史：{detail}</p>
+          <p role="alert" className="text-ui text-orange">无法读取设定版本：{detail}</p>
         ) : (
           <div className="flex h-full min-h-[240px] flex-col">
             <WorkspaceEmptyState
-              label="正典检查点空态"
-              title="还没有正典检查点"
-              description="写一句这一版为什么值得留下，存为第一个版本；之后可以在这里比较和回退。"
+              label="设定版本说明"
+              title="还没有保存过设定版本"
+              description="写下这次改动，保存第一个版本。之后可以在这里对比或恢复设定。"
               icon={<GitCommit className="size-8" aria-hidden />}
-              action={{ label: '创建第一个检查点', onClick: () => checkpointInputRef.current?.focus() }}
+              action={{ label: '保存第一个版本', onClick: () => checkpointInputRef.current?.focus() }}
             />
           </div>
         )}

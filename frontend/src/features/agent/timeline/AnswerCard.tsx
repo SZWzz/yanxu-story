@@ -4,6 +4,8 @@ import { cn } from '../../../lib/utils';
 import { Button } from '../../../components/ui/Button';
 import { InlineNotice } from '../../../components/ui/InlineNotice';
 import { renderPreview } from '../../../domain/preview';
+import { BrainstormBridge } from './BrainstormBridge';
+import { MaterialChecklist } from '../../creation-guidance/MaterialChecklist';
 import { parseAppLink, type AppLinkTarget } from '../../../domain/appLinks';
 import { saveAnswerFeedback } from '../../../services/agent';
 import type { AgentAnswerFeedbackRating } from '../../../domain/agentStream';
@@ -296,6 +298,7 @@ function answerFollowUps(prompt: string, answer: string): AnswerFollowUp[] {
 }
 
 export function AnswerFooter({
+  onOpenAppLink,
   prompt,
   text,
   projectId,
@@ -316,6 +319,7 @@ export function AnswerFooter({
   attemptId: string | null;
   initialFeedback: AgentAnswerFeedbackRating;
   sources: SearchSource[];
+  onOpenAppLink?: (target: AppLinkTarget) => void;
   canFollowUp: boolean;
   canRegenerate: boolean;
   onRegenerate: () => Promise<'ok' | 'failed' | 'unauthorized' | 'not-found'>;
@@ -448,7 +452,7 @@ export function AnswerFooter({
 
   return (
     <div className="mt-2 flex flex-col gap-2 px-1" data-testid="answer-footer">
-      <div className="flex min-h-8 items-center gap-2 border-t border-line-soft pt-2 text-meta text-ink-3">
+      <div className="flex min-h-8 flex-wrap items-center gap-2 border-t border-line-soft pt-2 text-meta text-ink-3">
         <Button
           size="xs"
           variant="quiet"
@@ -550,6 +554,8 @@ export function AnswerFooter({
             插入到文稿
           </Button>
         ) : null}
+        {canFollowUp && onOpenAppLink && text.trim() && <BrainstormBridge key={sessionId + turnId + attemptId}
+          projectId={projectId} sessionId={sessionId} text={text} onOpenAppLink={onOpenAppLink} />}
         {feedbackNotice ? <span role="status">{feedbackNotice}</span> : null}
         {insertOutcome === 'inserted' ? <span role="status">已插入到当前文稿草稿</span> : null}
         {insertOutcome === 'blocked' ? <span role="status">当前文稿不可写</span> : null}
@@ -578,6 +584,8 @@ export function AnswerFooter({
         ) : null}
       </div>
 
+      {canFollowUp && prompt.includes('最小资料清单') && text.trim() && <MaterialChecklist
+        key={JSON.stringify([projectId, sessionId, turnId, attemptId])} projectId={projectId} sessionId={sessionId} prompt={prompt} text={text} />}
       {feedbackError || actionError ? (
         <InlineNotice tone="error" role="alert" compact>
           {feedbackError || actionError}

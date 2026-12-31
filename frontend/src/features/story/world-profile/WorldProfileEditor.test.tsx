@@ -72,7 +72,7 @@ describe('WorldProfileEditor', () => {
     fireEvent.change(geography, { target: { value: '九州与海外群岛' } });
     fireEvent.click(screen.getByRole('button', { name: '保存世界资料' }));
 
-    expect(await screen.findByText('已读取服务器最新版本；你的草稿仍保留，请核对后再保存。')).toBeTruthy();
+    expect(await screen.findByText('已读取最新保存的版本；你的草稿仍保留，请核对后再保存。')).toBeTruthy();
     expect(geography).toHaveProperty('value', '九州与海外群岛');
   });
 });

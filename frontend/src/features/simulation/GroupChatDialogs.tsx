@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useState } from 'react';
 import { Trash, Xmark } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
@@ -127,7 +128,7 @@ export function GroupChatCreateDialog({
     });
     setCreating(false);
     if (result.kind !== 'ok') {
-      setCreateError(`创建失败：${result.detail}。内容已保留。`);
+      setCreateError(`创建失败：${authorErrorDetail(result.detail)}。内容已保留。`);
       return;
     }
     notifySimulationsChanged();
@@ -261,7 +262,7 @@ export function GroupChatSettingsDialog({
     const res = await updateSimulationRoom(projectId, room.group_id, { title: renameTitle.trim(), scene_goal: renameGoal.trim() });
     setSavingSettings(false);
     if (res.kind !== 'ok') {
-      setSettingsError(`保存失败：${res.detail}`);
+      setSettingsError(`保存失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     notifySimulationsChanged();
@@ -276,7 +277,7 @@ export function GroupChatSettingsDialog({
     const res = await deleteSimulationRoom(projectId, room.group_id);
     setDisbanding(false);
     if (res.kind !== 'ok') {
-      setSettingsError(`解散失败：${res.detail}`);
+      setSettingsError(`解散失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     notifySimulationsChanged();

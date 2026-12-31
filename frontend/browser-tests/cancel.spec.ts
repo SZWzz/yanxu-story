@@ -10,7 +10,7 @@ import { fillSidebarSearch } from './sidebar';
  * 不是「什么也没发生」）。服务层早就有取消的用例，但它们直接调 `service.cancel(...)`，
  * 不经过 HTTP —— 和 §40 那个「拒绝拿到 400」是同一个盲区：两侧各自绿，线没人走。
  *
- * 桩带 `--delay` 把响应按住，回合才真的处在「进行中」，那颗按钮才存在。
+ * 准备提交和运行回合共用中止按钮。桩用 `--delay` 延迟回答，等时间线显示运行中的回合再中止。
  */
 
 const STUB_PORT = 4643;
@@ -73,11 +73,14 @@ test('进行中的回合：按下取消，服务端收下并停在「已取消�
   await page.getByLabel('创作要求').fill('写一段夜里的灯塔');
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
+  await expect(page.locator('[data-turn][data-outcome="running"]'), '时间线没有显示运行中的回合').toBeVisible({
+    timeout: 60_000,
+  });
   const cancel = page.getByRole('button', { name: '中止当前请求', exact: true });
-  await expect(cancel, '回合没有进入「进行中」，那颗按钮根本没出现').toBeVisible({ timeout: 60_000 });
+  await expect(cancel, '运行中的回合没有显示中止按钮').toBeVisible({ timeout: 60_000 });
 
   const response = page
-    .waitForResponse((res) => /\/cancel$/.test(new URL(res.url()).pathname), { timeout: 20_000 })
+    .waitForResponse((res) => /\/turns\/[^/]+\/cancel$/.test(new URL(res.url()).pathname), { timeout: 20_000 })
     .catch(() => null);
   await cancel.click();
   // 这一条以前拿到的是 400「Invalid HTTP request received」—— 界面把动作名大写当成 HTTP 方法发了出去。

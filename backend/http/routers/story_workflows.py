@@ -286,8 +286,8 @@ def _build_observation_digest(project_id: str | None = None) -> dict[str, Any]:
         ).fetchall()
     waived_ids = {str(row["finding_id"]) for row in waived_rows}
 
-    seen_audit_chapter: dict[str, str] = {}
-    for audit in review.list_audits(limit=200):
+    observations = []
+    for audit in review.latest_observation_audits():
         chapter_id = str(audit.get("chapter_id") or "")
         if not chapter_id and not audit.get("report"):
             continue
@@ -296,14 +296,6 @@ def _build_observation_digest(project_id: str | None = None) -> dict[str, Any]:
         freshness = audit.get("freshness") or {}
         if freshness.get("state") != "fresh":
             continue
-        report_mode = (audit.get("report") or {}).get("mode")
-        if report_mode != "server_rules" and not kind:
-            continue
-        # One latest observation audit per chapter+kind is enough for the digest.
-        key = f"{chapter_id}:{kind or 'deterministic'}"
-        if key in seen_audit_chapter:
-            continue
-        seen_audit_chapter[key] = str(audit.get("id") or "")
         for finding in review.list_findings(audit_id=str(audit.get("id") or ""), status="active"):
             if str(finding.get("id") or "") in waived_ids:
                 continue
@@ -311,11 +303,21 @@ def _build_observation_digest(project_id: str | None = None) -> dict[str, Any]:
             source_kind = str(source.get("kind") or "")
             rule_id = str(finding.get("rule_id") or "")
             if kind == "blind_reader" or source_kind == "blind_reader" or rule_id.startswith("reader."):
-                unwaived_counts["blind_reader"] += 1
+                category = "blind_reader"
             elif kind == "seam_review" or source_kind == "seam_review" or rule_id.startswith("seam."):
-                unwaived_counts["seam"] += 1
+                category = "seam"
             elif rule_id.startswith("style."):
-                unwaived_counts["style"] += 1
+                category = "style"
+            else:
+                continue
+            unwaived_counts[category] += 1
+            observations.append({
+                "kind": category,
+                "chapter_id": chapter_id or None,
+                "audit_id": audit["id"],
+                "finding_id": finding["id"],
+                "message": str(finding.get("message") or "")[:240],
+            })
 
     pending_proposals = [p for p in store.list_proposals(status="pending")]
     pending_canon = [
@@ -325,6 +327,7 @@ def _build_observation_digest(project_id: str | None = None) -> dict[str, Any]:
             str(p.get("kind") or "") in {"story_changeset"} or p.get("payload", {}).get("intent_category") == "candidate"
         )
     ]
+    targets = set(pending_settlement_chapters) | {row["chapter_id"] for row in observations}
     project = store.get_project(create_if_missing=False)
     cadence_mode = str(project.get("drafting_cadence_mode") or "single_polish")
     return {
@@ -332,6 +335,12 @@ def _build_observation_digest(project_id: str | None = None) -> dict[str, Any]:
         "drafting_cadence_mode": cadence_mode,
         "pending_settlement_chapter_count": len(pending_settlement_chapters),
         "pending_settlement_chapter_ids": pending_settlement_chapters,
+        "chapter_titles": {
+            row["id"]: row["title"] for row in chapters
+            if row["id"] in targets and row.get("note_path") not in trashed
+        },
+        "observations": observations,
+        "pending_canon_proposal_ids": [proposal["id"] for proposal in pending_canon],
         "unwaived_observation_count": sum(unwaived_counts.values()),
         "unwaived_observation_counts": unwaived_counts,
         "pending_canon_proposal_count": len(pending_canon),

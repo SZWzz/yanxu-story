@@ -65,6 +65,39 @@ describe('ChapterSeamReviewPanel', () => {
     vi.clearAllMocks();
   });
 
+  it('剧情图只显示指定的两章，点击检查时固定上章', async () => {
+    vi.mocked(services.fetchLatestSeamReview).mockResolvedValue({
+      kind: 'ok', value: { seam_review: makeReview({ prev_chapter_id: 'old' }) },
+    });
+    vi.mocked(services.runChapterSeamReview).mockResolvedValue({ kind: 'ok', seamReview: makeReview() });
+    render(<ChapterSeamReviewPanel projectId="proj-1" chapterId="ch-2" prevChapterId="ch-1" />);
+    await screen.findByText('暂无检查报告');
+    expect(services.fetchLatestSeamReview).toHaveBeenCalledWith('proj-1', 'ch-2', expect.any(AbortSignal), 'ch-1');
+    expect(screen.queryByText('时间衔接不清')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '检查章节衔接' }));
+    await screen.findByText('时间衔接不清');
+    expect(services.runChapterSeamReview).toHaveBeenCalledWith('proj-1', 'ch-2', { prevChapterId: 'ch-1' });
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await screen.findByText('暂无检查报告');
+    expect(screen.queryByText(/衔接检查完成/)).toBeNull();
+  });
+
+  it.each(['chapter_revision_changed', 'seam_source_changed'])('过期或无法核验的检查不能显示通过或继续忽略旧提醒（%s）', async (reason) => {
+    vi.mocked(services.fetchLatestSeamReview)
+      .mockResolvedValueOnce({ kind: 'ok', value: { seam_review: makeReview({
+        freshness: { state: 'stale', reason }, findings: [],
+      }) } })
+      .mockResolvedValueOnce({ kind: 'ok', value: { seam_review: makeReview({
+        freshness: { state: 'stale', reason: 'input_fingerprint_changed' },
+      }) } });
+    render(<ChapterSeamReviewPanel projectId="proj-1" chapterId="ch-2" />);
+    await screen.findByText(/正文已变更，需重新检查/);
+    expect(screen.queryByText('没有发现明显的衔接问题。')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await screen.findByText(/检查依据已变更，需重新检查/);
+    expect(screen.queryByRole('button', { name: '标记为有意跳跃' })).toBeNull();
+  });
+
   it('renders latest seam review with dual-side quotes, Chinese labels, and suppressed count', async () => {
     vi.mocked(services.fetchLatestSeamReview).mockResolvedValue({
       kind: 'ok',
@@ -74,7 +107,7 @@ describe('ChapterSeamReviewPanel', () => {
     render(<ChapterSeamReviewPanel projectId="proj-1" chapterId="ch-2" />);
 
     await waitFor(() => {
-      expect(screen.getByText('时间锚跳变')).toBeTruthy();
+      expect(screen.getByText('时间衔接不清')).toBeTruthy();
     });
     expect(screen.getByText('对比：第一章 雨夜渡口')).toBeTruthy();
     expect(screen.getByText('警告')).toBeTruthy();
@@ -98,10 +131,10 @@ describe('ChapterSeamReviewPanel', () => {
 
     render(<ChapterSeamReviewPanel projectId="proj-1" chapterId="ch-2" />);
     await waitFor(() => {
-      expect(screen.getByText('尚未执行章界接缝审稿')).toBeTruthy();
+      expect(screen.getByText('暂无检查报告')).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '运行章界接缝审稿' }));
+    fireEvent.click(screen.getByRole('button', { name: '检查章节衔接' }));
     await waitFor(() => {
       expect(screen.getByTestId('seam-review-error').textContent).toContain('模型服务暂不可用');
     });
@@ -124,17 +157,17 @@ describe('ChapterSeamReviewPanel', () => {
 
     render(<ChapterSeamReviewPanel projectId="proj-1" chapterId="ch-2" />);
     await waitFor(() => {
-      expect(screen.getByText('时间锚跳变')).toBeTruthy();
+      expect(screen.getByText('时间衔接不清')).toBeTruthy();
     });
 
-    fireEvent.change(screen.getByLabelText('豁免说明'), { target: { value: '悬念留白处理' } });
+    fireEvent.change(screen.getByLabelText('忽略原因'), { target: { value: '悬念留白处理' } });
     fireEvent.click(screen.getByRole('button', { name: '标记为有意跳跃' }));
 
     await waitFor(() => {
       expect(services.waiveSeamFinding).toHaveBeenCalledWith('proj-1', 'finding-1', '悬念留白处理');
     });
-    expect(screen.getByText('已豁免（有意跳跃）')).toBeTruthy();
-    expect(screen.getByText('豁免说明：悬念留白处理')).toBeTruthy();
+    expect(screen.getByText('已忽略（有意跳跃）')).toBeTruthy();
+    expect(screen.getByText('忽略原因：悬念留白处理')).toBeTruthy();
   });
 
   it('shows clean empty-findings message when seam review passes', async () => {
@@ -145,7 +178,7 @@ describe('ChapterSeamReviewPanel', () => {
 
     render(<ChapterSeamReviewPanel projectId="proj-1" chapterId="ch-2" />);
     await waitFor(() => {
-      expect(screen.getByText('未发现明显接缝跳变。')).toBeTruthy();
+      expect(screen.getByText('没有发现明显的衔接问题。')).toBeTruthy();
     });
   });
 });

@@ -18,6 +18,8 @@ from .delivery_paths import relative_delivery_path
 from .project_context import context_for_runtime, existing_context_for_runtime, notes_dir_for_runtime
 from .project_service import create_project, delete_project
 from .story_backup import BackupError, create_story_backup, restore_story_backup
+from .story_plot_backup import remap_blueprint_content, remap_branch_row, remap_plot_row
+from .story_plot_schema import PLOT_TABLES
 from .story_state import StoryStateError, StoryStateStore
 
 _MAX_IMPORT_BYTES = 200 * 1024 * 1024
@@ -285,6 +287,10 @@ def _import_story_rows(
         id_map: dict[str, str] = {}
         suffix = uuid.uuid4().hex[:6]
         for table in common_tables:
+            # A project copy has no corresponding Agent session or authority.
+            if table in ("story_plot_confirmations", "story_plot_operations", "story_plot_audits",
+                         "story_plot_batches", "story_plot_batch_operations"):
+                continue
             src_cols_info = src.execute(f'PRAGMA table_info("{table}")').fetchall()
             dst_cols_info = dst.execute(f'PRAGMA table_info("{table}")').fetchall()
             src_cols = [str(r[1]) for r in src_cols_info]
@@ -331,9 +337,21 @@ def _import_story_rows(
                 for row in rows:
                     values = list(row)
                     values[proj_idx] = target_project_id
-                    if id_map:
+                    if table in PLOT_TABLES:
+                        values = remap_plot_row(table, cols, values, id_map)
+                    elif table == "story_branch_sandboxes":
+                        values = remap_branch_row(cols, values, id_map)
+                    elif id_map:
                         for i in rewrite_idxs:
                             values[i] = _rewrite_value(values[i], id_map)
+                        if table in ("story_blueprint_revisions", "story_blueprint_drafts"):
+                            remap_blueprint_content(cols, row, values, id_map)
+                        if table.startswith("story_blueprint_") and "scope_key" in cols:
+                            idx = cols.index("scope_key")
+                            key = str(values[idx])
+                            if key.startswith("chapter:"):
+                                chapter_id = key.removeprefix("chapter:")
+                                values[idx] = "chapter:" + id_map.get(chapter_id, chapter_id)
                     payloads.append(tuple(values))
                 dst.executemany(
                     f'INSERT OR REPLACE INTO "{table}" ({quoted_cols}) VALUES ({placeholders})',

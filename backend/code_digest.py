@@ -92,9 +92,7 @@ def describe_process_code(started_at: float, *, root: str | Path | None = None) 
         "stale": stale,
     }
     if stale:
-        payload["detail"] = (
-            "后端源码在进程启动之后改过；当前进程跑的不是磁盘上的代码，重启后才生效。"
-        )
+        payload["detail"] = "有更新尚未生效。请先保存文稿，再重启写作服务。"
     return payload
 
 

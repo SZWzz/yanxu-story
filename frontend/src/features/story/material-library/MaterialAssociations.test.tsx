@@ -41,7 +41,7 @@ describe('MaterialAssociations', () => {
     );
 
     expect(screen.getByRole('button', { name: '打开ent_ghost' })).toBeTruthy();
-    expect(screen.getByRole('status').textContent).toContain('1 条关联的对端暂时读不到名字');
+    expect(screen.getByRole('status').textContent).toContain('1 条关联暂时无法显示名称');
   });
 
   it('空关联说清楚按 ID 维护；世界那一面才出现归属规则', () => {

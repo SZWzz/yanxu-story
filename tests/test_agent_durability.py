@@ -247,6 +247,75 @@ def test_duplicate_and_conflicting_approval_decisions_use_cas(tmp_path):
         )
 
 
+def _deferred_author_action(tmp_path, *, kind="approval"):
+    story = StoryStateStore(tmp_path, project_id="alpha")
+    service = AgentService(lambda _pid: story, lambda _pid: tmp_path)
+    service._schedule_turn = lambda *_args, **_kwargs: None
+    store = service._store("alpha")
+    session_id = store.create_session()["id"]
+    turn = store.create_turn(session_id, request_id="act", prompt="继续")
+    assert store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    waiting = store.persist_deferred_interaction(
+        turn_id=turn["id"],
+        attempt_id=turn["current_attempt_id"],
+        pending={
+            "kind": kind,
+            "items": [{"tool_call_id": "current", "tool_name": "write_file" if kind == "approval" else "wait"}],
+        },
+        result_history=[],
+    )
+    return service, store, session_id, turn["id"], waiting["pending_interaction"]["items"][0]
+
+
+@pytest.mark.parametrize("with_id", [False, True])
+def test_wrong_tool_call_cannot_approve_the_only_pending_item(tmp_path, with_id):
+    service, store, session_id, turn_id, item = _deferred_author_action(tmp_path)
+    with pytest.raises((ValueError, KeyError)):
+        _run(service.resolve_interaction(
+            "alpha", session_id, turn_id, approved=True, version=item["version"],
+            interaction_id=item["interaction_id"] if with_id else None, tool_call_id="previous",
+        ))
+    assert store.get_interaction(item["interaction_id"])["status"] == "pending"
+    assert store.get_turn(turn_id)["status"] == "waiting_user"
+    assert len(store.list_attempts(turn_id)) == 1
+
+
+def test_store_requires_both_interaction_identifiers_to_match(tmp_path):
+    _, store, _, turn_id, item = _deferred_author_action(tmp_path)
+    with pytest.raises(KeyError):
+        store.resolve_interaction(
+            turn_id=turn_id, interaction_id=item["interaction_id"], tool_call_id="another-call",
+            decision={"approved": True},
+        )
+    assert store.get_interaction(item["interaction_id"])["status"] == "pending"
+
+
+def test_author_answer_cannot_settle_a_server_owned_child_wait(tmp_path):
+    service, store, session_id, turn_id, item = _deferred_author_action(tmp_path, kind="child_wait")
+    with pytest.raises(ValueError):
+        _run(service.resolve_interaction(
+            "alpha", session_id, turn_id, interaction_id=item["interaction_id"], answer="已完成",
+        ))
+    assert store.get_interaction(item["interaction_id"])["status"] == "pending"
+    assert len(store.list_attempts(turn_id)) == 1
+
+
+@pytest.mark.parametrize("wrong", ["session", "call"])
+def test_approval_replay_must_match_the_original_turn_and_call(tmp_path, wrong):
+    service, store, session_id, turn_id, item = _deferred_author_action(tmp_path)
+    decision = dict(interaction_id=item["interaction_id"], tool_call_id="current", approved=True)
+    _run(service.resolve_interaction("alpha", session_id, turn_id, **decision))
+    replay = _run(service.resolve_interaction("alpha", session_id, turn_id, **decision))
+    assert replay["status"] == "queued" and len(store.list_attempts(turn_id)) == 2
+    if wrong == "session":
+        session_id = store.create_session()["id"]
+        turn_id = store.create_turn(session_id, request_id="other", prompt="另一条")["id"]
+    else:
+        decision["tool_call_id"] = "other"
+    with pytest.raises((KeyError, ValueError)):
+        _run(service.resolve_interaction("alpha", session_id, turn_id, **decision))
+
+
 def test_sequential_deferred_interactions_create_a_fresh_resume_attempt(tmp_path):
     store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
     session = store.create_session()
@@ -2063,7 +2132,7 @@ def test_recovery_continuation_rechecks_sources_before_provider_start(tmp_path):
             "alpha", session["id"], current,
             attempt_id=str(current["current_attempt_id"]),
         )
-        await asyncio.wait_for(service._tasks[submission.turn["id"]], timeout=5)
+        await asyncio.wait_for(service._tasks["alpha", submission.turn["id"]], timeout=5)
         return service._store("alpha").get_turn(submission.turn["id"])
 
     follow_up = _run(exercise())
@@ -2091,7 +2160,7 @@ def test_checked_recovery_continuation_completes_as_a_separate_staged_artifact(t
         submission = await service.continue_recovery_candidate(
             "alpha", session["id"], candidate["artifact_id"]
         )
-        await asyncio.wait_for(service._tasks[submission.turn["id"]], timeout=5)
+        await asyncio.wait_for(service._tasks["alpha", submission.turn["id"]], timeout=5)
         return submission.turn["id"]
 
     follow_up_id = _run(exercise())
@@ -2213,22 +2282,12 @@ def test_cancelled_partial_run_keeps_exact_candidate_bound_to_starting_source(tm
 
     async def exercise():
         session = service.create_session("alpha", chapter_id=chapter["id"])
-        context = {
-            "chapter_id": chapter["id"],
-            "workflow": "continue_chapter",
-            "query": "续写这一章",
-        }
-        preview = service.preview_context("alpha", session["id"], context=context)
-        context.update(
-            context_preparation_id=preview["preparation_id"],
-            context_fingerprint=preview["fingerprint"],
-        )
-        submission = await service.submit_message(
-            "alpha", session["id"], request_id="cancel-partial", content="续写这一章",
-            context=context,
-        )
+        from plot_support import reviewed_chapter
+
+        graph = await reviewed_chapter(service, "alpha", session["id"], chapter["id"])
+        turn_id = graph["turn_id"]
         for _ in range(500):
-            current = service._store("alpha").get_turn(submission.turn["id"])
+            current = service._store("alpha").get_turn(turn_id)
             if current and current["assistant_text"] == partial:
                 break
             await asyncio.sleep(0.01)
@@ -2241,8 +2300,8 @@ def test_cancelled_partial_run_keeps_exact_candidate_bound_to_starting_source(tm
             operation_id="edit-source-during-run",
         )
         assert changed["content_fingerprint"] != original["content_fingerprint"]
-        await service.cancel("alpha", session["id"], submission.turn["id"])
-        task = service._tasks[submission.turn["id"]]
+        await service.cancel("alpha", session["id"], turn_id)
+        task = service._tasks["alpha", turn_id]
         await asyncio.wait_for(task, timeout=5)
         return session["id"], service.timeline("alpha", session["id"])["turns"][0]
 

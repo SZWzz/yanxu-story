@@ -120,6 +120,115 @@ def test_branch_sandbox_is_strictly_readonly_detects_risks_and_isolates_projects
         )
 
 
+def test_sandbox_allows_an_open_question_without_inventing_a_confrontation(tmp_path):
+    from backend.story_branch_sandbox import _build_branch_prompt
+
+    store = StoryStateStore(tmp_path, project_id="dinner")
+    chapter = store.create_chapter(note_path="dinner.md", title="晚饭", status="planned")
+    question = "父亲该不该点破，她只是想再坐一会儿？"
+    result = generate_read_only_branches(store, chapter_id=chapter["id"], prompt_hint=question, mode="template")
+    manifest = result["context_manifest"]
+    assert manifest["style_scene_type"] == "general"
+    assert result["generation_source"] == "template"
+    assert result["prompt_hint"] == question
+    assert get_latest_branch_sandbox(store, chapter_id=chapter["id"])["prompt_hint"] == question
+    assert len({option["title"] for option in result["branches"]}) >= 2
+    for option in result["branches"]:
+        assert question in option["suggested_direction"]
+        assert "当前悬念主线" not in str(option)
+        assert "硬破局" not in str(option)
+        assert not option["consistency_risks"]
+        assert all(beat["beat_kind"] == "scene" for beat in option["suggested_beats"])
+
+    for hint, expected in [("当面对质", "confrontation"), ("集市闲谈", "daily")]:
+        context = build_branch_context_manifest(store, chapter_id=chapter["id"], prompt_hint=hint)
+        assert context["style_scene_type"] == expected
+    system, user = _build_branch_prompt(manifest, prompt_hint=question, custom_scenarios=None)
+    assert question in user
+    assert "高风险/强冲突" not in user
+    assert "scene" in system
+    assert "留白" in user
+
+
+def test_template_uses_authors_existing_chapter_thought_and_keeps_custom_options(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="dinner")
+    chapter = store.create_chapter(note_path="dinner.md", title="晚饭", status="planned")
+    service = store.blueprint_service()
+    scope = f"chapter:{chapter['id']}"
+    current = service.current(scope)
+    direction = "女儿把包从膝上拿下来，挂到了椅背上。"
+    draft = service.save_draft(
+        scope_key=scope, content={**current["content"], "direction": direction},
+        base_content_hash=current["content_hash"], base_adopted_revision_id=None,
+        base_book_revision_id=None, operation_id="save_dinner",
+    )
+    service.adopt(
+        draft_id=draft["draft_id"], expected_draft_revision=draft["revision"],
+        expected_current_hash=current["content_hash"], expected_adopted_revision_id=None,
+        operation_id="adopt_dinner",
+    )
+    result = generate_read_only_branches(store, chapter_id=chapter["id"], mode="template")
+    for option in result["branches"]:
+        assert direction in option["summary"]
+    choices = ["谁也没说话", "父亲说穿她的心思"]
+    custom = generate_read_only_branches(store, chapter_id=chapter["id"], mode="template", custom_scenarios=choices)
+    assert custom["generation_source"] == "manual"
+    assert not custom["fallback_reason"]
+    assert [item["suggested_direction"] for item in custom["branches"]] == choices
+    staged = adopt_sandbox_branch(
+        store, chapter_id=chapter["id"], sandbox_id=custom["sandbox_id"], branch_id=custom["branches"][0]["id"],
+        operation_id="proposal-dinner",
+    )
+    proposal = service.draft(staged["draft"]["draft_id"])
+    assert proposal["status"] == "proposed"
+    assert proposal["content"]["direction"].count(direction) == 1
+    assert service.current(scope)["content"]["direction"] == direction
+
+
+def test_branch_model_keeps_non_conflict_scenes_and_leaves_summaries_alone():
+    import json
+
+    from backend.story_branch_sandbox import _parse_model_branches
+
+    raw = json.dumps({"branches": [
+        {"title": "沉默", "summary": "放下手里的包。", "suggested_beats": [
+            {"title": "饭后", "beat_kind": "余韵", "action": "放下碗", "outcome": "留下来", "emotion": "释然"},
+        ]},
+        {"title": "闲谈", "summary": "说起家常。"},
+    ]}, ensure_ascii=False)
+    first, second = _parse_model_branches(raw, manifest={}, chapter={})
+    beat = first["suggested_beats"][0]
+    assert (beat["beat_kind"], beat["action"], beat["outcome"], beat["emotion"]) == ("余韵", "放下碗", "留下来", "释然")
+    assert second["summary"] == "说起家常。"
+    assert second["suggested_beats"] == []
+
+
+def test_branch_exploration_can_start_from_a_scene_alone(tmp_path):
+    from backend.story_branch_sandbox import _build_branch_prompt
+
+    store = StoryStateStore(tmp_path, project_id="dinner")
+    chapter = store.create_chapter(note_path="dinner.md", title="晚饭", status="planned")
+    service = store.blueprint_service()
+    scope = f"chapter:{chapter['id']}"
+    current = service.current(scope)
+    scene = {"id": "s1", "title": "收碗", "action": "她把碗摆回桌上。", "outcome": "多坐了一会儿。", "emotion": "依依不舍"}
+    draft = service.save_draft(
+        scope_key=scope, content={**current["content"], "scene_beats": [scene]},
+        base_content_hash=current["content_hash"], base_adopted_revision_id=None,
+        base_book_revision_id=None, operation_id="save_scene",
+    )
+    service.adopt(
+        draft_id=draft["draft_id"], expected_draft_revision=draft["revision"],
+        expected_current_hash=current["content_hash"], expected_adopted_revision_id=None,
+        operation_id="adopt_scene",
+    )
+    result = generate_read_only_branches(store, chapter_id=chapter["id"], mode="template")
+    assert scene["action"] in result["branches"][0]["summary"]
+    _, user = _build_branch_prompt(result["context_manifest"], prompt_hint="让她离开吗？", custom_scenarios=None)
+    for field in ("title", "action", "outcome", "emotion"):
+        assert scene[field] in user
+
+
 def test_branch_sandbox_http_adopt_creates_blueprint_draft_only(monkeypatch, tmp_path):
     monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
     client = TestClient(main.app)
@@ -138,6 +247,12 @@ def test_branch_sandbox_http_adopt_creates_blueprint_draft_only(monkeypatch, tmp
     sb = sb_resp.json()
     assert len(sb["branches"]) >= 2
     chosen = sb["branches"][0]
+    path = f"/api/story/blueprints/chapters/{ch8['id']}/branch-sandbox"
+    assert client.get(path).json()["items"][0]["sandbox_id"] == sb["sandbox_id"]
+    detail = path + "/" + sb["sandbox_id"]
+    assert client.post(detail + "/keep", json={"branch_id": chosen["id"]}).json()["kept_branch_ids"] == [chosen["id"]]
+    assert client.get(detail).json()["branches"] == sb["branches"]
+    assert client.get(path + "/other").status_code == 404
 
     commits_before = len(store.list_commits())
     adopt_resp = client.post(
@@ -376,7 +491,7 @@ def test_branch_sandbox_freshness_turns_stale_when_prose_or_blueprint_changes(tm
     assert latest2["freshness"]["reason"] == "blueprint_revision_changed"
 
 
-def test_legacy_sandbox_without_anchor_keys_is_conservatively_fresh(tmp_path):
+def test_legacy_sandbox_without_anchor_keys_is_readable_but_unverifiable(tmp_path):
     import json
 
     alpha = StoryStateStore(tmp_path, project_id="alpha")
@@ -401,7 +516,7 @@ def test_legacy_sandbox_without_anchor_keys_is_conservatively_fresh(tmp_path):
     latest = get_latest_branch_sandbox(alpha, chapter_id=ch8["id"])
     assert latest is not None
     assert latest["sandbox_id"] == "sbx_legacy"
-    assert latest["freshness"] == {"state": "fresh", "reason": ""}
+    assert latest["freshness"] == {"state": "unverifiable", "reason": "legacy_snapshot"}
 
 
 def test_adopt_sandbox_branch_returns_freshness_after_prose_change(tmp_path):

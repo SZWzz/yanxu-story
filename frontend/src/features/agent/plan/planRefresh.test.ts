@@ -40,7 +40,7 @@ describe('planControlFailure', () => {
       new PlanApiError('超时', 'plan_control_timeout', 0),
     );
     expect(outcome).toEqual({
-      notice: '控制请求超时，结果未知；已按服务端事实刷新。',
+      notice: '等待超时，操作结果仍不确定。已刷新进度，请先核对。',
       error: null,
       refresh: true,
     });

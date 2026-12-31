@@ -113,9 +113,9 @@ describe('WorkspacePanel', () => {
     });
     render(<WorkspacePanel />);
 
-    expect((await screen.findByTestId('workspace-health-status')).textContent).toContain('降级');
+    expect((await screen.findByTestId('workspace-health-status')).textContent).toContain('部分功能受限');
     expect(screen.getByText(/需要备份/)).toBeTruthy();
-    expect(screen.getByText(/进程代码落后于磁盘/)).toBeTruthy();
+    expect(screen.getByText(/发现程序更新，请重启本地服务/)).toBeTruthy();
   });
 
   it('shows the absolute location the backend reports, in the browser too', async () => {
@@ -176,14 +176,14 @@ describe('WorkspacePanel', () => {
     const bridge = fakeBridge(
       desktopStatus({
         phase: 'error',
-        error: { code: 'sidecar-exited', message: '本地引擎已退出，工作区不再可用。', detail: 'code=1' },
+        error: { code: 'sidecar-exited', message: '本地服务已退出，工作区不再可用。', detail: 'code=1' },
       }),
     );
     window.yanxuDesktop = bridge as DesktopBridge;
 
     render(<WorkspacePanel />);
 
-    expect((await screen.findByTestId('workspace-desktop-error')).textContent).toContain('本地引擎已退出');
+    expect((await screen.findByTestId('workspace-desktop-error')).textContent).toContain('本地服务已退出');
     expect(screen.getByTestId('workspace-desktop-status').textContent).toContain('未启动');
   });
 

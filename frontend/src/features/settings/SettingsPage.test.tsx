@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgenticGroup } from './SettingsAgenticGroup';
 
 import {
   runRetrievalTrial,
@@ -179,13 +180,13 @@ it('保留切换设置分组后的项目输入，隐藏表单不在可访问树�
 it('保留切换分组后的模型和路由草稿，不把密钥写入存储', async () => {
   render(<SettingsPage projectId="alpha" projectName="测试" onClose={() => {}} />);
   fireEvent.change(await screen.findByLabelText(/^API 密钥/), { target: { value: 'draft-only-key' } });
-  fireEvent.click(screen.getByRole('button', { name: '知识检索与路由' }));
+  fireEvent.click(screen.getByRole('button', { name: '知识检索与工具选择' }));
   fireEvent.click(screen.getByText('高级检索设置'));
-  fireEvent.change(await screen.findByLabelText('语义路由模型'), { target: { value: 'draft-routing-model' } });
+  fireEvent.change(await screen.findByLabelText('选工具用的模型'), { target: { value: 'draft-routing-model' } });
   fireEvent.click(screen.getByRole('button', { name: '外观与排版' }));
-  fireEvent.click(screen.getByRole('button', { name: '知识检索与路由' }));
-  expect((await screen.findByLabelText('语义路由模型') as HTMLInputElement).value).toBe('draft-routing-model');
-  fireEvent.click(screen.getByRole('button', { name: '模型供应商' }));
+  fireEvent.click(screen.getByRole('button', { name: '知识检索与工具选择' }));
+  expect((await screen.findByLabelText('选工具用的模型') as HTMLInputElement).value).toBe('draft-routing-model');
+  fireEvent.click(screen.getByRole('button', { name: '模型服务' }));
   expect((await within(screen.getByTestId('settings-panel')).findByLabelText(/^API 密钥/) as HTMLInputElement).value).toBe('draft-only-key');
   expect(JSON.stringify(localStorage)).not.toContain('draft-only-key');
   expect(JSON.stringify(sessionStorage)).not.toContain('draft-only-key');
@@ -278,15 +279,15 @@ function mount() {
 }
 
 async function openGroup(label: string) {
-  const groupLabel = label === '检索' || label === '向量' || label === 'Agentic 检索' || label === '语义路由'
-    ? '知识检索与路由'
+  const groupLabel = label === '检索' || label === '向量' || label === 'AI 检索' || label === '工具选择'
+    ? '知识检索与工具选择'
     : label === '外观'
       ? '外观与排版'
       : label === '项目'
         ? '项目与工作区'
         : label;
   fireEvent.click(screen.getByRole('button', { name: groupLabel }));
-  if (label === '向量' || label === 'Agentic 检索' || label === '语义路由') {
+  if (label === '向量' || label === 'AI 检索' || label === '工具选择') {
     fireEvent.click(screen.getByText('高级检索设置'));
   }
 }
@@ -473,10 +474,10 @@ describe('plugin contributions to existing settings pages', () => {
 describe('settings page', () => {
   it('辅助模型字段也使用清晰中文，不暴露协议字段作标签', async () => {
     mount();
-    await openGroup('Agentic 检索');
-    expect(await screen.findByLabelText('Agentic 服务商')).toBeTruthy();
-    expect(screen.getByLabelText('Agentic 服务地址')).toBeTruthy();
-    expect(screen.getByLabelText('Agentic API 密钥')).toBeTruthy();
+    await openGroup('AI 检索');
+    expect(await screen.findByLabelText('AI 检索服务商')).toBeTruthy();
+    expect(screen.getByLabelText('AI 检索服务地址')).toBeTruthy();
+    expect(screen.getByLabelText('AI 检索 API 密钥')).toBeTruthy();
     expect(screen.queryByText('Provider', { exact: true })).toBeNull();
   });
   it('keeps index failures outside folded tuning controls', async () => {
@@ -486,7 +487,7 @@ describe('settings page', () => {
     const error = await screen.findByRole('alert');
     expect(error.textContent).toContain('索引离线');
     expect(error.closest('details')).toBeNull();
-    expect(screen.getByText('检索调优与诊断').closest('details')?.open).toBe(false);
+    expect(screen.getByText('调整检索偏好与试搜').closest('details')?.open).toBe(false);
   });
 
   it('has nine consolidated groups ordered by scope with Plugins before About and lands on connection', async () => {
@@ -497,8 +498,8 @@ describe('settings page', () => {
       '项目与工作区',
       '对话与默认智能体',
       '技能库',
-      '模型供应商',
-      '知识检索与路由',
+      '模型服务',
+      '知识检索与工具选择',
       '网页搜索与外部工具',
       '外观与排版',
       '插件',
@@ -514,10 +515,11 @@ describe('settings page', () => {
     expect(await screen.findByTestId('skills-settings-panel')).toBeTruthy();
     expect(await screen.findByText(/还没有可用技能/)).toBeTruthy();
 
-    fireEvent.click(within(nav).getByRole('button', { name: '知识检索与路由' }));
-    expect(await screen.findByTestId('knowledge-scope-note')).toBeTruthy();
+    fireEvent.click(within(nav).getByRole('button', { name: '知识检索与工具选择' }));
+    expect((await screen.findByTestId('knowledge-scope-note')).textContent).toContain('所有项目');
+    expect(await screen.findByText(/按关键词、意思和故事关系/)).toBeTruthy();
     fireEvent.click(screen.getByText('高级检索设置'));
-    expect(await screen.findByLabelText('语义路由模型')).toBeTruthy();
+    expect(await screen.findByLabelText('选工具用的模型')).toBeTruthy();
   });
 
   it('opens web search and MCP tools inside their own integrations group', async () => {
@@ -536,6 +538,8 @@ describe('settings page', () => {
     const nav = screen.getByRole('navigation', { name: '设置分组' });
     fireEvent.click(within(nav).getByRole('button', { name: '对话与默认智能体' }));
     const jump = await screen.findByRole('button', { name: /前往智能体工作区编辑/ });
+    const modes = screen.getByRole('tablist', { name: '新建对话默认授权模式' });
+    expect(within(modes).getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['帮我批准', '请求批准', '完全访问权限']);
     fireEvent.click(jump);
     expect(onNavigateSection).toHaveBeenCalledWith('agents');
   });
@@ -563,12 +567,12 @@ describe('settings page', () => {
 
     expect(screen.getByRole('switch', { name: '启用检索' })).toBeTruthy();
 
-    const resultLimit = screen.getByLabelText('单次返回条数');
+    const resultLimit = screen.getByLabelText('每次最多显示几条');
     const resultLimitDescriptionId = resultLimit.getAttribute('aria-describedby');
     expect(resultLimitDescriptionId).toBeTruthy();
     expect(document.getElementById(resultLimitDescriptionId ?? '')?.textContent)
       .toContain('1–100');
-    expect(document.getElementById(modeDescriptionId!)?.textContent).toContain('混合 = 词面 + 向量 + 图三路合成');
+    expect(document.getElementById(modeDescriptionId!)?.textContent).toContain('混合检索会按关键词、意思和故事关系查找内容');
   });
 
   it('keeps an unknown saved select value visible until the author changes it', async () => {
@@ -592,7 +596,9 @@ describe('settings page', () => {
     fireEvent.click(screen.getByRole('switch', { name: '启用检索' }));
     await waitFor(() => expect(saveRetrievalSettings).toHaveBeenCalledWith('alpha', { enabled: false }));
 
-    // 被拒不是「保存失败」一句话：服务端的原话与 code 都要在屏幕上。
+    // 作者可以直接按提示修正，排查时还能展开原始原因。
+    expect(await screen.findByText(/请为每项检索偏好填写非负数/)).toBeTruthy();
+    expect(screen.getByText(/rag_weights_rejected/).closest('details')?.open).toBe(false);
     await waitFor(() => expect(screen.getByTestId('settings-group-notice').textContent).toContain('rag_weights_rejected'));
     expect(screen.getByTestId('settings-group-notice').textContent).toContain('not all zero');
   });
@@ -601,7 +607,7 @@ describe('settings page', () => {
     mount();
     await openGroup('检索');
 
-    const resultLimit = await screen.findByLabelText('单次返回条数') as HTMLInputElement;
+    const resultLimit = await screen.findByLabelText('每次最多显示几条') as HTMLInputElement;
     fireEvent.change(resultLimit, { target: { value: '150' } });
     expect(resultLimit.value).toBe('150');
     expect(saveRetrievalSettings).not.toHaveBeenCalled();
@@ -615,25 +621,25 @@ describe('settings page', () => {
       kind: 'ok', settings: { ...semanticRouting, strategy: 'off' },
     });
     mount();
-    await openGroup('语义路由');
+    await openGroup('工具选择');
 
-    expect(await screen.findByLabelText('工具路由模式')).toBeTruthy();
-    for (const label of ['关闭', '纯规则', '规则优先', '决策模型优先']) {
+    expect(await screen.findByLabelText('按任务选择工具')).toBeTruthy();
+    for (const label of ['关闭', '仅用规则', '规则优先', '模型优先']) {
       expect(screen.getByRole('tab', { name: label })).toBeTruthy();
     }
     fireEvent.click(screen.getByRole('tab', { name: '关闭' }));
-    expect(screen.queryByLabelText('语义路由模型')).toBeNull();
+    expect(screen.queryByLabelText('选工具用的模型')).toBeNull();
     expect(screen.queryByLabelText('TypeSafe API 密钥')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '保存语义路由设置' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存工具选择设置' }));
 
     await waitFor(() => expect(saveSemanticRoutingSettings).toHaveBeenCalledWith('alpha', {
       strategy: 'off', provider: 'typesafe', model: 'jev-custom', timeoutSeconds: 7,
     }));
-    expect(await screen.findByText(/已保存；下一次新回合生效/)).toBeTruthy();
+    expect(await screen.findByText(/已保存，下次发送消息时生效/)).toBeTruthy();
     expect(screen.getByText(/已保存：关闭/)).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: '规则优先' }));
-    expect((screen.getByLabelText('语义路由模型') as HTMLInputElement).value).toBe('jev-custom');
-    expect((screen.getByLabelText('语义路由超时') as HTMLInputElement).value).toBe('7');
+    expect((screen.getByLabelText('选工具用的模型') as HTMLInputElement).value).toBe('jev-custom');
+    expect((screen.getByLabelText('选工具的等待时间') as HTMLInputElement).value).toBe('7');
   });
 
   it('recomputes semantic availability from the selected provider draft', async () => {
@@ -651,14 +657,14 @@ describe('settings page', () => {
       kind: 'ok', settings: configuredTypesafe,
     });
     mount();
-    await openGroup('语义路由');
+    await openGroup('工具选择');
 
-    expect(await screen.findByText(/语义模型配置尚未验证/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /语义模型提供商/ }));
+    expect(await screen.findByText(/还没测试选工具的模型能否连接/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /选工具用的模型服务/ }));
     fireEvent.click(screen.getByRole('option', { name: 'CommandCode' }));
 
-    expect(await screen.findByText(/语义模型凭据未配置/)).toBeTruthy();
-    expect(screen.queryByText(/语义模型配置尚未验证/)).toBeNull();
+    expect(await screen.findByText(/还没有为选工具的模型设置密钥/)).toBeTruthy();
+    expect(screen.queryByText(/还没测试选工具的模型能否连接/)).toBeNull();
   });
 
   it('clearing the selected semantic provider key immediately clears its draft status', async () => {
@@ -676,13 +682,13 @@ describe('settings page', () => {
       kind: 'ok', settings: configuredTypesafe,
     });
     mount();
-    await openGroup('语义路由');
-    await screen.findByText(/语义模型配置尚未验证/);
+    await openGroup('工具选择');
+    await screen.findByText(/还没测试选工具的模型能否连接/);
 
     fireEvent.click(screen.getByRole('button', { name: '清除已保存的 TypeSafe 密钥' }));
 
     expect(screen.getByText(/TypeSafe API 密钥（未配置/)).toBeTruthy();
-    expect(screen.getByText(/语义模型凭据未配置/)).toBeTruthy();
+    expect(screen.getByText(/还没有为选工具的模型设置密钥/)).toBeTruthy();
     vi.mocked(saveSemanticRoutingSettings).mockResolvedValueOnce({
       kind: 'ok', settings: {
         ...configuredTypesafe,
@@ -695,7 +701,7 @@ describe('settings page', () => {
         },
       },
     });
-    fireEvent.click(screen.getByRole('button', { name: '保存语义路由设置' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存工具选择设置' }));
 
     await waitFor(() => expect(saveSemanticRoutingSettings).toHaveBeenCalledWith('alpha', {
       strategy: 'rules_first', provider: 'typesafe', model: 'jev-custom', timeoutSeconds: 7, clearApiKey: true,
@@ -704,26 +710,26 @@ describe('settings page', () => {
 
   it('describes all semantic strategies against the full routing contract', async () => {
     mount();
-    await openGroup('语义路由');
-    await screen.findByLabelText('工具路由模式');
+    await openGroup('工具选择');
+    await screen.findByLabelText('按任务选择工具');
 
-    expect(screen.getByText(/规则优先：规则命中不调模型/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('tab', { name: '决策模型优先' }));
-    expect(screen.getByText(/优先模型识别/)).toBeTruthy();
+    expect(screen.getByText(/先用本地规则选择工具/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: '模型优先' }));
+    expect(screen.getByText(/先让模型选择工具/)).toBeTruthy();
   });
 
   it('associates semantic model and timeout guidance with their fields', async () => {
     mount();
-    await openGroup('语义路由');
-    const model = await screen.findByLabelText('语义路由模型');
-    const timeout = screen.getByLabelText('语义路由超时');
+    await openGroup('工具选择');
+    const model = await screen.findByLabelText('选工具用的模型');
+    const timeout = screen.getByLabelText('选工具的等待时间');
     const describedText = (field: HTMLElement) => (field.getAttribute('aria-describedby') ?? '')
       .split(/\s+/)
       .map((id) => document.getElementById(id)?.textContent ?? '')
       .join(' ');
 
     expect(describedText(model)).toContain('默认 jev-latest');
-    expect(describedText(model)).toContain('Jev 上下文窗口');
+    expect(describedText(model)).toContain('Jev 一次最多处理');
     expect(describedText(timeout)).toContain('1–30 秒');
   });
 
@@ -734,7 +740,7 @@ describe('settings page', () => {
     const descriptionId = trigger.getAttribute('aria-describedby');
 
     expect(descriptionId).toBeTruthy();
-    expect(document.getElementById(descriptionId!)?.textContent).toContain('向量模型、重排模型、Agentic 检索');
+    expect(document.getElementById(descriptionId!)?.textContent).toContain('按意思查找、结果排序、AI 检索');
   });
 
   it('keeps an off-mode draft and the saved mode when the server refuses the change', async () => {
@@ -742,14 +748,14 @@ describe('settings page', () => {
       kind: 'refused', code: 'settings_rejected', message: '拒绝保存',
     });
     mount();
-    await openGroup('语义路由');
-    await screen.findByLabelText('工具路由模式');
+    await openGroup('工具选择');
+    await screen.findByLabelText('按任务选择工具');
     fireEvent.click(screen.getByRole('tab', { name: '关闭' }));
-    fireEvent.click(screen.getByRole('button', { name: '保存语义路由设置' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存工具选择设置' }));
 
     expect(await screen.findByText(/拒绝保存/)).toBeTruthy();
-    expect(screen.queryByLabelText('语义路由模型')).toBeNull();
-    expect((screen.getByRole('button', { name: '保存语义路由设置' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByLabelText('选工具用的模型')).toBeNull();
+    expect((screen.getByRole('button', { name: '保存工具选择设置' }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.getByText(/已保存：规则优先/)).toBeTruthy();
   });
 
@@ -767,14 +773,16 @@ describe('settings page', () => {
     });
     mount();
     await openGroup('检索');
-    await screen.findByLabelText('试跑用的一句话');
+    await screen.findByLabelText('试搜内容');
 
-    fireEvent.change(screen.getByLabelText('试跑用的一句话'), { target: { value: '城北驿站' } });
-    fireEvent.click(screen.getByRole('button', { name: '试跑' }));
+    fireEvent.change(screen.getByLabelText('试搜内容'), { target: { value: '城北驿站' } });
+    fireEvent.click(screen.getByRole('button', { name: '试搜' }));
 
     await waitFor(() => expect(runRetrievalTrial).toHaveBeenCalledWith('alpha', '城北驿站'));
     const result = await screen.findByTestId('retrieval-trial-result');
     expect(result.textContent).toContain('128 段');
+    expect(result.textContent).toContain('混合');
+    expect(result.textContent).not.toContain('hybrid');
     expect(result.textContent).toContain('已应用');
     expect(result.textContent).toContain('示例人物 · 城北驿站');
   });
@@ -819,7 +827,8 @@ describe('settings page', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '刷新索引' }));
 
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('network'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/连接|网络|服务/));
+    expect(screen.getByRole('alert').textContent).not.toContain('network');
     // 回执丢失：屏幕上留的是可核对的入口，不是「索引就绪」。
     expect(screen.getByRole('button', { name: '核对' })).toBeTruthy();
   });
@@ -865,23 +874,41 @@ describe('settings page', () => {
     expect(screen.getByText('384')).toBeTruthy();
     expect(screen.getAllByText('默认模型在本机运行，不需要密钥。').length).toBeGreaterThan(0);
 
-    const embeddingGroup = screen.getByRole('region', { name: '向量' });
+    const embeddingGroup = screen.getByRole('region', { name: '按意思查找（向量模型）' });
     fireEvent.click(within(embeddingGroup).getByRole('tab', { name: 'API' }));
     await waitFor(() => expect(vi.mocked(saveEmbeddingSettings)).toHaveBeenCalledWith('alpha', { provider: 'openai-compatible' }));
   });
 
   it('shows the agentic context budget without internal diagnostics', async () => {
     mount();
-    await openGroup('Agentic 检索');
+    await openGroup('AI 检索');
     const budget = await screen.findByTestId('context-budget');
 
-    expect((screen.getByLabelText('agentic context window override') as HTMLInputElement).value).toBe('32768');
+    expect((screen.getByLabelText('AI 检索上下文长度上限') as HTMLInputElement).value).toBe('32768');
     expect(budget.textContent).toContain('24576 tokens');
     expect(budget.textContent).toContain('73728 字');
     expect(budget.textContent).not.toContain('有效预算仍由服务端计算');
     expect(screen.queryByText('只读事实')).toBeNull();
     expect(screen.queryByText(/openai-compatible 已配置/)).toBeNull();
     expect(screen.queryByText(/最多检索轮数：2/)).toBeNull();
+  });
+
+  it('does not fetch the Agentic catalog again when its metadata is saved', async () => {
+    const saved = { ...agentic, provider: 'glm', baseUrl: 'https://example.test', model: 'glm-x' };
+    const limits = { contextWindow: 65536, maxOutputTokens: 8192, contextWindowSource: 'provider' };
+    vi.mocked(fetchAgenticRagSettings).mockResolvedValue({ kind: 'ok', settings: saved });
+    vi.mocked(fetchAgenticRagModels).mockResolvedValue({
+      kind: 'ok',
+      catalog: {
+        status: 'succeeded', provider: 'glm', models: ['glm-x'], source: 'remote', metadataSource: 'provider',
+        modelMetadata: { 'glm-x': { ...limits, metadataSource: 'provider' } },
+      },
+    });
+    vi.mocked(saveAgenticRagSettings).mockResolvedValue({ kind: 'ok', settings: { ...saved, ...limits } });
+    render(<AgenticGroup projectId="alpha" />);
+    await waitFor(() => expect(saveAgenticRagSettings).toHaveBeenCalledTimes(1));
+    await act(async () => { await new Promise((resolve) => window.setTimeout(resolve, 0)); });
+    expect(fetchAgenticRagModels).toHaveBeenCalledTimes(1);
   });
 
   it('labels Zhipu model limits from official documentation', async () => {
@@ -912,9 +939,9 @@ describe('settings page', () => {
     });
 
     mount();
-    await openGroup('Agentic 检索');
+    await openGroup('AI 检索');
     await waitFor(() => expect(screen.getByTestId('agentic-context-window-source').textContent).toBe('智谱官方文档'));
-    expect((screen.getByLabelText('agentic context window override') as HTMLInputElement).value).toBe('200000');
+    expect((screen.getByLabelText('AI 检索上下文长度上限') as HTMLInputElement).value).toBe('200000');
     expect(screen.getByTestId('context-budget').textContent).toContain('131072');
   });
 
@@ -950,7 +977,7 @@ describe('settings page', () => {
     vi.mocked(saveAgenticRagSettings).mockResolvedValue({ kind: 'ok', settings: glmAgentic });
 
     mount();
-    await openGroup('Agentic 检索');
+    await openGroup('AI 检索');
     await screen.findByRole('button', { name: /思考模式/ });
     fireEvent.click(screen.getByRole('button', { name: /思考模式/ }));
     fireEvent.click(screen.getByRole('option', { name: '开启思考' }));

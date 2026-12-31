@@ -513,8 +513,9 @@ def test_attention_names_what_the_newest_turn_is_actually_doing(tmp_path):
     store = _store(tmp_path)
     rows = {
         title: store.create_session(title=title)
-        for title in ("没有回合", "在跑", "等批准", "结果没确认", "失败了", "已完成", "已取消", "批准过期")
+        for title in ("没有回合", "排队中", "在跑", "等批准", "结果没确认", "失败了", "已完成", "已取消", "批准过期")
     }
+    _add_turn(tmp_path, rows["排队中"]["id"], "t-queue", "queued")
     _add_turn(tmp_path, rows["在跑"]["id"], "t-run", "running")
     _add_turn(tmp_path, rows["等批准"]["id"], "t-wait", "waiting_user")
     _add_turn(tmp_path, rows["结果没确认"]["id"], "t-unk", "outcome_unknown")
@@ -525,6 +526,7 @@ def test_attention_names_what_the_newest_turn_is_actually_doing(tmp_path):
 
     listed = {row["title"]: row for row in store.list_sessions(limit=20)["sessions"]}
     assert listed["没有回合"]["attention"] is None
+    assert listed["排队中"]["attention"] == "queued"
     assert listed["在跑"]["attention"] == "running"
     assert listed["等批准"]["attention"] == "waiting"
     assert listed["结果没确认"]["attention"] == "unknown"
@@ -585,7 +587,7 @@ def test_the_http_session_page_carries_attention_for_every_row(client):
         f"/api/agent/sessions?project_id={alpha}"
     ).json()["sessions"]}
     assert rows["闲着的"]["attention"] is None
-    assert rows["在跑的"]["attention"] in {"running", "waiting", "failed", "unknown"}
+    assert rows["在跑的"]["attention"] in {"queued", "running", "waiting", "failed", "unknown"}
     # 新字段不带走任何 provider 侧的东西：这一页仍然是那份白名单投影。
     assert set(rows["在跑的"]) <= {
         "id", "project_id", "agent_id", "chapter_id", "title", "context",

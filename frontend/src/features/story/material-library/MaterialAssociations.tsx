@@ -60,7 +60,7 @@ export function MaterialAssociations({
       )}
       {unresolved.length ? (
         <p role="status" className="text-meta text-ink-3">
-          {`有 ${unresolved.length} 条关联的对端暂时读不到名字；点开仍是它们的稳定 ID。`}
+          {`有 ${unresolved.length} 条关联暂时无法显示名称，打开后可查看资料编号。`}
         </p>
       ) : null}
       {worldRules ? (

@@ -139,7 +139,7 @@ function render(status) {
     showPath(lastStatus.workspaceRoot || lastStatus.defaultWorkspaceRoot);
     const actions = [{ label: '重试', tone: 'primary', action: desktop => desktop.retryBoot() }];
     if (error.code === 'sidecar-exited' || String(error.code || '').startsWith('sidecar-')) {
-      actions.push({ label: '重启本地引擎', action: desktop => desktop.restartServer() });
+      actions.push({ label: '重启本地服务', action: desktop => desktop.restartServer() });
     }
     actions.push({ label: '选择其他工作区…', action: desktop => desktop.switchWorkspace() });
     setActions(actions);

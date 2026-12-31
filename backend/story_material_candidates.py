@@ -428,11 +428,11 @@ def _field_label(
         if isinstance(suggestions, (list, tuple)) and 0 <= index < len(suggestions):
             item = suggestions[index]
             if isinstance(item, Mapping):
-                return f"新增属性：{_text(item.get('name'))}"
+                return f"建议新增扩展属性「{_text(item.get('name'))}」"
     if path.startswith(EXTENSION_VALUE_PATH_PREFIX):
         field_id = path[len(EXTENSION_VALUE_PATH_PREFIX):]
         label = (extension_labels or {}).get(field_id)
-        return f"扩展属性：{label}" if label else f"扩展属性（{field_id}）"
+        return f"扩展属性「{label}」" if label else "未命名的扩展属性"
     return path
 
 

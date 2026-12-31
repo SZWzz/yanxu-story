@@ -15,7 +15,7 @@ from backend.agent_tool_outcomes import ToolRejected
 from backend.agent_tools import build_story_tool_registry
 from backend.story_continuity_service import ChapterSettlementService, SettlementError
 from backend.story_engine_changes import SCHEMA_VERSION, StoryEngineChangeService
-from backend.story_review import ReviewService
+from backend.story_review import ReviewError, ReviewService
 from backend.story_state import StoryStateStore
 
 
@@ -130,8 +130,44 @@ def test_stale_settlement_is_rejected_with_conflict(tmp_path):
         service.propose_canon_updates_from_settlement(chapter["id"])
     assert exc.value.code == "settlement_stale"
     assert exc.value.http_status == 409
-    assert "重新生成结算" in exc.value.message
+    assert "重新生成章末回顾" in exc.value.message
     assert store.list_proposals() == []
+
+
+@pytest.mark.parametrize("change", ["body", "missing", "superseded", "lost_proof"])
+def test_staged_settlement_rechecks_source_before_adoption(tmp_path, change):
+    store = _store(tmp_path)
+    chapter = _chapter(store, tmp_path)
+    store.create_entity(kind="character", name="余安")
+    thread = store.create_thread(title="旧船", status="open")
+    service = ChapterSettlementService(store, notes_root=tmp_path)
+    saved = service.save_author_settlement(
+        chapter["id"], {"new_facts": ["余安抵达渡口"], "resolved_threads": ["旧船"]},
+    )
+    pending = service.propose_canon_updates_from_settlement(chapter["id"])["proposal"]
+    if change == "body":
+        (tmp_path / chapter["note_path"]).write_text("作者改稿。", encoding="utf-8")
+    elif change == "missing":
+        (tmp_path / chapter["note_path"]).unlink()
+    elif change == "superseded":
+        service.save_author_settlement(chapter["id"], {"new_facts": ["余安留守"]})
+    else:
+        with store._connect() as conn:
+            conn.execute(
+                "UPDATE story_chapter_settlements SET based_on_content_hash='' WHERE project_id=? AND id=?",
+                (store.project_id, saved["id"]),
+            )
+    commits = store.list_commits()
+    with pytest.raises(ReviewError, match="validation_expired"):
+        ReviewService(store, notes_root=tmp_path).commit_agent_proposal(
+            proposal_id=pending["proposal_id"], message="采用", author="author"
+        )
+    assert store.get_proposal(pending["proposal_id"])["status"] == "pending"
+    assert store.list_facts() == []
+    assert store.get_thread(thread["id"])["status"] == "open"
+    assert store.list_commits() == commits
+    with pytest.raises(SettlementError, match="回顾"):
+        service.propose_canon_updates_from_settlement(chapter["id"], settlement_id=saved["id"])
 
 
 def test_unmatched_items_are_reported_honestly_without_fabricated_ids(tmp_path):
@@ -152,7 +188,7 @@ def test_unmatched_items_are_reported_honestly_without_fabricated_ids(tmp_path):
 
     assert result["proposal"] is None
     assert result["settlement_id"]
-    assert "未找到可直接映射的正典变更项" in result["message"]
+    assert "暂时无法判断该更新哪些设定" in result["message"]
     unmatched = result["unmatched_items"]
     assert len(unmatched) == 2
     kinds = {item["kind"] for item in unmatched}
@@ -174,6 +210,53 @@ def test_missing_settlement_raises_not_found(tmp_path):
         service.propose_canon_updates_from_settlement(chapter["id"])
     assert exc.value.code == "settlement_not_found"
     assert exc.value.http_status == 404
+
+
+def test_reproposing_an_adopted_settlement_wont_duplicate_facts(tmp_path):
+    store = _store(tmp_path)
+    chapter = _chapter(store, tmp_path)
+    store.create_entity(kind="character", name="余安")
+    store.create_thread(title="旧船", status="open")
+    service = ChapterSettlementService(store, notes_root=tmp_path)
+    saved = service.save_author_settlement(
+        chapter["id"], {"new_facts": ["余安抵达渡口"], "resolved_threads": ["旧船"]},
+    )
+    pending = service.propose_canon_updates_from_settlement(chapter["id"])["proposal"]
+    ReviewService(store, notes_root=tmp_path).commit_agent_proposal(
+        proposal_id=pending["proposal_id"], message="采用", author="author",
+    )
+    again = service.propose_canon_updates_from_settlement(chapter["id"], settlement_id=saved["id"])
+    assert again["proposal"] is None
+    assert "已采用" in again["message"]
+    assert not store.list_proposals(status="pending")
+    assert len(store.list_facts()) == 1
+
+
+def test_overlapping_settlement_proposals_require_a_fresh_review_of_remaining_items(tmp_path):
+    store = _store(tmp_path)
+    chapter = _chapter(store, tmp_path)
+    hero = store.create_entity(kind="character", name="余安")
+    other = store.create_entity(kind="character", name="陆橙")
+    service = ChapterSettlementService(store, notes_root=tmp_path)
+    service.save_author_settlement(chapter["id"], {"new_facts": ["余安抵达渡口", "陆橙离开"]})
+    partial = service.propose_canon_updates_from_settlement(chapter["id"], allowed_entity_ids={hero["id"]})
+    full = service.propose_canon_updates_from_settlement(chapter["id"])
+    review = ReviewService(store, notes_root=tmp_path)
+    audit = review.create_audit(
+        chapter_id=chapter["id"], chapter_revision_id=chapter["current_revision_id"], run_rules=True,
+    )
+    with pytest.raises(ReviewError, match="validation_expired"):
+        review.commit(
+            audit_id=audit["id"], message="批量采用", idempotency_key="overlap",
+            selected_proposal_ids=[partial["proposal"]["proposal_id"], full["proposal"]["proposal_id"]],
+        )
+    assert not store.list_facts()
+    review.commit_agent_proposal(proposal_id=partial["proposal"]["proposal_id"], message="采用")
+    with pytest.raises(ReviewError, match="validation_expired"):
+        review.commit_agent_proposal(proposal_id=full["proposal"]["proposal_id"], message="采用全部")
+    remaining = service.propose_canon_updates_from_settlement(chapter["id"])
+    actions = store.get_proposal(remaining["proposal"]["proposal_id"])["payload"]["actions"]
+    assert [action["subject_entity_id"] for action in actions] == [other["id"]]
 
 
 def test_explicit_stale_settlement_id_is_rejected(tmp_path):
@@ -237,6 +320,20 @@ def test_http_settlement_propose_canon_route_and_project_isolation(monkeypatch, 
     assert body["proposal"]["kind"] == "story_changeset"
     assert body["proposal"]["status"] == "pending"
     assert body["unmatched_items"] == []
+    snapshot = f"/api/story/chapters/{chapter['id']}/settlement?project_id=resync-http"
+    assert client.get(snapshot).json()["effective_settlement"]["canon_proposal"] == {
+        "proposal_id": body["proposal"]["proposal_id"], "status": "pending", "remaining_count": 2,
+    }
+    proposal_path = f"/api/story/proposals/{body['proposal']['proposal_id']}"
+    checked = client.post(f"{proposal_path}/validate?project_id=resync-http")
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["settlement_review"] == {
+        "chapter_id": chapter["id"],
+        "settlement_id": body["settlement_id"],
+        "chapter_title": "第一章",
+        "targets": {"resync_fact_1": "林夜", "resync_thread_1": "渡口暗号"},
+    }
+    assert client.post(f"{proposal_path}/validate?project_id=resync-other").status_code == 404
     # Canon untouched and thread still open.
     threads = client.get("/api/story/threads?project_id=resync-http").json()["threads"]
     assert {item["id"]: item["status"] for item in threads}[thread["id"]] == "open"
@@ -259,9 +356,16 @@ def test_http_settlement_propose_canon_route_and_project_isolation(monkeypatch, 
         json={},
     )
     assert stale.status_code == 409, stale.text
+    assert not client.get(snapshot).json()["effective_settlement"].get("canon_proposal")
     detail = stale.json()["detail"]
     assert detail["code"] == "settlement_stale"
-    assert "重新生成结算" in detail["message"]
+    assert "重新生成章末回顾" in detail["message"]
+    expired = client.post(f"{proposal_path}/validate?project_id=resync-http")
+    assert expired.status_code == 409
+    assert expired.json()["detail"]["code"] == "validation_expired"
+    decision_url = f"{proposal_path}?project_id=resync-http"
+    assert client.patch(decision_url, json={"status": "accepted"}).status_code == 409
+    assert client.patch(decision_url, json={"status": "rejected"}).json()["status"] == "rejected"
 
 
 def test_agent_propose_canon_from_settlement_tool_is_project_and_chapter_scoped(tmp_path):
@@ -453,6 +557,38 @@ def test_settlement_resync_deduplicates_threads_and_handles_explicit_settlement_
     assert old_ok["proposal"]["proposal_id"] == res["proposal"]["proposal_id"]
 
 
+def test_http_settlement_restores_review_state_for_only_the_current_handoff(monkeypatch, tmp_path):
+    client, _ = _setup_client(monkeypatch, tmp_path, project_id="handoff")
+    chapter = client.post(
+        "/api/story/chapters?project_id=handoff",
+        json={"note_path": "chapters/02.md", "title": "第二章", "content": "旧玉。"},
+    ).json()
+    client.post("/api/story/entities?project_id=handoff", json={"kind": "character", "name": "顾宁"}).raise_for_status()
+    path = f"/api/story/chapters/{chapter['id']}/settlement"
+    url = path + "?project_id=handoff"
+    propose = path + "/propose-canon?project_id=handoff"
+    client.put(url, json={"new_facts": ["顾宁握住玉佩", "无名者离开"]}).raise_for_status()
+
+    def current():
+        return client.get(url).json()["effective_settlement"].get("canon_proposal")
+
+    assert current() is None
+    first = client.post(propose, json={}).json()["proposal"]["proposal_id"]
+    client.patch(f"/api/story/proposals/{first}?project_id=handoff", json={"status": "rejected"}).raise_for_status()
+    assert current() == {"proposal_id": first, "status": "rejected", "remaining_count": 2}
+    second = client.post(propose, json={}).json()["proposal"]["proposal_id"]
+    assert second != first
+    assert current() == {"proposal_id": second, "status": "pending", "remaining_count": 2}
+    client.patch(f"/api/story/proposals/{second}?project_id=handoff", json={"status": "accepted"}).raise_for_status()
+    assert current() == {"proposal_id": second, "status": "committed", "remaining_count": 1}
+    client.post("/api/story/entities?project_id=handoff", json={"kind": "character", "name": "无名者"}).raise_for_status()
+    last = client.post(propose, json={}).json()["proposal"]["proposal_id"]
+    client.patch(f"/api/story/proposals/{last}?project_id=handoff", json={"status": "accepted"}).raise_for_status()
+    assert current() == {"proposal_id": last, "status": "committed", "remaining_count": 0}
+    client.put(url, json={"new_facts": ["顾宁改道"]}).raise_for_status()
+    assert current() is None
+
+
 def test_settlement_resync_repropose_after_rejection_and_pov_scope(tmp_path):
     store = _store(tmp_path)
     chapter = _chapter(store, tmp_path)
@@ -577,3 +713,132 @@ def test_agent_propose_canon_from_settlement_tool_respects_pov_scope(tmp_path, m
     assert not any(a["type"] == "update_thread_status" for a in stored["payload"]["actions"])
     assert any(item["text"] == "暗影首领潜入" for item in result["unmatched_items"])
     assert any(item["text"] == "暗线计划" for item in result["unmatched_items"])
+
+
+def test_structured_json_review_and_settlement_calls_reserve_enough_max_tokens(tmp_path, monkeypatch):
+    from backend import story_blind_reader, story_continuity_service, story_seam_review
+
+    seen_max_tokens: dict[str, int] = {}
+
+    def _fake_settlement_call(*_args, **kwargs):
+        seen_max_tokens["settlement"] = int(kwargs.get("max_tokens") or 0)
+        return {
+            "text": '{"actual_exit_state":{},"deviations":[],"new_facts":[],"resolved_threads":[]}',
+            "model": "deepseek/deepseek-v4.1-flash",
+            "provider": "command-code",
+        }
+
+    def _fake_seam_call(*_args, **kwargs):
+        seen_max_tokens["seam"] = int(kwargs.get("max_tokens") or 0)
+        return {
+            "text": '{"summary":"衔接正常","findings":[]}',
+            "model": "deepseek/deepseek-v4.1-flash",
+            "provider": "command-code",
+        }
+
+    def _fake_blind_call(*_args, **kwargs):
+        seen_max_tokens["blind_reader"] = int(kwargs.get("max_tokens") or 0)
+        return {
+            "text": (
+                '{"summary":"正常",'
+                '"channels":{"transportation":[],"aesthetic":[],"social_simulation":[],'
+                '"curiosity_prediction":[],"flow":[]}}'
+            ),
+            "model": "deepseek/deepseek-v4.1-flash",
+            "provider": "command-code",
+        }
+
+    store = _store(tmp_path)
+    ch1 = _chapter(store, tmp_path, idx=1)
+    ch2 = _chapter(store, tmp_path, idx=2)
+    store.create_position(label="第1章", chapter_id=ch1["id"], ordinal=1.0)
+    store.create_position(label="第2章", chapter_id=ch2["id"], ordinal=2.0)
+
+    monkeypatch.setattr(story_continuity_service, "call_configured_model_text", _fake_settlement_call)
+    story_continuity_service.ChapterSettlementService(store, notes_root=tmp_path).run_chapter_settlement(ch2["id"])
+
+    monkeypatch.setattr(story_seam_review, "call_configured_model_text", _fake_seam_call)
+    story_seam_review.run_seam_review(store, tmp_path, chapter_id=ch2["id"])
+
+    monkeypatch.setattr(story_blind_reader, "call_configured_model_text", _fake_blind_call)
+    story_blind_reader.run_blind_reader_review(store, tmp_path, chapter_id=ch2["id"])
+
+    assert seen_max_tokens["settlement"] >= 4096
+    assert seen_max_tokens["seam"] >= 4096
+    assert seen_max_tokens["blind_reader"] >= 4096
+
+
+def test_call_configured_model_text_retries_transient_503_and_skips_400(monkeypatch):
+    import io
+    from urllib import error as urllib_error
+    from backend import story_model_call
+
+    monkeypatch.setattr(
+        story_model_call,
+        "resolve_agent_endpoint",
+        lambda _store: {
+            "provider": "command-code",
+            "model": "deepseek/deepseek-v4.1-flash",
+            "base_url": "https://example.invalid/v1",
+            "api_key": "test-key",
+            "timeout_seconds": 30.0,
+        },
+    )
+    sleeps: list[float] = []
+    monkeypatch.setattr(story_model_call.time, "sleep", lambda s: sleeps.append(float(s)))
+
+    attempts = {"n": 0}
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, _limit=None):
+            return b'{"choices":[{"message":{"content":"{\\"ok\\":true}"}}]}'
+
+    def _flaky_urlopen(_req, timeout=None):
+        attempts["n"] += 1
+        if attempts["n"] <= 2:
+            raise urllib_error.HTTPError(
+                url="https://example.invalid/v1/chat/completions",
+                code=503,
+                msg="Service Unavailable",
+                hdrs=None,
+                fp=io.BytesIO(b'{"title":"Error 1102"}'),
+            )
+        return _FakeResp()
+
+    monkeypatch.setattr(story_model_call.urllib_request, "urlopen", _flaky_urlopen)
+    out = story_model_call.call_configured_model_text(
+        None,
+        system_prompt="sys",
+        user_prompt="usr",
+        json_mode=True,
+    )
+    assert out["text"] == '{"ok":true}'
+    assert attempts["n"] == 3
+    assert len(sleeps) == 2
+
+    # Deterministic 400 client error must NOT retry.
+    attempts_400 = {"n": 0}
+    sleeps.clear()
+
+    def _bad_req_urlopen(_req, timeout=None):
+        attempts_400["n"] += 1
+        raise urllib_error.HTTPError(
+            url="https://example.invalid/v1/chat/completions",
+            code=400,
+            msg="Bad Request",
+            hdrs=None,
+            fp=io.BytesIO(b"bad request"),
+        )
+
+    monkeypatch.setattr(story_model_call.urllib_request, "urlopen", _bad_req_urlopen)
+    with pytest.raises(story_model_call.ModelCallError) as excinfo:
+        story_model_call.call_configured_model_text(None, system_prompt="sys", user_prompt="usr")
+    assert excinfo.value.code == "provider_failed"
+    assert attempts_400["n"] == 1
+    assert sleeps == []

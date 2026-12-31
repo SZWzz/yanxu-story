@@ -49,7 +49,7 @@ describe('NoteShareDialog', () => {
       />,
     );
 
-    expect(await screen.findByText(/本机\/局域网服务可达/)).toBeTruthy();
+    expect(await screen.findByText(/本机或局域网/)).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: '生成分享链接' }));
 
     const urlInput = await screen.findByLabelText('分享链接地址') as HTMLInputElement;

@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Plus, Refresh, Trash } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
@@ -36,7 +37,7 @@ function formatBytes(bytes: number): string {
 }
 
 const REASONING_OPTIONS = [
-  { value: '', label: '沿用供应商默认' },
+  { value: '', label: '沿用模型服务的默认设置' },
   { value: 'none', label: '关闭 / 无' },
   { value: 'enabled', label: '开启思考模式' },
   { value: 'minimal', label: '极低 (minimal)' },
@@ -136,7 +137,7 @@ export function AgentModelSubPage({
         onNotice?.(res.value.message);
       }
     } else {
-      onNotice?.(`获取模型清单失败：${res.detail}`);
+      onNotice?.(`获取模型清单失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
@@ -153,19 +154,19 @@ export function AgentModelSubPage({
       setApiKeyDraft('');
       setBaseUrlDraft('');
       notifySimulationsChanged();
-      onNotice?.(`已保存 ${activeItem.label} 的 API 密钥到共享凭据池（未改变全局默认供应商）。`);
+      onNotice?.(`已保存 ${activeItem.label} 的 API 密钥，其他智能体也能使用。默认模型服务未变。`);
     } else {
-      onNotice?.(`保存密钥失败：${res.detail}`);
+      onNotice?.(`保存密钥失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
   const handleProbeModel = async () => {
     if (!provider) {
-      setProbeText('当前为继承全局默认模式，如需单独探测请先选定供应商。');
+      setProbeText('当前使用默认模型。请先选择要测试的模型服务。');
       return;
     }
     setProbeBusy(true);
-    setProbeText('正在探测模型连接…');
+    setProbeText('正在测试模型连接…');
     const res = await testProviderPoolEntry(projectId, provider, {
       model: model.trim() || activeItem?.default_model || '',
       ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
@@ -173,7 +174,7 @@ export function AgentModelSubPage({
     });
     setProbeBusy(false);
     if (res.kind !== 'ok') {
-      setProbeText(`探测失败：${res.detail}`);
+      setProbeText(`连接测试失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     setProbeText(
@@ -208,10 +209,10 @@ export function AgentModelSubPage({
         <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 className="text-ui font-semibold text-ink">
-              {allowDefaultOption ? '为该智能体选择模型' : '主执笔默认模型覆写'}
+              {allowDefaultOption ? '为该智能体选择模型' : '主执笔专用模型'}
             </h2>
             <p className="text-meta text-ink-3">
-              只影响当前智能体，不改变全局默认或其他智能体。默认严格按所选供应商路由，不静默跨家回退。
+              只影响这个智能体。除非你指定了备用模型，连接失败时不会切换到其他服务。
             </p>
           </div>
           <span
@@ -220,7 +221,7 @@ export function AgentModelSubPage({
               provider || model.trim() ? 'bg-accent-tint text-accent-ink' : 'bg-inset text-ink-2',
             )}
           >
-            {provider || model.trim() ? '本智能体覆写' : '继承自全局默认'}
+            {provider || model.trim() ? '单独设置' : '继承自全局默认'}
           </span>
         </div>
 
@@ -283,8 +284,8 @@ export function AgentModelSubPage({
               className="text-meta font-medium text-ink-2 hover:text-ink"
             >
               {showUnconfigured
-                ? '收起未配密钥的供应商'
-                : `选择其他供应商（${unconfiguredProviders.length} 家未配置或已停用）`}
+                ? '收起未配置或已停用的服务'
+                : `选择其他模型服务（${unconfiguredProviders.length} 个未配置或已停用）`}
             </button>
             {showUnconfigured ? (
               <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -321,22 +322,22 @@ export function AgentModelSubPage({
             为 {activeItem.label} 填写 API 密钥
           </h3>
           <p className="mt-1 text-meta text-ink-3">
-            仅写入共享凭据池，不会改变全局默认供应商或回显密钥。
+            其他智能体可以使用这把密钥。保存后不再显示密钥，也不会更改默认模型服务。
           </p>
           <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <input
               type="password"
-              aria-label="供应商 API 密钥"
+              aria-label="模型服务 API 密钥"
               value={apiKeyDraft}
               onChange={(e) => setApiKeyDraft(e.target.value)}
-              placeholder="输入 API Key"
+              placeholder="输入 API 密钥"
               className="h-9 rounded-control border border-line bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
             />
             <input
-              aria-label="自定义 Base URL"
+              aria-label="自定义服务地址（Base URL）"
               value={baseUrlDraft}
               onChange={(e) => setBaseUrlDraft(e.target.value)}
-              placeholder={activeItem.base_url || '可选 Base URL'}
+              placeholder={activeItem.base_url || '服务地址（选填）'}
               className="h-9 rounded-control border border-line bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
             />
           </div>
@@ -359,7 +360,7 @@ export function AgentModelSubPage({
             <span className="text-ui font-semibold text-ink">模型名称</span>
             <div className="flex gap-1">
               <input
-                aria-label="模型名称覆写"
+                aria-label="指定模型名称"
                 list="agent-model-catalog"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
@@ -407,7 +408,7 @@ export function AgentModelSubPage({
 
         <div className="mt-4 border-t border-line-soft pt-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-ui font-medium text-ink">故障回退策略</span>
+            <span className="text-ui font-medium text-ink">模型不可用时</span>
             <div className="inline-flex items-center gap-1 rounded-control border border-line-soft bg-inset p-1">
               <button
                 type="button"
@@ -417,7 +418,7 @@ export function AgentModelSubPage({
                   fallbackPolicy === 'strict' ? 'bg-surface text-ink shadow-hairline' : 'text-ink-3 hover:text-ink',
                 )}
               >
-                严格报错（不静默切换）
+                停止并提醒我，不切换模型
               </button>
               <button
                 type="button"
@@ -427,7 +428,7 @@ export function AgentModelSubPage({
                   fallbackPolicy === 'chain' ? 'bg-surface text-ink shadow-hairline' : 'text-ink-3 hover:text-ink',
                 )}
               >
-                显式备选回退链
+                备用模型顺序
               </button>
             </div>
           </div>
@@ -437,7 +438,7 @@ export function AgentModelSubPage({
               {fallbackModels.map((fb, idx) => (
                 <div key={`${fb.provider}-${idx}`} className="flex flex-wrap items-center gap-2">
                   <select
-                    aria-label={`备选供应商 ${idx + 1}`}
+                    aria-label={`备选模型服务 ${idx + 1}`}
                     value={fb.provider}
                     onChange={(e) => {
                       const nextPid = e.target.value;
@@ -475,7 +476,7 @@ export function AgentModelSubPage({
                   添加备选模型（最多 2 个）
                 </Button>
               ) : null}
-              <p className="text-meta text-ink-3">触发回退时，消息与事件记录会明文标出实际接替的备选模型。</p>
+              <p className="text-meta text-ink-3">切换后，对话和任务记录都会显示实际使用的模型。</p>
             </div>
           ) : null}
         </div>
@@ -486,12 +487,12 @@ export function AgentModelSubPage({
             onClick={() => setShowAdvanced((v) => !v)}
             className="text-meta font-medium text-ink-2 hover:text-ink"
           >
-            {showAdvanced ? '收起高级参数' : '展开高级参数（上下文窗口 / 采样 / 超时 / 重试）'}
+            {showAdvanced ? '收起高级参数' : '更多设置（可读长度、生成方式、超时与重试）'}
           </button>
           {showAdvanced ? (
             <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
               <label className="flex flex-col gap-1">
-                <span className="text-meta text-ink-3">上下文窗口覆写</span>
+                <span className="text-meta text-ink-3">模型可读长度（Token）</span>
                 <input
                   type="number"
                   min={1024}
@@ -559,7 +560,7 @@ export function AgentModelSubPage({
                 />
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-meta text-ink-3">瞬时重试次数</span>
+                <span className="text-meta text-ink-3">连接暂时失败时的重试次数</span>
                 <input
                   type="number"
                   min={0}
@@ -636,33 +637,33 @@ export function AgentContextSubPage({
     <div className="flex flex-col gap-4 rounded-card border border-line bg-surface p-4">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label className="flex flex-col gap-1">
-          <span className="text-meta font-medium text-ink-2">默认视角边界</span>
+          <span className="text-meta font-medium text-ink-2">默认视角</span>
           <select
-            aria-label="默认视角边界"
+            aria-label="默认视角"
             value={draft.perspective}
             onChange={(e) => setDraft({ ...draft, perspective: e.target.value as AgentContextPolicy['perspective'] })}
             className="h-9 rounded-control border border-line bg-field px-2 text-ui text-ink"
           >
             <option value="author">全书作者视角</option>
             <option value="chapter_bounded">截至当前章节进度</option>
-            <option value="pov">绑定角色 POV 隔离</option>
+            <option value="pov">只看视角人物知道的事</option>
           </select>
         </label>
         <label className="flex flex-col gap-1">
-          <span className="text-meta font-medium text-ink-2">记忆写入策略</span>
+          <span className="text-meta font-medium text-ink-2">如何保存记忆</span>
           <select
-            aria-label="记忆写入策略"
+            aria-label="如何保存记忆"
             value={draft.memory_write_mode}
             onChange={(e) => setDraft({ ...draft, memory_write_mode: e.target.value as AgentContextPolicy['memory_write_mode'] })}
             className="h-9 rounded-control border border-line bg-field px-2 text-ui text-ink"
           >
             <option value="read_only">仅读取（不自动改写记忆）</option>
             <option value="ask">提案待确认</option>
-            <option value="auto">允许自动沉淀工作记忆</option>
+            <option value="auto">自动保存工作记忆</option>
           </select>
         </label>
         <label className="flex flex-col gap-1">
-          <span className="text-meta font-medium text-ink-2">群聊/推演历史窗口条数（4–80）</span>
+          <span className="text-meta font-medium text-ink-2">参考最近几条群聊或推演消息（4–80）</span>
           <input
             type="number"
             min={4}
@@ -673,7 +674,7 @@ export function AgentContextSubPage({
           />
         </label>
         <label className="flex flex-col gap-1">
-          <span className="text-meta font-medium text-ink-2">注入长期记忆条数上限（0–100）</span>
+          <span className="text-meta font-medium text-ink-2">最多参考几条长期记忆（0–100）</span>
           <input
             type="number"
             min={0}
@@ -687,11 +688,11 @@ export function AgentContextSubPage({
 
       <div className="grid grid-cols-1 gap-2 border-t border-line-soft pt-3 sm:grid-cols-2">
         {([
-          ['inject_blueprint', '自动注入蓝图目标'],
-          ['inject_world_rules', '自动注入世界观规则'],
-          ['inject_style_card', '自动注入文风卡约束'],
-          ['inject_resources', '自动注入资源账本'],
-          ['inject_private_skills_body', '群聊直接注入私有技能正文'],
+          ['inject_blueprint', '参考蓝图目标'],
+          ['inject_world_rules', '参考世界观规则'],
+          ['inject_style_card', '遵循文风卡要求'],
+          ['inject_resources', '参考角色资源账本'],
+          ['inject_private_skills_body', '群聊时使用专属技能全文'],
         ] as const).map(([key, label]) => (
           <label key={key} className="flex cursor-pointer items-center gap-2 rounded-control border border-line bg-page px-3 py-2 text-ui text-ink">
             <input
@@ -706,7 +707,7 @@ export function AgentContextSubPage({
 
       <div className="flex justify-end border-t border-line-soft pt-3">
         <Button size="sm" variant="accent" disabled={saving} onClick={() => onSave(draft)}>
-          保存上下文策略
+          保存资料设置
         </Button>
       </div>
     </div>
@@ -733,9 +734,9 @@ export function AgentGroupPolicySubPage({
     <div className="flex flex-col gap-4 rounded-card border border-line bg-surface p-4">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label className="flex flex-col gap-1">
-          <span className="text-meta font-medium text-ink-2">群聊发言触发方式</span>
+          <span className="text-meta font-medium text-ink-2">何时在群聊中发言</span>
           <select
-            aria-label="群聊发言触发方式"
+            aria-label="何时在群聊中发言"
             value={mode}
             onChange={(e) => setMode(e.target.value as 'free' | 'mention_only')}
             className="h-9 rounded-control border border-line bg-field px-2 text-ui text-ink"
@@ -745,9 +746,9 @@ export function AgentGroupPolicySubPage({
           </select>
         </label>
         <label className="flex flex-col gap-1">
-          <span className="text-meta font-medium text-ink-2">Skip 沉默倾向</span>
+          <span className="text-meta font-medium text-ink-2">发言积极性</span>
           <select
-            aria-label="Skip 沉默倾向"
+            aria-label="发言积极性"
             value={skipBias}
             onChange={(e) => setSkipBias(e.target.value as 'balanced' | 'selective' | 'active')}
             className="h-9 rounded-control border border-line bg-field px-2 text-ui text-ink"
@@ -788,7 +789,7 @@ export function AgentTestSandboxSubPage({
     const res = await testAgent(projectId, agentId, prompt.trim());
     setBusy(false);
     if (res.kind !== 'ok') {
-      setError(`测试失败：${res.detail}`);
+      setError(`测试失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     setResult(res.value);
@@ -797,9 +798,9 @@ export function AgentTestSandboxSubPage({
   return (
     <div className="flex flex-col gap-4 rounded-card border border-line bg-surface p-4">
       <div>
-        <h2 className="text-ui font-semibold text-ink">快速试聊探测</h2>
+        <h2 className="text-ui font-semibold text-ink">试聊</h2>
         <p className="text-meta text-ink-3">
-          使用「{agentLabel}」当前已保存的 SOUL.md、模型覆写、回退链与校验器发送一条测试消息（不写入聊天历史）。
+          使用「{agentLabel}」已保存的指令、模型和回复检查设置发送测试消息。试聊不会加入对话记录。
         </p>
       </div>
       <textarea
@@ -829,7 +830,7 @@ export function AgentTestSandboxSubPage({
             ) : null}
             {result.fallback_used ? (
               <span className="rounded-chip bg-orange-tint px-1 text-orange">
-                已触发显式回退（原定 {result.fallback_from}）
+                已改用备用模型（原定 {result.fallback_from}）
               </span>
             ) : null}
           </div>
@@ -843,13 +844,13 @@ export function AgentTestSandboxSubPage({
               {result.verifier_results.map((vr) => (
                 <span
                   key={vr.id}
-                  title={vr.detail}
+                  title={authorErrorDetail(vr.detail)}
                   className={cn(
                     'rounded-chip px-2 py-1 text-meta',
                     vr.passed ? 'bg-green-tint text-green' : 'bg-orange-tint text-orange',
                   )}
                 >
-                  {vr.label}：{vr.passed ? '通过' : vr.detail}
+                  {vr.label}：{vr.passed ? '通过' : authorErrorDetail(vr.detail)}
                 </span>
               ))}
             </div>
@@ -888,7 +889,7 @@ export function AgentMemorySubPage({
       setMemory(res.value);
       setWorkingText(res.value.working_md);
     } else {
-      onNoticeRef.current(`读取记忆失败：${res.detail}`);
+      onNoticeRef.current(`读取记忆失败：${authorErrorDetail(res.detail)}`);
     }
   }, [agentId, projectId]);
 
@@ -905,7 +906,7 @@ export function AgentMemorySubPage({
       setMemory(res.value);
       onNotice('已保存该智能体的独立工作记忆。');
     } else {
-      onNotice(`保存失败：${res.detail}`);
+      onNotice(`保存失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
@@ -919,7 +920,7 @@ export function AgentMemorySubPage({
       await load();
       onNotice('已添加长期记忆条目。');
     } else {
-      onNotice(`添加失败：${res.detail}`);
+      onNotice(`添加失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
@@ -928,7 +929,7 @@ export function AgentMemorySubPage({
     const res = await deleteAgentFact(projectId, agentId, factId);
     setBusy(false);
     if (res.kind === 'ok') await load();
-    else onNotice(`删除失败：${res.detail}`);
+    else onNotice(`删除失败：${authorErrorDetail(res.detail)}`);
   };
 
   const handleClear = async () => {
@@ -941,7 +942,7 @@ export function AgentMemorySubPage({
       setWorkingText('');
       onNotice('已清空该智能体的记忆。');
     } else {
-      onNotice(`清空失败：${res.detail}`);
+      onNotice(`清空失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
@@ -951,7 +952,7 @@ export function AgentMemorySubPage({
         <div className="rounded-card border border-line bg-surface p-4">
           <h2 className="text-ui font-semibold text-ink">使用项目故事记忆</h2>
           <p className="mt-1 text-meta text-ink-3">
-            主执笔 Agent 在日常写作与对话中直接使用「项目故事记忆」，不读取独立的 working.md。请在对话工作区右上角打开「项目故事记忆」管理全书通用偏好、设定与约定。
+            主执笔参考整本书的写作偏好和约定。请在对话右上角打开「项目故事记忆」查看或修改。
           </p>
         </div>
       ) : (
@@ -977,7 +978,7 @@ export function AgentMemorySubPage({
           rows={6}
           value={workingText}
           onChange={(e) => setWorkingText(e.target.value)}
-          placeholder="记录该智能体长期遵循的工作上下文、笔记与偏好…"
+          placeholder="记录希望它长期记住的写作要求、笔记和偏好…"
           className="w-full resize-y rounded-control border border-line bg-field px-3 py-2 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
         />
         <div className="mt-2 flex justify-end">
@@ -1059,7 +1060,7 @@ export function AgentPromptPreviewPanel({
     if (seq !== loadSeqRef.current) return;
     setLoading(false);
     if (res.kind === 'ok') setData(res.value);
-    else setError(`无法读取预览：${res.detail}`);
+    else setError(`无法读取预览：${authorErrorDetail(res.detail)}`);
   }, [agentId, projectId]);
 
   useEffect(() => {
@@ -1073,7 +1074,7 @@ export function AgentPromptPreviewPanel({
         <div>
           <h2 className="text-ui font-semibold text-ink">生效系统提示词预览</h2>
           <p className="text-meta text-ink-3">
-            按真实优先级展示：工作流契约 › 授权模式 › 核心协议 › SOUL.md 偏好。
+            助手依次遵循任务要求、授权设置、基本规则和个人偏好。
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -1143,7 +1144,7 @@ export function AgentEnvironmentSubPage({
     const res = await fetchAgentEnvironment(projectId, agentId);
     if (seq !== loadSeqRef.current) return;
     if (res.kind === 'ok') setInfo(res.value);
-    else setLoadError(`读取独立环境信息失败：${res.detail}`);
+    else setLoadError(`读取独立环境信息失败：${authorErrorDetail(res.detail)}`);
   }, [agentId, projectId]);
 
   useEffect(() => {
@@ -1162,7 +1163,7 @@ export function AgentEnvironmentSubPage({
       setPreview(null);
       onNotice('已清空该智能体的临时工作区。');
     } else {
-      onNotice(`清空失败：${res.detail}`);
+      onNotice(`清空失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
@@ -1196,7 +1197,7 @@ export function AgentEnvironmentSubPage({
         <div className="mb-3 flex items-center justify-between gap-2">
           <div>
             <h2 className="text-ui font-semibold text-ink">独立运行目录</h2>
-            <p className="text-meta text-ink-3">与项目正典及所有其他智能体物理隔离。</p>
+            <p className="text-meta text-ink-3">仅供这个智能体使用，不会改动故事设定或其他智能体的资料。</p>
           </div>
           <Button size="xs" variant="quiet" disabled={busy} onClick={() => void handleResetWorkspace()}>
             <Refresh className="size-3" aria-hidden />

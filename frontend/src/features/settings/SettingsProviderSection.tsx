@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useCallback, useEffect, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
@@ -63,7 +64,7 @@ export function ProviderGroup({
       setLocalModels(result.status);
       setLocalModelNotice(null);
     } else {
-      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `读取下载状态失败：${result.detail}`);
+      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `读取下载状态失败：${authorErrorDetail(result.detail)}`);
     }
   }, []);
   useEffect(() => {
@@ -105,7 +106,7 @@ export function ProviderGroup({
       setLocalModelNotice(null);
       window.dispatchEvent(new CustomEvent(LOCAL_RAG_MODELS_CHANGED_EVENT));
     } else {
-      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法开始下载：${result.detail}`);
+      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法开始下载：${authorErrorDetail(result.detail)}`);
     }
     setStartingDownload(false);
   };
@@ -117,7 +118,7 @@ export function ProviderGroup({
       setLocalModelNotice(null);
       window.dispatchEvent(new CustomEvent(LOCAL_RAG_MODELS_CHANGED_EVENT));
     } else {
-      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法启动本机模型：${result.detail}`);
+      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法启动本机模型：${authorErrorDetail(result.detail)}`);
     }
     setStartingModel(false);
   };
@@ -129,7 +130,7 @@ export function ProviderGroup({
       setLocalModelNotice(null);
       window.dispatchEvent(new CustomEvent(LOCAL_RAG_MODELS_CHANGED_EVENT));
     } else {
-      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法停止本机模型：${result.detail}`);
+      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `无法停止本机模型：${authorErrorDetail(result.detail)}`);
     }
     setStoppingModel(false);
   };
@@ -142,7 +143,7 @@ export function ProviderGroup({
       setLocalModelNotice(null);
       window.dispatchEvent(new CustomEvent(LOCAL_RAG_MODELS_CHANGED_EVENT));
     } else {
-      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `导入失败：${result.detail}`);
+      setLocalModelNotice(result.kind === 'unauthorized' ? '需要登录。' : `导入失败：${authorErrorDetail(result.detail)}`);
     }
     setImportingModel(false);
   };
@@ -156,7 +157,7 @@ export function ProviderGroup({
     setApiKey('');
   }, [discardToken]);
   if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">读取中…</p>;
-  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">读不到：{state.message}</p>;
+  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">无法读取模型设置：{state.message}</p>;
   const value = state.value;
   const isBuiltin = value.runtime === 'builtin';
   const isLocalAdvanced = value.provider === 'local-qwen3' || value.runtime === 'local-service';
@@ -171,7 +172,7 @@ export function ProviderGroup({
   };
   return (
     <GroupFrame
-      title={kind === 'embedding' ? '向量' : '重排'}
+      title={kind === 'embedding' ? '按意思查找（向量模型）' : '结果排序（重排模型）'}
       notice={notice}
     >
       <Row label="模型来源">
@@ -202,11 +203,11 @@ export function ProviderGroup({
           className="space-y-2 rounded-card border border-line-strong bg-inset p-3 text-meta text-ink-2"
         >
           <p>
-            切换到「高级（local-qwen3）」前需在本机下载并运行 Qwen3 GGUF 模型
+            使用「高级」模式需要在本机下载并运行 Qwen3 模型
             {localModels?.models[kind].sizeBytes
               ? `（约 ${Math.round(localModels.models[kind].sizeBytes / (1024 * 1024))} MiB）`
               : '（约数百 MB–数 GB）'}
-            ，推理时会占用约 1–2 GB 本机内存。确认切换吗？
+            ，运行时会占用约 1–2 GB 内存。确认切换吗？
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
@@ -237,9 +238,9 @@ export function ProviderGroup({
         <>
           <dl className="space-y-1 text-ui">
             <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">模型</dt><dd>{value.model}</dd></div>
-            <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">服务地址</dt><dd>（空）</dd></div>
+            <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">服务地址</dt><dd>无需地址</dd></div>
             {kind === 'embedding' && 'dimensions' in value ? (
-              <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">维度</dt><dd>{value.dimensions ?? '—'}</dd></div>
+              <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">向量维度</dt><dd>{value.dimensions ?? '—'}</dd></div>
             ) : null}
           </dl>
           <p className="text-meta text-ink-3">
@@ -255,12 +256,12 @@ export function ProviderGroup({
             readOnly
           />
           <ProjectNumberField
-            ariaLabel={`${kind} timeout`}
-            label="超时（秒）"
+            ariaLabel={`${kind === 'embedding' ? '查找' : '排序'}最长等待时间`}
+            label="最长等待时间（秒）"
             minValue={1}
             maxValue={120}
             defaultValue={value.timeoutSeconds}
-            description="1–120 秒；首次加载可能更久。"
+            description="可设为 1–120 秒。首次加载可能更久。"
             onBlur={(event) => {
               const next = Number(event.target.value);
               if (next !== value.timeoutSeconds) save({ timeoutSeconds: next });
@@ -268,29 +269,29 @@ export function ProviderGroup({
           />
           <p className="text-meta text-ink-3">
             {kind === 'embedding'
-              ? '本机生成，不需要密钥；若重排选择 API，候选片段仍会发送给重排 API。'
-              : '本机完成，不需要密钥；若向量选择 API，文稿分段仍会发送给向量 API。'}
+              ? '查找在本机完成，无需密钥。如果用远程服务排序，找到的片段仍会发给该服务。'
+              : '排序在本机完成，无需密钥。如果用远程服务查找，文稿片段仍会发给该服务。'}
           </p>
         </>
       ) : (
         <>
           <ProjectSelect
-            label="从共享供应商池选用"
+            label="选择已设置的模型服务"
             value={value.poolProviderId ?? ''}
             options={[
-              { id: '', label: '手动配置（不使用供应商池）' },
+              { id: '', label: '手动填写' },
               ...poolProviders
                 .filter((item) => !item.disabled && (item.configured || item.has_api_key || item.id === 'local-openai'))
                 .map((item) => ({ id: item.id, label: `${item.label}（${item.id}）` })),
             ]}
             description={
               value.credentialSource === 'pool'
-                ? '已复用共享供应商池的加密密钥（重启后保留）。'
+                ? '正在使用「模型服务」中加密保存的密钥，重启后仍然有效。'
                 : value.credentialSource === 'env'
-                  ? '当前使用服务器环境变量提供的密钥。'
+                  ? '正在使用系统提供的密钥。'
                   : value.credentialSource === 'override'
-                    ? '当前使用专用覆盖密钥（进程内保存，重启需重填）。'
-                    : '尚未配置密钥；可直接从供应商池选用或在下方高级覆盖填写。'
+                    ? '正在使用临时密钥，重启后需要重新填写。'
+                    : '请在上方选择已有服务，或在「高级连接设置」中填写临时密钥。'
             }
             onChange={(next) => {
               if (next === null) return;
@@ -309,7 +310,7 @@ export function ProviderGroup({
               if (event.target.value !== value.model) save({ model: event.target.value });
             }}
           />
-          <SettingsDetails title="高级连接覆盖">
+          <SettingsDetails title="高级连接设置">
             <ProjectTextField
               ariaLabel={`${kind === 'embedding' ? '向量' : '重排'}服务地址`}
               label="服务地址（Base URL）"
@@ -320,7 +321,7 @@ export function ProviderGroup({
             />
             <ProjectTextField
               ariaLabel={`${kind === 'embedding' ? '向量' : '重排'} API 密钥`}
-              label={`专用覆盖 API 密钥（${value.hasApiKey ? '已配置' : '未配置'}；写入后不再回显）`}
+              label={`临时 API 密钥（${value.hasApiKey ? '已配置' : '未配置'}，保存后不再显示）`}
               type="password"
               autoComplete="off"
               value={apiKey}
@@ -330,8 +331,8 @@ export function ProviderGroup({
               }}
             />
             <ProjectNumberField
-              ariaLabel={`${kind} timeout`}
-              label="超时（秒）"
+              ariaLabel={`${kind === 'embedding' ? '查找' : '排序'}最长等待时间`}
+              label="最长等待时间（秒）"
               minValue={1}
               maxValue={120}
               defaultValue={value.timeoutSeconds}
@@ -343,17 +344,17 @@ export function ProviderGroup({
             />
             {value.credentialSource === 'override' ? (
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-meta text-ink-3">专用覆盖密钥仅在本次服务运行期间保留，重启后需重新填写。</span>
+                <span className="text-meta text-ink-3">重启后需重新填写临时密钥。</span>
                 <Button size="sm" variant="secondary" disabled={saving} onClick={() => save({ clearApiKey: true })}>
-                  清除覆盖密钥
+                  清除临时密钥
                 </Button>
               </div>
             ) : null}
           </SettingsDetails>
           <p className="text-meta text-ink-3">
             {kind === 'embedding'
-              ? '文稿分段与查询会发送给远程服务。'
-              : '候选标题与片段会发送给远程服务。'}
+              ? '远程服务会收到文稿片段和你的搜索内容。'
+              : '远程服务会收到搜索结果中的标题和片段。'}
           </p>
         </>
       )}

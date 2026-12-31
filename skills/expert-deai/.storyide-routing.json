@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "86b3644b5ae30711ba474546eab8dd0fbd150c7f3ac7d935c76c659b7c8b75e5",
+  "category": "story-review",
+  "category_description": "连贯性、事实一致性、逻辑、校对与文稿质量审阅",
+  "when_to_use": [
+    "检查正文里的 AI 味、套话或重复解释"
+  ],
+  "avoid_when": [
+    "鉴定生成来源、直接重写整章"
+  ]
+}

@@ -322,6 +322,10 @@ def test_goal_http_abandon_round_action(tmp_path: Path, monkeypatch: pytest.Monk
         json={"action": "abandon_round", "expected_version": version},
     )
     assert refused.status_code == 409
+    assert refused.json()["detail"] == {
+        "code": "no_open_round",
+        "message": "当前目标没有需要手动结束的任务。",
+    }
 
     # Start a round directly in GoalService to simulate a stuck unresolved round.
     async def begin():
@@ -524,6 +528,34 @@ def test_reject_step_with_multiple_criteria_advances_control_version(tmp_path: P
         control.close()
 
 
+@pytest.mark.parametrize("decision", [
+    {"approved": "false"}, {"approved": 1}, {}, {"approved": True, "decision": "reject"},
+])
+def test_plan_interaction_requires_an_explicit_boolean_decision(monkeypatch, decision):
+    from fastapi import HTTPException
+    from backend.http.routers import agent_plans
+
+    calls = []
+
+    async def resolve(*args, **kwargs):
+        calls.append(kwargs)
+        return kwargs
+
+    monkeypatch.setattr(agent_plans, "get_story_agent_service", lambda: SimpleNamespace(
+        resolve_plan_step_interaction=resolve,
+    ))
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(agent_plans.resolve_plan_step_interaction(
+            "alpha", "plan", "step", {"interaction_id": "item", **decision},
+        ))
+    assert caught.value.status_code == 422
+    assert not calls
+    result = asyncio.run(agent_plans.resolve_plan_step_interaction(
+        "alpha", "plan", "step", {"interaction_id": "item", "approved": False, "tool_call_id": ""},
+    ))
+    assert result["approved"] is False
+
+
 def test_resolve_plan_step_interaction_skips_old_rejected_binding(tmp_path: Path) -> None:
     story = StoryStateStore(tmp_path, project_id="alpha")
     journal = AgentStore(story)
@@ -553,7 +585,7 @@ def test_resolve_plan_step_interaction_skips_old_rejected_binding(tmp_path: Path
             "kind": "approval",
             "items": [
                 {
-                    "id": "int-new",
+                    "interaction_id": "int-new",
                     "tool_call_id": "call-new",
                     "kind": "approval",
                     "title": "确认",
@@ -616,6 +648,13 @@ def test_resolve_plan_step_interaction_skips_old_rejected_binding(tmp_path: Path
     original = acs.AgentControlStore
     acs.AgentControlStore = FakeControl  # type: ignore[assignment]
     try:
+        with pytest.raises((KeyError, ValueError)):
+            asyncio.run(service.resolve_plan_step_interaction(
+                "alpha", "plan-1", "step-a", approved=True,
+                interaction_id="int-old", tool_call_id="call-new", schedule=False,
+            ))
+        assert journal.get_interaction("int-new")["status"] == "pending"
+        service._planstep_turns.clear()
         resolved = asyncio.run(
             service.resolve_plan_step_interaction(
                 "alpha",

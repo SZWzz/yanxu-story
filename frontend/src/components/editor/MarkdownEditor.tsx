@@ -593,9 +593,11 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   // minimal change wins: the value effect then sees the document already equal to `value`
   // and does nothing. The other order would replace the whole document and destroy the
   // author's cursor, selection and undo stack for one inserted marker line.
-  const { editRequest } = props;
+  // Each channel is keyed by document and token. Read the payload from the
+  // latest props so recreating a request object cannot replay a command.
   useEffect(() => {
     const view = viewRef.current;
+    const { editRequest } = handlers.current;
     if (!view || !editRequest) return;
     const current = view.state.doc.toString();
     if (current === editRequest.afterText) {
@@ -613,7 +615,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       annotations: [storySyncPromotion.of(true), Transaction.addToHistory.of(false)],
     });
     handlers.current.onEditRequestHandled?.(editRequest.token, 'applied');
-  }, [documentId, editRequest?.token]);
+  }, [documentId, props.editRequest?.token]);
 
   // External writes (an Agent result applied, a server version accepted) come in
   // through the store; a local edit is already in the doc, so this is a no-op.
@@ -632,9 +634,9 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     syncRef.current!.composingChanged = false;
   }, [value]);
 
-  const { selectionRequest } = props;
   useEffect(() => {
     const view = viewRef.current;
+    const { selectionRequest } = handlers.current;
     if (!view || !selectionRequest) return;
     if (selectionRequest.line !== undefined) {
       const clamped = Math.max(1, Math.min(Math.floor(selectionRequest.line), view.state.doc.lines));
@@ -660,16 +662,16 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     });
     view.focus();
     handlers.current.onSelectionRequestHandled?.(token);
-  }, [documentId, selectionRequest?.token]);
+  }, [documentId, props.selectionRequest?.token]);
 
-  const { formatRequest } = props;
   useEffect(() => {
     const view = viewRef.current;
+    const { formatRequest } = handlers.current;
     if (!view || !formatRequest) return;
     runMarkdownFormatAction(view, formatRequest.action);
     view.focus();
     handlers.current.onFormatRequestHandled?.(formatRequest.token);
-  }, [documentId, formatRequest?.token]);
+  }, [documentId, props.formatRequest?.token]);
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">

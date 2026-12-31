@@ -14,20 +14,20 @@ export function documentWriteBlockers(
   const document = state.openDocuments.find((item) => item.path === path);
   if (!document) return null;
   if (document.dirty) {
-    return `章节正文有未保存的修改；先保存或放弃本地正文，再写入${actionLabel}。`;
+    return `章节正文有未保存的修改。请先保存或放弃这些修改，再应用${actionLabel}。`;
   }
   const phase = state.saveStates[document.documentId]?.phase;
   if (phase === 'saving' || phase === 'retrying') {
-    return `章节正文正在保存；等保存结束后再写入${actionLabel}。`;
+    return `章节正文正在保存。请稍后再应用${actionLabel}。`;
   }
   if (phase === 'unknown') {
-    return `章节正文的保存结果尚未确认；先核对正文版本，再写入${actionLabel}。`;
+    return `章节正文的保存结果尚未确认。请先核对正文版本，再应用${actionLabel}。`;
   }
   if (phase === 'blocked') {
-    return `章节正文在等待冲突处理；先处理正文，再写入${actionLabel}。`;
+    return `章节正文有多个版本。请先选择要保留的版本，再应用${actionLabel}。`;
   }
   if (state.syncHolds[document.documentId]) {
-    return `章节正文的规则同步尚未结算；先恢复同步，再写入${actionLabel}。`;
+    return `章节正文的资料同步尚未完成。请先恢复同步，再应用${actionLabel}。`;
   }
   return null;
 }

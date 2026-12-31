@@ -1,3 +1,5 @@
+import { responseMessage as reason, sendJson as send } from './httpClient';
+
 export type WebSearchProvider = 'auto' | 'tavily' | 'exa' | 'brave' | 'searxng' | 'duckduckgo';
 export type WebSearchApiKeyProvider = 'tavily' | 'exa' | 'brave';
 
@@ -17,32 +19,7 @@ export type SaveWebSearchSettingsResult =
   | WebSearchSettingsResult
   | { kind: 'refused'; message: string; code: string };
 
-async function send(method: string, body?: unknown): Promise<
-  { response: Response; payload: unknown } | { kind: 'failed'; detail: string } | { kind: 'unauthorized' }
-> {
-  let response: Response;
-  try {
-    response = await fetch('/api/story/web-search-settings', {
-      method,
-      credentials: 'same-origin',
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch (error) {
-    if ((error as Error)?.name === 'AbortError') throw error;
-    return { kind: 'failed', detail: 'network' };
-  }
-  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
-  const payload: unknown = await response.json().catch(() => null);
-  return { response, payload };
-}
-
-function reason(payload: unknown): string {
-  const detail = (payload as { detail?: unknown } | null)?.detail;
-  if (typeof detail === 'string') return detail;
-  const typed = (detail ?? payload ?? {}) as { message?: unknown };
-  return typeof typed.message === 'string' ? typed.message : 'http error';
-}
+const SETTINGS_PATH = '/api/story/web-search-settings';
 
 function settingsOf(payload: unknown): WebSearchSettings | null {
   const body = payload as Record<string, unknown> | null;
@@ -66,7 +43,7 @@ function settingsOf(payload: unknown): WebSearchSettings | null {
 }
 
 export async function fetchWebSearchSettings(): Promise<WebSearchSettingsResult> {
-  const result = await send('GET');
+  const result = await send('GET', SETTINGS_PATH);
   if ('kind' in result) return result;
   if (!result.response.ok) return { kind: 'failed', detail: reason(result.payload) };
   const settings = settingsOf(result.payload);
@@ -88,7 +65,7 @@ export async function saveWebSearchSettings(patch: {
   if (patch.apiKey?.trim()) body.api_key = patch.apiKey.trim();
   if (patch.clearApiKey) body.clear_api_key = true;
 
-  const result = await send('PUT', body);
+  const result = await send('PUT', SETTINGS_PATH, body);
   if ('kind' in result) return result;
   if (result.response.status >= 400) {
     const code = (result.payload as { detail?: { code?: string } } | null)?.detail?.code ?? 'web_search_settings_rejected';

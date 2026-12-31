@@ -41,8 +41,8 @@ test('推演剧场只展示和创建 simulation 房间，普通群聊留在对�
   await expect(roomSelect.locator('option')).toHaveCount(1);
   await expect(roomSelect.locator('option')).toContainText('剧情推演隔离测试');
   await expect(roomSelect.locator('option')).not.toContainText('作者群聊隔离测试');
-  await expect(stage.getByText('作者群聊 · Harness 0.8')).toHaveCount(0);
-  await expect(stage.getByLabel('发送群聊消息')).toHaveCount(0);
+  await expect(stage.getByTestId('group-chat-body')).toHaveCount(0);
+  await expect(stage.getByRole('button', { name: '群聊设置' })).toHaveCount(0);
   await expect(stage.getByLabel('导演干预指令')).toBeVisible();
 
   await stage.getByRole('button', { name: '新建推演室', exact: true }).click();

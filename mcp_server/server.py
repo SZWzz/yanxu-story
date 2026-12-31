@@ -8,14 +8,14 @@ This implementation uses only Python stdlib for minimal dependencies.
 """
 
 import json
-import re
 import sys
 import traceback
 from typing import Any, Optional
 
 from . import __version__
 from .config import load_config, MCPConfig
-from .client import StoryIDEClient, APIResponse
+from .client import StoryIDEClient
+from .project_tools import ProjectTools, ToolError, response_data
 from .tools import PROJECT_SCOPED_TOOLS, TOOLS, get_tool_names
 
 
@@ -30,7 +30,7 @@ SERVER_INFO = {
 }
 
 
-class MCPServer:
+class MCPServer(ProjectTools):
     """
     MCP Server that bridges AI assistants with StoryIDE.
     
@@ -123,609 +123,62 @@ class MCPServer:
         """Handle tools/list request."""
         return {"tools": TOOLS}
     
-    def handle_call_tool(self, params: dict) -> dict:
-        """
-        Handle tools/call request.
-        
-        Dispatches to the appropriate tool handler based on tool name.
-        """
-        name = params.get("name", "")
-        arguments = params.get("arguments", {}) or {}
-        
-        self._log(f"Calling tool: {name}")
-        
-        # Dispatch to tool handler
-        handler = getattr(self, f"_tool_{name}", None)
-        if handler is None:
-            return {
-                "content": [{
-                    "type": "text",
-                    "text": f"Unknown tool: {name}. Available tools: {', '.join(get_tool_names())}",
-                }],
-                "isError": True,
-            }
+    @staticmethod
+    def _tool_result(text: str, *, error: bool = False) -> dict:
+        response = {"content": [{"type": "text", "text": text}]}
+        if error:
+            response["isError"] = True
+        return response
 
-        # The MCP process may serve multiple StoryIDE projects. Bind the
-        # selected project only for this call, then restore the previous
-        # context even when a handler raises.
+    def handle_call_tool(self, params: dict) -> dict:
+        """Dispatch a declared tool, binding its project only for this call."""
+        name = params.get("name", "")
+        arguments = params.get("arguments", {})
+        self._log(f"Calling tool: {name}")
+        names = get_tool_names()
+        handler = getattr(self, f"_tool_{name}", None) if name in names else None
+        if handler is None:
+            return self._tool_result(
+                f"Unknown tool: {name}. Available tools: {', '.join(names)}", error=True
+            )
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            return self._tool_result("Error: arguments must be an object.", error=True)
+
         project_scoped = name in PROJECT_SCOPED_TOOLS
         previous_project_id = getattr(self.client, "active_project_id", None)
         if project_scoped:
-            project_id = str(arguments.get("project_id", "")).strip()
-            if not project_id:
-                return {
-                    "content": [{
-                        "type": "text",
-                        "text": f"Error: project_id is required for project-scoped tool '{name}'.",
-                    }],
-                    "isError": True,
-                }
-            self.client.active_project_id = project_id
+            project_id = arguments.get("project_id")
+            if not isinstance(project_id, str) or not project_id.strip():
+                return self._tool_result(
+                    f"Error: project_id is required for project-scoped tool '{name}'.", error=True
+                )
+            self.client.active_project_id = project_id.strip()
 
         try:
-            result = handler(arguments)
-            response = {
-                "content": [{
-                    "type": "text",
-                    "text": result,
-                }],
-            }
-            if isinstance(result, str) and result.startswith("Error:"):
-                response["isError"] = True
-            return response
-        except Exception as e:
-            self._log(f"Tool error: {e}")
-            return {
-                "content": [{
-                    "type": "text",
-                    "text": f"Error executing {name}: {str(e)}",
-                }],
-                "isError": True,
-            }
+            return self._tool_result(handler(arguments))
+        except ToolError as exc:
+            return self._tool_result(str(exc), error=True)
+        except Exception as exc:
+            self._log(f"Tool error: {exc}")
+            return self._tool_result(f"Error executing {name}: {exc}", error=True)
         finally:
             if project_scoped:
                 self.client.active_project_id = previous_project_id
-    
-    # =========================================================================
-    # Tool Implementations
-    # =========================================================================
-    
-    def _validate_path(self, path: str) -> tuple[bool, str]:
-        """
-        Validate a path for safety.
-        
-        Args:
-            path: The path to validate
-            
-        Returns:
-            Tuple of (is_valid, error_message)
-        """
-        if not path:
-            return False, "path is required"
-        
-        # Reject path traversal attempts
-        if ".." in path:
-            return False, "path cannot contain '..'"
-        
-        # Reject absolute paths (Unix and Windows)
-        if path.startswith("/") or path.startswith("\\"):
-            return False, "path cannot be absolute"
-        if len(path) >= 2 and path[1] == ":":  # Windows drive letter (e.g., C:)
-            return False, "path cannot be absolute"
-        
-        # Reject null bytes (security)
-        if "\x00" in path:
-            return False, "path contains invalid characters"
-        
-        return True, ""
-    
-    def _format_response(self, response: APIResponse) -> str:
-        """Format API response as readable text."""
-        if not response.success:
-            return f"Error: {response.error}"
-        
-        if response.data is None:
-            return "Success (no data)"
-        
-        # Pretty print JSON
-        return json.dumps(response.data, indent=2, ensure_ascii=False)
-    
-    def _tool_search_notes(self, args: dict) -> str:
-        """Search workspace documents by query."""
-        query = args.get("query", "").strip()
-        limit = args.get("limit")
-        offset = args.get("offset", 0)
 
-        if not query:
-            return "No search term provided. Please specify a query."
-
-        # Use server-side pagination if limit is specified
-        response = self.client.search(query, limit=limit, offset=offset)
-        
-        if not response.success:
-            return f"Search failed: {response.error}"
-        
-        data = response.data or {}
-        results = data.get("results", [])
-        pagination = data.get("pagination")
-        
-        if not results:
-            return f"No documents found matching '{query}'"
-        
-        # Build header with pagination info if available
-        if pagination:
-            total = pagination.get("total", len(results))
-            output = [f"Found {total} result(s) for '{query}' (showing {len(results)}):\n"]
-        else:
-            output = [f"Found {len(results)} result(s) for '{query}':\n"]
-        
-        # Format search results
-        for i, result in enumerate(results, 1):
-            path = result.get("path", "unknown")
-            matches = result.get("matches", [])
-            output.append(f"{i}. **{path}**")
-            
-            # Show snippets with line numbers
-            for match in matches[:2]:  # Limit to 2 snippets per note
-                line_num = match.get("line_number", "?")
-                context = match.get("context", "")
-                # Strip HTML tags for cleaner AI output
-                clean_context = re.sub(r'<[^>]+>', '', context)
-                if clean_context:
-                    output.append(f"   Line {line_num}: {clean_context[:150]}")
-            output.append("")
-        
-        # Add pagination hint if there are more results
-        if pagination and pagination.get("has_more"):
-            output.append(f"... more results available (use limit and offset to paginate)")
-
-        return "\n".join(output)
-
-    def _tool_list_notes(self, args: dict) -> str:
-        """List all workspace documents."""
-        limit = args.get("limit")
-        offset = args.get("offset", 0)
-
-        # Use server-side pagination if limit is specified
-        response = self.client.list_notes(limit=limit, offset=offset)
-        
-        if not response.success:
-            return f"Failed to list documents: {response.error}"
-        
-        data = response.data or {}
-        notes = data.get("notes", [])
-        folders = data.get("folders", [])
-        pagination = data.get("pagination")
-        
-        # Build header with pagination info if available
-        if pagination:
-            total = pagination.get("total", len(notes))
-            output = [f"Found {total} document(s) in {len(folders)} folder(s) (showing {len(notes)}):\n"]
-        else:
-            output = [f"Found {len(notes)} document(s) in {len(folders)} folder(s):\n"]
-        
-        # Group notes by folder
-        notes_by_folder: dict[str, list] = {}
-        for note in notes:
-            path = note.get("path", "")
-            folder = "/".join(path.split("/")[:-1]) or "(root)"
-            if folder not in notes_by_folder:
-                notes_by_folder[folder] = []
-            notes_by_folder[folder].append(note)
-        
-        for folder in sorted(notes_by_folder.keys()):
-            output.append(f"📁 {folder}/")
-            for note in notes_by_folder[folder]:
-                name = note.get("name", "unknown")
-                modified = note.get("modified", "")
-                output.append(f"   📄 {name} (modified: {modified})")
-            output.append("")
-        
-        # Add pagination hint if there are more results
-        if pagination and pagination.get("has_more"):
-            output.append(f"... more documents available (use limit and offset to paginate)")
-
-        return "\n".join(output)
-
-    def _tool_get_note(self, args: dict) -> str:
-        """Get document content."""
-        path = args.get("path", "")
-        is_valid, error = self._validate_path(path)
-        if not is_valid:
-            return f"Error: {error}"
-        
-        response = self.client.get_note(path)
-        
-        if not response.success:
-            return f"Failed to get document: {response.error}"
-        
-        data = response.data or {}
-        content = data.get("content", "")
-        metadata = data.get("metadata", {})
-        
-        output = [f"# {path}\n"]
-        if metadata:
-            output.append(f"Modified: {metadata.get('modified', 'unknown')}")
-            output.append(f"Size: {metadata.get('size', 0)} bytes\n")
-        output.append("---\n")
-        output.append(content)
-        
-        return "\n".join(output)
-    
-    def _tool_list_tags(self, args: dict) -> str:
-        """List all tags."""
-        response = self.client.list_tags()
-        
-        if not response.success:
-            return f"Failed to list tags: {response.error}"
-        
-        data = response.data or {}
-        tags = data.get("tags", {})
-        
-        if not tags:
-            return "No tags found in any documents."
-        
-        output = [f"Found {len(tags)} tag(s):\n"]
-        # tags is a dict: {"tag_name": count, ...}
-        for name, count in sorted(tags.items(), key=lambda x: x[1], reverse=True):
-            output.append(f"  #{name} ({count} note{'s' if count != 1 else ''})")
-        
-        return "\n".join(output)
-    
-    def _tool_get_notes_by_tag(self, args: dict) -> str:
-        """Get documents with a specific tag."""
-        tag = args.get("tag", "")
-        limit = args.get("limit")
-        offset = args.get("offset", 0)
-
-        if not tag:
-            return "Error: tag is required"
-
-        # Use server-side pagination if limit is specified
-        response = self.client.get_notes_by_tag(tag, limit=limit, offset=offset)
-
-        if not response.success:
-            return f"Failed to get documents by tag: {response.error}"
-
-        data = response.data or {}
-        notes = data.get("notes", [])
-        count = data.get("count", len(notes))
-        pagination = data.get("pagination")
-
-        if not notes:
-            return f"No documents found with tag '#{tag}'"
-
-        # Build header with pagination info if available
-        if pagination:
-            output = [f"Documents with tag #{tag} ({count} total, showing {len(notes)}):\n"]
-        else:
-            output = [f"Documents with tag #{tag} ({count} total):\n"]
-        
-        for note in notes:
-            path = note.get("path", "unknown")
-            output.append(f"  📝 {path}")
-
-        # Add pagination hint if there are more results
-        if pagination and pagination.get("has_more"):
-            output.append(f"\n... more documents available (use limit and offset to paginate)")
-
-        return "\n".join(output)
-    
-    def _tool_get_graph(self, args: dict) -> str:
-        """Get document relationship graph data."""
-        response = self.client.get_graph()
-        
-        if not response.success:
-            return f"Failed to get graph: {response.error}"
-        
-        data = response.data or {}
-        nodes = data.get("nodes", [])
-        edges = data.get("edges", [])
-        
-        output = [f"Document Graph: {len(nodes)} nodes, {len(edges)} connections\n"]
-        
-        # Find the most connected documents
-        connection_count: dict[str, int] = {}
-        for edge in edges:
-            source = edge.get("source", "")
-            target = edge.get("target", "")
-            connection_count[source] = connection_count.get(source, 0) + 1
-            connection_count[target] = connection_count.get(target, 0) + 1
-        
-        if connection_count:
-            output.append("Most connected documents:")
-            sorted_notes = sorted(connection_count.items(), key=lambda x: x[1], reverse=True)[:10]
-            for note, count in sorted_notes:
-                output.append(f"  {note}: {count} connections")
-        
-        return "\n".join(output)
-
-    def _tool_get_backlinks(self, args: dict) -> str:
-        """Get backlinks (reverse links) for a document."""
-        path = args.get("path", "")
-        is_valid, error = self._validate_path(path)
-        if not is_valid:
-            return f"Error: {error}"
-
-        response = self.client.get_backlinks(path)
-
-        if not response.success:
-            return f"Failed to get backlinks: {response.error}"
-
-        data = response.data or {}
-        backlinks = data.get("backlinks", [])
-        note_path = data.get("path", path)
-
-        if not backlinks:
-            return f"No backlinks found for '{note_path}'. No other documents link to this document."
-
-        output = [f"Backlinks for '{note_path}': {len(backlinks)} document(s) link to this document\n"]
-
-        for bl in backlinks:
-            bl_path = bl.get("path", "unknown")
-            bl_name = bl.get("name", bl_path)
-            references = bl.get("references", [])
-
-            output.append(f"📄 {bl_name} ({bl_path})")
-            for ref in references:
-                line_num = ref.get("line_number", "?")
-                context = ref.get("context", "")
-                link_type = ref.get("type", "link")
-                output.append(f"   Line {line_num} [{link_type}]: {context}")
-
-        return "\n".join(output)
-    
-    def _tool_create_note(self, args: dict) -> str:
-        """Create or update a document."""
-        path = args.get("path", "")
-        content = args.get("content", "")
-        
-        is_valid, error = self._validate_path(path)
-        if not is_valid:
-            return f"Error: {error}"
-        if not content:
-            return "Error: content is required"
-        
-        response = self.client.create_note(path, content)
-        
-        if not response.success:
-            return f"Failed to create document: {response.error}"
-        
-        return f"✅ Document created/updated: {path}"
-    
-    def _tool_delete_note(self, args: dict) -> str:
-        """Delete a document."""
-        if args.get("confirm") is not True:
-            return "Error: confirm must be true before deleting a document."
-        path = args.get("path", "")
-        is_valid, error = self._validate_path(path)
-        if not is_valid:
-            return f"Error: {error}"
-        
-        response = self.client.delete_note(path)
-        
-        if not response.success:
-            return f"Failed to delete document: {response.error}"
-        
-        return f"🗑️ Document deleted: {path}"
-
-    def _tool_search_story(self, args: dict) -> str:
-        """Search confirmed story objects in the selected project."""
-        query = str(args.get("query", "")).strip()
-        if not query:
-            return "Error: query is required"
-        response = self.client.search_story(
-            query,
-            limit=args.get("limit", 50),
-            project_id=str(args.get("project_id", "")).strip() or None,
-        )
-        return self._format_response(response)
-
-    def _tool_get_unified_graph(self, args: dict) -> str:
-        """Read the combined document/story graph for one project."""
-        response = self.client.get_unified_graph(
-            view=args.get("view", "unified"),
-            query=str(args.get("query", "")).strip(),
-            tag=str(args.get("tag", "")).strip(),
-            root=str(args.get("root", "")).strip(),
-            depth=args.get("depth", 1),
-            limit=args.get("limit", 500),
-            project_id=str(args.get("project_id", "")).strip() or None,
-        )
-        return self._format_response(response)
-
-    def _tool_preview_story_context(self, args: dict) -> str:
-        """Build a bounded context preview without changing project state."""
-        scene = str(args.get("scene", "")).strip()
-        if not scene:
-            return "Error: scene is required"
-        response = self.client.preview_story_context(
-            scene=scene,
-            chapter_id=args.get("chapter_id"),
-            query=str(args.get("query", "")).strip(),
-            tag_filters=args.get("tag_filters") or [],
-            source_ids=args.get("source_ids") or [],
-            max_chars=args.get("max_chars", 12_000),
-            scope=args.get("scope", "pov"),
-            project_id=str(args.get("project_id", "")).strip() or None,
-        )
-        return self._format_response(response)
-    
-    def _tool_create_folder(self, args: dict) -> str:
-        """Create a folder."""
-        path = args.get("path", "")
-        is_valid, error = self._validate_path(path)
-        if not is_valid:
-            return f"Error: {error}"
-        
-        response = self.client.create_folder(path)
-        
-        if not response.success:
-            return f"Failed to create folder: {response.error}"
-        
-        return f"📁 Document folder created: {path}"
-    
-    def _tool_list_templates(self, args: dict) -> str:
-        """List templates."""
-        response = self.client.list_templates()
-        
-        if not response.success:
-            return f"Failed to list templates: {response.error}"
-        
-        data = response.data or {}
-        templates = data.get("templates", [])
-        
-        if not templates:
-            return "No templates available."
-        
-        output = ["Available templates:\n"]
-        for template in templates:
-            name = template.get("name", "unknown")
-            output.append(f"  📄 {name}")
-        
-        return "\n".join(output)
-    
-    def _tool_get_template(self, args: dict) -> str:
-        """Get template content."""
-        name = args.get("name", "")
-        # Validate template name (same rules as paths for safety)
-        is_valid, error = self._validate_path(name)
-        if not is_valid:
-            return f"Error: {error.replace('path', 'name')}"
-        
-        response = self.client.get_template(name)
-        
-        if not response.success:
-            return f"Failed to get template: {response.error}"
-        
-        data = response.data or {}
-        content = data.get("content", "")
-        
-        return f"Template: {name}\n---\n{content}"
-    
-    def _tool_append_to_note(self, args: dict) -> str:
-        """Append content to an existing document."""
-        path = args.get("path", "")
-        content = args.get("content", "")
-        add_timestamp = args.get("add_timestamp", False)
-        
-        is_valid, error = self._validate_path(path)
-        if not is_valid:
-            return f"Error: {error}"
-        if not content:
-            return "Error: content is required"
-        
-        response = self.client.append_to_note(path, content, add_timestamp)
-        
-        if not response.success:
-            return f"Failed to append to document: {response.error}"
-        
-        return f"✅ Content appended to document: {path}"
-    
-    def _tool_move_note(self, args: dict) -> str:
-        """Move or rename a document."""
-        old_path = args.get("old_path", "")
-        new_path = args.get("new_path", "")
-        
-        is_valid, error = self._validate_path(old_path)
-        if not is_valid:
-            return f"Error: old_path - {error}"
-        
-        is_valid, error = self._validate_path(new_path)
-        if not is_valid:
-            return f"Error: new_path - {error}"
-        
-        response = self.client.move_note(old_path, new_path)
-        
-        if not response.success:
-            return f"Failed to move document: {response.error}"
-        
-        return f"✅ Document moved: {old_path} → {new_path}"
-    
-    def _tool_get_recent_notes(self, args: dict) -> str:
-        """Get recently modified documents."""
-        days = args.get("days", 7)
-        limit = args.get("limit", 10)
-        
-        # Get all notes
-        response = self.client.list_notes()
-        
-        if not response.success:
-            return f"Failed to get documents: {response.error}"
-        
-        data = response.data or {}
-        notes = data.get("notes", [])
-        
-        if not notes:
-            return "No documents found."
-        
-        # Filter by date
-        from datetime import datetime, timedelta
-        cutoff = datetime.now() - timedelta(days=days)
-        
-        recent_notes = []
-        for note in notes:
-            modified_str = note.get("modified", "")
-            if modified_str:
-                try:
-                    # Parse ISO format datetime
-                    modified = datetime.fromisoformat(modified_str.replace("Z", "+00:00"))
-                    if modified.replace(tzinfo=None) >= cutoff:
-                        recent_notes.append(note)
-                except (ValueError, TypeError):
-                    continue
-        
-        # Sort by modified date (most recent first) and limit
-        recent_notes.sort(key=lambda x: x.get("modified", ""), reverse=True)
-        recent_notes = recent_notes[:limit]
-        
-        if not recent_notes:
-            return f"No documents modified in the last {days} day(s)."
-        
-        output = [f"📅 Documents modified in the last {days} day(s) (showing {len(recent_notes)}):\n"]
-        for note in recent_notes:
-            path = note.get("path", "unknown")
-            modified = note.get("modified", "")[:10]  # Just the date part
-            output.append(f"  📝 {path} (modified: {modified})")
-        
-        return "\n".join(output)
-    
-    def _tool_create_note_from_template(self, args: dict) -> str:
-        """Create a document from a template."""
-        template_name = args.get("template_name", "")
-        note_path = args.get("note_path", "")
-
-        if not template_name:
-            return "Error: template_name is required"
-
-        is_valid, error = self._validate_path(note_path)
-        if not is_valid:
-            return f"Error: note_path - {error}"
-
-        response = self.client.create_note_from_template(template_name, note_path)
-
-        if not response.success:
-            return f"Failed to create document from template: {response.error}"
-
-        return f"✅ Document created from template '{template_name}': {note_path}"
-    
     def _tool_health_check(self, args: dict) -> str:
-        """Check server health."""
-        response = self.client.health_check()
-        
-        if not response.success:
-            return f"❌ Yanxu Story is not reachable: {response.error}"
-        
+        """The health endpoint can be reachable but report degraded readiness."""
+        data = response_data(self.client.health_check(), "❌ Yanxu Story is not reachable")
+        if isinstance(data, dict):
+            status = data.get("status", "healthy")
+            if status != "healthy" or data.get("ready") is False or data.get("alive") is False:
+                raise ToolError(f"❌ Yanxu Story is degraded at {self.config.base_url}")
         return f"✅ Yanxu Story is healthy at {self.config.base_url}"
 
     def _tool_get_config(self, args: dict) -> str:
         """Get Yanxu Story server configuration."""
-        response = self.client.get_config()
-
-        if not response.success:
-            return f"Failed to get config: {response.error}"
-
-        data = response.data or {}
+        data = response_data(self.client.get_config(), "Failed to get config") or {}
         if not data:
             return "Server returned empty configuration."
 

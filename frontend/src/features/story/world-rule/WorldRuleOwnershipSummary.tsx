@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../../lib/authorLabels';
 import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../../components/ui/Button';
@@ -14,7 +15,7 @@ const PAGE_SIZE = 20;
 function resultMessage(result: { kind: string; detail?: string }): string {
   if (result.kind === 'not-found') return '世界已不存在，请重新读取。';
   if (result.kind === 'unauthorized') return '当前无法读取所属世界规则。';
-  return result.detail ?? '所属世界规则读取失败。';
+  return authorErrorDetail(result.detail ?? '所属世界规则读取失败。');
 }
 
 export function WorldRuleOwnershipSummary({
@@ -71,7 +72,7 @@ export function WorldRuleOwnershipSummary({
         {state.kind === 'ok' ? <span className="text-meta text-ink-3">{state.rules.length}{state.hasMore ? '+' : ''} 条</span> : null}
       </div>
       {state.kind === 'loading' ? <p role="status" className="mt-1 text-ui text-ink-3">正在读取世界规则…</p> : null}
-      {state.kind === 'failed' ? <p role="alert" className="mt-1 text-ui text-red">世界规则读不到：{state.detail}</p> : null}
+      {state.kind === 'failed' ? <p role="alert" className="mt-1 text-ui text-red">世界规则读不到：{authorErrorDetail(state.detail)}</p> : null}
       {state.kind === 'ok' && state.rules.length === 0 ? (
         <p className="mt-1 text-ui text-ink-3">还没有绑定世界规则。打开某条世界规则，在“所属世界”中选择当前世界。</p>
       ) : null}

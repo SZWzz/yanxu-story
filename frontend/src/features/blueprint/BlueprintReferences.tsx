@@ -181,6 +181,6 @@ export function BlueprintReferences({
 function ReferenceLabel({ resolution, fallbackId }: { resolution?: Resolution; fallbackId: string }) {
   if (!resolution || resolution.state === 'checking') return <span className="text-ink-3">正在核对…</span>;
   if (resolution.state === 'resolved') return <span className="text-ink">{resolution.label}</span>;
-  if (resolution.state === 'unreachable') return <span className="text-orange">没能到达服务端，引用没核对</span>;
+  if (resolution.state === 'unreachable') return <span className="text-orange">连接中断，尚未核对引用</span>;
   return <span className="text-orange">已删除（缺失）：{fallbackId}</span>;
 }

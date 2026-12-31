@@ -458,3 +458,41 @@ describe('GroupChatView existing Agent conversation body', () => {
     vi.useRealTimers();
   });
 });
+
+
+it('opens the exact staged blueprint by trusted project scope and keeps story suggestions in version management', async () => {
+  const open=vi.fn();
+  const event=memberEvent('待审阅');
+  event.value.staged_proposals=[
+    { type:'blueprint_proposal',target:'blueprint',status:'staged',proposal_id:'bp3',label:'全书蓝图提案' },
+    { type:'entity_create',target:'proposals',status:'staged',proposal_id:'e3',label:'人物' },
+    { type:'blueprint_proposal',target:'blueprint',status:'denied',label:'未授权' },
+  ];
+  const fetch=vi.spyOn(globalThis,'fetch').mockResolvedValueOnce(json({project_id:'proj-1',items:[{
+    id:'bp3',scope_key:'chapter:ch1',scope_kind:'chapter',chapter_id:'ch1',status:'proposed',
+  }]}));
+  render(<GroupChatView projectId="proj-1" room={room()} events={[event]} onOpenAppLink={open}/>);
+  fireEvent.click(screen.getByRole('button',{name:'查看蓝图提案'}));
+  await waitFor(()=>expect(open).toHaveBeenCalledWith({
+    kind:'blueprint-chapter',chapterId:'ch1',tab:'plan',reviewId:'bp3',
+  }));
+  expect(fetch.mock.calls.some(call=>String(call[0]).includes('draft_id=bp3'))).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'前往版本管理采用'}));
+  expect(open).toHaveBeenCalledWith({kind:'version-proposals',proposalId:'e3'});
+});
+
+it('keeps a stale blueprint lookup in its original room after switching projects',async()=>{
+  const open=vi.fn();
+  const event=memberEvent('旧作建议');
+  event.value.staged_proposals=[{type:'blueprint_proposal',target:'blueprint',status:'staged',proposal_id:'bp3'}];
+  let finish!:()=>void;
+  vi.spyOn(globalThis,'fetch').mockImplementationOnce(()=>new Promise(resolve=>{
+    finish=()=>resolve(json({project_id:'proj-1',items:[{id:'bp3',scope_key:'book',scope_kind:'book',status:'proposed'}]}));
+  }));
+  const view=render(<GroupChatView projectId="proj-1" room={room()} events={[event]} onOpenAppLink={open}/>);
+  fireEvent.click(screen.getByRole('button',{name:'查看蓝图提案'}));
+  view.rerender(<GroupChatView projectId="proj-2" room={room({project_id:'proj-2'})} events={[]} onOpenAppLink={open}/>);
+  finish();
+  await new Promise(resolve=>setTimeout(resolve, 0));
+  expect(open).not.toHaveBeenCalled();
+});

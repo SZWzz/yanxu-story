@@ -19,6 +19,9 @@ from .story_documents import content_fingerprint
 from .story_engine_changes import StoryEngineChangeError, StoryEngineChangeService
 from .story_engine_evidence import StoryEngineEvidenceService
 from .story_engine_queries import StoryQueryScope
+from .story_entity_kind_catalog import get_story_entity_kind_definition
+from .story_state_base import RELATION_TYPE_ALIASES_BY_ID
+from .story_timeline_rules import THREAD_NODE_STAGE_LABELS
 
 
 WORKFLOW_KINDS = {"full_audit", "chapter_sync"}
@@ -55,6 +58,19 @@ def _bounded_label(value: Any) -> str:
     return text[:240]
 
 
+def _type_label(kind: str) -> str:
+    definition = get_story_entity_kind_definition(kind.removeprefix("builtin:"))
+    return definition.label if definition else "自定义资料"
+
+
+def _related_record(row: Mapping[str, Any]) -> str:
+    kind = {
+        "entity": "资料条目", "fact": "事实", "relationship": "关系", "relationship_episode": "关系阶段",
+        "event": "事件", "thread": "故事线", "thread_node": "故事线节点", "chapter": "章节",
+    }.get(row.get("record_type"), "资料")
+    return f"{kind}（{row.get('record_id')}）"
+
+
 def _inventory_rows(store: Any, document_service: DocumentService | None = None) -> list[dict[str, Any]]:
     """Take a stable revision snapshot across structured materials and registered documents."""
 
@@ -65,12 +81,12 @@ def _inventory_rows(store: Any, document_service: DocumentService | None = None)
         connection.execute("BEGIN")
         queries = [
             (
-                "entities", "实体与扩展属性",
+                "entities", "资料条目与扩展属性",
                 "SELECT id, kind, name, status, revision_id FROM entities "
                 "WHERE project_id = ? ORDER BY kind, name, id",
             ),
             (
-                "profiles", "结构化档案",
+                "profiles", "资料档案",
                 "SELECT p.profile_kind || '|' || p.entity_id AS id, p.profile_kind, "
                 "e.name AS entity_name, p.updated_at FROM ("
                 "SELECT project_id, entity_id, updated_at, '人物' AS profile_kind FROM story_entity_profiles UNION ALL "
@@ -126,17 +142,17 @@ def _inventory_rows(store: Any, document_service: DocumentService | None = None)
                 "WHERE n.project_id = ? ORDER BY t.title, n.created_at, n.id",
             ),
             (
-                "events", "项目事件",
+                "events", "故事事件",
                 "SELECT id, title, occurrence, position_id, revision_id FROM story_events "
                 "WHERE project_id = ? ORDER BY title, id",
             ),
             (
-                "positions", "故事位置与时间关系",
+                "positions", "故事时点",
                 "SELECT id, label, chapter_id, ordinal, calendar_label, revision_id FROM story_positions "
                 "WHERE project_id = ? ORDER BY ordinal, label, id",
             ),
             (
-                "position_edges", "故事位置先后关系",
+                "position_edges", "故事时点的先后与因果",
                 "SELECT id, kind, from_position_id, to_position_id, note FROM story_position_edges "
                 "WHERE project_id = ? ORDER BY kind, from_position_id, to_position_id",
             ),
@@ -148,14 +164,14 @@ def _inventory_rows(store: Any, document_service: DocumentService | None = None)
                 "WHERE e.project_id = ? ORDER BY r.relation_type, e.id",
             ),
             (
-                "state_changes", "实体状态变化记录",
+                "state_changes", "资料随剧情的变化",
                 "SELECT c.id, c.entity_id, c.field_kind, c.field_id, c.effective_position_id, "
                 "c.created_at, e.name AS entity_name FROM story_state_changes c "
                 "LEFT JOIN entities e ON e.id = c.entity_id AND e.project_id = c.project_id "
                 "WHERE c.project_id = ? ORDER BY e.name, c.created_at, c.id",
             ),
             (
-                "extension_fields", "扩展属性定义与绑定",
+                "extension_fields", "扩展属性及适用范围",
                 "SELECT f.id, f.type_key, f.label, f.value_type, f.active, f.revision_id, "
                 "f.owner_entity_id, e.name AS owner_name FROM story_material_fields f "
                 "LEFT JOIN entities e ON e.id = f.owner_entity_id AND e.project_id = f.project_id "
@@ -167,7 +183,7 @@ def _inventory_rows(store: Any, document_service: DocumentService | None = None)
                 "WHERE project_id = ? ORDER BY sort_order, label, id",
             ),
             (
-                "material_bindings", "实体类型归类",
+                "material_bindings", "资料条目所属类型",
                 "SELECT b.entity_id AS id, b.type_id, b.model_policy, e.name AS entity_name, "
                 "t.label AS type_label FROM story_material_bindings b "
                 "LEFT JOIN entities e ON e.id = b.entity_id AND e.project_id = b.project_id "
@@ -175,10 +191,10 @@ def _inventory_rows(store: Any, document_service: DocumentService | None = None)
                 "WHERE b.project_id = ? ORDER BY t.label, e.name, b.entity_id",
             ),
             (
-                "extension_values", "扩展属性当前值",
+                "extension_values", "扩展属性填写情况",
                 "SELECT b.entity_id || '|' || b.field_id AS id, b.entity_id, b.field_id, "
                 "e.name AS entity_name, f.label AS field_label, "
-                "CASE WHEN v.value_json IS NULL THEN '未设置' ELSE '有值' END AS value_state, "
+                "CASE WHEN v.value_json IS NULL THEN '未填写' ELSE '已填写' END AS value_state, "
                 "COALESCE(v.reference_status, '') AS reference_status, v.updated_at "
                 "FROM story_material_field_bindings b "
                 "JOIN entities e ON e.id = b.entity_id AND e.project_id = b.project_id "
@@ -199,7 +215,7 @@ def _inventory_rows(store: Any, document_service: DocumentService | None = None)
                 "WHERE project_id = ? ORDER BY type_key, label, id",
             ),
             (
-                "time_settings", "全局时间约定",
+                "time_settings", "全书时间约定",
                 "SELECT project_id AS id, calendar_name, era_name, smallest_unit, revision_id "
                 "FROM story_time_settings WHERE project_id = ?",
             ),
@@ -209,7 +225,7 @@ def _inventory_rows(store: Any, document_service: DocumentService | None = None)
                 "WHERE project_id = ? ORDER BY note_path, id",
             ),
             (
-                "blueprints", "已采用蓝图",
+                "blueprints", "已采用的蓝图",
                 "SELECT h.scope_key AS id, h.chapter_id, r.id AS revision_id, r.content_hash "
                 "FROM story_blueprint_heads h JOIN story_blueprint_revisions r "
                 "ON r.project_id = h.project_id AND r.id = h.current_revision_id "
@@ -223,7 +239,7 @@ def _inventory_rows(store: Any, document_service: DocumentService | None = None)
                 "WHERE c.project_id = ? ORDER BY e.name, c.record_type, c.record_id, c.id",
             ),
             (
-                "disclosures", "读者披露",
+                "disclosures", "信息揭晓时间",
                 "SELECT id, record_type, record_id, audience, position_id, revision_id "
                 "FROM story_disclosures WHERE project_id = ? ORDER BY record_type, record_id, id",
             ),
@@ -240,19 +256,19 @@ def _inventory_rows(store: Any, document_service: DocumentService | None = None)
                 "WHERE project_id = ? ORDER BY parent_id, position, name, id",
             ),
             (
-                "catalog_members", "资料目录成员",
+                "catalog_members", "目录中的资料",
                 "SELECT m.id, m.record_type, m.record_id, c.name AS catalog_name "
                 "FROM story_catalog_members m LEFT JOIN story_catalogs c ON c.id = m.catalog_id "
                 "AND c.project_id = m.project_id WHERE m.project_id = ? "
                 "ORDER BY c.name, m.record_type, m.record_id",
             ),
             (
-                "assets", "资料图片槽位",
+                "assets", "资料图片",
                 "SELECT id, record_type, record_id, role, label FROM story_assets "
                 "WHERE project_id = ? ORDER BY record_type, record_id, role, id",
             ),
             (
-                "proposals", "待审资料提案",
+                "proposals", "待审阅的提案",
                 "SELECT id, kind, status, updated_at FROM proposals "
                 "WHERE project_id = ? AND status = 'pending' ORDER BY kind, created_at, id",
             ),
@@ -265,52 +281,71 @@ def _inventory_rows(store: Any, document_service: DocumentService | None = None)
                 if not record_id:
                     continue
                 if record_type == "entities":
-                    label = f"{row.get('kind') or '资料'}：{row.get('name') or record_id}（{row.get('status') or 'active'}）"
+                    status = {"archived": "（已归档）", "stale": "（待核对）"}.get(row.get("status"), "")
+                    label = f"{_type_label(row['kind'])} · {row.get('name') or '未命名条目'}{status}"
                 elif record_type == "relationships":
-                    label = f"{row.get('source_name') or '未知主体'} → {row.get('target_name') or '未知对象'} · {row.get('relation_type') or '未分类'}"
+                    relation = row.get("relation_type") or "未分类"
+                    relation = RELATION_TYPE_ALIASES_BY_ID.get(relation, (relation,))[0]
+                    label = f"{row.get('source_name') or '未知主体'} → {row.get('target_name') or '未知对象'} · {relation}"
                 elif record_type == "profiles":
-                    label = f"{row.get('entity_name') or record_id} · {row.get('profile_kind') or '实体'}档案"
+                    label = f"{row.get('entity_name') or '未命名条目'} · {row.get('profile_kind') or '资料'}档案"
                 elif record_type == "world_rule_owners":
                     label = f"{row.get('rule_name') or record_id} · 归属世界 {row.get('world_name') or row.get('owner_world_id')}"
                 elif record_type == "facts":
                     label = f"{row.get('subject_name') or '未知主体'} · {row.get('predicate') or '未命名事实'} · {row.get('object_label') or '未知对象'}"
                 elif record_type == "thread_nodes":
-                    label = f"{row.get('thread_title') or '未命名故事线'} · {row.get('stage') or '未命名阶段'}"
+                    stage = THREAD_NODE_STAGE_LABELS.get(row.get("stage"), "未命名阶段")
+                    label = f"{row.get('thread_title') or '未命名故事线'} · {stage}"
                 elif record_type == "relationship_episodes":
-                    label = f"{row.get('relation_type') or '关系'} · {row.get('status') or '未命名阶段'}"
+                    relation = row.get("relation_type") or "关系"
+                    relation = RELATION_TYPE_ALIASES_BY_ID.get(relation, (relation,))[0]
+                    status = {
+                        "active": "持续中", "ended": "已结束", "rumored": "传闻", "secret": "保密",
+                        "disputed": "有争议", "unknown": "状态不明",
+                    }.get(row.get("status"), "状态不明")
+                    label = f"{relation} · {status}"
                 elif record_type == "state_changes":
-                    label = f"{row.get('entity_name') or '未知实体'} · {row.get('field_kind') or '字段'}:{row.get('field_id') or ''} · 位置 {row.get('effective_position_id') or '未指定'}"
+                    field = {"core": "基本资料", "profile": "档案", "extension": "扩展属性"}.get(row.get("field_kind"), "资料")
+                    label = f"{row.get('entity_name') or '未命名条目'} · {field}（{row.get('field_id')}）· 生效时点 {row.get('effective_position_id') or '未指定'}"
                 elif record_type == "extension_fields":
                     owner = f" · {row.get('owner_name')}" if row.get("owner_name") else ""
-                    label = f"{row.get('type_key') or '类型'} · {row.get('label') or record_id}{owner}"
+                    label = f"{_type_label(row['type_key'])} · {row.get('label') or '未命名属性'}{owner}"
                 elif record_type == "material_types":
-                    label = f"{row.get('label') or record_id} · 基础类型 {row.get('base_kind') or '未指定'}"
+                    label = f"{row.get('label') or '未命名类型'} · 基础类型 {_type_label(row['base_kind'])}"
                 elif record_type == "relation_type_definitions":
-                    label = f"{row.get('label') or record_id} · {row.get('direction') or '未指定方向'} · {'启用' if row.get('active') else '停用'}"
+                    direction = {"directed": "有方向", "symmetric": "双向"}.get(row.get("direction"), "未指定方向")
+                    label = f"{row.get('label') or '未命名关系'} · {direction} · {'启用' if row.get('active') else '停用'}"
                 elif record_type == "material_bindings":
-                    label = f"{row.get('entity_name') or record_id}（{record_id}）· {row.get('type_label') or row.get('type_id') or '未分类'}（{row.get('type_id') or ''}）"
+                    label = f"{row.get('entity_name') or '未命名条目'} · {row.get('type_label') or _type_label(row['type_id'])}"
                 elif record_type == "extension_values":
-                    label = f"{row.get('entity_name') or record_id}（{row.get('entity_id')}）· {row.get('field_label') or row.get('field_id') or '扩展字段'}（{row.get('field_id')}）· {row.get('value_state') or '未设置'} {row.get('reference_status') or ''}"
+                    reference = "" if row.get("reference_status") in ("", "active") else " · 引用待核对"
+                    label = f"{row.get('entity_name') or '未命名条目'} · {row.get('field_label') or '扩展属性'} · {row['value_state']}{reference}"
                 elif record_type == "extension_options":
-                    label = f"{row.get('field_label') or row.get('field_id') or '扩展字段'}（{row.get('field_id')}）· 选项 {row.get('label') or record_id}"
+                    label = f"{row.get('field_label') or '扩展属性'} · 选项 {row.get('label') or '未命名'}"
                 elif record_type == "material_templates":
-                    label = f"{row.get('type_key') or '类型'} · 模板 {row.get('label') or record_id}"
+                    label = f"{_type_label(row['type_key'])} · 模板 {row.get('label') or '未命名'}"
                 elif record_type == "position_edges":
-                    label = f"{row.get('kind') or '先后'} · {row.get('from_position_id')} → {row.get('to_position_id')}"
+                    relation = "导致" if row.get("kind") == "cause" else "早于"
+                    label = f"{row.get('from_position_id')} {relation} {row.get('to_position_id')}"
                 elif record_type == "blueprints":
-                    label = f"{row.get('chapter_id') or row.get('id')} · 已采用蓝图"
+                    label = f"章节蓝图（{row['chapter_id']}）" if row.get("chapter_id") else "全书蓝图"
                 elif record_type == "time_settings":
                     label = f"历法 {row.get('calendar_name') or '未设'} · 纪元 {row.get('era_name') or '未设'} · 最小单位 {row.get('smallest_unit') or '未设'}"
                 elif record_type == "visibility_grants":
-                    label = f"{row.get('record_type')}:{row.get('record_id')} · 可见人物 {row.get('entity_name') or row.get('entity_id')}"
+                    label = f"{row.get('entity_name') or '未命名人物'}可以看到{_related_record(row)}"
                 elif record_type == "catalog_members":
-                    label = f"{row.get('catalog_name') or '未归档目录'} · {row.get('record_type')}:{row.get('record_id')}"
+                    label = f"{row.get('catalog_name') or '未归档目录'} · {_related_record(row)}"
                 elif record_type == "assets":
-                    label = f"{row.get('record_type')}:{row.get('record_id')} · {row.get('role') or '图片'} · {row.get('label') or ''}"
+                    role = {"portrait": "立绘", "illustration": "示意图", "scene": "场景图", "emblem": "徽记"}
+                    label = f"{_related_record(row)} · {row.get('label') or role.get(row.get('role'), '图片')}"
                 elif record_type == "cognitions":
-                    label = f"{row.get('knower_name') or '未知人物'} · {row.get('stance') or ''} · {row.get('record_type')}:{row.get('record_id')}"
+                    stance = {"knows": "知道", "believes": "相信", "misbelieves": "误解", "doubts": "怀疑", "unaware": "不知道"}
+                    label = f"{row.get('knower_name') or '未命名人物'} · {stance.get(row.get('stance'), '认知待核对')} · {_related_record(row)}"
                 elif record_type == "disclosures":
-                    label = f"{row.get('record_type')}:{row.get('record_id')} · {row.get('audience') or 'reader'}"
+                    audience = row.get("audience") or "reader"
+                    label = f"向{'读者' if audience == 'reader' else audience}揭晓{_related_record(row)}"
+                elif record_type == "proposals":
+                    label = "待审阅的设定提案" if row.get("kind") == "story_changeset" else "待审阅的提案"
                 else:
                     label = str(row.get("title") or row.get("label") or row.get("kind") or row.get("calendar_label") or row.get("predicate") or record_id)
                 groups.append((category, record_type, record_id, (
@@ -320,7 +355,7 @@ def _inventory_rows(store: Any, document_service: DocumentService | None = None)
                 if len(groups) > MAX_INVENTORY_ITEMS:
                     raise StoryMaterialWorkflowError(
                         "workflow_inventory_limit",
-                        f"本次盘点至少发现 {len(groups)} 条记录，超过单次运行上限 {MAX_INVENTORY_ITEMS}；请缩小项目范围后再启动。",
+                        f"全书至少有 {len(groups)} 条资料，一次最多可核对 {MAX_INVENTORY_ITEMS} 条。请改为按章节同步。",
                         413,
                     )
 
@@ -333,39 +368,39 @@ def _inventory_rows(store: Any, document_service: DocumentService | None = None)
             content = document_service.read_text(document_id)
             revision = content_fingerprint(content) if content is not None else "missing"
             groups.append(("项目文稿", "document", document_id, (
-                _bounded_label(f"{path} · {document.get('kind') or '文稿'}"),
+                _bounded_label(path),
                 f"{document.get('updated_at') or ''}:{revision}",
             )))
             if len(groups) > MAX_INVENTORY_ITEMS:
                 raise StoryMaterialWorkflowError(
                     "workflow_inventory_limit",
-                    f"本次盘点至少发现 {len(groups)} 条记录，超过单次运行上限 {MAX_INVENTORY_ITEMS}；请缩小项目范围后再启动。",
+                    f"全书至少有 {len(groups)} 条资料，一次最多可核对 {MAX_INVENTORY_ITEMS} 条。请改为按章节同步。",
                     413,
                 )
 
     # Keep categories with zero rows visible: empty data is itself part of the audit scope.
     present = {row[0] for row in groups}
     empty_categories = [
-        ("实体与扩展属性", "entities"), ("关系与关系类型", "relationships"),
-        ("结构化档案", "profiles"),
+        ("资料条目与扩展属性", "entities"), ("关系与关系类型", "relationships"),
+        ("资料档案", "profiles"),
         ("事实与证据", "facts"), ("故事线与伏笔", "threads"), ("故事线节点", "thread_nodes"),
         ("自定义关系类型", "relation_type_definitions"),
         ("世界规则归属", "world_rule_owners"),
-        ("项目事件", "events"), ("故事位置与时间关系", "positions"), ("关系阶段", "relationship_episodes"),
-        ("实体状态变化记录", "state_changes"), ("扩展属性定义与绑定", "extension_fields"),
-        ("自定义资料类型", "material_types"), ("实体类型归类", "material_bindings"),
-        ("扩展属性当前值", "extension_values"), ("扩展属性选项", "extension_options"),
+        ("故事事件", "events"), ("故事时点", "positions"), ("关系阶段", "relationship_episodes"),
+        ("资料随剧情的变化", "state_changes"), ("扩展属性及适用范围", "extension_fields"),
+        ("自定义资料类型", "material_types"), ("资料条目所属类型", "material_bindings"),
+        ("扩展属性填写情况", "extension_values"), ("扩展属性选项", "extension_options"),
         ("资料模板", "material_templates"),
         ("资料可见范围", "visibility_grants"), ("资料目录", "catalogs"),
-        ("资料目录成员", "catalog_members"), ("资料图片槽位", "assets"),
-        ("故事位置先后关系", "position_edges"), ("全局时间约定", "time_settings"),
-        ("章节与正文版本", "chapters"), ("已采用蓝图", "blueprints"), ("人物认知", "cognitions"),
-        ("读者披露", "disclosures"), ("待审资料提案", "proposals"),
+        ("目录中的资料", "catalog_members"), ("资料图片", "assets"),
+        ("故事时点的先后与因果", "position_edges"), ("全书时间约定", "time_settings"),
+        ("章节与正文版本", "chapters"), ("已采用的蓝图", "blueprints"), ("人物认知", "cognitions"),
+        ("信息揭晓时间", "disclosures"), ("待审阅的提案", "proposals"),
         ("项目文稿", "document"),
     ]
     for category, record_type in empty_categories:
         if category not in present:
-            groups.append((category, record_type, "", ("当前没有登记记录；确认它确实为空而非遗漏。", "")))
+            groups.append((category, record_type, "", ("这类资料暂时为空，请检查是否有遗漏。", "")))
     groups.sort(key=lambda row: (row[0], row[2]))
     return [
         {"category": category, "record_type": record_type, "record_id": record_id,
@@ -381,7 +416,7 @@ def _build_full_audit_manifest(
     if len(inventory) > MAX_INVENTORY_ITEMS:
         raise StoryMaterialWorkflowError(
             "workflow_inventory_limit",
-            f"本次盘点发现 {len(inventory)} 条记录，超过单次运行上限 {MAX_INVENTORY_ITEMS}；请缩小项目范围后再启动。",
+            f"全书有 {len(inventory)} 条资料，一次最多可核对 {MAX_INVENTORY_ITEMS} 条。请改为按章节同步。",
             413,
         )
     batches: list[dict[str, Any]] = []
@@ -431,11 +466,11 @@ def _build_chapter_sync_manifest(store: Any, chapter_id: str, position_id: str |
         "snapshot_at": _now(),
     }
     checklist = [
-        ("read", "读取本章与已有资料", "读取本章当前正文、蓝图和直接相关资料；确认章节版本与工作范围。"),
-        ("extract", "识别资料变化", "逐项列出本章对人物、关系、事实、世界规则、扩展属性、故事线和事件的新增/变更/未确定影响。"),
-        ("time", "对齐故事时间", "使用作者选定的位置；若未选位置，不推断章节顺序，先区分明确时点、先后未定和不适用。"),
-        ("stage", "按授权整理写入", "通过现有候选/审批与 Story Commit 路径处理变化；自定义字段等高风险定义单独请求审阅。"),
-        ("verify", "回读与覆盖核验", "回读所有被改对象和时点状态，核对引用、冲突及未处理项；报告明确覆盖范围与遗留问题。"),
+        ("read", "查阅本章和相关资料", "对照本章正文、蓝图和直接相关的资料，确认要核对的版本和范围。"),
+        ("extract", "找出资料变化", "逐项检查人物、关系、事实、世界规则、扩展属性、故事线和事件，分清本章新增、改动和尚未确定的内容。"),
+        ("time", "核对发生时间", "以作者选定的故事时点为准。若未选择，分清哪些变化时间明确、哪些先后未定、哪些与时间无关，不要推测章节顺序。"),
+        ("stage", "暂存修改建议，等待确认", "按作者的授权暂存修改建议，等作者审阅并采用后再更新设定，留下修改记录。新增或更改自定义属性等重要设置需单独请作者确认。"),
+        ("verify", "核对保存结果", "逐条查看修改后的资料及其在各个时点的状态，核对引用，检查冲突。说明已检查的范围和尚未处理的问题。"),
     ]
     batches = [
         {"id": f"b{index + 1}", "category": "章节同步", "label": label,
@@ -493,14 +528,14 @@ class StoryMaterialWorkflowService:
 
     def create(self, kind: str, *, chapter_id: str = "", position_id: str = "") -> dict[str, Any]:
         if kind not in WORKFLOW_KINDS:
-            raise StoryMaterialWorkflowError("workflow_kind_invalid", "不支持的资料维护工作流。")
+            raise StoryMaterialWorkflowError("workflow_kind_invalid", "请选择核对全书资料或同步章节资料。")
         if kind == "full_audit":
             documents = DocumentService(self.store, self.notes_root) if self.notes_root else None
             scope, batches = _build_full_audit_manifest(self.store, documents)
-            title = "故事资料全量盘点与补全"
+            title = "核对全书资料"
         else:
             if not chapter_id.strip():
-                raise StoryMaterialWorkflowError("chapter_required", "章节同步工作流需要选择目标章节。")
+                raise StoryMaterialWorkflowError("chapter_required", "请先选择要同步的章节。")
             scope, batches = _build_chapter_sync_manifest(
                 self.store, chapter_id.strip(), position_id.strip() or None
             )
@@ -508,7 +543,7 @@ class StoryMaterialWorkflowService:
         encoded = canonical_bytes(batches)
         if len(encoded) > MAX_MANIFEST_BYTES:
             raise StoryMaterialWorkflowError(
-                "workflow_manifest_limit", "资料清单过大，不能创建完整运行；请缩小范围后重试。", 413
+                "workflow_manifest_limit", "资料清单太大，无法一次核对全书。请改为按章节同步。", 413
             )
         run_id = f"smw_{uuid.uuid4().hex}"
         now = _now()
@@ -525,7 +560,7 @@ class StoryMaterialWorkflowService:
 
     def list(self, *, limit: int = 20) -> list[dict[str, Any]]:
         if not 1 <= limit <= 50:
-            raise StoryMaterialWorkflowError("limit_invalid", "limit 必须在 1 到 50 之间。")
+            raise StoryMaterialWorkflowError("limit_invalid", "每次可以查看 1 到 50 个任务。")
         with self.store._connect() as connection:
             rows = connection.execute(
                 "SELECT * FROM story_material_workflow_runs WHERE project_id = ? "
@@ -584,9 +619,9 @@ class StoryMaterialWorkflowService:
         clean_actor = str(actor or "").strip()
         clean_session = str(session_id or "").strip()
         if not clean_actor or len(clean_actor) > 200 or not clean_session or len(clean_session) > 200:
-            raise StoryMaterialWorkflowError("workflow_identity_invalid", "章节同步需要有效的作者与会话身份。")
+            raise StoryMaterialWorkflowError("workflow_identity_invalid", "无法确认你的身份或当前对话，请重新打开对话后再同步。")
         if self.notes_root is None:
-            raise StoryMaterialWorkflowError("chapter_source_unavailable", "当前项目没有可验证的章节文稿根目录。", 409)
+            raise StoryMaterialWorkflowError("chapter_source_unavailable", "找不到本项目的章节文稿文件夹，请先检查文稿是否可用。", 409)
 
         with self.store.transaction(immediate=True) as connection:
             row = connection.execute(
@@ -594,31 +629,31 @@ class StoryMaterialWorkflowService:
                 (self.store.project_id, run_id),
             ).fetchone()
             if row is None:
-                raise StoryMaterialWorkflowError("workflow_not_found", "资料维护工作流不存在。", 404)
+                raise StoryMaterialWorkflowError("workflow_not_found", "找不到这次资料核对或同步任务，请查看任务列表。", 404)
             current = dict(row)
             if current.get("kind") != "chapter_sync":
-                raise StoryMaterialWorkflowError("workflow_kind_invalid", "此操作只适用于章节同步工作流。", 409)
+                raise StoryMaterialWorkflowError("workflow_kind_invalid", "只有同步章节资料时才能这样操作。", 409)
             manifest = _load_json(current.get("manifest_json"), [])
             index = next((i for i, item in enumerate(manifest) if item.get("id") == batch_id), None)
             if index is None:
-                raise StoryMaterialWorkflowError("workflow_batch_not_found", "工作流批次不存在。", 404)
+                raise StoryMaterialWorkflowError("workflow_batch_not_found", "找不到这一批资料，请重新打开任务。", 404)
             batch = manifest[index]
             if batch.get("phase") != "stage" or batch.get("status") not in {"active", "awaiting_author"}:
-                raise StoryMaterialWorkflowError("workflow_stage_inactive", "章节同步的候选阶段当前不可写入。", 409)
+                raise StoryMaterialWorkflowError("workflow_stage_inactive", "当前步骤不能暂存建议。请先开始「暂存修改建议，等待确认」。", 409)
 
             scope_data = _load_json(current.get("scope_json"), {})
             chapter_id = str(scope_data.get("chapter_id") or "")
             revision_id = str(scope_data.get("chapter_revision_id") or "")
             content_hash = str(scope_data.get("chapter_content_hash") or "")
             if not chapter_id or not revision_id or not content_hash:
-                raise StoryMaterialWorkflowError("chapter_source_stale", "章节同步没有完整的冻结来源。", 409)
+                raise StoryMaterialWorkflowError("chapter_source_stale", "无法确认本次同步依据的正文版本，请重新启动章节同步。", 409)
             active_scope = scope or StoryQueryScope(
                 project_id=self.store.project_id,
                 story_position_id=scope_data.get("effective_position_id"),
                 session_id=clean_session,
             )
             if active_scope.project_id != self.store.project_id or active_scope.session_id != clean_session:
-                raise StoryMaterialWorkflowError("scope_denied", "章节同步范围不属于当前项目或会话。", 403)
+                raise StoryMaterialWorkflowError("scope_denied", "请回到启动章节同步的项目和对话中继续。", 403)
             evidence = StoryEngineEvidenceService(self.store, self.notes_root)
             frozen = evidence.verify_chapter_snapshot(
                 chapter_id,
@@ -627,17 +662,17 @@ class StoryMaterialWorkflowService:
                 scope=active_scope,
             )
             if frozen.get("status") != "verified":
-                raise StoryMaterialWorkflowError("chapter_source_stale", "章节正文已变化，请重新启动章节同步。", 409)
+                raise StoryMaterialWorkflowError("chapter_source_stale", "无法确认正文与同步开始时一致，请核对正文后重新启动章节同步。", 409)
 
             changes = StoryEngineChangeService(self.store, notes_root=self.notes_root)
             try:
                 preview = changes.simulate(request, scope=active_scope)
             except StoryEngineChangeError as exc:
-                raise StoryMaterialWorkflowError(exc.code, "章节变化未通过引擎校验。", 409) from exc
+                raise StoryMaterialWorkflowError(exc.code, "无法确认本章的修改建议是否有效，请核对建议和引用的原文。", 409) from exc
             if preview.get("status") != "valid":
                 diagnostic = next(iter(preview.get("diagnostics") or []), {})
                 code = str(diagnostic.get("code") or "validation_blocked")
-                raise StoryMaterialWorkflowError(code, "章节变化未通过引擎校验。", 409)
+                raise StoryMaterialWorkflowError(code, "无法确认本章的修改建议是否有效，请核对建议和引用的原文。", 409)
             for action in preview.get("normalized_actions", []):
                 action_evidence = action.get("evidence") if isinstance(action, Mapping) else None
                 if not isinstance(action_evidence, list) or not any(
@@ -647,7 +682,7 @@ class StoryMaterialWorkflowService:
                     for item in action_evidence if isinstance(item, Mapping)
                 ):
                     raise StoryMaterialWorkflowError(
-                        "chapter_sync_evidence_required", "每项章节变化都必须引用本次冻结章节的已核验证据。", 409
+                        "chapter_sync_evidence_required", "每项修改都要引用本次同步所依据的章节原文。", 409
                     )
 
             chapter_source = {
@@ -681,7 +716,7 @@ class StoryMaterialWorkflowService:
                 )
             except StoryEngineChangeError as exc:
                 code = "chapter_source_stale" if exc.code in {"source_stale", "source_changed"} else exc.code
-                raise StoryMaterialWorkflowError(code, "章节变化候选暂存失败。", 409) from exc
+                raise StoryMaterialWorkflowError(code, "未能暂存本章的修改建议，请核对正文和建议后再试。", 409) from exc
 
             proposal_id = str(staged.get("proposal_id") or "")
             candidate_ids = list(batch.get("candidate_proposal_ids") or [])
@@ -693,9 +728,9 @@ class StoryMaterialWorkflowService:
                     **batch, "candidate_proposal_ids": candidate_ids,
                 })
             note = (
-                "同源候选已采用，Story Commit 已核实。"
+                "这份建议已采用，已核对修改记录。"
                 if replay_committed
-                else f"已暂存 {len(candidate_ids)} 项章节候选，等待作者决定。"
+                else f"已暂存 {len(candidate_ids)} 项修改建议，请决定是否采用。"
             )
             updated_batch = {
                 **batch,
@@ -721,7 +756,7 @@ class StoryMaterialWorkflowService:
                  run_id, int(current.get("revision") or 1)),
             )
             if result.rowcount != 1:
-                raise StoryMaterialWorkflowError("workflow_stale", "章节同步已在其他窗口更新，请重新读取。", 409)
+                raise StoryMaterialWorkflowError("workflow_stale", "其他窗口已更新同步进度，请刷新后再试。", 409)
             return {**staged, "workflow_run_id": run_id, "workflow_batch_id": batch_id}
 
     def update_batch(
@@ -729,24 +764,24 @@ class StoryMaterialWorkflowService:
         status: str, note: str = "", author_confirmed_no_changes: bool = False,
     ) -> dict[str, Any]:
         if not isinstance(expected_revision, int) or expected_revision < 1:
-            raise StoryMaterialWorkflowError("workflow_revision_invalid", "expected_revision 必须是正整数。")
+            raise StoryMaterialWorkflowError("workflow_revision_invalid", "无法确认当前进度，请刷新后再试。")
         if status not in BATCH_STATUSES:
-            raise StoryMaterialWorkflowError("workflow_status_invalid", "不支持的批次状态。")
+            raise StoryMaterialWorkflowError("workflow_status_invalid", "无法识别这批资料的核对进度，请刷新后再试。")
         if not isinstance(author_confirmed_no_changes, bool):
             raise StoryMaterialWorkflowError(
-                "workflow_no_change_confirmation_invalid", "无变化确认必须是明确的布尔值。"
+                "workflow_no_change_confirmation_invalid", "请明确选择本章是否有变化。"
             )
         if author_confirmed_no_changes and status != "completed":
             raise StoryMaterialWorkflowError(
-                "workflow_no_change_confirmation_invalid", "无变化确认只能用于完成候选阶段。"
+                "workflow_no_change_confirmation_invalid", "只有在完成修改建议这一步时，才能确认本章无变化。"
             )
         clean_note = note.strip()
         if len(clean_note) > MAX_NOTE_CHARS:
-            raise StoryMaterialWorkflowError("workflow_note_too_long", f"批次备注不能超过 {MAX_NOTE_CHARS} 个字符。", 413)
+            raise StoryMaterialWorkflowError("workflow_note_too_long", f"本批备注不能超过 {MAX_NOTE_CHARS} 个字符。", 413)
         if status in {"completed", "skipped", "blocked", "awaiting_author"} and not clean_note:
             raise StoryMaterialWorkflowError(
                 "workflow_note_required",
-                "核验完成、跳过、受阻或待作者判断时都需要留下说明。",
+                "标记为完成、跳过、受阻或待确认前，请先填写备注。",
             )
 
         with self.store.transaction(immediate=True) as connection:
@@ -755,12 +790,12 @@ class StoryMaterialWorkflowService:
                 (self.store.project_id, run_id),
             ).fetchone()
             if row is None:
-                raise StoryMaterialWorkflowError("workflow_not_found", "资料维护工作流不存在。", 404)
+                raise StoryMaterialWorkflowError("workflow_not_found", "找不到这次资料核对或同步任务，请查看任务列表。", 404)
             current = dict(row)
             manifest = _load_json(current.get("manifest_json"), [])
             index = next((i for i, item in enumerate(manifest) if item.get("id") == batch_id), None)
             if index is None:
-                raise StoryMaterialWorkflowError("workflow_batch_not_found", "工作流批次不存在。", 404)
+                raise StoryMaterialWorkflowError("workflow_batch_not_found", "找不到这一批资料，请重新打开任务。", 404)
             old_status = manifest[index].get("status", "pending")
             allowed = {
                 "pending": {"active", "skipped", "blocked"},
@@ -771,7 +806,7 @@ class StoryMaterialWorkflowService:
                 "completed": {"active"},
             }
             if status not in allowed.get(str(old_status), set()):
-                raise StoryMaterialWorkflowError("workflow_transition_invalid", f"批次不能从 {old_status} 变为 {status}。", 409)
+                raise StoryMaterialWorkflowError("workflow_transition_invalid", "当前进度下无法这样操作，请先核对这批资料的进度。", 409)
             if author_confirmed_no_changes:
                 if (
                     current["kind"] != "chapter_sync"
@@ -779,24 +814,24 @@ class StoryMaterialWorkflowService:
                 ):
                     raise StoryMaterialWorkflowError(
                         "workflow_no_change_confirmation_invalid",
-                        "无变化确认只适用于章节候选阶段。", 409,
+                        "请在章节同步的「暂存修改建议，等待确认」这一步确认本章无变化。", 409,
                     )
                 if manifest[index].get("candidate_proposal_ids"):
                     raise StoryMaterialWorkflowError(
-                        "workflow_no_change_conflict", "本阶段已有章节候选，不能同时确认没有变化。", 409,
+                        "workflow_no_change_conflict", "本章已有修改建议，不能再确认本章无变化。", 409,
                     )
                 if old_status != "active":
                     raise StoryMaterialWorkflowError(
                         "workflow_no_change_confirmation_invalid",
-                        "无变化确认只适用于当前活动的章节候选阶段。", 409,
+                        "请先开始「暂存修改建议，等待确认」，再确认本章无变化。", 409,
                     )
             if current["kind"] == "chapter_sync" and status == "active":
                 if any(item.get("status") == "awaiting_author" for item in manifest[:index]):
                     raise StoryMaterialWorkflowError(
-                        "workflow_author_decision_pending", "前序候选仍待作者采用或拒绝。", 409
+                        "workflow_author_decision_pending", "请先采用或拒绝前面步骤中的修改建议。", 409
                     )
                 if any(item.get("status") not in {"completed", "skipped"} for item in manifest[:index]):
-                    raise StoryMaterialWorkflowError("workflow_batch_out_of_order", "章节同步需要按顺序完成前序阶段。", 409)
+                    raise StoryMaterialWorkflowError("workflow_batch_out_of_order", "请按顺序完成前面的步骤，再继续同步章节资料。", 409)
             update = {**manifest[index], "status": status, "note": clean_note, "updated_at": _now()}
             if status == "active" and update.get("phase") == "stage":
                 update.pop("author_confirmed_no_changes", None)
@@ -828,11 +863,11 @@ class StoryMaterialWorkflowService:
                     (self.store.project_id, run_id),
                 ).fetchone()
                 if latest is None:
-                    raise StoryMaterialWorkflowError("workflow_not_found", "资料维护工作流不存在。", 404)
+                    raise StoryMaterialWorkflowError("workflow_not_found", "找不到这次资料核对或同步任务，请查看任务列表。", 404)
                 latest_manifest = _load_json(latest["manifest_json"], [])
                 latest_batch = next((item for item in latest_manifest if item.get("id") == batch_id), {})
                 if latest_batch.get("status") != status or latest_batch.get("note", "") != clean_note:
-                    raise StoryMaterialWorkflowError("workflow_stale", "工作流已在其他窗口更新，请重新读取后再操作。", 409)
+                    raise StoryMaterialWorkflowError("workflow_stale", "其他窗口已更新核对进度，请刷新后再试。", 409)
         return self.get(run_id) or {}
 
     def _require_chapter_candidates_committed(self, batch: Mapping[str, Any]) -> None:
@@ -843,11 +878,11 @@ class StoryMaterialWorkflowService:
             if batch.get("author_confirmed_no_changes") is True:
                 return
             raise StoryMaterialWorkflowError(
-                "workflow_candidate_uncommitted", "阶段完成需要已采用的章节候选，或显式确认本章没有变化。", 409
+                "workflow_candidate_uncommitted", "请先暂存并审阅修改建议。若没有要补充的内容，请选择「确认本章无变化」。", 409
             )
         if batch.get("author_confirmed_no_changes") is True:
             raise StoryMaterialWorkflowError(
-                "workflow_no_change_conflict", "本阶段已有章节候选，不能同时确认没有变化。", 409
+                "workflow_no_change_conflict", "本章已有修改建议，不能再确认本章无变化。", 409
             )
         for proposal_id in proposal_ids:
             proposal = self.store.get_proposal(str(proposal_id))
@@ -855,7 +890,7 @@ class StoryMaterialWorkflowService:
             if proposal is not None and proposal.get("status") == "rejected":
                 if operation is not None:
                     raise StoryMaterialWorkflowError(
-                        "workflow_candidate_uncommitted", "已拒绝的候选存在写入回执，不能按未采用处理。", 409
+                        "workflow_candidate_uncommitted", "已拒绝的建议仍有关联的保存操作，请先核对修改记录。", 409
                     )
                 continue
             if (
@@ -865,13 +900,13 @@ class StoryMaterialWorkflowService:
                 or operation.get("status") != "completed"
             ):
                 raise StoryMaterialWorkflowError(
-                    "workflow_candidate_uncommitted", "章节候选尚未通过作者采用并写入 Story Commit。", 409
+                    "workflow_candidate_uncommitted", "暂时无法确认本章的修改建议是否已采用并保存，请查看建议和修改记录。", 409
                 )
             result = operation.get("result") if isinstance(operation.get("result"), Mapping) else {}
             commit_id = str(result.get("commit_id") or "")
             if not commit_id or self.store.get_commit(commit_id) is None:
                 raise StoryMaterialWorkflowError(
-                    "workflow_candidate_uncommitted", "章节候选没有可核对的 Story Commit 回执。", 409
+                    "workflow_candidate_uncommitted", "找不到这份建议的修改记录，请先核对资料是否已保存。", 409
                 )
 
     def _verify_chapter_sync_readback(self, manifest: list[dict[str, Any]]) -> dict[str, Any]:
@@ -887,11 +922,11 @@ class StoryMaterialWorkflowService:
                     "status": "verified", "proposal_count": 0, "action_count": 0, "commit_ids": [],
                 }
             raise StoryMaterialWorkflowError(
-                "workflow_readback_unavailable", "没有已采用的候选可供回读核验。", 409
+                "workflow_readback_unavailable", "还没有可核对的保存结果。请先处理本章的修改建议，或确认本章无变化。", 409
             )
         if stage.get("author_confirmed_no_changes") is True:
             raise StoryMaterialWorkflowError(
-                "workflow_no_change_conflict", "章节候选与无变化确认不能同时存在。", 409
+                "workflow_no_change_conflict", "本章已有修改建议，不能再确认本章无变化。", 409
             )
         commits: list[str] = []
         action_count = 0
@@ -900,7 +935,7 @@ class StoryMaterialWorkflowService:
         def require(condition: bool) -> None:
             if not condition:
                 raise StoryMaterialWorkflowError(
-                    "workflow_readback_mismatch", "实际资料与已提交的章节候选不一致。", 409
+                    "workflow_readback_mismatch", "当前资料与采用的修改建议不一致，请核对后再标记完成。", 409
                 )
 
         for proposal_id in proposal_ids:

@@ -15,8 +15,8 @@ describe('AuthorizationModeControl', () => {
     const radios = within(group).getAllByRole('radio');
     expect(radios).toHaveLength(3);
     expect((within(group).getByRole('radio', { name: /帮我批准/ }) as HTMLInputElement).checked).toBe(true);
-    expect(group.textContent).toContain('新任务默认使用此模式：普通故事资料修改直接写入，高风险操作仍会请求批准。');
-    expect(group.textContent).toContain('允许直接使用全部已注册工具，仍受 Yanxu Story 安全边界约束。');
+    expect(group.textContent).toContain('新任务默认使用。可直接修改普通故事资料，改正文或进行高风险操作前仍会请你确认。');
+    expect(group.textContent).toContain('助手可以直接使用所有可用工具，包括改稿和删除内容。Yanxu Story 的安全限制仍然有效。');
   });
 
   it('opens an icon menu with the current mode selected and reports a new choice', async () => {
@@ -45,7 +45,7 @@ describe('AuthorizationModeControl', () => {
     help.focus();
     fireEvent.click(help);
 
-    expect(screen.getByRole('note').textContent).toContain('仅作用于当前任务');
+    expect(screen.getByRole('note').textContent).toContain('只对当前任务生效');
     expect(document.activeElement).toBe(help);
   });
 
@@ -53,7 +53,7 @@ describe('AuthorizationModeControl', () => {
     const onChange = vi.fn();
     render(<AuthorizationModeControl value="ask" disabled={false} onChange={onChange} />);
     fireEvent.click(screen.getByRole('button', { name: '授权模式：请求批准' }));
-    fireEvent.click(await screen.findByText('新任务默认使用此模式：普通故事资料修改直接写入，高风险操作仍会请求批准。'));
+    fireEvent.click(await screen.findByText('新任务默认使用。可直接修改普通故事资料，改正文或进行高风险操作前仍会请你确认。'));
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenCalledWith('auto');
     expect(screen.queryByRole('dialog', { name: '授权模式' })).toBeNull();

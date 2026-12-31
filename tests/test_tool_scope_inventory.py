@@ -344,6 +344,10 @@ ARGS = {
     "get_material_extension_properties": {"entity_id": "deng"},
     "get_material_state_at_position": {"entity_id": "deng", "position_id": "early"},
     "read_blueprint": ("scope_key", "book"),
+    "read_plot_graph": ("graph_id", "plot"),
+    "read_plot_node": {"graph_id": "plot", "node_id": "plot_node"},
+    "get_plot_changes": {"graph_id": "plot", "since": 0},
+    "validate_plot_graph": ("graph_id", "plot"),
     "read_chapter_settlement": ("chapter_id", "later"),
     "compile_scene_style": ("chapter_id", "later"),
     "check_prose_style": ("chapter_id", "later"),
@@ -385,9 +389,12 @@ ARGS = {
 
     "get_agent_memory": ("memory_id", "memory"),
     "request_tool_capabilities": {"groups": ["materials.read"]},
+    "tool_search": {"query": "章节"},
     "preview_story_delivery": ("format", "markdown"),
     "diff_story_commit": ("commit_id", "commit"),
 }
+
+PLOT_READS = frozenset({"read_plot_graph", "read_plot_node", "get_plot_changes", "validate_plot_graph"})
 
 # 实测分区（2026-09-26，Windows，本机跑）。三堆都由 `tests/test_tool_scope_inventory.py` 自己量出来，
 # 不是按工具名字猜的：`test_the_probe_reaches_the_blocked_material` 先证明作者档确实问得出被挡的材料，
@@ -417,6 +424,7 @@ GATED: frozenset[str] = frozenset(
         "list_directory", "list_story_commits",
         # 网关出口移除模型侧的 withheld 身份、被挡 manifest 行及无法判定范围的 notes 自由文本。
         "get_current_context", "preview_story_context", "read_chapter", "read_chapter_settlement",
+        *PLOT_READS,
         "list_story_relationships",
         "list_story_threads", "preview_story_delivery",
         # 片 29：规则原文那一族量到 `[]` 之后搬进来（`read_file` 上一片就在本堆，它这格现在连规则文档也挡）。
@@ -504,6 +512,7 @@ CONTROL_FLOW: frozenset[str] = frozenset(
         "delegate_readonly_analysis",
         "manage_subagents",
         "request_tool_capabilities",
+        "tool_search",
         "send_subagent_message",
     }
 )
@@ -796,7 +805,20 @@ def _vault(tmp_path):
         lease_token=history_attempt["lease_token"],
         assistant_event_payload={"text": SECRET_BODY},
     )
+    # The graph is in the visible chapter but refers to an undisclosed actor.
+    # Node, diff and structural issue must all exercise the same scope check.
+    from backend.story_plot import PlotService
+    graph = PlotService(store, notes).create(
+        chapter_id=chapter["id"], session_id="s", operation_id="probe-plot",
+        content={
+            "nodes": [{"id": SECRET_NAME, "title": SECRET_NAME, "action": SECRET_BODY,
+                       "actor_ids": [deng], "kind": "gap"}],
+            "routes": [{"id": "plot_route", "title": "主线", "node_ids": [SECRET_NAME]}],
+            "edges": [], "selected_route_id": "plot_route",
+        },
+    )
     ids = {
+        "plot": graph["id"], "plot_node": SECRET_NAME,
         "shen": shen, "ahe": ahe, "deng": deng, "chapter": chapter["id"], "later": later["id"],
         "secret": secret["id"], "known": known["id"], "secret_rel": secret_rel, "thread": thread["id"],
         "open_rel": open_rel,
@@ -937,6 +959,8 @@ def _invoke(store, notes, spec, ids, tmp_path, scope: str = "pov"):
     else:
         kwargs = {}
     snapshot = {"scope": scope}
+    if spec.name in PLOT_READS:
+        snapshot.update(_plot_phase="edit", _plot_graph_id=ids["plot"], _plot_revision=1)
     if scope != "author":
         # POV 那一趟：本章视角人物 + 读者位置在第 1 幕（被挡的材料都标在第 9 幕）
         snapshot.update(
@@ -1164,6 +1188,11 @@ def test_the_probe_reaches_the_blocked_material(tmp_path):
     for name in sorted(set(GATED) | set(IDENTITY_LABEL_OPEN) | set(TEXT_LEAK_OPEN)):
         markers, rows = _reached(store, notes, tools, ids, tmp_path, name)
         assert markers or rows, f"{name} 在作者档也问不出被挡材料：这条判据是空的，不许算通过"
+        if name in {"read_plot_graph", "read_plot_node"}:
+            # 读单节点时请求已携带节点 ID。回显这一参数不足以证明读到了剧情。
+            assert "未披露章的正文" in markers, f"{name} 在作者档没有读到节点内容"
+        if name in {"get_plot_changes", "validate_plot_graph"}:
+            assert "未登场人物的名字" in markers, f"{name} 没有命中被挡节点的变更或问题"
 
 
 # 作者档在**这一格**的应然读数：`pov-limited` 那行的自由文本照带（名单管的是"给哪个视角"，
@@ -1266,10 +1295,15 @@ def test_pinned_gated_tools_reveal_neither_text_nor_blocked_rows(tmp_path):
         except ToolRejected as exc:
             # 章节连续性结算在 POV/绑定章不匹配时直接拒绝（`settlement_scope_mismatch` /
             # `settlement_scope_withheld`），同样属于闸门拒答。
-            assert any(
-                code in str(exc) for code in ("settlement_scope_mismatch", "settlement_scope_withheld")
-            ), f"{name} 的拒答理由不是范围拒绝：{exc}"
-            payload = {}
+            if name in PLOT_READS:
+                assert str(exc).startswith("plot_not_found:"), f"{name} 的拒答理由不是范围拒绝：{exc}"
+                # 拒答本身也不能泄露被挡节点或人物的标识。
+                assert ids["deng"] not in str(exc)
+                payload = {"message": str(exc)}
+            else:
+                allowed = ("settlement_scope_mismatch", "settlement_scope_withheld")
+                assert any(code in str(exc) for code in allowed), f"{name} 的拒答理由不是范围拒绝：{exc}"
+                payload = {}
         markers = _scan(payload)
         rows = _blocked_rows(payload, blocked)
         if name in {"get_current_context", "preview_story_context"}:

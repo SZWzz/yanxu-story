@@ -121,6 +121,18 @@ def test_new_attribute_suggestions_are_bounded_definitions():
         bounded_suggestions("不是列表")  # type: ignore[arg-type]
 
 
+def test_new_attribute_preview_names_the_proposed_attribute(tmp_path):
+    store = material_store(tmp_path)
+    entity = _entity(store)
+    proposal = stage(
+        store, entity["id"], entity["revision_id"],
+        {"new_attribute_suggestions": [{"name": "出身", "kind": "text", "value": "渡口"}]},
+    )
+    field = preview_candidate(store, proposal["id"])["fields"][0]
+    assert field["label"] == "建议新增扩展属性「出身」"
+    assert field["after"] == "渡口"
+
+
 def test_new_attribute_suggestions_do_not_write_the_field_table(tmp_path):
     store = material_store(tmp_path)
     entity = _entity(store)

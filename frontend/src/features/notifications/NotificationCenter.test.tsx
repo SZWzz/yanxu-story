@@ -14,8 +14,8 @@ function item(overrides: Partial<NotificationItem> = {}): NotificationItem {
     id: 'ntf-1',
     project_id: 'alpha',
     kind: 'proposal_pending',
-    title: '正典提案等待审阅',
-    body: '有一份「fact」提案等待你确认。',
+    title: '设定提案等待审阅',
+    body: '查看「故事事实」提案，再决定是否采用。',
     tone: 'info',
     target: { section: 'version', tab: 'proposals', proposalId: 'proposal-1' },
     created_at: new Date().toISOString(),
@@ -53,16 +53,16 @@ describe('NotificationCenter', () => {
     expect(dialog.className).toContain('border-r');
     expect(dialog.parentElement?.className).toContain('justify-start');
     expect(within(dialog).getByText('1 条未读')).toBeTruthy();
-    expect(within(dialog).getByText('正典提案等待审阅')).toBeTruthy();
-    expect(within(dialog).getByText('有一份「fact」提案等待你确认。')).toBeTruthy();
+    expect(within(dialog).getByText('设定提案等待审阅')).toBeTruthy();
+    expect(within(dialog).getByText('查看「故事事实」提案，再决定是否采用。')).toBeTruthy();
 
-    fireEvent.click(within(dialog).getByText('正典提案等待审阅').closest('button')!);
+    fireEvent.click(within(dialog).getByText('设定提案等待审阅').closest('button')!);
     expect(props.onOpenNotification).toHaveBeenCalledWith(expect.objectContaining({ id: 'ntf-1' }));
 
-    fireEvent.click(within(dialog).getByRole('button', { name: '将“正典提案等待审阅”标为已读' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '将“设定提案等待审阅”标为已读' }));
     expect(props.onMarkRead).toHaveBeenCalledWith('ntf-1');
 
-    fireEvent.click(within(dialog).getByRole('button', { name: '移除通知“正典提案等待审阅”' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '移除通知“设定提案等待审阅”' }));
     expect(props.onDismiss).toHaveBeenCalledWith('ntf-1');
 
     fireEvent.click(within(dialog).getByRole('button', { name: '全部标为已读' }));
@@ -79,7 +79,7 @@ describe('NotificationCenter', () => {
     });
     const dialog = screen.getByRole('dialog', { name: '通知' });
     expect(within(dialog).getByText('没有未读通知')).toBeTruthy();
-    expect(within(dialog).queryByText('正典提案等待审阅')).toBeNull();
+    expect(within(dialog).queryByText('设定提案等待审阅')).toBeNull();
     fireEvent.click(within(dialog).getByRole('tab', { name: '全部' }));
     expect(props.onFilterChange).toHaveBeenCalledWith('all');
     expect((within(dialog).getByRole('button', { name: '全部标为已读' }) as HTMLButtonElement).disabled).toBe(true);

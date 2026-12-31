@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from backend.agent_service import AgentService
-from backend.agent_store import AgentStore
+from backend.agent_store import AgentConflict, AgentStore
 from backend.agent_tools import build_story_tool_registry
 from backend.story_state import StoryStateStore
 
@@ -310,6 +310,54 @@ def test_the_delegator_uses_the_real_root_balance_and_settles_the_grant(tmp_path
     assert settled == {
         "limit_amount": 5.0, "used": 1.0, "outstanding_reserved": 0.0, "available": 4.0,
     }
+
+
+@pytest.mark.parametrize(("limit", "local_limit"), [(8, 20), (20, 7)])
+def test_model_delegation_fits_live_balances_and_replays_without_another_grant(tmp_path, limit, local_limit):
+    story, journal, session, turn, entity, context, _ = _parent_fixture(tmp_path)
+    service = _service(tmp_path, story, context.notes_root, core_script(output_text="看过了"), agent_root_request_limit=limit)
+    root = turn["id"]
+    journal.ensure_root_budget(root, limit=local_limit)
+    ledger = _run(service._budget_ledger("alpha"))
+    _run(ledger.ensure_root(root_task_id=root, session_id=session["id"], limit=limit))
+    runner = service._child_delegator_for_run(
+        project_id="alpha", session_id=session["id"], store=journal, context=context,
+        registry=build_story_tool_registry(), settings={}, provider="", budget_ledger=ledger,
+    )
+    # A parent request with unknown usage still counts. The tighter available balance is now 7.
+    parent = _run(ledger.reserve(root_task_id=root, dispatch_identity="parent"))
+    _run(ledger.settle(parent.reservation_id, unknown=True))
+    request = {
+        "instruction": "整理", "material_refs": [entity["id"]], "model_action_id": "batch", "call_id": "second",
+    }
+    small = _run(runner.start({**request, "call_id": "first", "budget": 2}))
+    assert small["budget"]["reserved"] == 2
+    second = _run(runner.start(request))
+    assert second["status"] == "waiting", second
+    assert second["authorization"]["budget_amount"] == second["budget"]["reserved"] == 4
+    cid = second["child_run_id"]
+    assert journal.get_child_run(cid)["budget_requested"] == 48
+    assert _run(runner.start({**request, "call_id": "third"}))["code"] == "root_budget_exhausted"
+    replay = _run(runner.start(request))
+    assert replay["child_run_id"] == cid and replay["authorization"]["budget_amount"] == 4
+    with pytest.raises(AgentConflict, match="budget_requested"):
+        _run(runner.start({**request, "budget": 4}))
+    assert _run(ledger.balance(root_task_id=root, limit=limit))["reserved"] == 6
+    assert _balance(journal, root)["outstanding_reserved"] == 6
+
+    # Two requests are used, the rest return to the root. A new follow-up fits the same headroom.
+    reports = _run(service.run_pending_child_runs("alpha"))
+    assert _run(runner.start(request))["status"] == "succeeded", reports
+    balance = _run(ledger.balance(root_task_id=root, limit=limit))
+    assert (balance["used"], balance["unknown"], balance["reserved"]) == (2, 1, 0)
+    followup = {**request, "call_id": "followup", "child_run_id": cid}
+    continued = _run(runner.continue_from(followup))
+    assert continued["budget"]["reserved"] == 4
+    assert journal.get_child_run(continued["child_run_id"])["budget_requested"] == 24
+    assert _run(runner.continue_from(followup))["child_run_id"] == continued["child_run_id"]
+    assert _run(ledger.balance(root_task_id=root, limit=limit))["reserved"] == 4
+    assert _balance(journal, root)["outstanding_reserved"] == 4
+    _run(service._close_budget_ledgers())
 
 
 def test_a_retry_after_the_root_budget_is_spent_never_dispatches_a_model_request(tmp_path):

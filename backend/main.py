@@ -323,6 +323,8 @@ from .http.routers.story_settings import (
     list_story_model_settings_models,
     test_story_provider,
 )
+from .http.routers.plot_graphs import api_router as plot_graphs_api_router
+from .http.routers.plot_batches import api_router as plot_batches_api_router
 from .http.routers.blueprints import (
     api_router as blueprints_api_router,
 )
@@ -1580,6 +1582,8 @@ api_router.include_router(chapters_api_router)
 
 # 蓝图路由：与章节路由同层，但自带更窄的详情/目录预算（B04）。
 api_router.include_router(blueprints_api_router)
+api_router.include_router(plot_graphs_api_router)
+api_router.include_router(plot_batches_api_router)
 
 
 api_router.include_router(story_records_api_router)

@@ -45,15 +45,9 @@ const PAIRS: Pair[] = [
   },
   {
     what: '子任务读取全文',
-    file: 'features/agent/ChildRuns.tsx',
+    file: 'features/agent/ChildConversation.tsx',
     trigger: 'aria-controls={fullTextId}',
     target: 'id={fullTextId}',
-  },
-  {
-    what: '子任务列表',
-    file: 'features/agent/ChildRuns.tsx',
-    trigger: 'aria-controls={listId}',
-    target: 'id={listId}',
   },
   {
     what: '本章任务面板',

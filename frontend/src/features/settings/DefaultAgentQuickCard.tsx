@@ -20,9 +20,9 @@ import {
 import { GroupFrame } from './settingsShared';
 
 const AUTH_MODE_NOTES: Record<AuthorizationMode, string> = {
-  auto: '帮我批准：低风险读取与草稿操作自动执行，高风险操作仍询问确认。',
-  ask: '逐项询问：每次工具调用前都由你明确批准。',
-  full: '完全访问：允许新对话直接执行工具（请仅在信任的本地工作区使用）。',
+  auto: '助手可以按你的要求直接更新故事资料。改正文、删除资料等操作仍会先请你确认。',
+  ask: '助手每次修改内容前都会先请你确认。',
+  full: '助手可以直接改稿、删除内容或执行获准的命令。请先备份，只在信任的本地工作区使用。',
 };
 
 const AVATAR_COLOR_CLASSES: Record<AgentAvatarColor, string> = {
@@ -103,8 +103,8 @@ export function DefaultAgentQuickCard({
 
   return (
     <GroupFrame
-      title="默认主智能体（按项目独立）"
-      description="主智能体的完整身份、SOUL.md、模型覆盖、记忆与工具均在「智能体」工作区统一维护。"
+      title="本项目的主智能体"
+      description="在「智能体」中设置它的身份、写作要求、模型、记忆和可用工具。"
       notice={null}
       footer={onOpenAgents ? (
         <Button size="sm" variant="accent" onClick={onOpenAgents}>
@@ -113,7 +113,7 @@ export function DefaultAgentQuickCard({
       ) : null}
     >
       {loading ? (
-        <p className="text-meta text-ink-3">正在读取主智能体配置…</p>
+        <p className="text-meta text-ink-3">正在读取主智能体设置…</p>
       ) : (
         <div className="rounded-card border border-line bg-inset/40 p-4">
           <div className="flex flex-wrap items-center gap-3">
@@ -127,13 +127,13 @@ export function DefaultAgentQuickCard({
               {Array.from((agent?.name || '主').trim())[0] ?? '主'}
             </span>
             <div className="min-w-0 flex-1">
-              <p className="truncate text-ui font-semibold text-ink">{agent?.name || '主执笔 Agent'}</p>
+              <p className="truncate text-ui font-semibold text-ink">{agent?.name || '主笔助手'}</p>
               <p className="mt-1 flex flex-wrap items-center gap-2 text-meta text-ink-3">
                 <span>风格：{STYLE_LABELS[style]}</span>
                 <span>·</span>
                 <span>头像色：{AVATAR_COLOR_LABELS[color]}</span>
                 <span>·</span>
-                <span>SOUL.md：{soulLines.length} 行</span>
+                <span>写作要求：{soulLines.length} 行</span>
               </p>
             </div>
           </div>
@@ -143,7 +143,7 @@ export function DefaultAgentQuickCard({
               {soulLines.length > 3 ? `\n…（其余 ${soulLines.length - 3} 行请在智能体工作区查看）` : ''}
             </pre>
           ) : (
-            <p className="mt-3 text-meta text-ink-3">尚未编写 SOUL.md 指令。</p>
+            <p className="mt-3 text-meta text-ink-3">还没有为主智能体写下要求。</p>
           )}
         </div>
       )}
@@ -151,15 +151,16 @@ export function DefaultAgentQuickCard({
       <section aria-label="对话默认行为" className="mt-6 space-y-4 border-t border-line pt-5">
         <div>
           <h3 className="text-ui font-semibold text-ink">对话默认行为</h3>
-          <p className="text-meta text-ink-3">新建对话时自动套用以下默认智能体与授权模式，与侧栏「新建对话」菜单保持同步。</p>
+          <p className="text-meta text-ink-3">以下设置适用于本项目的新对话，也可以在侧栏「新建对话」中更改。</p>
         </div>
         <div className="flex flex-col gap-2">
           <span className="text-meta font-medium text-ink-2">新建对话默认授权模式</span>
           <SegmentedControl
             ariaLabel="新建对话默认授权模式"
+            className="h-auto! min-h-8 [&>button]:min-w-0 [&>button]:whitespace-normal [&>button]:leading-snug"
             options={['auto', 'ask', 'full'] as const}
             value={defaultAuthMode}
-            labels={{ auto: '帮我批准', ask: '逐项询问', full: '完全访问' }}
+            labels={{ auto: '帮我批准', ask: '请求批准', full: '完全访问权限' }}
             onChange={(mode: AuthorizationMode) => setDefaultAuthMode(mode)}
           />
           <p className="text-meta text-ink-3">{AUTH_MODE_NOTES[defaultAuthMode]}</p>
@@ -176,7 +177,7 @@ export function DefaultAgentQuickCard({
             }}
             className="h-9 rounded-control border border-line-strong bg-field px-2.5 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            <option value="">{agent?.name || '主执笔 Agent'}（默认主智能体）</option>
+            <option value="">{agent?.name || '主笔助手'}（默认主智能体）</option>
             {customAgents
               .filter((item) => item.agent_id !== 'default')
               .map((item) => (

@@ -17,7 +17,7 @@ export function ResumeWriting({ projectId, onOpenDocument, onOpenBlueprint, onSe
   const active = useDocumentsStore(state => state.openDocuments.find(document => document.documentId === state.activeDocumentId && document.projectId === projectId));
   const sessions = useAgentStore(state => state.sessions);
   const sessionsProjectId = useAgentStore(state => state.projectId);
-  const priority = { waiting: 0, unknown: 1, failed: 2, running: 3 };
+  const priority = { waiting: 0, unknown: 1, failed: 2, running: 3, queued: 3 };
   const task = sessionsProjectId === projectId ? [...sessions]
     .filter(row => row.project_id === projectId && !row.archived)
     .sort((a, b) => (a.attention ? priority[a.attention] : 4) - (b.attention ? priority[b.attention] : 4)
@@ -25,6 +25,7 @@ export function ResumeWriting({ projectId, onOpenDocument, onOpenBlueprint, onSe
   const taskHint = task?.attention === 'waiting' ? '任务待你处理'
     : task?.attention === 'unknown' ? '任务结果待核对'
     : task?.attention === 'failed' ? '任务需要重试'
+    : task?.attention === 'queued' ? '任务排队中'
     : task?.attention === 'running' ? '任务仍在进行' : '最近任务';
   const [retry, setRetry] = useState(0);
   const [recent, setRecent] = useState<Recent>({ projectId, phase: 'loading', chapter: null });

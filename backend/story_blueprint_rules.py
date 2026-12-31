@@ -58,8 +58,9 @@ STYLE_ANTI_AI_STRICTNESS = ("strict", "standard", "off")
 FORBIDDEN_PROPER_NOUNS_MAX = 128
 REPLACEMENT_HINTS_MAX = 128
 SCENE_BEATS_MAX = 16
-SCENE_BEAT_KINDS = ("opening", "conflict", "reveal", "hook")
+SCENE_BEAT_KINDS = ("opening", "conflict", "reveal", "hook", "scene")
 SCENE_BEAT_KIND_LABELS = {
+    "scene": "场景",
     "opening": "开篇切入",
     "conflict": "冲突交锋",
     "reveal": "信息投喂",
@@ -523,9 +524,10 @@ def normalize_scene_beats(raw: Any) -> list[dict[str, Any]]:
     for index, item in enumerate(_records(raw, "scene_beats", count_max=SCENE_BEATS_MAX)):
         if not isinstance(item, Mapping):
             raise BlueprintValidationError("field_invalid", f"scene_beats 第 {index + 1} 项形状不对。")
-        beat_kind = str(item.get("beat_kind") or "conflict").strip().lower()
-        if beat_kind not in SCENE_BEAT_KINDS:
-            raise BlueprintValidationError("field_invalid", f"scene_beats[{index}].beat_kind 不受支持。")
+        # Plot scenes allow the author to name a mood or leave the type open.
+        beat_kind = _text(item.get("beat_kind"), f"scene_beats[{index}].beat_kind", limit=4096).strip() or "scene"
+        if beat_kind.lower() in SCENE_BEAT_KINDS:
+            beat_kind = beat_kind.lower()
         active = item.get("active_entity_id")
         node_ref = item.get("thread_node_id")
         hook = str(item.get("hook_label") or "").strip()
@@ -533,13 +535,18 @@ def normalize_scene_beats(raw: Any) -> list[dict[str, Any]]:
             raise BlueprintValidationError("field_too_long", f"scene_beats[{index}].hook_label 最多 120 字。")
         beats.append({
             "id": _identifier(item.get("id"), f"scene_beats[{index}].id", limit=GOAL_ID_MAX),
-            "title": _text(item.get("title") or "", f"scene_beats[{index}].title", limit=160),
+            "title": _text(item.get("title") or "", f"scene_beats[{index}].title", limit=4096),
             "beat_kind": beat_kind,
             "active_entity_id": None if active in (None, "") else _identifier(active, f"scene_beats[{index}].active_entity_id"),
-            "subtext": _text(item.get("subtext") or "", f"scene_beats[{index}].subtext", limit=2000),
+            "subtext": _text(item.get("subtext") or "", f"scene_beats[{index}].subtext", limit=4096),
             "thread_node_id": None if node_ref in (None, "") else _identifier(node_ref, f"scene_beats[{index}].thread_node_id"),
             "hook_label": hook,
         })
+        # Empty additions must not change the fingerprint of an existing version.
+        for field in ("action", "outcome", "emotion"):
+            value = _text(item.get(field), f"scene_beats[{index}].{field}", limit=4096)
+            if value:
+                beats[-1][field] = value
     return beats
 
 
@@ -950,6 +957,8 @@ def chapter_blueprint_projection(
         "references": _tolerant(_references, "references"),
         "thread_plans": _tolerant(_thread_plans, "thread_plans"),
     }
+    if isinstance(blueprint.get("summary"), str):
+        content["summary"] = blueprint["summary"]
     if isinstance(blueprint.get("mentioned_entity_ids"), list):
         try:
             mentioned = [
@@ -1032,6 +1041,9 @@ def chapter_contract_patch(content: Mapping[str, Any]) -> dict[str, Any]:
                 f"章节摘要不能超过 500 字（当前 {len(summary)} 字）。",
             )
         patch["summary"] = summary
+        # Keep the planning summary in the planning block. The prose summary
+        # (contract.summary) has its own author approval and revision checks.
+        blueprint_block["summary"] = summary
     return patch
 
 

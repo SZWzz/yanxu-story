@@ -13,16 +13,17 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Protocol, Sequence
 
-from ..agent_tool_routing import ROUTING_PROFILES
+from ..agent_tool_routing import MAX_ROUTING_TEXT_CHARS, ROUTING_PROFILES
 
 __all__ = [
     "SemanticCalibration",
     "SemanticRouteOutcome",
     "SemanticIntentRetriever",
     "ToolSemanticRouter",
+    "bound_semantic_query",
 ]
 
-MAX_QUERY_CHARS = 8_193
+MAX_QUERY_CHARS = MAX_ROUTING_TEXT_CHARS
 MAX_HOT_TIMEOUT_MS = 250
 MAX_SEMANTIC_PROFILES = 3
 _VALID_PHASES = frozenset({"read", "propose", "generate", "apply"})
@@ -84,6 +85,17 @@ def _vector(value: Any, *, expected_dimension: int | None = None) -> tuple[float
     if not math.isfinite(norm) or norm <= 1e-12:
         raise ValueError("embedding has zero or invalid norm")
     return tuple(item / norm for item in normalized)
+
+
+def bound_semantic_query(value: Any) -> tuple[str, bool]:
+    text = str(value or "").strip()
+    if len(text) <= MAX_QUERY_CHARS:
+        return text, False
+    marker = "\n[中间内容已省略]\n"
+    available = MAX_QUERY_CHARS - len(marker)
+    head_size = available // 2
+    tail_size = available - head_size
+    return f"{text[:head_size]}{marker}{text[-tail_size:]}", True
 
 
 def _cancelled(token: Any) -> bool:
@@ -163,10 +175,8 @@ class ToolSemanticRouter:
             )
         if _cancelled(cancellation_token):
             raise asyncio.CancelledError
-        text = str(author_text or "")
-        if len(text) > MAX_QUERY_CHARS:
-            text = text[: MAX_QUERY_CHARS // 2] + "\n" + text[-MAX_QUERY_CHARS // 2 :]
-        if not text.strip():
+        text, _ = bound_semantic_query(author_text)
+        if not text:
             return SemanticRouteOutcome("invalid_input", backend_revision=revision, fallback_reason="empty_author_query")
         query_task = asyncio.create_task(
             self.retriever.encode(text, cancellation_token=cancellation_token)

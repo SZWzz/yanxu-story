@@ -63,9 +63,11 @@ function openDocument(path: string) {
 }
 
 function renderDock(actions?: {
+  onOpenChapterPlot?: (chapterId: string) => void;
+  onOpenChapterWorkflow?: (chapterId: string) => void;
   onOpenBlueprint?: (chapterId: string) => void;
   onDiscussChapter?: (chapterId: string, title: string) => void;
-  onReviewChapter?: (chapterId: string, savedRevisionId: string | null) => void;
+  onReviewChapter?: (chapterId: string, savedRevisionId: string | null, title: string) => void;
   showStartPage?: boolean;
 }) {
   render(
@@ -75,6 +77,8 @@ function renderDock(actions?: {
       onToggleMaximize={vi.fn()}
       onClose={vi.fn()}
       onOpenBlueprint={actions?.onOpenBlueprint}
+      onOpenChapterPlot={actions?.onOpenChapterPlot}
+      onOpenChapterWorkflow={actions?.onOpenChapterWorkflow}
       onDiscussChapter={actions?.onDiscussChapter}
       onReviewChapter={actions?.onReviewChapter}
       showStartPage={actions?.showStartPage}
@@ -116,7 +120,9 @@ describe('DocumentDock · 停靠与文稿开始页', () => {
     // 没有停靠宿主时，只剩落回中栏的两个故事入口。
     expect(within(within(guide).getByRole('navigation', { name: '在右侧打开' })).getAllByRole('button')).toHaveLength(2);
 
-    fireEvent.click(within(guide).getByRole('button', { name: /搜索与跳转/ }));
+    const searchButton = within(guide).getByRole('button', { name: '搜索与跳转' });
+    expect(searchButton.getAttribute('aria-keyshortcuts')).toBe('Meta+K Control+K');
+    fireEvent.click(searchButton);
     expect(search).toHaveBeenCalledOnce();
     fireEvent.click(within(guide).getByRole('button', { name: /故事资料/ }));
     expect(story).toHaveBeenLastCalledWith('entities');
@@ -127,13 +133,35 @@ describe('DocumentDock · 停靠与文稿开始页', () => {
     expect(useDocumentsStore.getState().openDocuments).toHaveLength(0);
   });
 
+  it('names the current manuscript on the start page and returns to its open draft', async () => {
+    openDocument('章节/1.md');
+    const openWorkspace = vi.fn();
+    render(<DocumentDock projectId="alpha" maximized={false} showStartPage onToggleMaximize={vi.fn()} onClose={vi.fn()} onOpenBlueprint={vi.fn()} onOpenDocumentsWorkspace={openWorkspace} />);
+    const entry = within(screen.getByRole('region', { name: '开始' })).getByRole('button', { name: '文稿' });
+    expect(await within(entry).findByText('章节 ch-1')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '继续写作' })).toBeTruthy();
+    expect(entry.getAttribute('title')).toContain('章节/1.md');
+    fireEvent.click(entry);
+    expect(openWorkspace).toHaveBeenCalledOnce();
+    expect(useDocumentsStore.getState().activeDocumentId).toBe('doc:章节/1.md');
+  });
+
+  it('uses the actual dock side and describes each destination to keyboard and screen reader users', () => {
+    render(<DocumentDock projectId="alpha" maximized={false} dockSide="left" showStartPage onToggleMaximize={vi.fn()} onClose={vi.fn()} onOpenDockSection={vi.fn()} />);
+    const hub = screen.getByRole('navigation', { name: '在左侧打开' });
+    expect(within(hub).getByRole('button', { name: '剧情图', description: /场景/ })).toBeTruthy();
+    expect(hub.textContent).not.toContain('对话留在中栏');
+  });
+
   it('docks every hub entry into the right column when a dock host is present', () => {
     const dock = vi.fn();
     const story = vi.fn();
     useTreeStore.setState({ projectId: 'alpha', tree: { root: [], orphaned: [] }, status: 'ready', selectedPath: null });
     render(<DocumentDock projectId="alpha" maximized={false} showStartPage onToggleMaximize={vi.fn()} onClose={vi.fn()} onOpenStoryTarget={story} onOpenDockSection={dock} />);
     const hub = within(screen.getByRole('region', { name: '开始' })).getByRole('navigation', { name: '在右侧打开' });
-    expect(within(hub).getAllByRole('button')).toHaveLength(7);
+    expect(within(hub).getAllByRole('button')).toHaveLength(8);
+    fireEvent.click(within(hub).getByRole('button', { name: '剧情图' }));
+    expect(dock).toHaveBeenLastCalledWith('plot', undefined);
     fireEvent.click(within(hub).getByRole('button', { name: '故事线' }));
     expect(dock).toHaveBeenLastCalledWith('story', 'threads');
     fireEvent.click(within(hub).getByRole('button', { name: '图谱' }));
@@ -264,6 +292,7 @@ describe('DocumentDock · 就近跳转（B13）', () => {
     renderDock({ showStartPage: true });
     await screen.findByRole('heading', { name: '从这里开始写作' });
     expect(screen.queryByRole('button', { name: '私有手记.md' })).toBeNull();
+    expect(screen.getByRole('region', { name: '开始' }).textContent).not.toContain('私有手记');
     expect(useDocumentsStore.getState().openDocuments[0].draft).toBe('其他项目未保存的文字');
   });
 
@@ -320,6 +349,31 @@ describe('DocumentDock · 就近跳转（B13）', () => {
     expect(onOpenBlueprint).toHaveBeenCalledWith('ch-1');
   });
 
+  it('从文稿菜单打开当前正文的剧情图，保留未保存的改动', async () => {
+    const onOpenChapterPlot = vi.fn();
+    openDocument('章节/1.md');
+    useDocumentsStore.getState().updateDraft('doc:章节/1.md', '未保存的正文');
+    renderDock({ onOpenChapterPlot });
+    const trigger = await screen.findByRole('button', { name: '文稿更多选项' });
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole('button', { name: '打开本章剧情图' }));
+    expect(trigger.closest('details')!.open).toBe(false);
+    expect(onOpenChapterPlot).toHaveBeenCalledWith('ch-1');
+    expect(useDocumentsStore.getState().openDocuments[0].draft).toBe('未保存的正文');
+  });
+
+  it('routes drafting and review from the active manuscript without writing it', async () => {
+    const onOpenChapterWorkflow = vi.fn();
+    openDocument('章节/1.md');
+    renderDock({ onOpenChapterWorkflow });
+    const trigger = await screen.findByRole('button', { name: '文稿更多选项' });
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole('button', { name: '起草与审稿' }));
+    expect(trigger.closest('details')!.open).toBe(false);
+    expect(onOpenChapterWorkflow).toHaveBeenCalledWith('ch-1');
+    expect(useDocumentsStore.getState().openDocuments[0].draft).toBe('正文');
+  });
+
   it('offers no chapter action for a document no chapter claims', async () => {
     openDocument('设定/随笔.md');
     renderDock({ onOpenBlueprint: vi.fn() });
@@ -349,7 +403,7 @@ describe('DocumentDock · 就近跳转（B13）', () => {
     const review = screen.getByRole('button', { name: /审阅已保存正文/ });
     expect(review.getAttribute('aria-label')).toContain('rev-ch-1');
     fireEvent.click(review);
-    expect(onReviewChapter).toHaveBeenCalledWith('ch-1', 'rev-ch-1');
+    expect(onReviewChapter).toHaveBeenCalledWith('ch-1', 'rev-ch-1', '章节 ch-1');
   });
 
   it('says the review reads the saved version when there are unsaved changes on screen', async () => {
@@ -448,6 +502,27 @@ describe('DocumentDock · 草稿树覆盖层判据', () => {
     };
     return () => { HTMLElement.prototype.getBoundingClientRect = original; };
   }
+
+  it('查看协作助手时隐藏的草稿树不会拦截 Escape', () => {
+    setWindowWidth(800);
+    const restore = stubDockWidth(500);
+    try {
+      render(
+        <DocumentDock
+          projectId="alpha"
+          maximized={false}
+          onToggleMaximize={vi.fn()}
+          onClose={vi.fn()}
+          dockView="child"
+          showDocumentsContent={false}
+        />,
+      );
+      expect(screen.queryByTestId('dock-tree')).toBeNull();
+      expect(fireEvent.keyDown(document, { key: 'Escape' })).toBe(true);
+    } finally {
+      restore();
+    }
+  });
 
   it('1440 窗口下文稿栏 676px 仍然并排，不压正文', async () => {
     setWindowWidth(1440);
@@ -797,7 +872,7 @@ describe('专注写作与入口层级', () => {
     });
     renderDock();
     expect(await screen.findByRole('alert')).toBeTruthy();
-    expect(screen.getByText(/超过 2MB/)).toBeTruthy();
+    expect(screen.getByText(/超过 2 MB/)).toBeTruthy();
     const saveButton = screen.getByRole('button', { name: '保存' });
     expect(saveButton.hasAttribute('disabled') || saveButton.getAttribute('aria-disabled') === 'true').toBe(true);
   });
@@ -985,5 +1060,145 @@ describe('DocumentDock · Wave 2A regressions', () => {
     fireEvent.click(screen.getByTestId('bubble-rewrite-selection'));
     expect(useQuotedPassagesStore.getState().passages).toHaveLength(1);
     expect(useQuotedPassagesStore.getState().pendingWorkflow).toBe('rewrite_selection');
+  });
+});
+
+describe('文稿标签管理', () => {
+  beforeEach(() => localStorage.clear());
+  const tabs = () => within(screen.getByRole('tablist', { name: '已打开文档' }));
+  const tab = (file: string) => tabs().getByRole('tab', { name: file + '（' + file + '.md）' });
+  const item = (name: string) => screen.getByRole('menuitem', { name });
+
+  it('pins, reorders and restores dormant tabs without saving prose or mixing workspaces', () => {
+    openDocument('一.md');
+    openDocument('二.md');
+    const dock = (root: string, projectId = 'alpha') => <DocumentDock workspaceRoot={root} projectId={projectId} maximized={false} onToggleMaximize={vi.fn()} onClose={vi.fn()} />;
+    const view = render(dock('root'));
+    fireEvent.contextMenu(tab('二'));
+    fireEvent.click(item('固定标签'));
+    expect(tabs().getAllByRole('tab')[0].textContent).toBe('二');
+    expect(tabs().queryByRole('button', { name: '关闭 二.md' })).toBeNull();
+    fireEvent.contextMenu(tab('一'));
+    fireEvent.click(item('向左移动'));
+    expect(tabs().getAllByRole('tab').map(node => node.textContent)).toEqual(['二', '一', '文稿']);
+    view.unmount();
+    useDocumentsStore.getState().reset();
+    expect(JSON.stringify(localStorage)).not.toContain('正文');
+    const next = render(dock('root'));
+    expect(tabs().getAllByRole('tab').map(node => node.textContent)).toEqual(['二', '一', '文稿']);
+    expect(useDocumentsStore.getState().openDocuments).toHaveLength(0);
+    next.unmount();
+    const other = render(dock('other'));
+    expect(tabs().getAllByRole('tab')).toHaveLength(1);
+    other.unmount();
+    render(dock('root', 'beta'));
+    expect(tabs().getAllByRole('tab')).toHaveLength(1);
+  });
+
+  it('moves through history without replacing a draft, preserves unsaved and pinned tabs on close others', () => {
+    openDocument('一.md');
+    openDocument('二.md');
+    openDocument('三.md');
+    openDocument('四.md');
+    useDocumentsStore.getState().updateDraft('doc:一.md', '待定的结尾');
+    renderDock();
+    fireEvent.click(tab('二'));
+    fireEvent.click(screen.getByRole('button', { name: '后退' }));
+    expect(tab('四').getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: '前进' }));
+    expect(tab('二').getAttribute('aria-selected')).toBe('true');
+    fireEvent.contextMenu(tab('三'));
+    fireEvent.click(item('固定标签'));
+    fireEvent.contextMenu(tab('二'));
+    fireEvent.click(item('关闭其他标签'));
+    expect(useDocumentsStore.getState().openDocuments.map(doc => doc.path)).toEqual(['一.md','二.md','三.md']);
+    expect(useDocumentsStore.getDraft('doc:一.md')?.draft).toBe('待定的结尾');
+    fireEvent.click(screen.getByRole('button', { name: '打开新标签' }));
+    expect(item('重新打开关闭的标签').getAttribute('disabled')).toBeNull();
+    fireEvent.keyDown(item('重新打开关闭的标签'), { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+});
+
+describe('文稿和本章联动', () => {
+  it('opens 本章 directly from a chapter without switching the active manuscript', async () => {
+    const open = vi.fn();
+    openDocument('章节/1.md');
+    render(<DocumentDock projectId="alpha" maximized={false} onOpenSection={open} onToggleMaximize={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: '本章资料' }));
+    expect(open).toHaveBeenCalledWith('context');
+    expect(useDocumentsStore.getState().activeDocumentId).toBe('doc:章节/1.md');
+  });
+
+  it('keeps the close confirmation available on 开始 when a background tab is dirty', async () => {
+    openDocument('雨夜.md');
+    useDocumentsStore.getState().updateDraft('doc:雨夜.md', '还没保存');
+    renderDock({ showStartPage: true });
+    fireEvent.click(screen.getByRole('button', { name: '关闭 雨夜.md' }));
+    fireEvent.click(await screen.findByRole('button', { name: '取消' }));
+    expect(useDocumentsStore.getDraft('doc:雨夜.md')?.draft).toBe('还没保存');
+    expect(screen.getByRole('tab', { name: '开始' }).getAttribute('aria-selected')).toBe('true');
+  });
+});
+
+describe('文稿标签的恢复和关闭', () => {
+  it('brings unresolved local recovery back to the author even on a single tab close', async () => {
+    openDocument('待核对.md');
+    useDocumentsStore.getState().proposeRecovery('doc:待核对.md', '断电前的文字', '2026-11-23T08:07:00Z');
+    openDocument('其他.md');
+    const select = vi.fn();
+    render(<DocumentDock projectId="alpha" showStartPage onSelectDockView={select} maximized={false} onToggleMaximize={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '关闭 待核对.md' }));
+    expect(useDocumentsStore.getState().recoveryPrompt?.draft).toBe('断电前的文字');
+    expect(useDocumentsStore.getState().activeDocumentId).toBe('doc:待核对.md');
+    expect(select).toHaveBeenCalledWith('documents');
+  });
+
+  it('does not close a clean tab still waiting for a save receipt', () => {
+    openDocument('回执.md');
+    useDocumentsStore.getState().setSaveState('doc:回执.md', { phase: 'unknown' });
+    renderDock();
+    fireEvent.click(screen.getByRole('button', { name: '关闭 回执.md' }));
+    expect(useDocumentsStore.getState().saveStates['doc:回执.md']?.phase).toBe('unknown');
+  });
+
+  it('keeps a pinned tab when directory refresh fails, without treating it as deleted', async () => {
+    const { dockStorageKey, writeDockMemory } = await import('./dockMemory');
+    const storage = dockStorageKey('offline', 'alpha');
+    writeDockMemory(storage, { active: 'file:夜航.md', open: ['file:夜航.md'], pinned: ['file:夜航.md'], closed: [], recent: [] });
+    const load = vi.spyOn(useTreeStore.getState(), 'load').mockImplementation(async () => {
+      useTreeStore.setState({ projectId: 'alpha', status: 'failed' });
+    });
+    try {
+      render(<DocumentDock projectId="alpha" workspaceRoot="offline" maximized={false} onToggleMaximize={vi.fn()} onClose={vi.fn()} />);
+      await waitFor(() => expect(load).toHaveBeenCalled());
+      expect(screen.getByRole('tab', { name: '夜航（夜航.md）' }).getAttribute('aria-description')).toBe('已固定');
+      expect(screen.queryByText(/项目里找不到/)).toBeNull();
+    } finally {
+      load.mockRestore();
+      localStorage.removeItem(storage);
+    }
+  });
+
+  it('restores just the active tab by path and respects explicit navigation', async () => {
+    const { dockStorageKey, writeDockMemory } = await import('./dockMemory');
+    const storage = dockStorageKey('active', 'alpha');
+    const seed = () => writeDockMemory(storage, { active:'file:夜航.md', open: ['file:雾港.md', 'file:夜航.md'], pinned: [], closed: [], recent: [] });
+    const dock = <DocumentDock projectId="alpha" workspaceRoot="active" maximized={false} onToggleMaximize={vi.fn()} onClose={vi.fn()} />;
+    const requested = vi.spyOn(useDocumentsStore.getState(), 'requestOpenPath');
+    try {
+      seed();
+      const first = render(dock);
+      await waitFor(() => expect(requested.mock.calls.map(args => args[0])).toEqual(['夜航.md']));
+      first.unmount();
+      requested.mockClear();
+      seed();
+      useDocumentsStore.getState().requestOpenPath('刚点的.md');
+      render(dock);
+      expect(requested.mock.calls.map(args => args[0])).toEqual(['刚点的.md']);
+    } finally {
+      requested.mockRestore();
+      localStorage.removeItem(storage);
+    }
   });
 });

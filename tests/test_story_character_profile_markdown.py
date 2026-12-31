@@ -34,6 +34,23 @@ def test_character_profile_markdown_mapping_uses_author_field_names():
     assert format_character_profile_lines({}) == []
 
 
+def test_invalid_profile_must_not_create_or_change_the_parent_character(tmp_path):
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    person = store.create_entity(kind="character", name="原名", summary="原简介")
+    sync_story_record(notes, store, "entity", person)
+    path = notes / "人物.md"
+    invalid = "- 性别：" + "字" * 81
+    content = path.read_text(encoding="utf-8").replace("- 简介：原简介", f"- 简介：改写\n{invalid}")
+    path.write_text(content + f"\n### 新人物\n- 类型：人物\n{invalid}\n", encoding="utf-8")
+    before = store.list_entities(status=None)
+    result = sync_story_rule_documents(notes, store)
+    assert any("gender" in message for message in result["errors"])
+    assert result["applied_entries"]["entities"] == []
+    assert store.list_entities(status=None) == before
+
+
 def test_character_profile_markdown_import_and_gui_sync_round_trip(tmp_path):
     store = StoryStateStore(tmp_path / "vault", project_id="alpha")
     person = store.create_entity(kind="character", name="示例人物", summary="总体简介")

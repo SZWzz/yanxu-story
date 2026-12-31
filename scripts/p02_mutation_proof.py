@@ -77,6 +77,9 @@ AGENT_TOOL_SCOPE_FILTERS = REPO / "backend/agent_tool_scope_filters.py"
 RUNTIME_TOOLS = REPO / "backend/agent_runtime/tools.py"
 RUNTIME_EXTENSIONS = REPO / "backend/agent_runtime/extensions.py"
 AGENT_STORE = REPO / "backend/agent_store.py"
+AGENT_STORE_ATTEMPTS = REPO / "backend/agent_store_attempts.py"
+AGENT_STORE_INTERACTIONS = REPO / "backend/agent_store_interactions.py"
+AGENT_STORE_SETTLEMENT = REPO / "backend/agent_store_settlement.py"
 AGENT_STORE_SCHEMA = REPO / "backend/agent_store_schema.py"  # DDL 拆分后的家
 RUNTIME_CHECKPOINT = REPO / "backend/agent_runtime/checkpoint.py"
 STORY_BACKUP = REPO / "backend/story_backup.py"
@@ -102,6 +105,11 @@ RUNTIME_HARNESS_RUNTIME = REPO / "backend/agent_runtime/harness_runtime.py"
 RUNTIME_ARTIFACT_READ = REPO / "backend/agent_runtime/artifact_read_tool.py"
 UPGRADE_MODULE = REPO / "backend/upgrade.py"
 AGENT_SERVICE = REPO / "backend/agent_service.py"
+AGENT_SERVICE_PREPARATION = REPO / "backend/agent_service_preparation.py"
+AGENT_SERVICE_PROJECTION = REPO / "backend/agent_service_projection.py"
+AGENT_SERVICE_RESUME = REPO / "backend/agent_service_resume.py"
+AGENT_SERVICE_SETTLEMENT = REPO / "backend/agent_service_settlement.py"
+AGENT_SERVICE_STREAMING = REPO / "backend/agent_service_streaming.py"
 AI = REPO / "backend/ai.py"  # provider 配置那把尺子的家
 MODEL_SETTINGS = REPO / "backend/model_settings.py"  # provider 配置那把尺子（ai.py 拆分后的家）
 PROVIDER_OPENAI = REPO / "backend/provider_openai.py"  # OpenAI 兼容客户端（ai.py 拆分后的家）
@@ -762,15 +770,15 @@ MUTATIONS = [
     (
         "P1 工具集从 wire dicts 推导（转成 wire 之后声明已不在参数里）",
         PROVIDER,
-        "            for declaration in get_current_tools(transcript)",
-        "            for declaration in get_current_tools(messages)",
+        "        projection = projection or project_tools(get_current_tools(transcript))",
+        "        projection = projection or project_tools(get_current_tools(_to_wire_messages(transcript)))",
         "tests/agent_runtime/test_provider_openai_compat.py::test_tools_are_taken_from_the_transcript_not_from_a_second_source",
     ),
     (
         "P2 请求不再声明 stream",
         PROVIDER,
-        '            payload = {"model": model_id, "messages": messages, "stream": True}',
-        '            payload = {"model": model_id, "messages": messages}',
+        '            payload = {"model": model_id, "messages": _to_wire_messages(transcript), "stream": True}',
+        '            payload = {"model": model_id, "messages": _to_wire_messages(transcript)}',
         "tests/agent_runtime/test_provider_openai_compat.py::test_payload_carries_the_transcript_in_wire_shape",
     ),
     (
@@ -962,35 +970,35 @@ MUTATIONS = [
     ),
     (
         "S2 已交接的 attempt 又被当成可冲突的取消对象（批准后点取消 → 409）",
-        AGENT_STORE,
+        AGENT_STORE_ATTEMPTS,
         "            if status in HANDED_OFF_ATTEMPT_STATUSES:",
         "            if status in HANDED_OFF_ATTEMPT_STATUSES and False:",
         "tests/test_agent_p08_identity.py::test_canceling_a_handed_off_attempt_is_an_idempotent_no_op",
     ),
     (
         "S3 迁移表不参与落笔判定（回到「SQL 与表两份真相」）",
-        AGENT_STORE,
+        AGENT_STORE_SETTLEMENT,
         "            assert_attempt_transition(str(attempt[\"status\"]), \"succeeded\")",
         "            pass",
         "tests/test_agent_p08_identity.py::test_the_table_decides_whether_a_run_may_finalize",
     ),
     (
         "S4 交接处的表检查被摘掉（表又变成只有两处写路径在查）",
-        AGENT_STORE,
+        AGENT_STORE_INTERACTIONS,
         "            assert_attempt_transition(previous_status, \"resolved\")",
         "            pass",
         "tests/test_agent_p08_identity.py::test_the_transition_table_is_consulted_not_decoration",
     ),
     (
         "S5 表只查不拒（非法迁移照样落笔）",
-        AGENT_STORE,
+        AGENT_STORE_ATTEMPTS,
         "    if next_status in ALLOWED_ATTEMPT_TRANSITIONS[current]:",
         "    if True:",
         "tests/test_agent_p08_identity.py::test_the_transition_table_is_consulted_not_decoration",
     ),
     (
         "S6 `resolved` 又回到没声明的状态词",
-        AGENT_STORE,
+        AGENT_STORE_ATTEMPTS,
         "HANDED_OFF_ATTEMPT_STATUSES = {\"resolved\"}",
         "HANDED_OFF_ATTEMPT_STATUSES = set()",
         "tests/test_agent_p08_identity.py::test_every_status_the_writer_produces_is_declared",
@@ -998,7 +1006,7 @@ MUTATIONS = [
     (
         "C1 恢复只信快照，不信 journal 的 applied（第二次恢复会重跑）",
         RESUME_MESSAGES,
-        '        if operation_status == "applied" or (\n            operation_status == "reconciled" and reconciled_as == "applied"\n        ):',
+        '        if effect == "applied":',
         '        if False:  # C1 只信快照：journal 说 applied 也不算已完成',
         "tests/test_agent_p08_checkpoint.py::test_resuming_the_same_pause_twice_writes_once",
     ),
@@ -1032,7 +1040,7 @@ MUTATIONS = [
     ),
     (
         "C6 checkpoint 不在暂停那个事务里落（半条暂停）",
-        AGENT_STORE,
+        AGENT_STORE_INTERACTIONS,
         '                        created_at=now,\n                    )\n                )\n            if checkpoint is not None:\n',
         '                        created_at=now,\n                    )\n                )\n            if False:  # C6：checkpoint 不在暂停那个事务里落\n',
         "tests/test_agent_p08_checkpoint.py::test_checkpoint_round_trips_with_its_version_and_engine",
@@ -1191,28 +1199,28 @@ MUTATIONS = [
     # 读侧 traceback 分别给出「通用 agent_failed」与「批准了却收尾成功」。
     (
         "H11 批准了却没有 checkpoint 的那一批不再拦（作者看到成功，批准的那一笔没执行）",
-        AGENT_SERVICE,
+        AGENT_SERVICE_PREPARATION,
         "        self._require_approved_batch_is_resumable(store, turn_id, interactions)\n",
         "",
         "tests/agent_runtime/test_core_service_flow.py::test_an_approved_card_left_without_its_checkpoint_refuses_to_finish_as_success",
     ),
     (
         "H14 旧库挂起批次不再补出恢复事实（批准要么被拒、要么被当成重开一跑）",
-        AGENT_SERVICE,
+        AGENT_SERVICE_PREPARATION,
         "        self._materialize_legacy_checkpoint(store, session_id, turn_id, attempt, turn)\n",
         "",
         "tests/agent_runtime/test_core_service_flow.py::test_a_legacy_suspended_approval_executes_when_the_author_answers",
     ),
     (
         "H15 补写 checkpoint 不再限回合归属（别回合的批准被接到这一回合的执行上）",
-        AGENT_SERVICE,
+        AGENT_SERVICE_RESUME,
         '                if isinstance(item, Mapping) and str(item.get("turn_id") or "") == turn_id]',
         '                if isinstance(item, Mapping)]',
         "tests/agent_runtime/test_core_service_flow.py::test_a_legacy_batch_from_another_turn_is_never_worn_as_this_turns_authority",
     ),
     (
         "H12 attempt/turn 级历史不再校验形状（旧 wire JSON 直接递给 core，抛无名的 ValueError）",
-        AGENT_SERVICE,
+        AGENT_SERVICE_RESUME,
         "        try:\n            core_history_objects(raw)\n        except MigrationBlocked as blocked:",
         "        try:\n            pass\n        except MigrationBlocked as blocked:",
         "tests/agent_runtime/test_core_service_flow.py::test_a_stored_legacy_wire_history_is_not_handed_to_core_as_neutral_history",
@@ -1579,21 +1587,21 @@ MUTATIONS = [
     ),
     (
         "Q1 派单前不绑定引擎（失败那一回合还能被换引擎重跑）",
-        AGENT_SERVICE,
+        AGENT_SERVICE_RESUME,
         "                store.bind_session_engine(session_id, engine=decision.bind)",
         "                pass",
         "tests/agent_runtime/test_core_service_flow.py::test_a_new_session_is_bound_to_the_python_core_and_stays_there",
     ),
     (
         "Q2 读不动的 envelope 被放过去（换个引擎绕开阻塞）",
-        AGENT_SERVICE,
+        AGENT_SERVICE_RESUME,
         "        if decision.action == \"blocked\":",
         "        if False:",
         "tests/agent_runtime/test_core_service_flow.py::test_a_session_with_an_unreadable_envelope_is_blocked_not_rehosted",
     ),
     (
         "Q3 续跑门永远不认账（批准之后那一笔永远不落）",
-        AGENT_SERVICE,
+        AGENT_SERVICE_RESUME,
         "        return all(item.tool_call_id in resolved for item in checkpoint.pending_interactions)",
         "        return False",
         "tests/agent_runtime/test_core_service_flow.py::test_a_core_approval_round_trip_writes_once_and_resumes_on_the_same_engine",
@@ -1627,8 +1635,8 @@ MUTATIONS = [
     ),
     (
         "Q7 服务忘了把旧 harness 的指令递给 core（悄悄换上两句话默认）",
-        AGENT_SERVICE,
-        "            instructions_for=effective_instructions_for,",
+        AGENT_SERVICE_PREPARATION,
+        "            instructions_for=endpoint.instructions,",
         "            # 变异：服务不把指令实现递给 core，于是换上两句话默认",
         "tests/agent_runtime/test_core_service_flow.py::test_the_core_run_does_not_ship_the_two_sentence_default_instructions",
     ),
@@ -1648,14 +1656,14 @@ MUTATIONS = [
     ),
     (
         "U2 会话列不作为历史来源（第二次提问看不见第一次的回答）",
-        AGENT_SERVICE,
+        AGENT_SERVICE_RESUME,
         "                payload = self._readable_history(store, session_id, column, \"会话列里的历史\")",
         "                payload = []",
         "tests/test_agent_rebuild.py::test_service_carries_successful_session_history_into_the_next_turn",
     ),
     (
         "U3 把上一回合落库的那条 system 带进新回合（授权模式改了指令还是旧的）",
-        AGENT_SERVICE,
+        AGENT_SERVICE_RESUME,
         "        return [item for item in payload if role_of(item) != \"system\"]",
         "        return list(payload)",
         "tests/test_agent_rebuild.py::test_service_carries_successful_session_history_into_the_next_turn",
@@ -1670,41 +1678,41 @@ MUTATIONS = [
     (
         "U5 配置不全也把请求发出去",
         MODEL_SETTINGS,
-        "    if not base_url or not model or (not api_key and provider != \"local-openai\"):\n        raise ProviderUnavailable(\"Agent 模型服务未配置完整\")",
-        "    if False:\n        raise ProviderUnavailable(\"Agent 模型服务未配置完整\")",
+        "    if not base_url or not model or (not api_key and provider != \"local-openai\"):\n        raise ProviderUnavailable(\"模型服务设置不完整，请检查服务地址、模型名称和所需的 API 密钥。\")",
+        "    if False:\n        raise ProviderUnavailable(\"模型服务设置不完整，请检查服务地址、模型名称和所需的 API 密钥。\")",
         "tests/test_agent_stub_provider.py::test_an_incomplete_provider_configuration_is_refused_without_inventing_an_answer",
     ),
     (
         "U6 没有正文的 core 回合被记成成功（空白完成回合）",
-        AGENT_SERVICE,
+        AGENT_SERVICE_SETTLEMENT,
         "        if not final_text.strip():",
         "        if False:",
         "tests/test_agent_rebuild.py::test_a_core_run_with_no_final_text_is_not_marked_succeeded",
     ),
     (
         "V1 引擎说「被作者停下」不当取消处理",
-        AGENT_SERVICE,
+        AGENT_SERVICE_STREAMING,
         "        if result.status == \"canceled\":\n            raise CoreRunCanceled()",
         "        if result.status == \"canceled\":\n            raise CoreRunFailed(\"agent_failed\", \"作者停止被当成失败\")",
         "tests/agent_runtime/test_core_service_flow.py::test_an_author_stop_on_a_core_turn_lands_as_canceled_once",
     ),
     (
         "V2 引擎报的失败码被丢掉（provider 故障落成模型说胡话）",
-        AGENT_SERVICE,
+        AGENT_SERVICE_STREAMING,
         "        if result.status == \"failed\":",
         "        if False:",
         "tests/agent_runtime/test_core_service_flow.py::test_a_core_failure_does_not_retry_on_the_old_engine",
     ),
     (
         "V3 投影器与 finalize 各写一条终态事件（时间线上两个结局）",
-        AGENT_SERVICE,
+        AGENT_SERVICE_STREAMING,
         "        if event.type in {\"run_failed\", \"run_canceled\"}:",
         "        if False:",
         "tests/agent_runtime/test_core_service_flow.py::test_a_core_failure_does_not_retry_on_the_old_engine",
     ),
     (
         "V4 失败码映射被摘掉，CoreRunFailed 落到 agent_failed",
-        AGENT_SERVICE,
+        AGENT_SERVICE_SETTLEMENT,
         "        if isinstance(exc, CoreRunFailed):",
         "        if False:",
         "tests/agent_runtime/test_core_service_flow.py::test_a_core_failure_does_not_retry_on_the_old_engine",
@@ -1718,8 +1726,8 @@ MUTATIONS = [
     ),
     (
         "X2 取消之后的批准不再被「这一回合没在等作者」挡住",
-        AGENT_SERVICE,
-        "        if turn[\"status\"] != \"waiting_user\" or not pending:",
+        AGENT_SERVICE_RESUME,
+        "        if turn[\"status\"] != \"waiting_user\" or not pending or targets_another_batch:",
         "        if False:",
         "tests/agent_runtime/test_core_service_flow.py::test_cancelling_a_suspended_core_batch_leaves_nothing_to_approve",
     ),
@@ -1733,8 +1741,8 @@ MUTATIONS = [
     (
         "Y3 耗时锚点搬到工具投影之后（两引擎的 duration_ms 不再可比）",
         RUNTIME_RUNNER,
-        '        projector = self.projector_factory()\n        author_prompt = prompt or ""\n        routing_prompt = _routing_prompt_for_confirmation(\n            _routing_prompt_for_retry(author_prompt, message_history),\n            message_history,\n            author_prompt=author_prompt,\n        )\n        history_evidence = (\n            ("current_author", "author_history_derived")\n            if author_prompt and routing_prompt != author_prompt\n            else ("current_author",) if author_prompt\n            else ("author_history_derived",) if routing_prompt\n            else ()\n        )\n        context, tools, exposure = await self._prepare_exposure(\n            context,\n            routing_prompt,\n            cancellation_token=cancellation_token,\n            history_evidence=history_evidence,',
-        '        author_prompt = prompt or ""\n        routing_prompt = _routing_prompt_for_confirmation(\n            _routing_prompt_for_retry(author_prompt, message_history),\n            message_history,\n            author_prompt=author_prompt,\n        )\n        history_evidence = (\n            ("current_author", "author_history_derived")\n            if author_prompt and routing_prompt != author_prompt\n            else ("current_author",) if author_prompt\n            else ("author_history_derived",) if routing_prompt\n            else ()\n        )\n        context, tools, exposure = await self._prepare_exposure(\n            context,\n            routing_prompt,\n            cancellation_token=cancellation_token,\n            history_evidence=history_evidence,\n        projector = self.projector_factory()  # Y3：耗时锚点挪到工具投影之后',
+        '        projector = self.projector_factory()\n        author_prompt = prompt or ""\n        routing_prompt = _routing_prompt_for_retry(author_prompt, message_history)\n        history_evidence = (\n            ("current_author", "author_history_derived")\n            if author_prompt and routing_prompt != author_prompt\n            else ("current_author",) if author_prompt\n            else ("author_history_derived",) if routing_prompt\n            else ()\n        )\n        context, tools, exposure = await self._prepare_exposure(\n            context,\n            routing_prompt,\n            cancellation_token=cancellation_token,\n            history_evidence=history_evidence,',
+        '        author_prompt = prompt or ""\n        routing_prompt = _routing_prompt_for_retry(author_prompt, message_history)\n        history_evidence = (\n            ("current_author", "author_history_derived")\n            if author_prompt and routing_prompt != author_prompt\n            else ("current_author",) if author_prompt\n            else ("author_history_derived",) if routing_prompt\n            else ()\n        )\n        context, tools, exposure = await self._prepare_exposure(\n            context,\n            routing_prompt,\n            cancellation_token=cancellation_token,\n            history_evidence=history_evidence,\n        projector = self.projector_factory()  # Y3：耗时锚点挪到工具投影之后',
         "tests/agent_runtime/test_core_runner.py::test_duration_ms_uses_the_same_anchor_as_the_old_harness",
     ),
     (
@@ -1746,7 +1754,7 @@ MUTATIONS = [
     ),
     (
         "Z1 派单不再先迁：带旧原文的会话会撞上「本构建没有这个引擎」",
-        AGENT_SERVICE,
+        AGENT_SERVICE_RESUME,
         "        if decision.action == \"migrate\":\n            migrate_sessions(store, only=session_id)",
         "        if False:\n            migrate_sessions(store, only=session_id)",
         "tests/agent_runtime/test_core_service_flow.py::test_an_old_session_continues_on_the_core_engine_after_dispatch_migrates_it",
@@ -1760,14 +1768,14 @@ MUTATIONS = [
     ),
     (
         "Z3 恢复判据不再排除提问：作者答过的问题会被重放再问一遍",
-        AGENT_SERVICE,
+        AGENT_SERVICE_RESUME,
         '        if any(str(item.get("kind") or "") not in {"question", "approval", "child_wait"} for item in rows):\n',
         '        if any(str(item.get("kind") or "") not in {"approval", "child_wait"} for item in rows):\n',
         "tests/agent_runtime/test_core_service_flow.py::test_a_question_answered_by_the_author_reopens_the_run_without_reasking",
     ),
     (
         "Z4 读不懂的历史列不再显式阻塞：会被当成「没有历史」静默忘掉",
-        AGENT_SERVICE,
+        AGENT_SERVICE_RESUME,
         "            if not looks_like_legacy_wire_history(raw):",
         "            if False:",
         "tests/agent_runtime/test_core_service_flow.py::test_an_unreadable_history_column_blocks_the_turn_instead_of_forgetting_it",
@@ -1795,8 +1803,8 @@ MUTATIONS = [
     ),
     (
         "Z8 轮数上限不再递给 core：循环没有边界（旧引擎 UsageLimits 那一格消失）",
-        AGENT_SERVICE,
-        "            max_turns=effective_max_turns,",
+        AGENT_SERVICE_PREPARATION,
+        "            max_turns=endpoint.max_turns,",
         "            max_turns=None,",
         "tests/agent_runtime/test_core_service_flow.py::test_a_run_that_hits_the_turn_cap_fails_as_usage_limit_exceeded",
     ),
@@ -2174,28 +2182,28 @@ MUTATIONS = [
     ),
     (
         'MX45 作者点重试不再带当前配置：失败回合那份退休快照被原样重放，配置一改就再也重试不动',
-        AGENT_SERVICE,
+        AGENT_SERVICE_RESUME,
         '        retry_attempt = store.create_retry_attempt(\n            turn_id,\n            trigger=retry_trigger,\n            retry_config=self._provider_snapshot(project_id),\n        )\n',
         '        retry_attempt = store.create_retry_attempt(\n            turn_id,\n            trigger=retry_trigger,\n        )\n',
         'tests/test_agent_durability.py::test_retry_after_a_changed_provider_configuration_dials_the_current_one',
     ),
     (
         'MX46 存储层收下 retry_config 却不合并：服务层刷了等于没刷',
-        AGENT_STORE,
+        AGENT_STORE_ATTEMPTS,
         'config.update(dict(retry_config or {}))',
         'retry_config = None  # MX46：收下但不合并\n            config.update(dict(retry_config or {}))',
         'tests/test_agent_durability.py::test_retry_after_a_changed_provider_configuration_dials_the_current_one',
     ),
     (
         'MX47 重试只换 attempt 的 config、不抬回合行的 model：运行参数按旧、设置按新的分裂',
-        AGENT_STORE,
+        AGENT_STORE_ATTEMPTS,
         'str(config.get("model") or turn["model"] or ""),',
         'str(turn["model"] or ""),  # MX47',
         'tests/test_agent_durability.py::test_retry_after_a_changed_provider_configuration_dials_the_current_one',
     ),
     (
         'MX48 批准续跑改成按「现在的」配置发出去：一个回合的半途偷偷换了设置，作者会看到批准过的东西被另一份配置执行',
-        AGENT_STORE,
+        AGENT_STORE_INTERACTIONS,
         '        base_history = _json(previous_attempt["result_history_json"] if previous_attempt else "[]", [])\n'
         '        config = _json(previous_attempt["config_json"] if previous_attempt else "{}", {})',
         '        base_history = _json(previous_attempt["result_history_json"] if previous_attempt else "[]", [])\n'
@@ -2231,28 +2239,28 @@ MUTATIONS = [
     ),
     (
         'MX54 批次算账退回按回合算：上一个 attempt 留下的过期行把这一 attempt 的合法批准否掉',
-        AGENT_STORE,
+        AGENT_STORE_INTERACTIONS,
         '            batch_attempt = str(interaction.get("attempt_id") or "")',
         '            batch_attempt = ""  # MX54：退回 turn 范围',
         'tests/test_agent_durability.py::test_a_fresh_approval_is_not_poisoned_by_an_expired_row_of_an_earlier_attempt',
     ),
     (
         'MX55 重试不再改写「没答复的那一笔」：挂起占位以已回答的形状进入重试那一跑，回合可以什么都不做就报成功',
-        AGENT_STORE,
+        AGENT_STORE_ATTEMPTS,
         '                base_history_value, {str(row["tool_call_id"]) for row in unanswered_rows}',
         '                base_history_value, set()  # MX55：什么都不改写',
         'tests/test_agent_durability.py::test_retry_does_not_replay_an_unanswered_approval_as_an_answer',
     ),
     (
         'MX56 批次账退回按回合算（canceled 那一支）：上一 attempt 的取消行把这一 attempt 的批准挡掉',
-        AGENT_STORE,
+        AGENT_STORE_INTERACTIONS,
         '            batch_attempt = str(interaction.get("attempt_id") or "")',
         '            batch_attempt = ""  # MX56：同一条范围判据，canceled 那一支',
         'tests/test_agent_durability.py::test_a_fresh_approval_is_not_poisoned_by_a_canceled_row_of_an_earlier_attempt',
     ),
     (
         'MX57 批次账退回按回合算（stale 那一支）：上一 attempt 的过期预览把这一 attempt 的批准挡掉',
-        AGENT_STORE,
+        AGENT_STORE_INTERACTIONS,
         '            batch_attempt = str(interaction.get("attempt_id") or "")',
         '            batch_attempt = ""  # MX57：同一条范围判据，stale 那一支',
         'tests/test_agent_durability.py::test_a_fresh_approval_is_not_poisoned_by_a_stale_row_of_an_earlier_attempt',
@@ -2558,8 +2566,8 @@ MUTATIONS = [
     (
         'MX99 宿主适配层自己 import sqlite3：持久化出现第二条路，「Service/Store 是单一持久权威」就只剩一句态度',
         REPO / "backend/agent_runtime/checkpoint.py",
-        'from ..agent_store import AgentConflict\nfrom ..agent_tools import',
-        'import sqlite3  # MX99：适配层绕过持久权威自己开库\nfrom ..agent_store import AgentConflict\nfrom ..agent_tools import',
+        'from ..agent_store import AgentConflict\nfrom ..agent_store_util import operation_effect',
+        'import sqlite3  # MX99：适配层绕过持久权威自己开库\nfrom ..agent_store import AgentConflict\nfrom ..agent_store_util import operation_effect',
         'tests/test_agent_core_boundaries.py::test_only_the_persistence_layer_opens_a_database_connection',
     ),
     (
@@ -2671,9 +2679,9 @@ MUTATIONS = [
     (
         'MX113 撤掉宿主自己那道红：适配器红过一次不等于宿主不用管 —— `AgentEngineBlocked.detail`'
         '与工具事件正文走的是别的路，而把这句话写进持久日志的是宿主',
-        AGENT_SERVICE,
-        '        code, message = AgentService._classify_failure(exc)\n        return code, redact_secrets(message)',
-        '        code, message = AgentService._classify_failure(exc)\n        return code, message  # MX113：宿主不红',
+        AGENT_SERVICE_SETTLEMENT,
+        '        code, message = AgentSettlementServiceMixin._classify_failure(exc)\n        return code, redact_secrets(message)',
+        '        code, message = AgentSettlementServiceMixin._classify_failure(exc)\n        return code, message  # MX113：宿主不红',
         'tests/agent_runtime/test_core_service_flow.py::'
         'test_a_failure_message_cannot_carry_a_credential_into_events_timeline_or_the_turn_row',
     ),
@@ -2813,7 +2821,7 @@ MUTATIONS = [
         'MX128 摘掉差异面板里某一族的中文标签：清单两侧仍然对齐（那道旧门照绿），作者读到的却是 `visibility_grants` '
         '这种键名 —— 面板那句 `?? item.name` 的兜底被当成了许可。片 36 就是这么漏过一次，守卫在 DEV-20260927-042 补上',
         HISTORY_PANEL,
-        "  visibility_grants: 'POV 名单',\n",
+        "  visibility_grants: '视角人物可见范围',\n",
         "  // MX128：这一族的标签被摘掉，面板该红而不是显示键名\n",
         'tests/test_story_history_gates.py::test_every_diff_collection_has_an_author_label',
     ),
@@ -2919,7 +2927,7 @@ MUTATIONS = [
     ),
     (
         'MX143 摘要等待不再受运行剩余期限约束：一次摘要可以拖过整跑的期限',
-        REPO / "backend/agent_service.py",
+        AGENT_SERVICE_PROJECTION,
         '            if remaining < allowed:\n',
         '            if False:\n',
         'tests/agent_runtime/test_summary_deadline_budget.py::test_a_longer_summary_budget_is_capped_by_the_remaining_run_time',

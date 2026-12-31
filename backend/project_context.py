@@ -121,7 +121,9 @@ class ProjectContextRegistry:
             return len(self._contexts)
 
 
-def context_for_runtime(runtime: Any, project_id: str | None = None) -> ProjectContext:
+def context_for_runtime(
+    runtime: Any, project_id: str | None = None, *, vault_root: str | Path | None = None,
+) -> ProjectContext:
     """Resolve one context from an app-owned runtime and its vault registry.
 
     这是**工厂**：任何形状合法的 id 都给 context，不检查项目是否存在。
@@ -132,7 +134,7 @@ def context_for_runtime(runtime: Any, project_id: str | None = None) -> ProjectC
     """
 
     return runtime.project_contexts.get(
-        runtime.config["storage"]["notes_dir"],
+        runtime.config["storage"]["notes_dir"] if vault_root is None else vault_root,
         runtime.project_id if project_id is None else project_id,
     )
 
@@ -156,10 +158,12 @@ def existing_context_for_runtime(runtime: Any, project_id: str | None = None) ->
     return context
 
 
-def story_store_for_runtime(runtime: Any, project_id: str | None = None) -> StoryStateStore:
+def story_store_for_runtime(
+    runtime: Any, project_id: str | None = None, *, vault_root: str | Path | None = None,
+) -> StoryStateStore:
     """Return a project store without recreating an unknown requested project."""
 
-    store = context_for_runtime(runtime, project_id).story_store
+    store = context_for_runtime(runtime, project_id, vault_root=vault_root).story_store
     if project_id is not None and project_id != runtime.project_id:
         store.get_project(create_if_missing=False)
     return store

@@ -108,8 +108,8 @@ async function seedChapterCandidate(
 async function showWorkflowPanel(page: import('@playwright/test').Page): Promise<void> {
   await page.getByTestId('app-nav-rail').getByRole('button', { name: /^版本管理/ }).click();
   await page.getByTestId('version-tab-proposals').click();
-  await page.getByRole('button', { name: '资料盘点工作流', exact: true }).click();
-  await expect(page.getByRole('region', { name: '资料维护工作流' })).toBeVisible();
+  await page.getByRole('button', { name: '核对资料', exact: true }).click();
+  await expect(page.getByRole('region', { name: '资料核对与同步' })).toBeVisible();
 }
 
 test('作者可恢复冻结章节预览、键盘采用，并核实 Story Commit 实际回读', async ({ page, request }) => {
@@ -149,7 +149,7 @@ test('作者可恢复冻结章节预览、键盘采用，并核实 Story Commit 
     ));
     return proposal.status;
   }).toBe('committed');
-  await expect(review).toContainText('已采用并提交');
+  await expect(review).toContainText('已采用并保存');
   const entity = await responseJson<Entity>(await request.get(
     `/api/story/entities/${seeded.entity.id}?project_id=${project}`,
   ));
@@ -159,7 +159,7 @@ test('作者可恢复冻结章节预览、键盘采用，并核实 Story Commit 
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await showWorkflowPanel(page);
   review = page.getByRole('region', { name: '章节变更候选' });
-  await expect(review).toContainText('已采用并提交');
+  await expect(review).toContainText('已采用并保存');
 
   const current = await responseJson<Workflow>(await request.get(
     `/api/story/material-maintenance-workflows/${seeded.workflow.id}?project_id=${project}`,
@@ -211,13 +211,13 @@ test('拒绝在窄屏可操作、刷新后保留，且正典不变', async ({ pa
     `/api/story/material-maintenance-workflows/${seeded.workflow.id}?project_id=${project}`,
   ));
   const stageCompleted = await patchBatch(
-    request, current.id, 'b4', current.revision, 'completed', '作者拒绝候选，正典未变化',
+    request, current.id, 'b4', current.revision, 'completed', '作者拒绝候选，设定未变化',
   );
   const verifyActive = await patchBatch(
-    request, current.id, 'b5', stageCompleted.revision, 'active', '核对拒绝结果没有写入正典',
+    request, current.id, 'b5', stageCompleted.revision, 'active', '核对拒绝结果没有写入设定',
   );
   const verified = await patchBatch(
-    request, current.id, 'b5', verifyActive.revision, 'completed', '实际回读确认没有正典变化',
+    request, current.id, 'b5', verifyActive.revision, 'completed', '实际回读确认没有设定变化',
   );
   const verify = await responseJson<{ readback?: { status: string; proposal_count: number; action_count: number; commit_ids: string[] } }>(
     await request.get(`/api/story/material-maintenance-workflows/${verified.id}/batches/b5?project_id=${project}`),

@@ -54,6 +54,39 @@ CHILD_SOFT_FINALIZATION_SECONDS = 20.0
 CHILD_PROFILE_READONLY = "readonly-analysis"
 CHILD_PROFILE_STAGED = "staged-collaboration"
 CHILD_PROFILES = (CHILD_PROFILE_READONLY, CHILD_PROFILE_STAGED)
+PLOT_REVIEW_PREFIX = "child_plot_review_"
+PLOT_FINDINGS_PREFIX = "review-findings:"
+
+
+def verified_child_scope(raw: Any, *, expected_fingerprint: str | None = None) -> dict[str, Any] | None:
+    """登记、恢复和续跑按同一范围准入，持久行还必须与登记时的指纹一致。"""
+
+    from .agent_child_scope import verify_scope_fact
+
+    fact = verify_scope_fact(raw)
+    if fact is None or (expected_fingerprint is not None and fact["fingerprint"] != expected_fingerprint):
+        return None
+    if fact["scope"] == "pov" and not fact["viewer_entity_id"].strip():
+        return None
+    if fact["scope"] == "reader" and not fact["reader_position_id"].strip():
+        return None
+    return fact
+
+
+def child_staging_restriction(snapshot: Mapping[str, Any]) -> str:
+    """Only candidate writes are possible in a staged child. Honor either parent veto."""
+
+    # The active gateway and the persisted parent turn use different manifest keys.
+    # Never inherit a parent's actual tool declarations or approvals into a child.
+    limits = {str(snapshot.get("write_policy") or "")}
+    for key in ("tool_exposure_manifest", "_agent_tool_exposure_manifest"):
+        manifest = snapshot.get(key)
+        if isinstance(manifest, Mapping):
+            constraints = manifest.get("author_constraints")
+            if isinstance(constraints, (list, tuple)):
+                limits.update(str(item) for item in constraints)
+    return next((limit for limit in ("no_write", "no_candidate") if limit in limits), "")
+
 
 #: 协作子代理允许暂存的安全 `propose` 类别（全部保持 staged/reviewable，不直接写正典）。
 STAGED_CHILD_PROPOSE_CATEGORIES = (
@@ -205,6 +238,8 @@ def normalize_child_options(raw: Mapping[str, Any] | None = None) -> dict[str, A
     subagent_type = str(source.get("subagent_type") or "").strip().lower()[:64]
     if subagent_type:
         out["subagent_type"] = subagent_type
+        if source.get("builtin_expert") is True:
+            out["builtin_expert"] = True
     execution_mode = str(source.get("execution_mode") or "sync").strip().lower()
     if execution_mode == "background":
         out["execution_mode"] = "background"
@@ -246,6 +281,8 @@ class ChildRequest:
     continued_from_child_run_id: str = ""
     subagent_type: str = ""
     execution_mode: str = "sync"
+    # Host-resolved, never read from model-supplied tool arguments.
+    builtin_expert: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -432,10 +469,30 @@ def plan_child_delegation(
     profile: str = CHILD_PROFILE_READONLY,
     authorization_mode: str = "auto",
     scope_fact: Mapping[str, Any] | None = None,
+    plot_findings_ref: str = "",
 ) -> ChildPlanOutcome:
     """把作者定的语义判成一份可执行的授权计划，或者一条明确的拒绝。"""
 
     scope_name = str((scope_fact or {}).get("scope") or "").strip().lower() if isinstance(scope_fact, Mapping) else ""
+    requested_budget = float(request.budget_amount)
+    if request.builtin_expert:
+        from .agent_experts import EXPERTS, EXPERT_REQUEST_CAP, READER
+
+        expert = EXPERTS.get(request.subagent_type)
+        if not expert:
+            return ChildPlanOutcome(None, REFUSAL_SUBAGENT_TYPE_UNKNOWN, "当前版本没有这位内置专家。")
+        if profile != CHILD_PROFILE_READONLY:
+            return ChildPlanOutcome(None, REFUSAL_SUBAGENT_PROFILE_ESCALATION, "内置专家只能提供只读意见。")
+        if request.custom_agent_id:
+            return ChildPlanOutcome(None, "child-expert-conflict", "内置专家和自定义助手请分开邀请。")
+        if request.subagent_type == READER and scope_name != "reader":
+            return ChildPlanOutcome(None, REFUSAL_SCOPE_NOT_NARROWER, "读者体验专家需要可核验的盲读范围。")
+        # The parent may be an author while this individual assignment is in POV.
+        expert_tools = set(expert["tools"])
+        if scope_name == "pov":
+            expert_tools -= {"read_blueprint", "get_story_rules"}
+        parent_visible_tools = tuple(t for t in parent_visible_tools if t in expert_tools)
+        requested_budget = min(requested_budget, EXPERT_REQUEST_CAP)
     if scope_name == "reader" and profile != CHILD_PROFILE_READONLY:
         return ChildPlanOutcome(
             None,
@@ -467,7 +524,17 @@ def plan_child_delegation(
     if scope_name == "reader":
         # 盲读隔离：除了只读章节正文，任何设定/写/检索工具都不进孩子工具集。
         tools = tuple(name for name in tools if name in READER_SCOPE_ALLOWED_TOOLS)
-    if not tools:
+    # Host-verified historical findings are self-contained. Never grant a tool
+    # to a clarification, including the otherwise automatic readback tool.
+    if plot_findings_ref:
+        if (
+            not plot_findings_ref.startswith(PLOT_FINDINGS_PREFIX + PLOT_REVIEW_PREFIX)
+            or request.material_refs != (plot_findings_ref,)
+            or not request.continued_from_child_run_id
+            or profile != CHILD_PROFILE_READONLY or tools or request.requested_tools
+        ):
+            return ChildPlanOutcome(None, REFUSAL_OUT_OF_SCOPE, "剧情图追问只能解释已发布的审查结论。")
+    elif not tools:
         return ChildPlanOutcome(None, REFUSAL_NO_READONLY_TOOLS, "交集为空：这个父任务下没有可用的只读工具")
 
     # RB02：读回依赖由服务端装配（已部署、只读的协议依赖），并带机器可读的来源理由；
@@ -495,7 +562,7 @@ def plan_child_delegation(
         policy,
         parent_remaining=parent_remaining,
         already_reserved=already_reserved,
-        requested=float(request.budget_amount),
+        requested=requested_budget,
     )
     if refusal:
         return ChildPlanOutcome(

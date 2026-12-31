@@ -139,6 +139,7 @@ def test_style_compiler_hooks_into_agent_instructions_review_and_http_preview(mo
 
     (tmp_path / "chapters").mkdir(parents=True, exist_ok=True)
     body = "# 第1章\n\n第一段正常。\n\n空气仿佛凝固了，沈青不禁心头一震，这结果令人意想不到。\n"
+    body += "\n他放下笔。\n\n他看向窗外。\n\n他站起来。\n"
     (tmp_path / "chapters" / "ch01.md").write_text(body, encoding="utf-8")
     ch = store.create_chapter(note_path="chapters/ch01.md", title="第1章", status="drafting")
     ch = store.update_chapter(
@@ -156,6 +157,9 @@ def test_style_compiler_hooks_into_agent_instructions_review_and_http_preview(mo
     assert style_findings
     matched_text = " ".join(f["message"] for f in style_findings)
     assert "令人意想不到" in matched_text or "不禁" in matched_text
+    repetition = next(f for f in audit["findings"] if f["source"].get("rule_id") == "degeneration.repeated_openings")
+    assert "连续几段的开头" in repetition["message"] and "他放下笔" in repetition["message"]
+    assert "degeneration.repeated_openings" not in repetition["message"]
 
 
 def test_deep_style_compiler_signals_redaction_and_sample_analysis(tmp_path):

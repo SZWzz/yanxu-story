@@ -1,14 +1,15 @@
 {
   "schema_version": 1,
-  "skill_fingerprint": "2b73a4f2d59cd9468f1386f887125b230ab120d402470db2a1bc987b83ddb482",
+  "skill_fingerprint": "d16f139058b296e3f21fbfde3206e8079c372481e9b5ddea138588164b1c3003",
   "category": "story-writing",
   "category_description": "中文正文起草、改写、叙事表达与场景写作",
   "when_to_use": [
-    "要写第 N 章、续写、重写改稿或写完整短篇正文时。",
+    "按已确认路线写章节，或仅做局部修订、写独立短篇时。",
     "要按章节范围成稿，并保留未授权改动的范围时。"
   ],
   "avoid_when": [
     "只规划蓝图、卷纲或短篇结构时用 story-plan。",
-    "方向没聊清先 story-brainstorm；只审稿用 story-review。"
+    "方向没聊清先 story-brainstorm；只审稿用 story-review。",
+    "未确认的写章任务先用 story-plan 和 story-plot。"
   ]
 }

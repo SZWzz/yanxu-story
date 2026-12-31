@@ -1,12 +1,14 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createDelivery, fetchWordCount, previewDelivery, uploadDeliveryCover } from '../../services/delivery';
+import { createDelivery, fetchDeliveryAudit, fetchWordCount, previewDelivery, uploadDeliveryCover } from '../../services/delivery';
+import { ChapterActions } from '../chapters/ChapterActions';
 import { useDeliveryStore } from '../../state/delivery';
 import { DeliveryPanel } from './DeliveryPanel';
 
 vi.mock('../../services/delivery', () => ({
   previewDelivery: vi.fn(),
+  fetchDeliveryAudit: vi.fn(),
   listDeliveries: vi.fn(async () => ({ kind: 'ok', artifacts: [] })),
   createDelivery: vi.fn(),
   deliveryDownloadHref: (projectId: string, id: string) => `/api/story/deliveries/${id}/download?project_id=${projectId}`,
@@ -48,6 +50,84 @@ beforeEach(() => {
 });
 
 describe('delivery panel', () => {
+  it('窄栏内复盘和交付成组，预检标题独占一行，章节操作不拆字', async () => {
+    vi.mocked(previewDelivery).mockResolvedValueOnce(preview({
+      status: 'blocked',
+      chapters: [{ id: 'c1', title: '第一章', note_path: '章节/第一章.md', status: 'drafting' }],
+      issues: [{ code: 'chapter_not_completed', chapter_id: 'c1', status: 'drafting' }],
+    }) as never);
+    render(<ChapterActions.Provider value={{ projectId: 'alpha', sessionId: 's', task: vi.fn(),
+      document: vi.fn(), open: vi.fn(), workflow: vi.fn(), openBookTask: vi.fn() }}>
+      <DeliveryPanel projectId="alpha" docked onOpenDocument={vi.fn()} onOpenBlueprint={vi.fn()} />
+    </ChapterActions.Provider>);
+    const section = await screen.findByTestId('delivery-issues');
+    const generate = screen.getByTestId('delivery-generate');
+    const review = screen.getByRole('button', { name: '请助手复盘全书' });
+    expect(review.parentElement).toBe(generate.parentElement);
+    expect(review.parentElement?.classList.contains('w-full')).toBe(true);
+    expect(screen.getByTestId('delivery-word-count').classList.contains('@max-md:ml-auto')).toBe(true);
+    expect(screen.getByTestId('delivery-preflight').classList.contains('@max-md:order-1')).toBe(true);
+    expect(review.parentElement?.classList.contains('@max-md:order-2')).toBe(true);
+    expect(generate).toHaveProperty('disabled', true);
+    const title = within(section).getByRole('heading', { name: '处理以下问题后即可生成交付文件' });
+    expect(title.classList.contains('col-span-full')).toBe(true);
+    expect(title.parentElement).toBe(within(section).getByRole('button', { name: '重新检查' }).parentElement);
+    for (const action of ['打开对应文稿 第一章', '打开问题章蓝图 第一章']) {
+      expect(within(section).getByRole('button', { name: action }).classList.contains('whitespace-nowrap')).toBe(true);
+    }
+    expect(createDelivery).not.toHaveBeenCalled();
+  });
+
+  const finding = { code: 'blocking_finding', audit_id: 'a1', finding_id: 'f1', message: '伞去了哪里',
+    chapter_id: 'c2', chapter_title: '第二章', chapter_ids: ['c2'] };
+
+  it('keeps outside warnings separate and opens the exact finding without leaving delivery', async () => {
+    vi.mocked(previewDelivery).mockResolvedValueOnce(preview({
+      warnings: [{ ...finding, outside_selection: true }],
+    }) as never);
+    vi.mocked(fetchDeliveryAudit).mockResolvedValueOnce({ kind: 'ok', fresh: true, summary: '两处雨具',
+      findings: [{ id: 'f1', message: '伞去了哪里', suggestion: '注明交给了船工' }] });
+    render(<DeliveryPanel projectId="alpha" />);
+    const section = await screen.findByRole('region', { name: '范围外提醒' });
+    expect(section.textContent).toContain('第二章');
+    expect(section.textContent).toContain('伞去了哪里');
+    expect(screen.getByTestId('delivery-generate')).toHaveProperty('disabled', false);
+    fireEvent.click(within(section).getByRole('button', { name: '查看审稿报告' }));
+    expect(fetchDeliveryAudit).toHaveBeenCalledWith('alpha', 'a1', 'f1');
+    expect(await screen.findByText('两处雨具')).toBeTruthy();
+    expect(await screen.findByText('注明交给了船工')).toBeTruthy();
+  });
+
+  it('retains messages for chapter issues and explains global and unknown scope blockers', async () => {
+    vi.mocked(previewDelivery).mockResolvedValueOnce(preview({
+      status: 'blocked', chapters: [{ id: 'c2', title: '第二章', note_path: '2.md', status: 'completed' }],
+      issues: [finding, { ...finding, finding_id: 'f2', scope: 'unknown', message: '来源不完整' },
+        { ...finding, finding_id: 'f3', scope: 'book', message: '全书线索漏写' }],
+    }) as never);
+    const openDocument = vi.fn();
+    render(<DeliveryPanel projectId="alpha" onOpenDocument={openDocument} />);
+    const issues = await screen.findByTestId('delivery-issues');
+    expect(issues.textContent).toContain('伞去了哪里');
+    expect(issues.textContent).toContain('范围未确认');
+    expect(issues.textContent).toContain('涉及全书');
+    expect(screen.getByTestId('delivery-generate')).toHaveProperty('disabled', true);
+    fireEvent.click(within(issues).getAllByRole('button', { name: /打开对应文稿/ })[0]);
+    expect(openDocument).toHaveBeenCalledWith('2.md');
+  });
+
+  it('hands the whole-book retrospective to the protected read-only composer', async () => {
+    const openBookTask = vi.fn();
+    render(<ChapterActions.Provider value={{ projectId: 'alpha', sessionId: 's', task: vi.fn(),
+      document: vi.fn(), open: vi.fn(), workflow: vi.fn(), openBookTask }}>
+      <DeliveryPanel projectId="alpha" />
+    </ChapterActions.Provider>);
+    fireEvent.click(await screen.findByRole('button', { name: '请助手复盘全书' }));
+    expect(openBookTask).toHaveBeenCalledWith(expect.objectContaining({
+      title: '复盘全书', text: expect.stringContaining('全书'), readOnly: true,
+    }));
+    expect(createDelivery).not.toHaveBeenCalled();
+  });
+
   it('selects a project cover with preview and remembers publication metadata per project', async () => {
     window.localStorage.clear();
     const { unmount } = render(<DeliveryPanel projectId="alpha" />);
@@ -213,7 +293,7 @@ describe('delivery panel', () => {
   it('offers a retry after a failed preflight without generating a file', async () => {    vi.mocked(previewDelivery).mockResolvedValueOnce({ kind: 'failed', detail: '离线' });
     render(<DeliveryPanel projectId="alpha" />);
     await screen.findByRole('alert');
-    fireEvent.click(screen.getByRole('button', { name: '重新读取交付面' }));
+    fireEvent.click(screen.getByRole('button', { name: '重新加载交付信息' }));
     await waitFor(() => expect(screen.getByTestId('delivery-preflight').textContent).toContain('可以交付'));
     expect(previewDelivery).toHaveBeenCalledTimes(2);
     expect(createDelivery).not.toHaveBeenCalled();
@@ -290,7 +370,7 @@ describe('delivery panel', () => {
     fireEvent.click(screen.getByTestId('delivery-generate'));
 
     const notice = await screen.findByTestId('delivery-notice');
-    expect(notice.textContent).toContain('delivery_blocked');
+    expect(notice.textContent).toContain('未生成交付文件：请先处理交付检查中的问题');
     expect(screen.queryAllByTestId('delivery-artifact-row')).toHaveLength(0);
   });
 
@@ -299,7 +379,7 @@ describe('delivery panel', () => {
     render(<DeliveryPanel projectId="alpha" />);
 
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('读不到交付面：network');
+    expect(alert.textContent).toContain('无法读取交付信息：连接中断');
     expect(screen.getByText('还没有生成过交付文件。')).toBeTruthy();
   });
 
@@ -500,7 +580,7 @@ describe('交付面板 · 全书字数', () => {
 
     const error = await screen.findByTestId('delivery-word-count-error');
     expect(error.textContent).toContain('字数读不到');
-    expect(error.textContent).toContain('http_400');
+    expect(error.textContent).toContain('字数读不到：服务暂时无法完成操作');
     expect(screen.queryByTestId('delivery-word-count')).toBeNull();
   });
 

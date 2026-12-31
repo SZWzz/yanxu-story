@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from pathlib import Path
 
 import pytest
@@ -35,6 +34,17 @@ def _ledger(tmp_path: Path):
 # -- R-HUP-01：拿不到共享执行槽时计划不派发，释放后原步骤推进 ----------------------------
 
 
+def _expire_busy_lease(journal: AgentStore, attempt_id: str, lease_token: str) -> None:
+    # 只移动占槽任务的到期时间，保持 running 状态，让生产准入逻辑自行判定槽位已释放。
+    with journal._connect() as connection:
+        updated = connection.execute(
+            """UPDATE agent_v2_attempts SET lease_expires_at = '2000-01-01T00:00:00+00:00'
+            WHERE project_id = ? AND id = ? AND status = 'running' AND lease_token = ?""",
+            (journal.project_id, attempt_id, lease_token),
+        )
+        assert updated.rowcount == 1
+
+
 def test_a_plan_step_waits_for_the_shared_slot_then_advances_the_same_step(
     tmp_path: Path,
 ) -> None:
@@ -43,7 +53,7 @@ def test_a_plan_step_waits_for_the_shared_slot_then_advances_the_same_step(
     busy_session = journal.create_session()
     busy_turn = journal.create_turn(busy_session["id"], request_id="busy", prompt="still working")
     claimed = journal.claim_attempt(
-        busy_turn["current_attempt_id"], worker_id="review-busy", lease_seconds=0.05
+        busy_turn["current_attempt_id"], worker_id="review-busy", lease_seconds=300
     )
     assert claimed is not None
     script = core_script(output_text="plan candidate")
@@ -70,8 +80,7 @@ def test_a_plan_step_waits_for_the_shared_slot_then_advances_the_same_step(
             assert deferred["bindings_before"] == 0, "没拿到执行槽就不许建 binding"
 
             # 占槽的租约过期 = 释放；同一份已批准 Plan（同一 revision/step）再推进。
-            # （AgentStore 的租约下限是 1s，所以这里等过这一秒。）
-            time.sleep(1.15)
+            _expire_busy_lease(journal, claimed["id"], claimed["lease_token"])
             second = await service.run_plan("alpha", plan_id, max_steps=1)
             snapshot = await plans.read(plan_id)
             bindings = await port.read_plan_bindings("alpha", plan_id)
@@ -539,9 +548,10 @@ def test_a_deferred_plan_cannot_dispatch_after_the_author_cancels_it(tmp_path: P
     journal = AgentStore(story)
     busy_session = journal.create_session()
     busy_turn = journal.create_turn(busy_session["id"], request_id="busy", prompt="still working")
-    assert journal.claim_attempt(
-        busy_turn["current_attempt_id"], worker_id="review-busy", lease_seconds=1.0
+    claimed = journal.claim_attempt(
+        busy_turn["current_attempt_id"], worker_id="review-busy", lease_seconds=300
     )
+    assert claimed
     script = core_script(output_text="should never run")
     service = _service(story, vault, [script])
 
@@ -558,7 +568,7 @@ def test_a_deferred_plan_cannot_dispatch_after_the_author_cancels_it(tmp_path: P
                 expected_control_version=(await plans.read(plan_id)).record.control_version,
                 request_id="cancel-after-defer",
             )
-            time.sleep(1.15)
+            _expire_busy_lease(journal, claimed["id"], claimed["lease_token"])
             second = await service.run_plan("alpha", plan_id, max_steps=1)
             snapshot = await plans.read(plan_id)
             return first, second, snapshot, control

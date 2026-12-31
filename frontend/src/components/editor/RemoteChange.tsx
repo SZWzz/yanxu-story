@@ -37,12 +37,12 @@ export function RemoteChange({
   return (
     <div
       role="alert"
-      aria-label="服务器版本已变化"
+      aria-label="已保存版本已变化"
       className="flex shrink-0 flex-col gap-2 rounded-control border border-orange/40 bg-orange-tint/40 px-3 py-2 text-ui text-ink"
     >
       <div className="flex flex-wrap items-center gap-2">
         <span>
-          《{conflict.path}》在服务器上的版本与你手上的草稿不同（外部编辑器、Agent 或另一个标签页写过）。你的文字还在，未被覆盖。
+          《{conflict.path}》的已保存版本有改动，可能来自其他编辑器、AI 助手或另一个标签页。你的草稿还在，请比较后再选择。
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-1">
           <HeroButton variant="tertiary" size="sm" onPress={() => setComparing((value) => !value)} aria-expanded={comparing}>
@@ -56,7 +56,7 @@ export function RemoteChange({
               setComparing(false);
             }}
           >
-            采用服务器版本
+            采用已保存版本
           </HeroButton>
           <HeroButton
             variant="primary"
@@ -76,7 +76,7 @@ export function RemoteChange({
       {comparing && (
         <DraftDiffViewer
           beforeLabel="你的草稿"
-          afterLabel="服务器版本"
+          afterLabel="已保存版本"
           before={draft}
           after={conflict.remote.content}
         />
@@ -90,16 +90,16 @@ function BlockedNotice({ detail }: { detail: string | null }) {
   const wording: Record<string, string> = {
     'remote-missing': '磁盘上已经没有这个文件了（可能被外部删除）。保存前请先在文件树里刷新并确认位置。',
     'remote-trashed': '这个文件已被移入回收区。你的草稿仍在浏览器里，先决定是恢复文件还是另存。',
-    'remote-escaped': '这个身份指向项目之外的路径（外部工具留下的符号链接），因此不会写入。',
-    'identity-gone': '这个文档身份在服务端已不存在，可能需要重新关联。',
-    'no-version': '还没有取到服务器版本，暂不写入。',
+    'remote-escaped': '这个文件指向项目外的位置。为保护其他文件，已暂停保存。',
+    'identity-gone': '找不到原文稿。请检查它是否被移动或删除。',
+    'no-version': '还没读到已保存的版本，暂时无法保存。',
   };
   return (
     <p
       role="status"
       className="shrink-0 rounded-control border border-orange/40 bg-orange-tint/40 px-3 py-2 text-ui text-ink"
     >
-      {wording[detail ?? ''] ?? '暂时无法确认服务器版本，草稿保留在本机。'}
+      {wording[detail ?? ''] ?? '暂时无法确认已保存版本，草稿保留在本机。'}
     </p>
   );
 }

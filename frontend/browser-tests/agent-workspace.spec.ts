@@ -130,7 +130,7 @@ test('a real turn streams once, fails honestly, and resumes from its cursor', as
 
   // The server's own durable events drive the screen: queued → started → plan →
   // run_failed. Nothing here waits for a model that does not exist.
-  await expect(page.getByText('失败')).toBeVisible();
+  await expect(page.getByTestId('turn-outcome-card').getByText('失败', { exact: true })).toBeVisible();
   await page.getByText('错误诊断', { exact: true }).click();
   await expect(page.getByText('provider_unavailable')).toBeVisible();
   await expect(page.getByText('把结尾改得更冷一点')).toBeVisible();

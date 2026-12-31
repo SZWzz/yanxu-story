@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Literal, Mapping
+from typing import Annotated, Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .agent_limits import serialized_size
+from .agent_plot_schema import SCENES_SCHEMA, SNAPSHOT_SCHEMA
 from .story_state_base import THREAD_STATUSES
 from .agent_skill_routing import (
     MAX_SKILL_CATEGORY_CHARS,
@@ -38,6 +39,158 @@ def _validate_nested_payload(value: Any, *, depth: int = 0) -> None:
             raise ValueError("payload item count exceeds the tool argument limit")
         for item in value:
             _validate_nested_payload(item, depth=depth + 1)
+
+
+class PlotGraphArgs(StrictToolArgs):
+    graph_id: str = Field(min_length=1, max_length=160)
+
+
+class ReadPlotGraphArgs(PlotGraphArgs):
+    offset: int = Field(default=0, strict=True, ge=0, le=160)
+    limit: int = Field(default=16, strict=True, ge=1, le=64)
+
+
+class ReadPlotNodeArgs(PlotGraphArgs):
+    node_id: str = Field(min_length=1, max_length=128)
+
+
+class GetPlotChangesArgs(PlotGraphArgs):
+    since: int = Field(strict=True, ge=0)
+
+
+class _VersionedPlot(PlotGraphArgs):
+    expected_revision: int = Field(strict=True, ge=0)
+
+
+class RequestPlotConfirmationArgs(_VersionedPlot):
+    review_requested: bool = Field(default=False, strict=True, description="Request a read-only second opinion in auto mode.")
+
+
+_PlotContent = Annotated[
+    dict[str, Any],
+    Field(
+        description="Complete snapshot: nodes, edges, routes, selected_route_id. See story-plot for the format.",
+        json_schema_extra=SNAPSHOT_SCHEMA,
+    ),
+]
+_PLOT_REFERENCE = "参见 story-plot 的 references/plot-graph-schema.md。"
+
+
+def _plot_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("content 的 JSON 对象含重复字段。")
+    return obj
+
+
+def _check_plot_budget(name: str, value: Any) -> None:
+    from .story_canonical import canonical_size
+    from .story_plot_rules import MAX_BYTES
+
+    _validate_nested_payload(value)
+    try:
+        size = canonical_size(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} 只支持有效的 JSON 值。") from exc
+    if size > MAX_BYTES:
+        raise ValueError(f"{name} 为 {size} 字节，超过 {MAX_BYTES // 1024} KiB，请缩减剧情内容。")
+
+
+def _plot_fields(path: str, item: Any, required: set[str], allowed: set[str]) -> None:
+    if not isinstance(item, dict):
+        raise ValueError(f"{path} 必须是对象。{_PLOT_REFERENCE}")
+    errors = []
+    if missing := required - item.keys():
+        errors.append("缺少 " + "、".join(sorted(missing)))
+    if extra := item.keys() - allowed:
+        errors.append("多余 " + "、".join(sorted(map(str, extra))[:8])[:160])
+    if errors:
+        raise ValueError(f"{path} {'，'.join(errors)}。{_PLOT_REFERENCE}")
+
+
+class _PlotSnapshot(StrictToolArgs):
+    model_config = ConfigDict(hide_input_in_errors=True)
+    content: _PlotContent
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def decode_plot_snapshot(cls, value: Any) -> dict[str, Any]:
+        """Read one legacy JSON layer without changing the raw call used for approval."""
+        from .story_plot_rules import MAX_BYTES
+
+        if isinstance(value, str):
+            if len(value) > MAX_BYTES or len(value.encode("utf-8")) > MAX_BYTES:
+                raise ValueError(f"content 超过 {MAX_BYTES // 1024} KiB，请缩减剧情图。")
+            try:
+                value = json.loads(value, object_pairs_hook=_plot_json_object)
+            except (json.JSONDecodeError, RecursionError) as exc:
+                raise ValueError(f"content 必须是完整的 JSON 对象。{_PLOT_REFERENCE}") from exc
+        if not isinstance(value, dict):
+            raise ValueError(f"content 必须是对象，勿重复序列化。{_PLOT_REFERENCE}")
+        if "schema_version" in value:
+            version = value["schema_version"]
+            if type(version) is not int or version != 1:
+                raise ValueError("content 只兼容整数 schema_version=1。请直接提交四项剧情图字段。")
+            value = {key: item for key, item in value.items() if key != "schema_version"}
+        return value
+
+    @field_validator("content")
+    @classmethod
+    def check_plot_shape(cls, value: dict[str, Any]) -> dict[str, Any]:
+        from .story_plot_rules import CONTENT_KEYS, EDGE_KEYS, NODE_KEYS, ROUTE_KEYS
+
+        _check_plot_budget("content", value)
+        keys = set(CONTENT_KEYS)
+        _plot_fields("content", value, keys, keys)
+        for name, required, allowed in (
+            ("nodes", {"id", "title"}, NODE_KEYS),
+            ("edges", EDGE_KEYS, EDGE_KEYS),
+            ("routes", ROUTE_KEYS, ROUTE_KEYS),
+        ):
+            if not isinstance(value[name], list):
+                raise ValueError(f"content.{name} 必须是数组。{_PLOT_REFERENCE}")
+            for i, item in enumerate(value[name]):
+                _plot_fields(f"content.{name}[{i}]", item, required, allowed)
+        return value
+
+
+class StagePlotGraphArgs(_PlotSnapshot):
+    model_config = ConfigDict(json_schema_extra={"oneOf": [{"required": ["scenes"]}, {"required": ["content"]}]})
+    content: _PlotContent = Field(default_factory=dict)
+    scenes: list[dict[str, Any]] = Field(
+        default_factory=list,
+        min_length=1,
+        max_length=4,
+        strict=True,
+        description=(
+            "Append 1-4 new scenes in order. Each: title, optional action, outcome, actors (names), "
+            "thread (title), reason, link, from_scene. No IDs."
+        ),
+        json_schema_extra=SCENES_SCHEMA,
+    )
+    chapter_id: str = Field(default="", max_length=160)
+    blueprint_draft_id: str = Field(default="", max_length=160)
+    graph_id: str = Field(default="", max_length=160)
+    expected_revision: int | None = Field(default=None, strict=True, ge=0)
+
+    @model_validator(mode="after")
+    def require_batch_identity(self):
+        if ("content" in self.model_fields_set) == ("scenes" in self.model_fields_set):
+            raise ValueError(f"scenes 与 content 必须二选一。建议用 scenes 追加 1–4 个场景。{_PLOT_REFERENCE}")
+        if bool(self.graph_id) != (self.expected_revision is not None):
+            raise ValueError("Repeat batches require both graph_id and expected_revision")
+        if self.graph_id and (self.blueprint_draft_id or self.chapter_id):
+            raise ValueError("A batch cannot change its chapter or blueprint")
+        if self.scenes:
+            from .agent_plot_scenes import validate_scenes
+
+            _check_plot_budget("scenes", self.scenes)
+            validate_scenes(self.scenes)
+        return self
+
+
+class ProposePlotPatchArgs(_PlotSnapshot, _VersionedPlot):
+    reason: str = Field(min_length=1, max_length=2000)
 
 
 class _NoArgs(StrictToolArgs):
@@ -568,6 +721,8 @@ ToolCapabilityId = Literal[
     "story.delivery",
     "story.blueprint",
     "story.blueprint.propose",
+    "story.plot",
+    "story.plot.propose",
     "story.style",
     "story.style.propose",
     "workspace.read",
@@ -592,6 +747,11 @@ ToolCapabilityId = Literal[
 ]
 
 
+class ToolSearchArgs(StrictToolArgs):
+    query: str = Field(min_length=1, max_length=128, pattern=r"\S")
+    limit: int = Field(default=4, ge=1, le=6)
+
+
 class RequestToolCapabilitiesArgs(StrictToolArgs):
     groups: list[ToolCapabilityId] = Field(
         min_length=1,
@@ -605,6 +765,22 @@ class RequestToolCapabilitiesArgs(StrictToolArgs):
         if len(value) != len(set(value)):
             raise ValueError("capability groups must be distinct")
         return value
+
+
+class ExternalDiscoveryArgs(RequestToolCapabilitiesArgs):
+    """Extended only for registries that need deferred external declarations."""
+
+    groups: list[ToolCapabilityId | Annotated[str, Field(
+        pattern=r"^external\.(find|(mcp|plugin)\.[a-zA-Z0-9_-]{1,32}\.(read|propose|write)\.[0-9a-f]{16})$"
+    )]] = Field(min_length=1, max_length=3)
+    query: str = Field(default="", max_length=96, description="Filter external.find by server, plugin or tool alias")
+    offset: int = Field(default=0, ge=0, le=1_000_000, description="Next offset returned by external.find")
+
+    @model_validator(mode="after")
+    def separate_search_from_requests(self) -> "ExternalDiscoveryArgs":
+        if self.groups != ["external.find"] and ("external.find" in self.groups or self.query or self.offset):
+            raise ValueError("Use external.find alone to list tools, then request returned group IDs")
+        return self
 
 
 class AskStoryDirectionArgs(StrictToolArgs):
@@ -1217,10 +1393,14 @@ class StageBlueprintProposalArgs(StrictToolArgs):
     content: dict[str, Any] = Field(
         description=(
             "完整蓝图内容（book 或 chapter 形状）；字段与预算由服务端校验，超限整份拒绝。"
-            "全书蓝图支持可选 `style_profile`（pov_distance/sentence_rhythm/default_scene_type/anti_ai_strictness/custom_banned_phrases）"
+            "全书蓝图支持可选 `style_profile`（pov_distance/sentence_rhythm/default_scene_type/anti_ai_strictness/custom_banned_phrases）、"
+            "`character_voice_cards`（[{entity_id,speech_traits,catchphrases,taboo_phrases}]，上限 12 张）"
             "与 `reference_isolation`（forbidden_proper_nouns/template_name）；"
-            "章节蓝图支持可选 `scene_beats`（[{id,title,beat_kind:opening|conflict|reveal|hook,subtext,active_entity_id,hook_label}]）"
-            "与 `continuity`（entry_state/exit_state/inherits_from/transition_mode/transition_note）。"
+            "章节蓝图支持可选 `summary`（≤500 字章节摘要）、`mentioned_entity_ids`（仅提及未出场人物 ID 列表）、"
+            "`scene_beats`（[{id,title,beat_kind,action,outcome,emotion,subtext,active_entity_id,hook_label}]，"
+            "保留作者自定义类型，未分类用 scene，也可用 opening、conflict、reveal、hook）、"
+            "`continuity`（entry_state/exit_state/inherits_from/transition_mode/transition_note）"
+            "与 `plugin_fields`（已启用题材插件声明的扩展字段槽）。"
         ),
     )
     expected_current_hash: str = Field(
@@ -1423,7 +1603,7 @@ class DelegateReadonlyAnalysisArgs(StrictToolArgs):
     subagent_type: str = Field(
         default="",
         max_length=64,
-        description="Optional session-scoped subagent definition name created via define_subagent.",
+        description="Optional session role from define_subagent, or a listed built-in expert for read-only analysis. Do not combine experts with custom_agent_id.",
     )
     wait: bool = Field(
         default=True,

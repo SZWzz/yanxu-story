@@ -150,7 +150,7 @@ test('外部改过这个文件且本地未保存时，两版并存并交给作�
   await writeFromOutside(request, name, '服务器第二版（Agent 写的）\n', `pw-as-outside-${stamp}`);
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
 
-  const alert = page.getByRole('alert', { name: '服务器版本已变化' });
+  const alert = page.getByRole('alert', { name: '已保存版本已变化' });
   await expect(alert).toBeVisible();
   await expect(editor).toContainText('还没存的一段');
   expect(await serverContent(request, name)).toContain('Agent 写的');
@@ -167,12 +167,12 @@ test('外部改过这个文件且本地未保存时，两版并存并交给作�
   expect(await serverContent(request, name)).toContain('Agent 写的');
 
   await alert.getByRole('button', { name: '比较两版' }).click();
-  await expect(page.getByText('你的草稿')).toBeVisible();
-  await expect(page.getByText('服务器版本', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('draft-diff-viewer').getByText('你的草稿', { exact: true })).toBeVisible();
+  await expect(page.getByText('已保存版本', { exact: true })).toBeVisible();
 
-  await alert.getByRole('button', { name: '采用服务器版本' }).click();
+  await alert.getByRole('button', { name: '采用已保存版本' }).click();
   await expect(editor).toHaveText('服务器第二版（Agent 写的）');
-  await expect(page.getByRole('alert', { name: '服务器版本已变化' })).toHaveCount(0);
+  await expect(page.getByRole('alert', { name: '已保存版本已变化' })).toHaveCount(0);
 });
 
 test('本地没有未保存内容时，外部变化直接吸收而不打扰', async ({ page, request }) => {
@@ -182,7 +182,7 @@ test('本地没有未保存内容时，外部变化直接吸收而不打扰', as
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
 
   await expect(editor).toHaveText('第二版（外部）');
-  await expect(page.getByRole('alert', { name: '服务器版本已变化' })).toHaveCount(0);
+  await expect(page.getByRole('alert', { name: '已保存版本已变化' })).toHaveCount(0);
 });
 
 test('保留我的这一版后，重新按新版本写回服务器', async ({ page, request }) => {
@@ -194,7 +194,7 @@ test('保留我的这一版后，重新按新版本写回服务器', async ({ pa
   await writeFromOutside(request, name, '服务器第二版\n', `pw-as-keep-outside-${stamp}`);
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
 
-  const alert = page.getByRole('alert', { name: '服务器版本已变化' });
+  const alert = page.getByRole('alert', { name: '已保存版本已变化' });
   await expect(alert).toBeVisible();
   await alert.getByRole('button', { name: '保留我的并重新保存' }).click();
 

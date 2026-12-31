@@ -66,9 +66,10 @@ simulations_api_router = APIRouter(prefix="/projects/{project_id}/simulations", 
 
 AVAILABLE_AGENT_TOOLS: tuple[dict[str, str], ...] = (
     {"id": "read_chapters", "label": "读取章节正文", "description": "允许查看项目章节内容与摘要（只读）。"},
-    {"id": "read_story_entities", "label": "读取故事设定与实体", "description": "允许查询角色、势力、地点与世界观档案（只读）。"},
+    {"id": "read_story_entities", "label": "查阅人物和故事设定", "description": "允许查询角色、势力、地点与世界观档案（只读）。"},
     {"id": "read_blueprint", "label": "读取全书与章节蓝图", "description": "允许查阅大纲、卷目标与场景节拍（只读）。"},
-    {"id": "check_continuity", "label": "连续性与冲突检查", "description": "核查时间线、信息披露与角色认知一致性。"},
+    {"id": "check_continuity", "label": "连续性与冲突检查", "description": "核查时间线、信息披露、角色认知一致性，以及章末回顾与章节衔接。"},
+    {"id": "blind_reader_review", "label": "首发盲读审稿", "description": "只读到当前章节，从五个角度反馈阅读感受，不查看大纲、设定和后文。"},
     {"id": "blackboard_post", "label": "发布共享黑板条目", "description": "在群聊协作时把结论写入共享黑板供其他成员引用。"},
     {"id": "propose_story_changes", "label": "提交故事资料待审提案", "description": "允许将讨论结论暂存为故事资料候选提案（需作者在版本管理采用后才生效）。"},
     {"id": "propose_blueprint_changes", "label": "提交蓝图待审提案", "description": "允许将讨论结论暂存为全书或章节蓝图候选提案（需作者采用后才生效）。"},
@@ -658,7 +659,7 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
                 model_requests_used = int(harness_out.get("model_requests_used") or 1)
                 if harness_out.get("failed"):
                     if harness_out.get("unsupported_tools") and not callable(custom_stream_fn):
-                        resource_warnings.append("当前模型端点不支持工具调用，已回退至多轮纯文本模式。")
+                        resource_warnings.append("当前模型无法使用工具，接下来只能用文字讨论。")
                     else:
                         raise RuntimeError(str(harness_out.get("error") or "group_chat_harness_failed"))
                 else:
@@ -772,13 +773,13 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
             memory_note = str(parsed.get("memory_note") or "").strip()
             if memory_note:
                 if memory_write_mode == "read_only":
-                    resource_warnings.append("记忆写入已拦截：当前成员处于只读记忆模式（memory_write_mode=read_only）。")
+                    resource_warnings.append("这个成员只能查看记忆，本次笔记没有保存。")
                 elif memory_write_mode == "auto" and saved_agent is not None:
                     env = _agent_env(store, member.actor_id, project_id)
                     env.ensure_initialized(None if is_default else saved_agent)
                     env.add_fact(memory_note, kind="observation")
                 else:
-                    resource_warnings.append("成员提交了记忆笔记，当前模式为 ask，需作者确认后才会写入。")
+                    resource_warnings.append("成员建议记住这条笔记，等你确认后才会保存。")
         if not skipped and verifier_id:
             v_results = run_agent_verifiers(public_text, verifier_id)
             for vr in v_results:
@@ -882,9 +883,9 @@ def get_agent_capabilities(project_id: str) -> dict[str, Any]:
         ],
         "approval_modes": [
             {"id": "inherit", "label": "沿用默认", "description": "跟随当前会话的授权模式。"},
-            {"id": "ask", "label": "请求批准", "description": "普通写入前先请求你批准；高风险操作始终单独确认。"},
-            {"id": "auto", "label": "帮我批准", "description": "新任务默认使用此模式：普通故事资料修改直接写入，高风险操作仍会请求批准。"},
-            {"id": "full", "label": "完全访问权限", "description": "允许直接使用全部已注册工具，仍受 Yanxu Story 安全边界约束。"},
+            {"id": "ask", "label": "请求批准", "description": "修改前先问你。涉及删除等高风险操作时，会单独请你确认。"},
+            {"id": "auto", "label": "帮我批准", "description": "新任务默认使用。可直接修改普通故事资料，改正文或进行高风险操作前仍会请你确认。"},
+            {"id": "full", "label": "完全访问权限", "description": "助手可以直接使用所有可用工具，包括改稿和删除内容。Yanxu Story 的安全限制仍然有效。"},
         ],
         "avatar_colors": ["accent", "neutral", "orange", "green", "red"],
         "verifiers": list(AVAILABLE_VERIFIERS),
@@ -1024,9 +1025,12 @@ async def test_provider_pool_entry(
     )
 
 
-def _summarize_extensions(env: AgentEnvironment) -> dict[str, int]:
-    policy = env.read_extensions()
-    shared = _list_catalog_skills_for_env(env)
+def _summarize_extensions(
+    env: AgentEnvironment, shared: list[dict[str, Any]] | None = None,
+) -> dict[str, int]:
+    if shared is None:
+        shared = _list_catalog_skills_for_env(env)
+    policy = env.read_extensions(catalog=shared)
     skills_total = len(shared)
     skills_enabled = sum(1 for s in shared if env.is_skill_enabled(str(s.get("name") or ""), policy=policy))
     private_skills_count = len(env.list_private_skills())
@@ -1046,7 +1050,10 @@ def _summarize_extensions(env: AgentEnvironment) -> dict[str, int]:
     }
 
 
-def _enrich_agent_record(store: Any, record: Mapping[str, Any], project_id: str | None = None) -> dict[str, Any]:
+def _enrich_agent_record(
+    store: Any, record: Mapping[str, Any], project_id: str | None = None,
+    *, catalog: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     aid = str(record.get("agent_id") or DEFAULT_AGENT_ENV_ID)
     env = _agent_env(store, aid, project_id)
     env.ensure_initialized(None if aid == DEFAULT_AGENT_ENV_ID else record)
@@ -1058,7 +1065,7 @@ def _enrich_agent_record(store: Any, record: Mapping[str, Any], project_id: str 
     out["model_profile"] = normalize_model_profile(out.get("model_profile"))
     out["context_policy"] = normalize_context_policy(out.get("context_policy"))
     out["group_policy"] = normalize_group_policy(out.get("group_policy"))
-    out["extensions_summary"] = _summarize_extensions(env)
+    out["extensions_summary"] = _summarize_extensions(env, catalog)
     return out
 
 
@@ -1068,8 +1075,9 @@ def list_agents(project_id: str) -> dict[str, Any]:
     store = simulation_store_for_runtime()
     default_env = _agent_env(store, DEFAULT_AGENT_ENV_ID, project_id)
     default_env.ensure_initialized()
-    default_profile = _enrich_agent_record(store, default_env.read_profile(), project_id)
-    custom_rows = [_enrich_agent_record(store, row, project_id) for row in store.list_agents(project_id)]
+    catalog = _list_catalog_skills_for_env(default_env)
+    default_profile = _enrich_agent_record(store, default_env.read_profile(), project_id, catalog=catalog)
+    custom_rows = [_enrich_agent_record(store, row, project_id, catalog=catalog) for row in store.list_agents(project_id)]
     return {"project_id": project_id, "default_agent": default_profile, "agents": custom_rows}
 
 
@@ -1107,6 +1115,8 @@ def create_agent(project_id: str, body: CreateAgentBody) -> dict[str, Any]:
             persona_prompt=effective_persona,
             model=body.model,
             provider_route=body.provider_route,
+            specialties=body.specialties,
+            auto_participate=body.auto_participate,
             approval_mode=body.approval_mode,
             allowed_tools=body.allowed_tools,
             enabled_skills=body.enabled_skills,
@@ -1181,6 +1191,8 @@ def update_agent(project_id: str, agent_id: str, body: UpdateAgentBody) -> dict[
             persona_prompt=resolved_persona,
             model=body.model,
             provider_route=body.provider_route,
+            specialties=body.specialties,
+            auto_participate=body.auto_participate,
             approval_mode=body.approval_mode,
             allowed_tools=body.allowed_tools,
             enabled_skills=body.enabled_skills,
@@ -1311,6 +1323,8 @@ def export_agent_config(
         "model_profile": normalize_model_profile(record.get("model_profile")),
         "context_policy": normalize_context_policy(record.get("context_policy")),
         "group_policy": normalize_group_policy(record.get("group_policy")),
+        "specialties": list(record.get("specialties") or []),
+        "auto_participate": record.get("auto_participate", True),
         "approval_mode": record.get("approval_mode", "inherit"),
         "allowed_tools": list(record.get("allowed_tools") or ()),
         "max_requests": int(record.get("max_requests") or 8),
@@ -1327,10 +1341,7 @@ def export_agent_config(
             "facts": env.list_facts(),
         }
     if include_skills:
-        payload["private_skills"] = [
-            {"name": s["name"], "content": s.get("content") or ""}
-            for s in env.list_private_skills()
-        ]
+        payload["private_skills"] = env.export_private_skills()
     return payload
 
 
@@ -1355,6 +1366,8 @@ def import_agent_config(project_id: str, body: ImportAgentBody) -> dict[str, Any
             persona_prompt=soul_text,
             model=str(data.get("model") or ""),
             provider_route=str(data.get("provider_route") or ""),
+            specialties=data.get("specialties") if isinstance(data.get("specialties"), list) else [],
+            auto_participate=data.get("auto_participate", True) is True,
             approval_mode=str(data.get("approval_mode") or "inherit"),
             allowed_tools=list(data.get("allowed_tools") or ()) if isinstance(data.get("allowed_tools"), list) else [],
             max_requests=int(data.get("max_requests") or 8),
@@ -1372,19 +1385,25 @@ def import_agent_config(project_id: str, body: ImportAgentBody) -> dict[str, Any
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail={"code": "invalid_agent_payload", "message": str(exc)}) from exc
 
+    new_env = None
     try:
         env = _agent_env(store, record["agent_id"], project_id)
+        if not env.root.exists():
+            new_env = env
         env.ensure_initialized(record)
+        # Resolve any private names before checking the new agent's built-in pins.
+        private_skills = data.get("private_skills")
+        if isinstance(private_skills, list):
+            for sk in private_skills[:20]:
+                if isinstance(sk, Mapping) and sk.get("name"):
+                    try:
+                        env.import_private_skill(str(sk["name"]), str(sk.get("content") or ""))
+                    except ValueError:
+                        pass
         ext = data.get("extensions")
         if isinstance(ext, Mapping):
-            env.write_extensions(
-                skills_mode=ext.get("skills_mode"),
-                enabled_skills=ext.get("enabled_skills"),
-                disabled_skills=ext.get("disabled_skills"),
-                plugins_mode=ext.get("plugins_mode"),
-                enabled_plugins=ext.get("enabled_plugins"),
-                disabled_plugins=ext.get("disabled_plugins"),
-            )
+            policy = AgentExtensionsBody.model_validate(ext)
+            env.write_extensions(**policy.model_dump(exclude_unset=True))
         elif isinstance(data.get("enabled_skills"), list) or isinstance(data.get("enabled_plugins"), list):
             env.write_extensions(
                 enabled_skills=data.get("enabled_skills") if isinstance(data.get("enabled_skills"), list) else None,
@@ -1398,16 +1417,10 @@ def import_agent_config(project_id: str, body: ImportAgentBody) -> dict[str, Any
                 for fact in mem["facts"][:50]:
                     if isinstance(fact, Mapping) and str(fact.get("text") or "").strip():
                         env.add_fact(str(fact["text"]), kind=str(fact.get("kind") or "constraint"))
-        private_skills = data.get("private_skills")
-        if isinstance(private_skills, list):
-            for sk in private_skills[:20]:
-                if isinstance(sk, Mapping) and sk.get("name"):
-                    try:
-                        env.write_private_skill(str(sk["name"]), str(sk.get("content") or ""))
-                    except ValueError:
-                        pass
     except (SimulationValidationError, ValueError, TypeError) as exc:
         store.delete_agent(project_id, record["agent_id"])
+        if new_env is not None:
+            new_env.remove()
         code = exc.code if isinstance(exc, SimulationValidationError) else "invalid_agent_payload"
         msg = exc.message if isinstance(exc, SimulationValidationError) else str(exc)
         raise HTTPException(status_code=422, detail={"code": code, "message": msg}) from exc
@@ -1499,7 +1512,7 @@ def get_agent_prompt_preview(project_id: str, agent_id: str) -> dict[str, Any]:
         },
         {
             "id": "agent_overlay",
-            "label": "智能体身份 / SOUL.md / 风格 / 长期记忆",
+            "label": "身份、写作指令、风格和长期记忆",
             "chars": len(overlay),
             "tokens": estimate_context_tokens(overlay) if overlay else 0,
             "content": overlay,
@@ -1599,13 +1612,8 @@ def list_agent_private_skills(project_id: str, agent_id: str) -> dict[str, Any]:
 
 
 def _list_catalog_skills_for_env(env: AgentEnvironment) -> list[dict[str, Any]]:
-    from ...agent_skills import SkillRuntime
-    from ...plugin_host import plugin_skill_mounts
-
     try:
-        catalog = SkillRuntime(env.vault_root, plugin_skills=plugin_skill_mounts()).list_skills()
-        rows = catalog.get("skills") if isinstance(catalog, Mapping) else []
-        return [dict(item) for item in rows if isinstance(item, Mapping)]
+        return env.list_shared_skills()
     except Exception:
         return []
 
@@ -1620,11 +1628,12 @@ def _list_installed_plugins_safe() -> list[dict[str, Any]]:
 
 
 def _build_extensions_payload(project_id: str, agent_id: str, env: AgentEnvironment) -> dict[str, Any]:
-    policy = env.read_extensions()
+    catalog = _list_catalog_skills_for_env(env)
+    policy = env.read_extensions(catalog=catalog)
     private_skills = env.list_private_skills()
     private_names = {str(item.get("name") or "") for item in private_skills}
     shared_skills = []
-    for item in _list_catalog_skills_for_env(env):
+    for item in catalog:
         name = str(item.get("name") or "")
         if not name:
             continue
@@ -1687,14 +1696,7 @@ def put_agent_extensions(
     store = simulation_store_for_runtime()
     env = _env_for_agent(project_id, agent_id)
     try:
-        updated = env.write_extensions(
-            skills_mode=body.skills_mode,
-            enabled_skills=body.enabled_skills,
-            disabled_skills=body.disabled_skills,
-            plugins_mode=body.plugins_mode,
-            enabled_plugins=body.enabled_plugins,
-            disabled_plugins=body.disabled_plugins,
-        )
+        updated = env.write_extensions(**body.model_dump(exclude_unset=True))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail={"code": "invalid_extensions", "message": str(exc)}) from exc
     if agent_id != DEFAULT_AGENT_ENV_ID:

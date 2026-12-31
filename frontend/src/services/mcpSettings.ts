@@ -7,6 +7,8 @@
  * * 写入用 `expected_revision` CAS，冲突作为 `conflict` 返回，不静默覆盖。
  */
 
+import { sendJson as send } from './httpClient';
+
 export type McpTransport = 'stdio' | 'streamable_http';
 
 export interface McpServerSummary {
@@ -121,32 +123,6 @@ export type McpResult<T> =
   | { kind: 'failed'; detail: string }
   | { kind: 'refused'; message: string; status: number };
 
-async function send(
-  path: string,
-  method: string,
-  body?: unknown,
-): Promise<
-  | { response: Response; payload: unknown }
-  | { kind: 'unauthorized' }
-  | { kind: 'failed'; detail: string }
-> {
-  let response: Response;
-  try {
-    response = await fetch(path, {
-      method,
-      credentials: 'same-origin',
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch (error) {
-    if ((error as Error)?.name === 'AbortError') throw error;
-    return { kind: 'failed', detail: 'network' };
-  }
-  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
-  const payload: unknown = await response.json().catch(() => null);
-  return { response, payload };
-}
-
 function detailOf(payload: unknown): string {
   const detail = (payload as { detail?: unknown } | null)?.detail;
   if (typeof detail === 'string') return detail;
@@ -182,7 +158,7 @@ function serverOf(raw: unknown): McpServerSummary | null {
 export async function fetchMcpServers(): Promise<
   McpResult<{ store_revision: number; servers: McpServerSummary[] }>
 > {
-  const result = await send('/api/mcp/servers', 'GET');
+  const result = await send('GET', '/api/mcp/servers');
   if ('kind' in result) return result;
   if (!result.response.ok) {
     return { kind: 'refused', message: detailOf(result.payload), status: result.response.status };
@@ -203,8 +179,8 @@ export async function saveMcpServer(
 ): Promise<McpResult<McpServerSummary>> {
   const editing = options.expectedRevision !== undefined;
   const result = await send(
-    editing ? `/api/mcp/servers/${encodeURIComponent(draft.server_id)}` : '/api/mcp/servers',
     editing ? 'PUT' : 'POST',
+    editing ? `/api/mcp/servers/${encodeURIComponent(draft.server_id)}` : '/api/mcp/servers',
     editing ? { ...draft, expected_revision: options.expectedRevision } : draft,
   );
   if ('kind' in result) return result;
@@ -220,8 +196,8 @@ export async function deleteMcpServer(
   expectedRevision: number,
 ): Promise<McpResult<{ server_id: string; revoked_grants: number }>> {
   const result = await send(
-    `/api/mcp/servers/${encodeURIComponent(serverId)}?expected_revision=${expectedRevision}`,
     'DELETE',
+    `/api/mcp/servers/${encodeURIComponent(serverId)}?expected_revision=${expectedRevision}`,
   );
   if ('kind' in result) return result;
   if (!result.response.ok) {
@@ -232,7 +208,7 @@ export async function deleteMcpServer(
 }
 
 export async function discoverMcpServer(serverId: string): Promise<McpResult<McpDiscovery>> {
-  const result = await send(`/api/mcp/servers/${encodeURIComponent(serverId)}/discover`, 'POST');
+  const result = await send('POST', `/api/mcp/servers/${encodeURIComponent(serverId)}/discover`);
   if ('kind' in result) return result;
   if (!result.response.ok) {
     return { kind: 'refused', message: detailOf(result.payload), status: result.response.status };
@@ -264,7 +240,7 @@ export async function discoverMcpServer(serverId: string): Promise<McpResult<Mcp
 }
 
 export async function fetchMcpStatus(serverId: string): Promise<McpResult<McpStatus>> {
-  const result = await send(`/api/mcp/servers/${encodeURIComponent(serverId)}/status`, 'GET');
+  const result = await send('GET', `/api/mcp/servers/${encodeURIComponent(serverId)}/status`);
   if ('kind' in result) return result;
   if (!result.response.ok) {
     return { kind: 'refused', message: detailOf(result.payload), status: result.response.status };
@@ -292,7 +268,7 @@ export async function fetchMcpStatus(serverId: string): Promise<McpResult<McpSta
 export async function fetchProjectMcpBindings(
   projectId: string,
 ): Promise<McpResult<{ project_id: string; servers: ProjectMcpGrant[] }>> {
-  const result = await send(`/api/projects/${encodeURIComponent(projectId)}/mcp-bindings`, 'GET');
+  const result = await send('GET', `/api/projects/${encodeURIComponent(projectId)}/mcp-bindings`);
   if ('kind' in result) return result;
   if (!result.response.ok) {
     return { kind: 'refused', message: detailOf(result.payload), status: result.response.status };
@@ -328,7 +304,7 @@ export async function saveProjectMcpBinding(
     policy_revision?: string;
   },
 ): Promise<McpResult<ProjectMcpGrant[]>> {
-  const result = await send(`/api/projects/${encodeURIComponent(projectId)}/mcp-bindings`, 'PUT', payload);
+  const result = await send('PUT', `/api/projects/${encodeURIComponent(projectId)}/mcp-bindings`, payload);
   if ('kind' in result) return result;
   if (!result.response.ok) {
     return { kind: 'refused', message: detailOf(result.payload), status: result.response.status };

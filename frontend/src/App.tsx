@@ -1,11 +1,13 @@
+import { authorErrorDetail } from './lib/authorLabels';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchAppConfig, type AppConfig } from './services/config';
 import { isMacDesktopShell } from './services/desktop';
 import { fetchIdentityStatus, type IdentityProbe } from './services/identity';
 import type { AccountStatus, AccountView } from './components/ui/AccountMenu';
 import { fetchProjectCatalog, invalidateProjectCatalog, type ProjectCatalog } from './services/projects';
-import { useAgentStore } from './state/agent';
+import { isBackgroundRun, useAgentStore } from './state/agent';
 import { useLicensingStore } from './state/licensing';
+import { useQuotedPassagesStore } from './state/quotedPassages';
 import { useArtifactsStore } from './state/artifacts';
 import { ProjectShell } from './shell/ProjectShell';
 import { ErrorBoundary } from './shell/ErrorBoundary';
@@ -193,6 +195,7 @@ export function App() {
   }, [reloadCatalog, projectId]);
 
   const sessions = useAgentStore((store) => store.sessions);
+  const activeSessionId = useAgentStore(store => store.activeSessionId);
   const sessionsProjectId = useAgentStore((store) => store.projectId);
   const status = useAgentStore((store) => store.status);
   const detail = useAgentStore((store) => store.detail);
@@ -222,6 +225,25 @@ export function App() {
       useArtifactsStore.getState().forgetProject(projectId);
     };
   }, [projectId, loadSessions, forgetProject]);
+
+  useEffect(() => {
+    if (!projectId || sessionsProjectId !== projectId || status !== 'ready' ||
+        !sessions.some(row => isBackgroundRun(row, activeSessionId))) return;
+    const controller = new AbortController();
+    let timer: number;
+    const check = async () => {
+      try {
+        if (!document.hidden) await useAgentStore.getState().refreshBackgroundAttention(projectId, controller.signal);
+      } finally {
+        if (!controller.signal.aborted) timer = window.setTimeout(check, 5000);
+      }
+    };
+    timer = window.setTimeout(check, 5000);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [activeSessionId, projectId, sessions, sessionsProjectId, status]);
 
   const visibleTasks = useMemo<SidebarTask[]>(
     () =>
@@ -259,6 +281,7 @@ export function App() {
   const onNewTask = useCallback(async (targetAgent?: { agentId: string; name: string; roleKind?: string } | null) => {
     if (!projectId || createSessionInFlight.current) return;
     const requestedProjectId = projectId;
+    const quotes = useQuotedPassagesStore.getState();
     createSessionInFlight.current = true;
     setCreatingSession(true);
     userNavigated.current = true;
@@ -277,7 +300,10 @@ export function App() {
           }
         : undefined;
       const sessionId = await useAgentStore.getState().createSession(requestedProjectId, '', null, context);
-      if (sessionId && currentProjectId.current === requestedProjectId) setSelectedTaskId(sessionId);
+      if (sessionId && currentProjectId.current === requestedProjectId) {
+        if (quotes.passages === useQuotedPassagesStore.getState().passages) quotes.bindHomeQuotes(requestedProjectId, sessionId);
+        setSelectedTaskId(sessionId);
+      }
     } catch {
       useAgentStore.setState({ detail: '创建新对话失败，请重试。' });
     } finally {
@@ -384,10 +410,10 @@ export function App() {
   if (state.kind === 'failed') {
     return (
       <CenterNotice
-        title="无法连接后端"
+        title="暂时打不开工作区"
         body={state.detail === 'ui_not_built'
-          ? '界面产物还没构建：先在 frontend 下运行 npm run build，再重新连接。'
-          : '本地服务没有响应。确认 backend.main:app 已启动后重试。'}
+          ? '缺少打开工作区所需的文件。请检查安装是否完整，或联系维护者。'
+          : '写作服务没有响应。请确认应用已启动，然后重新连接。'}
         // 技术原因单独一行，不塞进中文句子；排查时仍看得到（malformed payload 等）。
         detail={state.detail}
         action={
@@ -431,7 +457,7 @@ export function App() {
         className="flex shrink-0 flex-wrap items-center justify-center gap-3 bg-ink px-4 py-2 text-ui text-canvas"
       >
         {identityNotice === 'offline' ? (
-          <span>账号服务暂时不可达，作品仍保存在本机；恢复后会自动重连。</span>
+          <span>暂时连不上账号服务。作品仍保存在本机，稍后会自动重连。</span>
         ) : (
           <>
             <span>登录已失效，请重新登录后继续。</span>
@@ -444,7 +470,7 @@ export function App() {
     <ErrorBoundary
       area="工作区"
       title="工作区遇到了一个错误"
-      description="界面在渲染时出错了。你的文稿与草稿都还在服务端；先回到首页，再决定要不要刷新。"
+      description="工作区显示出错。请先返回首页，检查有没有未保存的修改，再刷新页面。"
       returnLabel="回到首页"
       onReturn={() => {
         // 回到一个已知可用的位置：清掉选中任务，让外壳重新渲染。
@@ -484,7 +510,7 @@ export function App() {
         if (projectId) void setArchive(projectId, next);
       }}
       tasksLoading={status === 'loading' && visibleTasks.length === 0}
-      tasksError={status === 'failed' ? `任务列表读取失败：${detail}` : null}
+      tasksError={status === 'failed' ? `任务列表读取失败：${authorErrorDetail(detail)}` : null}
       hasMoreTasks={hasMore}
       loadingMoreTasks={loadingMore}
       onLoadMoreTasks={() => void loadMore()}
@@ -522,7 +548,10 @@ function CenterNotice({
       <h1 className="text-display font-semibold">{title}</h1>
       <p className="max-w-[46ch] text-ui text-ink-2">{body}</p>
       {detail ? (
-        <p className="max-w-[46ch] break-words font-mono text-meta text-ink-3 [overflow-wrap:anywhere]">{detail}</p>
+        <details className="max-w-[46ch] text-meta text-ink-3">
+          <summary className="cursor-pointer">查看错误详情</summary>
+          <p className="break-words font-mono [overflow-wrap:anywhere]">{detail}</p>
+        </details>
       ) : null}
       {action}
     </main>

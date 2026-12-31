@@ -22,6 +22,15 @@ const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
+const {
+  SHA256_RE,
+  assetChecksum,
+  compareVersions,
+  matchReleaseAsset,
+  parseArtifactManifest,
+  resolveEffectiveChannel,
+  selectReleaseForChannel,
+} = require('./release-selection');
 
 const PROJECT_GITHUB_URL = 'https://github.com/SZWzz/yanxu-story';
 const PROJECT_RELEASES_URL = `${PROJECT_GITHUB_URL}/releases`;
@@ -38,172 +47,6 @@ const MAX_REDIRECTS = 5;
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024; // 1 GiB hard ceiling
 const VALID_CHANNELS = Object.freeze(['auto', 'stable', 'prerelease']);
-const SHA256_RE = /^[0-9a-f]{64}$/i;
-
-function parseVersion(value) {
-  if (typeof value !== 'string' || value.length > 100) return null;
-  const trimmed = value.trim();
-  const pep440Prerelease = /^([vV]?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-?(a|b|rc)(\d+)(\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/i.exec(trimmed);
-  const normalized = pep440Prerelease
-    ? `${pep440Prerelease[1]}-${pep440Prerelease[2].toLowerCase()}.${BigInt(pep440Prerelease[3]).toString()}${pep440Prerelease[4] ?? ''}`
-    : trimmed;
-  const match = /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(normalized);
-  if (!match) return null;
-  const prerelease = match[4] ? match[4].split('.') : [];
-  if (prerelease.some((part) => /^\d+$/.test(part) && part.length > 1 && part[0] === '0')) return null;
-  return { numbers: match.slice(1, 4).map(BigInt), prerelease };
-}
-
-function compareVersions(left, right) {
-  const a = parseVersion(left);
-  const b = parseVersion(right);
-  if (!a || !b) return null;
-  for (let i = 0; i < 3; i += 1) {
-    if (a.numbers[i] !== b.numbers[i]) return a.numbers[i] < b.numbers[i] ? -1 : 1;
-  }
-  if (a.prerelease.length === 0 && b.prerelease.length === 0) return 0;
-  if (a.prerelease.length === 0) return 1;
-  if (b.prerelease.length === 0) return -1;
-  for (let i = 0; i < Math.max(a.prerelease.length, b.prerelease.length); i += 1) {
-    const x = a.prerelease[i];
-    const y = b.prerelease[i];
-    if (x === undefined) return -1;
-    if (y === undefined) return 1;
-    if (x === y) continue;
-    const xNum = /^\d+$/.test(x);
-    const yNum = /^\d+$/.test(y);
-    if (xNum && yNum) return BigInt(x) < BigInt(y) ? -1 : 1;
-    if (xNum !== yNum) return xNum ? -1 : 1;
-    return x < y ? -1 : 1;
-  }
-  return 0;
-}
-
-function resolveEffectiveChannel(channel, currentVersion) {
-  if (channel === 'stable' || channel === 'prerelease') return channel;
-  const parsed = parseVersion(currentVersion);
-  return parsed && parsed.prerelease.length > 0 ? 'prerelease' : 'stable';
-}
-
-function selectReleaseForChannel(releases, effectiveChannel) {
-  if (!Array.isArray(releases)) return null;
-  const wantPrerelease = effectiveChannel === 'prerelease';
-  const candidates = releases.filter((entry) => (
-    entry
-    && typeof entry === 'object'
-    && typeof entry.tag_name === 'string'
-    && entry.tag_name.trim().length > 0
-    && entry.tag_name.length <= 100
-    && entry.draft === false
-    && entry.prerelease === wantPrerelease
-  ));
-  if (candidates.length === 0) return null;
-  let best = candidates[0];
-  for (let i = 1; i < candidates.length; i += 1) {
-    const cmp = compareVersions(candidates[i].tag_name, best.tag_name);
-    if (cmp === 1) best = candidates[i];
-  }
-  return best;
-}
-
-function parseArtifactManifest(text) {
-  try {
-    const raw = JSON.parse(String(text));
-    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.artifacts)) return null;
-    const artifacts = raw.artifacts
-      .filter((item) => (
-        item
-        && typeof item === 'object'
-        && typeof item.file === 'string'
-        && typeof item.sha256 === 'string'
-        && SHA256_RE.test(item.sha256)
-      ))
-      .map((item) => ({
-        file: item.file,
-        basename: path.posix.basename(item.file.replace(/\\/g, '/')),
-        bytes: Number.isFinite(item.bytes) ? Number(item.bytes) : null,
-        sha256: item.sha256.toLowerCase(),
-      }));
-    return {
-      platform: typeof raw.platform === 'string' ? raw.platform : null,
-      arch: typeof raw.arch === 'string' ? raw.arch : null,
-      signed: Boolean(raw.signed),
-      artifacts,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function extractDigestSha256(asset) {
-  if (!asset || typeof asset.digest !== 'string') return null;
-  const match = /^sha256:([0-9a-f]{64})$/i.exec(asset.digest.trim());
-  return match ? match[1].toLowerCase() : null;
-}
-
-function preferredExtensionsForPlatform(platform) {
-  if (platform === 'darwin') return ['.dmg', '.zip'];
-  if (platform === 'win32') return ['.exe', '.zip'];
-  return ['.zip'];
-}
-
-function assetMatchesArch(name, arch) {
-  const lower = String(name || '').toLowerCase();
-  if (arch === 'arm64') return lower.includes('arm64') || lower.includes('aarch64');
-  if (arch === 'x64') return lower.includes('x64') || lower.includes('x86_64') || lower.includes('amd64');
-  return lower.includes(String(arch || '').toLowerCase());
-}
-
-function assetMatchesPlatform(name, platform) {
-  const lower = String(name || '').toLowerCase();
-  if (platform === 'darwin') return lower.includes('darwin') || lower.includes('mac') || lower.endsWith('.dmg');
-  if (platform === 'win32') return lower.includes('win32') || lower.includes('win-') || lower.includes('windows') || lower.endsWith('.exe');
-  return lower.includes('linux');
-}
-
-function matchReleaseAsset(assets, { platform, arch, manifest }) {
-  const list = Array.isArray(assets) ? assets.filter((item) => item && typeof item.name === 'string') : [];
-  const manifestName = `artifact-manifest-${platform}-${arch}.json`;
-  const manifestAsset = list.find((item) => item.name === manifestName) || null;
-  const extensions = preferredExtensionsForPlatform(platform);
-
-  let asset = null;
-  for (const ext of extensions) {
-    const match = list.find((item) => (
-      item.name.toLowerCase().endsWith(ext)
-      && assetMatchesPlatform(item.name, platform)
-      && assetMatchesArch(item.name, arch)
-    ));
-    if (match) {
-      asset = match;
-      break;
-    }
-  }
-  if (!asset) {
-    return { asset: null, sha256: null, manifestAsset };
-  }
-
-  let sha256 = null;
-  if (manifest && Array.isArray(manifest.artifacts)) {
-    const exact = manifest.artifacts.find((entry) => entry.basename === asset.name);
-    if (exact) {
-      sha256 = exact.sha256;
-    } else {
-      const ext = path.posix.extname(asset.name).toLowerCase();
-      const sameExtAndSize = manifest.artifacts.filter((entry) => (
-        path.posix.extname(entry.basename).toLowerCase() === ext
-        && (entry.bytes === null || !Number.isFinite(asset.size) || entry.bytes === Number(asset.size))
-      ));
-      if (sameExtAndSize.length === 1) {
-        sha256 = sameExtAndSize[0].sha256;
-      }
-    }
-  }
-  if (!sha256) {
-    sha256 = extractDigestSha256(asset);
-  }
-  return { asset, sha256, manifestAsset };
-}
 
 function isAllowedDownloadUrl(rawUrl, options = {}) {
   try {
@@ -429,8 +272,8 @@ class DesktopUpdater {
           hasChecksum: false,
           checkedAt: Date.now(),
           message: effectiveChannel === 'prerelease'
-            ? '未找到可公开查询的内测版本。'
-            : '未找到可公开查询的正式版本。',
+            ? '暂时找不到可用的内测版。'
+            : '暂时找不到可用的正式版。',
         });
       }
       if (res.statusCode === 403 || res.statusCode === 429) {
@@ -497,20 +340,17 @@ class DesktopUpdater {
       }
 
       // Match platform/arch asset and fetch its manifest (if present) to obtain SHA-256.
-      let manifest = null;
-      const initialMatch = matchReleaseAsset(release.assets, {
-        platform: this.platform,
-        arch: this.arch,
-        manifest: null,
-      });
-      if (initialMatch.manifestAsset && initialMatch.manifestAsset.browser_download_url) {
+      const target = { platform: this.platform, arch: this.arch };
+      const matched = matchReleaseAsset(release.assets, target);
+      if (matched.asset && matched.manifestAsset?.browser_download_url) {
         try {
-          const manifestRes = await requestWithRedirects(initialMatch.manifestAsset.browser_download_url, {
+          const manifestRes = await requestWithRedirects(matched.manifestAsset.browser_download_url, {
             allowInsecureLoopbackForTests: this.allowInsecureLoopbackForTests,
             accept: 'application/json',
           });
           if ((manifestRes.statusCode || 0) >= 200 && (manifestRes.statusCode || 0) < 300) {
-            manifest = parseArtifactManifest(await readResponseText(manifestRes));
+            const manifest = parseArtifactManifest(await readResponseText(manifestRes));
+            matched.sha256 = assetChecksum(matched.asset, { ...target, manifest });
           } else {
             manifestRes.resume();
           }
@@ -519,11 +359,6 @@ class DesktopUpdater {
         }
       }
 
-      const matched = matchReleaseAsset(release.assets, {
-        platform: this.platform,
-        arch: this.arch,
-        manifest,
-      });
       this._matchedAsset = matched.asset;
       this._expectedSha256 = matched.sha256;
 
@@ -539,7 +374,7 @@ class DesktopUpdater {
         errorCode: null,
         message: matched.asset
           ? `发现新版本 ${tag}`
-          : `发现新版本 ${tag}，但未找到匹配 ${this.platform}-${this.arch} 的安装包，可前往发布页下载。`,
+          : `发现新版本 ${tag}，但未找到适合这台电脑的安装包，请前往发布页查看。`,
       });
     } catch (error) {
       if (silent) {
@@ -570,7 +405,7 @@ class DesktopUpdater {
       return this._emit({
         phase: 'error',
         errorCode: 'missing-checksum',
-        message: '该版本缺少 SHA-256 校验值，已拒绝自动下载，请前往发布页手动核对下载。',
+        message: '无法验证安装包的完整性，已暂停自动下载。请前往发布页核对文件。',
       });
     }
     const safeName = sanitizeAssetFilename(this._matchedAsset.name);
@@ -657,7 +492,7 @@ class DesktopUpdater {
           downloadedBytes: 0,
           progress: 0,
           verified: false,
-          message: '下载文件 SHA-256 校验未通过，已自动删除，请重试或前往发布页下载。',
+          message: '安装包未通过完整性检查，已自动删除。请重试或前往发布页下载。',
         });
       }
 
@@ -672,7 +507,7 @@ class DesktopUpdater {
         verified: true,
         sha256: actualSha,
         errorCode: null,
-        message: '下载完成并通过 SHA-256 校验。',
+        message: '安装包已下载并通过完整性检查。',
       });
     } catch (error) {
       if (writeStream) {
@@ -697,7 +532,7 @@ class DesktopUpdater {
         progress: 0,
         verified: false,
         message: errorCode === 'disallowed-host'
-          ? '下载跳转到了非信任域名，已拒绝。'
+          ? '下载被转到不受信任的网站，已停止。请前往发布页查看。'
           : errorCode === 'timeout'
             ? '下载超时，请检查网络后重试。'
             : '下载安装包失败，请稍后重试或前往发布页手动下载。',
@@ -734,7 +569,7 @@ class DesktopUpdater {
   async openDownloadedUpdate() {
     const filePath = this._verifiedFilePath;
     if (!filePath || !this._state.verified || !fs.existsSync(filePath)) {
-      return { kind: 'missing', message: '尚未下载并通过校验的安装包。' };
+      return { kind: 'missing', message: '没有可用的安装包，请先下载更新并等待检查完成。' };
     }
     const ext = path.extname(filePath).toLowerCase();
 
@@ -745,7 +580,7 @@ class DesktopUpdater {
         await this.startEngine();
         return {
           kind: 'failed',
-          message: `无法启动安装程序：${err}。已尝试重启本地引擎，请稍后手动运行安装包。`,
+          message: `无法启动安装程序：${err}。已尝试重启本地服务，请稍后手动运行安装包。`,
         };
       }
       this.quitApp();

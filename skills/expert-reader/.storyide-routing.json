@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "931eb7ee6f059f215861486b723609b0edaf2a3598fac3bf020dd3cf258dc0d2",
+  "category": "story-review",
+  "category_description": "连贯性、事实一致性、逻辑、校对与文稿质量审阅",
+  "when_to_use": [
+    "察看第一遍读到何处困惑或入戏"
+  ],
+  "avoid_when": [
+    "查设定、后文或作者意图"
+  ]
+}

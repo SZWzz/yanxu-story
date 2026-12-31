@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from 'react';
 
+import { NavArrowRight } from 'iconoir-react';
+import { childThreads } from './childThreads';
 import { CapabilityNotice } from '../../components/licensing/CapabilityNotice';
 import { Button } from '../../components/ui/Button';
 import { cn } from '../../lib/utils';
@@ -15,8 +17,10 @@ import { useChildInspectorStore } from '../../state/childInspector';
 import {
   childRunIsActive,
   childRunStatusLabel,
+  childTaskText,
   formatChildProgressActivity,
   isPartialWithFindings,
+  isBlockedNeedsInput,
 } from './ChildRuns';
 
 interface TeamCollaborationPanelProps {
@@ -31,7 +35,7 @@ export interface TeamCollaborationHeaderState {
   sessionId: string;
   enabled: boolean;
   source: 'none' | 'author' | 'agent';
-  activeCount: number;
+  activeIds: string[];
 }
 
 /** Header button reflecting live session collaboration & active child run count. */
@@ -58,25 +62,26 @@ export function TeamCollaborationButton({
     const row = state.sessions.find((item) => item.id === sessionId);
     return row?.team_collaboration_source ?? 'none';
   });
-  const storeActiveCount = useAgentStore((state) => {
-    const turns = Object.values(state.streams[sessionId]?.projection.turns ?? {});
-    let count = 0;
-    for (const turn of turns) {
+  const matched = override?.sessionId === sessionId ? override : null;
+  const activeCount = useAgentStore((state) => {
+    // A snapshot can include work outside the current timeline page. A live
+    // terminal event retires only its own entry even after the picker closes.
+    const active = new Set(matched?.activeIds);
+    for (const turn of Object.values(state.streams[sessionId]?.projection.turns ?? {})) {
       for (const child of turn.childRuns ?? []) {
-        if (child.status === 'planned' || child.status === 'running') count += 1;
+        if (childRunIsActive(child.status)) active.add(child.child_run_id);
+        else active.delete(child.child_run_id);
       }
     }
-    return count;
+    return active.size;
   });
-  const matched = override?.sessionId === sessionId ? override : null;
   const enabled = matched ? matched.enabled : storeEnabled;
   const source = matched ? matched.source : storeSource;
-  const activeCount = Math.max(matched ? matched.activeCount : 0, storeActiveCount);
   const label = activeCount > 0
     ? `智能体团队协作（${activeCount} 个运行中）`
     : enabled
       ? source === 'agent'
-        ? '智能体团队协作（智能体已自启）'
+        ? '智能体团队协作（智能体已自动开启）'
         : '智能体团队协作（已开启）'
       : '智能体团队协作（按需待命）';
   return (
@@ -180,6 +185,7 @@ export function TeamCollaborationPanel({
       };
     });
   }, [liveChildById, snapshot]);
+  const threads = useMemo(() => childThreads(displayedChildRuns), [displayedChildRuns]);
   const refreshSession = useAgentStore((state) => state.refreshSession);
   const openChildInspector = useChildInspectorStore((state) => state.openChild);
 
@@ -201,7 +207,7 @@ export function TeamCollaborationPanel({
       sessionId,
       turnId,
       childRunId,
-    });
+    }, displayedChildRuns);
     onClose();
   }
 
@@ -217,7 +223,7 @@ export function TeamCollaborationPanel({
       onSnapshotRef.current?.(result.collaboration);
     } else if (result.kind === 'not-found') {
       setSnapshot(null);
-      setError('未找到当前会话。');
+      setError('未找到当前对话。');
     } else if (result.kind === 'unauthorized') {
       setError('需要登录后才能查看协作状态。');
     } else {
@@ -252,7 +258,7 @@ export function TeamCollaborationPanel({
     } else if (result.kind === 'unauthorized') {
       setError('需要登录后才能调整协作开关。');
     } else if (result.kind === 'not-found') {
-      setError('未找到当前会话。');
+      setError('未找到当前对话。');
     } else {
       setError(result.detail || '更新团队协作状态失败。');
     }
@@ -266,7 +272,7 @@ export function TeamCollaborationPanel({
     const result = await cancelChildRun(projectId, sessionId, turnId, childRunId);
     setBusy(false);
     if ('kind' in result) {
-      setError(result.detail || '取消子代理失败。');
+      setError(result.detail || '未能取消这项协作任务。');
       return;
     }
     await load();
@@ -281,7 +287,7 @@ export function TeamCollaborationPanel({
     const result = await cancelTurnChildRuns(projectId, sessionId, turnId);
     setBusy(false);
     if ('kind' in result) {
-      setError(result.detail || '取消全部子代理失败。');
+      setError(result.detail || '未能取消全部协作任务。');
       return;
     }
     await load();
@@ -292,7 +298,7 @@ export function TeamCollaborationPanel({
   const source = snapshot?.source ?? 'none';
   const licensed = snapshot?.licensed ?? true;
   const activeCount = snapshot?.counts.active ?? 0;
-  const totalCount = snapshot?.counts.total ?? 0;
+  const totalCount = snapshot?.child_runs.filter(run => !run.continued_from_child_run_id).length ?? 0;
   const rootLimit = snapshot?.budget.root_limit ?? 0;
   const rootUsed = snapshot?.budget.root_used ?? 0;
   const childReserved = snapshot?.budget.child_reserved ?? 0;
@@ -306,7 +312,7 @@ export function TeamCollaborationPanel({
     ? `运行中 ${activeCount}`
     : enabled
       ? source === 'agent'
-        ? '自启'
+        ? '自动开启'
         : '已开启'
       : '按需';
 
@@ -329,17 +335,19 @@ export function TeamCollaborationPanel({
           onClose();
         }
       }}
-      className="absolute top-8 right-0 z-30 w-72 rounded-card border border-line bg-surface p-3 shadow-overlay"
+      className="absolute top-8 right-0 z-30 w-80 max-w-[calc(100vw-2rem)] rounded-card border border-line bg-surface p-3 shadow-overlay max-sm:fixed max-sm:inset-x-4 max-sm:top-12 max-sm:w-auto"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="shrink-0 text-ui font-semibold text-ink">智能体团队协作</h2>
-          <span
-            data-testid="team-collaboration-badge"
-            className={cn('shrink-0 rounded-chip px-1.5 py-0.5 text-meta font-medium', badgeClass)}
-          >
-            {badgeLabel}
-          </span>
+          {snapshot ? (
+            <span
+              data-testid="team-collaboration-badge"
+              className={cn('shrink-0 rounded-chip px-1.5 py-0.5 text-meta font-medium', badgeClass)}
+            >
+              {badgeLabel}
+            </span>
+          ) : null}
         </div>
         <button
           type="button"
@@ -362,7 +370,7 @@ export function TeamCollaborationPanel({
         </button>
       </div>
 
-      <p className="mt-1 text-meta text-ink-3">对话中智能体也可按需开启子代理协作</p>
+      <p className="mt-1 text-meta text-ink-3">智能体也可以根据对话需要邀请协作助手</p>
 
       {loading && !snapshot ? <p className="mt-2 text-meta text-ink-3">正在读取…</p> : null}
       {error ? <p role="alert" className="mt-2 text-meta text-red">{error}</p> : null}
@@ -376,13 +384,13 @@ export function TeamCollaborationPanel({
         <>
           <div className="mt-2 flex items-center justify-between gap-2 text-meta text-ink-2 tabular-nums">
             <span className="inline-flex items-center gap-1 whitespace-nowrap">
-              <span className="text-ink-3">并发</span>
+              <span className="text-ink-3">同时进行</span>
               <span className="font-mono text-ink" data-testid="team-collab-concurrency">
                 {activeCount}/{snapshot.policy.max_concurrency}
               </span>
             </span>
             <span className="inline-flex items-center gap-1 whitespace-nowrap">
-              <span className="text-ink-3">子代理</span>
+              <span className="text-ink-3">协作助手</span>
               <span className="font-mono text-ink" data-testid="team-collab-quota">
                 {totalCount}/{snapshot.policy.max_children_per_parent}
               </span>
@@ -392,7 +400,7 @@ export function TeamCollaborationPanel({
               <span
                 className="font-mono text-ink"
                 data-testid="team-collab-budget"
-                title={`子代理预留 ${childReserved} · 实耗 ${childUsed}`}
+                title={`协作助手预留 ${childReserved} · 已用 ${childUsed}`}
               >
                 {looseBudgetMode ? `已用 ${rootUsed} 次` : `${rootUsed}/${rootLimit}`}
               </span>
@@ -403,7 +411,7 @@ export function TeamCollaborationPanel({
             <div
               className="mt-1 h-1 w-full overflow-hidden rounded-full bg-inset"
               role="progressbar"
-              aria-label="根请求额度消耗"
+              aria-label="本次任务已用额度"
               aria-valuemin={0}
               aria-valuemax={rootLimit || 1}
               aria-valuenow={rootUsed}
@@ -418,17 +426,20 @@ export function TeamCollaborationPanel({
           {displayedChildRuns.length > 0 ? (
             <div className="mt-2 border-t border-line-soft pt-2">
               <div className="mb-1 flex items-center justify-between gap-2">
-                <h3 className="text-meta font-medium text-ink-2">子代理</h3>
+                <h3 className="text-meta font-medium text-ink-2">协作助手</h3>
                 {activeCount > 0 ? (
                   <Button size="xs" variant="quiet" disabled={busy} onClick={() => void cancelAll()}>
                     全部取消
                   </Button>
                 ) : null}
               </div>
-              <ul className="max-h-40 space-y-1 overflow-y-auto" data-testid="team-collab-child-list">
-                {displayedChildRuns.map((child) => {
+              <ul className="max-h-[40dvh] space-y-1 overflow-y-auto" data-testid="team-collab-child-list">
+                {threads.map(({ child, root }) => {
+                  const taskText = childTaskText(root);
                   const isActive = childRunIsActive(child.status);
                   const partial = isPartialWithFindings(child);
+                  const blocked = isBlockedNeedsInput(child);
+                  const status = blocked ? '待澄清' : partial ? '部分完成' : childRunStatusLabel(child);
                   const activityText = isActive ? formatChildProgressActivity(child.progress) : '';
                   const liveCharged = isActive && typeof child.progress?.charged === 'number'
                     ? child.progress.charged
@@ -443,7 +454,7 @@ export function TeamCollaborationPanel({
                       : `${liveCharged ?? child.budget_used}`;
                   const dotClass = child.status === 'succeeded'
                     ? 'bg-green'
-                    : isActive || partial
+                    : isActive || partial || blocked
                       ? 'bg-orange'
                       : child.status === 'cancelled'
                         ? 'bg-ink-3'
@@ -451,41 +462,30 @@ export function TeamCollaborationPanel({
                   return (
                     <li
                       key={child.child_run_id}
-                      onClick={(event) => {
-                        const target = event.target as HTMLElement | null;
-                        if (target?.closest('button, a')) return;
-                        inspectChild(child.child_run_id);
-                      }}
-                      className="cursor-pointer rounded-chip px-1 py-1 text-meta transition-colors hover:bg-hover"
-                      title={partial ? '部分完成' : childRunStatusLabel(child.status)}
+                      className="flex min-w-0 items-center rounded-control text-meta transition-colors hover:bg-hover"
+                      title={status}
                     >
-                      <div className="flex items-center gap-1">
-                        <span className={cn('size-1.5 shrink-0 rounded-full', dotClass)} aria-hidden />
-                        <span className="min-w-0 flex-1 truncate text-ink" title={child.instruction}>
-                          {child.instruction}
-                        </span>
-                        {child.profile === 'staged-collaboration' ? (
-                          <span className="shrink-0 rounded-chip bg-accent-tint px-1 py-0.5 text-meta leading-none font-medium text-accent-ink">
-                            草案
+                      <button
+                        type="button"
+                        aria-label={`打开协作助手对话 · ${child.role || ''} ${taskText} · ${status}`}
+                        title={taskText}
+                        onClick={() => inspectChild(child.child_run_id)}
+                        className="min-w-0 flex-1 rounded-control px-1.5 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                      >
+                        <span className="flex items-center gap-2">
+                          <span className={cn('size-1.5 shrink-0 rounded-full', dotClass)} aria-hidden />
+                          <span className="min-w-0 flex-1 truncate font-medium text-ink">
+                            {taskText}
                           </span>
-                        ) : null}
-                        <span className="shrink-0 font-mono text-ink-3 tabular-nums">
-                          {budgetText}
+                          <span className="shrink-0 text-ink-2">{status}</span>
+                          <NavArrowRight className="size-3.5 shrink-0 text-ink-3" aria-hidden />
                         </span>
-                        {isActive ? (
-                          <Button
-                            size="xs"
-                            variant="quiet"
-                            disabled={busy}
-                            aria-label={`取消子代理：${child.instruction.slice(0, 24)}`}
-                            onClick={() => void cancelOne(child.child_run_id)}
-                          >
-                            取消
-                          </Button>
-                        ) : null}
-                      </div>
-                      {child.role?.trim() || child.model_tier === 'fast' || child.execution_mode === 'background' || child.continued_from_child_run_id?.trim() || activityText ? (
-                        <div className="mt-1 flex min-w-0 items-center gap-1 pl-2.5 text-meta text-ink-3">
+                        <span className="mt-1 flex min-w-0 flex-wrap items-center gap-1 pl-3 text-ink-2">
+                          {child.profile === 'staged-collaboration' ? (
+                            <span className="shrink-0 rounded-chip bg-accent-tint px-1 py-0.5 text-meta leading-none font-medium text-accent-ink">
+                              草案
+                            </span>
+                          ) : null}
                           {child.role?.trim() ? (
                             <span
                               data-testid="team-collab-child-role"
@@ -505,18 +505,18 @@ export function TeamCollaborationPanel({
                           {child.execution_mode === 'background' ? (
                             <span
                               data-testid="team-collab-child-background"
-                              title="后台异步运行，完成后自动唤醒主对话"
+                              title="在后台处理，完成后主对话会自动继续"
                               className="shrink-0 rounded-chip bg-inset px-1 py-0.5 text-meta leading-none text-ink-2"
                             >
                               后台
                             </span>
                           ) : null}
-                          {child.continued_from_child_run_id?.trim() ? (
+                          {!child.author_followup && child.continued_from_child_run_id?.trim() ? (
                             <span
                               data-testid="team-collab-child-continued"
                               className="shrink-0 rounded-chip bg-inset px-1 py-0.5 text-meta leading-none text-ink-2"
                             >
-                              续跑
+                              接续
                             </span>
                           ) : null}
                           {activityText ? (
@@ -528,7 +528,19 @@ export function TeamCollaborationPanel({
                               {activityText}
                             </span>
                           ) : null}
-                        </div>
+                          <span className="ml-auto shrink-0 font-mono tabular-nums">{budgetText} 次请求</span>
+                        </span>
+                      </button>
+                      {isActive ? (
+                        <Button
+                          size="xs"
+                          variant="quiet"
+                          disabled={busy}
+                          aria-label={`取消协作助手：${childTaskText(child).slice(0, 24)}`}
+                          onClick={() => void cancelOne(child.child_run_id)}
+                        >
+                          取消
+                        </Button>
                       ) : null}
                     </li>
                   );

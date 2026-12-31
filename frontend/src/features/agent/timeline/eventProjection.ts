@@ -17,6 +17,8 @@ export interface ExecutionCall {
   steps: ExecutionStep[];
   args: Record<string, unknown>;
   result: unknown;
+  /** Bounded display strings from an archived child. Never treated as a live tool payload. */
+  preview?: { input?: string; output?: string; artifact?: string };
 }
 
 export interface ExecutionStep {
@@ -44,13 +46,13 @@ export function stringValue(value: unknown, maxLength = 80_000): string {
 
 export function executionStep(event: AgentEventPayload): ExecutionStep {
   const payload = event.payload ?? {};
-  let label = '调用状态已更新';
-  if (event.type === 'tool_requested') label = '工具调用已请求';
+  let label = '操作状态已更新';
+  if (event.type === 'tool_requested') label = '已请求使用工具';
   else if (event.type === 'approval_required') label = '等待作者确认';
   else if (event.type === 'tool_finished') {
     const succeeded = event.status === 'succeeded' || payload.outcome === 'success';
     const failed = event.status === 'failed' || payload.outcome === 'failed';
-    label = succeeded ? '工具调用已完成' : failed ? '工具调用失败' : '工具调用结束，结果未知';
+    label = succeeded ? '操作已完成' : failed ? '操作失败' : '操作结束，结果未知';
   }
   return {
     sequence: event.sequence,
@@ -252,10 +254,10 @@ export function toolChipSummary(call: ExecutionCall): { icon: ToolChipIconKind; 
     };
   }
   if (call.toolName === 'delegate_readonly_analysis') {
-    return { icon: 'tool', label: '委派', detail: '分析子代理', mono: false };
+    return { icon: 'tool', label: '委派', detail: '分析助手', mono: false };
   }
   if (call.toolName === 'delegate_staged_task') {
-    return { icon: 'tool', label: '委派', detail: '协作子代理（草案/提案）', mono: false };
+    return { icon: 'tool', label: '委派', detail: '写作助手（草案/提案）', mono: false };
   }
   if (isCodingCall(call)) {
     const summary = codingSummary(call);
@@ -321,7 +323,7 @@ export function memoryScopeNotice(events: AgentEventPayload[]): MemoryScopeNotic
   const reason = typeof first.reason === 'string' && first.reason.trim()
     ? first.reason.trim()
     : unjudged > 0
-      ? '判不动（没有可判的记录引用）'
+      ? '缺少可核对的资料来源'
       : '视角范围';
   return { withheld: withheld.length, unjudged, reason };
 }

@@ -1248,18 +1248,18 @@ def resolve_agent_endpoint(store: Any, settings: Mapping[str, Any] | None = None
     provider = normalize_provider_name(values.get("provider") or "offline")
     model = str(values.get("model") or "").strip()
     if provider in {"fake", "test"}:
-        raise ProviderUnavailable("fake/test Agent provider 只能由测试注入的模型面使用")
+        raise ProviderUnavailable("测试模型不能用于写作，请在「模型服务」中选择可用的模型。")
     if provider in {"", "offline"}:
-        raise ProviderUnavailable("没有配置可用的 Agent 模型服务")
+        raise ProviderUnavailable("还没有可用的模型。请在「设置」中连接模型服务。")
     if provider not in PROVIDER_DEFAULTS:
-        raise ProviderUnavailable("Agent 模型 provider 配置无效")
+        raise ProviderUnavailable("模型服务设置无效，请重新选择模型服务。")
     defaults = PROVIDER_DEFAULTS[provider]
     if not model:
         model = str(defaults.get("model") or "").strip()
     base_url = str(values.get("base_url") or defaults.get("base_url") or "").strip()
     api_key = resolve_provider_api_key(store, provider)
     if not base_url or not model or (not api_key and provider != "local-openai"):
-        raise ProviderUnavailable("Agent 模型服务未配置完整")
+        raise ProviderUnavailable("模型服务设置不完整，请检查服务地址、模型名称和所需的 API 密钥。")
     return {
         "provider": provider,
         "model": model,

@@ -7,6 +7,9 @@ export interface StoryChangesetAction {
 
 export interface StoryChangesetProposal {
   id: string;
+  actor?: string;
+  operation_id?: string;
+  project_id?: string;
   kind: 'story_changeset';
   status: string;
   payload: {
@@ -25,6 +28,13 @@ export interface StoryChangesetProposal {
 export interface StoryChangesetValidation {
   proposal_id: string;
   status: string;
+  source_fingerprint?: string;
+  settlement_review?: {
+    chapter_id: string;
+    settlement_id: string;
+    chapter_title: string;
+    targets: Record<string, string>;
+  };
   actions?: Array<{
     action_id?: string;
     type?: string;
@@ -61,12 +71,12 @@ function detailOf(payload: unknown): { code: string; message: string } {
   if (detail) {
     return {
       code: typeof detail.code === 'string' ? detail.code : 'request_refused',
-      message: typeof detail.message === 'string' ? detail.message : '服务端拒绝了这项操作。',
+      message: typeof detail.message === 'string' ? detail.message : '这项操作未获允许，请核对提案状态和当前权限。',
     };
   }
   return {
     code: 'request_refused',
-    message: typeof body?.detail === 'string' ? body.detail : '服务端拒绝了这项操作。',
+    message: typeof body?.detail === 'string' ? body.detail : '这项操作未获允许，请核对提案状态和当前权限。',
   };
 }
 
@@ -124,6 +134,7 @@ export async function fetchStoryChangesetProposal(
   const payload = object(proposal?.payload);
   if (
     proposal?.id !== proposalId || proposal.kind !== 'story_changeset' ||
+    (proposal.project_id !== undefined && proposal.project_id !== projectId) ||
     typeof proposal.status !== 'string' || !payload
   ) {
     return { kind: 'failed', detail: 'malformed_story_changeset_proposal' };
@@ -159,6 +170,19 @@ export async function resolveStoryChangesetProposal(
   if (result.response.status === 401 || result.response.status === 403) return { kind: 'unauthorized' };
   if (result.response.status === 404) return { kind: 'not-found' };
   if (result.response.status >= 500) return { kind: 'unknown-outcome', detail: `http_${result.response.status}` };
-  if (!result.response.ok) return { kind: 'refused', ...detailOf(result.payload) };
+  if (!result.response.ok) {
+    const detail = detailOf(result.payload);
+    if (detail.code === 'outcome_unknown' || detail.message.startsWith('outcome_unknown:')) {
+      return { kind: 'unknown-outcome', detail: 'outcome_unknown' };
+    }
+    return { kind: 'refused', ...detail };
+  }
+  const receipt = object(result.payload);
+  const accepted = status === 'accepted';
+  const proposal = accepted ? object(receipt?.proposal) : receipt;
+  if (proposal?.id !== proposalId || proposal.project_id !== projectId || proposal.kind !== 'story_changeset' ||
+    proposal.status !== (accepted ? 'committed' : 'rejected') || (accepted && !object(receipt?.commit)?.id)) {
+    return { kind: 'unknown-outcome', detail: 'malformed_story_changeset_receipt' };
+  }
   return { kind: 'ok' };
 }

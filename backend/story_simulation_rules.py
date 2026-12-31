@@ -99,7 +99,7 @@ SIMULATION_PRESETS: tuple[dict[str, Any], ...] = (
     {
         "preset_id": "duel",
         "title": "双雄对峙推演",
-        "description": "两名在场角色在各自认知盲区下逐回合博弈，由导演控场收敛并提炼冲突微节拍。",
+        "description": "两个人物各自凭已知信息交锋，由导演安排发言、梳理冲突和转折。",
         "topology_kind": "router",
         "max_rounds": 4,
         "recommended_roles": [
@@ -111,7 +111,7 @@ SIMULATION_PRESETS: tuple[dict[str, Any], ...] = (
     {
         "preset_id": "banquet",
         "title": "群像鸿门宴",
-        "description": "多角色并行暗骰第一反应，再由导演揭晓局势与暗流转折。",
+        "description": "每个人物先单独作出反应，再由导演揭晓各方打算和局势变化。",
         "topology_kind": "fanout_gather",
         "max_rounds": 3,
         "recommended_roles": [
@@ -136,7 +136,7 @@ SIMULATION_PRESETS: tuple[dict[str, Any], ...] = (
     {
         "preset_id": "editorial_panel",
         "title": "通用专业评审团",
-        "description": "非角色扮演的多 Agent 协作组：逻辑分析 + 节奏商业编辑 + 导演汇总，适合卡文诊断与方案比选。",
+        "description": "卡文时，让审校员检查逻辑、编辑判断节奏，再由导演汇总意见，帮你比较几种写法。",
         "topology_kind": "fanout_gather",
         "max_rounds": 2,
         "recommended_roles": [
@@ -211,7 +211,7 @@ def normalize_cast_members(raw_cast: Sequence[Mapping[str, Any]]) -> tuple[Simul
         if role_kind == "character" and not entity_id:
             raise SimulationValidationError(
                 "character_entity_required",
-                f"角色成员 {actor_id} 必须绑定 entity_id 以强制执行 POV 认知隔离",
+                f"角色成员 {actor_id} 需要先指定人物，才能按人物视角参与推演",
             )
 
         name = str(item.get("name") or actor_id).strip()[:80]

@@ -1178,7 +1178,11 @@ def _append_story_rule_block(
 
         newline = "\r\n" if "\r\n" in content else "\n"
         lines = content.splitlines(keepends=True)
-        wanted = {_normalized_rule_key(name) for name in _STORY_RULE_SECTIONS[key]}
+        section_names = _STORY_RULE_SECTIONS[key]
+        if key == "relations" and section_title == "事实":
+            # The parser classifies each block by its section, even when a marker is present.
+            section_names = _story_rule_section_names(key) - section_names
+        wanted = {_normalized_rule_key(name) for name in section_names}
         section_end: int | None = None
         for index, raw_line in enumerate(lines):
             heading = HEADING_RE.match(raw_line.rstrip("\r\n"))

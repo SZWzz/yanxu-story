@@ -43,7 +43,7 @@ from .story_blueprint_rules import (
     with_adopted_revision_id,
 )
 from .story_canonical import canonical_hash
-from .story_continuity_hints import evaluate_continuity_status, resolve_predecessor_handoff
+from .story_continuity_hints import evaluate_continuity_status, handoff_chapter_label, resolve_predecessor_handoff
 
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 50
@@ -57,7 +57,7 @@ ALIGNMENT_LEGACY = "legacy"
 class BlueprintNotFound(Exception):
     code = "blueprint_not_found"
 
-    def __init__(self, message: str = "蓝图目标不存在或不可见。") -> None:
+    def __init__(self, message: str = "找不到这份蓝图，请确认所选作品和章节。") -> None:
         super().__init__(message)
         self.message = message
 
@@ -153,7 +153,7 @@ class BlueprintService:
                 adopted_revision_id = revision_id
                 diagnostics.append({
                     "code": "adopted_revision_missing",
-                    "detail": "全书蓝图当前指针指向的采用版本不存在；已按空态显示，原指针保留。",
+                    "detail": "找不到全书蓝图已采用的版本，暂时显示为空白。原有的采用记录仍保留。",
                 })
             else:
                 try:
@@ -201,7 +201,7 @@ class BlueprintService:
                 alignment = ALIGNMENT_EXTERNAL_CHANGE
                 diagnostics.append({
                     "code": "adopted_pointer_missing",
-                    "detail": "章节 contract 里已没有采用的蓝图指针，但蓝图历史仍指向一个版本；请重新比较后再采用。",
+                    "detail": "历史记录里有已采用的蓝图，但无法确认本章目前采用的是哪个版本。请比较后再决定是否采用。",
                 })
             elif content["goals"] or content["purpose"] or content["direction"]:
                 # 蓝图之前的旧章：保留旧 goals 与 ID，但不宣称这是作者采用过的版本。
@@ -336,7 +336,7 @@ class BlueprintService:
         return {"items": items, "next_cursor": next_cursor, "has_more": has_more}
 
     def outline(self, *, limit: int = DEFAULT_PAGE_SIZE, cursor: str | None = None) -> dict[str, Any]:
-        """Book-level outline: each chapter's purpose and outline beats.
+        """Book-level outline, including chapters that only have a line of prose.
 
         This is a read-only projection over the existing chapter blueprints; it
         never creates a second outline store. ``alignment`` tells the caller
@@ -358,6 +358,10 @@ class BlueprintService:
             content_hash = blueprint_content_hash(content)
             adopted = chapter_adopted_revision_id(row)
             alignment = self._chapter_alignment(row, content, revisions)
+            contract = row.get("contract")
+            prose_summary = contract.get("summary") if isinstance(contract, Mapping) else None
+            threads = [plan["thread_id"] for plan in content["thread_plans"]]
+            threads.extend(ref["id"] for ref in content["references"] if ref["kind"] == "thread")
             items.append({
                 "chapter_id": str(row.get("id") or ""),
                 "title": row.get("title") or "",
@@ -368,6 +372,10 @@ class BlueprintService:
                 "adopted_revision_id": adopted,
                 "content_hash": content_hash,
                 "purpose": content.get("purpose") or "",
+                "direction": content["direction"],
+                "goals": content["goals"],
+                "summary": content.get("summary", prose_summary if isinstance(prose_summary, str) else ""),
+                "thread_ids": list(dict.fromkeys(threads)),
                 "outline": [dict(beat) for beat in content.get("outline") or []],
                 "scene_beats": [dict(beat) for beat in content.get("scene_beats") or []],
                 "diagnostics": diagnostics,
@@ -397,15 +405,25 @@ class BlueprintService:
                 "after_updated_at": page[-1]["updated_at"],
                 "after_id": page[-1]["id"],
             })
+        # One scope per page. All drafts should be compared with the same edition.
+        current = None
+        if any(row["status"] in ("editing", "proposed") for row in page):
+            try:
+                current = self.current(scope_key)
+            except (BlueprintNotFound, BlueprintValidationError):
+                # Keep detached drafts readable. _draft_freshness reports why.
+                pass
         return {
             "project_id": self.store.project_id,
             "scope_key": scope_key,
-            "items": [self._draft_summary(row) for row in page],
+            "items": [self._draft_summary(row, current) for row in page],
             "next_cursor": next_cursor,
             "has_more": has_more,
         }
 
-    def pending_proposals(self, *, limit: int = 50) -> dict[str, Any]:
+    def pending_proposals(
+        self, *, limit: int = 50, scope_key: str | None = None, draft_id: str | None = None,
+    ) -> dict[str, Any]:
         """跨 scope 的待处理提案收件箱。
 
         每条带上作者看得懂的范围名（全书蓝图 / 章节标题），因为收件箱里没有
@@ -413,11 +431,22 @@ class BlueprintService:
         """
 
         size = max(1, min(int(limit), MAX_PAGE_SIZE))
-        rows = repo.list_pending_drafts(self.store, limit=size)
+        if scope_key is not None:
+            parse_scope_key(scope_key)
+        if draft_id is not None:
+            target = repo.get_draft(self.store, draft_id)
+            rows = [target] if (
+                target is not None and target["status"] == "proposed"
+                and (scope_key is None or target["scope_key"] == scope_key)
+            ) else []
+        elif scope_key is not None:
+            rows = repo.list_drafts(self.store, scope_key, statuses=("proposed",), limit=size)
+        else:
+            rows = repo.list_pending_drafts(self.store, limit=size)
         titles = {
             str(chapter.get("id")): str(chapter.get("title") or "")
             for chapter in self.store.list_chapters()
-        }
+        } if any(row["scope_key"] != BOOK_SCOPE for row in rows) else {}
         items: list[dict[str, Any]] = []
         for row in rows:
             summary = self._draft_summary(row)
@@ -445,38 +474,43 @@ class BlueprintService:
             for row in rows
         ])
 
-    def _draft_freshness(self, row: Mapping[str, Any]) -> dict[str, str]:
+    def _draft_freshness(
+        self, row: Mapping[str, Any], current: Mapping[str, Any] | None = None,
+    ) -> dict[str, str]:
         freshness = row.get("freshness") or {"state": "fresh", "reason": ""}
-        if row.get("status") != "proposed" or row.get("origin") != "ai":
+        if row.get("status") not in ("editing", "proposed"):
             return dict(freshness)
         if freshness.get("state") != "fresh":
             return dict(freshness)
 
         if not row.get("base_content_hash") or "base_adopted_revision_id" not in row:
-            return {"state": "unverifiable", "reason": "提案缺少生成时的蓝图版本指纹，无法核对基础版本。"}
+            return {"state": "unverifiable", "reason": "找不到原先依据的蓝图，请与当前蓝图对照。"}
 
         scope_key = str(row.get("scope_key") or "")
         try:
-            current = self.current(scope_key)
+            if current is None:
+                current = self.current(scope_key)
         except BlueprintNotFound:
-            return {"state": "stale", "reason": "提案对应的蓝图目标已不存在。"}
+            return {"state": "stale", "reason": "找不到这份提案对应的蓝图。"}
         except BlueprintValidationError:
-            return {"state": "unverifiable", "reason": "当前蓝图无法读取，提案基础版本无法核验。"}
+            return {"state": "unverifiable", "reason": "暂时无法读取当前蓝图，请稍后再核对这份提案。"}
 
         if row.get("base_content_hash") != current.get("content_hash"):
-            return {"state": "stale", "reason": "基础蓝图内容已变化。"}
+            return {"state": "stale", "reason": "蓝图内容有改动。请比较后再决定是否采用。"}
         if row.get("base_adopted_revision_id") != current.get("adopted_revision_id"):
-            return {"state": "stale", "reason": "当前采用版本已变化。"}
+            return {"state": "stale", "reason": "已采用的蓝图版本有变化。请重新比较。"}
 
         scope = parse_scope_key(scope_key)
         if scope["kind"] == "chapter":
             if "base_book_revision_id" not in row:
-                return {"state": "unverifiable", "reason": "提案缺少生成时的全书版本指纹，无法核验章节依赖。"}
+                return {"state": "unverifiable", "reason": "这份章节提案没有记录所依据的全书蓝图版本，请与当前全书蓝图对照。"}
             target_ref = current.get("target_ref")
             if not isinstance(target_ref, Mapping):
-                return {"state": "unverifiable", "reason": "当前全书版本无法读取，章节提案依赖无法核验。"}
+                return {"state": "unverifiable", "reason": "暂时无法读取全书蓝图，请稍后再核对这份章节提案。"}
             if row.get("base_book_revision_id") != target_ref.get("book_revision_id"):
-                return {"state": "stale", "reason": "基础全书版本已变化。"}
+                return {"state": "stale", "reason": "全书蓝图有改动。请核对本章安排是否仍然合适。"}
+            if row.get("status") == "editing":
+                return dict(freshness)
             row_content = row.get("content")
             continuity = row_content.get("continuity") if isinstance(row_content, Mapping) else None
             inherits_from = (
@@ -492,14 +526,16 @@ class BlueprintService:
                 )
                 expected_bp_rev = inherits_from.get("blueprint_revision_id")
                 if expected_bp_rev and handoff.get("blueprint_revision_id") != expected_bp_rev:
-                    return {"state": "stale", "reason": "上游章节蓝图已改版，本提案的承接状态已过期。"}
+                    return {"state": "stale", "reason": f"{handoff_chapter_label(handoff)}的蓝图有变动，请核对提案中的章节衔接。"}
                 expected_settle_id = inherits_from.get("settlement_id")
                 if expected_settle_id and handoff.get("settlement_id") != expected_settle_id:
-                    return {"state": "stale", "reason": "上游章节结算状态已更新，本提案的承接状态已过期。"}
+                    return {"state": "stale", "reason": f"{handoff_chapter_label(handoff)}的章末回顾有变动，请核对提案中的章节衔接。"}
 
         return dict(freshness)
 
-    def _draft_summary(self, row: Mapping[str, Any]) -> dict[str, Any]:
+    def _draft_summary(
+        self, row: Mapping[str, Any], current: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         return {
             "id": row["id"],
             "scope_key": row["scope_key"],
@@ -511,7 +547,7 @@ class BlueprintService:
             "base_adopted_revision_id": row.get("base_adopted_revision_id"),
             "base_book_revision_id": row.get("base_book_revision_id"),
             "source": row.get("source"),
-            "freshness": self._draft_freshness(row),
+            "freshness": self._draft_freshness(row, current),
             "created_at": row.get("created_at") or "",
             "updated_at": row.get("updated_at") or "",
         }
@@ -519,7 +555,7 @@ class BlueprintService:
     def draft(self, draft_id: str) -> dict[str, Any]:
         row = repo.get_draft(self.store, draft_id)
         if row is None:
-            raise BlueprintNotFound("蓝图草稿不存在或不可见。")
+            raise BlueprintNotFound("找不到这份蓝图草稿，请刷新草稿列表。")
         summary = self._draft_summary(row)
         summary["content"] = row.get("content") or {}
         summary["dependency"] = row.get("dependency") or {}
@@ -573,7 +609,7 @@ class BlueprintService:
     def revision(self, revision_id: str) -> dict[str, Any]:
         row = repo.get_revision(self.store, revision_id)
         if row is None:
-            raise BlueprintNotFound("蓝图版本不存在或不可见。")
+            raise BlueprintNotFound("找不到这个蓝图版本，请刷新版本列表。")
         summary = self._revision_summary(row)
         summary["content"] = row.get("content") or {}
         return summary
@@ -587,14 +623,14 @@ class BlueprintService:
         """Same operation + same input ⇒ the original receipt; same id + different input ⇒ 409."""
 
         if not operation_id or not str(operation_id).strip():
-            raise BlueprintValidationError("operation_required", "缺少操作号；无法保证幂等。")
+            raise BlueprintValidationError("operation_required", "无法确认是否重复提交，本次操作已停止。请先核对最新蓝图。")
         existing = repo.get_operation(self.store, operation_id)
         if existing is None:
             return None
         if existing["kind"] != kind or existing["input_fingerprint"] != input_fingerprint:
             raise BlueprintConflict(
                 "operation_conflict",
-                "同一操作号被用于不同的输入；请换一个操作号重试。",
+                "本次提交与上次记录的内容不一致。请先核对最新蓝图，再决定是否重新提交。",
             )
         receipt = dict(existing["receipt"] or {})
         return receipt
@@ -634,8 +670,17 @@ class BlueprintService:
                 return replay
             current = self.current(scope_key)
             if draft_id is None:
-                if base_content_hash and base_content_hash != current["content_hash"]:
-                    raise BlueprintConflict("blueprint_stale", "蓝图已经变化；请刷新后再保存副本。")
+                # Legacy clients omit version ids. A supplied id must still
+                # match when a restore has brought back identical content.
+                if (
+                    (base_content_hash and base_content_hash != current["content_hash"])
+                    or (base_adopted_revision_id and base_adopted_revision_id != current["adopted_revision_id"])
+                    or (
+                        scope["kind"] == "chapter" and base_book_revision_id
+                        and base_book_revision_id != current["target_ref"]["book_revision_id"]
+                    )
+                ):
+                    raise BlueprintConflict("blueprint_stale", "蓝图已更新，请刷新并核对改动后再保存蓝图草稿。")
                 new_id = self.store._new_id("blueprint_draft")
                 repo.insert_draft(
                     self.store,
@@ -654,11 +699,11 @@ class BlueprintService:
             else:
                 existing = repo.get_draft(self.store, draft_id)
                 if existing is None or existing["scope_key"] != scope_key:
-                    raise BlueprintNotFound("蓝图草稿不存在或不属于该作用域。")
+                    raise BlueprintNotFound("在当前蓝图中找不到这份草稿，请重新选择。")
                 if existing["status"] != "editing":
-                    raise BlueprintConflict("draft_not_editable", "只有编辑中的手工副本可以保存。")
+                    raise BlueprintConflict("draft_not_editable", "只能保存正在编辑的蓝图草稿，请先确认选中的是哪份草稿。")
                 if expected_draft_revision is None:
-                    raise BlueprintValidationError("revision_required", "保存已有副本必须带 expected_draft_revision。")
+                    raise BlueprintValidationError("revision_required", "无法核对蓝图草稿的版本。请先复制未保存的内容，再刷新并核对版本。")
                 if not repo.update_draft(
                     self.store,
                     draft_id,
@@ -667,7 +712,7 @@ class BlueprintService:
                     content=normalized,
                     content_hash=content_hash,
                 ):
-                    raise BlueprintConflict("draft_conflict", "草稿已被其他改动更新；请刷新后重试。")
+                    raise BlueprintConflict("draft_conflict", "这份草稿已在别处改过。请先复制未保存的内容，再刷新并比较两个版本。")
                 saved = repo.get_draft(self.store, draft_id)
             assert saved is not None  # noqa: S101 - written in this transaction
             receipt = {
@@ -741,6 +786,11 @@ class BlueprintService:
             **(dict(old_blueprint) if isinstance(old_blueprint, Mapping) else {}),
             **patch["blueprint"],
         }
+        # Restoring an earlier edition must not silently inherit scenes or
+        # planning notes added later. Retain fields owned by other features.
+        for key in ("summary", "scene_beats", "continuity", "mentioned_entity_ids", "plugin_fields"):
+            if key not in patch["blueprint"]:
+                merged_contract["blueprint"].pop(key, None)
         self.store.update_chapter(
             chapter_id,
             contract=merged_contract,
@@ -785,17 +835,22 @@ class BlueprintService:
                 return replay
             draft = repo.get_draft(self.store, draft_id)
             if draft is None:
-                raise BlueprintNotFound("蓝图草稿不存在或不可见。")
+                raise BlueprintNotFound("找不到这份蓝图草稿，请刷新草稿列表。")
             scope_key = str(draft["scope_key"])
             if draft["revision"] != int(expected_draft_revision):
-                raise BlueprintConflict("draft_conflict", "草稿已变化；请刷新后重新比较再采用。")
+                raise BlueprintConflict("draft_conflict", "草稿已更新，请刷新并比较后再决定是否采用。")
             if draft["status"] not in ("editing", "proposed"):
-                raise BlueprintConflict("draft_not_editable", "该草稿已经结算过，不能再次采用。")
+                raise BlueprintConflict("draft_not_editable", "这份草稿已处理，不能再次采用。请查看蓝图的版本记录。")
             current = self.current(scope_key)
             if current["content_hash"] != expected_current_hash:
-                raise BlueprintConflict("blueprint_stale", "当前蓝图已变化；请刷新后重新比较再采用。")
+                raise BlueprintConflict("blueprint_stale", "蓝图内容已更新，请刷新并比较后再决定是否采用。")
             if current["adopted_revision_id"] != expected_adopted_revision_id:
-                raise BlueprintConflict("blueprint_stale", "当前采用版本已变化；请刷新后重新比较再采用。")
+                raise BlueprintConflict("blueprint_stale", "已采用的蓝图版本有变化，请刷新并比较后再决定是否采用。")
+            # A client that just refreshed can supply today's hashes for a
+            # draft made against yesterday's plan. Check the stored bases too.
+            freshness = self._draft_freshness(draft, current)
+            if freshness["state"] != "fresh":
+                raise BlueprintConflict("blueprint_stale", freshness.get("reason") or "请与当前蓝图比较后另存草稿。")
             revision_id = self._apply_adoption(
                 scope_key=scope_key,
                 content=draft["content"],
@@ -807,7 +862,7 @@ class BlueprintService:
             if not repo.update_draft(
                 self.store, draft_id, expected_revision=int(expected_draft_revision), status="adopted"
             ):
-                raise BlueprintConflict("draft_conflict", "草稿在采用过程中变化；本次未采用。")
+                raise BlueprintConflict("draft_conflict", "草稿刚刚有改动，本次未采用。请刷新后重新比较。")
             receipt = {
                 "project_id": self.store.project_id,
                 "operation_id": operation_id,
@@ -833,6 +888,7 @@ class BlueprintService:
         content: Mapping[str, Any],
         source: Mapping[str, Any],
         operation_id: str,
+        outline_only: bool = False,
     ) -> dict[str, Any]:
         """AI 只能**暂存**提案：不采用、不改 current、不写正文、不碰正典。
 
@@ -847,12 +903,18 @@ class BlueprintService:
         scope = parse_scope_key(scope_key)
         if scope["kind"] == "chapter" and not repo.chapter_exists(self.store, str(scope["chapter_id"])):
             raise BlueprintNotFound()
-        normalized = normalize_content(content, scope)
+        field = "structure" if scope["kind"] == "book" else "outline"
+        normalized = normalize_content({field: content.get(field)} if outline_only else content, scope)
+        if outline_only:
+            outline = normalized[field]
+            if not (outline.strip() if field == "structure" else any(row["text"].strip() for row in outline)):
+                raise BlueprintValidationError("outline_required", "请先拟定有内容的大纲，不能用空白替换原文。")
         assert_proposal_budget(normalized)
         content_hash = blueprint_content_hash(normalized)
         source = dict(source or {})
         fingerprint = self._fingerprint("stage_proposal", {
             "scope_key": scope_key,
+            **({"outline_only": field} if outline_only else {}),
             "content_hash": content_hash,
             "expected_current_hash": target_snapshot.get("current_content_hash"),
             "expected_adopted_revision_id": target_snapshot.get("adopted_revision_id"),
@@ -867,14 +929,14 @@ class BlueprintService:
                 return replay
             current = self.current(scope_key)
             if current["content_hash"] != target_snapshot.get("current_content_hash"):
-                raise BlueprintConflict("blueprint_stale", "目标蓝图已变化；提案已作废，请重新生成。")
+                raise BlueprintConflict("blueprint_stale", "蓝图已更新，这份提案已作废。请根据最新蓝图重新生成。")
             if current["adopted_revision_id"] != target_snapshot.get("adopted_revision_id"):
                 if current["adopted_revision_id"] and not target_snapshot.get("adopted_revision_id"):
                     raise BlueprintConflict(
                         "blueprint_stale",
                         "缺少 expected_adopted_revision_id（目标蓝图存在已采用版本）；请从 read_blueprint 返回的 target.adopted_revision_id 原样回传后重试，提案已作废。",
                     )
-                raise BlueprintConflict("blueprint_stale", "目标蓝图的采用版本已变化；提案已作废。")
+                raise BlueprintConflict("blueprint_stale", "已采用的蓝图版本有变化，这份提案已作废。请重新生成。")
             book_revision_id, book_hash = self._book_dependency()
             if str(target_snapshot.get("book_revision_id") or "") != str(book_revision_id or ""):
                 if book_revision_id and not str(target_snapshot.get("book_revision_id") or ""):
@@ -882,7 +944,15 @@ class BlueprintService:
                         "blueprint_stale",
                         "缺少 expected_book_revision_id（全书蓝图存在已采用版本）；请从 read_blueprint 返回的 target.book_revision_id 原样回传后重试，提案已作废。",
                     )
-                raise BlueprintConflict("blueprint_stale", "全书蓝图已变化；本章提案已作废。")
+                raise BlueprintConflict("blueprint_stale", "全书蓝图已更新，本章提案已作废。请重新生成。")
+            if outline_only:
+                # Merge only after replay and version checks. No model-generated
+                # field other than the requested outline can replace author text.
+                if current["alignment"] == ALIGNMENT_EXTERNAL_CHANGE:
+                    raise BlueprintConflict("blueprint_stale", "当前蓝图与采用版本不一致，请核对后再拟定大纲。")
+                normalized = normalize_content({**current["content"], field: normalized[field]}, scope)
+                assert_proposal_budget(normalized)
+                content_hash = blueprint_content_hash(normalized)
             draft_id = self.store._new_id("blueprint_draft")
             repo.insert_draft(
                 self.store,
@@ -930,7 +1000,7 @@ class BlueprintService:
     def _not_convertible() -> BlueprintValidationError:
         return BlueprintValidationError(
             "blueprint_source_not_convertible",
-            "这份成果不能无损转成蓝图提案；请手工复制你要的部分。",
+            "这份成果无法直接转为蓝图提案，请手动复制需要的内容。",
         )
 
     def proposal_from_source(
@@ -957,15 +1027,15 @@ class BlueprintService:
         target = dict(target_ref or {})
         scope_key = str(target.get("scope_key") or "")
         if not scope_key:
-            raise BlueprintValidationError("blueprint_target_invalid", "缺少目标作用域。")
+            raise BlueprintValidationError("blueprint_target_invalid", "无法确定这份提案对应哪份蓝图，请重新选择蓝图。")
         current = self.current(scope_key)
         if str(target.get("current_content_hash") or "") != str(current["content_hash"]):
-            raise BlueprintConflict("blueprint_stale", "目标蓝图已变化；请重新选择来源再转换。")
+            raise BlueprintConflict("blueprint_stale", "蓝图已更新，请重新选择要转为提案的成果。")
         if target.get("adopted_revision_id") != current["adopted_revision_id"]:
-            raise BlueprintConflict("blueprint_stale", "目标蓝图的采用版本已变化；请重新选择来源。")
+            raise BlueprintConflict("blueprint_stale", "已采用的蓝图版本有变化，请重新选择要转为提案的成果。")
         book_revision_id, _book_hash = self._book_dependency()
         if str(target.get("book_revision_id") or "") != str(book_revision_id or ""):
-            raise BlueprintConflict("blueprint_stale", "全书蓝图依赖已变化；请重新选择来源。")
+            raise BlueprintConflict("blueprint_stale", "全书蓝图已更新，请重新选择要转为提案的成果。")
 
         content, source = self._content_from_source(
             scope=parse_scope_key(scope_key),
@@ -1005,20 +1075,20 @@ class BlueprintService:
             chapter_id = str(scope.get("chapter_id") or "")
             if scope.get("kind") != "chapter" or not chapter_id:
                 raise BlueprintValidationError(
-                    "blueprint_source_unavailable", "这条成果只能转成本章蓝图。"
+                    "blueprint_source_unavailable", "这份成果只能转为本章的蓝图提案。"
                 )
             run = self._narrative_run(source_id)
             if str(run.get("chapter_id") or "") != chapter_id:
-                raise BlueprintValidationError("blueprint_source_unavailable", "这条成果不属于本章。")
+                raise BlueprintValidationError("blueprint_source_unavailable", "这份成果来自其他章节，请从本章成果中选择。")
             if str(run.get("kind") or "") != expected_kind or str(run.get("status") or "") != "succeeded":
                 raise BlueprintValidationError(
                     "blueprint_source_unavailable",
-                    "只有成功的 direction/outline 成果能转成提案。",
+                    "请选择本章已生成的写作方向或提纲，再转为蓝图提案。",
                 )
             result = run.get("result") if isinstance(run.get("result"), Mapping) else {}
             actual_hash = workflow_result_hash(result)
             if actual_hash != source_hash:
-                raise BlueprintConflict("blueprint_source_stale", "这条成果的内容已变化；请重新选择来源。")
+                raise BlueprintConflict("blueprint_source_stale", "这份成果已有改动，请查看最新内容后重新选择。")
             base = dict(current_content) if isinstance(current_content, Mapping) else {}
             if expected_kind == "direction":
                 text = str(result.get("direction") or "").strip()
@@ -1046,14 +1116,14 @@ class BlueprintService:
         if source_kind == "artifact":
             artifact = self._artifact_reader(source_id) if self._artifact_reader is not None else None
             if not isinstance(artifact, Mapping):
-                raise BlueprintNotFound("找不到这份 Agent 成果。")
+                raise BlueprintNotFound("找不到助手生成的这份成果，请重新选择。")
             if scope.get("kind") != "chapter" or str(artifact.get("target_chapter_id") or "") != str(
                 scope.get("chapter_id") or ""
             ):
                 # 结构化成果必须与目标同一个 project/scope，否则不是「这一章的规划」。
                 raise self._not_convertible()
             if str(artifact.get("content_sha256") or "") != source_hash:
-                raise BlueprintConflict("blueprint_source_stale", "这份 Agent 成果的内容已变化；请重新选择。")
+                raise BlueprintConflict("blueprint_source_stale", "助手生成的这份成果已有改动，请查看最新内容后重新选择。")
             manifest = artifact.get("source_manifest")
             manifest = manifest if isinstance(manifest, Mapping) else {}
             if str(manifest.get("project_id") or "") != str(self.store.project_id):
@@ -1073,7 +1143,7 @@ class BlueprintService:
                 "converted_from": "artifact",
             }
 
-        raise BlueprintValidationError("blueprint_source_invalid", "不支持的来源类型。")
+        raise BlueprintValidationError("blueprint_source_invalid", "这类成果不能转为蓝图提案，请选择其他成果。")
 
     def _narrative_run(self, run_id: str) -> Mapping[str, Any]:
         from .story_narrative import NarrativeError, NarrativeStore
@@ -1081,7 +1151,7 @@ class BlueprintService:
         try:
             return NarrativeStore(self.store).get_run(run_id, sync_job=False)
         except NarrativeError as exc:
-            raise BlueprintValidationError("blueprint_source_unavailable", "找不到这条成果。") from exc
+            raise BlueprintValidationError("blueprint_source_unavailable", "找不到这份成果，请刷新成果列表后重新选择。") from exc
 
     def reject(
         self,
@@ -1102,16 +1172,16 @@ class BlueprintService:
                 return replay
             draft = repo.get_draft(self.store, draft_id)
             if draft is None:
-                raise BlueprintNotFound("蓝图草稿不存在或不可见。")
+                raise BlueprintNotFound("找不到这份蓝图草稿，请刷新草稿列表。")
             if draft["status"] != "proposed":
                 raise BlueprintConflict(
                     "draft_not_proposed",
-                    "只有 AI 提案可以拒绝；手工副本请继续编辑或丢弃。",
+                    "只能拒绝待审的 AI 提案。蓝图草稿可以继续编辑。",
                 )
             if not repo.update_draft(
                 self.store, draft_id, expected_revision=int(expected_draft_revision), status="rejected"
             ):
-                raise BlueprintConflict("draft_conflict", "提案已变化；请刷新后重试。")
+                raise BlueprintConflict("draft_conflict", "这份提案已更新，请刷新后再决定是否拒绝。")
             updated = repo.get_draft(self.store, draft_id)
             assert updated is not None  # noqa: S101 - written in this transaction
             receipt = {
@@ -1153,16 +1223,16 @@ class BlueprintService:
                 return replay
             revision = repo.get_revision(self.store, revision_id)
             if revision is None:
-                raise BlueprintNotFound("蓝图版本不存在或不可见。")
+                raise BlueprintNotFound("找不到这个蓝图版本，请刷新版本列表。")
             scope_key = str(revision["scope_key"])
             scope = parse_scope_key(scope_key)
             content = normalize_content(revision.get("content") or {}, scope)
             content_hash = blueprint_content_hash(content)
             current = self.current(scope_key)
             if current["content_hash"] != expected_current_hash:
-                raise BlueprintConflict("blueprint_stale", "当前蓝图已变化；请刷新后重新比较再恢复。")
+                raise BlueprintConflict("blueprint_stale", "蓝图内容已更新，请刷新并比较后再决定是否恢复。")
             if current["adopted_revision_id"] != expected_adopted_revision_id:
-                raise BlueprintConflict("blueprint_stale", "当前采用版本已变化；请刷新后重新比较再恢复。")
+                raise BlueprintConflict("blueprint_stale", "已采用的蓝图版本有变化，请刷新并比较后再决定是否恢复。")
             new_revision_id = self._apply_adoption(
                 scope_key=scope_key,
                 content=content,

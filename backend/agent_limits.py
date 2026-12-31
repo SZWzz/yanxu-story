@@ -12,6 +12,8 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+MAX_AGENT_PROMPT_CHARS = 20_000
+
 # ── 秘密要在离开进程之前红掉 ────────────────────────────────────────────────────
 # 为什么放在这里：这个模块已经管「值与公开投影的外发预算」（大小、深度、截断），
 # 凭据脱敏是同一家族 —— 管的是「同样的值，哪一种字符不许出去」。

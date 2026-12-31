@@ -6,6 +6,7 @@ from .agent_child_policy import CHILD_POLICY_VERSION
 from .agent_child_policy import DEFAULT_CHILD_CONCURRENCY
 from .agent_child_policy import DEFAULT_ROOT_REQUEST_LIMIT
 from .agent_child_policy import normalize_child_options
+from .agent_contracts import AUTHOR_CHILD_PREFIX, public_child_run
 from .agent_limits import bounded_value
 from .agent_store_util import _json
 from .execution_admission import execution_admission_lock
@@ -417,7 +418,10 @@ class AgentChildRunStoreMixin:
                 LEFT JOIN agent_v2_child_attempts AS attempt
                   ON attempt.project_id = run.project_id
                  AND attempt.attempt_id = run.current_attempt_id
-                WHERE run.project_id = ? AND (
+                -- Plot reviewers require a fresh, authorized in-memory snapshot.
+                -- Only their host can claim them. Generic recovery cannot replay one.
+                WHERE run.project_id = ? AND run.child_run_id NOT GLOB 'child_plot_review_*'
+                    AND run.child_run_id NOT GLOB 'child_creative_*' AND (
                     run.status = 'planned'
                     OR (run.status = 'running' AND run.current_attempt_id = '' AND run.updated_at < ?)
                     OR (run.status = 'running' AND attempt.status = 'running'
@@ -878,6 +882,7 @@ class AgentChildRunStoreMixin:
                     "WHERE project_id = ? AND child_run_id = ?",
                     (moment, self.project_id, str(child_run_id)),
                 )
+                self._record_author_child_result(connection, child_run_id)
                 return None
             attempt_no = int(run["attempt_count"] or 0) + 1
             fence = int(run["fence"] or 0) + 1
@@ -995,6 +1000,35 @@ class AgentChildRunStoreMixin:
             ).fetchone()
         return self._child_attempt_row(row)
 
+    def _record_author_child_result(self, connection: sqlite3.Connection, child_run_id: str) -> None:
+        """Commit the direct reply notification with the terminal row, without a parent wakeup."""
+
+        if not child_run_id.startswith(AUTHOR_CHILD_PREFIX):
+            return
+        row = self._child_run_row(connection.execute(
+            "SELECT * FROM agent_v2_child_runs WHERE project_id = ? AND child_run_id = ?",
+            (self.project_id, child_run_id),
+        ).fetchone())
+        turn = self._get_turn_connection(connection, row["parent_turn_id"])
+        if not turn:
+            return
+        child = public_child_run(row)
+        self._append_event_connection(
+            connection, turn["session_id"], turn_id=turn["id"], run_id=row["parent_run_id"],
+            attempt_id=row["parent_attempt_id"], event_type="child_result",
+            status=turn["status"], created_at=row["updated_at"],
+            payload={
+                "child_run_id": child_run_id,
+                "author_followup": True,
+                "status": row["status"],
+                "child_status": row["status"],
+                "findings_chars": (child.get("result") or {}).get("result_chars", 0),
+                **{key: child[key] for key in (
+                    "completion", "stop_reason", "partial", "delivery_state", "budget", "unverified",
+                )},
+            },
+        )
+
     def complete_child_attempt(
         self,
         attempt_id: str,
@@ -1110,6 +1144,7 @@ class AgentChildRunStoreMixin:
             )
             if cursor.rowcount == 0:
                 raise _store_host.AgentConflict("child run disappeared under this writer")
+            self._record_author_child_result(connection, str(attempt["child_run_id"]))
             row = connection.execute(
                 "SELECT * FROM agent_v2_child_runs WHERE project_id = ? AND child_run_id = ?",
                 (self.project_id, str(attempt["child_run_id"])),
@@ -1256,6 +1291,13 @@ class AgentChildRunStoreMixin:
             options = _json(row["options_json"], {}) if "options_json" in row.keys() else {}
             if not isinstance(options, dict):
                 options = {}
+            if options.get("builtin_expert") and options.get("subagent_type") == "expert_reader":
+                return {
+                    "status": "refused",
+                    "code": "reader-expert-steering-forbidden",
+                    "child_status": status,
+                    "reason": "为避免剧透，盲读期间不能补充说明。",
+                }
             inbox = options.get("inbox")
             inbox_list = list(inbox) if isinstance(inbox, list) else []
             if len(inbox_list) >= 16:
@@ -1430,6 +1472,8 @@ class AgentChildRunStoreMixin:
             )
             if cursor.rowcount == 0:
                 raise _store_host.AgentConflict("child run status changed under this writer")
+            if status in self.CHILD_TERMINAL_STATUSES:
+                self._record_author_child_result(connection, child_run_id)
             row = connection.execute(
                 "SELECT * FROM agent_v2_child_runs WHERE project_id = ? AND child_run_id = ?",
                 (self.project_id, str(child_run_id)),
@@ -1465,6 +1509,8 @@ class AgentChildRunStoreMixin:
                 "WHERE project_id = ? AND parent_turn_id = ? AND status IN ('planned', 'running')",
                 (moment, self.project_id, str(parent_turn_id)),
             )
+            for row in rows:
+                self._record_author_child_result(connection, str(row["child_run_id"]))
             return int(cursor.rowcount or 0)
 
     def cancel_child_run(self, child_run_id: str, *, error_code: str = "child_cancelled") -> dict[str, Any]:
@@ -1494,6 +1540,7 @@ class AgentChildRunStoreMixin:
                     "WHERE project_id = ? AND child_run_id = ?",
                     (str(error_code), moment, self.project_id, str(child_run_id)),
                 )
+                self._record_author_child_result(connection, child_run_id)
             else:
                 # 已经是终态：只推进取消版本，让迟到写入被拒，不改写终态。
                 connection.execute(

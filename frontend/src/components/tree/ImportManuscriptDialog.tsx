@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useRef, useState } from 'react';
 import { Button } from '../ui/Button';
 
@@ -52,7 +53,7 @@ export function ImportManuscriptDialog({
       const payload = await response.json().catch(() => null);
       if (!response.ok) {
         const detail = (payload as { detail?: { message?: string } | string } | null)?.detail;
-        const msg = typeof detail === 'string' ? detail : detail?.message || `预览失败（HTTP ${response.status}）`;
+        const msg = typeof detail === 'string' ? detail : detail?.message || `预览失败（${authorErrorDetail(`http_${response.status}`)}）`;
         setError(msg);
       } else {
         setPreview(payload as ManuscriptPreviewResponse);
@@ -86,7 +87,7 @@ export function ImportManuscriptDialog({
       const payload = await response.json().catch(() => null);
       if (!response.ok) {
         const detail = (payload as { detail?: { message?: string } | string } | null)?.detail;
-        const msg = typeof detail === 'string' ? detail : detail?.message || `导入失败（HTTP ${response.status}）`;
+        const msg = typeof detail === 'string' ? detail : detail?.message || `导入失败（${authorErrorDetail(`http_${response.status}`)}）`;
         setError(msg);
       } else {
         const body = payload as { created?: number; registered_chapters?: number };

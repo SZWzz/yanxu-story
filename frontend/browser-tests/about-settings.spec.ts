@@ -48,7 +48,7 @@ test('插件位于外观与关于之间，版本来自后端，更新只在点�
     await openAbout(page);
     await expect(about.getByTestId('about-version')).toContainText(String(config.version));
     await expect(about.getByTestId('about-harness-version')).toContainText(String(config.harnessVersion));
-    expect((await measureContrast(about.getByText('本地优先的长篇创作工作区'))).ratio).toBeGreaterThanOrEqual(4.5);
+    expect((await measureContrast(about.getByText('在本机写长篇、整理故事资料'))).ratio).toBeGreaterThanOrEqual(4.5);
     await page.screenshot({ path: testInfo.outputPath(`about-${theme}.png`) });
   }
 
@@ -88,7 +88,7 @@ test('没有可查询的版本或网络失败时如实说明，并允许重试',
   const about = page.getByTestId('about-panel');
   await expect(about.getByTestId('about-version')).toContainText(String(config.version));
   await about.getByRole('button', { name: '检查更新' }).click();
-  await expect(about.getByRole('status')).toContainText(`未找到可公开查询的${channelLabel}`);
+  await expect(about.getByRole('status')).toContainText(`暂时找不到可用的${channelLabel}`);
   state = 'offline';
   await about.getByRole('button', { name: '检查更新' }).click();
   await expect(about.getByRole('status')).toContainText('无法连接 GitHub');

@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import { Timeline, streamLabel } from './Timeline';
+import { useChildInspectorStore } from '../../state/childInspector';
+import { useDraftReviewStore } from '../../state/draftReview';
 import { useAgentStore } from '../../state/agent';
 import { useArtifactsStore, type ArtifactsState } from '../../state/artifacts';
 import type { AgentArtifactRow, AgentOperationRow, ReconcileResult } from '../../services/agent';
 import { fetchTurnOperations, reconcileOperation, resolveInteraction, retryTurn } from '../../services/agent';
-import { emptyProjection, reduceTimeline, type AgentEventPayload } from '../../domain/agentStream';
+import { emptyProjection, noteAcceptedTurn, reduceTimeline, type AgentEventPayload } from '../../domain/agentStream';
 import { fetchLatestNarrativeReviewReport } from '../../services/story';
 import * as turnTranscript from '../../domain/turnTranscript';
 
@@ -70,6 +72,62 @@ function seed(events: AgentEventPayload[]) {
 }
 
 describe('按顺序分段展示 Agent 输出', () => {
+  it('章节引用被当成助手后可以重试原回合，成功后不再显示旧的空协作失败', async () => {
+    const message = '找不到点名的助手，请核对名称或选择其他人。';
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '@第二章 雨夜 核对前后文', context: {
+        creative_team: { mode: 'auto' },
+        mentioned_references: [{ kind: 'chapter', label: '第二章 雨夜', source_id: 'chapter:ch2' }],
+      } } },
+      { sequence: 2, type: 'creative_team_settled', turn_id: 't1',
+        payload: { creative_team_result: { status: 'failed', members: [], note: message } } },
+      { sequence: 3, type: 'run_failed', turn_id: 't1', payload: { code: 'creative_team_unavailable', message } },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    expect(screen.getByText(/把资料引用误当成了助手邀请/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(retryTurn).toHaveBeenCalledWith('alpha', 's1', 't1'));
+    act(() => {
+      useAgentStore.getState().ingestEvent('s1', { sequence: 4, type: 'run_retry', turn_id: 't1', payload: {} });
+      useAgentStore.getState().ingestEvent('s1', { sequence: 5, type: 'run_finished', turn_id: 't1', payload: {} });
+    });
+    expect(screen.queryByText('本次协作未完成')).toBeNull();
+    expect(screen.queryByTestId('turn-outcome-card')).toBeNull();
+  });
+
+  it('资料旁另有真正的助手点名时保留原失败说明', () => {
+    const message = '找不到点名的助手，请核对名称或选择其他人。';
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '@第二章 雨夜 @灯下 核对前后文', context: {
+        creative_team: { mode: 'auto' },
+        mentioned_references: [{ kind: 'chapter', label: '第二章 雨夜', source_id: 'chapter:ch2' }],
+      } } },
+      { sequence: 2, type: 'creative_team_settled', turn_id: 't1',
+        payload: { creative_team_result: { status: 'failed', members: [], note: message } } },
+      { sequence: 3, type: 'run_failed', turn_id: 't1', payload: { code: 'creative_team_unavailable', message } },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.queryByText(/把资料引用误当成了助手邀请/)).toBeNull();
+  });
+
+  it('剧情图路线需要重新确认时只展示失败提示，不把错误片段当成正文或提供直接重试', () => {
+    const reason = '模型服务只返回了错误提示，未生成正文。请回到剧情图，重新确认路线后再起草。';
+    seed([
+      { sequence: 1, type: 'run_started', turn_id: 't1', payload: { prompt: '按所选路线起草' } },
+      { sequence: 2, type: 'assistant_message_delta', turn_id: 't1', payload: { text_delta: 'stream error: ' } },
+      { sequence: 3, type: 'assistant_message_delta', turn_id: 't1', payload: { text_delta: 'stream disconnected before completion' } },
+      { sequence: 4, type: 'run_failed', turn_id: 't1', payload: {
+        code: 'provider_invalid_output', partial_text: null, retryable: false, message: reason + '（诊断：provider=test；model=demo）',
+      } },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    expect(screen.getByText(reason).closest('details')).toBeNull();
+    expect(screen.queryByTestId('answer-body')).toBeNull();
+    expect(screen.queryByTestId('answer-footer')).toBeNull();
+    expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
+  });
+
   it('前面已有回答时，后续工具与新思考聚合为一个执行过程组并完整显示单次批量增量', () => {
     vi.useFakeTimers();
     const reasoning = '继续核对资料。'.repeat(100) + '这段结束。';
@@ -141,8 +199,117 @@ describe('按顺序分段展示 Agent 输出', () => {
     // 用户手动展开的组保持展开；结束态绝不显示「思考中…」
     expect(groupToggle.getAttribute('aria-expanded')).toBe('true');
     expect(row.textContent).not.toContain('思考中…');
-    expect(groupToggle.textContent).toContain('执行过程 · 1 次工具调用');
+    expect(groupToggle.textContent).toContain('执行过程 · 1 次工具操作');
   });
+});
+
+it('同名助手分两次委派时编号与右栏顺序一致', () => {
+  seed([
+    { sequence: 1, type: 'run_started', turn_id: 't1', payload: { prompt: '检查两份资料' } },
+    { sequence: 2, type: 'tool_requested', turn_id: 't1', payload: { tool_name: 'delegate_readonly_analysis', tool_call_id: 'first' } },
+    { sequence: 3, type: 'child_progress', turn_id: 't1', payload: {
+      child_run_id: 'a', tool_call_id: 'first', status: 'running', role: '核查员',
+    } },
+    { sequence: 4, type: 'assistant_message_delta', turn_id: 't1', payload: { text_delta: '再核对另一份。' } },
+    { sequence: 5, type: 'tool_requested', turn_id: 't1', payload: { tool_name: 'delegate_readonly_analysis', tool_call_id: 'second' } },
+    { sequence: 6, type: 'child_progress', turn_id: 't1', payload: {
+      child_run_id: 'b', tool_call_id: 'second', status: 'running', role: '核查员',
+    } },
+  ]);
+  render(<Timeline projectId="alpha" sessionId="s1" />);
+  const [first, second] = screen.getAllByTestId('child-run');
+  expect(first.textContent).toContain('核查员 1');
+  expect(second.textContent).toContain('核查员 2');
+  fireEvent.click(second);
+  expect(useChildInspectorStore.getState().selected?.childRunId).toBe('b');
+  expect(useChildInspectorStore.getState().snapshot).toHaveLength(2);
+});
+
+it('在两段正文之间原位显示委派，保留主助手思考和失败的工具记录', () => {
+  seed([
+    { sequence: 1, type: 'run_started', turn_id: 't1', payload: { prompt: '检查一下' } },
+    { sequence: 2, type: 'assistant_message_delta', turn_id: 't1', payload: { text_delta: '先核对资料。' } },
+    { sequence: 3, type: 'assistant_thinking_delta', turn_id: 't1', payload: { thinking_delta: '需要核实车票。' } },
+    { sequence: 4, type: 'tool_requested', turn_id: 't1', payload: { tool_name: 'delegate_staged_task', tool_call_id: 'draft' } },
+    { sequence: 5, type: 'child_progress', turn_id: 't1', payload: {
+      child_run_id: 'c1', tool_call_id: 'draft', status: 'running', role: '执笔', profile: 'staged-collaboration',
+    } },
+    { sequence: 6, type: 'tool_finished', turn_id: 't1', status: 'failed',
+      payload: { tool_name: 'delegate_readonly_analysis', tool_call_id: 'missing' } },
+    { sequence: 7, type: 'assistant_message_delta', turn_id: 't1', payload: { text_delta: '接着往下写。' } },
+  ]);
+  render(<Timeline projectId="alpha" sessionId="s1" />);
+  const action = screen.getByRole('button', { name: /调用.*执笔/ });
+  expect(screen.getByText('先核对资料。').compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(action.compareDocumentPosition(screen.getByText('接着往下写。')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const group = screen.getByTestId('execution-process-group');
+  expect(group.textContent).toContain('需要核实车票');
+  expect(group.textContent).toContain('失败');
+  expect(group.textContent).not.toContain('写作助手');
+});
+
+it.each([
+  { otherTool: false, childCallId: 'character', fold: true },
+  { otherTool: false, childCallId: undefined, fold: true },
+  { otherTool: false, childCallId: 'different', fold: false },
+  { otherTool: true, childCallId: 'character', fold: false },
+])('委派调用直达右栏，只保留其他工具或无法关联的记录 %j', ({ otherTool, childCallId, fold }) => {
+  seed([
+    { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '父亲的动机可信么？' } },
+    { sequence: 2, type: 'tool_requested', turn_id: 't1', payload: {
+      tool_name: 'delegate_readonly_analysis', tool_call_id: 'character',
+    } },
+    { sequence: 0, type: 'child_progress', turn_id: 't1', payload: {
+      child_run_id: 'task', tool_call_id: childCallId, status: 'running',
+      role: '人物心理专家', subagent_type: 'expert_character', expert_kind: 'builtin',
+    } },
+    ...(otherTool ? [{ sequence: 3, type: 'tool_requested', turn_id: 't1',
+      payload: { tool_name: 'read_chapter', tool_call_id: 'read' } }] : []),
+  ]);
+  render(<Timeline projectId="alpha" sessionId="s1" />);
+  expect(screen.queryAllByTestId('execution-process-group')).toHaveLength(fold ? 0 : 1);
+  const experts = screen.getByTestId('child-runs');
+  fireEvent.click(within(experts).getByRole('button', { name: /调用.*人物心理专家.*运行中/ }));
+  expect(useChildInspectorStore.getState().selected).toEqual({
+    projectId: 'alpha', sessionId: 's1', turnId: 't1', childRunId: 'task',
+  });
+  expect(within(experts).queryByTestId('execution-process-group')).toBeNull();
+  if (otherTool) {
+    const group = screen.getByTestId('execution-process-group');
+    expect(group.textContent).toContain('读取');
+    expect(group.textContent).not.toContain('委派');
+  }
+});
+
+it.each([false, true])('已结算的独立推演只展示一次，保留其他子任务和对比入口，包含追问 %s', (followup) => {
+  seed([]);
+  const projection = reduceTimeline({
+    turns: [{
+      id: 't-resolved', status: 'succeeded', prompt: '请不同助手分别推演',
+      context: { creative_team_result: {
+        status: 'complete', note: '1 份意见', sandbox_id: 'sb', chapter_id: 'dinner',
+        members: [{ child_run_id: 'child_creative_1', role: '林老师', status: 'succeeded' }],
+      } },
+      child_runs: ['child_creative_1', 'other', ...(followup ? ['followup'] : [])].map((id) => ({
+        child_run_id: id, status: 'succeeded', profile: 'readonly-analysis',
+        role: id === 'other' ? '其他助手' : '林老师', instruction: id === 'other' ? '核对资料' : '独立推演',
+        ...(id === 'followup' ? { instruction: '想再听听', author_followup: true,
+          continued_from_child_run_id: 'child_creative_1' } : {}),
+        tools: [], material_refs: [], budget_unit: 'model_requests', budget_reserved: 2, budget_used: 1,
+        result: { findings: id === 'other' ? '资料已核对' : '意见', sources: [], truncated: false },
+      })),
+    }],
+  });
+  useAgentStore.setState({ streams: { s1: { sessionId: 's1', status: 'live', detail: null, projection } } });
+  render(<Timeline projectId="alpha" sessionId="s1" onOpenAppLink={vi.fn()} />);
+  expect(screen.getByRole('button', { name: '对比走向' })).toBeTruthy();
+  const calls = screen.getAllByTestId('child-run');
+  expect(calls).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', { name: /调用.*林老师/ }));
+  expect(useChildInspectorStore.getState().selected?.childRunId).toBe(followup ? 'followup' : 'child_creative_1');
+  fireEvent.click(screen.getByRole('button', { name: /调用.*其他助手/ }));
+  expect(useChildInspectorStore.getState().selected?.childRunId).toBe('other');
+  expect(screen.queryByText(/独立推演|想再听听|资料已核对/)).toBeNull();
 });
 
 it('restores a child task into the timeline without asking the author to approve its wait', () => {
@@ -169,8 +336,9 @@ it('restores a child task into the timeline without asking the author to approve
   expect(screen.queryByText('等待你的确认')).toBeNull();
   expect(screen.queryByTestId('child-wait-detail')).toBeNull();
   expect(screen.queryByRole('button', { name: '批准' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: /子代理任务.*展开/ }));
-  expect(screen.getByText('灯塔资料来源已核对')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /调用.*已完成/ }));
+  expect(useChildInspectorStore.getState().selected?.childRunId).toBe('child-1');
+  expect(screen.queryByText('灯塔资料来源已核对')).toBeNull();
 });
 
 const artifact = (overrides: Partial<AgentArtifactRow> = {}): AgentArtifactRow => ({
@@ -226,6 +394,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   useAgentStore.getState().reset();
   useArtifactsStore.getState().reset();
+  useDraftReviewStore.getState().closeDraft();
 });
 
 afterEach(() => {
@@ -270,10 +439,16 @@ describe('Timeline', () => {
       sessions: state.sessions.map((session) => ({ ...session, chapter_id: 'chapter_1' })),
     }));
 
-    render(<Timeline projectId="alpha" sessionId="s1" />);
+    const open = vi.fn();
+    render(<Timeline projectId="alpha" sessionId="s1" onOpenAppLink={open} />);
 
     expect(await screen.findByText('本章最近审稿')).toBeTruthy();
     expect(fetchLatestNarrativeReviewReport).toHaveBeenCalledWith('alpha', 'chapter_1');
+    expect(screen.getByTestId('stream-header').textContent).not.toContain('chapter_1');
+    fireEvent.click(screen.getByRole('button', { name: '本章蓝图' }));
+    expect(open).toHaveBeenCalledWith({ kind: 'blueprint-chapter', chapterId: 'chapter_1', tab: 'plan' });
+    fireEvent.click(screen.getByRole('button', { name: '技术诊断' }));
+    expect(screen.getByTestId('stream-diagnostics').textContent).toContain('chapter_1');
   });
 
   it('shows a provider failure with the server code and a way to retry', () => {
@@ -324,7 +499,8 @@ describe('Timeline', () => {
     ]);
     render(<Timeline projectId="alpha" sessionId="s1" onOpenSettings={() => {}} />);
 
-    expect(screen.getByText('任务恢复或执行时发现记录冲突：checkpoint 的指令指纹为空或已变化，不能按旧快照恢复')).toBeTruthy();
+    expect(screen.getByText('任务记录有变化，无法安全继续。请核对已完成的修改，再发一条新消息。')).toBeTruthy();
+    expect(screen.getByText(/checkpoint 的指令指纹/).closest('details')?.open).toBe(false);
     expect(screen.queryByText('模型服务暂不可用，请检查模型连接后重试。')).toBeNull();
     expect(screen.queryByRole('button', { name: '配置模型' })).toBeNull();
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
@@ -346,7 +522,8 @@ describe('Timeline', () => {
     render(<Timeline projectId="alpha" sessionId="s1" onOpenSettings={() => {}} />);
 
     expect(screen.queryByText('模型服务暂不可用，请检查模型连接后重试。')).toBeNull();
-    expect(screen.getAllByText(/Agent 运行失败，未生成可确认的回答。/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('助手未能完成任务，暂时没有可确认的回答。')).toBeTruthy();
+    expect(screen.getByText(/Agent 运行失败，未生成可确认的回答。/).closest('details')?.open).toBe(false);
     expect(screen.queryByRole('button', { name: '配置模型' })).toBeNull();
   });
 
@@ -476,7 +653,7 @@ describe('Timeline', () => {
       toolCallId: 'call_q1',
       version: 2,
     }));
-    expect(await screen.findByText('已提交回答，Agent 正在继续')).toBeTruthy();
+    expect(await screen.findByText('已提交回答，AI 助手正在继续')).toBeTruthy();
     expect(screen.getByText('你的回答：补全设定')).toBeTruthy();
   });
 
@@ -493,7 +670,7 @@ describe('Timeline', () => {
       sessionId: 's1', turnId: 't1', answer,
       toolCallId: 'call_q1',
     }));
-    expect(await screen.findByText('已提交回答，Agent 正在继续')).toBeTruthy();
+    expect(await screen.findByText('已提交回答，AI 助手正在继续')).toBeTruthy();
     expect(screen.getByText(/^你的回答：/).textContent).toBe(`你的回答：${answer}`);
   });
 
@@ -590,7 +767,7 @@ describe('Timeline', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '批准' }));
 
-    expect(await screen.findByText('已批准，Agent 正在继续')).toBeTruthy();
+    expect(await screen.findByText('已批准，AI 助手正在继续')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '批准' })).toBeNull();
   });
 
@@ -678,7 +855,7 @@ describe('Timeline', () => {
       { sequence: 5, type: 'run_finished', turn_id: 't1', payload: {} },
     ]);
     render(<Timeline projectId="alpha" sessionId="s1" />);
-    expect(screen.getByText(/第 2–4 条事件缺失/)).toBeTruthy();
+    expect(screen.getByText(/第 2–4 条记录缺失/)).toBeTruthy();
   });
 
   it('an expired approval says so and offers no button that could still approve it', () => {
@@ -705,6 +882,53 @@ describe('Timeline', () => {
 });
 
 describe('Timeline 与成果卡片', () => {
+  it('第三章排队时不伪装成思考或累计运行时长，真正开始后从开始时刻计时', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-08T12:00:20Z'));
+    seed([]);
+    const stream = useAgentStore.getState().streams.s1;
+    useAgentStore.setState({
+      submittedAtByTurn: { t1: Date.parse('2026-10-08T12:00:00Z') },
+      streams: { s1: { ...stream, projection: noteAcceptedTurn(stream.projection, 't1', '继续第三章') } },
+    });
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    const assertQueued = () => {
+      expect(document.querySelector('[data-turn="t1"]')?.getAttribute('data-outcome')).toBe('queued');
+      expect(screen.getByText('排队中')).toBeTruthy();
+      expect(screen.queryByText('思考')).toBeNull();
+      expect(screen.queryByTestId('agent-thinking-loader')).toBeNull();
+      expect(screen.queryByRole('timer')).toBeNull();
+    };
+    assertQueued();
+    const event = (sequence: number, type: string, created_at: string) => {
+      act(() => { useAgentStore.getState().ingestEvent('s1', { sequence, type, created_at, turn_id: 't1' }); });
+    };
+    event(1, 'run_queued', '2026-10-08T12:00:01Z');
+    assertQueued();
+    event(2, 'run_started', '2026-10-08T12:00:18Z');
+    expect(screen.getByText('正在运行')).toBeTruthy();
+    expect(screen.getByRole('timer').textContent).toBe('已运行 2 秒');
+    event(3, 'run_failed', '2026-10-08T12:00:19Z');
+    event(4, 'run_retry', '2026-10-08T12:00:20Z');
+    assertQueued();
+  });
+
+  it('切回会话后仅有回合快照也区分排队和已运行，快照没有开始时间时不猜测', () => {
+    seed([]);
+    const stream = useAgentStore.getState().streams.s1;
+    const snapshot = (status: string) => {
+      const projection = reduceTimeline({ turns: [{ id: 't1', prompt: '继续第三章', status }], events: [] });
+      useAgentStore.setState({ streams: { s1: { ...stream, projection } } });
+    };
+    snapshot('queued');
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    expect(screen.getByText('排队中')).toBeTruthy();
+    expect(screen.queryByText('思考')).toBeNull();
+    act(() => snapshot('running'));
+    expect(screen.getByText('正在运行')).toBeTruthy();
+    expect(screen.queryByRole('timer')).toBeNull();
+  });
+
   it('将作者输入靠右显示，并省略气泡中的作者标签', () => {
     seed([{ sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '你目前有哪些能力' } }]);
     render(<Timeline projectId="alpha" sessionId="s1" />);
@@ -722,7 +946,19 @@ describe('Timeline 与成果卡片', () => {
     expect(screen.getByTestId('answer-body').textContent).toContain('这是给作者看的普通回答。');
     expect(screen.getByTestId('answer-body').textContent).not.toContain('Agent');
     expect(screen.queryByTestId('processed-time')).toBeNull();
-    expect(screen.queryByRole('list', { name: '本回合的成果' })).toBeNull();
+    expect(screen.queryByRole('list', { name: '本轮成果' })).toBeNull();
+  });
+
+  it('本机提交后已处理时间与执行过程都不包含排队时间', () => {
+    useAgentStore.setState({ submittedAtByTurn: { t1: Date.parse('2026-10-08T12:00:00Z') } });
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', created_at: '2026-10-08T12:00:01Z' },
+      { sequence: 2, type: 'run_started', turn_id: 't1', created_at: '2026-10-08T12:00:20Z' },
+      { sequence: 3, type: 'assistant_message_completed', turn_id: 't1', payload: { text: '已核对。' } },
+      { sequence: 4, type: 'run_finished', turn_id: 't1', created_at: '2026-10-08T12:00:23Z' },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    expect(screen.getByTestId('processed-time').textContent).toBe('已处理时间 3.0 秒');
   });
 
   it('用服务端记录的真实耗时标注已完成回复', () => {
@@ -785,7 +1021,7 @@ describe('Timeline 与成果卡片', () => {
     fireEvent.click(toggle);
     const panel = document.getElementById(toggle.getAttribute('aria-controls')!)!;
     fireEvent.click(within(panel).getByRole('button', { name: /读取.*private-draft/ }));
-    expect(tools.textContent).toContain('工具调用已请求');
+    expect(tools.textContent).toContain('已请求使用工具');
     expect(activity.textContent).not.toContain('private-call-id');
     expect(activity.textContent).not.toContain('private-draft.md');
     expect(screen.queryByRole('timer')).toBeNull();
@@ -832,7 +1068,7 @@ describe('Timeline 与成果卡片', () => {
     render(<Timeline projectId="alpha" sessionId="s1" />);
 
     const log = screen.getByTestId('execution-process-group');
-    const groupButton = within(log).getByRole('button', { name: /执行过程 · 1 次工具调用/ });
+    const groupButton = within(log).getByRole('button', { name: /执行过程 · 1 次工具操作/ });
     expect(groupButton.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByTestId('tool-call-chips')).toBeNull();
     fireEvent.click(groupButton);
@@ -843,8 +1079,8 @@ describe('Timeline 与成果卡片', () => {
     expect(callButton.getAttribute('aria-expanded')).toBe('true');
     expect(log.textContent).toContain('读取');
     expect(log.textContent).toContain('已完成');
-    expect(log.textContent).toContain('工具调用已请求');
-    expect(log.textContent).toContain('工具调用已完成');
+    expect(log.textContent).toContain('已请求使用工具');
+    expect(log.textContent).toContain('操作已完成');
     expect(log.textContent).not.toContain('private-call-id');
     expect(log.textContent).toContain('private-draft.md');
     expect(log.textContent).not.toContain('private result');
@@ -966,15 +1202,15 @@ describe('Timeline 与成果卡片', () => {
     const group = screen.getByTestId('execution-process-group');
     const toggle = group.querySelector('button[aria-expanded]')!;
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(toggle.textContent).toContain('执行过程 · 1 次工具调用 · 7 秒');
+    expect(toggle.textContent).toContain('执行过程 · 1 次工具操作 · 7 秒');
     expect(group.textContent).not.toContain('Ran 1 tool');
-    expect(group.textContent).not.toContain('工具调用 · 1');
+    expect(group.textContent).not.toContain('工具操作 · 1');
     fireEvent.click(toggle);
     expect(within(group).getByText('先核对可用能力。')).toBeTruthy();
     expect(within(group).getByRole('button', { name: /读取.*draft\.md/ })).toBeTruthy();
   });
 
-  it('把只读子 Agent 显示在发起它的委派工具详情下', () => {
+  it('同批委派只替换已匹配的调用，保留无对应子任务的操作', () => {
     seed([
       { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '检查这段设定' } },
       {
@@ -1030,17 +1266,13 @@ describe('Timeline 与成果卡片', () => {
     }));
     render(<Timeline projectId="alpha" sessionId="s1" />);
 
-    fireEvent.click(within(screen.getByTestId('execution-process-group')).getByRole('button', { name: /正在执行.*2 次工具/ }));
-    const delegateButtons = screen.getAllByRole('button', { name: /委派/ });
-    fireEvent.click(delegateButtons[0]);
-    fireEvent.click(delegateButtons[1]);
-
-    const association = screen.getByTestId('child-agent-association');
-    expect(association.textContent).toContain('分析子代理');
-    expect(association.textContent).toContain('运行中');
-    expect(association.textContent).toContain('核对人物设定是否前后一致');
-    expect(screen.getByTestId('tool-call-detail-call-agent-1').contains(association)).toBe(false);
-    expect(screen.getByTestId('tool-call-detail-call-agent-2').contains(association)).toBe(true);
+    const group = screen.getByTestId('execution-process-group');
+    fireEvent.click(within(group).getByRole('button', { name: /正在执行.*1 次工具/ }));
+    fireEvent.click(within(group).getByRole('button', { name: /委派/ }));
+    expect(screen.getByTestId('tool-call-detail-call-agent-1')).toBeTruthy();
+    expect(screen.queryByTestId('tool-call-detail-call-agent-2')).toBeNull();
+    expect(screen.getByRole('button', { name: /调用.*分析助手.*运行中/ })).toBeTruthy();
+    expect(screen.queryByText('核对人物设定是否前后一致')).toBeNull();
   });
 
   it('把成果挂在产生它的那一回合下面', () => {
@@ -1051,14 +1283,40 @@ describe('Timeline 与成果卡片', () => {
     seedArtifacts([artifact(), artifact({ artifact_id: 'a2', turn_id: 'other' })]);
     render(<Timeline projectId="alpha" sessionId="s1" />);
 
-    const row = screen.getByText('第一章结尾').closest('li');
-    expect(row?.parentElement?.parentElement?.getAttribute('data-turn')).toBe('t1');
-    expect(row?.getAttribute('data-artifact')).toBe('a1');
-    expect(row?.textContent).toContain('第 3 版');
-    expect(row?.textContent).toContain('doc-1');
+    const trigger = screen.getByTestId('draft-review-trigger');
+    expect(trigger.closest('[data-turn]')?.getAttribute('data-turn')).toBe('t1');
+    expect(trigger.textContent).not.toMatch(/第 3 版|doc-1|第一章结尾/);
+    fireEvent.click(trigger);
+    expect(useDraftReviewStore.getState().selected).toMatchObject({
+      projectId: 'alpha', sessionId: 's1', turnId: 't1', artifactId: 'a1',
+    });
     // T15 只交付可审阅的对象：没有「应用」这条路可点。
     expect(screen.queryByRole('button', { name: /应用/ })).toBeNull();
-    expect(screen.queryByText('未绑定目标，只能阅读')).toBeNull();
+    expect(screen.queryByText('尚未选择目标文稿，仅供阅读')).toBeNull();
+  });
+
+  it('带剧情引用的后续请求失败时可回到同一版草稿，定位本身不会写入', () => {
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: {} },
+      { sequence: 2, type: 'run_finished', turn_id: 't1', payload: {} },
+      { sequence: 3, type: 'run_queued', turn_id: 't2',
+        payload: { prompt: '这个版本可以', context: { plot_ref: { graph_id: 'g', revision: 2 } } } },
+      { sequence: 4, type: 'run_failed', turn_id: 't2',
+        payload: { code: 'agent_loop_circuit_open', message: '操作重复' } },
+    ]);
+    seedArtifacts([artifact({ kind: 'chapter_continuation', target_chapter_id: 'c', source_manifest: {
+      plot_graph_id: 'g', plot_revision: 2, plot_confirmation_id: 'approved', source: 'chapter',
+    } })]);
+    useArtifactsStore.setState({ previews: { a1: { kind: 'refused', status: 'stale', detail: '需要核对' } } });
+    const { container } = render(<Timeline projectId="alpha" sessionId="s1" />);
+    const outcome = screen.getByTestId('turn-outcome-card');
+    expect(outcome.textContent).toContain('右栏');
+    fireEvent.click(within(outcome).getByRole('button', { name: '查看待审草稿' }));
+    // The transcript only carries the addressable trigger. The full card belongs to the dock.
+    expect(Array.from(container.querySelectorAll('[data-artifact="a1"]'))).toEqual([screen.getByTestId('draft-review-trigger')]);
+    expect(useDraftReviewStore.getState().selected?.artifactId).toBe('a1');
+    expect(useArtifactsStore.getState().applying).toBeNull();
+    expect(within(outcome).queryByRole('button', { name: /重试/ })).toBeNull();
   });
 
   it('未完成的流式内容明确写着不能应用', () => {
@@ -1068,7 +1326,7 @@ describe('Timeline 与成果卡片', () => {
     ]);
     seedArtifacts([artifact({ incomplete: true, applicable: false })]);
     render(<Timeline projectId="alpha" sessionId="s1" />);
-    expect(screen.getByText(/未完成的流式内容/)).toBeTruthy();
+    expect(screen.getByText(/生成中断，残稿只可阅读和复制，不能直接应用/)).toBeTruthy();
   });
 
   it('没有目标的成果只说能读，不假装能落地', () => {
@@ -1078,7 +1336,7 @@ describe('Timeline 与成果卡片', () => {
     ]);
     seedArtifacts([artifact({ target_document_id: null })]);
     render(<Timeline projectId="alpha" sessionId="s1" />);
-    expect(screen.getByText(/未绑定目标，只能阅读/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /查看草稿.*仅供阅读/ })).toBeTruthy();
   });
 });
 
@@ -1131,7 +1389,7 @@ describe('审批详情（F04 / U11）', () => {
     });
     render(<Timeline projectId="alpha" sessionId="s1" />);
     const item = screen.getByTestId('approval-item');
-    expect(item.textContent).toContain('原审批无法与当前调用逐项核对，请先重新检查下方预览，再决定是否批准。');
+    expect(item.textContent).toContain('无法确认这次操作与上次批准的内容一致。请重新检查下方预览，再决定是否批准。');
     expect(item.textContent).not.toContain('approval_revalidation_required');
   });
 
@@ -1279,7 +1537,7 @@ describe('unknown 不冒充普通重试（F04 / U11）', () => {
     expect(screen.getByText(/结果未确认/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
     // 「重试」对 unknown 意味着可能造成第二次写入，所以这里一句解释都不能省。
-    expect(screen.getByRole('status').textContent).toContain('第二次');
+    expect(screen.getByRole('status').textContent).toContain('避免重复修改');
     expect(screen.getByRole('button', { name: /复制诊断信息/ })).toBeTruthy();
   });
 
@@ -1299,7 +1557,7 @@ describe('unknown 不冒充普通重试（F04 / U11）', () => {
     render(<Timeline projectId="alpha" sessionId="s1" />);
     expect(screen.getByText(/结果未确认/)).toBeTruthy();
     expect(screen.getByText(/任务租约已过期/)).toBeTruthy();
-    expect(screen.queryByText(/服务重启/)).toBeNull();
+    expect(screen.queryByText(/应用服务已重启/)).toBeNull();
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
   });
 
@@ -1367,7 +1625,7 @@ describe('unknown 的出口是服务端对账（F04 第 2 片 / U11）', () => {
     expect(fetchTurnOperations).not.toHaveBeenCalled();
     expect(reconcileOperation).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+    fireEvent.click(screen.getByRole('button', { name: /查看操作记录/ }));
     await waitFor(() => expect(fetchTurnOperations).toHaveBeenCalledWith('alpha', 's1', 't1'));
     expect(reconcileOperation).not.toHaveBeenCalled();
   });
@@ -1379,13 +1637,13 @@ describe('unknown 的出口是服务端对账（F04 第 2 片 / U11）', () => {
       operations: [operation(), operation({ operation_id: 'op2', tool_name: 'read_file', status: 'applied', preview: { target: 'notes/ch07.md' } })],
     });
     render(<Timeline projectId="alpha" sessionId="s1" />);
-    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+    fireEvent.click(screen.getByRole('button', { name: /查看操作记录/ }));
 
     expect(await screen.findByText('写入章节正文')).toBeTruthy();
     expect(screen.getByText('notes/ch08.md')).toBeTruthy();
     expect(screen.getByText('替换第八章结尾')).toBeTruthy();
     expect(screen.getByText('读取文件')).toBeTruthy();
-    expect(screen.getAllByText(/结果未知|已落地|未落地/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/结果未知|已生效|未生效/).length).toBeGreaterThan(0);
   });
 
   it('只有结果未知的那一笔写入操作给判定按钮，已落地的只读操作不给', async () => {
@@ -1399,33 +1657,33 @@ describe('unknown 的出口是服务端对账（F04 第 2 片 / U11）', () => {
       ],
     });
     render(<Timeline projectId="alpha" sessionId="s1" />);
-    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+    fireEvent.click(screen.getByRole('button', { name: /查看操作记录/ }));
     await screen.findByText('读取文件');
 
-    expect(screen.getAllByRole('button', { name: '已经落地' })).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: '没有落地' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: '已生效' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: '未生效' })).toHaveLength(1);
   });
 
   it('这一笔没有可对账的记录时，说清楚而没有按钮可点', async () => {
     seedUnknownTurn();
     vi.mocked(fetchTurnOperations).mockResolvedValueOnce({ kind: 'ok', operations: [] });
     render(<Timeline projectId="alpha" sessionId="s1" />);
-    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+    fireEvent.click(screen.getByRole('button', { name: /查看操作记录/ }));
 
     const empty = await screen.findByTestId('operation-list');
-    expect(empty.textContent).toContain('没有登记任何落盘操作');
-    expect(screen.queryByRole('button', { name: '已经落地' })).toBeNull();
+    expect(empty.textContent).toContain('没有可供核对的修改记录');
+    expect(screen.queryByRole('button', { name: '已生效' })).toBeNull();
   });
 
   it('读记录失败时说失败，不空成「没有记录」', async () => {
     seedUnknownTurn();
     vi.mocked(fetchTurnOperations).mockResolvedValueOnce({ kind: 'failed', detail: 'boom' });
     render(<Timeline projectId="alpha" sessionId="s1" />);
-    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+    fireEvent.click(screen.getByRole('button', { name: /查看操作记录/ }));
 
     const failed = await screen.findByTestId('operation-read-failed');
-    expect(failed.textContent).toContain('读取落盘记录失败');
-    expect(failed.textContent).not.toContain('没有登记任何落盘操作');
+    expect(failed.textContent).toContain('读取操作记录失败');
+    expect(failed.textContent).not.toContain('没有可供核对的修改记录');
   });
 
   it('判定送的是作者选的那一个，服务端证不上就照原话拒绝', async () => {
@@ -1436,8 +1694,8 @@ describe('unknown 的出口是服务端对账（F04 第 2 片 / U11）', () => {
       detail: 'current target hash does not prove the requested reconcile decision',
     });
     render(<Timeline projectId="alpha" sessionId="s1" />);
-    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
-    fireEvent.click(await screen.findByRole('button', { name: '没有落地' }));
+    fireEvent.click(screen.getByRole('button', { name: /查看操作记录/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '未生效' }));
 
     await waitFor(() =>
       expect(reconcileOperation).toHaveBeenCalledWith('alpha', {
@@ -1448,10 +1706,10 @@ describe('unknown 的出口是服务端对账（F04 第 2 片 / U11）', () => {
       }),
     );
     const refusal = await screen.findByTestId('reconcile-result');
-    expect(refusal.textContent).toContain('未对账');
+    expect(refusal.textContent).toContain('核对未通过');
     expect(refusal.textContent).toContain('current target hash');
     // 拒绝之后仍然可以继续判另一种，而不是把这一笔锁死。
-    expect(screen.getByRole('button', { name: '已经落地' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '已生效' })).toBeTruthy();
   });
 
   it('连点两次只送一个判定', async () => {
@@ -1462,10 +1720,10 @@ describe('unknown 的出口是服务端对账（F04 第 2 片 / U11）', () => {
       () => new Promise<ReconcileResult>((resolve) => { release = resolve; }),
     );
     render(<Timeline projectId="alpha" sessionId="s1" />);
-    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
-    fireEvent.click(await screen.findByRole('button', { name: '已经落地' }));
+    fireEvent.click(screen.getByRole('button', { name: /查看操作记录/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '已生效' }));
     // 判定是会改账本的那一类：第一笔还没回来之前，第二次点击不能把它变成两笔。
-    const again = screen.getByRole('button', { name: '已经落地' });
+    const again = screen.getByRole('button', { name: '已生效' });
     expect(again.hasAttribute('disabled')).toBe(true);
     fireEvent.click(again);
     expect(reconcileOperation).toHaveBeenCalledTimes(1);
@@ -1481,11 +1739,11 @@ describe('unknown 的出口是服务端对账（F04 第 2 片 / U11）', () => {
       turn: { id: 't1', session_id: 's1', status: 'unknown' },
     });
     render(<Timeline projectId="alpha" sessionId="s1" />);
-    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
-    fireEvent.click(await screen.findByRole('button', { name: '已经落地' }));
+    fireEvent.click(screen.getByRole('button', { name: /查看操作记录/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '已生效' }));
 
     const result = await screen.findByTestId('reconcile-result');
-    expect(result.textContent).toContain('已对账为已经落地');
+    expect(result.textContent).toContain('已核对修改：已生效');
     // RTK §4：operation 被判定落地不等于这一回合成功了——回合仍由服务端事件说话。
     expect(screen.getByText(/结果未确认/)).toBeTruthy();
     expect(screen.queryByText('已完成')).toBeNull();
@@ -1502,6 +1760,147 @@ function seedAnswer(text: string) {
 }
 
 describe('回复的安全排版与技术诊断收起（F04 第 3 片）', () => {
+  it('作者引用蓝图时只打开指定范围，单章审阅清单可直接打开章节审阅', () => {
+    const onOpenAppLink = vi.fn();
+    const context = { mentioned_references: [
+      { source_id: 'blueprint:book', kind: 'blueprint', label: '本书蓝图' },
+      { source_id: 'blueprint:chapter:b', kind: 'blueprint', label: '第2章蓝图' },
+      { source_id: 'blueprint:chapter:c', kind: 'blueprint', label: '空白蓝图', selectable: false },
+    ] };
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '核对蓝图', context } },
+      { sequence: 2, type: 'tool_finished', turn_id: 't1', status: 'succeeded', payload: {
+        tool_name: 'list_story_audits', tool_call_id: 'a1', result: {
+          project_id: 'alpha', withheld: [], audits: [
+            { project_id: 'alpha', chapter_id: 'b', link: 'yanxu://blueprint/chapter/b?tab=workflow' },
+          ],
+        },
+      } },
+      { sequence: 3, type: 'assistant_message_completed', turn_id: 't1', payload: { text: '已核对。' } },
+      { sequence: 4, type: 'run_finished', turn_id: 't1', payload: {} },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" onOpenAppLink={onOpenAppLink} />);
+    expect(screen.queryByRole('button', { name: /空白蓝图/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '查看蓝图 · 本书蓝图' }));
+    expect(onOpenAppLink).toHaveBeenLastCalledWith({ kind: 'blueprint-book' });
+    fireEvent.click(screen.getByRole('button', { name: '查看蓝图 · 第2章蓝图' }));
+    expect(onOpenAppLink).toHaveBeenLastCalledWith({ kind: 'blueprint-chapter', chapterId: 'b', tab: 'plan' });
+    fireEvent.click(screen.getByRole('button', { name: '查看章节审阅' }));
+    expect(onOpenAppLink).toHaveBeenLastCalledWith({ kind: 'blueprint-chapter', chapterId: 'b', tab: 'workflow', stage: 'review' });
+  });
+
+  it('答复只在作者点击后打开引用或已读取的资料和对应章节审阅，合并同一资料', () => {
+    const onOpenAppLink = vi.fn();
+    const context = { mentioned_references: [
+      { source_id: 'entity:c1', kind: 'character', label: '顾宁' },
+      { source_id: 'entity:c2', kind: 'character', label: '周平' },
+    ] };
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '核对人物', context } },
+      { sequence: 2, type: 'tool_finished', turn_id: 't1', status: 'succeeded', payload: {
+        tool_name: 'get_story_entity', tool_call_id: 'e1', result: { project_id: 'alpha', withheld: [],
+          entity: { project_id: 'alpha', id: 'c1', kind: 'character', name: '顾宁' } },
+      } },
+      { sequence: 3, type: 'tool_finished', turn_id: 't1', status: 'succeeded', payload: {
+        tool_name: 'get_story_entity', tool_call_id: 'e2', result: { project_id: 'alpha', withheld: [],
+          entity: { project_id: 'alpha', id: 'c3', kind: 'character', name: '明月' } },
+      } },
+      { sequence: 4, type: 'tool_finished', turn_id: 't1', status: 'succeeded', payload: {
+        tool_name: 'create_story_audit', tool_call_id: 'audit', result: { project_id: 'alpha', withheld: [],
+          audit: { project_id: 'alpha', chapter_id: 'b' }, link: 'yanxu://blueprint/chapter/b?tab=workflow' },
+      } },
+      { sequence: 5, type: 'assistant_message_completed', turn_id: 't1', payload: { text: '已核对。' } },
+      { sequence: 6, type: 'run_finished', turn_id: 't1', payload: {} },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" onOpenAppLink={onOpenAppLink} />);
+    expect(onOpenAppLink).not.toHaveBeenCalled();
+    for (const [name, entityId] of [['顾宁', 'c1'], ['周平', 'c2'], ['明月', 'c3']]) {
+      fireEvent.click(screen.getByRole('button', { name: '查看资料 · ' + name }));
+      expect(onOpenAppLink).toHaveBeenLastCalledWith({ kind: 'story-entity', entityId });
+    }
+    fireEvent.click(screen.getByRole('button', { name: '查看章节审阅' }));
+    expect(onOpenAppLink).toHaveBeenLastCalledWith({ kind: 'blueprint-chapter', chapterId: 'b', tab: 'workflow', stage: 'review' });
+  });
+
+  it('纯文字、越界引用、失败或受限工具、跨项目结果及目标不符的审阅链接不能生成入口', () => {
+    const entity = { project_id: 'alpha', id: 'c1', kind: 'character', name: '顾宁' };
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '@顾宁', context: { mentioned_references: [
+        { source_id: 'entity:../c', kind: 'character', label: '顾宁' },
+        { source_id: 'entity:x', kind: 'character', label: '赵云', project_id: 'other' },
+        { source_id: 'chapter:x', kind: 'chapter', label: '另一项目', project_id: 'other' },
+      ] } } },
+      { sequence: 2, type: 'tool_finished', turn_id: 't1', status: 'failed', payload: {
+        tool_name: 'get_story_entity', tool_call_id: 'e1', result: { project_id: 'alpha', entity },
+      } },
+      { sequence: 3, type: 'tool_finished', turn_id: 't1', status: 'succeeded', payload: {
+        tool_name: 'get_story_entity', tool_call_id: 'e2', result: { project_id: 'alpha', entity, withheld: ['entity'] },
+      } },
+      { sequence: 4, type: 'tool_finished', turn_id: 't1', status: 'succeeded', payload: {
+        tool_name: 'get_story_entity', tool_call_id: 'e3', result: { project_id: 'alpha', entity: { ...entity, project_id: 'other' } },
+      } },
+      { sequence: 5, type: 'tool_finished', turn_id: 't1', status: 'succeeded', payload: {
+        tool_name: 'create_story_audit', tool_call_id: 'audit', result: { project_id: 'alpha',
+          audit: { project_id: 'alpha', chapter_id: 'a' }, link: 'yanxu://blueprint/chapter/b?tab=workflow' },
+      } },
+      { sequence: 6, type: 'tool_finished', turn_id: 't1', status: 'succeeded', payload: {
+        tool_name: 'stage_blueprint_proposal', tool_call_id: 'proposal', result: { project_id: 'other',
+          proposal: { id: 'p1', scope_key: 'chapter:x' } },
+      } },
+      { sequence: 7, type: 'assistant_message_completed', turn_id: 't1', payload: { text: '顾宁去了哪里？' } },
+      { sequence: 8, type: 'run_finished', turn_id: 't1', payload: {} },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" onOpenAppLink={vi.fn()} />);
+    expect(screen.queryAllByRole('button', { name: /查看资料 · |查看章节审阅|查看剧情图|查看提案/ })).toHaveLength(0);
+  });
+
+  it('失效标记诊断只允许作者点击项目内的有效文稿路径，重复路径只出现一次', () => {
+    const onOpenDocument = vi.fn();
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '检查资料标记' } },
+      { sequence: 2, type: 'tool_finished', turn_id: 't1', status: 'succeeded', payload: {
+        tool_name: 'list_story_diagnostics', tool_call_id: 'diagnosis', result: {
+          project_id: 'alpha', withheld: [], diagnostics: [
+            { code: 'dangling_marker', path: '章节/第二章.md' },
+            { code: 'dangling_marker', path: '章节/第二章.md' },
+            { code: 'dangling_marker', path: '../外部.md' },
+            { code: 'dangling_marker', path: '/绝对路径.md' },
+            { code: 'dangling_marker', path: 'https://example.com/file.md' },
+            { code: 'dangling_marker', path: '章节/另一项目.md', project_id: 'other' },
+            { code: 'unknown', path: '章节/其他.md' },
+          ],
+        },
+      } },
+      { sequence: 3, type: 'assistant_message_completed', turn_id: 't1', payload: { text: '正文里有失效标记。' } },
+      { sequence: 4, type: 'run_finished', turn_id: 't1', payload: {} },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" onOpenDocument={onOpenDocument} />);
+    expect(onOpenDocument).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /检查失效标记/ }));
+    expect(onOpenDocument).toHaveBeenCalledWith('章节/第二章.md');
+  });
+
+  it('从核对答复打开作者引用的章节剧情图，无章节引用时不猜目标', () => {
+    const onOpenAppLink = vi.fn();
+    const context = { mentioned_references: [
+      { source_id: 'chapter:b', kind: 'chapter', label: '第二章 灯下无光' },
+      { source_id: 'character:c', kind: 'character', label: '顾宁' },
+    ] };
+    const prompt = '@第二章 灯下无光 核对上章结尾';
+    const answer = (refs: object) => seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt, context: refs } },
+      { sequence: 2, type: 'assistant_message_completed', turn_id: 't1', payload: { text: '两章的地点对得上。' } },
+      { sequence: 3, type: 'run_finished', turn_id: 't1', payload: {} },
+    ]);
+    answer(context);
+    const view = render(<Timeline projectId="alpha" sessionId="s1" onOpenAppLink={onOpenAppLink} />);
+    fireEvent.click(screen.getByRole('button', { name: '查看剧情图 · 第二章 灯下无光' }));
+    expect(onOpenAppLink).toHaveBeenCalledWith({ kind: 'plot', chapterId: 'b' });
+    view.unmount();
+    answer({});
+    render(<Timeline projectId="alpha" sessionId="s1" onOpenAppLink={onOpenAppLink} />);
+    expect(screen.queryByRole('button', { name: /查看剧情图/ })).toBeNull();
+  });
   it('正常连接状态不占据可视页眉，但保留辅助技术状态信号', () => {
     seed([]);
     render(<Timeline projectId="alpha" sessionId="s1" />);
@@ -1527,8 +1926,8 @@ describe('回复的安全排版与技术诊断收起（F04 第 3 片）', () => 
     // 常规态有词，异常态说的是具体哪一种失败，而且都不共用同一个词。
     expect(streamLabel('live', 'idle')).toBe('已连接');
     expect(streamLabel('live', 'running')).toBe('已连接');
-    expect(streamLabel('failed', 'idle')).toBe('事件流读取失败');
-    expect(streamLabel('retry', 'idle')).toBe('事件流中断，正在续传');
+    expect(streamLabel('failed', 'idle')).toBe('无法获取最新进度');
+    expect(streamLabel('retry', 'idle')).toBe('连接中断，正在恢复进度');
     expect(streamLabel('connecting', 'idle')).toBe('连接中');
     expect(streamLabel('unauthorized', 'idle')).toBe('需要登录');
   });
@@ -1772,6 +2171,10 @@ describe('回复的安全排版与技术诊断收起（F04 第 3 片）', () => 
     const panel = screen.getByTestId('stream-diagnostics');
     expect(panel.textContent).toContain('游标 #3');
     expect(panel.textContent).toContain('3 条事件');
+    const close = within(panel).getByRole('button', { name: '收起技术诊断' });
+    expect(close.textContent).toBe('收起');
+    fireEvent.click(close);
+    expect(screen.queryByTestId('stream-diagnostics')).toBeNull();
   });
 });
 
@@ -1813,7 +2216,7 @@ describe('结构化资料采用结果', () => {
     render(<Timeline projectId="alpha" sessionId="s1" />);
 
     const tools = await screen.findByTestId('execution-process-group');
-    fireEvent.click(within(tools).getByRole('button', { name: /执行过程 · 1 次工具调用/ }));
+    fireEvent.click(within(tools).getByRole('button', { name: /执行过程 · 1 次工具操作/ }));
     fireEvent.click(within(tools).getByRole('button', { name: /写入/ }));
 
     const businessResult = await screen.findByTestId('story-apply-business-result');
@@ -1993,9 +2396,9 @@ describe('Agent 能力状态', () => {
 
     expect(screen.queryByTestId('capability-status-summary')).toBeNull();
     const log = screen.getByTestId('execution-process-group');
-    fireEvent.click(within(log).getByRole('button', { name: /执行过程 · 1 次工具调用/ }));
+    fireEvent.click(within(log).getByRole('button', { name: /执行过程 · 1 次工具操作/ }));
     fireEvent.click(within(log).getByRole('button', { name: /write_chapter/ }));
-    expect(log.textContent).toContain('工具调用已完成');
+    expect(log.textContent).toContain('操作已完成');
     expect(container.textContent).not.toMatch(/本轮.*未写入/);
   });
 
@@ -2057,12 +2460,12 @@ describe('外部（MCP）未知操作：核对由服务端证据决定', () => {
     } as ReconcileResult);
 
     render(<Timeline projectId="alpha" sessionId="s1" />);
-    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+    fireEvent.click(screen.getByRole('button', { name: /查看操作记录/ }));
 
-    const verify = await screen.findByRole('button', { name: '核对服务端证据' });
+    const verify = await screen.findByRole('button', { name: '核对外部操作结果' });
     // 外部操作没有「已经落地 / 没有落地」两个按钮：作者不能自己宣布结果。
-    expect(screen.queryByRole('button', { name: '已经落地' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '没有落地' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '已生效' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '未生效' })).toBeNull();
 
     fireEvent.click(verify);
 
@@ -2071,8 +2474,8 @@ describe('外部（MCP）未知操作：核对由服务端证据决定', () => {
       operationId: 'op-ext',
       decision: null,
     });
-    const verdict = await screen.findByText(/已按服务端证据对账：已经落地/);
-    expect(verdict.textContent).toContain('不是点击本身');
+    const verdict = await screen.findByText(/已核对外部操作：已生效/);
+    expect(verdict.textContent).toContain('核对时只读取了结果，未重复操作');
   });
 
   it('项目没有核对证据时只说明「保持结果未知」，不给按钮', async () => {
@@ -2083,10 +2486,10 @@ describe('外部（MCP）未知操作：核对由服务端证据决定', () => {
     });
 
     render(<Timeline projectId="alpha" sessionId="s1" />);
-    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+    fireEvent.click(screen.getByRole('button', { name: /查看操作记录/ }));
 
-    expect(await screen.findByText(/项目未配置核对证据/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: '核对服务端证据' })).toBeNull();
+    expect(await screen.findByText(/当前项目无法自动核对这项外部操作/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '核对外部操作结果' })).toBeNull();
     expect(reconcileOperation).not.toHaveBeenCalled();
   });
 
@@ -2102,11 +2505,11 @@ describe('外部（MCP）未知操作：核对由服务端证据决定', () => {
     });
 
     render(<Timeline projectId="alpha" sessionId="s1" />);
-    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
-    fireEvent.click(await screen.findByRole('button', { name: '核对服务端证据' }));
+    fireEvent.click(screen.getByRole('button', { name: /查看操作记录/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '核对外部操作结果' }));
 
     const verdict = await screen.findByText(/未核对：insufficient_evidence/);
-    expect(verdict.textContent).toContain('仍是结果未知');
+    expect(verdict.textContent).toContain('结果仍然未知');
   });
 
   it('非自动核对范围内的写工具在结果未知时给出中文指引，不留空白操作区', async () => {
@@ -2122,7 +2525,7 @@ describe('外部（MCP）未知操作：核对由服务端证据决定', () => {
     });
 
     render(<Timeline projectId="alpha" sessionId="s1" />);
-    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+    fireEvent.click(screen.getByRole('button', { name: /查看操作记录/ }));
 
     expect(await screen.findByText('修改故事资料')).toBeTruthy();
     expect(screen.getByText(/暂不支持自动核对/)).toBeTruthy();
@@ -2212,7 +2615,7 @@ describe('本轮被挡的记忆', () => {
     render(<Timeline projectId="alpha" sessionId="s1" />);
 
     const notice = screen.getByTestId('memory-scope-notice');
-    expect(notice.textContent).toContain('2 条被挡');
+    expect(notice.textContent).toContain('2 条记忆未使用');
     expect(notice.textContent).toContain('视角范围');
   });
 
@@ -2313,8 +2716,8 @@ describe('Agent 交互体验增强（Timeline 与待审队列）', () => {
       { sequence: 2, type: 'run_failed', turn_id: 't1', payload: { code: 'provider_context_overflow', message: 'context too long provider=openai' } },
     ]);
     const { unmount } = render(<Timeline projectId="alpha" sessionId="s1" onOpenSettings={() => {}} />);
-    expect(screen.getByText(/本轮对话上下文已超出模型上限/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: '压缩上下文' })).toBeTruthy();
+    expect(screen.getByText(/对话和参考资料超出了模型一次能读的长度/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '整理对话' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '配置模型' })).toBeNull();
     unmount();
 
@@ -2391,12 +2794,12 @@ describe('执行过程聚合展示（方案 A）', () => {
     expect(screen.queryByTestId('execution-log')).toBeNull();
     expect(screen.queryByTestId('tool-call-chips')).toBeNull();
     expect(row.textContent).not.toContain('思考中…');
-    expect(row.textContent).not.toMatch(/工具调用 · 1(?!\d)/);
+    expect(row.textContent).not.toMatch(/工具操作 · 1(?!\d)/);
 
     const group = screen.getByTestId('execution-process-group');
     const toggle = group.querySelector('button[aria-expanded]')!;
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(toggle.textContent).toContain('执行过程 · 2 次工具调用 · 10 秒');
+    expect(toggle.textContent).toContain('执行过程 · 2 次工具操作 · 10 秒');
 
     // 折叠态面板使用 display: none，避免复制出空白行
     const panel = document.getElementById(toggle.getAttribute('aria-controls')!)!;
@@ -2413,8 +2816,8 @@ describe('执行过程聚合展示（方案 A）', () => {
     const chButton = within(group).getByRole('button', { name: /读取.*ch-1/ });
     fireEvent.click(chButton);
     const detail = screen.getByTestId('tool-call-detail-c2');
-    expect(detail.textContent).toContain('工具调用已请求');
-    expect(detail.textContent).toContain('工具调用已完成');
+    expect(detail.textContent).toContain('已请求使用工具');
+    expect(detail.textContent).toContain('操作已完成');
   });
 
   it('无时间戳的已结束多步思考也绝不显示「思考中…」', () => {
@@ -2457,8 +2860,8 @@ describe('执行过程聚合展示（方案 A）', () => {
       .toEqual(['process', 'answer', 'process', 'answer']);
     const groups = screen.getAllByTestId('execution-process-group');
     expect(groups).toHaveLength(2);
-    expect(groups[0].textContent).toContain('执行过程 · 1 次工具调用 · 3 秒');
-    expect(groups[1].textContent).toContain('执行过程 · 1 次工具调用 · 5 秒');
+    expect(groups[0].textContent).toContain('执行过程 · 1 次工具操作 · 3 秒');
+    expect(groups[1].textContent).toContain('执行过程 · 1 次工具操作 · 5 秒');
     expect(row.textContent).not.toContain('思考中…');
   });
 
@@ -2558,7 +2961,7 @@ describe('执行过程聚合展示（方案 A）', () => {
     expect(buttons[1].textContent).toContain('顾宁');
 
     fireEvent.click(buttons[0]);
-    expect(onOpenAppLink).toHaveBeenNthCalledWith(1, { kind: 'version-proposals', proposalId: 'bp_123' });
+    expect(onOpenAppLink).toHaveBeenNthCalledWith(1, { kind: 'blueprint-book', reviewId: 'bp_123' });
     fireEvent.click(buttons[1]);
     expect(onOpenAppLink).toHaveBeenNthCalledWith(2, { kind: 'version-proposals', proposalId: 'canon_456' });
   });
@@ -2604,7 +3007,7 @@ describe('执行过程聚合展示（方案 A）', () => {
 });
 
 describe('子代理回报自动唤醒回合展示（subagent_wakeup）', () => {
-  it('renders a compact expandable subagent-wakeup-banner instead of a user chat bubble', () => {
+  it('后台回报只显示自动继续提示，原始指令不出现在主对话', () => {
     const rawPrompt = '[子代理完成通知]\nchild_run_id: child-bg-1\n结论：第三章时间线与第一章存在一天偏差。';
     const projection = reduceTimeline({
       session: { id: 's1' },
@@ -2675,23 +3078,13 @@ describe('子代理回报自动唤醒回合展示（subagent_wakeup）', () => {
     const wakeRow = container.querySelector('[data-turn="t-wake"]')!;
     expect(wakeRow.querySelector(':scope > p')).toBeNull();
     const banner = within(wakeRow as HTMLElement).getByTestId('subagent-wakeup-banner');
-    expect(banner.textContent).toContain('子代理回报自动唤醒');
-    expect(banner.textContent).toContain('时间线核查员');
-    expect(banner.textContent).toContain('child-bg-1');
-    expect(banner.textContent).toContain('已完成');
-    expect(screen.queryByTestId('subagent-wakeup-payload')).toBeNull();
-
-    // Expanding reveals the raw wakeup payload.
-    const toggle = within(banner).getByRole('button', { name: '查看详情' });
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    fireEvent.click(toggle);
-    expect(screen.getByTestId('subagent-wakeup-payload').textContent).toBe(rawPrompt);
-
-    fireEvent.click(within(banner).getByRole('button', { name: '收起详情' }));
-    expect(screen.queryByTestId('subagent-wakeup-payload')).toBeNull();
+    expect(banner.textContent).toBe('主对话自动继续');
+    expect(within(banner).queryByRole('button')).toBeNull();
+    expect(wakeRow.textContent).not.toContain(rawPrompt);
+    expect(wakeRow.textContent).not.toMatch(/child-|子代理.*通知/);
   });
 
-  it('renders a coalesced multi-child wakeup banner with up to 4 chips and +N overflow', () => {
+  it('多助手后台回报也只提示一次，不重复展示任务或内部编号', () => {
     const rawPrompt = '[子代理批量完成通知]\n共 5 个后台子代理已完成。';
     const projection = reduceTimeline({
       session: { id: 's1' },
@@ -2749,18 +3142,10 @@ describe('子代理回报自动唤醒回合展示（subagent_wakeup）', () => {
     const { container } = render(<Timeline projectId="alpha" sessionId="s1" />);
     const wakeRow = container.querySelector('[data-turn="t-wake-multi"]')!;
     const banner = within(wakeRow as HTMLElement).getByTestId('subagent-wakeup-banner');
-    expect(banner.textContent).toContain('子代理回报自动唤醒（5 个完成）');
-    expect(banner.textContent).toContain('时间线核查');
-    expect(banner.textContent).toContain('伏笔检查');
-    expect(banner.textContent).toContain('child-3');
-    expect(banner.textContent).toContain('语气审校');
-    expect(banner.textContent).not.toContain('冗余角色');
-    expect(banner.textContent).toContain('+1');
-
-    fireEvent.click(within(banner).getByRole('button', { name: '查看详情' }));
-    expect(screen.getByTestId('subagent-wakeup-payload').textContent).toBe(rawPrompt);
-    fireEvent.click(within(banner).getByRole('button', { name: '收起详情' }));
-    expect(screen.queryByTestId('subagent-wakeup-payload')).toBeNull();
+    expect(banner.textContent).toBe('主对话自动继续');
+    expect(within(banner).queryByRole('button')).toBeNull();
+    expect(wakeRow.textContent).not.toContain(rawPrompt);
+    expect(wakeRow.textContent).not.toMatch(/child-|子代理.*通知/);
   });
 });
 
@@ -2839,6 +3224,7 @@ describe('用户气泡上方引用上下文头', () => {
         optimisticMessages: {},
         pending: {
           s1: {
+            projectId: 'alpha',
             requestId: 'req-1',
             content: '重试这条引用请求',
             submittedAt: Date.now(),
@@ -2858,5 +3244,7 @@ describe('用户气泡上方引用上下文头', () => {
     const retryPending = screen.getByTestId('pending-message');
     expect(within(retryPending).getByTestId('user-message-quotes').textContent).toContain('第三章 10–15');
     expect(within(retryPending).getByTestId('user-message-quotes').textContent).toContain('门轻轻合上。');
+    rerender(<Timeline projectId="beta" sessionId="s1" />);
+    expect(screen.queryByTestId('pending-message')).toBeNull();
   });
 });

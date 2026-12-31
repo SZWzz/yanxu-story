@@ -265,16 +265,27 @@ export function BookStyleAndIsolationSection({
     setPreviewError(null);
     const sceneForPreview =
       activeProfile.default_scene_type === 'auto' ? 'confrontation' : activeProfile.default_scene_type;
-    const result = await previewBlueprintStyle(projectId, {
+    const voiceCards = Array.isArray(content.character_voice_cards)
+      ? content.character_voice_cards
+      : [];
+    const payload: Parameters<typeof previewBlueprintStyle>[1] = {
       style_profile: activeProfile,
       style_requirements: content.style_requirements,
       scene_type: sceneForPreview,
-    });
+    };
+    if (voiceCards.length > 0) {
+      payload.character_voice_cards = voiceCards;
+      payload.onstage_entity_ids = voiceCards.map((card) => card.entity_id);
+    }
+    if (isolation.forbidden_proper_nouns.length > 0) {
+      payload.forbidden_proper_nouns = isolation.forbidden_proper_nouns;
+    }
+    const result = await previewBlueprintStyle(projectId, payload);
     setPreviewBusy(false);
     if (result.kind === 'ok') {
       setPreview(result.value);
     } else {
-      setPreviewError(result.kind === 'refused' ? result.message : '编译预览暂不可用');
+      setPreviewError(result.kind === 'refused' ? result.message : '暂时无法预览文风要求');
     }
   };
 
@@ -285,14 +296,17 @@ export function BookStyleAndIsolationSection({
   };
 
   return (
-    <div className="grid gap-2">
+    <div className="grid gap-4">
       <section
-        className="mt-1 grid gap-2 rounded-card border border-line bg-inset p-3"
-        aria-label="结构化文风参数（Style Compiler）"
+        className="grid gap-3 rounded-card border border-line bg-inset p-4"
+        aria-label="文风设置"
         data-testid="style-compiler-panel"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="text-ui font-semibold text-ink">结构化文风参数（Style Compiler）</h4>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="grid gap-1">
+            <h4 className="text-ui font-semibold text-ink">文风设置</h4>
+            <p className="text-meta text-ink-3">写作时只参考适合当前场景的文风要求。</p>
+          </div>
           {projectId ? (
             <Button
               size="xs"
@@ -300,7 +314,7 @@ export function BookStyleAndIsolationSection({
               disabled={disabled || previewBusy}
               onClick={() => { void runPreview(); }}
             >
-              {previewBusy ? '编译中…' : '预览编译指令'}
+              {previewBusy ? '正在整理…' : '预览文风要求'}
             </Button>
           ) : null}
         </div>
@@ -336,16 +350,16 @@ export function BookStyleAndIsolationSection({
             onChange={(value) => updateProfile({ sentence_rhythm: value ?? 'unspecified' })}
           />
           <ProjectSelect
-            label="当前启用场景子集"
-            ariaLabel="当前启用场景子集"
+            label="适用场景"
+            ariaLabel="适用场景"
             value={profile.default_scene_type}
             disabled={disabled}
             options={SCENE_TYPE_OPTIONS}
             onChange={(value) => updateProfile({ default_scene_type: value ?? 'auto' })}
           />
           <ProjectSelect
-            label="AI 腔抑制强度"
-            ariaLabel="AI 腔抑制强度"
+            label="减少 AI 腔"
+            ariaLabel="减少 AI 腔"
             value={profile.anti_ai_strictness}
             disabled={disabled}
             options={ANTI_AI_OPTIONS}
@@ -457,7 +471,7 @@ export function BookStyleAndIsolationSection({
               </Button>
             </div>
             {profile.contrast_pairs.length > 0 ? (
-              <ul className="grid gap-2" aria-label="去 AI 腔纠偏对照列表">
+              <ul className="grid gap-2" aria-label="替换生硬表达的示例">
                 {profile.contrast_pairs.map((pair) => (
                   <li key={pair.ai_pattern} className="flex items-center justify-between gap-2 rounded-control border border-line bg-inset px-2 py-1 text-meta text-ink-2">
                     <span className="min-w-0 flex-1 break-words">
@@ -480,10 +494,10 @@ export function BookStyleAndIsolationSection({
           >
             <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
               <strong className="text-ink">
-                编译预览（{preview.scene_label} · 约 {preview.estimated_tokens} tokens）
+                文风要求预览（{preview.scene_label} · 约 {preview.estimated_tokens} tokens）
               </strong>
               <div className="flex items-center gap-2">
-                <span className="rounded-full bg-inset px-2 py-0.5 text-accent">替代全量静态长规则</span>
+                <span className="rounded-full bg-inset px-2 py-0.5 text-accent">按场景选用文风要求</span>
                 <Button
                   size="xs"
                   variant="quiet"
@@ -494,7 +508,7 @@ export function BookStyleAndIsolationSection({
                     }).catch(() => {});
                   }}
                 >
-                  {copiedPreview ? '已复制' : '复制编译指令'}
+                  {copiedPreview ? '已复制' : '复制文风要求'}
                 </Button>
               </div>
             </div>
@@ -504,7 +518,7 @@ export function BookStyleAndIsolationSection({
       </section>
 
       <section
-        className="mt-1 grid gap-2 rounded-card border border-line bg-inset p-3"
+        className="grid gap-3 rounded-card border border-line bg-inset p-4"
         aria-label="参考拆书模板与专名防泄漏隔离表"
         data-testid="reference-isolation-panel"
       >

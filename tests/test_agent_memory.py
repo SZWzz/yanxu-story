@@ -625,14 +625,12 @@ def test_routed_writing_injects_only_active_preference_memory(tmp_path):
     )
 
     async def exercise():
-        session = service.create_session("alpha")
-        await service.submit_message(
-            "alpha",
-            session["id"],
-            request_id="routed-preference-memory",
-            content="按我的写作偏好续写第三章。",
-            context={"scope": "author"},
-        )
+        from plot_support import reviewed_chapter
+
+        (tmp_path / "3.md").write_text("渡船靠岸。", encoding="utf-8")
+        chapter = store.create_chapter(note_path="3.md", title="第三章")
+        session = service.create_session("alpha", chapter_id=chapter["id"], context={"scope": "author"})
+        await reviewed_chapter(service, "alpha", session["id"], chapter["id"])
         for _ in range(200):
             turn = service.timeline("alpha", session["id"])["turns"][0]
             if turn["status"] in {"succeeded", "failed", "canceled", "outcome_unknown"}:

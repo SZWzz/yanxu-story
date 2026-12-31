@@ -121,6 +121,7 @@ COPY --from=vendor /vendor ./frontend/dist/vendor
 # Copy application files
 COPY backend ./backend
 COPY mcp_server ./mcp_server
+COPY skills ./skills
 COPY config.yaml .
 COPY VERSION .
 # License texts and notices must travel with the image:

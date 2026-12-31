@@ -3,20 +3,14 @@
 </p>
 
 <h1 align="center">Yanxu Story</h1>
-<p align="center"><strong>A local-first workspace for long-form fiction writers</strong></p>
-<p align="center">Keep your chapters, story bible, outlines, exports and AI collaborator in one local folder — you set the direction, you approve every edit, and your manuscripts stay yours.</p>
-<p align="center"><sub>砚叙故事台 · 本地优先的长篇故事创作工作台</sub></p>
+<p align="center"><strong>Write your novel, track the details and keep your manuscript on your computer.</strong></p>
+<p align="center"><sub>砚叙故事台 · 长篇故事创作工作台</sub></p>
 
 <p align="center"><a href="README.md">简体中文</a> | English</p>
 
 <p align="center">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-17556b?style=flat-square" alt="AGPL-3.0-or-later" /></a>
-  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
-  <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
-  <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
-  <a href="https://github.com/SZWzz/yanxu-harness"><img src="https://img.shields.io/badge/Agent%20Harness-yanxu--harness-7C3AED?style=flat-square" alt="Yanxu Harness" /></a>
   <a href="docs/guide/plugins.md"><img src="https://img.shields.io/badge/Plugins-.yxplugin-0EA5E9?style=flat-square" alt="Plugins" /></a>
-  <img src="https://img.shields.io/badge/SQLite-local-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite" />
   <img src="https://img.shields.io/badge/Local--first-no%20telemetry-17556b?style=flat-square" alt="Local-first" />
 </p>
 
@@ -32,149 +26,127 @@
 
 ---
 
-The hardest part of writing a long novel is rarely the first chapter — it is keeping track of everything 100,000 words in: forgetting character details, dropping foreshadowing threads, updating an outline without catching old chapters, or asking an AI for help only to have it rewrite your voice without permission.
+In chapter seventeen, the guards close the city gates. But did your protagonist sign her real name when she returned that ferry ticket in chapter three? Who could have seen the ledger?
 
-**Yanxu Story** is a local-first writing workspace built for long-form authors. Your chapters remain plain, readable Markdown files on disk, while characters, places, world rules, timelines and plot threads live in a structured, searchable story bible. An integrated AI assistant can look up past scenes, brainstorm branches, draft chapters and flag continuity gaps — but every suggestion stays in chat or in a reviewable proposal until **you explicitly approve it**.
+With **Yanxu Story**, you can find the passage, check what each character knows and follow the thread back to your current chapter. Try two versions of the next scene on a plot map before writing either one.
 
-- **No sign-in, no telemetry, 100% local**: open it and write. No cloud lock-in, no tracking, and no AI model required if you just want to write, organize your world and export books.
-- **Ready to use**: download the desktop app for macOS, Windows or Linux from [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases) (latest stable: **`0.6.3`**), or run from source / Docker. Current repository version: **`0.6.4a3`** — see [CHANGELOG.md](CHANGELOG.md) for what's new.
+**Write, organize your story notes and export a finished book offline.** No account is required. Your chapters live on your computer as ordinary Markdown files. If you want a second opinion, connect an AI assistant to find earlier scenes, draft alternatives or flag continuity issues.
+
+[Download stable 0.6.3](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3) · [Try the 0.6.4a4 pre-release](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.4a4) · [Start a book](docs/guide/README.en.md) · [Import a manuscript](docs/guide/manuscripts.md)
+
+**New in 0.6.4a4** · Take a line from a conversation into your [outline](docs/guide/blueprints.md), then try a few paths through the chapter on the [plot map](docs/guide/chapter-plot.md). Confirming a route requests a draft. You can compare it with your original in the right pane before deciding whether to apply it. [Walk through a chapter →](docs/guide/chapter-workflow.md)
 
 ## Feature preview
 
-> Screenshots below use sample fiction data; the UI continues to evolve between releases.
+> Screenshots show a sample project. Some controls vary by release.
 
-| Home & writing entry | Focused manuscript editor |
+| Home | Manuscript editor |
 | --- | --- |
-| ![Home: creation entry and chapter activity](docs/images/readme/home-light.png) | ![Manuscript: Markdown editing and chapter tabs](docs/images/readme/manuscript-light.png) |
-| Pick up right where you left off across manuscripts, materials, outlines and exports. | Distraction-friendly Markdown editing, split preview, autosave and chapter tabs. |
+| ![Home with recent chapters](docs/images/readme/home-light.png) | ![Markdown editing and chapter tabs](docs/images/readme/manuscript-light.png) |
+| See where you left off and open the latest chapter. | Switch between chapters, preview formatting and check the save status. |
 
-| Story materials | Relationship graph |
+| Story notes | Relationship map |
 | --- | --- |
-| ![Story materials: characters, places, organizations and objects](docs/images/readme/materials-dark.png) | ![Graph: material and chapter relationships](docs/images/readme/graph-dark.png) |
-| Organize characters, places, factions and items with direct links back to prose evidence. | See how characters, chapters and relationships connect on one interactive canvas. |
+| ![Characters, places, organizations and objects](docs/images/readme/materials-dark.png) | ![Story notes linked to chapters](docs/images/readme/graph-dark.png) |
+| Follow a note back to the original passage. | Find the chapters where characters meet. |
 
-| Book & chapter blueprints | Preflight & book delivery |
+| Book and chapter outlines | Export |
 | --- | --- |
-| ![Blueprint: book and chapter planning](docs/images/readme/blueprint-light.png) | ![Delivery: preflight and delivery history](docs/images/readme/delivery-light.png) |
-| Plan chapter beats, test what-if branches, and keep drafting aligned with your outline. | Catch missing chapters or continuity issues before exporting, with full delivery history. |
+| ![Book and chapter planning](docs/images/readme/blueprint-light.png) | ![Export checks and download history](docs/images/readme/delivery-light.png) |
+| Compare different outlines before drafting. | Check chapter order and download current or previous exports. |
+
+| Alternate routes on the plot map | Draft comparison |
+| --- | --- |
+| ![Two alternatives branching from the same scene and rejoining the main plot](docs/images/creative-planning/plot-alternatives-1440.png) | ![A suggested rewrite next to the original sentence](docs/images/creative-planning/draft-review.png) |
+| Does he slip the letter under the bowl or simply offer more rice? See how each choice leads into the next scene. | Review the exact lines that would change before accepting a revision. |
 
 ## What it can do
 
 | What you want to do | How Yanxu Story helps | Learn more |
 | --- | --- | --- |
-| **Write & revise chapters** | Markdown editing, split preview, accurate word counts, multi-tab drafting and autosave; import existing `.txt`, `.md` or `.docx` manuscripts with automatic chapter splitting | [Manuscripts and chapters](docs/guide/manuscripts.md) |
-| **Maintain your story bible** | Track characters (including deceased status), places, factions, items, world rules, timelines and resource ledgers; watch foreshadowing payoff windows and jump straight between notes and prose | [Story materials](docs/guide/story-materials.md) |
-| **Plan & catch plot holes** | Book and chapter blueprints, scene beats, cross-chapter handoffs, chapter settlements and seam reviews; explore alternate plotlines in a branch sandbox before committing | [Blueprints](docs/guide/blueprints.md) |
-| **Export & share finished books** | Export Markdown, HTML, TXT, and publication-ready EPUB / DOCX with cover art and metadata; run preflight checks, print offline HTML, or share locally on your LAN | [Delivery](docs/guide/delivery.md) |
-| **Collaborate with an AI** | Research past chapters, brainstorm scenes, draft prose, run continuity reviews and generate batch chapter summaries; proposals open side-by-side without interrupting your chat | [Agent and authorization](docs/guide/agent.md) |
-| **Keep full editorial control** | Choose how much freedom the AI gets, require separate confirmation for destructive actions, and inspect or roll back every canon change | [The author stays in control](#the-author-stays-in-control) |
-| **Search long manuscripts locally** | Built-in local lexical and semantic search finds scenes and lore without uploading your book; optionally add stronger local models or remote retrieval | [Retrieval and local models](docs/guide/retrieval.md) |
-| **Customize for your genre** | Manage built-in and project writing skills in **Settings → Agent skills** (install ZIP packs, edit `SKILL.md`, or uninstall anytime), and extend the workspace with signed `.yxplugin` packages | [Plugins and skills](docs/guide/plugins.md) |
-| **Write in a native desktop app** | Cross-platform desktop app for macOS, Windows and Linux with a workspace picker, in-app update checks and automatic local engine management | [Desktop guide](docs/guide/desktop.md) |
-| **Back up & upgrade safely** | Export or restore single-project ZIP backups; upgrades always create a fresh copy and snapshot, leaving your original folder untouched | [Backup, upgrade and restore](docs/guide/backup-upgrade.md) |
-| **Reliable open-source Agent core** | Powered by our standalone MIT project Yanxu Harness for durable runs, auditable approvals, managed context and clean recovery after disconnects | [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) |
+| **Pick up an existing manuscript** | Import `.txt`, `.md` or `.docx` and check chapter breaks. Work across tabs, preview formatting, track word counts and review revisions. | [Manuscripts](docs/guide/manuscripts.md) |
+| **Remember who knows what** | Keep track of events, character knowledge and the original passages. Follow a clue through your timeline and relationship map. | [Story materials](docs/guide/story-materials.md) |
+| **Plan a novel** | Compare outlines, explore alternate branches and check how the end of one chapter leads into the next. | [Blueprints](docs/guide/blueprints.md) |
+| **Map a chapter before drafting** | Move or lock scenes, compare routes and ask for alternatives. Confirm a route to request a draft, then review it before applying. | [Plot map](docs/guide/chapter-plot.md) |
+| **Get a second opinion** | Pick your reviewers or let the lead writer invite them as needed. Ask one to check continuity and another to check character voices, then follow up individually. | [Collaboration](docs/guide/agent.md#本轮协作) · [Permissions](docs/guide/agent.md) |
+| **Find a scene without remembering the exact words** | Search by keyword, meaning or relationship. Search runs locally by default. | [Search and local models](docs/guide/retrieval.md) |
+| **Reuse an editing checklist** | Save your instructions as a writing skill, or add genre reference packs and tools. | [Plugins and skills](docs/guide/plugins.md) |
+| **Send a sample to an editor** | Select chapters or export the whole book in Markdown, HTML, TXT, EPUB or DOCX. Revisit earlier exports at any time. | [Export](docs/guide/delivery.md) |
+| **Write on another computer** | Install the desktop app on macOS, Windows or Linux and select a workspace folder. | [Desktop app](docs/guide/desktop.md) |
+| **Recover an earlier draft** | Download a project ZIP and restore it as a separate project, keeping your current copy. | [Backup and recovery](docs/guide/backup-upgrade.md) |
 
 ## The author stays in control
 
-> AI can research, outline, check continuity and propose edits — it never decides for you.
+Open **Permissions** next to the message box to choose how the assistant can work.
 
-- **Three clear permission levels**: `Request approval` asks before every write; `Approve for me` lets routine organizing flow while guarding key changes; `Full access` speeds up batch work while still requiring explicit confirmation for high-risk actions like deletions.
-- **Review first, write second**: drafts, plot directions, revision suggestions and lore updates always land in chat or pending proposals first. Nothing touches your manuscript or canon until you accept it.
-- **Every canon change is recorded**: updates to structured story data create a versioned history entry with diffs and provenance, so you can always see what changed and undo it.
-- **No silent edits, no fake success**: the workspace never rewrites your prose behind your back; save conflicts, dropped connections and uncertain outcomes are surfaced honestly.
-- **Fresh, traceable evidence**: review findings and branch simulations track what they were based on — if you edit the chapter or outline, stale simulations are clearly flagged so you never rely on outdated advice.
+- **Request approval** asks you to review changes before saving them.
+- **Approve for me** is the default. The assistant can directly save routine updates you request to story notes. It still asks before changing prose, deleting material or running commands.
+- **Full access** allows direct use of available tools. The assistant may edit or delete content without asking again. Back up first and reserve this mode for tasks you trust.
+
+For one message, choose **Read only** for feedback or **Suggestions only** to save a proposed revision for review. When drafting from a plot map, confirming a route and applying the draft are separate decisions. If a connection drops, check the current manuscript and change history before retrying.
 
 ## Quick start
 
-### Option 1: Download the desktop app (recommended)
+1. Download the desktop app from [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases). Choose the stable release for everyday writing. Before trying a pre-release, [back up your workspace](docs/guide/backup-upgrade.md) and read the [changelog](CHANGELOG.md). Pick the `.dmg` for your Mac chip, `Setup.exe` for Windows x64 or the portable ZIP for Linux x64.
+2. Compare your download with the published SHA-256 checksum. Some builds lack a verified developer signature or notarization. If you see a warning, confirm the source and file before proceeding.
+3. Choose a folder for your work. To resume an existing project, open the original workspace folder. For a new book, create a project and click **＋** above the manuscript list to start writing or import a file.
+4. After your first save, open **Settings → Project and workspace**, back up the project and download the ZIP to a separate location.
+5. For AI assistance, open **Settings → Model services**. Add a cloud service or start Ollama, LM Studio or another local service. Choose the local OpenAI-compatible preset for a local model, then test the connection.
 
-No Python, Node or command line required:
+<details>
+<summary>Run in a browser from source or Docker</summary>
 
-1. Download the **`0.6.3`** stable release (or latest pre-release) from [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases):
-   - **macOS**: `.dmg` installer (`arm64` for Apple Silicon, `x64` for Intel)
-   - **Windows**: `Setup.exe` installer (or portable `.zip`)
-   - **Linux**: portable `.zip`
-2. On first launch, pick a folder where your writing workspace should live (default: `Documents/Yanxu Story`). Opening an existing workspace folder loads it as-is, and switching folders later never moves or deletes your files.
-
-> **OS security warning**: desktop builds are not yet formally code-signed or notarized, so macOS and Windows will show an unidentified-developer prompt on first launch. Download only from GitHub Releases and verify the SHA-256 checksum. See the [Desktop guide](docs/guide/desktop.md) for platform instructions.
-
-### Option 2: Connect an AI model (optional)
-
-You can write, manage your story bible and export books completely offline without configuring any AI. Whenever you want AI assistance, open **Settings → Model connection**:
-
-- **Cloud models**: add your own API key for OpenAI-compatible, Anthropic or other supported providers.
-- **Local models on your machine**: pick the built-in **Local model (OpenAI-compatible)** preset to connect directly to Ollama (default `http://127.0.0.1:11434/v1`), LM Studio or `llama.cpp` — no API key needed.
-
-### Option 3: Run from source or Docker
-
-Ideal for developers, self-hosters, or anyone trying the latest development branch (`0.6.4a3`).
-
-**Run from source** (requires Python 3.11+ and Node.js 22+; uses built-in local SQLite):
+On macOS or Linux, install Python 3.11+ and Node.js 22+. Open a terminal in the repository and run the following commands.
 
 ```bash
-python -m venv .venv
-.venv/bin/python -m pip install -e '.[dev]'
+python3 -m venv .venv
+.venv/bin/python scripts/build_harness_wheel.py --dest build/harness-wheelhouse
+.venv/bin/python scripts/build_plugin_sdk_wheel.py --dest build/harness-wheelhouse
+.venv/bin/python -m pip install --find-links build/harness-wheelhouse -e '.[dev]'
 npm --prefix frontend ci
+.venv/bin/python scripts/vendor_assets.py
 npm --prefix frontend run build
 .venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-Then open <http://127.0.0.1:8000/> in your browser (you can also launch via `run.py`, or run `python scripts/vendor_assets.py` to bundle offline assets for print preview and local sharing).
+Open <http://127.0.0.1:8000/>. Your default workspace is `./data`. On future visits, repeat just the last command.
 
-**Run with Docker Compose**:
+With Docker Compose, run `docker compose up --build` from the repository instead. Visit `http://127.0.0.1:8765/` unless you changed `STORYIDE_PORT`. The `storyide-data` volume holds your work at `/data` inside the container. Back up before removing Docker volumes.
 
-```bash
-docker compose up --build
-```
-
-Open `127.0.0.1:8765` (customize via `STORYIDE_PORT`), with your workspace stored under `/data`. Before exposing a self-hosted instance beyond localhost, configure authentication and a reverse proxy as described in the [Installation guide](docs/guide/installation.md).
+</details>
 
 ## Data and privacy
 
-- **Your words stay plain files**: manuscripts are stored as standard Markdown inside your chosen folder — readable and editable with any tool, forever.
-- **No account required, no telemetry**: the app binds to localhost by default and sends zero analytics, crash reports or tracking data. Text leaves your machine only when you explicitly call an external AI provider, remote retrieval API, or networked plugin.
-- **API keys stay out of your projects**: provider secrets live in your local user config directory and are never included in project databases, backups or exported books.
-- **Safe backups and non-destructive upgrades**: export or restore any project as a `.zip` archive; vault upgrade tools always write to a new directory with a pre-upgrade snapshot so your original work stays untouched.
+- Read your Markdown chapters in any text editor. To keep story notes, plans and conversations, make a project backup or close the app and copy the entire workspace folder.
+- No account or telemetry is required for local use. The desktop app can check for updates online. Cloud models, remote search, web search, external tools and networked plugins may receive the content you share with them. Review attachments and permissions first.
+- Model keys and login credentials stay in your computer’s user settings and are excluded from backups and exports. Protect project backups because they can contain unpublished writing and private notes.
+- Access is limited to your own computer by default. Set up authentication, allowed addresses and HTTPS before enabling network access. See [network troubleshooting](docs/guide/troubleshooting.md#其他设备无法登录).
 
 ## Plugin and extension capabilities
 
-Yanxu Story can be tailored to your genre and workflow in two ways:
+**Save a writing method.** Open **Settings → Skill library** to create instructions or install a ZIP containing `SKILL.md`. Read the preview before confirming. Built-in skills are read-only. You can edit and uninstall your own skills. A skill cannot grant the assistant additional permissions.
 
-### Agent skills (no coding required)
+**Add tools or pages.** Install a signed `.yxplugin` file under **Settings → Plugins**. Check the publisher, fingerprint and requested permissions. Windows currently supports content-only plugins that require no executable code or permissions. See the [plugin guide](docs/guide/plugins.md) and [plugin directory](https://github.com/SZWzz/yanxu-story-plugins).
 
-The app includes a built-in writing craft skill, and **Settings → Agent skills** lets you browse built-in and project-level skills as visual cards, read or edit `SKILL.md`, upload `.zip` skill packages (with a preview before installing), and uninstall project skills anytime (safely moved to a recoverable trash folder). A project skill with the same name overrides a built-in one, and skill text can never grant extra write permissions to the AI.
+<details>
+<summary>What can a plugin do with each permission?</summary>
 
-### Signed plugins (`.yxplugin`)
+| Permission | What you allow |
+| --- | --- |
+| `notes:read` / `notes:write` | Read or change your manuscript. Writing also requires permission to read. |
+| `story:read` / `story:propose` | Read story notes or submit changes for you to review. |
+| `provider:read` | Read a supported model service’s full API key. Only grant this to trusted plugins. |
+| `network` / `storage` / `log` | Connect to the internet, store plugin data or log activity. |
+| `agent:tools` / `ui:pages` | Add read-only assistant tools or workspace pages and settings. |
 
-For deeper workflows, signed `.yxplugin` packages run inside an isolated child-process sandbox and request explicit permissions at install time:
-
-| Extension point | What it can do | Permission & boundary |
-| --- | --- | --- |
-| **Agent tools** | Add read-only research or analysis tools for the AI, governed by approvals and timeouts | `agent:tools` (read-only, low risk) |
-| **Custom pages & settings** | Add declarative views, dashboards, plugin settings, composer readouts or settings sections | `ui:pages` (isolated UI, no access to host cookies/DOM) |
-| **Story bible access** | Read characters, chapters and relationships, or submit pending proposals for author review | `story:read` / `story:propose` (can never auto-commit) |
-| **Manuscript hooks & utilities** | React to note events, expose plugin routes, or use private storage and network access | `notes:read` / `notes:write` / `network` / `storage` / `log` |
-| **Scoped model credentials** | Read an allowlisted provider's API key when explicitly approved during install | `provider:read` (local RPC only, never logged) |
-
-- **Security model**: only signed `.yxplugin` packages are accepted; first-time installation displays the publisher and public-key fingerprint, and unknown permissions are rejected. Plugins cannot touch SQLite directly or bypass author approval. Install manually in **Settings → Plugins** (examples in `plugins/contrib/`, developer guide in [docs/PLUGINS.md](docs/PLUGINS.md)).
-- **Platform note**: macOS and Linux enforce OS-level subprocess sandboxing; Windows AppContainer sandboxing is still in progress, so code plugins currently refuse to run on Windows (zero-permission, process-free declarative plugins work on all platforms).
+</details>
 
 ## Documentation
 
-Full index: [docs/README.md](docs/README.md). Detailed module guides are currently written in Chinese, with an English overview in [docs/guide/README.en.md](docs/guide/README.en.md).
+Start with the [English guide](docs/guide/README.en.md), which includes the Chinese labels on the controls. Detailed guides are in Chinese. See the [full user guide](docs/guide/README.md), [FAQ](docs/guide/faq.md), [troubleshooting](docs/guide/troubleshooting.md) or [documentation index](docs/README.md).
 
-### User guide
-
-| What you want to know | Start here |
-| --- | --- |
-| Feature walkthrough | [English overview](docs/guide/README.en.md) · [Full user guide (Chinese)](docs/guide/README.md) |
-| Installation & setup | [Installation and startup (Chinese)](docs/guide/installation.md) |
-| Common questions | [FAQ (Chinese)](docs/guide/faq.md) |
-| Troubleshooting | [Troubleshooting (Chinese)](docs/guide/troubleshooting.md) |
-| What changed in each version | [CHANGELOG.md](CHANGELOG.md) |
-| Licenses & third-party notices | [LICENSE](LICENSE) · [Third-party license index](docs/licenses/README.md) · [Harness notices](vendor/harness/THIRD_PARTY_NOTICES.md) |
-
-### Development and implementation
+<details>
+<summary>Source code, contributor resources and development notes</summary>
 
 | What you want to know | Start here |
 | --- | --- |
@@ -184,106 +156,17 @@ Full index: [docs/README.md](docs/README.md). Detailed module guides are current
 | Plugins, skills & desktop builds | [Plugins](docs/PLUGINS.md) · [Agent skills](docs/agent-skills.md) · [Desktop progress](docs/implementation/electron-desktop-progress.md) |
 | Build progress & retrieval notes | [Rebuild progress](docs/implementation/rebuild-progress.md) · [Local advanced retrieval models](docs/implementation/local-rag-models.md) |
 
-## For developers
+- [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) is the independent open-source project that powers the assistant.
+- For instructions on how to test and package the app, see [Contributing](CONTRIBUTING.md) and the [project commands](AGENTS.md).
 
-### Architecture at a glance
-
-Browser, Docker and desktop builds all share the same React frontend and single FastAPI + SQLite local engine. Electron only provides the desktop window, workspace picker and local sidecar lifecycle.
-
-```mermaid
-flowchart LR
-    subgraph Client[Browser / desktop app]
-        UI[React + Vite workspace]
-    end
-
-    subgraph Engine[Local engine]
-        API[FastAPI app entry]
-        AGENT[Agent runtime]
-        RAG[Local search & index]
-        PLUGIN[Sandboxed plugin process]
-    end
-
-    subgraph Vault[Local workspace folder]
-        MD[Markdown chapters]
-        DB[(Story / session / index SQLite)]
-        OUT[Exports & backups]
-    end
-
-    UI -->|same-origin HTTP / SSE| API
-    API --> AGENT
-    API --> RAG
-    API --> PLUGIN
-    API --> MD
-    API --> DB
-    API --> OUT
-```
-
-### Our own Agent Harness
-
-The Agent execution engine is not a hidden black box — it is the standalone MIT open-source project **[Yanxu Harness](https://github.com/SZWzz/yanxu-harness)**, pinned in `vendor/harness/` with a reference source copy and MIT license in `packages/agent-harness/`. Yanxu Story owns your writing data, permissions and canon commit rules; the Harness handles durable execution, tool approval bindings, managed context budgets, skills, MCP and crash/disconnect recovery.
-
-> Want to embed the Agent runtime in your own Python project? Visit <https://github.com/SZWzz/yanxu-harness>.
-
-### Common development, build and test commands
-
-<details>
-<summary>Expand for optional retrieval acceleration, test suites and desktop packaging</summary>
-
-**Optional native vector search acceleration** (built-in Python search works without it):
-```bash
-.venv/bin/python -m pip install -e '.[dev,retrieval-native]'
-```
-
-**Regression suites**:
-```bash
-# Focused and full Python tests
-.venv/bin/python -m pytest -q tests/test_story_state.py tests/test_story_api.py
-.venv/bin/python -m pytest -q
-
-# Frontend typecheck, build and tests
-npm --prefix frontend run typecheck
-npm --prefix frontend run build
-npm --prefix frontend test
-npm --prefix frontend run test:browser   # build first
-
-# Docs anchors & desktop shell tests
-.venv/bin/python scripts/docs_anchor_check.py
-npm --prefix desktop test
-```
-
-**Build desktop installers locally**:
-```bash
-npm --prefix desktop install
-python scripts/vendor_assets.py && npm --prefix frontend run build
-python -m pip install -r desktop/requirements-sidecar.txt
-python desktop/scripts/build-sidecar.py --clean
-python desktop/scripts/smoke-sidecar.py
-npm --prefix desktop run make
-```
-
-See [AGENTS.md](AGENTS.md) and the [development record](docs/DEVELOPMENT.md) for full verification details.
 </details>
-
-## Related projects
-
-- [Yanxu Harness](https://github.com/SZWzz/yanxu-harness): standalone MIT Agent runtime with zero third-party base dependencies, built for durable execution, auditable tool approvals, managed context, skills and MCP.
 
 ## Contributing
 
-Bug reports, feature ideas and Pull Requests are welcome via [Issues](https://github.com/SZWzz/yanxu-story/issues). When reporting a bug, include the version, how you ran it (desktop / source / Docker) and reproduction steps — and **never paste API keys or unpublished manuscript text**.
+We welcome [bug reports and ideas](https://github.com/SZWzz/yanxu-story/issues) as well as pull requests. Include your version, how you ran the app and the steps that triggered the problem. **Keep API keys and unpublished writing out of reports and screenshots.**
 
-- Contribution workflow: [CONTRIBUTING.md](CONTRIBUTING.md)
-- Private security reports: [SECURITY.md](SECURITY.md)
-- Community guidelines: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+[Contributing](CONTRIBUTING.md) · [Report a security issue privately](SECURITY.md) · [Community guidelines](CODE_OF_CONDUCT.md)
 
 ## License
 
-Yanxu Story is licensed under **AGPL-3.0-or-later** — see [LICENSE](LICENSE). Third-party components keep their own licenses ([docs/licenses/](docs/licenses/)). The Agent runtime [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) (`packages/agent-harness/` and `vendor/harness/`) remains under the **MIT** license.
-
-## Known limitations
-
-- **Pre-1.0 development**: this repository (`0.6.4a3`) is actively evolving; UI and data formats may still change, so back up your workspace before upgrading.
-- **Unsigned desktop installers**: macOS and Windows builds are not yet formally signed/notarized and will prompt on first launch.
-- **Platform gaps**: plugins are currently disabled on Windows until AppContainer sandboxing is complete; Linux ships as a portable `.zip` archive.
-- **AI output depends on your model**: editing, worldbuilding and exporting work completely offline; AI quality depends on the model you configure.
-- **Built for local solo writing**: defaults to single-user local execution; enable authentication and a reverse proxy before exposing it on a network.
+Yanxu Story is licensed under [AGPL-3.0-or-later](LICENSE). [Third-party components](docs/licenses/README.md) retain their own licenses. [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) (`packages/agent-harness/` and `vendor/harness/`) uses the **MIT** license. See also the [third-party notices](vendor/harness/THIRD_PARTY_NOTICES.md).

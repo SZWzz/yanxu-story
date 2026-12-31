@@ -83,3 +83,21 @@ def test_pending_proposals_are_project_scoped(tmp_path):
     _stage(alpha_service, "book", {"kind": "book", "premise": "Alpha 的提案"}, "op-alpha")
 
     assert beta.blueprint_service().pending_proposals()["count"] == 0
+
+
+def test_scoped_review_filters_before_limiting_and_preserves_existing_work(tmp_path):
+    store, service, chapter = _env(tmp_path)
+    target = f"chapter:{chapter['id']}"
+    before = service.current(target)
+    body = (tmp_path / "章节" / "1.md").read_bytes()
+    staged = _stage(service, target, CHAPTER_CONTENT, "op-chapter")["proposal"]
+    for index in range(3):
+        _stage(service, "book", {"kind": "book", "structure": f"未定的走向 {index}"}, f"op-book-{index}")
+    page = service.pending_proposals(scope_key=target, limit=1)
+    assert [row["id"] for row in page["items"]] == [staged["id"]]
+    assert service.pending_proposals(scope_key="book", draft_id=staged["id"])["items"] == []
+    assert service.pending_proposals(scope_key=target, draft_id=staged["id"])["count"] == 1
+    assert service.pending_proposals()["count"] == 4
+    assert service.current(target) == before
+    assert store.get_chapter(chapter["id"]) == chapter
+    assert (tmp_path / "章节" / "1.md").read_bytes() == body

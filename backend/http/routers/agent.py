@@ -17,7 +17,9 @@ from ...agent_contracts import (
     AgentAnswerFeedbackRequest,
     AgentArtifactApplyRequest,
     AgentArtifactReviseRequest,
+    AgentArtifactStageDraftRequest,
     AgentAuthorizationRequest,
+    AgentChildMessageRequest,
     AgentContextCompressionCancelRequest,
     AgentContextCompressionConfirmRequest,
     AgentContextCompressionCreateRequest,
@@ -101,9 +103,9 @@ _CONTEXT_ENTITY_LABELS = {
     "term": "术语",
     "object": "物件",
     "item": "物品",
-    "event": "事件实体",
-    "thread": "故事线实体",
-    "fact": "事实实体",
+    "event": "事件",
+    "thread": "故事线",
+    "fact": "事实",
 }
 _BLUEPRINT_ALIGNMENT_LABELS = {
     "empty": "尚无蓝图",
@@ -356,10 +358,10 @@ def _agent_request_model(model, payload: object, *, error_code: str | None = Non
         # Do not echo arbitrary request values into the response.  The field
         # locations and Pydantic error text are implementation details.
         if error_code is None:
-            raise HTTPException(status_code=400, detail="invalid Agent request") from exc
+            raise HTTPException(status_code=400, detail="无法识别这次操作，请检查填写的内容后重试。") from exc
         raise HTTPException(
             status_code=400,
-            detail={"code": error_code, "message": "the request was not accepted"},
+            detail={"code": error_code, "message": "未能受理这次操作，请检查填写的内容后重试。"},
         ) from exc
 
 
@@ -898,6 +900,19 @@ async def continue_agent_recovery_candidate(
     )
 
 
+@api_router.post("/agent/sessions/{session_id}/artifacts/{artifact_id}/stage-draft", tags=["Agent"])
+async def stage_agent_artifact_draft(
+    session_id: str, artifact_id: str, data: AgentArtifactStageDraftRequest, project_id: str | None = None
+):
+    """Save the reviewed chapter preview for revision. The caller cannot supply text or a target."""
+    try:
+        return get_story_agent_service().stage_artifact_draft(
+            _agent_project_id(project_id), session_id, artifact_id, artifact_version=data.artifact_version
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
 @api_router.post("/agent/sessions/{session_id}/artifacts/{artifact_id}/apply", tags=["Agent"])
 async def apply_agent_artifact(session_id: str, artifact_id: str, data: dict, project_id: str | None = None):
     """Write a reviewed artifact to its own bound target (C-AR-11).
@@ -925,6 +940,7 @@ async def apply_agent_artifact(session_id: str, artifact_id: str, data: dict, pr
             artifact_version=request_model.artifact_version,
             request_id=request_model.request_id.strip(),
             target_version=request_model.target_version,
+            replacement_hash=request_model.replacement_hash,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc).strip("'")) from exc
@@ -1040,8 +1056,6 @@ async def send_agent_message(
         # shape and the timeline can identify the choice later.
         context["workflow"] = request_model.workflow
     skill_archives = [item.model_dump() for item in request_model.skill_archives]
-    service = None
-    resolved_project_id = ""
     try:
         resolved_project_id = _agent_project_id(project_id)
         service = get_story_agent_service()
@@ -1062,14 +1076,14 @@ async def send_agent_message(
                     attachment["archive_id"],
                 )
                 if not archive_path.is_file():
-                    raise AgentConflict("Skill 压缩包已失效，请重新添加")
+                    raise AgentConflict("技能包已失效，请重新添加。")
                 with archive_path.open("rb") as handle:
                     archive_bytes = handle.read(MAX_SKILL_ARCHIVE_BYTES + 1)
                 if (
                     len(archive_bytes) > MAX_SKILL_ARCHIVE_BYTES
                     or hashlib.sha256(archive_bytes).hexdigest() != attachment["sha256"]
                 ):
-                    raise AgentConflict("Skill 压缩包已变化，请重新添加")
+                    raise AgentConflict("技能包已更改，请重新添加。")
         submission = await service.start_message_submission(
             resolved_project_id,
             session_id,
@@ -1094,10 +1108,8 @@ async def send_agent_message(
             },
         )
     except Exception as exc:
-        if service is not None and resolved_project_id:
-            service.fail_message_submission(
-                resolved_project_id, session_id, request_model.request_id, exc
-            )
+        # This request may be a conflicting replay. Only the preparation owner
+        # can settle its lease, even if sending the HTTP response fails.
         raise _agent_http_error(exc) from exc
 
 
@@ -1401,16 +1413,16 @@ async def upload_agent_skill_archive(
         or "\\" in filename
         or any(ord(character) < 32 or ord(character) == 127 for character in filename)
     ):
-        raise HTTPException(status_code=400, detail="请选择 ZIP 格式的 Skill 压缩包")
+        raise HTTPException(status_code=400, detail="请选择 ZIP 格式的技能包。")
     try:
         resolved_project_id = _agent_project_id(project_id)
         # Reuse the catalog's project/session check before creating a private upload.
         get_story_agent_service().list_project_skills(resolved_project_id, session_id, context={})
         archive_bytes = await file.read(MAX_SKILL_ARCHIVE_BYTES + 1)
         if not archive_bytes:
-            raise HTTPException(status_code=400, detail="Skill 压缩包是空的")
+            raise HTTPException(status_code=400, detail="技能包是空的，请重新选择。")
         if len(archive_bytes) > MAX_SKILL_ARCHIVE_BYTES:
-            raise HTTPException(status_code=413, detail="Skill 压缩包不能超过 10 MB")
+            raise HTTPException(status_code=413, detail="技能包不能超过 10 MB。")
 
         workspace_root = context_for_runtime(current_runtime(), resolved_project_id).notes_root
         from ...agent_skills import cleanup_stale_skill_uploads
@@ -1725,7 +1737,7 @@ async def cancel_agent_turn_child_runs(
     turn_id: str,
     project_id: str | None = None,
 ):
-    """作者取消这一回合的只读子任务：孩子停、预留还回去，父任务带着「已取消」继续。"""
+    """取消本轮尚未完成的协作任务。正在等待的主任务会收到取消通知。"""
 
     try:
         return await get_story_agent_service().cancel_child_runs(
@@ -1742,11 +1754,35 @@ async def cancel_agent_child_run(
     child_run_id: str,
     project_id: str | None = None,
 ):
-    """取消**单个**只读子任务：兄弟与父任务不受影响；重复调用幂等。"""
+    """仅取消所选协作任务。其他协作助手和主任务可以继续。"""
 
     try:
         return await get_story_agent_service().cancel_child_run(
             _agent_project_id(project_id), session_id, turn_id, child_run_id
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/sessions/{session_id}/turns/{turn_id}/child-runs/{child_run_id}/messages", tags=["Agent"])
+async def send_agent_child_message(
+    session_id: str,
+    turn_id: str,
+    child_run_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    """向协作助手追问。助手仅可查阅原任务允许的资料，不能修改作品。"""
+
+    from ...licensing_gate import capability_denied, denial_detail
+
+    if capability_denied("agent.child_runs"):
+        raise HTTPException(status_code=403, detail=denial_detail("agent.child_runs"))
+    request = _agent_request_model(AgentChildMessageRequest, data)
+    try:
+        return await get_story_agent_service().send_child_message(
+            _agent_project_id(project_id), session_id, turn_id, child_run_id,
+            request_id=request.request_id, message=request.message,
         )
     except Exception as exc:
         raise _agent_http_error(exc) from exc
@@ -1761,7 +1797,7 @@ async def read_agent_child_result(
     offset: int = 0,
     limit: int = 20000,
 ):
-    """分片读回长结论（行里只有有界预览）；摘要与归属都在服务端核对。"""
+    """分段查看协作助手的完整答复。显示前会核对任务归属和内容是否与保存时一致。"""
 
     try:
         return await get_story_agent_service().read_child_result(
@@ -1779,7 +1815,7 @@ async def read_agent_child_transcript(
     project_id: str | None = None,
     limit: int = 80,
 ):
-    """读回子运行的安全执行轨迹摘要（不含系统提示与内部范围事实）。"""
+    """查看协作助手的任务记录摘要，不含系统指令和内部权限信息。"""
 
     try:
         return await get_story_agent_service().read_child_transcript(
@@ -1909,7 +1945,7 @@ async def create_agent_goal(session_id: str, data: dict, project_id: str | None 
 
     objective = str(data.get("objective") or "").strip()
     if not objective:
-        raise HTTPException(status_code=422, detail={"code": "invalid_goal", "message": "objective is required"})
+        raise HTTPException(status_code=422, detail={"code": "invalid_goal", "message": "请先填写写作目标。"})
     max_rounds = data.get("max_rounds")
     try:
         record = await goal_service_for_runtime().create_goal(
@@ -1935,14 +1971,14 @@ async def update_agent_goal(session_id: str, data: dict, project_id: str | None 
 
     action = str(data.get("action") or "").strip()
     if action not in {"edit", "pause", "resume", "complete", "blocked", "cancel", "abandon_round"}:
-        raise HTTPException(status_code=422, detail={"code": "invalid_goal", "message": "unknown action"})
+        raise HTTPException(status_code=422, detail={"code": "invalid_goal", "message": "暂不支持对写作目标执行这项操作。"})
     from ...agent_goals import goal_evidence_for_runtime
 
     resolved = _agent_project_id(project_id)
     service = goal_service_for_runtime()
     live = await service.read_live_goal(resolved, session_id)
     if live is None:
-        raise HTTPException(status_code=404, detail={"code": "goal_not_found", "message": "no live goal"})
+        raise HTTPException(status_code=404, detail={"code": "goal_not_found", "message": "这段对话中没有正在进行的写作目标。"})
     raw_version = data.get("expected_version")
     expected_version = int(raw_version) if raw_version not in (None, "") else live.control_version
     if action == "abandon_round":
@@ -1950,7 +1986,7 @@ async def update_agent_goal(session_id: str, data: dict, project_id: str | None 
         if not open_run_id:
             raise HTTPException(
                 status_code=409,
-                detail={"code": "no_open_round", "message": "当前目标没有未结算的运行轮次。"},
+                detail={"code": "no_open_round", "message": "当前目标没有需要手动结束的任务。"},
             )
         round_num = int(data.get("round") or live.rounds_started or 1)
         try:
@@ -1975,7 +2011,7 @@ async def update_agent_goal(session_id: str, data: dict, project_id: str | None 
             status_code=409,
             detail={
                 "code": "goal_evidence_required",
-                "message": "完成目标前需要至少一条证据，或在目标面板由作者确认。",
+                "message": "请先补充至少一条完成依据，或在目标面板中亲自确认目标已完成。",
             },
         )
     try:
@@ -2040,7 +2076,7 @@ async def add_agent_goal_evidence(session_id: str, data: dict, project_id: str |
     resolved = _agent_project_id(project_id)
     live = await goal_service_for_runtime().read_live_goal(resolved, session_id)
     if live is None:
-        raise HTTPException(status_code=404, detail={"code": "goal_not_found", "message": "no live goal"})
+        raise HTTPException(status_code=404, detail={"code": "goal_not_found", "message": "这段对话中没有正在进行的写作目标。"})
     try:
         row = goal_evidence_for_runtime().add(
             resolved, session_id, live.goal_id,

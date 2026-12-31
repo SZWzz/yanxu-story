@@ -129,6 +129,8 @@ export interface CustomAgent {
   model_profile?: AgentModelProfile;
   context_policy?: AgentContextPolicy;
   group_policy?: AgentGroupPolicy;
+  specialties?: string[];
+  auto_participate?: boolean;
   approval_mode?: AgentApprovalMode;
   allowed_tools?: string[];
   enabled_skills?: string[];
@@ -348,6 +350,8 @@ export function createCustomAgent(
     model_profile?: AgentModelProfile;
     context_policy?: AgentContextPolicy;
     group_policy?: AgentGroupPolicy;
+    specialties?: string[];
+    auto_participate?: boolean;
     approval_mode?: AgentApprovalMode;
     allowed_tools?: string[];
     enabled_skills?: string[];
@@ -383,6 +387,8 @@ export function updateCustomAgent(
     model_profile?: AgentModelProfile;
     context_policy?: AgentContextPolicy;
     group_policy?: AgentGroupPolicy;
+    specialties?: string[];
+    auto_participate?: boolean;
     approval_mode?: AgentApprovalMode;
     allowed_tools?: string[];
     enabled_skills?: string[];
@@ -700,6 +706,7 @@ export interface AgentExtensionsResponse {
   skills_mode: 'all' | 'selected';
   enabled_skills: string[];
   disabled_skills: string[];
+  expert_skills?: string[];
   plugins_mode: 'global' | 'selected';
   enabled_plugins: string[];
   disabled_plugins: string[];
@@ -714,22 +721,30 @@ export function fetchAgentExtensions(projectId: string, agentId: string) {
   );
 }
 
-export function saveAgentExtensions(
+export async function saveAgentExtensions(
   projectId: string,
   agentId: string,
   patch: {
     skills_mode?: 'all' | 'selected';
     enabled_skills?: string[];
     disabled_skills?: string[];
+    expert_skills?: string[];
     plugins_mode?: 'global' | 'selected';
     enabled_plugins?: string[];
     disabled_plugins?: string[];
   },
 ) {
-  return requestJson<AgentExtensionsResponse>(
+  const result = await requestJson<AgentExtensionsResponse>(
     `${base(projectId)}/agents/${encodeURIComponent(agentId)}/extensions`,
     { method: 'PUT', body: JSON.stringify(patch) },
   );
+  if (result.kind === 'failed' && result.detail.startsWith('{')) {
+    try {
+      const message = JSON.parse(result.detail)?.detail?.message;
+      if (typeof message === 'string') return { kind: 'failed' as const, detail: message };
+    } catch { /* Fall through to the original error for non-JSON replies. */ }
+  }
+  return result;
 }
 
 export function installAgentPrivateSkillCopy(projectId: string, agentId: string, skillName: string) {

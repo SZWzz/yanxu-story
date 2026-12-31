@@ -43,6 +43,7 @@ STAGING_EXEMPTIONS = {
     "stage_story_draft_candidate": "candidate staging is non-canonical",
     "stage_chapter_draft_segment": "chapter draft segments are session/project-scoped, non-canonical, and idempotent",
     "finalize_chapter_draft": "chapter draft finalization freezes session/project-scoped content without writing canon",
+    "stage_plot_graph": "unconfirmed plot graphs use a per-turn creation key and idempotent batch operations",
     "stage_story_changeset": (
         "candidate staging is non-canonical; the pending proposal carries its own "
         "operation_id/session:turn:tool_call_id idempotency key and never writes canon"

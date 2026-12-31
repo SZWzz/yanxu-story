@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useState } from 'react';
 import { Modal } from '@heroui/react';
 
@@ -82,7 +83,7 @@ export function ReplaceDialog({
     });
     setBusy(false);
     if (result.kind !== 'ok') {
-      setMessage(result.kind === 'failed' ? `预览失败：${result.detail}` : '需要登录。');
+      setMessage(result.kind === 'failed' ? `预览失败：${authorErrorDetail(result.detail)}` : '需要登录。');
       return;
     }
     setExcludedPaths(new Set());
@@ -104,7 +105,7 @@ export function ReplaceDialog({
     });
     setBusy(false);
     if (result.kind !== 'ok') {
-      setMessage(result.kind === 'failed' ? `替换失败：${result.detail}` : '需要登录。');
+      setMessage(result.kind === 'failed' ? `替换失败：${authorErrorDetail(result.detail)}` : '需要登录。');
       return;
     }
     setReport(result.report);
@@ -115,7 +116,7 @@ export function ReplaceDialog({
       const failure = result.report.failure;
       setMessage(
         `已替换 ${result.report.replaced_files} 篇，${failure?.path ?? '下一篇'} 失败：${failure?.detail ?? '未知原因'}。`
-        + '已写入的部分无法通过回收区撤销，请结合项目备份核对。',
+        + '已替换的内容无法从回收区恢复。请对照项目备份核对。',
       );
       if (result.report.replaced_files > 0) onReplaced?.(result.report);
     } else {
@@ -129,7 +130,7 @@ export function ReplaceDialog({
       <Modal.Container scroll="inside" size="md" className="max-h-[85vh] w-[92vw] max-w-xl">
         <Modal.Dialog aria-label="跨全书替换" data-testid="replace-dialog" className="flex flex-col gap-3 rounded-window bg-surface p-4 shadow-overlay">
           <h2 className="text-title font-semibold">跨全书替换</h2>
-          <p className="text-ui text-ink-2">先预览命中，再决定是否写入。替换将直接覆写命中文件，无法通过回收区撤销，建议先在工作区备份项目。</p>
+          <p className="text-ui text-ink-2">请先预览将要替换的文字。确认后会直接改动这些文稿，无法从回收区撤销。建议先备份项目。</p>
 
           <ProjectTextField label="查找" value={find} onChange={updateFind} />
           <ProjectTextField label="替换为" value={replace} onChange={updateReplace} />
@@ -163,7 +164,7 @@ export function ReplaceDialog({
 
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="quiet" disabled={!canPreview} onClick={() => void preview()}>
-              预览命中
+              预览替换
             </Button>
             <Button
               size="sm"
@@ -178,7 +179,7 @@ export function ReplaceDialog({
           {message ? <p role="status" className="text-ui text-ink-2">{message}</p> : null}
 
           {report && report.files.length > 0 ? (
-            <ul aria-label="命中列表" className="max-h-64 overflow-auto text-ui">
+            <ul aria-label="找到的内容" className="max-h-64 overflow-auto text-ui">
               {report.files.map((file) => {
                 const included = !excludedPaths.has(file.path);
                 const isExpanded = expandedFiles.has(file.path);

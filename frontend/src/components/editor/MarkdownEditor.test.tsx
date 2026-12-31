@@ -183,6 +183,38 @@ describe('MarkdownEditor surface', () => {
     expect(handled).toHaveBeenCalledWith(1);
   });
 
+  it('does not replay an edit, selection or format when the parent recreates a request with the same token', () => {
+    const { view, spies, rerender } = mountEditor({ value: '旧文' });
+    const edit = vi.fn();
+    const select = vi.fn();
+    const format = vi.fn();
+    const requests = (selectionToken: number) => (
+      <MarkdownEditor
+        {...spies} documentId="d1" value="正文" scrollTop={0}
+        editRequest={{
+          documentId: 'd1', token: 1, beforeText: '旧文', afterText: '正文',
+          changes: ChangeSet.of({ from: 0, to: 2, insert: '正文' }, 2),
+        }}
+        selectionRequest={{ token: selectionToken, start: 0, end: 2 }}
+        formatRequest={{ token: 1, action: 'bold' }}
+        onEditRequestHandled={edit} onSelectionRequestHandled={select} onFormatRequestHandled={format}
+      />
+    );
+    rerender(requests(1));
+    expect(edit).toHaveBeenCalledWith(1, 'applied');
+    expect(view.state.doc.toString()).toBe('**正文**');
+    view.dispatch({ selection: { anchor: 4 } });
+    rerender(requests(1));
+    expect(view.state.selection.main.from).toBe(4);
+    expect(select).toHaveBeenCalledOnce();
+    rerender(requests(2));
+    expect(select.mock.calls).toEqual([[1], [2]]);
+    expect(view.state.selection.main.from).toBe(0);
+    expect(edit).toHaveBeenCalledOnce();
+    expect(format).toHaveBeenCalledOnce();
+    expect(view.state.doc.toString()).toBe('**正文**');
+  });
+
   it('writes back a value that changed outside the editor', () => {
     const { view, rerender } = mountEditor({ value: '本地正文' });
     rerender(<MarkdownEditor documentId="d1" value="Agent 写入的正文" scrollTop={0} onChange={vi.fn()} onSelect={vi.fn()} onScrollTop={vi.fn()} onSave={vi.fn()} editRequest={null} />);

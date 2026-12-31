@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Checkbox } from '@heroui/react';
 
@@ -30,6 +31,7 @@ import {
   storyEntityKindLabel,
   storyEntityStatusLabel,
   storyThreadStatusLabel,
+  storyChapterStatusLabel,
 } from './storyLabels';
 
 type FilterMode = 'all' | 'overdue' | 'approaching' | 'scheduled';
@@ -282,7 +284,7 @@ export function StoryThreadsPanel({
       `标记伏笔「${row.title}」已回收兑现`,
     );
     if (outcome === 'ok') {
-      setFeedback(`已标记「${row.title}」为已回收，并写入 Story Commit。`);
+      setFeedback(`已标记「${row.title}」为已回收，已保存修改记录。`);
       reloadPayoffStatus();
     }
   };
@@ -299,7 +301,7 @@ export function StoryThreadsPanel({
           >
             项目事件
           </Button>
-          <span className="text-meta text-ink-3">按超期与临期紧急程度排序；设定兑现窗口后写作与审稿会自动提权提醒。</span>
+          <span className="text-meta text-ink-3">越接近或超过回收期限的伏笔越靠前。设好期限后，写作和审稿时会优先提醒你。</span>
           <ThreadPayoffSummaryPill status={payoffStatus} />
         </div>
       ) : null}
@@ -473,7 +475,7 @@ export function StoryThreadsPanel({
                         </Button>
                       </div>
                       {threadEntityOptions.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">搜索人物与地点中…</p> : null}
-                      {threadEntityOptions.kind === 'failed' ? <p role="status" className="text-meta text-red">人物与地点选项读不到：{threadEntityOptions.detail}</p> : null}
+                      {threadEntityOptions.kind === 'failed' ? <p role="status" className="text-meta text-red">人物与地点选项读不到：{authorErrorDetail(threadEntityOptions.detail)}</p> : null}
                       {threadEntityOptions.kind === 'ok' ? (
                         <ul className="max-h-32 space-y-1 overflow-auto text-ui" aria-label="人物与地点搜索结果">
                           {threadEntityOptions.rows.map((entity) => {
@@ -532,7 +534,7 @@ export function StoryThreadsPanel({
                         placeholder="章节标题或文稿路径"
                       />
                       {threadChapterOptions.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">读取章节中…</p> : null}
-                      {threadChapterOptions.kind === 'failed' ? <p role="status" className="text-meta text-red">章节选项读不到：{threadChapterOptions.detail}</p> : null}
+                      {threadChapterOptions.kind === 'failed' ? <p role="status" className="text-meta text-red">章节选项读不到：{authorErrorDetail(threadChapterOptions.detail)}</p> : null}
                       {threadChapterOptions.kind === 'ok' ? (
                         <ul className="max-h-32 space-y-1 overflow-auto text-ui" aria-label="可关联章节列表">
                           {threadChapterOptions.rows
@@ -548,7 +550,7 @@ export function StoryThreadsPanel({
                                   <Checkbox.Content className="flex min-w-0 items-center gap-2">
                                     <Checkbox.Control><Checkbox.Indicator /></Checkbox.Control>
                                     <span className="min-w-0 truncate" title={chapter.note_path}>
-                                      {chapter.title} · {chapter.status} · {chapter.note_path}
+                                      {chapter.title} · {storyChapterStatusLabel(chapter.status)} · {chapter.note_path}
                                     </span>
                                   </Checkbox.Content>
                                 </Checkbox>
@@ -564,7 +566,7 @@ export function StoryThreadsPanel({
                     <details className="sm:col-span-2">
                       <summary className="cursor-pointer text-meta text-ink-3">自定义变更说明（可选，留空自动生成）</summary>
                       <ProjectTextAreaField
-                        label="本次修改说明（将写入 Story Commit）"
+                        label="修改说明（保存在修改记录中）"
                         ariaLabel="本次修改说明"
                         className="mt-2"
                         value={threadEditForm.message}

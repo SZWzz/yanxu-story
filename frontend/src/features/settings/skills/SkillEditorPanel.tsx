@@ -124,27 +124,27 @@ export function SkillEditorPanel({
           </div>
         </div>
         <div className="space-y-2">
-          <label htmlFor="skill-editor-allowed" className="block text-meta font-medium text-ink-2">允许工具声明（可选，逗号或换行分隔）</label>
+          <label htmlFor="skill-editor-allowed" className="block text-meta font-medium text-ink-2">可用工具（可选，逗号或换行分隔）</label>
           <textarea
             id="skill-editor-allowed"
-            aria-label="允许工具声明"
+            aria-label="可用工具"
             className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             value={editor.allowedTools}
             onChange={(event) => onChange({ allowedTools: event.target.value })}
           />
         </div>
         <div className="space-y-2">
-          <label htmlFor="skill-editor-requires" className="block text-meta font-medium text-ink-2">依赖工具声明（可选，必须是允许工具的子集）</label>
+          <label htmlFor="skill-editor-requires" className="block text-meta font-medium text-ink-2">必需工具（可选，从上面的可用工具中选填）</label>
           <textarea
             id="skill-editor-requires"
-            aria-label="依赖工具声明"
+            aria-label="必需工具"
             className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             value={editor.requiresTools}
             onChange={(event) => onChange({ requiresTools: event.target.value })}
           />
         </div>
       </div>
-      <p className="text-meta text-ink-3">工具声明只是兼容提示，不会直接授予权限；实际可用工具由当前对话的授权模式决定。若依赖工具不可用，该技能会被自动跳过。</p>
+      <p className="text-meta text-ink-3">列出工具不会自动授权。助手仍需遵守当前对话的权限设置。如果缺少必需工具，助手会跳过这项技能。</p>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="primary" disabled={busy} onClick={onPreview}>
           {busy ? '正在生成预览…' : '预览变更'}
@@ -189,10 +189,10 @@ export function SkillPreviewPanel({
             <dd className="text-ink-2">{previewClassification.when_to_use.length ? previewClassification.when_to_use.join('；') : '未设置'}</dd>
             <dt className="text-ink-3">什么时候不用</dt>
             <dd className="text-ink-2">{previewClassification.avoid_when.length ? previewClassification.avoid_when.join('；') : '未设置'}</dd>
-            <dt className="text-ink-3">允许工具声明</dt>
-            <dd className="text-ink-2">{previewClassification.allowed_tools?.length ? previewClassification.allowed_tools.join('、') : '未声明'}</dd>
-            <dt className="text-ink-3">依赖工具声明</dt>
-            <dd className="text-ink-2">{previewClassification.requires_tools?.length ? previewClassification.requires_tools.join('、') : '无硬依赖'}</dd>
+            <dt className="text-ink-3">可用工具</dt>
+            <dd className="text-ink-2">{previewClassification.allowed_tools?.length ? previewClassification.allowed_tools.join('、') : '未指定'}</dd>
+            <dt className="text-ink-3">必需工具</dt>
+            <dd className="text-ink-2">{previewClassification.requires_tools?.length ? previewClassification.requires_tools.join('、') : '无'}</dd>
           </>
         ) : null}
         <dt className="text-ink-3">目标</dt>

@@ -440,7 +440,7 @@ def test_effective_settlement_precedence_freshness_and_handoff_wiring(tmp_path: 
     # And the previously staged proposal for ch2 is now stale due to settlement_updated!
     draft_after = bp_svc.draft(staged["proposal"]["id"])
     assert draft_after["freshness"]["state"] == "stale"
-    assert "结算" in draft_after["freshness"]["reason"]
+    assert "章末回顾" in draft_after["freshness"]["reason"]
 
 
 def test_run_settlements_batch_skips_settled_empty_and_stops_on_provider_unavailable(

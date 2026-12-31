@@ -3,6 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { formatAppLink, parseAppLink } from './appLinks';
 
 describe('parseAppLink', () => {
+  it('资料定位及草稿审阅仅由界面发起，不能从模型链接传入', () => {
+    expect(formatAppLink({ kind: 'story-entity', entityId: 'c1' })).toBe('');
+    expect(parseAppLink('yanxu://story/entity/c1')).toBeNull();
+    expect(parseAppLink('yanxu://conversation/s1?artifactId=a1&turnId=t1&openDraft=true')).toBeNull();
+    expect(formatAppLink({ kind: 'conversation', sessionId: 's1', turnId: 't1', artifactId: 'a1', openDraft: true }))
+      .toBe('yanxu://conversation/s1');
+  });
   it('parses every whitelisted route', () => {
     expect(parseAppLink('yanxu://version/proposals')).toEqual({ kind: 'version-proposals' });
     expect(parseAppLink('yanxu://version/proposals?proposal=bp_1')).toEqual({

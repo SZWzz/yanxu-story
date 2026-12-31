@@ -52,6 +52,7 @@ function formatRelativeAge(unixSeconds?: number): string {
 import { cn } from '../../lib/utils';
 
 const ATTENTION_LABEL: Record<SessionAttention, string> = {
+  queued: '排队中',
   waiting: '等你的确认',
   running: '正在执行',
   unknown: '结果未确认',
@@ -59,6 +60,7 @@ const ATTENTION_LABEL: Record<SessionAttention, string> = {
 };
 
 const ATTENTION_DOT: Record<SessionAttention, string> = {
+  queued: 'bg-ink-3',
   waiting: 'bg-orange',
   running: 'bg-ink-3',
   unknown: 'bg-orange',
@@ -150,7 +152,7 @@ export function ConversationPanel({
     { kind: 'loading' } | { kind: 'ready'; rooms: SimulationRoom[] } | { kind: 'failed' }
   >({ kind: 'loading' });
   const [defaultAgentMeta, setDefaultAgentMeta] = useState<{ name: string; color: string }>({
-    name: '主执笔 Agent',
+    name: '主执笔',
     color: 'accent',
   });
   const [agents, setAgents] = useState<CustomAgent[]>([]);
@@ -245,7 +247,7 @@ export function ConversationPanel({
           setAgents(agentRes.value.agents);
           if (agentRes.value.default_agent) {
             setDefaultAgentMeta({
-              name: agentRes.value.default_agent.name || '主执笔 Agent',
+              name: agentRes.value.default_agent.name || '主执笔',
               color: agentRes.value.default_agent.avatar_color || 'accent',
             });
           }
@@ -272,6 +274,65 @@ export function ConversationPanel({
   useEffect(() => {
     if (searchValue.trim()) setSearchOpen(true);
   }, [searchValue]);
+
+  // Only the writer list is wrapped by GlideMenu. Both lists share the same task state and actions.
+  function renderTask(task: SidebarTask, menuRow: boolean) {
+    const selected = task.id === selectedTaskId;
+    return (
+      <li key={task.id} data-menu-row={menuRow || undefined} className="group/task relative">
+        <button
+          type="button"
+          data-testid="sidebar-task-select"
+          aria-current={selected ? 'true' : undefined}
+          onClick={() => onSelectTask(task.id)}
+          className={cn(
+            'relative z-10 flex w-full items-center gap-2 rounded-control py-2 pr-2.5 pl-2.5 text-left transition-[padding,background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent group-hover/task:pr-9 group-focus-within/task:pr-9 group-has-[button[aria-expanded=true]]/task:pr-9 [@media(hover:none)]:pr-9',
+            selected
+              ? 'bg-accent-tint text-accent-ink'
+              : 'text-ink-2 hover:bg-hover hover:text-ink',
+          )}
+        >
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span
+              title={task.title}
+              className={cn('block truncate text-ui leading-snug', selected && 'font-medium')}
+            >
+              {task.title}
+            </span>
+            <span
+              data-testid="sidebar-task-meta"
+              className="flex min-w-0 items-center gap-1 text-meta leading-none text-ink-3 numeric"
+            >
+              {task.attention ? (
+                <>
+                  <span
+                    aria-hidden
+                    className={cn('size-1.5 shrink-0 rounded-full', ATTENTION_DOT[task.attention])}
+                  />
+                  <span className="shrink-0">{ATTENTION_LABEL[task.attention]}</span>
+                  <span aria-hidden>·</span>
+                </>
+              ) : null}
+              <span className="truncate">{task.updatedAtLabel}</span>
+            </span>
+          </span>
+          {task.archived ? (
+            <StatusPill dot={false} className="shrink-0 text-meta">
+              已归档
+            </StatusPill>
+          ) : null}
+        </button>
+        {onSetTaskArchived || onDeleteTask ? (
+          <ConversationActions
+            task={task}
+            onSetArchived={onSetTaskArchived}
+            onDelete={onDeleteTask}
+            onNotice={setActionNotice}
+          />
+        ) : null}
+      </li>
+    );
+  }
 
   return (
     <aside
@@ -746,63 +807,7 @@ export function ConversationPanel({
                 ) : (
                   <GlideMenu className="flex flex-col gap-1">
                     <ul className="flex flex-col gap-1">
-                      {writerTasks.map((task) => {
-                        const selected = task.id === selectedTaskId;
-                        return (
-                          <li key={task.id} data-menu-row className="group/task relative">
-                            <button
-                              type="button"
-                              data-testid="sidebar-task-select"
-                              aria-current={selected ? 'true' : undefined}
-                              onClick={() => onSelectTask(task.id)}
-                              className={cn(
-                                'relative z-10 flex w-full items-center gap-2 rounded-control py-2 pr-2.5 pl-2.5 text-left transition-[padding,background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent group-hover/task:pr-9 group-focus-within/task:pr-9 group-has-[button[aria-expanded=true]]/task:pr-9 [@media(hover:none)]:pr-9',
-                                selected
-                                  ? 'bg-accent-tint text-accent-ink'
-                                  : 'text-ink-2 hover:bg-hover hover:text-ink',
-                              )}
-                            >
-                              <span className="flex min-w-0 flex-1 flex-col gap-1">
-                                <span
-                                  title={task.title}
-                                  className={cn('block truncate text-ui leading-snug', selected && 'font-medium')}
-                                >
-                                  {task.title}
-                                </span>
-                                <span
-                                  data-testid="sidebar-task-meta"
-                                  className="flex min-w-0 items-center gap-1 text-meta leading-none text-ink-3 tabular-nums"
-                                >
-                                  {task.attention ? (
-                                    <>
-                                      <span
-                                        aria-hidden
-                                        className={cn('size-1.5 shrink-0 rounded-full', ATTENTION_DOT[task.attention])}
-                                      />
-                                      <span className="shrink-0">{ATTENTION_LABEL[task.attention]}</span>
-                                      <span aria-hidden>·</span>
-                                    </>
-                                  ) : null}
-                                  <span className="truncate">{task.updatedAtLabel}</span>
-                                </span>
-                              </span>
-                              {task.archived ? (
-                                <StatusPill dot={false} className="shrink-0 text-meta">
-                                  已归档
-                                </StatusPill>
-                              ) : null}
-                            </button>
-                            {onSetTaskArchived || onDeleteTask ? (
-                              <ConversationActions
-                                task={task}
-                                onSetArchived={onSetTaskArchived}
-                                onDelete={onDeleteTask}
-                                onNotice={setActionNotice}
-                              />
-                            ) : null}
-                          </li>
-                        );
-                      })}
+                      {writerTasks.map((task) => renderTask(task, true))}
                       {hasMore && onLoadMore ? (
                         <li>
                           <Button
@@ -904,58 +909,7 @@ export function ConversationPanel({
                     </div>
                     {isExpanded && agentTasks.length > 0 ? (
                       <ul className="mt-1 flex flex-col gap-1">
-                        {agentTasks.map((task) => {
-                          const selected = task.id === selectedTaskId;
-                          return (
-                            <li key={task.id} className="group/task relative">
-                              <button
-                                type="button"
-                                data-testid="sidebar-task-select"
-                                aria-current={selected ? 'true' : undefined}
-                                onClick={() => onSelectTask(task.id)}
-                                className={cn(
-                                  'relative z-10 flex w-full items-center gap-2 rounded-control py-2 pr-2.5 pl-2.5 text-left transition-[padding,background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent group-hover/task:pr-9 group-focus-within/task:pr-9 group-has-[button[aria-expanded=true]]/task:pr-9 [@media(hover:none)]:pr-9',
-                                  selected
-                                    ? 'bg-accent-tint text-accent-ink'
-                                    : 'text-ink-2 hover:bg-hover hover:text-ink',
-                                )}
-                              >
-                                <span className="flex min-w-0 flex-1 flex-col gap-1">
-                                  <span
-                                    title={task.title}
-                                    className={cn('block truncate text-ui leading-snug', selected && 'font-medium')}
-                                  >
-                                    {task.title}
-                                  </span>
-                                  <span
-                                    data-testid="sidebar-task-meta"
-                                    className="flex min-w-0 items-center gap-1 text-meta leading-none text-ink-3 tabular-nums"
-                                  >
-                                    {task.attention ? (
-                                      <>
-                                        <span
-                                          aria-hidden
-                                          className={cn('size-1.5 shrink-0 rounded-full', ATTENTION_DOT[task.attention])}
-                                        />
-                                        <span className="shrink-0">{ATTENTION_LABEL[task.attention]}</span>
-                                        <span aria-hidden>·</span>
-                                      </>
-                                    ) : null}
-                                    <span className="truncate">{task.updatedAtLabel}</span>
-                                  </span>
-                                </span>
-                              </button>
-                              {onSetTaskArchived || onDeleteTask ? (
-                                <ConversationActions
-                                  task={task}
-                                  onSetArchived={onSetTaskArchived}
-                                  onDelete={onDeleteTask}
-                                  onNotice={setActionNotice}
-                                />
-                              ) : null}
-                            </li>
-                          );
-                        })}
+                        {agentTasks.map((task) => renderTask(task, false))}
                       </ul>
                     ) : null}
                   </div>

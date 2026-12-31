@@ -955,7 +955,7 @@ describe('story services', () => {
 
     const result = await fetchChapters('alpha');
 
-    expect(calls).toEqual([{ method: 'GET', url: '/api/story/chapters?project_id=alpha', body: undefined }]);
+    expect(calls).toEqual([{ method: 'GET', url: '/api/story/chapters?project_id=alpha&order=manuscript', body: undefined }]);
     expect(result).toMatchObject({ kind: 'ok', chapters: [{ id: 'chapter_2', title: '第二章', note_path: '第2章.md' }] });
   });
 

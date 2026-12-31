@@ -533,7 +533,7 @@ class PluginManager:
         if not plugin.enabled:
             raise PluginRouteError("plugin_disabled", 404, f"插件 {plugin_id} 已停用")
         if plugin.circuit_open:
-            raise PluginRouteError("plugin_error", 502, plugin.error or f"插件 {plugin_id} 已熔断")
+            raise PluginRouteError("plugin_error", 502, plugin.error or f"插件 {plugin_id} 运行出错，已暂停使用。")
         if plugin.manifest.is_declarative:
             raise PluginRouteError("declarative_no_routes", 404, "声明式插件不提供自己的 HTTP 路由")
         try:
@@ -619,7 +619,7 @@ class PluginManager:
         if not plugin.enabled:
             raise PluginToolError("plugin_disabled", f"插件 {plugin_id} 已停用")
         if plugin.circuit_open:
-            raise PluginToolError("plugin_error", plugin.error or f"插件 {plugin_id} 已熔断")
+            raise PluginToolError("plugin_error", plugin.error or f"插件 {plugin_id} 运行出错，已暂停使用。")
         if plugin.manifest.is_declarative:
             raise PluginToolError("declarative_no_tools", "声明式插件不提供可执行工具")
         spec = next((tool for tool in plugin.manifest.tools if tool.name == tool_name), None)

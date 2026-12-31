@@ -5,6 +5,7 @@ import {
   type RecoveryRecord,
   type RecoveryStore,
 } from '../domain/recovery';
+import { removeStorageItem, safeLocalStorage } from '../lib/storage';
 
 /**
  * IndexedDB binding for local draft recovery (main plan §5.1: IndexedDB 存本机恢复
@@ -118,3 +119,25 @@ function indexedDbRecoveryStore(): RecoveryStore {
  */
 export const recoveryStore: RecoveryStore =
   typeof indexedDB === 'undefined' ? memoryRecoveryStore() : indexedDbRecoveryStore();
+
+const plotGenerations = new Map<string, number>();
+export const plotGeneration = (projectId: string) => plotGenerations.get(projectId) ?? 0;
+
+/** 只在服务器返回同一项目的删除回执后调用。旧面板的迟到保存不能重新留下副本。 */
+export async function clearDeletedPlotCache(projectId: string) {
+  plotGenerations.set(projectId, plotGeneration(projectId) + 1);
+  const storage = safeLocalStorage();
+  const prefixes = ['storyide:plot-layout:v1:', 'storyide:plot-create:', 'storyide:plot-to-blueprint:']
+    .map(prefix => prefix + '[' + JSON.stringify(projectId) + ',');
+  try {
+    if (storage) {
+      for (let index = storage.length - 1; index >= 0; index--) {
+        const key = storage.key(index);
+        if (key && prefixes.some(prefix => key.startsWith(prefix))) removeStorageItem(key);
+      }
+    }
+  } catch { /* 存储受限时仍清理恢复库。 */ }
+  const records = await recoveryStore.list(projectId);
+  await Promise.all(records.filter(r => r.kind === 'plot' && r.projectId === projectId)
+    .map(r => recoveryStore.remove(projectId, r.documentId)));
+}

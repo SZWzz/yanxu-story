@@ -74,7 +74,7 @@ test('设置未打开时不拉取设置样式，首开等样式完成后才显�
   const input = page.locator('[data-slot="input"]').first();
   await expect(input).toBeVisible();
   await expect(input).toHaveCSS('height', '36px');
-  await nav.getByRole('button', { name: '知识检索与路由', exact: true }).click();
+  await nav.getByRole('button', { name: '知识检索与工具选择', exact: true }).click();
   const trigger = page.locator('[data-slot="select-trigger"]:visible').first();
   await expect(trigger).toHaveCSS('cursor', 'pointer');
   await trigger.click();

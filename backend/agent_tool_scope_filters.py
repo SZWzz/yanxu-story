@@ -106,6 +106,7 @@ def _scope_partition(
 # 精确 withheld 身份仍走上面的作者审计出口。
 _DIRECT_SCOPE_LOOKUP_NOT_FOUND = {
     "read_chapter": "chapter not found",
+    "read_blueprint": "chapter not found",
     "analyze_chapter_semantics": "chapter not found",
     "compile_scene_style": "chapter not found",
     "check_prose_style": "chapter not found",
@@ -180,6 +181,10 @@ def scope_lookup_unavailable_for_model(
     被挡身份由 `withheld_for_model` 先交给作者侧审计，再用这个投影抹去模型侧的存在性差别。
     """
 
+    # A visible blueprint may have a withheld predecessor. Keep the current
+    # blueprint in that case and leave the withheld identity to the audit.
+    if tool_name == "read_blueprint" and isinstance(result, Mapping) and "target" in result:
+        return None
     missing_message = _DIRECT_SCOPE_LOOKUP_NOT_FOUND.get(tool_name)
     if missing_message is None or not _tool_scope(ctx).get("filtered"):
         return None

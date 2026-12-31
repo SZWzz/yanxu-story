@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../lib/authorLabels';
 /**
  * 执行计划的浏览器合同（HUP-08/09）：只提交受限字段，身份与执行边界由服务端分配。
  *
@@ -140,7 +141,7 @@ async function request<T>(
     if (controller.signal.aborted) {
       // 请求可能已经在服务端生效；迟到的响应不再回写界面，交给刷新后的 DTO。
       throw new PlanApiError(
-        '计划控制请求超时，结果未知；请以刷新后的服务端事实为准。',
+        '操作超时，结果未知。请刷新后核对计划状态。',
         'plan_control_timeout',
         0,
       );
@@ -162,7 +163,7 @@ async function request<T>(
     const record = (body !== null && typeof body === 'object' ? body : {}) as Record<string, unknown>;
     const detail = (record.detail !== null && typeof record.detail === 'object' ? record.detail : {}) as Record<string, unknown>;
     throw new PlanApiError(
-      String(detail.message || record.message || `计划请求失败（HTTP ${response.status}）`),
+      String(detail.message || record.message || `计划请求失败（${authorErrorDetail(`http_${response.status}`)}）`),
       String(detail.code || 'plan_request_failed'),
       response.status,
     );

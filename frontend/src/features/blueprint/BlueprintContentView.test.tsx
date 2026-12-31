@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
 import { BlueprintContentView } from './BlueprintContentView';
 import type { BookBlueprintContent } from './types';
 
@@ -9,65 +9,87 @@ const content: BookBlueprintContent = {
   style_requirements: '克制叙述', author_notes: '保留人物的沉默。', references: [], thread_plans: [], chapter_notes: [],
 };
 
-// jsdom has no layout engine. Browser coverage checks actual four-line geometry.
-beforeEach(() => {
-  vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
-    return this.tagName === 'DD' && (this.textContent?.length ?? 0) > 100 ? 200 : 20;
-  });
-  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(80);
-});
-afterEach(() => vi.restoreAllMocks());
-
 describe('BlueprintContentView reading', () => {
-  it('expands long fields locally and can show the whole blueprint without changing its content', () => {
+  it('renders full blueprint text directly without sticky nav, overview/full toggle, or expand buttons', () => {
     render(<BlueprintContentView content={content} />);
-    const expand = screen.getByRole('button', { name: '展开创作前提' });
-    const valueId = expand.getAttribute('aria-controls')!;
-    expect(expand.getAttribute('aria-expanded')).toBe('false');
-    fireEvent.click(expand);
-    expect(screen.getByRole('button', { name: '收起创作前提' }).getAttribute('aria-expanded')).toBe('true');
-    fireEvent.click(screen.getByRole('tab', { name: '全文' }));
-    expect(screen.queryByRole('button', { name: '收起创作前提' })).toBeNull();
-    expect(document.getElementById(valueId)?.textContent).toBe(content.premise);
+    expect(screen.queryByRole('navigation', { name: '蓝图阅读导航' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: '概览' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: '全文' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '展开创作前提' })).toBeNull();
+    const premise = screen.getByRole('region', { name: '立意' }).querySelector('dd')!;
+    expect(premise.className).not.toMatch(/line-clamp/);
+    expect(premise.textContent).toBe(content.premise);
   });
 
-  it('jumps to a named group and moves keyboard focus there', () => {
-    const scroll = vi.fn();
-    const previous = HTMLElement.prototype.scrollIntoView;
-    HTMLElement.prototype.scrollIntoView = scroll;
-    try {
-      render(<BlueprintContentView content={content} />);
-      const navigation = screen.getByRole('navigation', { name: '蓝图阅读导航' });
-      fireEvent.click(within(navigation).getByRole('button', { name: '定位执行' }));
-      const group = screen.getByRole('region', { name: '执行' });
-      expect(document.activeElement).toBe(group);
-      expect(scroll).toHaveBeenCalledOnce();
-    } finally {
-      if (previous) HTMLElement.prototype.scrollIntoView = previous;
-      else delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-    }
+  it('hides empty fields and empty groups instead of rendering 未填写 walls', () => {
+    render(
+      <BlueprintContentView
+        content={{
+          ...content,
+          themes: '',
+          synopsis: '',
+          structure: '',
+          style_requirements: '',
+          author_notes: '',
+        }}
+      />,
+    );
+    expect(screen.getByRole('region', { name: '立意' })).toBeTruthy();
+    expect(screen.queryByText('主题')).toBeNull();
+    expect(screen.queryByRole('region', { name: '故事' })).toBeNull();
+    expect(screen.queryByRole('region', { name: '执行' })).toBeNull();
+    expect(document.body.textContent).not.toContain('未填写');
   });
-});
 
-it('概览把长字段限制为四行，单项展开和全文保留完整内容', () => {
-  render(<BlueprintContentView content={content} />);
-  const button = screen.getByRole('button', { name: '展开创作前提' });
-  const text = document.getElementById(button.getAttribute('aria-controls')!)!;
-  expect(text.classList.contains('line-clamp-4')).toBe(true);
-  fireEvent.click(button);
-  expect(text.className).not.toMatch(/line-clamp/);
-  expect(text.textContent).toBe(content.premise);
-  fireEvent.click(screen.getByRole('tab', { name: '全文' }));
-  expect(text.className).not.toMatch(/line-clamp/);
-});
+  it('renders one calm empty state inside 立意 for an empty book blueprint', () => {
+    render(
+      <BlueprintContentView
+        content={{
+          kind: 'book',
+          premise: '',
+          themes: '',
+          synopsis: '',
+          structure: '',
+          style_requirements: '',
+          author_notes: '',
+          references: [],
+          thread_plans: [],
+          chapter_notes: [],
+        }}
+      />,
+    );
+    const region = screen.getByRole('region', { name: '立意' });
+    expect(region.textContent).toContain('还没有写全书蓝图');
+    expect(screen.queryByRole('region', { name: '故事' })).toBeNull();
+    expect(screen.queryByRole('region', { name: '执行' })).toBeNull();
+    expect(document.body.textContent).not.toContain('未填写');
+  });
 
-it('较短但在窄列实际溢出的字段也能展开，不依赖固定字数', () => {
-  const scroll = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(160);
-  const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(80);
-  try {
-    render(<BlueprintContentView content={{ ...content, premise: '一句有边界的前提。'.repeat(12) }} />);
-    expect(screen.getByRole('button', { name: '展开创作前提' })).toBeTruthy();
-  } finally { scroll.mockRestore(); client.mockRestore(); }
+  it('renders one calm empty state inside 本章目标 for an empty chapter blueprint', () => {
+    render(
+      <BlueprintContentView
+        content={{
+          kind: 'chapter',
+          title: '第1章',
+          purpose: '',
+          goals: [],
+          direction: '',
+          outline: [],
+          conflict_and_emotion: '',
+          author_notes: '',
+          pov_entity_id: null,
+          participant_entity_ids: [],
+          references: [],
+          thread_plans: [],
+        }}
+      />,
+    );
+    const region = screen.getByRole('region', { name: '本章目标' });
+    expect(region.textContent).toContain('这一章还没有规划');
+    expect(screen.queryByRole('region', { name: '怎么写' })).toBeNull();
+    expect(screen.queryByRole('region', { name: '备注' })).toBeNull();
+    expect(document.body.textContent).not.toContain('未填写');
+  });
 });
 
 it('蓝图字段是文档式分隔，不再是一张张嵌套卡片', () => {
@@ -172,7 +194,7 @@ it('章节阅读面渲染跨章承接并用中文展示过渡方式与上游改�
       }}
       continuityStatus={{
         state: 'predecessor_changed',
-        reason: '上游章节蓝图已改版，当前承接引用可能已过期。',
+        reason: '上一章的蓝图已更新，请核对本章的章首情况。',
         warnings: [],
       }}
     />,
@@ -182,7 +204,102 @@ it('章节阅读面渲染跨章承接并用中文展示过渡方式与上游改�
   expect(text).toContain('跳过雨夜赶路');
   expect(text).toContain('城南废祠');
   expect(text).toContain('神龛下响起叩击');
-  expect(screen.getByTestId('continuity-stale-banner').textContent).toContain('上游章节蓝图已改版');
+  expect(screen.getByTestId('continuity-stale-banner').textContent).toContain('上一章的蓝图已更新');
   expect(text).not.toContain('time_skip');
   expect(text).not.toContain('predecessor_changed');
+});
+
+it('章节阅读面展示从剧情图带回的场景和自定义类型', () => {
+  const scene = {
+    id: 'dinner', beat_kind: '余韵', title: '饭后', action: '父亲坐了下来。', outcome: '女儿把包挂上椅背。',
+    emotion: '松了口气', subtext: '不着急了',
+  };
+  render(<BlueprintContentView content={{
+    kind: 'chapter', title: '晚饭', purpose: '', direction: '', goals: [], outline: [],
+    scene_beats: [scene, { id: 'day', title: '清晨', beat_kind: 'scene', subtext: '' }],
+    summary: '父女共进晚餐。', conflict_and_emotion: '', author_notes: '',
+    pov_entity_id: null, participant_entity_ids: [], references: [], thread_plans: [],
+  }} />);
+  const text = document.body.textContent;
+  for (const value of [scene.outcome, scene.action, scene.emotion, scene.beat_kind, scene.subtext, '父女共进晚餐。']) {
+    expect(text).toContain(value);
+  }
+  expect(text).not.toContain('scene');
+});
+
+it('章节阅读面渲染仅提及人物并将空标题场景节拍类型译为中文', () => {
+  render(
+    <BlueprintContentView
+      content={{
+        kind: 'chapter',
+        title: '第4章',
+        purpose: '借回忆交代旧怨',
+        goals: [],
+        direction: '',
+        outline: [],
+        conflict_and_emotion: '',
+        author_notes: '',
+        pov_entity_id: 'ent_shen',
+        participant_entity_ids: ['ent_gu'],
+        mentioned_entity_ids: ['ent_master'],
+        references: [],
+        thread_plans: [],
+        scene_beats: [
+          { id: 'b1', title: '', beat_kind: 'opening', subtext: '雾夜起笔' },
+          { id: 'b2', title: '', beat_kind: 'conflict', subtext: '言语交锋' },
+          { id: 'b3', title: '', beat_kind: 'reveal', subtext: '露出旧伤' },
+          { id: 'b4', title: '', beat_kind: 'hook', subtext: '门外脚步' },
+        ],
+      }}
+      actors={[
+        { id: 'ent_shen', name: '沈青' },
+        { id: 'ent_gu', name: '顾遥' },
+        { id: 'ent_master', name: '故去的师父' },
+      ]}
+    />,
+  );
+  const text = document.body.textContent ?? '';
+  expect(text).toContain('仅提及人物');
+  expect(text).toContain('故去的师父');
+  expect(text).toContain('本章场景');
+  expect(text).not.toContain('Scene Beats');
+  expect(text).toContain('开篇切入');
+  expect(text).toContain('冲突回合');
+  expect(text).toContain('揭示信息');
+  expect(text).toContain('章末钩子');
+  expect(text).not.toContain('opening');
+  expect(text).not.toContain('ent_master');
+});
+
+it('全书蓝图阅读面渲染角色声音卡与结构化文风参数', () => {
+  render(
+    <BlueprintContentView
+      content={{
+        ...content,
+        style_profile: {
+          pov_distance: 'close_third',
+          sentence_rhythm: 'action_short',
+          default_scene_type: 'auto',
+          anti_ai_strictness: 'strict',
+        },
+        character_voice_cards: [
+          {
+            entity_id: 'ent_shen',
+            speech_traits: '语句简短，习惯先给结论',
+            catchphrases: ['账还没清'],
+            taboo_phrases: ['命运的齿轮'],
+          },
+        ],
+      }}
+      actors={[{ id: 'ent_shen', name: '沈青' }]}
+    />,
+  );
+  const text = document.body.textContent ?? '';
+  expect(text).toContain('文风偏好');
+  expect(text).not.toContain('编译文风引擎参数');
+  expect(text).toContain('角色声音卡');
+  expect(text).toContain('沈青');
+  expect(text).toContain('语句简短，习惯先给结论');
+  expect(text).toContain('口头禅：账还没清');
+  expect(text).toContain('禁用表达：命运的齿轮');
 });

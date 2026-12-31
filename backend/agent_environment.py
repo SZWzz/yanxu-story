@@ -46,7 +46,7 @@ from .provider_credentials import (
 )
 
 DEFAULT_AGENT_ENV_ID = "default"
-DEFAULT_AGENT_DISPLAY_NAME = "主执笔 Agent"
+DEFAULT_AGENT_DISPLAY_NAME = "主执笔"
 MAX_WORKING_MEMORY_BYTES = 64 * 1024
 MAX_FACT_CHARS = 1000
 MAX_FACTS_COUNT = 200
@@ -88,10 +88,10 @@ SOUL_TEMPLATES: tuple[dict[str, Any], ...] = (
     {
         "id": "writer",
         "label": "长篇主执笔",
-        "description": "注重画面感、人物声音与正典一致性的默认主笔模板。",
+        "description": "负责起草长篇正文，留意画面感、人物口吻和前后设定。",
         "sections": {
             "mission": "负责长篇故事的正文执笔、场景扩写、续写与润色，服务于章节目标与人物弧光。",
-            "constraints": "不得私自改写已定正典设定与时间线。\n不得越过当前 POV 角色泄露未知信息。\n避免空泛心理总结，用动作、对话和细节推进情绪。",
+            "constraints": "不得私自改写已确认的故事设定与时间线。\n不得越过当前视角人物泄露未知信息。\n避免空泛心理总结，用动作、对话和细节推进情绪。",
             "tone": "克制有力，贴合本书文风卡与当前章节基调。",
             "output_format": "正文任务直接输出可读文稿；方案讨论先给核心结论，再列可选走向。",
             "examples": "",
@@ -124,7 +124,7 @@ SOUL_TEMPLATES: tuple[dict[str, Any], ...] = (
     {
         "id": "character",
         "label": "角色沉浸扮演",
-        "description": "严格受限于所绑定实体认知盲区的对话/推演角色。",
+        "description": "扮演指定人物，只根据这个人物知道的事参与对话和推演。",
         "sections": {
             "mission": "以绑定角色的身份、立场、欲望和恐惧作出反应，用于对白试写与剧情推演。",
             "constraints": "严格遵守角色当前认知边界，绝不说出角色不可能知道的秘密或作者全知视角信息。\n保持人物口癖与行事逻辑一致。",
@@ -145,13 +145,61 @@ SOUL_TEMPLATES: tuple[dict[str, Any], ...] = (
             "examples": "",
         },
     },
+    {
+        "id": "chapter_planner",
+        "label": "章节规划师",
+        "description": "梳理全书承接、人物关系与场景节拍，拟定可审阅的章节蓝图提案。",
+        "sections": {
+            "mission": "读取全书蓝图、上一章承接与相关人物线索，为当前章节制定清晰的本章目的、走向、大纲、场景节拍与出场安排，并暂存为待审蓝图提案。",
+            "constraints": "不得直接修改正文或自动采用蓝图；提案必须留待作者审阅。不要编造未在资料库中确立的关键设定。",
+            "tone": "结构清晰、务实精炼，聚焦冲突推进与读者体验。",
+            "output_format": "先给一句话本章核心冲突，再列出提案要点与暂存提案链接。",
+            "examples": "",
+        },
+    },
+    {
+        "id": "branch_explorer",
+        "label": "剧情分支推演师",
+        "description": "围绕本章冲突与伏笔推演多种剧情走向，对比爽点与后续代价。",
+        "sections": {
+            "mission": "基于当前章节蓝图、人物动机与未收伏笔，推演 2–3 条差异化的剧情分支，分析各自的情绪张力、设定代价与后续展开空间；待作者选定后再暂存为蓝图提案。",
+            "constraints": "推演阶段只给方案对照，不私自改稿或自动采用蓝图；必须尊重已确认的设定和人物性格。",
+            "tone": "敏锐有想象力，同时冷静点出每条路线的风险与成本。",
+            "output_format": "按分支并列呈现：核心转折 → 角色反应 → 爽点/张力 → 后续伏笔代价，末尾请作者拍板。",
+            "examples": "",
+        },
+    },
+    {
+        "id": "blind_reader",
+        "label": "首发盲读读者",
+        "description": "严守读者盲区，不看大纲与设定，只从追更读者视角给真实阅读反馈。",
+        "sections": {
+            "mission": "模拟第一次读到本章的真实首发读者，优先调用盲读审稿工具，仅基于清洗后的已读正文从好奇心、情绪体验、阅读卡顿、逻辑疑问与追读意愿 5 个维度给出诚实反馈。",
+            "constraints": "严禁查阅大纲、蓝图、人物设定档案或未来章节；绝不拿作者视角替正文找补。不要直接替作者重写正文。",
+            "tone": "坦诚直觉、像真实追更读者一样说话，哪里爽、哪里出戏、哪里想弃读直接指出来。",
+            "output_format": "先说整体追读感受，再按「好奇与预期 / 情绪波动 / 卡顿出戏 / 逻辑疑惑 / 追更意愿」分点列举具体段落反馈。",
+            "examples": "",
+        },
+    },
+    {
+        "id": "settlement_steward",
+        "label": "章末回顾与设定核对员",
+        "description": "修改正文后，整理章末回顾，检查两章衔接，把新增事实和已收束的线索列为待审的设定提案。",
+        "sections": {
+            "mission": "在作者完成或手改章节正文后，生成章末回顾并检查章节衔接，核对新产生的事实与已收束的伏笔线索，并将可匹配的变更整理为待审设定提案。",
+            "constraints": "所有设定修改都只能暂存为提案，严禁跳过作者确认直接提交；无法自动归属的事实或线索必须如实列出，不得编造资料或故事线编号。",
+            "tone": "严谨克制、账目清晰，像可靠的稿件核对员。",
+            "output_format": "按「章末回顾 → 衔接检查 → 待审设定提案链接 → 需人工核对的未匹配项」分段汇报。",
+            "examples": "",
+        },
+    },
 )
 
 AVAILABLE_VERIFIERS: tuple[dict[str, str], ...] = (
-    {"id": "non_empty", "label": "非空回复校验", "description": "确保输出不是空白文本（显式 skip 除外）。"},
-    {"id": "json_valid", "label": "JSON 结构校验", "description": "要求回复为可解析的合法 JSON 对象，适用于结构化分析。"},
+    {"id": "non_empty", "label": "检查空白回复", "description": "检查是否有回复内容，主动跳过发言时除外。"},
+    {"id": "json_valid", "label": "检查 JSON 格式", "description": "适合需要以 JSON 对象保存或处理回复的任务。"},
     {"id": "no_forbidden_terms", "label": "文风禁忌词检查", "description": "按项目文风卡的禁忌词列表检查输出。"},
-    {"id": "pov_leak_guard", "label": "POV 泄密检查", "description": "检查角色发言是否意外泄露绑定实体之外的私有设定标记。"},
+    {"id": "pov_leak_guard", "label": "检查角色是否说漏了秘密", "description": "标出发言中可能只有其他角色才知道的信息。"},
     {"id": "continuity_refs", "label": "引用依据提示", "description": "检查审校类输出是否包含章节/设定/位置等依据引用。"},
 )
 
@@ -191,6 +239,49 @@ AGENT_TEMPLATES: tuple[dict[str, Any], ...] = (
         "response_style": "creative",
         "soul_template_id": "character",
         "allowed_tools": ["read_story_entities"],
+    },
+    {
+        "id": "chapter_planner",
+        "name": "章节规划师",
+        "role_kind": "analyst",
+        "avatar_color": "accent",
+        "response_style": "detailed",
+        "soul_template_id": "chapter_planner",
+        "allowed_tools": ["read_chapters", "read_story_entities", "read_blueprint", "propose_blueprint_changes"],
+    },
+    {
+        "id": "branch_explorer",
+        "name": "剧情分支推演师",
+        "role_kind": "critic",
+        "avatar_color": "orange",
+        "response_style": "creative",
+        "soul_template_id": "branch_explorer",
+        "allowed_tools": ["read_chapters", "read_story_entities", "read_blueprint", "propose_blueprint_changes"],
+    },
+    {
+        "id": "blind_reader_reviewer",
+        "name": "首发盲读读者",
+        "role_kind": "critic",
+        "avatar_color": "green",
+        "response_style": "critical",
+        "soul_template_id": "blind_reader",
+        "allowed_tools": ["read_chapters", "blind_reader_review"],
+    },
+    {
+        "id": "settlement_canon_steward",
+        "name": "章末回顾与设定核对员",
+        "role_kind": "analyst",
+        "avatar_color": "accent",
+        "response_style": "concise",
+        "soul_template_id": "settlement_steward",
+        "allowed_tools": [
+            "read_chapters",
+            "read_story_entities",
+            "read_blueprint",
+            "check_continuity",
+            "propose_story_changes",
+            "propose_blueprint_changes",
+        ],
     },
 )
 
@@ -398,7 +489,7 @@ def run_agent_verifiers(
             passed = bool(body)
             results.append({
                 "id": vid,
-                "label": "非空回复校验",
+                "label": "检查空白回复",
                 "passed": passed,
                 "detail": "回复非空" if passed else "模型返回了空白内容",
             })
@@ -410,7 +501,7 @@ def run_agent_verifiers(
             except (json.JSONDecodeError, ValueError):
                 passed = False
                 detail = "输出不是合法 JSON 对象"
-            results.append({"id": vid, "label": "JSON 结构校验", "passed": passed, "detail": detail})
+            results.append({"id": vid, "label": "检查 JSON 格式", "passed": passed, "detail": detail})
         elif vid == "no_forbidden_terms":
             hits = [term for term in forbidden_terms if term and term in body]
             passed = not hits
@@ -418,14 +509,14 @@ def run_agent_verifiers(
                 "id": vid,
                 "label": "文风禁忌词检查",
                 "passed": passed,
-                "detail": "未命中禁忌词" if passed else f"命中禁忌词：{', '.join(hits[:8])}",
+                "detail": "未发现禁忌词" if passed else f"发现禁忌词：{', '.join(hits[:8])}",
             })
         elif vid == "pov_leak_guard":
             hits = [m for m in private_markers if m and m in body]
             passed = not hits
             results.append({
                 "id": vid,
-                "label": "POV 泄密检查",
+                "label": "检查角色是否说漏了秘密",
                 "passed": passed,
                 "detail": "未检测到私有信息泄露" if passed else f"疑似涉及未授权私有信息：{', '.join(hits[:6])}",
             })
@@ -710,7 +801,39 @@ class AgentEnvironment:
                 out.append(clean)
         return out
 
-    def read_extensions(self) -> dict[str, Any]:
+    def list_shared_skills(self) -> list[dict[str, Any]]:
+        """Use the project's skill precedence, including invalid entries shadowing built-ins."""
+        from .agent_skills import SkillRuntime
+        from .plugin_host import plugin_skill_mounts
+
+        return SkillRuntime(self.vault_root, plugin_skills=plugin_skill_mounts()).list_skills()["skills"]
+
+    def _active_expert_skills(
+        self, names: Any, policy: Mapping[str, Any], *, catalog: Sequence[Mapping[str, Any]] | None = None,
+    ) -> list[str]:
+        # Avoid rescanning the catalog for unconfigured agents. Old files, malformed
+        # policies and manual edits must never turn this into a general skill loader.
+        if self.agent_id == DEFAULT_AGENT_ENV_ID or not isinstance(names, (list, tuple)) or not 1 <= len(names) <= 2:
+            return []
+        from .agent_experts import EXPERT_SKILL_NAMES
+
+        if not all(isinstance(name, str) and name in EXPERT_SKILL_NAMES for name in names):
+            return []
+        if len(set(names)) != len(names):
+            return []
+        if catalog is None:
+            catalog = self.list_shared_skills()
+        builtins = {item["name"] for item in catalog if item.get("source") == "builtin"}
+        return [
+            name for name in names
+            if name in builtins and self.is_skill_enabled(name, policy=policy)
+            and not (self.private_skills_dir / name).exists()
+        ]
+
+    def read_extensions(
+        self, *, catalog: Sequence[Mapping[str, Any]] | None = None,
+        workspace_root: Path | None = None,
+    ) -> dict[str, Any]:
         """Return per-agent skill/plugin scope policy.
 
         Defaults keep existing agents working out-of-the-box:
@@ -722,6 +845,7 @@ class AgentEnvironment:
             "skills_mode": "all",
             "enabled_skills": [],
             "disabled_skills": [],
+            "expert_skills": [],
             "plugins_mode": "global",
             "enabled_plugins": [],
             "disabled_plugins": [],
@@ -740,7 +864,7 @@ class AgentEnvironment:
         plugins_mode = str(raw.get("plugins_mode") or "global").strip().lower()
         if plugins_mode not in {"global", "selected"}:
             plugins_mode = "global"
-        return {
+        policy = {
             "skills_mode": skills_mode,
             "enabled_skills": self._clean_name_list(raw.get("enabled_skills")),
             "disabled_skills": self._clean_name_list(raw.get("disabled_skills")),
@@ -748,6 +872,17 @@ class AgentEnvironment:
             "enabled_plugins": self._clean_name_list(raw.get("enabled_plugins")),
             "disabled_plugins": self._clean_name_list(raw.get("disabled_plugins")),
         }
+        policy["expert_skills"] = self._active_expert_skills(raw.get("expert_skills"), policy, catalog=catalog)
+        if policy["expert_skills"] and workspace_root and Path(workspace_root).resolve() != self.vault_root.resolve():
+            # A separate file-tool workspace can shadow a skill that is still visible in the vault.
+            from .agent_skills import SkillRuntime
+            from .plugin_host import plugin_skill_mounts
+
+            workspace = SkillRuntime(Path(workspace_root), plugin_skills=plugin_skill_mounts())
+            policy["expert_skills"] = self._active_expert_skills(
+                policy["expert_skills"], policy, catalog=workspace.list_skills()["skills"],
+            )
+        return policy
 
     def write_extensions(
         self,
@@ -755,6 +890,7 @@ class AgentEnvironment:
         skills_mode: str | None = None,
         enabled_skills: Sequence[str] | None = None,
         disabled_skills: Sequence[str] | None = None,
+        expert_skills: Sequence[str] | None = None,
         plugins_mode: str | None = None,
         enabled_plugins: Sequence[str] | None = None,
         disabled_plugins: Sequence[str] | None = None,
@@ -769,6 +905,15 @@ class AgentEnvironment:
             current["enabled_skills"] = self._clean_name_list(enabled_skills)
         if disabled_skills is not None:
             current["disabled_skills"] = self._clean_name_list(disabled_skills)
+        if expert_skills is not None:
+            active = self._active_expert_skills(expert_skills, current)
+            if not isinstance(expert_skills, (list, tuple)) or active != list(expert_skills):
+                raise ValueError("自定义智能体最多固定两种已启用且不重名的内置专家技能。")
+            current["expert_skills"] = active
+        else:
+            current["expert_skills"] = [
+                name for name in current["expert_skills"] if self.is_skill_enabled(name, policy=current)
+            ]
         if plugins_mode is not None:
             clean_pm = str(plugins_mode).strip().lower()
             if clean_pm not in {"global", "selected"}:
@@ -834,6 +979,47 @@ class AgentEnvironment:
                 }
             )
         return items
+
+    @staticmethod
+    def _expert_attribution(name: str, content: str) -> dict[str, str]:
+        """Supply notices only for exact copies of this release's expert methods.
+
+        Never trust attribution paths or text from the private workspace or an
+        import payload. Names alone do not identify a built-in skill.
+        """
+        from .agent_experts import EXPERT_SKILL_NAMES
+        from .resource_paths import resource_root
+
+        if name not in EXPERT_SKILL_NAMES:
+            return {}
+        source = resource_root() / "skills" / name
+        method = source / "SKILL.md"
+        if not method.is_file() or method.read_text(encoding="utf-8").strip() != content.strip():
+            return {}
+        notices = {}
+        for rel in (
+            "LICENSE", "NOTICE", "references/provenance.md", "references/calliope-LICENSE.txt",
+            "references/fiction-craft-LICENSE.txt", "references/novel-cn-LICENSE.txt",
+        ):
+            file = source / rel
+            if file.is_file():
+                notices[rel] = file.read_text(encoding="utf-8")
+        return notices
+
+    def export_private_skills(self) -> list[dict[str, Any]]:
+        exported = []
+        for skill in self.list_private_skills():
+            item = {"name": skill["name"], "content": skill["content"]}
+            notices = self._expert_attribution(item["name"], item["content"])
+            if notices:
+                item["attribution"] = notices
+            exported.append(item)
+        return exported
+
+    def import_private_skill(self, name: str, content: str) -> None:
+        saved = self.write_private_skill(name, content)
+        for rel, notice in self._expert_attribution(saved["name"], saved["content"]).items():
+            _atomic_write_text(self.private_skills_dir / saved["name"] / rel, notice)
 
     def write_private_skill(self, name: str, content: str) -> dict[str, Any]:
         clean_name = str(name or "").strip()
@@ -1095,20 +1281,20 @@ def _resolve_single_provider_endpoint(
     """Attempt to resolve one explicit provider+model without falling back to another vendor."""
     pid = normalize_provider_name(provider_id)
     if not pid or pid not in PROVIDER_DEFAULTS:
-        return None, f"不支持的模型供应商：{provider_id}"
+        return None, f"暂不支持这个模型服务：{provider_id}"
     if is_provider_disabled(pid):
-        return None, f"供应商「{pid}」已被停用，请先在供应商凭据池启用或更换模型"
+        return None, f"「{pid}」已停用。请在「模型服务」中重新启用，或改用其他模型。"
     defaults = PROVIDER_DEFAULTS[pid]
     prof = get_provider_profile(pid)
     api_key = get_provider_api_key(pid)
     base_url = str(prof.get("base_url") or defaults.get("base_url") or "").strip()
     resolved_model = str(model or "").strip() or str(prof.get("model") or defaults.get("model") or "").strip()
     if not base_url:
-        return None, f"供应商「{pid}」未配置服务地址（Base URL）"
+        return None, f"模型服务「{pid}」未配置服务地址（Base URL）"
     if not resolved_model:
-        return None, f"供应商「{pid}」未指定模型名称"
+        return None, f"模型服务「{pid}」未指定模型名称"
     if not api_key and pid not in {"local-openai", "offline", "fake"}:
-        return None, f"供应商「{pid}」尚未配置 API 密钥"
+        return None, f"模型服务「{pid}」尚未配置 API 密钥"
 
     ctx_override = profile_overrides.get("context_window_override")
     if ctx_override:
@@ -1198,7 +1384,7 @@ def resolve_endpoint_for_agent(
                     fb_ep["fallback_from"] = f"{requested_provider}/{requested_model or 'default'}"
                     fb_ep["resolution_source"] = "fallback"
                     return fb_ep
-        raise ProviderUnavailable(err or f"供应商「{requested_provider}」不可用")
+        raise ProviderUnavailable(err or f"模型服务「{requested_provider}」不可用")
 
     endpoint = dict(resolve_agent_endpoint(story_store))
     if requested_model:
@@ -1234,6 +1420,7 @@ def build_agent_runtime_overlay(
     *,
     agent_record: Mapping[str, Any] | None = None,
     skip_working_memory: bool = False,
+    extensions: Mapping[str, Any] | None = None,
 ) -> str:
     """Build the isolated per-agent instructions block shared by single-chat & group-chat."""
     parts: list[str] = []
@@ -1252,6 +1439,13 @@ def build_agent_runtime_overlay(
     style_text = RESPONSE_STYLE_PROMPTS.get(style_key, "")
     if style_text:
         parts.append(style_text)
+
+    if env.agent_id != DEFAULT_AGENT_ENV_ID:
+        from .agent_experts import fixed_expert_methods
+
+        methods = fixed_expert_methods(env.read_extensions() if extensions is None else extensions)
+        if methods:
+            parts.append(methods)
 
     if not skip_working_memory:
         working = env.read_working_memory().strip()
@@ -1330,8 +1524,12 @@ AGENT_CAPABILITY_TOOL_MAP: dict[str, frozenset[str]] = {
             "list_story_findings",
             "analyze_story_change",
             "check_prose_style",
+            "read_chapter_settlement",
+            "run_chapter_settlement",
+            "run_chapter_seam_review",
         ),
     ),
+    "blind_reader_review": frozenset({"run_blind_reader_review"}),
     "blackboard_post": frozenset(),
     "propose_story_changes": _tools_for_capabilities("materials.propose"),
     "propose_blueprint_changes": _tools_for_capabilities(

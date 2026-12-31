@@ -192,7 +192,7 @@ C4 被卡住的其实只有一件事：**工具结果的原文放哪**。本轮�
    `standalone-harness-*` 文档。之前这一族的引用**全免检**，而这正是接入期间每轮都在加引用的那批文档。
    加入时顺手修掉两处：基线文档里「`test_agent_*.py` 这一类文件 90 项」这种**散文**被锚点正则误吃
    （改成文件名与数字不紧邻的写法）、以及一条已经漂移的行号引用
-   （改成符号名 `backend/agent_service.py#context_projector`）。
+   （改成符号名 `backend/agent_service_projection.py#_runtime_context_projector`）。
    结果：锚点总数 3007 → **3064**（OK 2170 → 2214），exit 0。
 2. **一条"既有失败"其实是测量层自己的死行号**：`tests/test_docs_anchor_check.py::test_a_bare_local_frontend_file_is_not_routed_to_the_reference_tree`
    把前端那份 stream 模块的第 145 行写死在用例里，而它要证的那个符号早已挪到 192 —— 于是它常年躺在"既有失败"里，
@@ -319,7 +319,7 @@ schema。于是旧会话的 transcript 迁移会不会动、有没有解不开�
 事件慢，其余 1–9 ms；绝对到达时刻（POST→事件，n=104 中位数）与 2026-09-30 的旧样本比，
 `run_started → model_started` 之间多了约 **+45 ms**，而首个可见反馈与首帧正文都没变慢。候选原因
 （尚未插桩定位）：① 宿主 start 事件按 `("run_started", "model_started")` 成批冲刷
-（`backend/agent_service.py:7430`），两事件可能落到了不同冲刷批次；② 切换后派发前多了预算尺子与
+（`backend/agent_service_lifecycle.py#_run_turn`），两事件可能落到了不同冲刷批次；② 切换后派发前多了预算尺子与
 账本 observe/admit。
 
 **已复现**：B1 65.2 / B3 61.3 / B4（raw 读取器）60.9 —— 三趟独立合格窗口同向（差 ≤7%）。

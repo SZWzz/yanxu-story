@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from ..agent_core.types import ToolCall, ToolResultMessage, TextContent, block_from_json, message_from_json
+from ..agent_store_util import operation_effect
+from ..agent_tools import _tool_args_hash
 
 
 @dataclass(frozen=True)
@@ -200,17 +202,34 @@ def assemble_resume_messages(
     if len(set(call_ids)) != len(call_ids):
         blocked.append("checkpoint contains duplicate tool-call IDs")
 
-    call_id_set = set(call_ids)
+    calls_by_id = {call.id: call for call in calls}
+    call_id_set = set(calls_by_id)
     interactions_by_call, duplicate_interactions = _interaction_index(interactions, call_id_set)
     blocked.extend(duplicate_interactions)
     operations_by_call: dict[str, Mapping[str, Any]] = {}
+    mismatched: set[str] = set()
     for operation in operations:
         call_id = str(operation.get("tool_call_id") or "")
         if call_id not in call_id_set:
             continue
+        # A provider can reuse an ID. Validate every row before choosing a
+        # receipt, including earlier attempts with the same terminal status.
+        call = calls_by_id[call_id]
+        if (
+            operation.get("tool_name") != call.name
+            or operation.get("args_hash") != _tool_args_hash(call.arguments)
+        ):
+            mismatched.add(call_id)
+            blocked.append(f"tool call {call_id} does not match the recorded operation")
+            continue
         previous = operations_by_call.get(call_id)
-        if previous is not None and str(previous.get("status") or "") != str(operation.get("status") or ""):
+        if previous is not None and (
+            previous.get("status") != operation.get("status")
+            or operation_effect(previous) != operation_effect(operation)
+        ):
+            mismatched.add(call_id)
             blocked.append(f"tool call {call_id} has conflicting operation states")
+            continue
         operations_by_call[call_id] = operation
 
     existing: dict[str, list[ToolResultMessage]] = {call_id: [] for call_id in call_ids}
@@ -239,6 +258,11 @@ def assemble_resume_messages(
         interaction_status = str((interaction or {}).get("status") or "")
         kind = str((interaction or {}).get("kind") or "")
 
+        if call_id in mismatched:
+            continue
+        if interaction is not None and kind == "approval" and interaction.get("tool_name") != call.name:
+            blocked.append(f"tool call {call_id} does not match the approved tool")
+            continue
         if interaction is not None and interaction_status != "resolved":
             blocked.append(f"tool call {call_id} is waiting for an author decision")
             continue
@@ -247,15 +271,12 @@ def assemble_resume_messages(
             continue
 
         recorded = existing.get(call_id) or []
+        if any(result.tool_name != call.name for result in recorded):
+            blocked.append(f"tool call {call_id} does not match the recorded tool result")
+            continue
         operation_result = (operation or {}).get("result")
-        reconciled_as = (
-            str(operation_result.get("reconciled_as") or "")
-            if isinstance(operation_result, Mapping)
-            else ""
-        )
-        if operation_status == "applied" or (
-            operation_status == "reconciled" and reconciled_as == "applied"
-        ):
+        effect = operation_effect(operation or {})
+        if effect == "applied":
             terminal_results[call_id] = _json_result(
                 call,
                 operation_result,
@@ -266,7 +287,10 @@ def assemble_resume_messages(
                 },
             )
             continue
-        if operation_status == "reconciled" and reconciled_as == "not_applied":
+        if operation_status == "reconciled" and effect == "not_applied":
+            if any(not result.is_error for result in recorded):
+                blocked.append(f"tool call {call_id} has a success result contradicting the ledger")
+                continue
             # Reconciliation proved the old write did not land. Keep the
             # receipt immutable and let the resolved approval re-enter the
             # gateway, which creates a fresh attempt-scoped operation row.

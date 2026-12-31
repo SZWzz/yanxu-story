@@ -2,6 +2,7 @@ import { useState } from 'react';
 
 import { Button } from '../../../components/ui/Button';
 import { InlineNotice } from '../../../components/ui/InlineNotice';
+import { authorErrorDetail } from '../../../lib/authorLabels';
 import { cn } from '../../../lib/utils';
 import { fetchTurnOperations, reconcileOperation } from '../../../services/agent';
 import type { AgentOperationRow, ReconcileDecision } from '../../../services/agent';
@@ -68,10 +69,10 @@ export function externalVerification(row: AgentOperationRow): { available: boole
 const OPERATION_STATUS: Record<string, string> = {
   planned: '计划中',
   running: '执行中',
-  applied: '已落地',
+  applied: '已生效',
   failed: '失败',
   outcome_unknown: '结果未知',
-  reconciled: '已对账',
+  reconciled: '已核对',
   stale: '已被取代',
 };
 
@@ -119,7 +120,7 @@ export function UnknownRecovery({
       setPhase('ready');
       return;
     }
-    setReadDetail(result.kind === 'not-found' ? '这一回合已经不在了' : result.kind === 'unauthorized' ? '未授权' : result.detail);
+    setReadDetail(result.kind === 'not-found' ? '找不到这轮对话' : result.kind === 'unauthorized' ? '未授权' : authorErrorDetail(result.detail));
     setPhase('failed');
   }
 
@@ -140,18 +141,18 @@ export function UnknownRecovery({
       const applied = result.operation.status === 'reconciled'
         && (result.operation.result as { reconciled_as?: string } | undefined)?.reconciled_as === 'applied';
       setVerdict(
-        `已按服务端证据对账：${applied ? '已经落地' : '没有落地'}。这条结论来自只读核对工具，不是点击本身。`,
+        `已核对外部操作：${applied ? '已生效' : '未生效'}。核对时只读取了结果，未重复操作。`,
       );
       return;
     }
     if (result.kind === 'refused') {
-      setVerdict(`未核对：${result.detail}。这一笔仍是结果未知。`);
+      setVerdict(`未核对：${authorErrorDetail(result.detail)}。结果仍然未知。`);
       return;
     }
     setVerdict(
       `未核对：${
-        result.kind === 'not-found' ? '这一笔记录已经不在了' : result.kind === 'unauthorized' ? '未授权' : result.detail
-      }。这一笔仍是结果未知。`,
+        result.kind === 'not-found' ? '找不到这条记录' : result.kind === 'unauthorized' ? '未授权' : authorErrorDetail(result.detail)
+      }。结果仍然未知。`,
     );
   }
 
@@ -168,17 +169,17 @@ export function UnknownRecovery({
       setOperations((prev) =>
         prev.map((item) => (item.operation_id === row.operation_id ? result.operation : item)),
       );
-      setVerdict(`已对账为${decision === 'applied' ? '已经落地' : '没有落地'}（服务端已核对目标证据）`);
+      setVerdict(`已核对修改：${decision === 'applied' ? '已生效' : '未生效'}。`);
       return;
     }
     if (result.kind === 'refused') {
-      setVerdict(`未对账：服务端核对目标后证不上这个判定（${result.detail}）。这一笔仍是结果未知。`);
+      setVerdict(`核对未通过：当前内容与所选结果不符（${authorErrorDetail(result.detail)}）。结果仍然未知。`);
       return;
     }
     setVerdict(
-      `未对账：${
-        result.kind === 'not-found' ? '这一笔记录已经不在了' : result.kind === 'unauthorized' ? '未授权' : result.detail
-      }。不能确定账本有没有动，请重新读一次落盘记录。`,
+      `核对未通过：${
+        result.kind === 'not-found' ? '找不到这条记录' : result.kind === 'unauthorized' ? '未授权' : authorErrorDetail(result.detail)
+      }。还不确定核对结果是否已保存，请重新查看操作记录。`,
     );
   }
 
@@ -190,14 +191,13 @@ export function UnknownRecovery({
       )}
     >
       <p role="status" className="leading-relaxed text-ink-2">
-        服务端没有确认这一版是否落地。重试可能造成第二次写入，所以这里不提供重试；
-        先看这一笔登记了什么，再由作者判定它有没有落地。
+        暂时无法确认修改是否生效。为避免重复修改，请先查看操作记录，再核对实际内容。
       </p>
 
       <div className="flex flex-wrap items-center gap-2">
         {phase === 'idle' || phase === 'loading' ? (
           <Button size="xs" variant="secondary" disabled={phase === 'loading'} onClick={() => void open()}>
-            {phase === 'loading' ? '读取落盘记录…' : '查这一笔的落盘记录'}
+            {phase === 'loading' ? '读取操作记录…' : '查看操作记录'}
           </Button>
         ) : null}
         <CopyDiagnosticsButton projectId={projectId} sessionId={sessionId} turn={turn} />
@@ -214,7 +214,7 @@ export function UnknownRecovery({
             </Button>
           }
         >
-          读取落盘记录失败：{readDetail}
+          读取操作记录失败：{readDetail}
         </InlineNotice>
       ) : null}
 
@@ -222,7 +222,7 @@ export function UnknownRecovery({
         <ul className="flex flex-col gap-2" data-testid="operation-list">
           {operations.length === 0 ? (
             <li className="rounded-control border border-line-soft bg-inset px-3 py-2 text-meta text-ink-2">
-              这一回合没有登记任何落盘操作，因此也没有可判定的写入。
+              这轮对话没有可供核对的修改记录。
             </li>
           ) : null}
           {operations.map((row) => (
@@ -258,12 +258,12 @@ export function UnknownRecovery({
                       disabled={pendingId !== null}
                       onClick={() => void verifyExternally(row)}
                     >
-                      核对服务端证据
+                      核对外部操作结果
                     </Button>
                   </div>
                 ) : (
                   <p className="text-meta text-ink-3">
-                    外部操作：项目未配置核对证据，这一笔保持结果未知
+                    当前项目无法自动核对这项外部操作，结果仍然未知。
                   </p>
                 )
               ) : null}
@@ -275,7 +275,7 @@ export function UnknownRecovery({
                     disabled={pendingId !== null}
                     onClick={() => void decide(row, 'applied')}
                   >
-                    已经落地
+                    已生效
                   </Button>
                   <Button
                     size="xs"
@@ -283,7 +283,7 @@ export function UnknownRecovery({
                     disabled={pendingId !== null}
                     onClick={() => void decide(row, 'not_applied')}
                   >
-                    没有落地
+                    未生效
                   </Button>
                 </div>
               ) : row.preview?.mcp_binding?.kind !== 'mcp' && row.status === 'outcome_unknown' ? (

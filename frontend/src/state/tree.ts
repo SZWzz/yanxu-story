@@ -248,6 +248,9 @@ export const useTreeStore = create<TreeState>()((set, get) => {
     if (!projectId) return 'failed';
     const result = await restoreTrash(projectId, trashId, operationId);
     if (result.kind === 'applied') {
+      invalidateChapters();
+      if (get().projectId !== projectId) return 'applied';
+      set((state) => ({ mutationEpoch: state.mutationEpoch + 1 }));
       await get().load(projectId);
       return 'applied';
     }

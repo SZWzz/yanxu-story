@@ -732,8 +732,6 @@ def test_service_keeps_the_completed_stream_text_as_the_durable_answer(tmp_path,
     """
     import backend.agent_service as agent_service
 
-    from backend.agent_runtime.runner import CoreRunOutcome
-
     monkeypatch.setattr(
         agent_service,
         "CoreHarness",
@@ -779,8 +777,6 @@ def test_service_keeps_the_completed_stream_text_as_the_durable_answer(tmp_path,
 def test_service_does_not_mark_a_silent_model_run_as_succeeded(tmp_path, monkeypatch):
     """有工具、没有最终正文的一跑必须留在显式 failed：不许渲染一条空白完成回合。"""
     import backend.agent_service as agent_service
-
-    from backend.agent_runtime.runner import CoreRunOutcome
 
     monkeypatch.setattr(
         agent_service,
@@ -1741,8 +1737,8 @@ def test_retry_waits_for_a_previous_canceled_attempt_to_exit(tmp_path):
             await release.wait()
 
         stale_task = asyncio.create_task(stale_attempt())
-        service._tasks[turn["id"]] = stale_task
-        service._tokens[turn["id"]] = CancellationToken("run-retry-race")
+        service._tasks["alpha", turn["id"]] = stale_task
+        service._tokens["alpha", turn["id"]] = CancellationToken("run-retry-race")
         retry_task = asyncio.create_task(service.retry("alpha", session["id"], turn["id"]))
         await asyncio.sleep(0)
         assert not retry_task.done()

@@ -1,4 +1,4 @@
-import type { AgentEventPayload, TurnView } from './agentStream';
+import { rejectsStreamedAnswer, type AgentEventPayload, type TurnView } from './agentStream';
 
 type PartBase = { key: string; events: AgentEventPayload[]; closed: boolean };
 export type TurnTranscriptPart =
@@ -19,6 +19,8 @@ export function projectTurnTranscript(
   let scope = '';
   let waitingForModel = false;
   let completed = false;
+  let rejected = false;
+  const rejectedParts = new Set<TurnTranscriptPart>();
   let attemptAnswers: Extract<TurnTranscriptPart, { kind: 'answer' }>[] = [];
 
   function close() {
@@ -84,6 +86,7 @@ export function projectTurnTranscript(
       attemptAnswers = [];
       waitingForModel = true;
       completed = false;
+      rejected = false;
     } else if (event.type === 'context_dispatched') {
       close();
       pending = [event];
@@ -93,7 +96,7 @@ export function projectTurnTranscript(
       part('thinking', event);
     } else if (event.type === 'assistant_message_delta') {
       const text = event.payload?.text_delta;
-      if (!completed && typeof text === 'string') answer(text, event);
+      if (!completed && !rejected && typeof text === 'string') answer(text, event);
     } else if (event.type === 'assistant_message_completed') {
       complete(typeof event.payload?.text === 'string' ? event.payload.text : '', event);
       completed = true;
@@ -120,6 +123,12 @@ export function projectTurnTranscript(
       // A result can arrive after another block started. Update the original call.
       for (const owner of owners) if (!owner.events.includes(event)) owner.events.push(event);
     } else if (event.type === 'run_waiting' || /^run_(finished|succeeded|failed|canceled|expired|unknown)$/.test(event.type)) {
+      if (!completed && rejectsStreamedAnswer(event)) {
+        // The timeline also replays deltas independently of the turn's saved text.
+        rejected = true;
+        for (const item of attemptAnswers) rejectedParts.add(item);
+        attemptAnswers = [];
+      }
       if (current) current.events.push(event);
       close();
       waitingForModel = false;
@@ -127,12 +136,12 @@ export function projectTurnTranscript(
   }
 
   // Row-only recovery and truncated event history still have an authoritative answer.
-  if (turn.assistantText && (turn.answerFinal || turn.outcome !== 'running' || !parts.some(p => p.kind === 'answer'))) {
+  if (turn.assistantText && (turn.answerFinal || (!rejected && (turn.outcome !== 'running' || !parts.some(p => p.kind === 'answer'))))) {
     complete(turn.assistantText, { sequence: 0, type: 'row_answer' });
   }
   if (turn.outcome === 'running' && waitingForModel && pending.length) {
     part('thinking', pending.at(-1)!);
   }
   if (turn.outcome !== 'running') for (const item of parts) item.closed = true;
-  return parts;
+  return rejectedParts.size ? parts.filter(part => !rejectedParts.has(part)) : parts;
 }

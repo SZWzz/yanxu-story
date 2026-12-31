@@ -69,7 +69,7 @@ test('a degraded sidecar is refused instead of being shown as an empty workspace
   const instance = supervisor();
   await assert.rejects(launch(instance, 'degraded'), (error) => {
     assert.equal(error.code, 'sidecar-degraded');
-    assert.match(error.message, /健康检查|退出/);
+    assert.match(error.message, /暂时无法打开工作区|退出/);
     return true;
   });
   assert.equal(instance.state, 'stopped');

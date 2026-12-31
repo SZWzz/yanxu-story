@@ -31,13 +31,20 @@ const DELIVERY_ISSUE_CODES = new Set<string>([
 
 export type AppLinkTarget =
   | { kind: 'version-proposals'; proposalId?: string }
-  | { kind: 'blueprint-book' }
-  | { kind: 'blueprint-chapter'; chapterId: string; tab: 'plan' | 'workflow' }
+  | { kind: 'blueprint-book'; reviewId?: string }
+  | { kind: 'blueprint-chapter'; chapterId: string; tab: 'plan' | 'workflow'; stage?: 'drafting' | 'continuity' | 'review'; reviewId?: string }
+  | { kind: 'plot'; chapterId: string; graphId?: string; nodeId?: string; batch?: boolean }
   | { kind: 'delivery'; chapterId?: string; issue?: DeliveryIssueCode }
-  | { kind: 'conversation'; sessionId: string };
+  // Entity targets and draft review are author controls. Neither is a model-authored URL.
+  | { kind: 'story-entity'; entityId: string }
+  | { kind: 'conversation'; sessionId: string; turnId?: string; artifactId?: string; openDraft?: boolean };
+
+export function isAppLinkId(value: unknown): value is string {
+  return typeof value === 'string' && value !== '.' && !value.includes('..') && APP_LINK_ID_RE.test(value);
+}
 
 function safeId(value: string): string | null {
-  return APP_LINK_ID_RE.test(value) ? value : null;
+  return isAppLinkId(value) ? value : null;
 }
 
 function parseQuery(query: string): Map<string, string> | null {
@@ -91,11 +98,20 @@ export function parseAppLink(raw: string): AppLinkTarget | null {
     return { kind: 'blueprint-book' };
   }
 
+  if (segments.length === 3 && segments[0] === 'plot' && segments[1] === 'chapter') {
+    const chapterId = safeId(segments[2]);
+    if (!chapterId || [...query.keys()].some(k => k !== 'graph' && k !== 'node')) return null;
+    const graphId = query.get('graph');
+    const nodeId = query.get('node');
+    if ((graphId !== undefined && !safeId(graphId)) || (nodeId !== undefined && (!graphId || !safeId(nodeId)))) return null;
+    return { kind: 'plot', chapterId, ...(graphId && { graphId }), ...(nodeId && { nodeId }) };
+  }
+
   if (segments.length === 3 && segments[0] === 'blueprint' && segments[1] === 'chapter') {
-    if ([...query.keys()].some((key) => key !== 'tab')) return null;
     const chapterId = safeId(segments[2]);
     if (chapterId === null) return null;
     const tab = query.get('tab') ?? 'plan';
+    if ([...query.keys()].some((key) => key !== 'tab')) return null;
     if (tab !== 'plan' && tab !== 'workflow') return null;
     return { kind: 'blueprint-chapter', chapterId, tab };
   }
@@ -130,6 +146,8 @@ export function parseAppLink(raw: string): AppLinkTarget | null {
 
 export function formatAppLink(target: AppLinkTarget): string {
   switch (target.kind) {
+    case 'story-entity':
+      return '';
     case 'version-proposals': {
       if (target.proposalId === undefined) return 'yanxu://version/proposals';
       const proposalId = safeId(target.proposalId);
@@ -137,6 +155,12 @@ export function formatAppLink(target: AppLinkTarget): string {
     }
     case 'blueprint-book':
       return 'yanxu://blueprint/book';
+    case 'plot': {
+      const { chapterId, graphId, nodeId } = target;
+      if (!safeId(chapterId) || (graphId !== undefined && !safeId(graphId)) || (nodeId !== undefined && (!graphId || !safeId(nodeId)))) return '';
+      const link = 'yanxu://plot/chapter/' + chapterId + (graphId ? '?graph=' + graphId : '') + (nodeId ? '&node=' + nodeId : '');
+      return link.length <= APP_LINK_MAX_LENGTH ? link : '';
+    }
     case 'blueprint-chapter': {
       const chapterId = safeId(target.chapterId);
       if (chapterId === null) return '';

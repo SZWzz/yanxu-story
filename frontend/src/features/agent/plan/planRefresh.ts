@@ -34,7 +34,7 @@ export interface PlanControlFailure {
 export function planControlFailure(failure: unknown): PlanControlFailure {
   if (failure instanceof PlanApiError && failure.code === 'plan_control_timeout') {
     return {
-      notice: '控制请求超时，结果未知；已按服务端事实刷新。',
+      notice: '等待超时，操作结果仍不确定。已刷新进度，请先核对。',
       error: null,
       refresh: true,
     };

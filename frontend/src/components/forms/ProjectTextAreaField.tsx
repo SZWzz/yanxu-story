@@ -1,4 +1,4 @@
-import type { FocusEventHandler, ReactNode } from 'react';
+import type { FocusEventHandler, ReactNode, Ref } from 'react';
 import { Description, FieldError, Label, TextArea, TextField } from '@heroui/react';
 
 import { PROJECT_FIELD_CLASS, PROJECT_FIELD_LABEL_CLASS, PROJECT_FIELD_DESCRIPTION_CLASS } from './fieldStyles';
@@ -7,6 +7,7 @@ import './project-fields.css';
 
 export interface ProjectTextAreaFieldProps {
   id?: string;
+  textareaRef?: Ref<HTMLTextAreaElement>;
   name?: string;
   ariaLabel?: string;
   label: string;
@@ -36,6 +37,7 @@ export function ProjectTextAreaField({
   id,
   name,
   ariaLabel,
+  textareaRef,
   label,
   value,
   defaultValue,
@@ -75,6 +77,7 @@ export function ProjectTextAreaField({
     >
       <Label className={cn(PROJECT_FIELD_LABEL_CLASS, labelClassName)}>{label}</Label>
       <TextArea
+        ref={textareaRef}
         aria-label={ariaLabel}
         aria-invalid={ariaInvalid || undefined}
         autoComplete={autoComplete}

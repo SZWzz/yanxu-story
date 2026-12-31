@@ -93,7 +93,7 @@
 
 **原因：** retry 阻止 `reconciled applied` 和未知结果的变更，但没有覆盖正常记录为 `applied` 的操作。operation identity 包含 tool call id，新调用得到新身份；失败终结路径没有像成功路径一样保存可供继续执行的完整已完成工具历史，重试可能从原请求再次开始。
 
-证据：`backend/agent_service.py#retry:1`、`backend/agent_store.py#create_retry_attempt`、`backend/agent_store.py#finalize_terminal`、`backend/agent_tools.py#AgentToolRegistry`。
+证据：`backend/agent_service_resume.py#retry`、`backend/agent_store_attempts.py#create_retry_attempt`、`backend/agent_store.py#finalize_terminal`、`backend/agent_tools.py#AgentToolRegistry`。
 
 复现：`test_retry_does_not_repeat_an_already_applied_entity_create`。使用真实 AgentService/core/注册表，注入“创建后模型失败”的确定性流；最终 `len(entities) == 2`。
 
@@ -107,7 +107,7 @@
 
 **原因：** Provider 能识别 LENGTH，但 runtime 的终止分类只将 ERROR/ABORTED 作为异常；`CoreHarness._finish` 仍返回 completed。宿主结算在缺少正常最终正文时回退到累积的流文本，并完成 success 与候选创建，丢失截断语义。
 
-证据：`backend/agent_runtime/runner.py#_terminal`、`backend/agent_runtime/runner.py#_finish`、`backend/agent_service.py#_settle_run_result`。
+证据：`backend/agent_runtime/runner.py#_terminal`、`backend/agent_runtime/runner.py#_finish`、`backend/agent_service_settlement.py#_settle_run_result`。
 
 复现：`test_provider_length_output_is_not_a_complete_success`，通过真实宿主工作流与产物 API 读取上述四个字段。
 
@@ -121,7 +121,7 @@
 
 **原因：** `_store` 只对每个项目执行一次 `recover_incomplete_turns`，并记入 `_recovered_projects`。该函数只回收已经过期的租约，之后没有相应的定期回收或再次检查路径。
 
-证据：`backend/agent_service.py#_store`、`backend/agent_store.py#recover_incomplete_turns`、`backend/agent_service.py#retry:1`。
+证据：`backend/agent_service.py#_store`、`backend/agent_store.py#recover_incomplete_turns`、`backend/agent_service_resume.py#retry`。
 
 复现：`test_restart_rechecks_a_lease_that_expires_after_startup`。在临时库中先模拟有效租约和新服务启动，再将该临时租约置为过去，检查后续 timeline。这里直接控制测试时钟条件，未修改真实任务或租约。
 

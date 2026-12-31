@@ -193,7 +193,7 @@ describe('MaterialLibrary 列表', () => {
 
     // 2026-11-23 第三轮审计 P2-2：正文说人话，技术细节进 `title`。
     const alert = screen.getByRole('alert');
-    expect(alert.textContent).toContain('读不到这一面');
+    expect(alert.textContent).toContain('故事资料读取失败');
     expect(alert.querySelector('[title="网络不可达"]')).toBeTruthy();
     expect(screen.getByRole('treeitem', { name: '顾宁' })).toBeTruthy();
   });

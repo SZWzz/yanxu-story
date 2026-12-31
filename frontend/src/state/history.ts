@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../lib/authorLabels';
 import { create } from 'zustand';
 
 import {
@@ -82,7 +83,7 @@ export const useHistoryStore = create<HistoryState>()((set, get) => {
         detail:
           result.kind === 'unauthorized'
             ? '需要登录后才能读取故事历史。'
-            : `读不到故事历史：${result.detail}`,
+            : `读不到故事历史：${authorErrorDetail(result.detail)}`,
       });
     },
 
@@ -100,7 +101,7 @@ export const useHistoryStore = create<HistoryState>()((set, get) => {
         diffLoading: false,
         diffDetail:
           result.kind === 'refused' || result.kind === 'not-found'
-            ? `${result.kind === 'not-found' ? '找不到这一条提交。' : '服务端不给看差异：'}${result.message}`
+            ? `${result.kind === 'not-found' ? '找不到这一条提交。' : '无法查看版本差异：'}${result.message}`
             : '读不到差异，先不要恢复。',
       });
     },

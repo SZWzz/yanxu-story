@@ -31,7 +31,7 @@ it('shows the runtime version and project links without checking for updates on 
   vi.mocked(fetchAppConfig).mockResolvedValue({ kind: 'ok', config: { ...config, harnessVersion: '0.5.0a1' } });
   render(<AboutPanel />);
   expect(await screen.findByText('v0.6.3a2')).toBeTruthy();
-  expect(screen.getByText('引擎内核版本')).toBeTruthy();
+  expect(screen.getByText('AI 助手版本')).toBeTruthy();
   expect(screen.getByTestId('about-harness-version').textContent).toBe('v0.5.0a1');
   expect(screen.getByText('关于 Yanxu Story')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'GitHub · SZWzz/yanxu-story' }).getAttribute('href')).toBe(PROJECT_GITHUB_URL);
@@ -59,7 +59,7 @@ it.each([undefined, null, ''])('keeps the app version usable when Harness metada
 it.each([
   [{ kind: 'available', latestVersion: 'v0.7.0', releaseUrl: `${PROJECT_RELEASES_URL}/tag/v0.7.0` }, '发现新版本 v0.7.0'],
   [{ kind: 'current', latestVersion: 'v0.6.3a2', releaseUrl: `${PROJECT_RELEASES_URL}/tag/v0.6.3a2` }, '当前已是最新正式版本。'],
-  [{ kind: 'not-found' }, '未找到可公开查询的正式版本'],
+  [{ kind: 'not-found' }, '暂时找不到可用的正式版本'],
   [{ kind: 'failed', message: '无法连接 GitHub，请检查网络后重试。' }, '无法连接 GitHub'],
 ] satisfies Array<[AppUpdateResult, string]>)('shows the actual check result %#', async (result, message) => {
   vi.mocked(checkForAppUpdates).mockResolvedValue(result);
@@ -128,7 +128,7 @@ it('uses the desktop updater bridge for channel selection, auto-check toggle, an
 
   render(<AboutPanel />);
   expect(await screen.findByText(/发现新版本 v0.6.5a1/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('checkbox', { name: '启动时静默检查更新' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: '启动时自动检查更新' }));
   expect(setUpdatePreferences).toHaveBeenCalledWith({ autoCheck: false });
   fireEvent.change(screen.getByRole('combobox', { name: '更新通道' }), { target: { value: 'stable' } });
   expect(setUpdatePreferences).toHaveBeenCalledWith({ channel: 'stable' });

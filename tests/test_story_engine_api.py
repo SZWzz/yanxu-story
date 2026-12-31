@@ -54,6 +54,7 @@ def test_story_engine_http_stages_validates_and_adopts_through_review(tmp_path, 
         )
     )
     proposal = store.get_proposal(staged["proposal_id"])
+    assert staged["message"] == "已暂存设定提案。请先审阅，采用后才会更新设定并留下修改记录。"
     assert proposal["kind"] == "story_changeset"
     assert proposal["payload"]["intent_category"] == "candidate"
     assert proposal["payload"]["scope"]["mode"] == "author"
@@ -111,6 +112,7 @@ def test_story_changeset_proposal_detail_is_project_scoped(tmp_path, monkeypatch
     with pytest.raises(HTTPException) as failure:
         _finish_route(story_records.get_story_proposal(proposal["id"], project_id="beta"))
     assert failure.value.status_code == 404
+    assert failure.value.detail == {"code": "proposal_not_found", "message": "在当前项目中找不到这份提案。"}
 
 
 def test_story_changeset_rejection_is_author_scoped_and_only_applies_while_pending(tmp_path, monkeypatch):
@@ -141,3 +143,4 @@ def test_story_changeset_rejection_is_author_scoped_and_only_applies_while_pendi
             )
         )
     assert failure.value.status_code == 409
+    assert failure.value.detail == {"code": "proposal_stale", "message": "这份设定提案已处理，无法再拒绝。"}

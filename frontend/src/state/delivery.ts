@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../lib/authorLabels';
 import { create } from 'zustand';
 
 import {
@@ -143,11 +144,11 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
 
     clearFocusTarget: () => set({ focusTarget: null }),
 
-    setFormat: (format) => set({ format }),
+    setFormat: (format) => set({ format, preview: null }),
 
-    setAllowDrafts: (allowDrafts) => set({ allowDrafts }),
+    setAllowDrafts: (allowDrafts) => set({ allowDrafts, preview: null }),
 
-    setSelectedChapterIds: (chapterIds) => set({ selectedChapterIds: chapterIds }),
+    setSelectedChapterIds: (chapterIds) => set({ selectedChapterIds: chapterIds, preview: null }),
 
     setPublicationMetadata: (patch) =>
       set((state) => {
@@ -236,11 +237,11 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
       if (!mine(projectId, generation)) return 'failed';
       set({ creating: false });
       if (result.kind === 'refused') {
-        set({ notice: `服务器没有生成这一份：${result.message}` });
+        set({ notice: `未生成交付文件：${authorErrorDetail(result.message)}` });
         return 'refused';
       }
       if (result.kind !== 'ok') {
-        set({ notice: '生成请求没有送达，先别当它成功了。' });
+        set({ notice: '暂时无法确认文件是否生成。请先查看交付记录，核对「已生成的交付文件」后再决定是否重试。' });
         return result.kind;
       }
       set((state) => ({
@@ -261,6 +262,8 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
         generation: state.generation + 1,
         focusTarget: null,
         format: 'markdown',
+        allowDrafts: false,
+        selectedChapterIds: [],
         preview: null,
         artifacts: [],
         loading: false,

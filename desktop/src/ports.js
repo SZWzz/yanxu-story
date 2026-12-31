@@ -71,7 +71,7 @@ function classifyHealth(body) {
     return {
       ready: false,
       reason: 'ui-not-built',
-      detail: '安装包缺少前端构建产物（frontend/dist）；这不是空工作区。',
+      detail: '安装包缺少打开工作区所需的文件，请重新安装砚叙。',
     };
   }
   return {

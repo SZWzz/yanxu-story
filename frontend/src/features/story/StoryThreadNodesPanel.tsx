@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { authorErrorDetail } from '../../lib/authorLabels';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { cn } from '../../lib/utils';
@@ -37,11 +38,11 @@ const STAGE_LABELS: Record<(typeof THREAD_NODE_STAGES)[number], string> = {
 const THREAD_CHILD_RESULT_PAGE_SIZE = 12;
 
 function failureText(result: { kind: string; detail?: string; message?: string }): string {
-  if (result.kind === 'unknown-outcome') return `登记结果未知（${result.detail ?? '连接中断'}）`;
+  if (result.kind === 'unknown-outcome') return `登记结果未知（${authorErrorDetail(result.detail ?? '连接中断')}）`;
   if (result.kind === 'unauthorized') return '登录状态已失效';
   if (result.kind === 'not-found') return '这条记录已经不存在';
-  if (result.kind === 'refused') return result.message ?? '服务端拒绝了这次登记';
-  if (result.kind === 'failed') return result.detail ?? '未知错误';
+  if (result.kind === 'refused') return result.message ?? '这次登记未获允许';
+  if (result.kind === 'failed') return authorErrorDetail(result.detail ?? '未知错误');
   return '未知错误';
 }
 
@@ -95,12 +96,14 @@ export function StoryThreadNodesPanel({
   const [nodeNeedsReconcile, setNodeNeedsReconcile] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const requestId = useRef(0);
+  const hasRequested = useRef(false);
   const nodePageRequestId = useRef(0);
   const eventPageRequestId = useRef(0);
   const positionPageRequestId = useRef(0);
 
   useEffect(() => {
     requestId.current += 1;
+    hasRequested.current = false;
     setNodes({ kind: 'idle' });
     setEvents({ kind: 'idle' });
     setLinkedEvents([]);
@@ -122,8 +125,9 @@ export function StoryThreadNodesPanel({
     return () => { requestId.current += 1; };
   }, [projectId, threadId, refreshToken]);
 
-  const load = (options: { keepNotice?: boolean } = {}) => {
+  const load = useCallback((options: { keepNotice?: boolean } = {}) => {
     const id = ++requestId.current;
+    hasRequested.current = true;
     if (!options.keepNotice) setNotice(null);
     setChapterFilter('');
     setNodePageStart(0);
@@ -173,12 +177,11 @@ export function StoryThreadNodesPanel({
           });
       }
     });
-  };
+  }, [projectId, threadId]);
 
   useEffect(() => {
-    if (expanded && nodes.kind === 'idle') load({ keepNotice: true });
-    else if (expanded && eventRefreshToken > 0) load({ keepNotice: true });
-  }, [expanded, eventRefreshToken]);
+    if (expanded && (!hasRequested.current || eventRefreshToken > 0)) load({ keepNotice: true });
+  }, [expanded, load, refreshToken, eventRefreshToken]);
 
   const loadMoreNodes = async (): Promise<boolean> => {
     if (nodes.kind !== 'ok' || !nodes.hasMore || loadingMoreNodes) return false;
@@ -367,7 +370,7 @@ export function StoryThreadNodesPanel({
     setRemovingNodeId(null);
     setRemoveNodeMessage('');
     resetNodeForm();
-    setNotice(`故事线进展${existing ? '已更新' : '已登记'}；Story Commit ${result.storyCommit.id}。`);
+    setNotice(`故事线进展${existing ? '已更新' : '已登记'}；修改记录 ${result.storyCommit.id}。`);
   };
 
   const editNode = (node: StoryThreadNodeRow) => {
@@ -403,7 +406,7 @@ export function StoryThreadNodesPanel({
     setRemovingNodeId(null);
     setRemoveNodeMessage('');
     if (editingNodeId === node.id) resetNodeForm();
-    setNotice(`故事线进展已移除；Story Commit ${result.storyCommit.id}。`);
+    setNotice(`故事线进展已移除；修改记录 ${result.storyCommit.id}。`);
   };
 
   return (
@@ -422,16 +425,16 @@ export function StoryThreadNodesPanel({
           重新读取进展与事件选项
         </Button>
         {nodeNeedsReconcile ? (
-          <p role="status" className="text-meta text-red">上次进展写入的结果未知。完成重新读取前不能再次编辑。</p>
+          <p role="status" className="text-meta text-red">暂时无法确认上次进展是否保存。请刷新后核对，再继续编辑。</p>
         ) : null}
         {nodes.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">读取故事线进展中…</p> : null}
-        {nodes.kind === 'failed' ? <p role="status" className="text-meta text-red">进展记录读不到：{nodes.detail}</p> : null}
+        {nodes.kind === 'failed' ? <p role="status" className="text-meta text-red">进展记录读不到：{authorErrorDetail(nodes.detail)}</p> : null}
         {nodes.kind === 'ok' && nodes.rows.length === 0 ? <p className="text-meta text-ink-3">这条故事线还没有进展记录。</p> : null}
         {chapters.kind === 'failed' ? (
-          <p role="status" className="text-meta text-red">章节列表读不到，不能核对进展所属章节：{chapters.detail}</p>
+          <p role="status" className="text-meta text-red">章节列表读不到，不能核对进展所属章节：{authorErrorDetail(chapters.detail)}</p>
         ) : null}
         {positions.kind === 'failed' ? (
-          <p role="status" className="text-meta text-red">故事时点读不到，不能核对进展所属章节：{positions.detail}</p>
+          <p role="status" className="text-meta text-red">故事时点读不到，不能核对进展所属章节：{authorErrorDetail(positions.detail)}</p>
         ) : null}
         {nodes.kind === 'ok' && nodes.rows.length > 0 ? (
           <ProjectSelect
@@ -558,8 +561,8 @@ export function StoryThreadNodesPanel({
                   {removingNodeId === node.id ? (
                     <div className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
                       <ProjectTextField
-                        label="移除进展提交说明（Story Commit）"
-                        ariaLabel="进展移除提交说明"
+                        label="进展移除说明"
+                        ariaLabel="进展移除说明"
                         value={removeNodeMessage}
                         onChange={setRemoveNodeMessage}
                       />
@@ -594,8 +597,8 @@ export function StoryThreadNodesPanel({
           onPageStartChange={setNodePageStart}
           onLoadMore={loadNextNodePage}
         /> : null}
-        {events.kind === 'failed' ? <p role="status" className="text-meta text-ink-3">事件选项读不到：{events.detail}。仍可登记未关联事件的进展。</p> : null}
-        {positions.kind === 'failed' ? <p role="status" className="text-meta text-ink-3">故事位置选项读不到：{positions.detail}。仍可登记未标故事时点的进展。</p> : null}
+        {events.kind === 'failed' ? <p role="status" className="text-meta text-ink-3">事件选项读不到：{authorErrorDetail(events.detail)}。仍可登记未关联事件的进展。</p> : null}
+        {positions.kind === 'failed' ? <p role="status" className="text-meta text-ink-3">故事位置选项读不到：{authorErrorDetail(positions.detail)}。仍可登记未标故事时点的进展。</p> : null}
         <div className="flex flex-wrap gap-2">
           {events.kind === 'ok' && events.hasMore ? (
             <Button size="xs" variant="ghost" disabled={loadingMoreEvents} onClick={() => void loadMoreEvents()}>
@@ -740,8 +743,8 @@ export function StoryThreadNodesPanel({
             rows={3}
           />
           <ProjectTextAreaField
-            label={editingNodeId ? '本次进展修改说明（Story Commit）' : '本次进展提交说明（Story Commit）'}
-            ariaLabel="进展提交说明"
+            label={editingNodeId ? '进展修改说明' : '进展登记说明'}
+            ariaLabel={editingNodeId ? '进展修改说明' : '进展登记说明'}
             className="sm:col-span-2"
             value={form.message}
             onChange={(message) => setForm((current) => ({ ...current, message }))}

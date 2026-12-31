@@ -10,8 +10,19 @@
  *   分别走各自的服务端路由，复用相同的 Provider/模型能力元数据，不在前端写死品牌表。
  */
 
-export type Failure = { kind: 'failed'; detail: string };
-export type Unauthorized = { kind: 'unauthorized' };
+import {
+  isTransportFailure as isTransport,
+  numberOr,
+  responseMessage as reason,
+  sendJson as send,
+  stringOr,
+  type Failure,
+  type Unauthorized,
+} from './httpClient';
+
+export type { Failure, Unauthorized };
+export * from './localRagModels';
+
 export type Refused = { kind: 'refused'; message: string; code: string };
 
 export type SettingsWriteResult<T> = { kind: 'ok'; settings: T } | Refused | Unauthorized | Failure;
@@ -54,39 +65,6 @@ export interface RerankerSettings {
   status: string;
   runtime: string;
   secretStorage: string;
-}
-
-export type LocalRagModelKind = 'embedding' | 'reranker';
-
-export interface LocalRagModelStatus {
-  kind: LocalRagModelKind;
-  label: string;
-  model: string;
-  format: string;
-  filename: string;
-  sizeBytes: number;
-  downloadedBytes: number;
-  progress: number;
-  status: 'not_downloaded' | 'partial' | 'downloading' | 'downloaded' | 'failed' | 'invalid';
-  downloaded: boolean;
-  running: boolean;
-  port?: number | null;
-  idleStopped?: boolean;
-  error: string;
-  runtimeError: string;
-  serviceBaseUrl: string;
-}
-
-export interface LocalRagModelsStatus {
-  engine: {
-    available: boolean;
-    message: string;
-    binarySource?: 'bundled' | 'env' | 'path' | 'missing';
-    hfEndpoint?: string;
-    idleTimeoutSeconds?: number;
-    runningCount?: number;
-  };
-  models: Record<LocalRagModelKind, LocalRagModelStatus>;
 }
 
 export interface AgenticRagSettings {
@@ -200,46 +178,7 @@ export type DraftingCadenceMode = 'single_polish' | 'continuous_draft';
 
 const BASE = '/api/story';
 
-async function send(
-  method: string,
-  url: string,
-  body?: unknown,
-): Promise<{ response: Response; payload: unknown } | Failure | Unauthorized> {
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method,
-      credentials: 'same-origin',
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch (error) {
-    if ((error as Error)?.name === 'AbortError') throw error;
-    return { kind: 'failed', detail: 'network' };
-  }
-  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
-  const payload: unknown = await response.json().catch(() => null);
-  return { response, payload };
-}
-
-function isTransport(value: unknown): value is Failure | Unauthorized {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    ((value as Failure).kind === 'failed' || (value as Unauthorized).kind === 'unauthorized')
-  );
-}
-
-function reason(payload: unknown): string {
-  const detail = (payload as { detail?: unknown } | null)?.detail;
-  if (typeof detail === 'string') return detail;
-  const typed = (detail ?? payload ?? {}) as { message?: unknown };
-  return typeof typed.message === 'string' ? typed.message : 'http error';
-}
-
 const withProject = (projectId: string, path: string) => `${path}?project_id=${encodeURIComponent(projectId)}`;
-const numberOr = (value: unknown, fallback: number) => (typeof value === 'number' ? value : fallback);
-const stringOr = (value: unknown, fallback = '') => (typeof value === 'string' ? value : fallback);
 const nullableNumber = (value: unknown) => (typeof value === 'number' ? value : null);
 
 function reasoningEffortOptionsByModelOf(value: unknown): Record<string, { value: string; label?: string }[]> {
@@ -514,149 +453,6 @@ export const fetchRerankerSettings = (projectId: string) =>
 
 export const saveRerankerSettings = (projectId: string, patch: ProviderPatch) =>
   writeSettings(projectId, `${BASE}/reranker-settings`, providerBody(patch), rerankerOf);
-
-function localRagModelsOf(payload: unknown): LocalRagModelsStatus | null {
-  const body = payload as Record<string, unknown> | null;
-  const engine = body?.engine as Record<string, unknown> | undefined;
-  const models = body?.models as Record<string, unknown> | undefined;
-  if (!engine || !models || typeof engine.available !== 'boolean') return null;
-  const readModel = (kind: LocalRagModelKind): LocalRagModelStatus | null => {
-    const value = models[kind] as Record<string, unknown> | undefined;
-    if (!value || typeof value.kind !== 'string') return null;
-    const statuses = ['not_downloaded', 'partial', 'downloading', 'downloaded', 'failed', 'invalid'] as const;
-    const status = statuses.includes(value.status as (typeof statuses)[number])
-      ? value.status as LocalRagModelStatus['status']
-      : 'not_downloaded';
-    return {
-      kind,
-      label: stringOr(value.label, kind),
-      model: stringOr(value.model),
-      format: stringOr(value.format),
-      filename: stringOr(value.filename),
-      sizeBytes: numberOr(value.size_bytes, 0),
-      downloadedBytes: numberOr(value.downloaded_bytes, 0),
-      progress: Math.max(0, Math.min(1, numberOr(value.progress, 0))),
-      status,
-      downloaded: value.downloaded === true,
-      running: value.running === true,
-      port: typeof value.port === 'number' ? value.port : null,
-      idleStopped: value.idle_stopped === true,
-      error: stringOr(value.error),
-      runtimeError: stringOr(value.runtime_error),
-      serviceBaseUrl: stringOr(value.service_base_url),
-    };
-  };
-  const embedding = readModel('embedding');
-  const reranker = readModel('reranker');
-  if (!embedding || !reranker) return null;
-  const rawSource = stringOr(engine.binary_source);
-  const binarySource =
-    rawSource === 'bundled' || rawSource === 'env' || rawSource === 'path' || rawSource === 'missing'
-      ? rawSource
-      : undefined;
-  return {
-    engine: {
-      available: engine.available,
-      message: stringOr(engine.message),
-      binarySource,
-      hfEndpoint: typeof engine.hf_endpoint === 'string' ? engine.hf_endpoint : undefined,
-      idleTimeoutSeconds: typeof engine.idle_timeout_seconds === 'number' ? engine.idle_timeout_seconds : undefined,
-      runningCount: typeof engine.running_count === 'number' ? engine.running_count : undefined,
-    },
-    models: { embedding, reranker },
-  };
-}
-
-export async function fetchLocalRagModels(): Promise<
-  { kind: 'ok'; status: LocalRagModelsStatus } | Unauthorized | Failure
-> {
-  const result = await send('GET', `${BASE}/local-rag-models`);
-  if (isTransport(result)) return result;
-  if (!result.response.ok) return { kind: 'failed', detail: reason(result.payload) };
-  const status = localRagModelsOf(result.payload);
-  return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
-}
-
-export async function startLocalRagModelDownload(kind: LocalRagModelKind): Promise<
-  { kind: 'ok'; status: LocalRagModelsStatus } | Unauthorized | Failure
-> {
-  const result = await send('POST', `${BASE}/local-rag-models/${kind}/download`);
-  if (isTransport(result)) return result;
-  if (!result.response.ok) return { kind: 'failed', detail: reason(result.payload) };
-  const status = localRagModelsOf(result.payload);
-  return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
-}
-
-export async function startLocalRagModelService(kind: LocalRagModelKind): Promise<
-  { kind: 'ok'; status: LocalRagModelsStatus } | Unauthorized | Failure
-> {
-  const result = await send('POST', `${BASE}/local-rag-models/${kind}/start`);
-  if (isTransport(result)) return result;
-  if (!result.response.ok) return { kind: 'failed', detail: reason(result.payload) };
-  const status = localRagModelsOf(result.payload);
-  return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
-}
-
-export async function stopLocalRagModelService(kind: LocalRagModelKind): Promise<
-  { kind: 'ok'; status: LocalRagModelsStatus } | Unauthorized | Failure
-> {
-  const result = await send('POST', `${BASE}/local-rag-models/${kind}/stop`);
-  if (isTransport(result)) return result;
-  if (!result.response.ok) return { kind: 'failed', detail: reason(result.payload) };
-  const status = localRagModelsOf(result.payload);
-  return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
-}
-
-export async function importLocalRagModelFile(kind: LocalRagModelKind, file: File): Promise<
-  { kind: 'ok'; status: LocalRagModelsStatus } | Unauthorized | Failure
-> {
-  const form = new FormData();
-  form.append('file', file);
-  let response: Response;
-  try {
-    response = await fetch(`${BASE}/local-rag-models/${kind}/import`, {
-      method: 'POST',
-      body: form,
-      credentials: 'same-origin',
-    });
-  } catch (err) {
-    return { kind: 'failed', detail: err instanceof Error ? err.message : String(err) };
-  }
-  let payload: unknown = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-  if (response.status === 401) return { kind: 'unauthorized' };
-  if (!response.ok) return { kind: 'failed', detail: reason(payload) };
-  const status = localRagModelsOf(payload);
-  return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
-}
-
-export async function updateLocalRagRuntimeSettings(patch: {
-  hfEndpoint?: string;
-  idleTimeoutSeconds?: number;
-}): Promise<{ kind: 'ok'; status: LocalRagModelsStatus } | Unauthorized | Failure> {
-  const body: Record<string, unknown> = {};
-  if (patch.hfEndpoint !== undefined) body.hf_endpoint = patch.hfEndpoint;
-  if (patch.idleTimeoutSeconds !== undefined) body.idle_timeout_seconds = patch.idleTimeoutSeconds;
-  const result = await send('PATCH', `${BASE}/local-rag-models/runtime`, body);
-  if (isTransport(result)) return result;
-  if (!result.response.ok) return { kind: 'failed', detail: reason(result.payload) };
-  const status = localRagModelsOf(result.payload);
-  return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
-}
-
-export async function stopAllLocalRagModels(): Promise<
-  { kind: 'ok'; status: LocalRagModelsStatus } | Unauthorized | Failure
-> {
-  const result = await send('POST', `${BASE}/local-rag-models/stop-all`);
-  if (isTransport(result)) return result;
-  if (!result.response.ok) return { kind: 'failed', detail: reason(result.payload) };
-  const status = localRagModelsOf(result.payload);
-  return status ? { kind: 'ok', status } : { kind: 'failed', detail: 'invalid model status' };
-}
 
 export const fetchAgenticRagSettings = (projectId: string) =>
   readSettings(projectId, `${BASE}/agentic-rag-settings`, agenticOf);

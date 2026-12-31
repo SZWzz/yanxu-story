@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useCallback, useEffect, useState } from 'react';
 import { Refresh } from 'iconoir-react';
 
@@ -14,6 +15,7 @@ import {
   type ProviderPoolItem,
 } from '../../services/simulations';
 import { TEST_LABEL, useSettingsStore } from '../../state/settings';
+import { SettingsDetails } from '../settings/SettingsDetails';
 
 export interface SharedProviderPoolProps {
   projectId: string;
@@ -21,7 +23,7 @@ export interface SharedProviderPoolProps {
   providers?: ProviderPoolItem[];
   onProvidersUpdated?: (items: ProviderPoolItem[]) => void;
   onNotice?: (text: string) => void;
-  /** Allows Settings › 模型供应商 to promote any configured provider to the global default. */
+  /** Allows Settings › 模型服务 to promote any configured provider to the global default. */
   allowSetGlobalDefault?: boolean;
   onDirtyChange?: (dirty: boolean) => void;
   discardToken?: number;
@@ -29,8 +31,8 @@ export interface SharedProviderPoolProps {
 }
 
 /**
- * Unified Shared Provider Credential Pool view used by BOTH `设置 › 模型供应商`
- * and `智能体 › 模型供应商凭据池`. Never exposes stored API keys and never shows a
+ * Unified Shared Provider Credential Pool view used by BOTH `设置 › 模型服务`
+ * and `智能体 › 模型服务凭据池`. Never exposes stored API keys and never shows a
  * conflicting offline form beneath configured pool rows.
  */
 export function SharedProviderPool({
@@ -49,22 +51,19 @@ export function SharedProviderPool({
 
   const [selectedId, setSelectedId] = useState<string>('');
   const [apiKey, setApiKey] = useState('');
-  const [baseUrl, setBaseUrl] = useState('');
-  const [defaultModel, setDefaultModel] = useState('');
-  const [timeoutSec, setTimeoutSec] = useState('120');
-  const [reasoningEffort, setReasoningEffort] = useState('none');
-  const [contextWindowOverride, setContextWindowOverride] = useState('');
   const [setAsDefault, setSetAsDefault] = useState(false);
   const [models, setModels] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
-  const [testVerdict, setTestVerdict] = useState<string | null>(null);
+  const [testVerdict, setTestVerdict] = useState<{
+    kind: 'testing' | 'connected' | 'failed';
+    message: string;
+    detail?: string;
+  } | null>(null);
   const [verifiedIds, setVerifiedIds] = useState<Record<string, boolean>>({});
   const [showUnconfigured, setShowUnconfigured] = useState(true);
-  const [customIdNote, setCustomIdNote] = useState(false);
   const globalSettings = useSettingsStore((state) => state.settings);
   const loadGlobalSettings = useSettingsStore((state) => state.load);
-  void customIdNote;
 
   const reportNotice = useCallback((text: string) => {
     setLocalNotice(text);
@@ -111,71 +110,57 @@ export function SharedProviderPool({
     }
   }, [controlledProviders, loadGlobalSettings, projectId]);
 
+  // Store only edits. A refreshed pool can change the saved defaults without
+  // replacing a field the author is typing into.
+  const activeId = active?.id;
+  const isDefault = active !== null && isGlobalDefault(active);
+  const saved = {
+    baseUrl: active?.base_url ?? '',
+    defaultModel: active?.default_model ?? '',
+    timeoutSec: String(active?.timeout_seconds ?? 120),
+    reasoningEffort: active?.reasoning_effort || (isDefault && globalSettings?.reasoningEffort) || 'none',
+    contextWindowOverride: active?.context_window && active.context_window > 0
+      ? String(active.context_window)
+      : isDefault && globalSettings?.contextWindowSource === 'manual' && globalSettings.contextWindow !== null
+        ? String(globalSettings.contextWindow)
+        : '',
+  };
+  const [edits, setEdits] = useState<Partial<typeof saved>>({});
+  const { baseUrl, defaultModel, timeoutSec, reasoningEffort, contextWindowOverride } = { ...saved, ...edits };
+  const edit = (field: keyof typeof saved, value: string) => {
+    setEdits((current) => {
+      const next = { ...current };
+      if (value === saved[field]) delete next[field];
+      else next[field] = value;
+      return next;
+    });
+  };
+
   useEffect(() => {
-    if (!active) return;
-    setSelectedId((cur) => cur || active.id);
-    setBaseUrl(active.base_url || '');
-    setDefaultModel(active.default_model || '');
-    setTimeoutSec(String(active.timeout_seconds ?? 120));
-    const isDefault = Boolean(active.is_global_default || active.is_project_default);
-    setReasoningEffort(
-      active.reasoning_effort
-      || (isDefault ? (globalSettings?.reasoningEffort || 'none') : 'none'),
-    );
-    setContextWindowOverride(
-      active.context_window && active.context_window > 0
-        ? String(active.context_window)
-        : isDefault && globalSettings?.contextWindowSource === 'manual' && globalSettings.contextWindow !== null
-          ? String(globalSettings.contextWindow)
-          : '',
-    );
-    setSetAsDefault(!providers.some((p) => Boolean(p.is_global_default || p.is_project_default)));
-    setCustomIdNote(false);
-  }, [
-    active?.id,
-    active?.base_url,
-    active?.default_model,
-    active?.timeout_seconds,
-    active?.reasoning_effort,
-    active?.context_window,
-    globalSettings?.reasoningEffort,
-    globalSettings?.contextWindow,
-    globalSettings?.contextWindowSource,
-  ]);
+    if (activeId) setSelectedId(activeId);
+    setEdits({});
+    setApiKey('');
+    setSetAsDefault(false);
+    setModels([]);
+    setTestVerdict(null);
+    setLocalNotice(null);
+  }, [activeId, projectId, discardToken]);
 
   const dirty = active !== null && (
     apiKey.trim() !== ''
-    || (baseUrl !== (active.base_url || ''))
-    || (defaultModel !== (active.default_model || ''))
-    || (timeoutSec !== String(active.timeout_seconds ?? 120))
+    || (allowSetGlobalDefault && !isDefault && hasGlobalDefault && setAsDefault)
+    || (Object.keys(edits) as (keyof typeof saved)[]).some((field) => edits[field] !== saved[field])
   );
 
   useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
 
-  useEffect(() => {
-    if (discardToken === undefined || !active) return;
-    setApiKey('');
-    setBaseUrl(active.base_url || '');
-    setDefaultModel(active.default_model || '');
-    setTimeoutSec(String(active.timeout_seconds ?? 120));
-    setTestVerdict(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [discardToken]);
-
-  const pickProvider = (item: ProviderPoolItem) => {
-    setSelectedId(item.id);
-    setApiKey('');
-    setBaseUrl(item.base_url || '');
-    setDefaultModel(item.default_model || '');
-    setTimeoutSec(String(item.timeout_seconds ?? 120));
-    setReasoningEffort(item.reasoning_effort || 'none');
-    setContextWindowOverride(item.context_window && item.context_window > 0 ? String(item.context_window) : '');
-    setSetAsDefault(!hasGlobalDefault);
-    setModels([]);
-    setTestVerdict(null);
-    setLocalNotice(null);
+  const finishProviderSave = (allChangesSaved: boolean) => {
+    setApiKey((current) => current === apiKey ? '' : current);
+    if (!allChangesSaved) return;
+    setEdits((current) => current === edits ? {} : current);
+    setSetAsDefault((current) => current === setAsDefault ? false : current);
   };
 
   const applyUpdated = (items: ProviderPoolItem[]) => {
@@ -201,7 +186,7 @@ export function SharedProviderPool({
     });
     if (res.kind !== 'ok') {
       setBusy(false);
-      reportNotice(`保存失败：${res.detail}`);
+      reportNotice(`保存失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     if (shouldPromoteDefault) {
@@ -215,25 +200,25 @@ export function SharedProviderPool({
         ...(validWindow !== undefined ? { contextWindow: validWindow } : contextWindowOverride.trim() === '' ? { contextWindow: null } : {}),
       });
       setBusy(false);
-      setApiKey('');
+      finishProviderSave(outcome === 'ok');
       applyUpdated(res.value.providers);
       if (outcome === 'ok') {
         if (!controlledProviders) void loadPool();
         reportNotice(
           !hasGlobalDefault
-            ? `已保存「${active.label}」并自动设为全局默认模型供应商。`
-            : `已保存「${active.label}」并设为全局默认模型供应商。`,
+            ? `已保存「${active.label}」并自动设为默认模型服务。`
+            : `已保存「${active.label}」并设为默认模型服务。`,
         );
       } else {
-        const detail = useSettingsStore.getState().notice || useSettingsStore.getState().detail || '未能更新全局默认。';
-        reportNotice(`已更新供应商配置，但设为全局默认失败：${detail}`);
+        const detail = useSettingsStore.getState().notice || useSettingsStore.getState().detail || '无法更改默认模型。';
+        reportNotice(`已保存服务设置，但设为默认失败：${authorErrorDetail(detail)}`);
       }
       return;
     }
     setBusy(false);
-    setApiKey('');
+    finishProviderSave(true);
     applyUpdated(res.value.providers);
-    reportNotice(`已更新「${active.label}」供应商配置。`);
+    reportNotice(`已更新「${active.label}」的设置。`);
   };
 
   const handleSetGlobalDefault = async () => {
@@ -252,10 +237,10 @@ export function SharedProviderPool({
       setApiKey('');
       notifySimulationsChanged();
       if (!controlledProviders) void loadPool();
-      reportNotice(`已将「${active.label}」设为全局默认模型供应商。`);
+      reportNotice(`已将「${active.label}」设为默认模型服务。`);
     } else {
-      const detail = useSettingsStore.getState().notice || useSettingsStore.getState().detail || '未能设为全局默认。';
-      reportNotice(detail);
+      const detail = useSettingsStore.getState().notice || useSettingsStore.getState().detail || '未能设为默认。';
+      reportNotice(authorErrorDetail(detail));
     }
   };
 
@@ -268,7 +253,7 @@ export function SharedProviderPool({
       applyUpdated(res.value.providers);
       reportNotice(active.disabled ? `已启用「${active.label}」。` : `已停用「${active.label}」。`);
     } else {
-      reportNotice(`操作失败：${res.detail}`);
+      reportNotice(`操作失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
@@ -281,7 +266,7 @@ export function SharedProviderPool({
       applyUpdated(res.value.providers);
       reportNotice(`已清除「${active.label}」的 API 密钥。`);
     } else {
-      reportNotice(`清除失败：${res.detail}`);
+      reportNotice(`清除失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
@@ -295,16 +280,16 @@ export function SharedProviderPool({
     setBusy(false);
     if (res.kind === 'ok') {
       setModels(res.value.models ?? []);
-      reportNotice(res.value.models?.length ? `已拉取 ${res.value.models.length} 个模型。` : (res.value.message || '未返回模型清单。'));
+      reportNotice(res.value.models?.length ? `已获取 ${res.value.models.length} 个模型。` : (res.value.message || '服务商未提供模型列表。'));
     } else {
-      reportNotice(`拉取模型失败：${res.detail}`);
+      reportNotice(`无法获取模型列表：${authorErrorDetail(res.detail)}`);
     }
   };
 
   const handleTest = async () => {
     if (!active) return;
     setBusy(true);
-    setTestVerdict('正在测试连接…');
+    setTestVerdict({ kind: 'testing', message: '正在测试连接…' });
     const res = await testProviderPoolEntry(projectId, active.id, {
       model: defaultModel.trim() || active.default_model,
       ...(baseUrl.trim() ? { base_url: baseUrl.trim() } : {}),
@@ -312,17 +297,19 @@ export function SharedProviderPool({
     });
     setBusy(false);
     if (res.kind !== 'ok') {
-      setTestVerdict(`测试失败：${res.detail}`);
+      setTestVerdict({ kind: 'failed', message: `测试失败：${authorErrorDetail(res.detail)}` });
       return;
     }
     if (res.value.status === 'succeeded') {
       setVerifiedIds((cur) => ({ ...cur, [active.id]: true }));
-      setTestVerdict(`连接正常：${res.value.provider}/${res.value.model}`);
+      setTestVerdict({ kind: 'connected', message: `连接正常：${res.value.provider}/${res.value.model}` });
     } else {
       const code = res.value.code || '';
       const label = code === 'provider_unavailable' ? TEST_LABEL.unreachable : '不可用';
-      const detail = res.value.message || code || '请检查密钥与地址';
-      setTestVerdict(code ? `${label}（${code}）：${detail}` : `${label}：${detail}`);
+      const message = code === 'provider_unavailable'
+        ? `${label}，请检查服务地址、模型名称和密钥。`
+        : `${label}：${authorErrorDetail(code || res.value.message)}`;
+      setTestVerdict({ kind: 'failed', message, detail: [code, res.value.message].filter(Boolean).join(' · ') });
     }
   };
 
@@ -333,9 +320,9 @@ export function SharedProviderPool({
     <div className="flex flex-col gap-4" data-testid="shared-provider-pool">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h2 className="text-title font-semibold text-ink">模型供应商</h2>
+          <h2 className="text-title font-semibold text-ink">模型服务</h2>
           <p className="mt-1 text-meta text-ink-3">
-            API Key 按供应商加密保存在全局凭据池中；各智能体可在{' '}
+            为写作和对话选择默认模型。密钥会加密保存在本机，各项目共用。也可以在{' '}
             {onOpenAgents ? (
               <button
                 type="button"
@@ -345,7 +332,7 @@ export function SharedProviderPool({
                 智能体 › AI 模型
               </button>
             ) : '「智能体 › AI 模型」'}
-            {' '}独立选择供应商与模型。
+            {' '}为每个智能体单独选择模型。
           </p>
         </div>
       </div>
@@ -356,7 +343,7 @@ export function SharedProviderPool({
           data-testid="no-global-default-banner"
           className="rounded-control border border-orange/30 bg-orange-tint px-3 py-2 text-meta text-orange"
         >
-          尚未指定全局默认模型，点击任意已配置供应商并「设为全局默认」。
+          还没有默认模型。选择已设置的服务，再点击「设为默认」。
         </p>
       ) : null}
 
@@ -367,7 +354,7 @@ export function SharedProviderPool({
       ) : null}
 
       {loading ? (
-        <p role="status" className="text-ui text-ink-3">正在读取供应商池…</p>
+        <p role="status" className="text-ui text-ink-3">正在读取模型服务…</p>
       ) : (
         <div className="rounded-card border border-line bg-surface p-4">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -375,7 +362,7 @@ export function SharedProviderPool({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => pickProvider(item)}
+                onClick={() => setSelectedId(item.id)}
                 className={cn(
                   'flex flex-col gap-1 rounded-control border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
                   active?.id === item.id ? 'border-accent-ring bg-accent-tint' : 'border-line bg-page hover:border-line-strong hover:bg-hover',
@@ -386,7 +373,7 @@ export function SharedProviderPool({
                   <span className="flex shrink-0 items-center gap-1">
                     {isGlobalDefault(item) ? (
                       <span className="rounded-chip bg-accent-tint px-1.5 text-meta font-medium text-accent-ink">
-                        全局默认
+                        默认
                       </span>
                     ) : null}
                     <span
@@ -417,7 +404,7 @@ export function SharedProviderPool({
           {unconfigured.length > 0 ? (
             <div className="mt-3 border-t border-line-soft pt-3">
               <Button size="sm" variant="secondary" onClick={() => setShowUnconfigured((v) => !v)}>
-                {showUnconfigured ? '收起未配置供应商' : `配置更多供应商（${unconfigured.length} 家）`}
+                {showUnconfigured ? '收起其他服务' : `添加模型服务（${unconfigured.length} 个）`}
               </Button>
               {showUnconfigured ? (
                 <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -425,7 +412,7 @@ export function SharedProviderPool({
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => pickProvider(item)}
+                      onClick={() => setSelectedId(item.id)}
                       className={cn(
                         'flex flex-col rounded-control border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
                         active?.id === item.id ? 'border-accent-ring bg-accent-tint' : 'border-line bg-page hover:border-line-strong hover:bg-hover',
@@ -447,10 +434,10 @@ export function SharedProviderPool({
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-ui font-semibold text-ink">
-                编辑供应商：{active.label}
+                编辑服务：{active.label}
                 {isGlobalDefault(active) ? (
                   <span className="ml-2 rounded-chip bg-accent-tint px-1.5 text-meta font-medium text-accent-ink">
-                    全局默认
+                    默认
                   </span>
                 ) : null}
               </h3>
@@ -459,11 +446,11 @@ export function SharedProviderPool({
             <div className="flex flex-wrap items-center gap-2">
               {allowSetGlobalDefault && !isGlobalDefault(active) && !active.disabled ? (
                 <Button size="sm" variant="secondary" disabled={busy} onClick={() => void handleSetGlobalDefault()}>
-                  设为全局默认
+                  设为默认
                 </Button>
               ) : null}
               <Button size="xs" variant="quiet" disabled={busy} onClick={() => void handleToggleDisabled()}>
-                {active.disabled ? '启用该供应商' : '停用该供应商'}
+                {active.disabled ? '启用此服务' : '停用此服务'}
               </Button>
               {active.has_api_key ? (
                 <Button size="xs" variant="quiet" className="text-red" disabled={busy} onClick={() => void handleClearKey()}>
@@ -480,7 +467,7 @@ export function SharedProviderPool({
               </span>
               <input
                 type="password"
-                aria-label="供应商 API 密钥"
+                aria-label="模型服务 API 密钥"
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder={active.has_api_key ? '输入新密钥以替换' : '输入 API Key'}
@@ -490,9 +477,9 @@ export function SharedProviderPool({
             <label className="flex flex-col gap-1">
               <span className="text-meta font-medium text-ink-2">服务地址（Base URL）</span>
               <input
-                aria-label="供应商 Base URL"
+                aria-label="模型服务地址（Base URL）"
                 value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
+                onChange={(e) => edit('baseUrl', e.target.value)}
                 className="h-9 rounded-control border border-line-strong bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
               />
             </label>
@@ -500,28 +487,28 @@ export function SharedProviderPool({
               <span className="text-meta font-medium text-ink-2">默认模型</span>
               <div className="flex gap-1">
                 <input
-                  aria-label="供应商默认模型"
+                  aria-label="服务默认模型"
                   list={`pool-models-${active.id}`}
                   value={defaultModel}
-                  onChange={(e) => setDefaultModel(e.target.value)}
+                  onChange={(e) => edit('defaultModel', e.target.value)}
                   className="h-9 min-w-0 flex-1 rounded-control border border-line-strong bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 />
                 <datalist id={`pool-models-${active.id}`}>
                   {models.map((m) => <option key={m} value={m} />)}
                 </datalist>
-                <Button size="sm" variant="quiet" disabled={busy} onClick={() => void handleLoadModels()} aria-label="拉取模型清单">
+                <Button size="sm" variant="quiet" disabled={busy} onClick={() => void handleLoadModels()} aria-label="获取模型列表">
                   <Refresh className="size-4" aria-hidden />
                 </Button>
               </div>
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-meta font-medium text-ink-2">默认超时（秒）</span>
+              <span className="text-meta font-medium text-ink-2">最长等待时间（秒）</span>
               <input
                 type="number"
                 min={5}
                 max={300}
                 value={timeoutSec}
-                onChange={(e) => setTimeoutSec(e.target.value)}
+                onChange={(e) => edit('timeoutSec', e.target.value)}
                 className="h-9 rounded-control border border-line-strong bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
               />
             </label>
@@ -530,26 +517,26 @@ export function SharedProviderPool({
               <select
                 aria-label="推理强度"
                 value={reasoningEffort}
-                onChange={(e) => setReasoningEffort(e.target.value)}
+                onChange={(e) => edit('reasoningEffort', e.target.value)}
                 className="h-9 rounded-control border border-line-strong bg-field px-3 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
-                <option value="none">关闭 / 默认（none）</option>
-                <option value="low">低（low）</option>
-                <option value="medium">中（medium）</option>
-                <option value="high">高（high）</option>
-                <option value="xhigh">极高（xhigh）</option>
-                <option value="max">最大（max）</option>
+                <option value="none">关闭或使用默认值</option>
+                <option value="low">低</option>
+                <option value="medium">中</option>
+                <option value="high">高</option>
+                <option value="xhigh">极高</option>
+                <option value="max">最大</option>
               </select>
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-meta font-medium text-ink-2">上下文长度覆盖（可选，Tokens）</span>
+              <span className="text-meta font-medium text-ink-2">上下文长度上限（可选，单位为 token）</span>
               <input
                 type="number"
-                aria-label="上下文长度覆盖"
+                aria-label="上下文长度上限"
                 min={1024}
                 step={1024}
                 value={contextWindowOverride}
-                onChange={(e) => setContextWindowOverride(e.target.value)}
+                onChange={(e) => edit('contextWindowOverride', e.target.value)}
                 placeholder="留空则使用模型默认"
                 className="h-9 rounded-control border border-line-strong bg-field px-3 font-mono text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
               />
@@ -563,37 +550,38 @@ export function SharedProviderPool({
                   onChange={(e) => setSetAsDefault(e.target.checked)}
                 />
                 <span>
-                  同时设为全局默认模型
-                  {!hasGlobalDefault ? '（当前尚无全局默认，保存时将自动设为默认）' : '（对写作与对话默认生效）'}
+                  同时设为默认模型
+                  {!hasGlobalDefault ? '（还没有默认模型，保存后自动设为默认）' : '（用于写作与对话）'}
                 </span>
               </label>
             ) : null}
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-3">
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
               <Button size="sm" variant="secondary" disabled={busy} onClick={() => void handleTest()}>
                 测试连接
               </Button>
               {testVerdict ? (
-                <span
+                <div
                   role="status"
                   data-testid="connection-verdict"
                   className={cn(
-                    'rounded-chip px-2 py-1 text-meta font-medium',
-                    testVerdict.startsWith('连接正常')
+                    'min-w-0 break-words rounded-chip px-2 py-1 text-meta font-medium',
+                    testVerdict.kind === 'connected'
                       ? 'bg-green-tint text-green'
-                      : testVerdict.startsWith('正在测试')
+                      : testVerdict.kind === 'testing'
                         ? 'bg-inset text-ink-2'
                         : 'bg-orange-tint text-orange',
                   )}
                 >
-                  {testVerdict}
-                </span>
+                  {testVerdict.message}
+                  {testVerdict.detail ? <SettingsDetails title="查看连接详情">{testVerdict.detail}</SettingsDetails> : null}
+                </div>
               ) : null}
             </div>
             <Button size="sm" variant="accent" disabled={busy} onClick={() => void handleSave()}>
-              {busy ? '保存中…' : '保存供应商配置'}
+              {busy ? '保存中…' : '保存设置'}
             </Button>
           </div>
         </div>

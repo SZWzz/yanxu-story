@@ -1037,3 +1037,42 @@ def test_semantic_none_trace_records_weak_profile_removed_by_merge():
     )
 
     assert trace["semantic_decision"]["replaced_weak_profile_ids"] == ["materials_read"]
+
+
+def test_chapter_apply_exposes_continuity_handoff_tools_without_widening_read_or_generate():
+    apply_decision = _route("把刚才的版本写入第三章")
+    assert "chapter_apply" in apply_decision.profile_ids
+    assert {
+        "write_chapter",
+        "read_blueprint",
+        "read_chapter_settlement",
+        "run_chapter_settlement",
+        "propose_canon_from_settlement",
+    } <= set(apply_decision.tool_names)
+
+    generate_decision = _route("续写第三章")
+    assert "chapter_generate" in generate_decision.profile_ids
+    assert "write_chapter" not in generate_decision.tool_names
+
+    blueprint_read = _route("看看这一章的蓝图。")
+    assert blueprint_read.phase == "read"
+    assert "read_blueprint" in blueprint_read.tool_names
+    assert "write_chapter" not in blueprint_read.tool_names
+    assert "run_chapter_settlement" not in blueprint_read.tool_names
+    assert "propose_canon_from_settlement" not in blueprint_read.tool_names
+
+
+def test_settlement_and_blind_reader_prompts_route_directly_on_first_turn():
+    settle_decision = _route("帮我结算目前所有章节章并核对正典")
+    assert {
+        "list_story_chapters",
+        "read_chapter_settlement",
+        "run_chapter_settlement",
+        "propose_canon_from_settlement",
+    } <= set(settle_decision.tool_names)
+
+    blind_decision = _route("对第5章做一次盲读审稿和接缝检查")
+    assert {
+        "run_blind_reader_review",
+        "run_chapter_seam_review",
+    } <= set(blind_decision.tool_names)

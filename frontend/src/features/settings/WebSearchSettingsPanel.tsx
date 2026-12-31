@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
@@ -25,7 +26,7 @@ const API_KEY_PROVIDERS: WebSearchApiKeyProvider[] = ['tavily', 'exa', 'brave'];
 function outcomeMessage(result: { kind: string; detail?: string; message?: string }): string {
   if (result.kind === 'unauthorized') return '需要登录后才能保存。';
   if (result.kind === 'refused') return result.message || '设置没有保存。';
-  return result.detail || '网页搜索设置暂时无法读取。';
+  return result.detail ? authorErrorDetail(result.detail) : '网页搜索设置暂时无法读取。';
 }
 
 export function WebSearchSettingsPanel({
@@ -87,11 +88,11 @@ export function WebSearchSettingsPanel({
 
   const autoChain = settings ? (() => {
     const entries = [
-      { id: 'tavily', label: 'Tavily', status: settings.apiKeys.tavily.environment ? '环境变量' : settings.apiKeys.tavily.saved ? '本机已存' : '未配置', ready: settings.apiKeys.tavily.environment || settings.apiKeys.tavily.saved },
-      { id: 'exa', label: 'Exa', status: settings.apiKeys.exa.environment ? '环境变量' : settings.apiKeys.exa.saved ? '本机已存' : '未配置', ready: settings.apiKeys.exa.environment || settings.apiKeys.exa.saved },
-      { id: 'brave', label: 'Brave', status: settings.apiKeys.brave.environment ? '环境变量' : settings.apiKeys.brave.saved ? '本机已存' : '未配置', ready: settings.apiKeys.brave.environment || settings.apiKeys.brave.saved },
-      { id: 'searxng', label: 'SearXNG', status: settings.searxngUrlFromEnvironment ? '环境变量' : settings.searxngBaseUrl.trim() ? '本机已存' : '未配置', ready: settings.searxngUrlFromEnvironment || settings.searxngBaseUrl.trim().length > 0 },
-      { id: 'duckduckgo', label: 'DuckDuckGo 兜底', status: '免密钥可用', ready: true },
+      { id: 'tavily', label: 'Tavily', status: settings.apiKeys.tavily.environment ? '系统设置' : settings.apiKeys.tavily.saved ? '本机已存' : '未配置', ready: settings.apiKeys.tavily.environment || settings.apiKeys.tavily.saved },
+      { id: 'exa', label: 'Exa', status: settings.apiKeys.exa.environment ? '系统设置' : settings.apiKeys.exa.saved ? '本机已存' : '未配置', ready: settings.apiKeys.exa.environment || settings.apiKeys.exa.saved },
+      { id: 'brave', label: 'Brave', status: settings.apiKeys.brave.environment ? '系统设置' : settings.apiKeys.brave.saved ? '本机已存' : '未配置', ready: settings.apiKeys.brave.environment || settings.apiKeys.brave.saved },
+      { id: 'searxng', label: 'SearXNG', status: settings.searxngUrlFromEnvironment ? '系统设置' : settings.searxngBaseUrl.trim() ? '本机已存' : '未配置', ready: settings.searxngUrlFromEnvironment || settings.searxngBaseUrl.trim().length > 0 },
+      { id: 'duckduckgo', label: 'DuckDuckGo（备用）', status: '免密钥可用', ready: true },
     ];
     const hitId = entries.find((item) => item.ready)?.id ?? 'duckduckgo';
     return entries.map((item) => ({ ...item, active: item.id === hitId }));
@@ -127,7 +128,7 @@ export function WebSearchSettingsPanel({
     >
       <h2 className="text-title font-semibold">网页搜索</h2>
       <p className="mt-1 max-w-2xl text-ui text-ink-2">
-        密钥加密保存在本机；服务器环境变量优先。
+        密钥会加密保存在本机。如果系统已指定搜索服务或密钥，将优先使用系统设置。
       </p>
 
       {notice ? (
@@ -143,7 +144,7 @@ export function WebSearchSettingsPanel({
           options={PROVIDER_OPTIONS}
           disabled={loading || saving}
           description={settings?.providerFromEnvironment ? (
-            <span className="text-orange">环境变量正在指定搜索服务，会覆盖这里的选择。</span>
+            <span className="text-orange">系统已指定搜索服务，这里的选择暂不生效。</span>
           ) : provider === 'auto' ? (
             '按 Tavily、Exa、Brave、SearXNG 顺序自动选用第一个已配置的服务。'
           ) : provider === 'duckduckgo' ? (
@@ -166,11 +167,11 @@ export function WebSearchSettingsPanel({
             placeholder={selectedKeyStatus?.saved ? '已安全保存；输入新密钥可替换' : '粘贴 API 密钥'}
             disabled={loading || saving || selectedKeyStatus?.environment === true}
             description={selectedKeyStatus?.environment ? (
-              <span className="text-orange">此服务的密钥由服务器环境变量提供，环境变量优先。</span>
+              <span className="text-orange">当前使用系统提供的密钥，这里填写的密钥暂不生效。</span>
             ) : selectedKeyStatus?.saved ? (
-              '已加密保存在本机，不会回显。'
+              '密钥已加密保存在本机，不再显示。'
             ) : (
-              '保存在本机的凭据库中。'
+              '密钥会加密保存在本机。'
             )}
             onChange={setApiKey}
           />
@@ -182,9 +183,9 @@ export function WebSearchSettingsPanel({
             placeholder="https://search.example.com"
             disabled={loading || saving || settings?.searxngUrlFromEnvironment === true}
             description={settings?.searxngUrlFromEnvironment ? (
-              <span className="text-orange">地址由服务器环境变量提供，环境变量优先。</span>
+              <span className="text-orange">当前使用系统指定的地址，这里填写的地址暂不生效。</span>
             ) : (
-              '远程实例需使用 HTTPS；本机地址可使用 HTTP。'
+              '远程服务需使用 HTTPS。本机地址可使用 HTTP。'
             )}
             onChange={setSearxngBaseUrl}
           />
@@ -212,7 +213,7 @@ export function WebSearchSettingsPanel({
                   <span className={item.active ? 'text-accent-ink' : item.ready ? 'text-green' : 'text-ink-3'}>
                     {item.status}
                   </span>
-                  {item.active ? <span className="rounded-chip bg-surface px-1 text-meta text-accent-ink">当前实际命中</span> : null}
+                  {item.active ? <span className="rounded-chip bg-surface px-1 text-meta text-accent-ink">当前使用</span> : null}
                 </span>
               </li>
             ))}

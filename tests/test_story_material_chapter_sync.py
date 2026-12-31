@@ -87,6 +87,33 @@ def _setup(tmp_path, *, body: str = "示例人物在渡口受伤，随后与船�
     return store, notes_root, chapter, person, before, after, workflows, run, request
 
 
+def test_full_audit_uses_the_names_in_the_material_library(tmp_path):
+    *_, workflows, _run, _request = _setup(tmp_path)
+    inventory = workflows.create("full_audit")
+    item = next(
+        item for batch in inventory["batches"] if batch["item_count"]
+        for item in workflows.get_batch(inventory["id"], batch["id"])["items"]
+        if item["record_type"] == "entities"
+    )
+    assert item["label"] == "人物 · 示例人物"
+    assert inventory["title"] == "核对全书资料"
+    categories = {batch["category"] for batch in inventory["batches"]}
+    assert {"资料条目与扩展属性", "资料档案", "资料图片", "信息揭晓时间"} <= categories
+
+
+def test_author_can_tell_what_will_be_checked_and_when_changes_take_effect(tmp_path):
+    *_, workflows, run, _request = _setup(tmp_path)
+    assert run["title"] == "章节资料同步 · 渡口"
+    stage = workflows.get_batch(run["id"], "b4")
+    assert stage["label"] == "暂存修改建议，等待确认"
+    assert "采用后" in stage["instructions"] and "单独" in stage["instructions"]
+    verify = workflows.get_batch(run["id"], "b5")
+    assert verify["label"] == "核对保存结果"
+    assert "尚未处理" in verify["instructions"]
+    for batch in (stage, verify):
+        assert not any(term in batch["instructions"] for term in ("回读", "Story Commit", "写入", "正典"))
+
+
 def test_chapter_sync_stages_one_bound_candidate_and_preserves_explicit_positions(tmp_path):
     store, notes_root, chapter, person, before, after, workflows, run, request = _setup(tmp_path)
 
@@ -98,6 +125,7 @@ def test_chapter_sync_stages_one_bound_candidate_and_preserves_explicit_position
     )
 
     assert staged["proposal_id"] == replayed["proposal_id"]
+    assert workflows.get_batch(run["id"], "b4")["note"] == "已暂存 1 项修改建议，请决定是否采用。"
     proposal = store.get_proposal(staged["proposal_id"])
     assert proposal["status"] == "pending"
     assert proposal["payload"]["chapter_source"] == {
@@ -179,6 +207,7 @@ def test_chapter_sync_cannot_complete_stage_or_verify_before_commit_and_readback
             status="completed", note="候选已生成",
         )
     assert exc.value.code == "workflow_candidate_uncommitted"
+    assert "确认本章无变化" in exc.value.message
 
     current = workflows.get(run["id"])
     workflows.update_batch(
@@ -317,6 +346,7 @@ def test_repeated_workflow_reuses_an_already_committed_candidate(tmp_path):
 
     assert replayed["proposal_id"] == staged["proposal_id"]
     assert workflows.get_batch(repeated["id"], "b4")["status"] == "completed"
+    assert workflows.get_batch(repeated["id"], "b4")["note"] == "这份建议已采用，已核对修改记录。"
     assert workflows.get_batch(repeated["id"], "b4")["candidate_proposal_ids"] == [staged["proposal_id"]]
 
 
@@ -386,5 +416,21 @@ def test_http_staging_attaches_candidate_to_the_chapter_sync_batch(tmp_path, mon
     ))
 
     proposal = store.get_proposal(result["proposal_id"])
+    assert result["message"] == "已暂存本章的修改建议。请先审阅，采用后才会更新设定。"
     assert proposal["payload"]["scope"]["session_id"] == "http:chapter-sync-http"
     assert workflows.get_batch(run["id"], "b4")["candidate_proposal_ids"] == [result["proposal_id"]]
+
+    ReviewService(store, notes_root=notes_root).commit_agent_proposal(
+        proposal_id=result["proposal_id"], message="采用本章修改建议", author="author"
+    )
+    replayed = _finish_route(story_records.stage_story_changeset(
+        {
+            "actions": request["actions"],
+            "workflow_run_id": run["id"],
+            "workflow_batch_id": "b4",
+        },
+        project_id="alpha",
+        idempotency_key="chapter-sync-http",
+    ))
+    assert replayed["status"] == "committed"
+    assert replayed["message"] == "这份建议已采用，已核对修改记录。"

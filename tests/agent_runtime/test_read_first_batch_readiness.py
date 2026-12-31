@@ -10,6 +10,7 @@ import pytest
 from backend.agent_core.messages import create_initial_system_message, to_tool_declaration
 from backend.agent_core.types import Model, UserMessage
 from backend.agent_harness import instructions_for
+from backend.agent_runtime.provider import OpenAICompatStreamFn
 from backend.agent_runtime.runner import CoreHarness
 from backend.agent_store import AgentStore
 from backend.agent_tool_contracts import AgentToolContext
@@ -94,7 +95,7 @@ def test_character_relation_variants_fit_the_minimal_read_chain(read_harness, pr
 
 def test_small_window_prioritizes_required_read_chain_over_optional_delegation(read_harness):
     _store, harness, context, _registry = read_harness
-    harness.model = replace(harness.model, context_window=12_000)
+    harness.model = replace(harness.model, context_window=7_500)
 
     exposed, tools, manifest = asyncio.run(
         harness._prepare_exposure(context, "帮我查下第三章人物关系")
@@ -104,30 +105,40 @@ def test_small_window_prioritizes_required_read_chain_over_optional_delegation(r
     assert {"read_chapter", "list_story_relationships", "get_story_relationship"} <= names
     assert "delegate_readonly_analysis" not in names
     assert manifest.discovery_calls == 0
-    # 3_574 (was 3_525 before GetStoryRulesArgs.modules and agent.delegation.staged
-    # in ToolCapabilityId, tightened to fit the small window; originally 3_592);
-    # the 3600 ceiling is unchanged and still enforced.
-    assert manifest.schema_estimated_tokens == 3_574
+    assert "agent.delegation" in manifest.unavailable_capability_ids
     assert manifest.schema_estimated_tokens <= exposed.context_snapshot[
         "_tool_routing_capacity"
-    ]["max_schema_estimated_tokens"] == 3_600
+    ]["max_schema_estimated_tokens"] == 2_250
     assert set(manifest.selected_tool_names) == names
 
-    system_message = create_initial_system_message(
+@pytest.mark.parametrize("protocol", ["openai-chat-completions", "openai-responses", "anthropic-messages"])
+@pytest.mark.parametrize(("window", "prompt", "tool", "fits"), [
+    (7_500, "帮我查下第三章人物关系" + "很长的补充说明" * 300, "read_chapter", False),
+    (7_500, "帮我查下第三章人物关系", "list_story_relationships", True),
+    (8_192, "读取第三章", "read_chapter", True),
+    (12_000, "帮我查下第三章人物关系", "list_story_relationships", True),
+    (16_384, "补充人物设定", "write_entity_change", True),
+], ids=["oversized", "relations", "chapter", "regular", "character"])
+def test_declaration_fit_does_not_override_full_payload_budget(read_harness, protocol, window, prompt, tool, fits):
+    _store, harness, context, _registry = read_harness
+    harness.stream_fn = OpenAICompatStreamFn(base_url="http://127.0.0.1:1", endpoint_kind=protocol)
+    harness.model = replace(harness.model, context_window=window)
+    exposed, tools, manifest = asyncio.run(harness._prepare_exposure(context, prompt))
+    assert manifest.schema_estimated_tokens <= int(window * 0.3)
+    assert tool in manifest.selected_tool_names
+    if window <= 8_192:
+        assert "tool_search" in instructions_for(exposed)
+    system = create_initial_system_message(
         instructions_for(exposed), [to_tool_declaration(tool) for tool in tools]
     )
-    report = harness._inspect_payload(
-        harness.model,
-        [system_message, UserMessage(content="帮我查下第三章人物关系")],
-        {"reasoning": None},
-    )
-    assert report["fit"] is True
-    assert report["estimated_total"] <= harness.model.context_window
+    report = harness._inspect_payload(harness.model, [system, UserMessage(content=prompt)], {})
+    assert report["fit"] is fits
+    assert (report["estimated_total"] <= window) is fits
 
 
 def test_too_small_window_reports_capacity_limit_without_faking_relationship_readiness(read_harness):
     _store, harness, context, _registry = read_harness
-    harness.model = replace(harness.model, context_window=10_000)
+    harness.model = replace(harness.model, context_window=5_000)
 
     exposed, tools, manifest = asyncio.run(
         harness._prepare_exposure(context, "帮我查下第三章人物关系")
@@ -162,3 +173,51 @@ def test_timeline_and_foreshadowing_requests_hit_their_read_schemas(
     assert expected_read_tools <= names
     assert not ({"write_chapter", "write_entity_change", "write_relationship_change"} & names)
 
+
+
+@pytest.mark.parametrize(
+    "window, required, delay_delegation",
+    [
+        (7_500, ("chapter.read", "materials.read.relationships"), True),
+        (7_500, ("chapter.read", "materials.read.relationships", "agent.delegation"), False),
+        (7_500, ("chapter.read",), False),
+        (16_384, ("chapter.read", "materials.read.relationships"), False),
+    ],
+)
+def test_combined_read_chain_keeps_headroom_independent_of_tool_wording(
+    read_harness, window, required, delay_delegation
+):
+    from backend.agent_tool_routing import ROUTING_CAPABILITIES
+
+    _store, harness, _context, registry = read_harness
+    harness.model = replace(harness.model, context_window=window)
+    group = next(item for item in ROUTING_CAPABILITIES if item.id == "agent.delegation")
+    delegates = set(group.tool_names)
+    selected = {"request_tool_capabilities", "read_chapter", "list_story_relationships", *delegates}
+    before = selected.copy()
+    definitions = [replace(item, description="x") for item in registry.definitions() if item.name in selected]
+    kept, dropped = harness._fit_declarations_to_window(
+        selected, definitions, preferred_capability_ids=required,
+    )
+    assert selected == before
+    assert kept == (before - delegates if delay_delegation else before)
+    assert dropped == ({"agent.delegation"} if delay_delegation else set())
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_full_catalog_keeps_authorized_external_tools_at_the_manifest_limit(read_harness, mode):
+    from backend.agent_runtime.tool_exposure_controller import ToolExposureController
+
+    _store, harness, _context, registry = read_harness
+    model = replace(harness.model, context_window=1_000_000)
+    controller = ToolExposureController(registry=registry, routing_mode=mode, model_provider=lambda: model)
+    base = registry.get("read_chapter")
+    # Fill the persisted name limit, independently of the built-in catalog size.
+    local = [replace(base, name=f"local_{i:03}") for i in range(128)]
+    granted = replace(base, name="mcp.demo.echo", category="mcp.external", binding_metadata={"server": "demo"})
+    excluded = replace(granted, name="mcp.other.echo")
+    selected = {item.name for item in [*local, granted]}
+    kept, _ = controller.fit_declarations_to_window(selected, [*local, granted, excluded])
+    assert len(kept) == 128
+    assert kept <= selected
+    assert granted.name in kept

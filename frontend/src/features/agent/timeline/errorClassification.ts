@@ -1,3 +1,5 @@
+import { authorErrorDetail } from '../../../lib/authorLabels';
+
 export type TurnFailureKind =
   | 'context_overflow'
   | 'rate_limited'
@@ -30,11 +32,20 @@ export function isProviderConfigFailure(code: string | null | undefined): boolea
 export function formatTurnFailureMessage(code: string | null | undefined, message: string | null | undefined): string {
   const kind = classifyTurnFailure(code);
   const raw = String(message ?? '');
-  if (kind === 'context_overflow') return '本轮对话上下文已超出模型上限，请压缩上下文后重试。';
+  if (kind === 'context_overflow') return '对话和参考资料超出了模型一次能读的长度，请先整理对话再重试。';
   if (kind === 'rate_limited') return '模型服务繁忙，请稍后重试。';
   if (kind === 'timeout') return '模型服务超时，请稍后重试。';
-  if (kind === 'provider_config' && (raw.includes('provider=') || raw.includes('诊断：'))) {
+  if (kind === 'conflict') return '任务记录有变化，无法安全继续。请核对已完成的修改，再发一条新消息。';
+  if (code === 'provider_invalid_output') {
+    const reason = raw.replace(/（诊断：[^）]*）\s*$/, '').trim();
+    return authorErrorDetail(reason || code);
+  }
+  const hasDiagnostic = raw.includes('provider=') || raw.includes('诊断：');
+  if (code === 'agent_failed' && hasDiagnostic) {
+    return '助手未能完成任务，暂时没有可确认的回答。';
+  }
+  if (kind === 'provider_config' && hasDiagnostic) {
     return '模型服务暂不可用，请检查模型连接后重试。';
   }
-  return raw;
+  return raw ? authorErrorDetail(raw) : '';
 }

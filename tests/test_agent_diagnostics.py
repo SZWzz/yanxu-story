@@ -6,9 +6,7 @@ from datetime import datetime, timedelta, timezone
 import json
 
 import pytest
-from fastapi.testclient import TestClient
 
-from backend import main
 from backend.agent_contracts import public_event, public_turn
 from backend.agent_core.types import ToolSpec
 from backend.agent_diagnostics import AgentDiagnosticsService
@@ -17,21 +15,6 @@ from backend.agent_store import AgentStore
 from backend.agent_tool_routing import route_agent_tools
 from backend.agent_tools import build_story_tool_registry
 from backend.story_state import StoryStateStore
-
-
-@pytest.fixture()
-def api_client(monkeypatch, tmp_path):
-    from backend.project_context import ProjectContextRegistry
-
-    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
-    monkeypatch.setitem(main.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
-    monkeypatch.setattr(
-        main,
-        "_project_contexts",
-        ProjectContextRegistry(default_project_id=main._story_project_id),
-    )
-    with TestClient(main.app) as test_client:
-        yield test_client
 
 
 def _create_api_project(client, project_id: str) -> None:

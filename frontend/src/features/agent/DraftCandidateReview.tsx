@@ -19,7 +19,10 @@ import {
   normalizeRecoveryRecord,
 } from '../../domain/recovery';
 import { documentWriteBlockers } from '../../domain/documentWriteBlockers';
-import { invalidateChapterRead } from '../../state/chapterReadVersions';
+import { ChapterNext } from '../chapters/ChapterNext';
+import { chapterWritten } from '../../state/chapterWrite';
+import { useChapterReadVersions } from '../../state/chapterReadVersions';
+import { notifyChapterWorkflow } from '../../state/chapterWorkflowChanges';
 import {
   candidateDraftDirty,
   candidateIdentityKey,
@@ -52,7 +55,7 @@ const REVIEW_REQUEST_MAX_BYTES = 512 * 1024;
 
 function failureMessage(result: { kind: string; detail?: string; message?: string }): string {
   return result.kind === 'refused'
-    ? result.message ?? '服务端拒绝了这次操作。'
+    ? result.message ?? '暂时不能这样修改，请刷新候选稿后再试。'
     : result.detail ?? '无法完成这次操作。';
 }
 
@@ -91,12 +94,16 @@ export function DraftCandidateReview({
   projectId,
   chapterId,
   candidateId,
+  expectedRunId,
   onClose,
+  onApplied,
 }: {
   projectId: string;
   chapterId: string;
   candidateId: string;
+  expectedRunId?: string;
   onClose?: () => void;
+  onApplied?: (candidateId: string) => void;
 }) {
   const [load, setLoad] = useState<LoadState>({ state: 'loading' });
   const [saving, setSaving] = useState(false);
@@ -111,6 +118,8 @@ export function DraftCandidateReview({
   const loadEpoch = useRef(0);
   const identity = useMemo(() => ({ projectId, chapterId, candidateId }), [projectId, chapterId, candidateId]);
   const identityKey = candidateIdentityKey(identity);
+  const chapterVersion = useChapterReadVersions(state => state.epochFor(identity));
+  const lastVersion = useRef(chapterVersion);
   const draft = useCandidateReviewDrafts((state) => state.drafts[identityKey] ?? null);
   const receiveDraft = useCandidateReviewDrafts((state) => state.receive);
   const editDraft = useCandidateReviewDrafts((state) => state.edit);
@@ -118,11 +127,16 @@ export function DraftCandidateReview({
   const settleDraft = useCandidateReviewDrafts((state) => state.settle);
   const restoreDraft = useCandidateReviewDrafts((state) => state.restore);
 
-  const reload = useCallback(async () => {
+  const belongs = useCallback((candidate: DraftCandidateView) =>
+    candidate.id === candidateId && (!candidate.project_id || candidate.project_id === projectId)
+    && (candidate.chapter_id === chapterId || (!candidate.chapter_id && expectedRunId === undefined && !onApplied))
+    && (expectedRunId === undefined || candidate.narrative_run_id === expectedRunId),
+  [candidateId, chapterId, expectedRunId, onApplied, projectId]);
+
+  const reload = useCallback(async (recheckWrite = false) => {
     const epoch = ++loadEpoch.current;
     setLoad({ state: 'loading' });
     setMessage(null);
-    setUnknownApply(false);
     try {
       const [candidateResult, chapterResult] = await Promise.all([
         fetchDraftCandidate(projectId, candidateId),
@@ -139,6 +153,10 @@ export function DraftCandidateReview({
       }
       const candidate = candidateResult.candidate;
       const chapter = chapterResult.chapter;
+      if (chapter.id !== chapterId || chapter.project_id !== projectId || !belongs(candidate)) {
+        setLoad({ state: 'failed', message: '候选稿与本章记录不符，请刷新成果列表。' });
+        return;
+      }
       const diff = paragraphDiff(chapter.content, candidate.content);
       const nextAccepted = acceptedIdsForSavedCandidate(candidate, diff);
       const nextContent = initialPendingContent(candidate, diff);
@@ -155,10 +173,14 @@ export function DraftCandidateReview({
       setLoad({ state: 'ready', value: { candidate, chapter, diff } });
       setRemoteChanged(decision === 'compare-remote');
       setPage(0);
+      if (recheckWrite && candidate.status === 'applied') {
+        chapterWritten(projectId, chapterId, chapter.note_path);
+        setMessage('已重新读取候选并确认修订已写入章节。');
+      }
     } catch {
       if (loadEpoch.current === epoch) setLoad({ state: 'failed', message: '读取候选或章节时发生意外错误。' });
     }
-  }, [candidateId, chapterId, identity, projectId, receiveDraft]);
+  }, [belongs, candidateId, chapterId, identity, projectId, receiveDraft]);
 
   useEffect(() => {
     void reload();
@@ -171,10 +193,20 @@ export function DraftCandidateReview({
   const manualEdit = draft?.manualEdit ?? false;
   const previewHash = draft?.previewHash ?? null;
   const undoDepth = draft?.undo.length ?? 0;
-  const stale = ready ? ready.candidate.status === 'staged' && !isFresh(ready) : true;
-  const resolved = Boolean(ready && ready.candidate.status !== 'staged');
+  const stale = ready ? ready.candidate.status === 'stale' || (ready.candidate.status === 'staged' && !isFresh(ready)) : true;
+  const resolved = ready?.candidate.status === 'applied' || ready?.candidate.status === 'rejected';
   const dirty = draft ? candidateDraftDirty(draft) : false;
   const recoveryKey = candidateRecoveryDocumentId(chapterId, candidateId);
+
+  useEffect(() => {
+    if (ready?.candidate.status === 'applied') onApplied?.(candidateId);
+  }, [ready?.candidate.status, candidateId, onApplied]);
+
+  useEffect(() => {
+    if (lastVersion.current === chapterVersion || saving || applying || rejecting) return;
+    lastVersion.current = chapterVersion;
+    if (!resolved) void reload();
+  }, [chapterVersion, reload, resolved, saving, applying, rejecting]);
 
   // 整页刷新后把上次未保存的工作副本放回 owner。基础 hash 不同就不假装能安全
   // 恢复：仍然保留本地文字，但让作者比较后再决定（不静默 rebase）。
@@ -185,7 +217,8 @@ export function DraftCandidateReview({
     void recoveryStore
       .load(projectId, recoveryKey)
       .then((row) => {
-        if (!active) return;
+        const currentDraft = useCandidateReviewDrafts.getState().read(identity);
+        if (!active || (currentDraft && candidateDraftDirty(currentDraft))) return;
         const local = normalizeRecoveryRecord(row);
         if (!local || local.kind !== 'candidate') return;
         const decision = draftRecoveryDecision(local, {
@@ -195,8 +228,8 @@ export function DraftCandidateReview({
         if (decision.kind === 'none' || decision.kind === 'discard') return;
         restoreDraft(identity, local.draft);
         setMessage(decision.kind === 'restore'
-          ? '已恢复你上次未保存的候选工作副本。'
-          : '本地还有一份与当前候选不同基础的未保存稿；已保留，请比较后再决定。');
+          ? '已恢复上次未保存的候选稿修改。'
+          : '本机还有一份基于其他版本的未保存草稿，请先对比内容再决定。');
       })
       .catch(() => {});
     return () => {
@@ -242,6 +275,7 @@ export function DraftCandidateReview({
     && !stale
     && !saving
     && !applying
+    && !unknownApply
     && dirty
     && withinRequestLimit
     && Boolean(ready?.candidate.content_hash);
@@ -297,6 +331,7 @@ export function DraftCandidateReview({
         setConfirmReject(false);
         void recoveryStore.remove(projectId, recoveryKey).catch(() => {});
         setMessage('候选已放弃，未改动章节正文。');
+        notifyChapterWorkflow(projectId, 'narrative', chapterId);
         return;
       }
       setMessage(`放弃候选失败：${failureMessage(result)}`);
@@ -343,6 +378,19 @@ export function DraftCandidateReview({
     const sentGeneration = draft.generation;
     const sentAccepted = [...draft.acceptedIds];
     const sentManualEdit = draft.manualEdit;
+    const confirmSave = (updated: DraftCandidateView, confirmedMessage: string) => {
+      setLoad({ state: 'ready', value: { ...ready, candidate: updated } });
+      const settled = settleDraft(identity, sentGeneration, {
+        previewHash: updated.content_hash,
+        baseCandidateHash: updated.content_hash ?? '',
+        baseContent: draft.content,
+        baseAcceptedIds: sentAccepted,
+        baseManualEdit: sentManualEdit,
+      });
+      setRemoteChanged(false);
+      setMessage(settled ? confirmedMessage : '已保存上一版。你刚刚又改了内容，请再保存一次。');
+      notifyChapterWorkflow(projectId, 'narrative', chapterId);
+    };
     try {
       const content = draft.content;
       const result = await saveDraftCandidate(projectId, candidateId, {
@@ -350,7 +398,8 @@ export function DraftCandidateReview({
         expected_content_hash: ready.candidate.content_hash ?? '',
         expected_revision_id: ready.chapter.current_revision_id,
       });
-      if (result.kind === 'ok') {
+      if (result.kind === 'ok' && result.receipt.id === candidateId && result.receipt.status === 'staged' &&
+          result.receipt.base_revision_id === ready.chapter.current_revision_id) {
         const updated = {
           ...ready.candidate,
           content,
@@ -360,33 +409,21 @@ export function DraftCandidateReview({
           has_working_copy: result.receipt.has_working_copy,
           freshness: result.receipt.freshness,
         };
-        setLoad({ state: 'ready', value: { ...ready, candidate: updated } });
-        const settled = settleDraft(identity, sentGeneration, {
-          previewHash: result.receipt.content_hash,
-          baseCandidateHash: result.receipt.content_hash ?? '',
-          baseContent: content,
-          baseAcceptedIds: sentAccepted,
-          baseManualEdit: sentManualEdit,
-        });
-        setRemoteChanged(false);
-        setMessage(settled
-          ? '修改稿已保存，可点击「确认并写入正文」。'
-          : '保存已回执，但你在保存期间继续编辑；当前文字仍是你的本地稿，可以再保存一次。');
+        confirmSave(updated, '');
         return;
       }
-      if (result.kind === 'unknown-outcome') {
+      if (result.kind === 'unknown-outcome' || result.kind === 'ok') {
         const reconciled = await fetchDraftCandidate(projectId, candidateId);
-        if (reconciled.kind === 'ok' && reconciled.candidate.content === content) {
-          setLoad({ state: 'ready', value: { ...ready, candidate: reconciled.candidate } });
-          editDraft(identity, { previewHash: reconciled.candidate.content_hash ?? null });
-          setMessage('已重新读取候选并确认刚才的保存结果。');
-          return;
-        }
-        if (reconciled.kind === 'ok') {
+        if (reconciled.kind === 'ok' && belongs(reconciled.candidate)) {
+          if (reconciled.candidate.content === content && reconciled.candidate.content_hash &&
+              reconciled.candidate.status === 'staged' && reconciled.candidate.base_revision_id === ready.chapter.current_revision_id) {
+            confirmSave(reconciled.candidate, '已重新读取候选并确认刚才的保存结果。');
+            return;
+          }
           setLoad({ state: 'ready', value: { ...ready, candidate: reconciled.candidate } });
         }
         editDraft(identity, { previewHash: null });
-        setMessage('保存结果尚未确认。当前编辑仍保留在本页，已读取最新候选版本；检查后可再次保存。');
+        setMessage('保存结果尚未确认。当前编辑仍保留在本页，请刷新候选后核对。');
         return;
       }
       editDraft(identity, { previewHash: null });
@@ -416,7 +453,8 @@ export function DraftCandidateReview({
         return;
       }
       if (
-        latest.chapter.current_revision_id !== ready.chapter.current_revision_id
+        latest.chapter.id !== chapterId || latest.chapter.project_id !== projectId
+        || latest.chapter.current_revision_id !== ready.chapter.current_revision_id
         || latest.chapter.content_hash !== ready.chapter.content_hash
       ) {
         setLoad({ state: 'ready', value: { ...ready, chapter: latest.chapter } });
@@ -428,19 +466,22 @@ export function DraftCandidateReview({
         expected_revision_id: ready.chapter.current_revision_id,
         expected_candidate_hash: ready.candidate.content_hash ?? '',
       });
-      if (result.kind === 'ok') {
-        setLoad({ state: 'ready', value: { ...ready, candidate: { ...ready.candidate, status: 'applied' } } });
-        invalidateChapterRead(projectId, chapterId);
+      if (result.kind === 'ok' && result.receipt.draft.id === candidateId && result.receipt.draft.status === 'applied'
+          && result.receipt.chapter.id === chapterId) {
+        setLoad({ state: 'ready', value: { ...ready, candidate: { ...ready.candidate, status: 'applied',
+          applied_revision_id: result.receipt.draft.applied_revision_id } } });
+        chapterWritten(projectId, chapterId, latest.chapter.note_path);
         void recoveryStore.remove(projectId, recoveryKey).catch(() => {});
         setMessage('修订已写入章节。');
         return;
       }
-      if (result.kind === 'unknown-outcome') {
+      if (result.kind === 'unknown-outcome' || result.kind === 'ok') {
         setUnknownApply(true);
         const reconciled = await fetchDraftCandidate(projectId, candidateId);
-        if (reconciled.kind === 'ok' && reconciled.candidate.status === 'applied') {
+        if (reconciled.kind === 'ok' && belongs(reconciled.candidate) && reconciled.candidate.status === 'applied') {
           setLoad({ state: 'ready', value: { ...ready, candidate: reconciled.candidate } });
-          invalidateChapterRead(projectId, chapterId);
+          chapterWritten(projectId, chapterId, latest.chapter.note_path);
+          void recoveryStore.remove(projectId, recoveryKey).catch(() => {});
           setMessage('已重新读取候选并确认修订已写入章节。');
           return;
         }
@@ -451,7 +492,7 @@ export function DraftCandidateReview({
       setMessage(`未写入章节：${failureMessage(result)}`);
     } catch {
       setUnknownApply(true);
-      setMessage('写入结果未知。请先检查章节正文和候选状态，不要盲目重试。');
+      setMessage('写入结果未知。请先检查章节正文和候选稿状态，避免重复修改。');
     } finally {
       setApplying(false);
     }
@@ -461,9 +502,9 @@ export function DraftCandidateReview({
     <section className="mt-3 rounded-control border border-line bg-surface p-3" aria-label="修稿候选审阅">
       <header className="flex flex-wrap items-center gap-2">
         <h4 className="text-ui font-semibold text-ink">
-          {resolved ? '修稿候选（已处理）' : '修稿候选（尚未应用）'}
+          {resolved ? '修稿候选（已处理）' : unknownApply ? '修稿候选（写入待核对）' : '修稿候选（尚未应用）'}
         </h4>
-        {ready && !resolved && !ready.diff.coarse && ready.diff.changes.length > 0 ? (
+        {ready && !resolved && !unknownApply && !ready.diff.coarse && ready.diff.changes.length > 0 ? (
           <div className="flex flex-wrap items-center gap-1">
             <Button size="xs" variant="quiet" disabled={stale || manualEdit || saving || applying} onClick={() => setAllAccepted(true)}>
               全部接受
@@ -473,7 +514,7 @@ export function DraftCandidateReview({
             </Button>
           </div>
         ) : null}
-        {ready && !resolved ? (
+        {ready?.candidate.status === 'staged' && !unknownApply ? (
           confirmReject ? (
             <div className="flex items-center gap-1">
               <Button size="xs" variant="danger" disabled={rejecting} onClick={() => { void rejectCandidate(); }}>
@@ -489,7 +530,8 @@ export function DraftCandidateReview({
             </Button>
           )
         ) : null}
-        <Button className="ml-auto" size="sm" variant="quiet" onClick={() => { void reload(); }} disabled={load.state === 'loading'}>
+        <Button className="ml-auto" size="sm" variant="quiet" onClick={() => { void reload(!resolved); }}
+          disabled={load.state === 'loading' || saving || applying || rejecting}>
           刷新候选和章节
         </Button>
         {onClose ? <Button size="sm" variant="quiet" onClick={onClose}>收起</Button> : null}
@@ -500,6 +542,9 @@ export function DraftCandidateReview({
 
       {ready ? (
         <>
+          {ready.candidate.status === 'applied' && <ChapterNext receipt projectId={projectId} chapterId={chapterId}
+            title={ready.chapter.title} path={ready.chapter.note_path}
+            revisionId={typeof ready.candidate.applied_revision_id === 'string' ? ready.candidate.applied_revision_id : undefined} />}
           {resolved ? (
             <p className="mt-2 text-ui text-ink-3" role="status">
               {ready.candidate.status === 'rejected' ? '候选已放弃，当前为只读。' : '候选已处理，当前为只读。'}
@@ -507,12 +552,12 @@ export function DraftCandidateReview({
           ) : null}
           {stale ? (
             <p className="mt-2 rounded-control bg-inset p-2 text-ui text-orange" role="alert">
-              章节版本已变化或来源无法核验；候选仅可查看，不能保存或写入正文。
+              章节版本已变化或来源无法确认。此候选稿只能查看，不能保存或写入正文。
             </p>
           ) : null}
           {remoteChanged ? (
             <p className="mt-2 rounded-control bg-inset p-2 text-ui text-orange" role="status">
-              服务端候选已变化；已保留你的本地编辑，请比较后再决定。
+              候选稿已有新版本；已保留你的本地编辑，请比较后再决定。
             </p>
           ) : null}
           {ready.diff.coarse ? (
@@ -579,7 +624,7 @@ export function DraftCandidateReview({
                             type="checkbox"
                             aria-label={`接受修稿：${label}第 ${absoluteIndex} 处`}
                             checked={acceptedIds.has(change.id)}
-                            disabled={stale || resolved || manualEdit || saving || applying}
+                            disabled={stale || resolved || unknownApply || manualEdit || saving || applying}
                             onChange={(event) => toggleAccepted(change.id, event.currentTarget.checked)}
                           />
                           <span className="min-w-0 flex-1">接受修稿：{label}{change.kind === 'move' ? '段落移动' : '段落'} · {excerpt || '空段落'}</span>
@@ -614,7 +659,7 @@ export function DraftCandidateReview({
                     <Button size="sm" variant="quiet" disabled={page + 1 >= pageCount} onClick={() => setPage((value) => value + 1)}>下页</Button>
                   </div>
                 ) : null}
-                {manualEdit ? (
+                {manualEdit && !stale && !resolved && !unknownApply ? (
                   <p className="mt-2 flex flex-wrap items-center gap-2 text-ui text-ink-3">
                     手工编辑已保留；段落选择暂时锁定。
                     <Button size="xs" variant="quiet" onClick={discardManualEdit}>放弃手工编辑并重算段落选择</Button>
@@ -635,23 +680,24 @@ export function DraftCandidateReview({
               aria-label="混合修订正文"
               className="mt-1 min-h-64 w-full resize-y rounded-control border border-line bg-inset px-3 py-2 font-mono text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
               value={pendingContent}
-              disabled={stale || resolved || saving || applying}
+              disabled={stale || resolved || unknownApply || saving || applying}
               onChange={(event) => editManually(event.currentTarget.value)}
             />
           </div>
 
           {message ? <p className="mt-2 text-ui text-ink-2" role="status">{message}</p> : null}
           {dirty && !withinRequestLimit ? (
-            <p className="mt-2 text-ui text-red" role="alert">当前修改已超出单次保存容量；已保留本地全文，请适当精简后再试。</p>
+            <p className="mt-2 text-ui text-red" role="alert">稿件太长，无法一次保存。本机保留了全文，请精简后再试。</p>
           ) : null}
-          {previewHash && previewHash === ready.candidate.content_hash ? (
-            <p className="mt-2 text-ui text-green" role="status">修改草稿已保存，可点击「确认并写入正文」。</p>
+          {!resolved && !unknownApply && !stale && (!dirty && previewHash && previewHash === ready.candidate.content_hash ? (
+            <p className="mt-2 text-ui text-green" role="status">修改稿已保存，可点击「确认并写入正文」。</p>
           ) : (
             <p className="mt-2 text-ui text-ink-3" role="status">当前结果尚未保存，请先保存混合稿后再写入正文。</p>
-          )}
+          ))}
 
+          {!resolved && !unknownApply && <>
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="quiet" disabled={!undoDepth || saving || applying} onClick={undo}>撤销上一步</Button>
+            <Button size="sm" variant="quiet" disabled={stale || !undoDepth || saving || applying} onClick={undo}>撤销上一步</Button>
             <Button size="sm" variant="quiet" disabled={!canSave} onClick={() => { void save(); }}>
               {saving ? '正在保存…' : '保存混合稿'}
             </Button>
@@ -662,6 +708,7 @@ export function DraftCandidateReview({
           <p className="mt-2 text-meta text-ink-3">
             写入前会再次核对章节是否为最新版本。
           </p>
+          </>}
         </>
       ) : null}
     </section>

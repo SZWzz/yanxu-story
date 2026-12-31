@@ -9,7 +9,7 @@ async function openBlueprint(page: Page) {
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await page.getByRole('button', { name: '蓝图', exact: true }).first().click();
-  await expect(page.getByRole('heading', { name: '全书蓝图', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '全书大纲', exact: true })).toBeVisible();
 }
 async function createChapter(request: APIRequestContext, title: string) {
   const project = (await (await request.get('/api/config')).json()).story.projectId;
@@ -54,7 +54,7 @@ test('章节三点菜单、取消与回收恢复，桌面窄屏都可操作', as
   await page.screenshot({ path: info.outputPath('blueprint-chapter-delete-mobile.png') });
   await dialog.getByRole('button', { name: '确认删除章节' }).click();
   await expect(dialog).not.toBeVisible();
-  await expect(page.getByRole('heading', { name: '全书蓝图', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '全书大纲', exact: true })).toBeVisible();
   await expect(workspace.getByRole('button', { name: title, exact: true })).toHaveCount(0);
   const trashed = (await (await request.get(`/api/documents/trash?project_id=${project}`)).json()).entries.find((row: { path: string }) => row.path === chapter.note_path);
   expect(trashed).toBeTruthy();
@@ -103,7 +103,7 @@ test('本章未保存蓝图与刷新后的恢复稿都阻止删除', async ({ pa
   await page.setViewportSize({ width: 1149, height: 1141 });
   await openBlueprint(page);
   await page.getByRole('button', { name: title, exact: true }).click();
-  await page.getByRole('button', { name: '编辑蓝图' }).click();
+  await page.getByText('展开章纲', {exact:true}).click();
   await page.getByRole('textbox', { name: '本章目的' }).fill('不能丢失的本地作者稿');
   const more = page.getByRole('button', { name: `${title}的更多操作` });
   await more.click(); await page.getByRole('menuitem', { name: '删除章节' }).click();
@@ -112,9 +112,9 @@ test('本章未保存蓝图与刷新后的恢复稿都阻止删除', async ({ pa
   await expect(dialog.getByRole('button', { name: '确认删除章节' })).toBeDisabled();
   await dialog.getByRole('button', { name: '取消' }).click();
   await page.waitForTimeout(1200);
-  // 先回到全书蓝图再刷新，使章节编辑器在重载后处于未挂载状态，验证未挂载时仍会读 IndexedDB 恢复稿拦截删除。
-  await page.getByRole('button', { name: '全书蓝图', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '全书蓝图', exact: true })).toBeVisible();
+  // 先回到全书大纲再刷新，使章节编辑器在重载后处于未挂载状态，验证未挂载时仍会读 IndexedDB 恢复稿拦截删除。
+  await page.getByRole('button', { name: '全书大纲', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '全书大纲', exact: true })).toBeVisible();
   await openBlueprint(page);
   await expect(more).toBeVisible();
   await more.click(); await page.getByRole('menuitem', { name: '删除章节' }).click();
@@ -122,5 +122,6 @@ test('本章未保存蓝图与刷新后的恢复稿都阻止删除', async ({ pa
   await expect(dialog.getByRole('button', { name: '确认删除章节' })).toBeDisabled();
   await dialog.getByRole('button', { name: '取消' }).click();
   await page.getByRole('button', { name: title, exact: true }).click();
+  await page.getByText('展开章纲', {exact:true}).click();
   await expect(page.getByRole('textbox', { name: '本章目的' })).toHaveValue('不能丢失的本地作者稿');
 });

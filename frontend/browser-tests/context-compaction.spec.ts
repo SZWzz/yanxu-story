@@ -263,9 +263,9 @@ test('running compression recovers as unknown after isolated server restart and 
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await expect(page.getByTestId('sidebar-task-select').filter({ hasText: title })).toHaveAttribute('aria-current', 'true');
 
-  await expect(page.getByRole('button', { name: '使用原始来源重试' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '检查压缩状态' })).toBeVisible();
-  await expect(page.getByText(/原操作仍保留为未知结果/)).toBeVisible();
+  await expect(page.getByRole('button', { name: '用原对话重试' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '检查摘要进度' })).toBeVisible();
+  await expect(page.getByText(/上一次整理结果仍然未知/)).toBeVisible();
   const dialog = page.getByRole('dialog');
   await expect(dialog).not.toContainText(/Traceback|Error:|TypeError:|估算/);
 });
@@ -292,9 +292,9 @@ test('preview-ready and failed compression states remain actionable after isolat
 
   await showSession(page, previewTitle);
   await expect(page.getByText('重启后保留的摘要')).toBeVisible();
-  await expect(page.getByRole('button', { name: '确认压缩后续上下文' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '确认使用这份摘要' })).toBeVisible();
 
-  await page.getByRole('button', { name: '关闭压缩预览', exact: true }).click();
+  await page.getByRole('button', { name: '关闭摘要预览', exact: true }).click();
   await fillSidebarSearch(page, failedTitle);
   await page.getByTestId('sidebar-task-select').filter({ hasText: failedTitle }).click();
   await expect(page.getByRole('alert')).toContainText('模拟 Provider 摘要失败');
@@ -374,15 +374,15 @@ test('summary failure keeps the composer draft and attached archive', async ({ p
     buffer: Buffer.from('zip fixture'),
   });
   await input.fill('这段草稿必须保留 /');
-  const compactContext = page.getByRole('option', { name: /压缩上下文/ });
+  const compactContext = page.getByRole('option', { name: /整理对话/ });
   await expect(compactContext).toBeVisible();
   await compactContext.click();
 
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('alert')).toContainText('上下文压缩失败');
+  await expect(dialog.getByRole('alert')).toContainText('整理对话失败');
   await expect(input).toHaveValue('这段草稿必须保留 ');
   await expect(dialog).not.toContainText(/Traceback|Error:|TypeError:/);
-  await page.getByRole('button', { name: '关闭压缩预览' }).click();
+  await page.getByRole('button', { name: '关闭摘要预览' }).click();
 
   const submitted = page.waitForRequest((request) =>
     request.method() === 'POST' && new URL(request.url()).pathname.endsWith(`/sessions/${session.id}/messages`),

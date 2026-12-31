@@ -1,7 +1,9 @@
+import { StrictMode } from 'react';
 import { act, render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useDocumentsStore } from '../state/documents';
+import { useLayoutStore } from '../state/layout';
 import { useTreeStore } from '../state/tree';
 import { useOpenPathRequest } from './useOpenRequest';
 import type { OpenPathRequest } from '../state/documents';
@@ -14,25 +16,111 @@ import type { OpenPathRequest } from '../state/documents';
  */
 
 function Harness({
+  projectId = 'alpha',
   resolve,
   onOpen,
   onMissing,
 }: {
+  projectId?: string;
   resolve: (path: string) => { documentId: string; path: string } | null;
   onOpen: (entry: { documentId: string; path: string }, request: OpenPathRequest) => void;
   onMissing: (path: string) => void;
 }) {
-  useOpenPathRequest({ projectId: 'alpha', resolve, onOpen, onMissing });
+  useOpenPathRequest({ projectId, resolve, onOpen, onMissing });
   return null;
 }
 
 beforeEach(() => {
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   useDocumentsStore.getState().reset();
+  useLayoutStore.getState().reset();
   useTreeStore.setState({ projectId: null, tree: null, status: 'idle', selectedPath: null });
 });
 
 describe('open-path request', () => {
+  it('forwards the source project and target exactly once when a lazy dock mounts under StrictMode', async () => {
+    const onOpen = vi.fn();
+    useDocumentsStore.getState().requestOpenPath('同名.md', { line: 8 }, 'alpha');
+    await act(async () => {
+      render(<StrictMode>
+        <Harness resolve={path => ({ path, documentId: 'alpha-id' })} onOpen={onOpen} onMissing={vi.fn()} />
+      </StrictMode>);
+    });
+    expect(onOpen).toHaveBeenCalledOnce();
+    expect(onOpen).toHaveBeenCalledWith({ path: '同名.md', documentId: 'alpha-id' },
+      { path: '同名.md', token: 1, line: 8, projectId: 'alpha' });
+    expect(useDocumentsStore.getState().openRequest).toBeNull();
+  });
+
+  it('drops a queued path from a previous project before consulting the new project tree', async () => {
+    const onOpen = vi.fn();
+    const resolve = vi.fn((path: string) => ({ path, documentId: 'beta-id' }));
+    const onMissing = vi.fn();
+    useDocumentsStore.getState().requestOpenPath('同名.md', undefined, 'alpha');
+    await act(async () => {
+      render(<Harness projectId="beta" resolve={resolve} onOpen={onOpen} onMissing={onMissing} />);
+    });
+    expect(resolve).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onMissing).not.toHaveBeenCalled();
+    expect(useDocumentsStore.getState().openRequest).toBeNull();
+  });
+
+  it('binds legacy requests to the active project at click time, before lazy loading a dock', async () => {
+    useLayoutStore.getState().setProject('alpha');
+    useDocumentsStore.getState().requestOpenPath('同名.md', { start: 1, end: 2, quote: '甲' });
+    useLayoutStore.getState().setProject('beta');
+    const onOpen = vi.fn();
+    await act(async () => {
+      render(<Harness projectId="beta" resolve={path => ({ path, documentId: 'beta-id' })} onOpen={onOpen} onMissing={vi.fn()} />);
+    });
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(useDocumentsStore.getState().openRequest).toBeNull();
+  });
+
+  it('opens the latest requested tab once the active read finishes', async () => {
+    let finish!: () => void;
+    const firstRead = new Promise<void>(resolve => { finish = resolve; });
+    const onOpen = vi.fn().mockReturnValueOnce(firstRead);
+    render(<Harness resolve={path => ({ path, documentId: path })} onOpen={onOpen} onMissing={vi.fn()} />);
+    for (const path of ['一.md', '二.md', '三.md']) {
+      await act(async () => { useDocumentsStore.getState().requestOpenPath(path, undefined, 'alpha'); });
+    }
+    expect(onOpen).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    expect(onOpen.mock.calls.map(([entry]) => entry.path)).toEqual(['一.md', '三.md']);
+    expect(useDocumentsStore.getState().openRequest).toBeNull();
+  });
+
+  it('ignores a late listing after a project switch and lets the new project open normally', async () => {
+    let finish!: () => void;
+    vi.spyOn(useTreeStore.getState(), 'load').mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const onOpen = vi.fn();
+    const onMissing = vi.fn();
+    const { rerender } = render(<Harness resolve={() => null} onOpen={onOpen} onMissing={onMissing} />);
+    await act(async () => { useDocumentsStore.getState().requestOpenPath('同名.md', undefined, 'alpha'); });
+    rerender(<Harness projectId="beta" resolve={path => ({ path, documentId: 'beta-id' })} onOpen={onOpen} onMissing={onMissing} />);
+    await act(async () => { useDocumentsStore.getState().requestOpenPath('同名.md', undefined, 'beta'); });
+    await act(async () => finish());
+    expect(onOpen).toHaveBeenCalledOnce();
+    expect(onOpen.mock.calls[0][0].documentId).toBe('beta-id');
+    expect(onMissing).not.toHaveBeenCalled();
+  });
+
+  it('refreshes a foreign listing before resolving a same-name path from the current project', async () => {
+    useTreeStore.setState({ projectId: 'beta', status: 'ready' });
+    const load = vi.spyOn(useTreeStore.getState(), 'load').mockImplementation(async projectId => {
+      useTreeStore.setState({ projectId, status: 'ready' });
+    });
+    const onOpen = vi.fn();
+    render(<Harness resolve={path => ({ path, documentId: useTreeStore.getState().projectId + '-id' })}
+      onOpen={onOpen} onMissing={vi.fn()} />);
+    await act(async () => { useDocumentsStore.getState().requestOpenPath('同名.md', undefined, 'alpha'); });
+    expect(load).toHaveBeenCalledWith('alpha');
+    expect(onOpen.mock.calls[0][0].documentId).toBe('alpha-id');
+  });
+
   it('opens once and consumes the request', async () => {
     const onOpen = vi.fn();
     const onMissing = vi.fn();

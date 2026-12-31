@@ -8,8 +8,9 @@
  * the row stays addressable, the agent stops reading it.
  */
 
-export type Failure = { kind: 'failed'; detail: string };
-export type Unauthorized = { kind: 'unauthorized' };
+import { isTransportFailure as isTransport, sendJson as send, type Failure, type Unauthorized } from './httpClient';
+
+export type { Failure, Unauthorized };
 export type Refused = { kind: 'refused'; message: string; code: string; detail?: Record<string, unknown> };
 export type NotFound = { kind: 'not-found' };
 
@@ -71,34 +72,6 @@ export type RowResult = { kind: 'ok'; row: MemoryRow } | Refused | NotFound | Un
 export type LayerResult = { kind: 'ok'; layer: MemoryLayer } | Refused | NotFound | Unauthorized | Failure;
 
 const BASE = '/api/agent/memory';
-
-async function send(method: string, url: string, body?: unknown): Promise<
-  { response: Response; payload: unknown } | Failure | Unauthorized
-> {
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method,
-      credentials: 'same-origin',
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch (error) {
-    if ((error as Error)?.name === 'AbortError') throw error;
-    return { kind: 'failed', detail: 'network' };
-  }
-  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
-  const payload: unknown = await response.json().catch(() => null);
-  return { response, payload };
-}
-
-function isTransport(value: unknown): value is Failure | Unauthorized {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    ((value as Failure).kind === 'failed' || (value as Unauthorized).kind === 'unauthorized')
-  );
-}
 
 const withProject = (projectId: string, extra = '') =>
   `${BASE}?project_id=${encodeURIComponent(projectId)}${extra}`;

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { authorErrorDetail } from '../../lib/authorLabels';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
@@ -26,11 +27,11 @@ type LoadState<T> =
   | { kind: 'failed'; detail: string };
 
 function failureText(result: { kind: string; detail?: string; message?: string }): string {
-  if (result.kind === 'unknown-outcome') return `写入结果未知（${result.detail ?? '连接中断'}）`;
+  if (result.kind === 'unknown-outcome') return `保存结果未知（${authorErrorDetail(result.detail ?? '连接中断')}）`;
   if (result.kind === 'unauthorized') return '登录状态已失效';
   if (result.kind === 'not-found') return '这条记录已经不存在';
-  if (result.kind === 'refused') return result.message ?? '服务端拒绝了这次操作';
-  if (result.kind === 'failed') return result.detail ?? '未知错误';
+  if (result.kind === 'refused') return result.message ?? '这次操作未获允许';
+  if (result.kind === 'failed') return authorErrorDetail(result.detail ?? '未知错误');
   return '未知错误';
 }
 
@@ -71,7 +72,7 @@ export function StoryEventsPanel({
   const eventTitleButtons = useRef(new Map<string, HTMLButtonElement>());
   const focusEventAfterLoad = useRef<string | null>(null);
 
-  const load = async (eventToFocus: string | null = focusEventId) => {
+  const load = useCallback(async (eventToFocus: string | null) => {
     const request = ++requestId.current;
     focusEventAfterLoad.current = eventToFocus;
     setNotice(null);
@@ -129,13 +130,13 @@ export function StoryEventsPanel({
       setSelectedEventId(null);
       focusEventAfterLoad.current = null;
     }
-  };
+  }, [projectId]);
 
   useEffect(() => {
     void load(focusEventId);
     panelRef.current?.focus();
     return () => { requestId.current += 1; };
-  }, [projectId, focusEventId]);
+  }, [load, focusEventId]);
 
   useEffect(() => {
     const focusId = focusEventAfterLoad.current;
@@ -231,7 +232,7 @@ export function StoryEventsPanel({
     if (result.kind !== 'ok') {
       if (result.kind === 'unknown-outcome') setNeedsReconcile(true);
       setNotice(result.kind === 'unknown-outcome'
-        ? '事件写入结果未知。请重新读取事件核对，再决定是否重试。'
+        ? '暂时无法确认事件是否已保存。请先刷新事件列表，避免重复登记。'
         : `事件未保存：${failureText(result)}`);
       return;
     }
@@ -249,7 +250,7 @@ export function StoryEventsPanel({
     setRemoveMessage('');
     setEventFormOpen(false);
     resetEventForm();
-    setNotice(`事件${existing ? '已更新' : '已登记'}；Story Commit ${result.storyCommit.id}。事件可供多条故事线引用，不会自动生成进展。`);
+    setNotice(`事件${existing ? '已更新' : '已登记'}；修改记录 ${result.storyCommit.id}。多条故事线可以引用这个事件。请分别为它们添加进展。`);
     onChanged();
   };
 
@@ -293,7 +294,7 @@ export function StoryEventsPanel({
       setEventFormOpen(false);
       resetEventForm();
     }
-    setNotice(`事件已移除；Story Commit ${result.storyCommit.id}。关联进展与该事件解除关联。`);
+    setNotice(`事件已移除；修改记录 ${result.storyCommit.id}。相关进展仍保留，已与该事件解除关联。`);
     onChanged();
   };
 
@@ -330,12 +331,12 @@ export function StoryEventsPanel({
         <span className="text-meta text-ink-3">登记事件不会自动生成进展。</span>
       </div>
       {notice ? <p role="status" className="mt-2 text-meta text-ink-2">{notice}</p> : null}
-      {needsReconcile ? <p role="status" className="mt-2 text-meta text-red">完成重新读取前不能再次写入。</p> : null}
+      {needsReconcile ? <p role="status" className="mt-2 text-meta text-red">请先刷新列表，再继续编辑。</p> : null}
       {chapters.kind === 'failed' ? (
-        <p role="status" className="mt-2 text-meta text-red">章节来源列表读不到：{chapters.detail}</p>
+        <p role="status" className="mt-2 text-meta text-red">章节来源列表读不到：{authorErrorDetail(chapters.detail)}</p>
       ) : null}
       {positions.kind === 'failed' ? (
-        <p role="status" className="mt-2 text-meta text-red">故事时点读不到：{positions.detail}</p>
+        <p role="status" className="mt-2 text-meta text-red">故事时点读不到：{authorErrorDetail(positions.detail)}</p>
       ) : null}
       {eventFormOpen ? (
         <div className="mt-3 grid gap-2 rounded-chip bg-inset p-2 sm:grid-cols-2">
@@ -387,8 +388,8 @@ export function StoryEventsPanel({
           <details className="sm:col-span-2">
             <summary className="cursor-pointer text-meta text-ink-3">自定义变更说明（可选，留空自动生成）</summary>
             <ProjectTextAreaField
-              label={editingEventId ? '本次事件修改说明（Story Commit）' : '本次事件提交说明（Story Commit）'}
-              ariaLabel="事件提交说明"
+              label={editingEventId ? '事件修改说明' : '事件登记说明'}
+              ariaLabel={editingEventId ? '事件修改说明' : '事件登记说明'}
               className="mt-2"
               value={eventForm.message}
               onChange={(message) => setEventForm((current) => ({ ...current, message }))}
@@ -407,12 +408,12 @@ export function StoryEventsPanel({
             >
               {saving ? '正在保存事件…' : editingEventId ? '保存事件' : '登记事件'}
             </Button>
-            {editingEventId ? <span className="self-center text-meta text-ink-3">更新需匹配当前版本；发生状态变化会同步相关进展并轮换版本。</span> : null}
+            {editingEventId ? <span className="self-center text-meta text-ink-3">更改事件状态时，相关的故事线进展也会更新。</span> : null}
           </div>
         </div>
       ) : null}
       {events.kind === 'loading' ? <p role="status" className="mt-3 text-meta text-ink-3">读取项目事件中…</p> : null}
-      {events.kind === 'failed' ? <p role="status" className="mt-3 text-meta text-red">项目事件读不到：{events.detail}</p> : null}
+      {events.kind === 'failed' ? <p role="status" className="mt-3 text-meta text-red">项目事件读不到：{authorErrorDetail(events.detail)}</p> : null}
       {events.kind === 'ok' && events.rows.length === 0 ? (
         <p className="mt-3 text-meta text-ink-3">项目里还没有事件。</p>
       ) : null}
@@ -477,8 +478,8 @@ export function StoryEventsPanel({
                 {removingEventId === event.id ? (
                   <div className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
                     <ProjectTextField
-                      label="事件移除提交说明（Story Commit）"
-                      ariaLabel="事件移除提交说明"
+                      label="事件移除说明"
+                      ariaLabel="事件移除说明"
                       value={removeMessage}
                       onChange={setRemoveMessage}
                     />
@@ -509,7 +510,7 @@ export function StoryEventsPanel({
         onLoadMore={loadMoreEvents}
       /> : null}
       {selectedEventId && !selectedEvent && events.kind === 'ok' && events.rows.length > 0 ? (
-        <p role="status" className="mt-2 text-meta text-ink-3">正在读取所选事件；如果它不在已读列表，将按事件 ID 精确读取。</p>
+        <p role="status" className="mt-2 text-meta text-ink-3">正在查找所选事件…</p>
       ) : null}
       {selectedEvent ? <span className="sr-only" aria-live="polite">当前事件：{selectedEvent.title}</span> : null}
     </section>

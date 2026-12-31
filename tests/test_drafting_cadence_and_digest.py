@@ -101,7 +101,7 @@ def test_observation_digest_counts_and_project_isolation(tmp_path, monkeypatch):
         message="阅读摩擦",
         source={"kind": "blind_reader"},
     )
-    store.create_proposal(
+    proposal = store.create_proposal(
         kind="story_changeset",
         payload={"schema_version": "story-engine.v1", "actions": []},
         source_revision="rev-1",
@@ -131,6 +131,13 @@ def test_observation_digest_counts_and_project_isolation(tmp_path, monkeypatch):
     assert alpha_digest["project_id"] == "alpha"
     assert alpha_digest["pending_settlement_chapter_count"] == 1
     assert alpha_digest["pending_settlement_chapter_ids"] == [pending_chapter["id"]]
+    assert alpha_digest["chapter_titles"][pending_chapter["id"]] == "第二章"
+    assert alpha_digest["pending_canon_proposal_ids"] == [proposal["id"]]
+    assert beta_digest["pending_canon_proposal_ids"] == []
+    assert beta_digest["observations"] == []
+    observations = alpha_digest["observations"]
+    assert {o["kind"] for o in observations} == {"blind_reader", "seam"}
+    assert all(o["audit_id"] == audit["id"] and o["chapter_id"] == chapter["id"] for o in observations)
     assert alpha_digest["unwaived_observation_count"] >= 2
     assert alpha_digest["unwaived_observation_counts"]["seam"] >= 1
     assert alpha_digest["unwaived_observation_counts"]["blind_reader"] >= 1
@@ -148,6 +155,8 @@ def test_observation_digest_counts_and_project_isolation(tmp_path, monkeypatch):
     seam_finding = next(f for f in findings if f["rule_id"] == "seam.time_jump")
     review.waive_finding(seam_finding["id"], reason="有意跳过")
     after = workflows_router._build_observation_digest("alpha")
+    assert seam_finding["id"] in {o["finding_id"] for o in observations}
+    assert seam_finding["id"] not in {o["finding_id"] for o in after["observations"]}
     assert after["unwaived_observation_counts"]["seam"] == 0
     assert after["unwaived_observation_counts"]["blind_reader"] >= 1
 
@@ -315,3 +324,58 @@ def test_run_settlements_batch_short_circuits_on_provider_timeout(tmp_path, monk
     assert result["items"][0]["code"] == "provider_timeout"
     assert result["items"][1]["code"] == "provider_timeout"
     assert result["items"][2]["code"] == "provider_timeout"
+
+
+def test_write_chapter_receipt_includes_drafting_cadence_mode_and_hint(tmp_path: Path):
+    import asyncio
+    from backend.agent_tool_contracts import AgentToolContext
+    from backend.agent_tools import build_story_tool_registry
+    from backend.story_documents import ChapterDocumentAdapter, content_fingerprint
+
+    store = StoryStateStore(tmp_path / "vault", project_id="cadence-receipt")
+    store.create_project(project_id="cadence-receipt", name="Cadence")
+    (tmp_path / "vault" / "chapters").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "vault" / "chapters" / "01.md").write_text("初版。", encoding="utf-8")
+    chapter = store.create_chapter(note_path="chapters/01.md", title="第一章", status="drafting")
+    adapter = ChapterDocumentAdapter(tmp_path / "vault", store)
+    registry = build_story_tool_registry()
+
+    def _run_write(content: str, op_id: str) -> dict:
+        cur = adapter.get(chapter["id"], include_content=True)
+        ctx = AgentToolContext(
+            project_id="cadence-receipt",
+            session_id="s1",
+            turn_id=f"t-{op_id}",
+            run_id=f"r-{op_id}",
+            attempt_id=f"a-{op_id}",
+            store=store,
+            notes_root=tmp_path / "vault",
+            context_snapshot={"chapter_id": chapter["id"]},
+            approval_baseline={
+                "file_fingerprint": content_fingerprint(cur["content"]),
+                "chapter_revision_id": cur["current_revision_id"],
+                "record_updated_at": cur["updated_at"],
+            },
+            operation_id=op_id,
+        )
+        return asyncio.run(
+            registry.invoke_tool_neutral(
+                "write_chapter",
+                ctx,
+                f"call-{op_id}",
+                {"chapter_id": chapter["id"], "content": content, "expected_revision_id": cur["current_revision_id"]},
+            )
+        )
+
+    single = _run_write("精修版正文。", "op-single")
+    assert single["drafting_cadence_mode"] == "single_polish"
+    assert "逐章精修模式" in single["next_step_hint"]
+    assert "run_chapter_settlement" in single["next_step_hint"]
+    assert "propose_canon_from_settlement" in single["next_step_hint"]
+
+    store.update_project(drafting_cadence_mode="continuous_draft")
+    continuous = _run_write("连续草稿版正文。", "op-continuous")
+    assert continuous["drafting_cadence_mode"] == "continuous_draft"
+    assert "连续草稿模式" in continuous["next_step_hint"]
+    assert "run_chapter_settlement" in continuous["next_step_hint"]
+    assert "无需展开长篇审稿" in continuous["next_step_hint"]

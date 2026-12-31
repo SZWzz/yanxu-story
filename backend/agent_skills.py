@@ -210,6 +210,20 @@ def _parse_frontmatter(content: str, *, directory_name: str | None) -> tuple[dic
     return frontmatter, "".join(lines[closing_index + 1 :])
 
 
+def bundled_skill_body(name: str, *, max_chars: int) -> str:
+    """Load one shipped method, without resolving a same-name workspace or plugin skill."""
+    if not _SKILL_NAME_RE.fullmatch(name):
+        raise SkillError("invalid built-in skill name")
+    directory = resource_root() / "skills" / name
+    path = directory / "SKILL.md"
+    if directory.is_symlink() or path.is_symlink() or not path.is_file():
+        raise SkillError("missing built-in skill")
+    _, body = _parse_frontmatter(_read_text(path, max_chars=max_chars), directory_name=name)
+    if not body.strip():
+        raise SkillError("empty built-in skill")
+    return body.strip()
+
+
 def _read_frontmatter_file(path: Path) -> str:
     """Read only the header needed for catalog discovery, not the Skill body."""
 
@@ -410,6 +424,7 @@ _HIGH_RISK_TOOL_NAMES = {
     "write_relationship_change", "write_thread_change", "write_material_change",
     "stage_blueprint_proposal", "stage_entity_change", "stage_fact_change", "stage_relationship_change",
     "stage_thread_change", "stage_material_change", "stage_chapter_draft_segment",
+    "stage_plot_graph", "propose_plot_patch", "request_plot_confirmation",
 }
 
 

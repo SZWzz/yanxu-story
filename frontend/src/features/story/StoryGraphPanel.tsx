@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
@@ -71,7 +72,7 @@ export function StoryGraphPanel({
   };
 
   useEffect(() => {
-    setFocus(initialFocus);
+    setFocus({ id: initialFocus.id, type: initialFocus.type, label: initialFocus.label });
     setDepth(1);
     setSelectedEdgeId(null);
     setZoom(1);
@@ -84,10 +85,10 @@ export function StoryGraphPanel({
       if (!current) return;
       setTypes(typeResult.kind === 'ok'
         ? { kind: 'ready', value: typeResult.types }
-        : { kind: 'failed', message: typeResult.kind === 'unauthorized' ? '登录状态已失效' : typeResult.detail });
+        : { kind: 'failed', message: typeResult.kind === 'unauthorized' ? '登录状态已失效' : authorErrorDetail(typeResult.detail) });
       setPositions(positionResult.kind === 'ok'
         ? { kind: 'ready', value: positionResult.positions }
-        : { kind: 'failed', message: positionResult.kind === 'unauthorized' ? '登录状态已失效' : positionResult.detail });
+        : { kind: 'failed', message: positionResult.kind === 'unauthorized' ? '登录状态已失效' : authorErrorDetail(positionResult.detail) });
     });
     return () => { current = false; };
   }, [projectId]);
@@ -120,7 +121,7 @@ export function StoryGraphPanel({
               ? '焦点资料已不存在，请重新选择。'
               : result.kind === 'refused'
                 ? result.message
-                : result.detail,
+                : authorErrorDetail(result.detail),
         });
       }
     });

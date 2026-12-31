@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Folder, Plus, TextSquare, Trash, Undo } from 'iconoir-react';
 import { AlertDialog, Button as HeroButton, Dropdown, Label, SearchField } from '@heroui/react';
@@ -379,7 +380,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
                   if (!res.ok) {
                     const body = await res.json().catch(() => null);
                     const detail = (body as { detail?: string } | null)?.detail || `HTTP ${res.status}`;
-                    setArchiveNotice(`导出失败：${detail}`);
+                    setArchiveNotice(`导出失败：${authorErrorDetail(detail)}`);
                     return;
                   }
                   const blob = await res.blob();
@@ -398,7 +399,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
           >
             {exportingArchive ? '正在打包…' : '导出全部'}
           </HeroButton>
-          <span className="ml-1 inline-flex" title="跨全书查找替换（先预览命中，再写入）">
+          <span className="ml-1 inline-flex" title="全书查找替换（先预览再确认）">
             <HeroButton
               size="sm"
               variant="tertiary"
@@ -482,8 +483,8 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
 
       {search.status !== 'idle' ? (
         <section aria-label="全文匹配" className="mx-1 rounded-chip border border-line px-2 py-1 text-ui">
-          {search.status === 'loading' ? <p className="text-ink-3">服务端检索中…</p> : null}
-          {search.status === 'failed' ? <p className="text-red">全文检索失败：{search.detail}</p> : null}
+          {search.status === 'loading' ? <p className="text-ink-3">正在搜索全文…</p> : null}
+          {search.status === 'failed' ? <p className="text-red">全文检索失败：{authorErrorDetail(search.detail)}</p> : null}
           {search.status === 'ready' && !search.hits.length ? <p className="text-ink-3">没有匹配到「{search.query}」</p> : null}
           {search.hits.map((hit, index) => {
             const segments = parseSearchSnippet(hit.context, hit.plainSnippet, hit.highlights);
@@ -565,7 +566,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
         )}
       >
         {status === 'loading' && !tree ? <p className="px-2 py-1 text-ink-3">读取文件…</p> : null}
-        {status === 'failed' ? <p className="px-2 py-1 text-red">文件列表读取失败：{detail}</p> : null}
+        {status === 'failed' ? <p className="px-2 py-1 text-red">文件列表读取失败：{authorErrorDetail(detail)}</p> : null}
         {status === 'unauthorized' ? <p className="px-2 py-1 text-ink-3">需要登录后才能查看项目文件。</p> : null}
         {tree && !rows.length ? (
           <p className="px-2 py-1 text-ink-3">{filter ? '没有匹配的文件' : '还没有文件'}</p>
@@ -822,14 +823,12 @@ function DeleteDialog() {
   const dismiss = useTreeStore((state) => state.dismissConfirmation);
   const [pending, setPending] = useState(false);
   const opener = useRef<string | null>(null);
-  const wasOpen = useRef(false);
+  const confirmationPath = confirmation?.path;
 
   useEffect(() => {
-    if (confirmation && !wasOpen.current) {
-      wasOpen.current = true;
-      opener.current = confirmation.path;
-    } else if (!confirmation && wasOpen.current) {
-      wasOpen.current = false;
+    if (confirmationPath !== undefined) {
+      opener.current ??= confirmationPath;
+    } else if (opener.current !== null) {
       const path = opener.current;
       opener.current = null;
       // React Aria restores focus to its trigger when one exists. This dialog is opened
@@ -855,7 +854,7 @@ function DeleteDialog() {
         window.requestAnimationFrame(restoreAfterClose);
       }
     }
-  }, [Boolean(confirmation), confirmation?.path]);
+  }, [confirmationPath]);
 
   return (
     <AlertDialog.Backdrop
@@ -890,7 +889,7 @@ function DeleteDialog() {
                 ) : null}
               </p>
               <p className="mt-1 text-ui text-ink-3">
-                内容先进入本项目的回收区，可随时恢复；章节历史与 Story Commit 不受影响。
+                文稿将移入本项目的回收区，可随时恢复。章节历史和修改记录都会保留。
               </p>
             </AlertDialog.Body>
             <AlertDialog.Footer className="mt-3 flex justify-end gap-2">

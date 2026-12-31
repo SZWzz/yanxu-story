@@ -132,7 +132,7 @@ export function useRecoverableDrafts(projectId: string, openDocumentIds: Readonl
 
   const visibleRecords = dismissed
     ? []
-    : records.filter((item) => item.projectId === projectId && !openDocumentIds.has(item.documentId));
+    : records.filter((item) => item.kind === 'document' && item.projectId === projectId && !openDocumentIds.has(item.documentId));
 
   return { records: visibleRecords, unavailable, removeRecord, dismissAll };
 }

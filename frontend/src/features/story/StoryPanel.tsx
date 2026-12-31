@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { BookStack, Filter, NavArrowDown, Plus, Refresh } from 'iconoir-react';
@@ -93,7 +94,7 @@ type OptionsState<T> =
 
 function optionsFailure(result: { kind: string; detail?: string }): string {
   if (result.kind === 'unauthorized') return '登录状态已失效';
-  if (result.kind === 'failed') return result.detail ?? '未知错误';
+  if (result.kind === 'failed') return authorErrorDetail(result.detail ?? '未知错误');
   return '未知错误';
 }
 export function StoryPanel({
@@ -411,7 +412,7 @@ export function StoryPanel({
           : result.kind === 'unauthorized'
             ? '登录状态已失效。'
             : result.kind === 'failed'
-              ? result.detail
+              ? authorErrorDetail(result.detail)
               : '这条资料当前不可读取。',
       });
     });
@@ -588,7 +589,7 @@ export function StoryPanel({
           ? '这条故事线已经不存在，请重新读取。'
           : result.kind === 'unauthorized'
             ? '登录状态已失效，无法打开故事线。'
-            : `故事线读不到：${result.detail}`,
+            : `故事线读不到：${authorErrorDetail(result.detail)}`,
       });
       return;
     }
@@ -744,8 +745,8 @@ export function StoryPanel({
    */
   const emptyText = (count: number) => {
     if (loading) return '读取中';
-    if (detail) return '读不到这一面。';
-    return count === 0 ? '这一面还没有条目。' : '';
+    if (detail) return '故事资料读取失败。';
+    return count === 0 ? '还没有添加这类资料。' : '';
   };
 
   /** 列表行的「编辑资料」：先打开那条资料，再让它一进来就是编辑态。 */
@@ -837,7 +838,7 @@ export function StoryPanel({
           materialLibrary.refresh();
           return;
         }
-        setMaterialNotice('标签没能保存；正典与列表都没变。');
+        setMaterialNotice('标签没能保存；设定与列表都没变。');
       });
   };
 
@@ -864,7 +865,7 @@ export function StoryPanel({
         materialLibrary.refresh();
         return;
       }
-      setMaterialNotice('重点没能保存；列表与正典都没变。');
+      setMaterialNotice('重点没能保存；列表与设定都没变。');
     });
   };
 

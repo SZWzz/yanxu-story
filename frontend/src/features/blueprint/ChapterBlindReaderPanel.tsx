@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
+import { useChapterWorkflowChanges } from '../../state/chapterWorkflowChanges';
 import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
-import { errorCodeLabel, findingSeverityLabel } from '../../lib/authorLabels';
+import { authorErrorDetail, errorCodeLabel, findingSeverityLabel } from '../../lib/authorLabels';
 import {
   fetchLatestBlindReader,
   runChapterBlindReader,
@@ -61,7 +62,7 @@ function signalTone(signal: string): string {
 
 function ChannelList({ items }: { items: BlindReaderChannelItem[] }) {
   if (!items.length) {
-    return <p className="text-meta text-ink-3">该通道未记录明显反馈。</p>;
+    return <p className="text-meta text-ink-3">读者在这方面没有特别的反馈。</p>;
   }
   return (
     <ul className="grid gap-2">
@@ -102,6 +103,9 @@ export function ChapterBlindReaderPanel({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const scopeKey = `${projectId}:${chapterId}`;
+  const [version, notify] = useChapterWorkflowChanges(projectId, 'blind', chapterId);
+  const editingPersona = useRef(false);
+  const editingWindow = useRef(false);
   const scopeKeyRef = useRef(scopeKey);
   const mountedRef = useRef(true);
   const loadAbortRef = useRef<AbortController | null>(null);
@@ -116,8 +120,11 @@ export function ChapterBlindReaderPanel({
 
   useEffect(() => {
     scopeKeyRef.current = scopeKey;
+    editingPersona.current = false;
+    editingWindow.current = false;
     setReview(null);
     setPersona('general_first_reader');
+    setWindowChapters(3);
     setCustomNote('');
     setWaivingId(null);
     setRunning(false);
@@ -126,19 +133,20 @@ export function ChapterBlindReaderPanel({
     setLoadState('loading');
   }, [projectId, chapterId, scopeKey]);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const load = useCallback(async () => {
     const targetScope = `${projectId}:${chapterId}`;
     loadAbortRef.current?.abort();
-    const controller = signal ? null : new AbortController();
-    const effectiveSignal = signal ?? controller?.signal;
-    if (controller) loadAbortRef.current = controller;
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const effectiveSignal = controller.signal;
     setLoadState('loading');
     setErrorMessage(null);
+    setNotice(null);
     let result: Awaited<ReturnType<typeof fetchLatestBlindReader>>;
     try {
       result = await fetchLatestBlindReader(projectId, chapterId, effectiveSignal);
     } catch (error) {
-      if ((error as Error)?.name === 'AbortError') return;
+      if (effectiveSignal.aborted || (error as Error)?.name === 'AbortError') return;
       if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
       setLoadState('failed');
       setErrorMessage('盲读审稿读取失败，请检查服务是否在线。');
@@ -147,11 +155,13 @@ export function ChapterBlindReaderPanel({
     if (!mountedRef.current || scopeKeyRef.current !== targetScope || effectiveSignal?.aborted) return;
     if (result.kind === 'ok') {
       setReview(result.value.blind_reader);
-      if (result.value.blind_reader?.persona) {
+      if (!editingPersona.current && result.value.blind_reader?.persona) {
         setPersona(result.value.blind_reader.persona as BlindReaderPersonaId);
+        setCustomNote(result.value.blind_reader.custom_persona_note ?? '');
       }
-      if (result.value.blind_reader?.custom_persona_note) {
-        setCustomNote(result.value.blind_reader.custom_persona_note);
+      const size = result.value.blind_reader?.window_chapters;
+      if (!editingWindow.current && size && Number.isInteger(size) && size >= 1 && size <= 5) {
+        setWindowChapters(size);
       }
       setLoadState('ready');
       return;
@@ -161,18 +171,15 @@ export function ChapterBlindReaderPanel({
       result.kind === 'refused'
         ? result.message
         : result.kind === 'failed'
-          ? `盲读审稿读取失败：${result.detail}`
+          ? `盲读审稿读取失败：${authorErrorDetail(result.detail)}`
           : '本章盲读审稿记录暂不可访问。',
     );
   }, [projectId, chapterId]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => {
-      controller.abort();
-    };
-  }, [load]);
+    void load();
+    return () => loadAbortRef.current?.abort();
+  }, [load, version]);
 
   const handleRun = async () => {
     if (running) return;
@@ -189,9 +196,14 @@ export function ChapterBlindReaderPanel({
       customPersonaNote: persona === 'custom' ? customNote.trim() : undefined,
       windowChapters,
     });
+    if (result.kind === 'ok') notify('blind');
     if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
     setRunning(false);
     if (result.kind === 'ok') {
+      loadAbortRef.current?.abort();
+      setLoadState('ready');
+      editingPersona.current = false;
+      editingWindow.current = false;
       setReview(result.blindReader);
       setNotice(`盲读审稿完成（画像：${PERSONA_OPTIONS.find((item) => item.id === result.blindReader.persona)?.label ?? result.blindReader.persona}）。`);
       onAuditChanged?.();
@@ -211,6 +223,7 @@ export function ChapterBlindReaderPanel({
     setWaivingId(findingId);
     setErrorMessage(null);
     const result = await waiveSeamFinding(projectId, findingId, DEFAULT_WAIVER_REASON);
+    if (result.kind === 'ok') notify('blind');
     if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
     setWaivingId(null);
     if (result.kind === 'ok') {
@@ -237,28 +250,28 @@ export function ChapterBlindReaderPanel({
           ),
         };
       });
-      setNotice('已将该盲读发现标记为豁免。');
+      setNotice('已忽略这条盲读提醒。');
       onAuditChanged?.();
       return;
     }
     if (result.kind === 'unauthorized') {
-      setErrorMessage('登录状态已失效，无法豁免该发现。');
+      setErrorMessage('登录状态已失效，无法忽略这条提醒。');
       return;
     }
-    setErrorMessage(`豁免失败：${result.message}`);
+    setErrorMessage(`未能忽略提醒：${result.message}`);
   };
 
   const isStale = review?.freshness?.state === 'stale';
 
   return (
     <section
-      aria-label="五通道盲读审稿"
+      aria-label="盲读审稿"
       data-testid="chapter-blind-reader-panel"
       className="grid gap-2 rounded-control border border-line bg-inset p-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-ui font-semibold text-ink">五通道盲读审稿</h3>
+          <h3 className="text-ui font-semibold text-ink">盲读审稿</h3>
           {review ? (
             <span
               data-testid="blind-reader-persona-badge"
@@ -273,7 +286,10 @@ export function ChapterBlindReaderPanel({
           )}
           {isStale ? (
             <span className="rounded-full border border-orange/40 bg-surface px-2 py-0.5 text-meta text-orange">
-              已过期，正文已修改
+              {review?.freshness?.reason === 'reader_window_changed' ? '盲读范围内的章节已变化，请重新盲读。'
+                : review?.freshness?.reason === 'reader_window_unverified' ? '旧报告无法核对前文，请重新盲读。'
+                : review?.freshness?.reason === 'source_material_changed' ? '报告依据已变化，请重新盲读。'
+                : '已过期，正文已修改'}
             </span>
           ) : null}
         </div>
@@ -295,7 +311,10 @@ export function ChapterBlindReaderPanel({
             className="min-h-9 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink"
             value={persona}
             disabled={running}
-            onChange={(event) => setPersona(event.target.value as BlindReaderPersonaId)}
+            onChange={(event) => {
+              editingPersona.current = true;
+              setPersona(event.target.value as BlindReaderPersonaId);
+            }}
           >
             {PERSONA_OPTIONS.map((option) => (
               <option key={option.id} value={option.id}>{option.label}</option>
@@ -303,13 +322,16 @@ export function ChapterBlindReaderPanel({
           </select>
         </label>
         <label className="grid gap-1 text-meta text-ink-2">
-          <span>正文窗口（章）</span>
+          <span>读最近几章</span>
           <select
-            aria-label="正文窗口章数"
+            aria-label="读最近几章"
             className="min-h-9 rounded-control border border-line-strong bg-surface px-2 text-ui text-ink"
             value={windowChapters}
             disabled={running}
-            onChange={(event) => setWindowChapters(Number(event.target.value))}
+            onChange={(event) => {
+              editingWindow.current = true;
+              setWindowChapters(Number(event.target.value));
+            }}
           >
             {[1, 2, 3, 4, 5].map((count) => (
               <option key={count} value={count}>{count}</option>
@@ -324,7 +346,10 @@ export function ChapterBlindReaderPanel({
           rows={2}
           value={customNote}
           disabled={running}
-          onChange={(value) => setCustomNote(value.slice(0, 300))}
+          onChange={(value) => {
+            editingPersona.current = true;
+            setCustomNote(value.slice(0, 300));
+          }}
         />
       ) : null}
 
@@ -367,17 +392,17 @@ export function ChapterBlindReaderPanel({
                       {findingSeverityLabel(finding.severity)}
                     </span>
                     {finding.waived ? (
-                      <span className="rounded-full border border-line bg-inset px-2 py-0.5 text-green">已豁免</span>
-                    ) : (
+                      <span className="rounded-full border border-line bg-inset px-2 py-0.5 text-green">已忽略</span>
+                    ) : !isStale && loadState === 'ready' ? (
                       <Button
                         size="xs"
                         variant="quiet"
                         disabled={waivingId === finding.id || running}
                         onClick={() => { void handleWaive(finding.id); }}
                       >
-                        {waivingId === finding.id ? '豁免中…' : '标记为豁免'}
+                        {waivingId === finding.id ? '正在忽略…' : '忽略这条提醒'}
                       </Button>
-                    )}
+                    ) : null}
                   </div>
                   <p className="text-ui text-ink">{formatBlindFindingMessage(finding.message)}</p>
                 </li>
@@ -388,7 +413,7 @@ export function ChapterBlindReaderPanel({
       ) : null}
 
       <p className="text-meta text-ink-3">
-        盲读只读取截至当前章位的清洗后正文，不携带大纲、设定或未来章节；只记录阅读体感与审计发现，不会修改正文。
+        模拟读者只读到本章为止，看不到大纲、设定和后文。盲读只提供感受和疑问，不会修改正文。
       </p>
     </section>
   );

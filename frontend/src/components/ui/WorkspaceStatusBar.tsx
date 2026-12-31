@@ -40,14 +40,14 @@ export function WorkspaceStatusBar({
       <div className="flex shrink-0 items-center gap-2 numeric">
         <span className="inline-flex items-center gap-1">
           <Hashtag className="size-3 shrink-0" aria-hidden />
-          <span>客户端 <span className="font-mono">v{clientVersion}</span></span>
+          <span>应用 <span className="font-mono">v{clientVersion}</span></span>
         </span>
         {harnessVersion ? (
           <>
             <span aria-hidden className="hidden h-3 w-px bg-line-soft sm:inline-block" />
             <span className="hidden items-center gap-1 sm:inline-flex">
               <Hashtag className="size-3 shrink-0" aria-hidden />
-              <span>Harness <span className="font-mono">v{harnessVersion}</span></span>
+              <span>AI 助手 <span className="font-mono">v{harnessVersion}</span></span>
             </span>
           </>
         ) : null}

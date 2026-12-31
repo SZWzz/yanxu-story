@@ -253,7 +253,7 @@ export async function fetchChapters(projectId: string, status?: string): Promise
   const recent = chaptersRecent.get(key);
   if (recent && Date.now() - recent.at < CHAPTERS_REUSE_MS) return recent.value;
 
-  const result = await send('GET', `${ENDPOINT}/chapters?${query(projectId, { status })}`);
+  const result = await send('GET', `${ENDPOINT}/chapters?${query(projectId, { status, order: 'manuscript' })}`);
   if (isTransport(result)) return result;
   const chapters = rowsOf<StoryChapterRow>(result.payload, 'chapters');
   if (chapters === null) return { kind: 'failed', detail: 'chapters 不是一行列表' };

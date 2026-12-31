@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from .agent_contracts import public_operation
+from .agent_plot_prose import is_stream_error_reply, plot_artifact_prose
 from .agent_store import AgentConflict
 from .agent_store import AgentStore
+from .agent_store_artifacts import reviewed_plot_title
 from .agent_tools import AgentToolContext
 from .agent_tools import _read_utf8_file
 from .agent_tools import _workspace_path
+from .story_continuity_service import ChapterSettlementService
 from .story_documents import ChapterDocumentAdapter
 from .story_state import StoryStateError
 from collections.abc import Mapping
@@ -17,6 +20,7 @@ from typing import Any
 import hashlib
 import json
 from . import agent_service as _service_host
+from . import agent_plot_flow as plot_flow
 
 
 class AgentArtifactServiceMixin:
@@ -99,13 +103,6 @@ class AgentArtifactServiceMixin:
             artifact_version=artifact_version,
             target_version=target_version,
         )
-        plan = self._plan_artifact_write(
-            project_id,
-            session_id,
-            artifact_id,
-            artifact_version=artifact_version,
-            target_version=target_version,
-        )
         if plan["status"] != "ready":
             return {key: value for key, value in plan.items()}
         return {
@@ -114,7 +111,86 @@ class AgentArtifactServiceMixin:
             "written_text": plan["written_text"],
             "target_version": plan["expected"],
             "artifact": plan["artifact"],
+            **{key: plan[key] for key in ("replacement_hash", "review_content") if key in plan},
         }
+
+    def stage_artifact_draft(
+        self,
+        project_id: str,
+        session_id: str,
+        artifact_id: str,
+        *,
+        artifact_version: int,
+    ) -> dict[str, Any]:
+        """Import an approved preview as a draft candidate without sending a second model request."""
+        from .story_narrative import NarrativeError, NarrativeStore
+
+        plan = self._plan_artifact_write(
+            project_id, session_id, artifact_id, artifact_version=artifact_version, target_version=None
+        )
+        if plan["status"] != "ready":
+            raise AgentConflict(plan.get("detail") or "这份成果已不可转为候选。")
+        row = plan["artifact"]
+        manifest = row.get("source_manifest") or {}
+        graph = plot_flow.validate_plot_artifact(self, project_id, session_id, manifest)
+        if not graph or row["kind"] != _service_host.ARTIFACT_KIND_CONTINUATION:
+            raise AgentConflict("只能转存已确认剧情图生成的章节成果。")
+        store = self._require_session(project_id, session_id)
+        turn = store.get_turn(row["turn_id"])
+        if (
+            not turn
+            or turn["status"] != "succeeded"
+            or turn["session_id"] != session_id
+            or row["project_id"] != project_id
+            or row["target_chapter_id"] != graph["chapter_id"]
+            or plan["expected"] != graph["source"]["fingerprint"]
+            or plan["placement"] != ("replace" if graph["mode"] == "rewrite" or "replacement_hash" in plan else "append")
+        ):
+            raise AgentConflict("章节成果来源已变化，请重新核对。")
+        snapshot = None
+        if graph.get("origin_turn_id"):
+            origin = store.get_turn(graph["origin_turn_id"])
+            if not origin or origin["session_id"] != session_id:
+                raise AgentConflict("原编排任务已不可用。")
+            ref = (origin.get("context") or {}).get("author_workflow_source")
+            if ref:
+                binding, snapshot = plot_flow._author_source(self, project_id, graph["chapter_id"], ref)
+                if binding != manifest.get("plot_workflow_source"):
+                    raise AgentConflict("选定的编排来源已变化，请重新核对。")
+        provenance = {
+            key: row[key]
+            for key in (
+                "session_id",
+                "turn_id",
+                "artifact_id",
+                "artifact_version",
+                "content_sha256",
+                "created_at",
+                "updated_at",
+            )
+        }
+        provenance.update(
+            {
+                key: manifest.get(key)
+                for key in (
+                    "plot_graph_id",
+                    "plot_revision",
+                    "plot_confirmation_id",
+                    "plot_route_id",
+                )
+            }
+        )
+        narrative = NarrativeStore(self.store_provider(project_id), notes_root=self.notes_root_provider(project_id))
+        try:
+            return narrative.import_plot_draft(
+                graph["chapter_id"],
+                provenance=provenance,
+                workflow_source=snapshot,
+                title=reviewed_plot_title(row, plan["review_content"]) if "review_content" in plan else row["title"],
+                content=plan["written_text"],
+            )
+        except NarrativeError as exc:
+            raise AgentConflict(str(exc)) from exc
 
     def _plan_artifact_write(
         self,
@@ -146,6 +222,16 @@ class AgentArtifactServiceMixin:
             }
         if row["status"] != "staged":
             return {"status": "not_staged", "artifact": row, "detail": f"成果当前是 {row['status']}"}
+        if row["incomplete"]:
+            return {"status": "incomplete", "artifact": row, "detail": "未完成的流式内容不能应用"}
+        try:
+            graph = plot_flow.validate_plot_artifact(self, project_id, session_id, row.get("source_manifest"))
+            if graph and self._chapter_target(project_id, {"chapter_id": graph["chapter_id"]}).get(
+                "target_document_id"
+            ) != row["target_document_id"]:
+                return {"status": "stale", "artifact": row, "detail": "起草与应用的章节不一致。"}
+        except (ValueError, AgentConflict) as exc:
+            return {"status": "stale", "artifact": row, "detail": str(exc)}
         if int(artifact_version) != int(row["artifact_version"]):
             # 精修之后旧版本作废：作者审阅的已经不是这一份文本。
             return {
@@ -153,8 +239,6 @@ class AgentArtifactServiceMixin:
                 "artifact": row,
                 "detail": f"成果已修订到第 {row['artifact_version']} 版",
             }
-        if row["incomplete"]:
-            return {"status": "incomplete", "artifact": row, "detail": "未完成的流式内容不能应用"}
         if not row["target_document_id"]:
             return {
                 "status": "awaiting_target",
@@ -168,6 +252,11 @@ class AgentArtifactServiceMixin:
                 "artifact": {key: value for key, value in row.items() if key != "content"},
                 "detail": "成果正文与记录的指纹不符，拒绝写入",
             }
+        plot_full_chapter = False
+        if graph:
+            body, plot_full_chapter = plot_artifact_prose(row)
+            if not body.strip() or is_stream_error_reply(body):
+                return {"status": "incomplete", "artifact": row, "detail": "未生成可用正文，请回到剧情图重新起草。"}
         expected = target_version or row["base_fingerprint"]
         if not expected:
             return {
@@ -187,6 +276,23 @@ class AgentArtifactServiceMixin:
                 "artifact": row,
                 "detail": "成果没有可用的引用区间，无法确定写回哪里；请重新引用选段再出一版",
             }
+        review = {}
+        if body != row["content"]:
+            review["review_content"] = body
+        if graph and plot_full_chapter and graph["mode"] == "continue" and placement == "append" and current_text.strip():
+            # A model can contradict the requested scope. Offer an alternative
+            # preview, never append it or infer permission to overwrite from prose.
+            if (
+                graph["artifact_id"] != artifact_id
+                or graph["turn_id"] != row["turn_id"]
+                or graph["chapter_id"] != row["target_chapter_id"]
+                or graph["source"]["fingerprint"] != expected
+                or hashlib.sha256(current_text.encode("utf-8")).hexdigest() != expected
+            ):
+                return {"status": "stale", "artifact": row, "detail": "章节或草稿已变化，请重新核对整章。"}
+            placement = "replace"
+            binding = [project_id, session_id, artifact_id, artifact_version, row["target_document_id"], expected, placement, body]
+            review["replacement_hash"] = hashlib.sha256(json.dumps(binding, ensure_ascii=False).encode("utf-8")).hexdigest()
         if placement == "splice":
             # 偏移是「作者看到的那一版」上的坐标：只有文件仍是那一版时才允许照坐标下刀。
             if not row["base_fingerprint"] or hashlib.sha256(current_text.encode("utf-8")).hexdigest() != row[
@@ -215,6 +321,7 @@ class AgentArtifactServiceMixin:
             "placement": placement,
             "written_text": written_text,
             "expected": expected,
+            **review,
         }
 
     def _chapter_target(self, project_id: str, turn: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -564,6 +671,11 @@ class AgentArtifactServiceMixin:
         await self._notify_session(project_id, session_id)
         return submission
 
+    def _repair_chapter_settlement(self, project_id: str, artifact: Mapping[str, Any]) -> None:
+        receipt = artifact.get("applied_result") or {}
+        if receipt.get("chapter_id"):
+            ChapterSettlementService(self.store_provider(project_id)).record_prose_application(receipt)
+
     def apply_artifact(
         self,
         project_id: str,
@@ -573,6 +685,7 @@ class AgentArtifactServiceMixin:
         artifact_version: int,
         request_id: str,
         target_version: str | None = None,
+        replacement_hash: str | None = None,
     ) -> dict[str, Any]:
         """Write the reviewed bytes to the target this artifact is bound to (C-AR-11).
 
@@ -601,12 +714,27 @@ class AgentArtifactServiceMixin:
             request_id=request_id,
         )
         if plan["status"] != "ready":
+            if plan["status"] == "applied" and plan.get("replayed"):
+                # A crash after the artifact commit can leave the separate plot
+                # receipt missing. Reconcile only the same reviewed operation.
+                self._repair_chapter_settlement(project_id, plan["artifact"])
+                plot_flow.mark_applied(self, project_id, plan["artifact"])
             return {key: value for key, value in plan.items() if key not in {"written_text", "expected", "placement"}}
 
+        if replacement_hash != plan.get("replacement_hash") or (replacement_hash and not target_version):
+            return {
+                "status": "bad_placement",
+                "artifact": plan["artifact"],
+                "detail": "写入范围与确认的预览不一致，请重新核对整章。",
+            }
         documents = self._documents(project_id)
         written_text = str(plan["written_text"])
         expected = str(plan["expected"])
         artifact = plan["artifact"]
+        # Only chapter writes need the settlement callback. Ordinary document
+        # failures keep their existing journal and exception semantics.
+        target = documents.get(artifact["target_document_id"])
+        chapter = target and documents.store.find_chapter_by_note_path(target["path"])
         try:
             result = documents.save(
                 artifact["target_document_id"],
@@ -616,6 +744,8 @@ class AgentArtifactServiceMixin:
                 # The chapter chain is the write service's to keep; the author of the
                 # revision is the one piece of provenance only the caller knows.
                 author="agent",
+                before_finalize=ChapterSettlementService(documents.store).record_prose_application
+                if chapter else None,
                 operation_result_extra={
                     "_agent_artifact_apply": {
                         "artifact_id": artifact["artifact_id"],
@@ -629,6 +759,12 @@ class AgentArtifactServiceMixin:
             )
         except StoryStateError as exc:
             message = str(exc)
+            # The document journal can be uncertain about restoring a file
+            # overwritten by another writer. A rejected chapter revision, however,
+            # proves that this candidate was not accepted. Preserve both facts.
+            cause = exc.__cause__
+            if "outcome unknown" in message and isinstance(cause, StoryStateError) and "revision conflict" in str(cause):
+                return {"status": "stale", "artifact": artifact, "detail": "目标章节已被改过，请重新核对文稿"}
             if "outcome unknown" in message:
                 # A previous attempt with this id never finished: asking again would
                 # be a guess, so the artifact stays staged and the caller reconciles.
@@ -644,6 +780,7 @@ class AgentArtifactServiceMixin:
             result=result,
         )
         applied = self._with_artifact_revision_history(self._store(project_id), applied)
+        plot_flow.mark_applied(self, project_id, applied)
         for persisted_event in applied.get("events") or []:
             self._publish(project_id, session_id, persisted_event)
         return {
@@ -744,6 +881,8 @@ class AgentArtifactServiceMixin:
             result={**result, "replayed": True},
         )
         applied = self._with_artifact_revision_history(store, applied)
+        self._repair_chapter_settlement(project_id, applied)
+        plot_flow.mark_applied(self, project_id, applied)
         for persisted_event in applied.get("events") or []:
             self._publish(project_id, session_id, persisted_event)
         return {

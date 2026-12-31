@@ -141,16 +141,16 @@ test('首条消息连接中断后保留输入，并用同一请求快照核对�
   await page.getByLabel('创作要求').fill(originalText);
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
-  await expect(page.locator('#composer-error')).toContainText('提交结果未知');
+  await expect(page.locator('#composer-error')).toContainText('发送结果待核对，已保留你的输入');
   await expect(page.getByLabel('创作要求')).toHaveValue(originalText);
   await expect(page.getByLabel('创作要求')).toHaveAttribute('readonly', '');
-  await expect(page.getByRole('button', { name: '核对并重试原请求' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '核对后重试' })).toBeVisible();
 
   await pointAt(STUB_PORT);
   const acceptedResponse = page.waitForResponse((response) =>
     /\/api\/agent\/sessions\/[^/]+\/messages\?/.test(response.url()),
   );
-  await page.getByRole('button', { name: '核对并重试原请求' }).click();
+  await page.getByRole('button', { name: '核对后重试' }).click();
   expect((await acceptedResponse).status()).toBe(202);
   expect(requestBodies).toHaveLength(2);
   expect(requestBodies[1]).toEqual(requestBodies[0]);
@@ -197,14 +197,14 @@ test('服务端已接受但回执损坏时仍保留 request id 并幂等重试',
   await page.getByLabel('创作要求').fill(originalText);
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
-  await expect(page.locator('#composer-error')).toContainText('提交结果未知');
+  await expect(page.locator('#composer-error')).toContainText('发送结果待核对，已保留你的输入');
   await expect(page.getByLabel('创作要求')).toHaveValue(originalText);
   await expect(page.getByLabel('创作要求')).toHaveAttribute('readonly', '');
   // The server accepted the first request despite its malformed response. Let that
   // already-running turn finish before retrying; while it runs, the send control is
   // correctly used to stop the turn.
   await expect(page.locator('[data-outcome="succeeded"]').first()).toContainText(ANSWER, { timeout: 60_000 });
-  const retry = page.getByRole('button', { name: '核对并重试原请求' });
+  const retry = page.getByRole('button', { name: '核对后重试' });
   await expect(retry).toBeVisible();
 
   const replayedResponse = page.waitForResponse((response) =>
@@ -256,11 +256,11 @@ test('服务端已接受但返回 5xx 时仍用原 request id 核对结果', asy
   await page.getByLabel('创作要求').fill(originalText);
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
-  await expect(page.locator('#composer-error')).toContainText('提交结果未知');
+  await expect(page.locator('#composer-error')).toContainText('发送结果待核对，已保留你的输入');
   await expect(page.getByLabel('创作要求')).toHaveValue(originalText);
   await expect(page.getByLabel('创作要求')).toHaveAttribute('readonly', '');
   await expect(page.locator('[data-outcome="succeeded"]').first()).toContainText(ANSWER, { timeout: 60_000 });
-  const retry = page.getByRole('button', { name: '核对并重试原请求' });
+  const retry = page.getByRole('button', { name: '核对后重试' });
   await expect(retry).toBeVisible();
 
   const replayedResponse = page.waitForResponse((response) =>

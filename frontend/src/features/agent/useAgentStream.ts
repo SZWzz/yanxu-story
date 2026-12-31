@@ -2,7 +2,9 @@ import { useEffect, useRef } from 'react';
 
 import { streamAgentEvents } from '../../services/agent';
 import { useAgentStore } from '../../state/agent';
+import { noteWorkflowTool } from '../../state/chapterWorkflowChanges';
 import { useArtifactsStore } from '../../state/artifacts';
+import { notePlotEvent, usePlotNavigation } from '../plotNavigation';
 
 /**
  * Owns the one connection a visible session may have (main plan §8: 每个打开的
@@ -27,15 +29,22 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
   const controller = useRef<AbortController | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attempts = useRef(0);
-  const reconnectKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!sessionId) return;
-    const store = useAgentStore.getState();
+    const { generation, openSession, closeStream } = useAgentStore.getState();
     let cancelled = false;
     let streamGeneration = 0;
     let recoveryInFlight: Promise<void> | null = null;
-    let needsResync = false;
+    // A failed first snapshot must be retried before SSE can resume. Approval
+    // details and the recovery cursor only exist on that snapshot.
+    let needsResync = true;
+
+    const isCurrent = () => {
+      const state = useAgentStore.getState();
+      return !cancelled && state.generation === generation &&
+        state.projectId === projectId && state.activeSessionId === sessionId;
+    };
 
     const clearTimer = () => {
       if (timer.current) clearTimeout(timer.current);
@@ -54,20 +63,25 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
         cursor: projection?.eventCursor,
         signal: local.signal,
         onEvent: (event) => {
-          if (cancelled || connectionGeneration !== streamGeneration) return;
-          // 唤醒帧不是持久事件：它只说明「持久日志有新东西，去重读」。
-          // 让它进 projection 会污染 `events`（`plan-authoring.spec.ts` 数的是
-          // 持久 `plan_changed` 事件，唤醒帧会让计数多一条假的）。
+          if (!isCurrent() || connectionGeneration !== streamGeneration) return;
+          const before = useAgentStore.getState().streams[sessionId]?.projection.lastSequence ?? 0;
           const projection = useAgentStore.getState().ingestEvent(sessionId, event);
-          // Artifacts are read from their own endpoint: the frame says one changed, the
-          // list is what is true. (The frame itself carries no body on purpose.)
-          useArtifactsStore.getState().noteArtifactEvent(sessionId, event.type);
+          // A gap triggers replay, but this particular event is already in the projection.
+          if (event.sequence > before) {
+            noteWorkflowTool(projectId, event);
+            const artifacts = useArtifactsStore.getState();
+            if (artifacts.projectId === projectId && (event.type !== 'artifact_applied' || event.status === 'succeeded')) {
+              const id = event.payload?.artifact_id;
+              artifacts.noteArtifactEvent(sessionId, event.type, typeof id === 'string' ? id : undefined);
+            }
+          }
+          if (event.sequence > before && projection.missingFrom === null) notePlotEvent(projectId, sessionId, event);
           // A hole means the connection dropped frames: re-read the durable
           // timeline rather than letting the author read a truncated session.
           // A turn that just started waiting needs the same re-read for a different
           // reason — the approval's details live on the turn row, not the event.
           if (
-            !cancelled &&
+            isCurrent() &&
             (
               projection.missingFrom !== null ||
               event.type === 'run_waiting' ||
@@ -89,7 +103,7 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
           ) void resync();
         },
         onStatus: (status, detail) => {
-          if (cancelled || connectionGeneration !== streamGeneration) return;
+          if (!isCurrent() || connectionGeneration !== streamGeneration) return;
           const agent = useAgentStore.getState();
           if (status === 'open') {
             attempts.current = 0;
@@ -108,17 +122,12 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
             return;
           }
           if (status === 'cursor-expired') {
-            needsResync = true;
             agent.setStreamStatus(sessionId, 'retry', detail ?? 'event cursor expired');
             void resync();
             return;
           }
           // 'closed' or 'retry': the session is still the one on screen, so the
           // only correct behaviour is to resume from the cursor.
-          if (useAgentStore.getState().activeSessionId !== sessionId) {
-            agent.setStreamStatus(sessionId, 'closed');
-            return;
-          }
           agent.setStreamStatus(sessionId, 'retry', detail ?? 'stream ended');
           scheduleReconnect();
         },
@@ -131,7 +140,7 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
       clearTimer();
       timer.current = setTimeout(() => {
         timer.current = null;
-        if (cancelled) return;
+        if (!isCurrent()) return;
         if (needsResync) {
           void resync();
           return;
@@ -142,21 +151,23 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
 
     const resync = async () => {
       if (recoveryInFlight) return recoveryInFlight;
+      const before = useAgentStore.getState().streams[sessionId]?.projection;
+      needsResync = true;
       streamGeneration += 1;
       controller.current?.abort();
+      useAgentStore.getState().setStreamStatus(sessionId, 'connecting');
       recoveryInFlight = useAgentStore
         .getState()
         .refreshSession(projectId, sessionId)
         .finally(() => {
           recoveryInFlight = null;
-          if (cancelled || useAgentStore.getState().activeSessionId !== sessionId) return;
+          if (!isCurrent()) return;
           const current = useAgentStore.getState().streams[sessionId];
           if (current?.status === 'unauthorized') {
             clearTimer();
             return;
           }
           if (current?.status === 'failed') {
-            needsResync = true;
             useAgentStore.getState().setStreamStatus(
               sessionId,
               'retry',
@@ -167,13 +178,16 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
           }
           needsResync = false;
           attempts.current = 0;
+          // A fresh snapshot can advance past a plot update. Read the new state without replaying navigation.
+          if (before?.missingFrom != null || before?.lastSequence !== current?.projection.lastSequence
+            || before?.eventEpoch !== current?.projection.eventEpoch) usePlotNavigation.getState().reload();
           void connect();
         });
       return recoveryInFlight;
     };
 
     const reconnectNow = () => {
-      if (cancelled) return;
+      if (!isCurrent()) return;
       clearTimer();
       attempts.current = 0;
       useAgentStore.getState().setStreamStatus(sessionId, 'connecting');
@@ -184,19 +198,22 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
       void connect();
     };
     const key = `${projectId}:${sessionId}`;
-    reconnectKeyRef.current = key;
     reconnectHandlers.set(key, reconnectNow);
 
-    void store.openSession(projectId, sessionId).then(() => {
-      if (cancelled) return;
+    void openSession(projectId, sessionId).then(() => {
+      if (!isCurrent() || recoveryInFlight) return;
       const openStatus = useAgentStore.getState().streams[sessionId]?.status;
       if (openStatus === 'unauthorized' || openStatus === 'failed') return;
+      needsResync = false;
       void connect();
     });
 
     return () => {
+      if (reconnectHandlers.get(key) === reconnectNow) {
+        reconnectHandlers.delete(key);
+        if (isCurrent()) closeStream(sessionId);
+      }
       cancelled = true;
-      if (reconnectHandlers.get(key) === reconnectNow) reconnectHandlers.delete(key);
       streamGeneration += 1;
       clearTimer();
       controller.current?.abort();

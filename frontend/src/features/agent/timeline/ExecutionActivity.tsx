@@ -26,21 +26,14 @@ function AgentActivityLoader() {
   );
 }
 
-function latestRunStart(events: AgentEventPayload[]): number | null {
-  let latest: { sequence: number; timestamp: number } | null = null;
+export function latestRunStart(events: AgentEventPayload[], attemptStartedAt?: string | null): number | null {
+  let latest: AgentEventPayload | null = null;
   for (const event of events) {
-    if (event.type !== 'run_started' && event.type !== 'run_retry') continue;
-    const timestamp = Date.parse(event.created_at ?? '');
-    if (!Number.isFinite(timestamp)) continue;
-    if (!latest || event.sequence > latest.sequence) latest = { sequence: event.sequence, timestamp };
+    if (event.type !== 'run_started' && event.type !== 'run_retry' && event.type !== 'run_queued') continue;
+    if (!latest || event.sequence > latest.sequence) latest = event;
   }
-  return latest?.timestamp ?? null;
-}
-
-export function taskStartAt(events: AgentEventPayload[], submittedAt: number | null): number | null {
-  // For locally submitted turns, the visible duration is end-to-end wall time:
-  // context preparation and retries remain part of the answer's elapsed time.
-  return submittedAt ?? latestRunStart(events);
+  const timestamp = Date.parse((latest?.type === 'run_started' ? latest.created_at : null) ?? attemptStartedAt ?? '');
+  return Number.isFinite(timestamp) ? timestamp : null;
 }
 
 const TERMINAL_RUN_EVENTS = new Set([
@@ -48,24 +41,12 @@ const TERMINAL_RUN_EVENTS = new Set([
 ]);
 const RUN_DURATION_BOUNDARY_EVENTS = new Set([...TERMINAL_RUN_EVENTS, 'run_waiting']);
 
-export function completedTaskDurationMs(events: AgentEventPayload[], submittedAt: number): number | null {
-  const terminal = [...events]
-    .filter((event) => TERMINAL_RUN_EVENTS.has(event.type))
-    .sort((left, right) => left.sequence - right.sequence)
-    .at(-1);
-  const completedAt = Date.parse(terminal?.created_at ?? '');
-  const startedAt = taskStartAt(events, submittedAt);
-  if (startedAt === null || !Number.isFinite(completedAt) || completedAt < startedAt) return null;
-  return completedAt - startedAt;
-}
-
 export function completedRunDurationMs(events: AgentEventPayload[]): number | null {
   const ordered = [...events].sort((left, right) => left.sequence - right.sequence);
   let activeStart: {
     timestamp: number;
     runId?: string;
     attemptId?: string;
-    fromRetry: boolean;
   } | null = null;
   let totalDurationMs = 0;
   let measuredSegments = 0;
@@ -78,10 +59,7 @@ export function completedRunDurationMs(events: AgentEventPayload[]): number | nu
       totalDurationMs = 0;
       measuredSegments = 0;
       durationUnknown = false;
-      const timestamp = Date.parse(event.created_at ?? '');
-      activeStart = Number.isFinite(timestamp)
-        ? { timestamp, runId: event.run_id, attemptId: event.attempt_id, fromRetry: true }
-        : null;
+      activeStart = null;
       continue;
     }
 
@@ -93,12 +71,11 @@ export function completedRunDurationMs(events: AgentEventPayload[]): number | nu
       }
       // run_retry is queued before run_started; use the actual start time when
       // available, without treating that queue-to-start gap as model work.
-      if (activeStart && !activeStart.fromRetry) durationUnknown = true;
+      if (activeStart) durationUnknown = true;
       activeStart = {
         timestamp,
         runId: event.run_id,
         attemptId: event.attempt_id,
-        fromRetry: false,
       };
       continue;
     }

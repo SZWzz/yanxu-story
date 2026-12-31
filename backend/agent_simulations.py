@@ -18,6 +18,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -99,6 +100,8 @@ CREATE TABLE IF NOT EXISTS story_custom_agents (
     model TEXT NOT NULL DEFAULT '',
     provider_route TEXT NOT NULL DEFAULT '',
     approval_mode TEXT NOT NULL DEFAULT 'inherit',
+    specialties_json TEXT NOT NULL DEFAULT '[]',
+    auto_participate INTEGER NOT NULL DEFAULT 1,
     allowed_tools_json TEXT NOT NULL DEFAULT '[]',
     enabled_skills_json TEXT NOT NULL DEFAULT '[]',
     enabled_plugins_json TEXT NOT NULL DEFAULT '[]',
@@ -146,6 +149,39 @@ def simulation_blackboard_path(runtime: Any) -> Path:
     return notes_dir / ".storyide" / "simulation_blackboard.sqlite3"
 
 
+def _custom_agents(
+    connection: sqlite3.Connection, project_id: str, agent_id: str | None = None
+) -> list[dict[str, Any]]:
+    if agent_id is None:
+        rows = connection.execute(
+            "SELECT * FROM story_custom_agents WHERE project_id = ? ORDER BY updated_at DESC",
+            (project_id,),
+        )
+    else:
+        rows = connection.execute(
+            "SELECT * FROM story_custom_agents WHERE project_id = ? AND agent_id = ?",
+            (project_id, agent_id),
+        )
+    return [_row_to_agent(row) for row in rows]
+
+
+def list_story_custom_agents(story_store: Any, *, agent_id: str | None = None) -> list[dict[str, Any]]:
+    """Read only the task's vault, including in workers without an app runtime."""
+    path = story_store.state_dir / "simulations.sqlite3"
+    if not path.is_file():
+        return []
+    # Listing the team during an ordinary turn must not initialize orchestration
+    # tables or create a simulation database in the application's default vault.
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=5)) as connection:
+        connection.row_factory = sqlite3.Row
+        return _custom_agents(connection, story_store.project_id, agent_id)
+
+
+def get_story_custom_agent(story_store: Any, agent_id: str) -> dict[str, Any] | None:
+    agents = list_story_custom_agents(story_store, agent_id=agent_id)
+    return agents[0] if agents else None
+
+
 class SimulationStore:
     """Composes harness control/group/blackboard stores plus thin host narrative bindings."""
 
@@ -178,6 +214,8 @@ class SimulationStore:
         """Idempotently add new columns for existing SQLite files created before this revision."""
         migrations = (
             ("story_simulation_bindings", "room_mode", "TEXT NOT NULL DEFAULT 'simulation'"),
+            ("story_custom_agents", "specialties_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("story_custom_agents", "auto_participate", "INTEGER NOT NULL DEFAULT 1"),
             ("story_custom_agents", "avatar_color", "TEXT NOT NULL DEFAULT 'accent'"),
             ("story_custom_agents", "response_style", "TEXT NOT NULL DEFAULT 'default'"),
             ("story_custom_agents", "approval_mode", "TEXT NOT NULL DEFAULT 'inherit'"),
@@ -542,23 +580,12 @@ class SimulationStore:
 
     def list_agents(self, project_id: str) -> list[dict[str, Any]]:
         with self._lock:
-            rows = self._meta_conn.execute(
-                """
-                SELECT * FROM story_custom_agents
-                WHERE project_id = ?
-                ORDER BY updated_at DESC
-                """,
-                (project_id,),
-            ).fetchall()
-        return [_row_to_agent(row) for row in rows]
+            return _custom_agents(self._meta_conn, project_id)
 
     def get_agent(self, project_id: str, agent_id: str) -> dict[str, Any] | None:
         with self._lock:
-            row = self._meta_conn.execute(
-                "SELECT * FROM story_custom_agents WHERE project_id = ? AND agent_id = ?",
-                (project_id, agent_id),
-            ).fetchone()
-        return _row_to_agent(row) if row is not None else None
+            agents = _custom_agents(self._meta_conn, project_id, agent_id)
+        return agents[0] if agents else None
 
     def _validate_choice(self, raw: Any, allowed: Sequence[str], code: str, label: str, default: str) -> str:
         val = str(raw or default).strip().lower()
@@ -592,6 +619,8 @@ class SimulationStore:
         persona_prompt: str = "",
         model: str = "",
         provider_route: str = "",
+        specialties: Sequence[str] | None = None,
+        auto_participate: bool = True,
         approval_mode: str = "inherit",
         allowed_tools: Sequence[str] | None = None,
         enabled_skills: Sequence[str] | None = None,
@@ -655,12 +684,12 @@ class SimulationStore:
                 """
                 INSERT INTO story_custom_agents (
                     project_id, agent_id, name, role_kind, avatar_color, response_style,
-                    entity_id, persona_prompt, model, provider_route, approval_mode,
+                    entity_id, persona_prompt, model, provider_route, approval_mode, specialties_json, auto_participate,
                     allowed_tools_json, enabled_skills_json, enabled_plugins_json, max_requests,
                     max_output_tokens, max_consecutive_turns, run_deadline_seconds, verifier_id,
                     enabled, model_profile_json, context_policy_json, group_policy_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     project_id,
@@ -674,6 +703,8 @@ class SimulationStore:
                     str(model or "").strip()[:120],
                     str(provider_route or "").strip()[:80],
                     approval,
+                    json.dumps(self._normalize_str_list(specialties, max_items=16), ensure_ascii=False),
+                    int(auto_participate),
                     json.dumps(tools_list, ensure_ascii=False),
                     json.dumps(skills_list, ensure_ascii=False),
                     json.dumps(plugins_list, ensure_ascii=False),
@@ -708,6 +739,8 @@ class SimulationStore:
         persona_prompt: str | None = None,
         model: str | None = None,
         provider_route: str | None = None,
+        specialties: Sequence[str] | None = None,
+        auto_participate: bool | None = None,
         approval_mode: str | None = None,
         allowed_tools: Sequence[str] | None = None,
         enabled_skills: Sequence[str] | None = None,
@@ -759,6 +792,12 @@ class SimulationStore:
         if provider_route is not None:
             sets.append("provider_route = ?")
             params.append(str(provider_route).strip()[:80])
+        if specialties is not None:
+            sets.append("specialties_json = ?")
+            params.append(json.dumps(self._normalize_str_list(specialties, max_items=16), ensure_ascii=False))
+        if auto_participate is not None:
+            sets.append("auto_participate = ?")
+            params.append(int(auto_participate))
         if approval_mode is not None:
             sets.append("approval_mode = ?")
             params.append(self._validate_choice(approval_mode, APPROVAL_MODES, "invalid_approval_mode", "审批模式", "inherit"))
@@ -1084,6 +1123,8 @@ def _row_to_agent(row: sqlite3.Row) -> dict[str, Any]:
         "model": row["model"],
         "provider_route": row["provider_route"],
         "approval_mode": row["approval_mode"] if "approval_mode" in keys else "inherit",
+        "specialties": json.loads(row["specialties_json"]) if "specialties_json" in keys else [],
+        "auto_participate": bool(row["auto_participate"]) if "auto_participate" in keys else True,
         "allowed_tools": raw_tools if isinstance(raw_tools, list) else [],
         "enabled_skills": raw_skills if isinstance(raw_skills, list) else [],
         "enabled_plugins": raw_plugins if isinstance(raw_plugins, list) else [],
@@ -1146,11 +1187,10 @@ _RUNTIME_STORE_LOCK = threading.Lock()
 
 def simulation_store_for_runtime(runtime: Any | None = None) -> SimulationStore:
     runtime = runtime or current_runtime()
-    store = getattr(runtime, "simulation_store", None)
-    if store is None:
-        with _RUNTIME_STORE_LOCK:
-            store = getattr(runtime, "simulation_store", None)
-            if store is None:
-                store = SimulationStore(simulation_store_path(runtime))
-                runtime.simulation_store = store
-    return store
+    path = simulation_store_path(runtime).expanduser().resolve()
+    with _RUNTIME_STORE_LOCK:
+        store = getattr(runtime, "simulation_store", None)
+        if store is None or store.path.resolve() != path:
+            store = SimulationStore(path)
+            runtime.simulation_store = store
+        return store

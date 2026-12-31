@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { NavArrowDown } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
 import { useAgentStore } from '../../state/agent';
+import { useChapterActions } from '../chapters/ChapterActions';
+import { materialsRequest } from './materialReview';
 import {
   CREATION_TRIAL_PROMPT, readCreationGuide, readGuideOperation, updateCreationGuide,
   type CreationGuide, type GuideAction, type GuideActionRequest, type GuideBlueprintTarget,
@@ -18,6 +20,7 @@ export function CreationGuidance({ projectId, sessionId, refreshKey = '', curren
   onOpenMaterials?: () => void; onOpenDocuments?: () => void;
 }) {
   const key = projectId + ':' + (sessionId ?? '');
+  const actions = useChapterActions();
   const liveKey = useRef(key); liveKey.current = key;
   const [state, setState] = useState<{ key: string; value: CreationGuide | null; failed: boolean; participating: boolean } | null>(null);
   const [message, setMessage] = useState('');
@@ -101,7 +104,13 @@ export function CreationGuidance({ projectId, sessionId, refreshKey = '', curren
   </section>;
   if (!value?.control || value.control.status !== 'active') return pending ? <section aria-label="引导操作核对">{operationFeedback}</section> : null;
   const disabled = busy || pending !== null;
-  const materialsPrompt = '根据当前采用的全书蓝图（版本 ' + value.blueprint.adopted_revision_id + '），先核对已有资料，再列出开篇需要的最小资料清单，说明依据、新建或更新、待定项；先别保存，等我选定范围。';
+  const discussMaterials = () => {
+    if (!value.blueprint.adopted_revision_id) return;
+    const text = materialsRequest(value.blueprint.adopted_revision_id);
+    if (actions?.projectId === projectId && actions.sessionId === sessionId && actions.openBookTask) {
+      actions.openBookTask({ title: '整理开篇资料', text, readOnly: true });
+    } else prefill(text);
+  };
   return <section aria-label="新作品起步" className="min-w-0 text-ui">
     <details data-testid="creation-guide-details" className="group min-w-0">
       <summary data-testid="creation-guide-toggle" className="flex min-h-8 pointer-coarse:min-h-11 cursor-pointer list-none items-center gap-2 rounded-control text-meta text-ink-2 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
@@ -116,15 +125,15 @@ export function CreationGuidance({ projectId, sessionId, refreshKey = '', curren
         {value.control.target_chapter_id && !value.chapter ? <p className="text-meta text-orange">原目标章节不可见或已归档，请重新选择。</p> : null}
         {currentChapterId && currentChapterId !== value.chapter?.id ? <Button size="sm" variant="quiet" disabled={disabled} onClick={() => { void runAction('select_chapter', undefined, { chapter_id: currentChapterId }); }}>选用当前目标章</Button> : null}
         {value.phase === 'exploring' ? <>
-          {onOpenBlueprint ? <Button size="sm" variant="quiet" onClick={() => onOpenBlueprint({ scopeKey: 'book' })}>手写全书蓝图</Button> : null}
+          {onOpenBlueprint ? <Button size="sm" variant="quiet" onClick={() => onOpenBlueprint({ scopeKey: 'book' })}>写全书大纲</Button> : null}
           <Button size="sm" variant="quiet" disabled={disabled} onClick={() => prefill('沿用我们已聊清的方向，整理一份简短全书蓝图草案，复用我已回答的信息；只讨论，暂不保存或建资料。')}>梳理蓝图</Button>
           <Button size="sm" variant="quiet" disabled={disabled} onClick={() => prefill('请将本对话当前讨论的全书蓝图草案保存为可审阅的蓝图提案，先核对当前版本。不要采用，也不要创建资料或正文。')}>保存为蓝图草案</Button>
           <Button size="xs" variant="quiet" disabled={disabled} onClick={() => { void runAction('skip_blueprint', () => prefill(CREATION_TRIAL_PROMPT)); }}>先试写</Button>
         </> : null}
-        {value.phase === 'blueprint_review' || value.phase === 'existing_work' ? <Button size="sm" variant="quiet" disabled={!onOpenBlueprint} onClick={() => onOpenBlueprint?.({ scopeKey: 'book', ...(value.blueprint.draft_id ? { draftId: value.blueprint.draft_id } : {}) })}>{value.blueprint.draft_id ? '查看蓝图草案' : '查看全书蓝图'}</Button> : null}
+        {value.phase === 'blueprint_review' || value.phase === 'existing_work' ? <Button size="sm" variant="quiet" disabled={!onOpenBlueprint} onClick={() => onOpenBlueprint?.({ scopeKey: 'book', ...(value.blueprint.draft_id ? { draftId: value.blueprint.draft_id } : {}) })}>{value.blueprint.draft_id ? '查看蓝图草案' : '查看全书大纲'}</Button> : null}
         {value.phase === 'materials_discussion' ? <>
           {value.blueprint.source_changed ? <Button size="sm" variant="quiet" onClick={() => onOpenBlueprint?.({ scopeKey: 'book' })}>核对蓝图版本</Button> : null}
-          <Button size="sm" variant="quiet" disabled={disabled} onClick={() => { void runAction('use_current_blueprint', () => prefill(materialsPrompt), { book_revision_id: value.blueprint.adopted_revision_id ?? undefined }); }}>整理资料清单</Button>
+          <Button size="sm" variant="quiet" disabled={disabled || !value.blueprint.adopted_revision_id} onClick={() => { void runAction('use_current_blueprint', discussMaterials, { book_revision_id: value.blueprint.adopted_revision_id ?? undefined }); }}>整理资料清单</Button>
           {onOpenMaterials ? <Button size="sm" variant="quiet" onClick={onOpenMaterials}>查看已有资料</Button> : null}
           <Button size="xs" variant="quiet" disabled={disabled} onClick={() => { void runAction('skip_materials', undefined, { book_revision_id: value.blueprint.adopted_revision_id ?? undefined }); }}>暂不建档，先规划首章</Button>
         </> : null}

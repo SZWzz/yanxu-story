@@ -16,7 +16,6 @@
 """
 
 import pytest
-from fastapi.testclient import TestClient
 
 import backend.main as main
 from conftest import submitted_turn, wait_for_submitted_turn
@@ -643,8 +642,8 @@ def test_a_second_page_walks_the_cursor_without_repeating_or_losing_a_row(tmp_pa
 # ── 边界：项目与会话 ────────────────────────────────────────────────────────
 
 
-def test_a_session_that_does_not_exist_answers_404_not_an_empty_list(client):
-    empty = client.get("/api/agent/sessions/agent_session_none/artifacts?project_id=default")
+def test_a_session_that_does_not_exist_answers_404_not_an_empty_list(api_client):
+    empty = api_client.get("/api/agent/sessions/agent_session_none/artifacts?project_id=default")
     assert empty.status_code == 404
 
 
@@ -710,21 +709,6 @@ def test_a_draft_workflow_still_gets_an_explicit_artifact_spec():
 # ── HTTP facade ────────────────────────────────────────────────────────────
 
 
-@pytest.fixture()
-def client(monkeypatch, tmp_path):
-    from backend.project_context import ProjectContextRegistry
-
-    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
-    monkeypatch.setitem(main.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
-    monkeypatch.setattr(
-        main,
-        "_project_contexts",
-        ProjectContextRegistry(default_project_id=main._story_project_id),
-    )
-    with TestClient(main.app) as test_client:
-        yield test_client
-
-
 def _stage(client, *, text="第一章草稿", kind="assistant_answer", target=None):
     """Produce one staged artifact through the same store the service uses."""
     service = main.get_story_agent_service()
@@ -736,22 +720,22 @@ def _stage(client, *, text="第一章草稿", kind="assistant_answer", target=No
     return session["id"], result["artifact"]["artifact_id"]
 
 
-def test_the_three_routes_answer_with_the_documented_shape(client):
-    session_id, artifact_id = _stage(client)
+def test_the_three_routes_answer_with_the_documented_shape(api_client):
+    session_id, artifact_id = _stage(api_client)
 
-    listed = client.get(f"/api/agent/sessions/{session_id}/artifacts?project_id={main._story_project_id}")
+    listed = api_client.get(f"/api/agent/sessions/{session_id}/artifacts?project_id={main._story_project_id}")
     assert listed.status_code == 200
     body = listed.json()
     assert set(body) >= {"artifacts", "next_cursor", "has_more"}
     assert "content" not in body["artifacts"][0]
 
-    one = client.get(
+    one = api_client.get(
         f"/api/agent/sessions/{session_id}/artifacts/{artifact_id}?project_id={main._story_project_id}"
     )
     assert one.status_code == 200
     assert one.json()["content"] == "第一章草稿"
 
-    patched = client.patch(
+    patched = api_client.patch(
         f"/api/agent/sessions/{session_id}/artifacts/{artifact_id}?project_id={main._story_project_id}",
         json={"expected_artifact_version": 1, "content": "作者改过", "target_document_id": "doc-9"},
     )
@@ -762,7 +746,7 @@ def test_the_three_routes_answer_with_the_documented_shape(client):
     assert revised["target_document_id"] == "doc-9"
 
 
-def test_recovery_candidate_continue_route_is_idempotent_and_hides_server_binding(client):
+def test_recovery_candidate_continue_route_is_idempotent_and_hides_server_binding(api_client):
     service = main.get_story_agent_service()
     service._schedule_turn = lambda *_args, **_kwargs: None
     project_id = main._story_project_id
@@ -818,21 +802,21 @@ def test_recovery_candidate_continue_route_is_idempotent_and_hides_server_bindin
         f"?project_id={project_id}"
     )
 
-    created = client.post(url)
-    replayed = client.post(url)
+    created = api_client.post(url)
+    replayed = api_client.post(url)
 
     assert created.status_code == 202, created.text
     assert replayed.status_code == 200, replayed.text
     # `continue` 的 request_id 是服务端生成的 —— 从响应里读，不要猜。
     request_id = str((created.json().get("submission") or {}).get("request_id") or "")
-    first = wait_for_submitted_turn(client, session["id"], request_id, project_id=project_id)
+    first = wait_for_submitted_turn(api_client, session["id"], request_id, project_id=project_id)
     assert submitted_turn(replayed)["id"] == first["id"]
     assert created.json()["artifact"]["source_manifest"]["recovery"]["resolution_state"] == "continued"
     assert "recovery_continuation" not in submitted_turn(created)["context"]
     assert store.get_artifact(artifact_id)["source_manifest"]["recovery"]["resolution_state"] == "continued"
 
 
-def test_artifact_parent_link_is_public_and_explicit_null_clears_it(client):
+def test_artifact_parent_link_is_public_and_explicit_null_clears_it(api_client):
     service = main.get_story_agent_service()
     store = service._store(main._story_project_id)
     parent_session = store.create_session(title="来源")
@@ -847,27 +831,27 @@ def test_artifact_parent_link_is_public_and_explicit_null_clears_it(client):
     child_id = child_result["artifact"]["artifact_id"]
     url = f"/api/agent/sessions/{child_session['id']}/artifacts/{child_id}?project_id={main._story_project_id}"
 
-    linked = client.patch(
+    linked = api_client.patch(
         url, json={"expected_artifact_version": 1, "parent_artifact_id": parent_id}
     )
     assert linked.status_code == 200, linked.text
     assert linked.json()["parent_artifact_id"] == parent_id
     assert linked.json()["artifact_version"] == 2
-    revised_parent = client.patch(
+    revised_parent = api_client.patch(
         f"/api/agent/sessions/{parent_session['id']}/artifacts/{parent_id}?project_id={main._story_project_id}",
         json={"expected_artifact_version": 1, "title": "来源稿修订"},
     )
     assert revised_parent.status_code == 200, revised_parent.text
-    source = client.get(f"/api/agent/artifacts/{parent_id}?project_id={main._story_project_id}")
+    source = api_client.get(f"/api/agent/artifacts/{parent_id}?project_id={main._story_project_id}")
     assert source.status_code == 200, source.text
     assert source.json()["content"] == "来源稿"
     assert [entry["artifact_version"] for entry in source.json()["revision_history"]] == [1, 2]
     assert source.json()["revision_history"][-1]["content_sha256"] == source.json()["content_sha256"]
     main.get_story_store().create_project(project_id="beta", name="另一项目")
-    foreign = client.get(f"/api/agent/artifacts/{parent_id}?project_id=beta")
+    foreign = api_client.get(f"/api/agent/artifacts/{parent_id}?project_id=beta")
     assert foreign.status_code == 404
 
-    cleared = client.patch(
+    cleared = api_client.patch(
         url, json={"expected_artifact_version": 2, "parent_artifact_id": None}
     )
     assert cleared.status_code == 200, cleared.text
@@ -875,34 +859,34 @@ def test_artifact_parent_link_is_public_and_explicit_null_clears_it(client):
     assert cleared.json()["artifact_version"] == 3
 
 
-def test_the_patch_route_answers_the_machine_readable_refusals(client):
-    session_id, artifact_id = _stage(client)
+def test_the_patch_route_answers_the_machine_readable_refusals(api_client):
+    session_id, artifact_id = _stage(api_client)
     url = f"/api/agent/sessions/{session_id}/artifacts/{artifact_id}?project_id={main._story_project_id}"
 
-    missing = client.patch(url, json={"content": "没有前置版本"})
+    missing = api_client.patch(url, json={"content": "没有前置版本"})
     assert missing.status_code == 400
     assert missing.json()["detail"]["code"] == "precondition_required"
 
-    stale = client.patch(url, json={"expected_artifact_version": 7, "content": "旧版本"})
+    stale = api_client.patch(url, json={"expected_artifact_version": 7, "content": "旧版本"})
     assert stale.status_code == 409
     assert stale.json()["detail"]["code"] == "precondition_failed"
 
-    empty = client.patch(url, json={"expected_artifact_version": 1})
+    empty = api_client.patch(url, json={"expected_artifact_version": 1})
     assert empty.status_code == 400
     assert empty.json()["detail"]["code"] == "empty_patch"
 
-    execution_state = client.patch(
+    execution_state = api_client.patch(
         url, json={"expected_artifact_version": 1, "status": "running"}
     )
     assert execution_state.status_code == 400
     assert execution_state.json()["detail"]["code"] == "invalid_patch"
 
 
-def test_reads_never_leak_model_history_and_another_session_is_the_same_404(client):
-    session_id, artifact_id = _stage(client)
+def test_reads_never_leak_model_history_and_another_session_is_the_same_404(api_client):
+    session_id, artifact_id = _stage(api_client)
     other = main.get_story_agent_service().create_session(main._story_project_id)
 
-    one = client.get(
+    one = api_client.get(
         f"/api/agent/sessions/{session_id}/artifacts/{artifact_id}?project_id={main._story_project_id}"
     ).json()
     # DTO 排除原始模型历史与隐藏推理；版本审计只暴露受限摘要，不含旧正文。
@@ -923,10 +907,10 @@ def test_reads_never_leak_model_history_and_another_session_is_the_same_404(clie
     assert all(set(entry) <= history_fields for entry in one["revision_history"])
     assert all("content" not in entry and "model_history" not in entry for entry in one["revision_history"])
 
-    cross_session = client.get(
+    cross_session = api_client.get(
         f"/api/agent/sessions/{other['id']}/artifacts/{artifact_id}?project_id={main._story_project_id}"
     )
-    absent = client.get(
+    absent = api_client.get(
         f"/api/agent/sessions/{other['id']}/artifacts/agent_artifact_none?project_id={main._story_project_id}"
     )
     assert cross_session.status_code == absent.status_code == 404

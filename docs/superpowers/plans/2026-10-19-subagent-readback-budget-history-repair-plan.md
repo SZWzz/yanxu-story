@@ -106,7 +106,7 @@
 | 子工具闭包 | `backend/agent_child_policy.py#readonly_tool_subset` / `plan_child_delegation`，`backend/agent_child_runner.py#ReadonlyChildRunner.start` | 业务范围不扩张，依赖持久化并可解释 |
 | artifact 授权/读写 | `backend/agent_runtime/tool_output_store.py#AgentToolOutputStore` / `bounded_view_for_result`，`backend/agent_runtime/artifact_read_tool.py#_store_for`，AgentStore | session 隔离之外补 child/来源范围校验，复用包读取实现 |
 | 预算/终止 | `backend/agent_child_runner.py#ReadonlyChildRunner._run_child`，`backend/agent_runtime/runner.py#CoreHarness`，`backend/agent_store.py#AgentStore.charge_child_request` | 最后请求仍记账，恢复不重复获额 |
-| 消息持久化 | `backend/agent_store.py#AgentStore.append_transcript_entries` / `record_child_attempt_checkpoint` / `complete_child_attempt`，agent_store_schema | 扩展 owner 归属，事务/分块能力复用，父流隔离 |
+| 消息持久化 | `backend/agent_store_transcript.py#append_transcript_entries` / `record_child_attempt_checkpoint` / `complete_child_attempt`，agent_store_schema | 扩展 owner 归属，事务/分块能力复用，父流隔离 |
 | 父任务/展示 | AgentService 子运行结算，agent_contracts，ChildRuns / agentStream / services/agent | 完成度、缺项和安全错误一致；保留恢复快照和单孩子取消 |
 
 与 SR 技能/读取效率计划并行存在的文件变更不得覆盖。新增“只读结果依赖”需要与同一工具依赖 owner 接合，不能各自维护一份全注册表白名单。以当前 worktree 的合并结果为基线，不回退已恢复的 UI、Provider 别名修复或 SA 三项 P1。

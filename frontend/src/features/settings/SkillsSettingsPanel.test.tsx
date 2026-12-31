@@ -210,6 +210,16 @@ beforeEach(() => {
 });
 
 describe('SkillsSettingsPanel', () => {
+  it('给内置专家方法显示中文名，查看仍用原始技能标识', async () => {
+    const entry = { ...CATALOG.skills[1], name: 'expert-suspense', path: 'builtin/expert-suspense' };
+    vi.mocked(fetchSettingsSkills).mockResolvedValueOnce({ kind: 'ok', catalog: { ...CATALOG, skills: [entry] } });
+    vi.mocked(viewSettingsSkill).mockResolvedValueOnce({ kind: 'ok', skill: { ...BUILTIN_VIEW, name: entry.name } });
+    render(<SkillsSettingsPanel projectId="alpha" />);
+    fireEvent.click(await screen.findByRole('button', { name: '查看技能 伏笔与悬念专家' }));
+    expect(await screen.findByRole('heading', { name: '伏笔与悬念专家' })).toBeTruthy();
+    expect(viewSettingsSkill).toHaveBeenCalledWith('alpha', 'expert-suspense');
+  });
+
   it('lists project and builtin skills and keeps builtin skills read-only', async () => {
     render(<SkillsSettingsPanel projectId="alpha" />);
 
@@ -403,7 +413,7 @@ describe('SkillsSettingsPanel manage classification', () => {
     expect(screen.queryByText(/kebab-case/)).toBeNull();
     // 可直接通过中文多选按钮勾选常用工具，无需手写内部工具名
     fireEvent.click(screen.getByRole('button', { name: /读取章节正文/ }));
-    expect((screen.getByLabelText('允许工具声明') as HTMLTextAreaElement).value).toContain('read_chapter');
+    expect((screen.getByLabelText('可用工具') as HTMLTextAreaElement).value).toContain('read_chapter');
     fireEvent.click(screen.getByRole('button', { name: /读取章节正文/ }));
     expect(editorCategoryTrigger().textContent).toContain('未归类');
     expect((screen.getByLabelText('什么时候使用') as HTMLTextAreaElement).value).toBe('');
@@ -671,7 +681,7 @@ describe('SkillsSettingsPanel SkillHub and adaptation', () => {
 
     fireEvent.change(screen.getByLabelText('搜索 SkillHub'), { target: { value: '小说' } });
     fireEvent.click(screen.getByRole('button', { name: '搜索 SkillHub' }));
-    const list = await screen.findByRole('list', { name: 'SkillHub 候选' });
+    const list = await screen.findByRole('list', { name: 'SkillHub 搜索结果' });
     expect(within(list).getByText('小说写作助手', { exact: false, selector: 'p.font-medium' })).toBeTruthy();
     expect(searchSettingsSkillStore).toHaveBeenCalledWith('alpha', '小说');
 
@@ -686,8 +696,8 @@ describe('SkillsSettingsPanel SkillHub and adaptation', () => {
     expect(previewCall.allowed_tools).toBeUndefined();
     expect(previewCall.requires_tools).toBeUndefined();
     expect(await screen.findByText('安装技能：demo-skill')).toBeTruthy();
-    expect((screen.getByLabelText('允许工具声明') as HTMLTextAreaElement).value).toBe('read_chapter');
-    expect((screen.getByLabelText('依赖工具声明') as HTMLTextAreaElement).value).toBe('');
+    expect((screen.getByLabelText('可用工具') as HTMLTextAreaElement).value).toBe('read_chapter');
+    expect((screen.getByLabelText('必需工具') as HTMLTextAreaElement).value).toBe('');
     // 技能分类标签不应重复渲染两次
     const reviewRegion = screen.getByTestId('skill-install-review');
     expect(within(reviewRegion).getAllByText('技能分类')).toHaveLength(1);
@@ -705,11 +715,11 @@ describe('SkillsSettingsPanel SkillHub and adaptation', () => {
     fireEvent.change(screen.getByLabelText('选择技能压缩包'), { target: { files: [file] } });
     await screen.findByText('安装技能：demo-skill');
 
-    fireEvent.click(screen.getByRole('button', { name: 'AI 建议适配' }));
+    fireEvent.click(screen.getByRole('button', { name: '请 AI 推荐设置' }));
     await waitFor(() => expect(adaptInstallSettingsSkill).toHaveBeenCalledWith('alpha', { archive_id: 'e'.repeat(32), sha256: 'f'.repeat(64) }));
     expect(await screen.findByText(/已填入 AI 建议/)).toBeTruthy();
-    expect((screen.getByLabelText('允许工具声明') as HTMLTextAreaElement).value).toBe('read_chapter, write_file');
-    expect((screen.getByLabelText('依赖工具声明') as HTMLTextAreaElement).value).toBe('read_chapter');
+    expect((screen.getByLabelText('可用工具') as HTMLTextAreaElement).value).toBe('read_chapter, write_file');
+    expect((screen.getByLabelText('必需工具') as HTMLTextAreaElement).value).toBe('read_chapter');
     expect((screen.getByLabelText('什么时候使用') as HTMLTextAreaElement).value).toBe('核对时间线');
     expect(screen.getByRole('button', { name: '确认安装' }).hasAttribute('disabled')).toBe(true);
 
@@ -720,15 +730,15 @@ describe('SkillsSettingsPanel SkillHub and adaptation', () => {
   });
 
   it('shows an explicit message when AI adaptation is unavailable and does not fill fields', async () => {
-    vi.mocked(adaptInstallSettingsSkill).mockResolvedValue({ kind: 'ok', project_id: 'alpha', status: 'provider_unavailable', detail: '当前没有启用的模型供应商' });
+    vi.mocked(adaptInstallSettingsSkill).mockResolvedValue({ kind: 'ok', project_id: 'alpha', status: 'provider_unavailable', detail: '当前没有启用的模型服务' });
     render(<SkillsSettingsPanel projectId="alpha" />);
     await screen.findByRole('button', { name: '查看技能 story-review' });
     const file = new File([new Uint8Array(42)], 'demo-skill.zip', { type: 'application/zip' });
     fireEvent.change(screen.getByLabelText('选择技能压缩包'), { target: { files: [file] } });
     await screen.findByText('安装技能：demo-skill');
-    fireEvent.click(screen.getByRole('button', { name: 'AI 建议适配' }));
-    expect(await screen.findByText('当前没有启用的模型供应商')).toBeTruthy();
-    expect((screen.getByLabelText('允许工具声明') as HTMLTextAreaElement).value).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: '请 AI 推荐设置' }));
+    expect(await screen.findByText('当前没有启用的模型服务')).toBeTruthy();
+    expect((screen.getByLabelText('可用工具') as HTMLTextAreaElement).value).toBe('');
   });
 
   it('clears SkillHub search candidates when the search input is deleted or cleared and refreshes search on refresh', async () => {
@@ -742,7 +752,7 @@ describe('SkillsSettingsPanel SkillHub and adaptation', () => {
     const searchInput = screen.getByLabelText('搜索 SkillHub');
     fireEvent.change(searchInput, { target: { value: '小说' } });
     fireEvent.click(screen.getByRole('button', { name: '搜索 SkillHub' }));
-    expect(await screen.findByRole('list', { name: 'SkillHub 候选' })).toBeTruthy();
+    expect(await screen.findByRole('list', { name: 'SkillHub 搜索结果' })).toBeTruthy();
     expect(screen.getByText(/共 1 个结果/)).toBeTruthy();
 
     // Clicking top-level 刷新 while an active SkillHub query/results exist refreshes the search too.
@@ -751,16 +761,16 @@ describe('SkillsSettingsPanel SkillHub and adaptation', () => {
 
     // Deleting the search text clears stale results and status message.
     fireEvent.change(searchInput, { target: { value: '' } });
-    await waitFor(() => expect(screen.queryByRole('list', { name: 'SkillHub 候选' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'SkillHub 搜索结果' })).toBeNull());
     expect(screen.queryByText(/共 1 个结果/)).toBeNull();
 
     // Search again and clear with the 清空 button.
     fireEvent.change(searchInput, { target: { value: '小说' } });
     fireEvent.submit(searchInput.closest('form')!);
-    expect(await screen.findByRole('list', { name: 'SkillHub 候选' })).toBeTruthy();
+    expect(await screen.findByRole('list', { name: 'SkillHub 搜索结果' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '清空搜索' }));
     expect((searchInput as HTMLInputElement).value).toBe('');
-    expect(screen.queryByRole('list', { name: 'SkillHub 候选' })).toBeNull();
+    expect(screen.queryByRole('list', { name: 'SkillHub 搜索结果' })).toBeNull();
   });
 
   it('allows editing a custom category definition before re-previewing', async () => {
@@ -780,8 +790,8 @@ describe('SkillsSettingsPanel SkillHub and adaptation', () => {
     fireEvent.change(screen.getByLabelText('选择技能压缩包'), { target: { files: [file] } });
     await screen.findByText('安装技能：demo-skill');
 
-    fireEvent.click(screen.getByRole('button', { name: 'AI 建议适配' }));
-    const customInput = await screen.findByLabelText('自定义分类定义');
+    fireEvent.click(screen.getByRole('button', { name: '请 AI 推荐设置' }));
+    const customInput = await screen.findByLabelText('自定义分类说明');
     fireEvent.change(customInput, { target: { value: '按章节核对时间线与因果' } });
     expect(screen.getByRole('button', { name: '确认安装' }).hasAttribute('disabled')).toBe(true);
 

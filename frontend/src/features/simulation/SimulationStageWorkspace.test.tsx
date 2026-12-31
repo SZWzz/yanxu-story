@@ -1,10 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SimulationStageWorkspace } from './SimulationStageWorkspace';
+import { useCreativeHandoff } from '../../state/creativeHandoff';
 import { CustomAgentDialog } from './CustomAgentDialog';
 
 afterEach(() => {
   cleanup();
+  useCreativeHandoff.setState({pending:null});
   vi.restoreAllMocks();
 });
 
@@ -135,10 +137,11 @@ describe('SimulationStageWorkspace', () => {
     fireEvent.click(await screen.findByRole('button', { name: '创建并入场' }));
 
     await waitFor(() => expect(screen.getByText('茶已凉了。')).toBeTruthy());
+    expect(screen.getByText(/第 1 回合 · 进行中/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '提炼节拍' }));
-    await waitFor(() => expect(screen.getByText('[opening] 林渊：茶已凉了')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('【开篇切入】林渊：茶已凉了')).toBeTruthy());
 
-    fireEvent.click(screen.getByRole('button', { name: '送交主 Agent 执笔' }));
+    fireEvent.click(screen.getByRole('button', { name: '交给主执笔起草' }));
     expect(onSendToWriter).toHaveBeenCalledWith('请文学化重构茶楼对峙');
   });
 
@@ -391,7 +394,7 @@ describe('CustomAgentDialog', () => {
             styles: [],
             approval_modes: [{ id: 'ask', label: '行动前询问', description: '写入前确认' }],
             avatar_colors: ['accent', 'green'],
-            verifiers: [{ id: 'json_valid', label: 'JSON 结构校验', description: '要求合法 JSON' }],
+            verifiers: [{ id: 'json_valid', label: '检查 JSON 格式', description: '要求合法 JSON' }],
             soul_templates: [{ id: 'continuity', label: '连续性审校', description: '审校', sections: { mission: '检查时间线', constraints: '不臆造' } }],
             agent_templates: [{ id: 'continuity_auditor', name: '连续性审校员', role_kind: 'analyst', avatar_color: 'green', response_style: 'critical', soul_template_id: 'continuity', allowed_tools: ['read_chapters'] }],
           });
@@ -413,21 +416,21 @@ describe('CustomAgentDialog', () => {
 
     // Tab 2: Model & explicit fallback chain
     fireEvent.click(screen.getByRole('tab', { name: '模型与参数' }));
-    fireEvent.change(screen.getByLabelText('选择供应商'), { target: { value: 'deepseek' } });
-    fireEvent.click(screen.getByRole('button', { name: '显式回退链' }));
+    fireEvent.change(screen.getByLabelText('选择模型服务'), { target: { value: 'deepseek' } });
+    fireEvent.click(screen.getByRole('button', { name: '备用模型顺序' }));
     fireEvent.click(screen.getByRole('button', { name: '添加备选模型' }));
 
     // Tab 3: Capabilities & verifier
     fireEvent.click(screen.getByRole('tab', { name: '能力与权限' }));
     fireEvent.click(screen.getByRole('button', { name: /行动前询问/ }));
-    fireEvent.click(screen.getByRole('checkbox', { name: /JSON 结构校验/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /检查 JSON 格式/ }));
 
     // Tab 4: Context & group collaboration
-    fireEvent.click(screen.getByRole('tab', { name: '上下文与协作' }));
-    fireEvent.change(screen.getByLabelText('群聊发言触发方式'), { target: { value: 'mention_only' } });
+    fireEvent.click(screen.getByRole('tab', { name: '资料与协作' }));
+    fireEvent.change(screen.getByLabelText('何时在群聊中发言'), { target: { value: 'mention_only' } });
 
     // Tab 5: Budget & save
-    fireEvent.click(screen.getByRole('tab', { name: '预算与熔断' }));
+    fireEvent.click(screen.getByRole('tab', { name: '用量与发言限制' }));
     fireEvent.change(screen.getByLabelText('单轮最大输出 Tokens'), { target: { value: '2048' } });
     fireEvent.click(screen.getByRole('button', { name: '创建智能体' }));
 
@@ -497,7 +500,16 @@ describe('CustomAgentDialog', () => {
                 actor_id: 'lead',
                 visibility: 'public',
                 created_at: 1,
-                value: { actor_id: 'lead', name: '林渊', role_kind: 'character', round_index: 0, public_text: '我已看穿此局。' },
+                value: { actor_id: 'lead', name: '林渊', role_kind: 'character', round_index: 0,
+                  public_text: '我已看穿此局。', monologue:'没说出口的秘密' },
+              },
+              {
+                key:'turn:1:lead', revision:1, actor_id:'lead', visibility:'public', created_at:2,
+                value:{name:'林渊',public_text:'未勾选的下一句。'},
+              },
+              {
+                key:'secret:1', revision:1, actor_id:'director', visibility:'coordinator_only', created_at:3,
+                value:{name:'导演',public_text:'只给导演看的话。'},
               },
             ],
           });
@@ -527,7 +539,8 @@ describe('CustomAgentDialog', () => {
       }),
     );
 
-    render(<SimulationStageWorkspace projectId="proj-1" />);
+    const navigate = vi.fn();
+    render(<SimulationStageWorkspace projectId="proj-1" onOpenAppLink={navigate}/>);
     fireEvent.click(await screen.findByRole('button', { name: '新建推演室' }));
     const chapterSelect = await screen.findByLabelText('关联章节');
     fireEvent.change(chapterSelect, { target: { value: 'ch_2' } });
@@ -538,7 +551,7 @@ describe('CustomAgentDialog', () => {
     expect(await screen.findByText(/必须绑定真实人物设定/)).toBeTruthy();
     expect(createdPayload).toBeNull();
     // Bind real character entity and submit
-    fireEvent.change(screen.getByLabelText('成员 2 实体'), { target: { value: 'ent_real' } });
+    fireEvent.change(screen.getByLabelText('成员 2 人物'), { target: { value: 'ent_real' } });
     fireEvent.click(screen.getByRole('button', { name: '创建并入场' }));
 
     await waitFor(() => expect(createdPayload).not.toBeNull());
@@ -546,9 +559,23 @@ describe('CustomAgentDialog', () => {
     const sentCast = createdPayload!['cast'] as Array<{ entity_id?: string }>;
     expect(sentCast[1].entity_id).toBe('ent_real');
     expect(await screen.findByText('已暂停')).toBeTruthy();
+    const bring = screen.getByRole('button',{name:'作为备选带回'}) as HTMLButtonElement;
+    expect(bring.disabled).toBe(true);
+    const checks=screen.getAllByRole('checkbox',{name:/选入备选/});
+    expect(checks).toHaveLength(2);
+    fireEvent.click(checks[0]);
+    expect(navigate).not.toHaveBeenCalled();
+    fireEvent.click(bring);
+    expect(navigate).toHaveBeenCalledWith({kind:'blueprint-chapter',chapterId:'ch_2',tab:'plan'});
+    expect(useCreativeHandoff.getState().pending).toMatchObject({
+      kind:'stage',projectId:'proj-1',chapterId:'ch_2',text:'林渊：我已看穿此局。',source:expect.stringContaining('绑章推演'),
+    });
+    expect(proposedBlueprint).toBe(false);
 
     fireEvent.click(screen.getByRole('button', { name: '提炼节拍' }));
     fireEvent.click(await screen.findByRole('button', { name: '保存为本章蓝图提案' }));
     await waitFor(() => expect(proposedBlueprint).toBe(true));
+    fireEvent.click(await screen.findByRole('button',{name:'核对本章建议'}));
+    expect(navigate).toHaveBeenCalledWith({kind:'blueprint-chapter',chapterId:'ch_2',tab:'plan',reviewId:'prop_1'});
   });
 });

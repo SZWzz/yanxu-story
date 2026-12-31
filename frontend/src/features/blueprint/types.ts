@@ -70,6 +70,13 @@ export interface BlueprintAnalysisImportResult {
   reference_isolation: BlueprintReferenceIsolation;
 }
 
+export interface BlueprintCharacterVoiceCard {
+  entity_id: string;
+  speech_traits: string;
+  catchphrases: string[];
+  taboo_phrases: string[];
+}
+
 export interface BookBlueprintContent {
   kind: 'book';
   premise: string;
@@ -78,6 +85,7 @@ export interface BookBlueprintContent {
   structure: string;
   style_requirements: string;
   style_profile?: BlueprintStyleProfile;
+  character_voice_cards?: BlueprintCharacterVoiceCard[];
   reference_isolation?: BlueprintReferenceIsolation;
   author_notes: string;
   references: BlueprintReference[];
@@ -88,7 +96,11 @@ export interface BookBlueprintContent {
 export interface BlueprintSceneBeat {
   id: string;
   title: string;
-  beat_kind: 'opening' | 'conflict' | 'reveal' | 'hook' | string;
+  /** Known kinds use localized labels. Authors may also leave a scene untyped or name it. */
+  beat_kind: string;
+  action?: string;
+  outcome?: string;
+  emotion?: string;
   active_entity_id?: string | null;
   subtext: string;
   thread_node_id?: string | null;
@@ -186,6 +198,7 @@ export interface ChapterSettlementPayload {
 }
 
 export interface ChapterSettlementRecord {
+  canon_proposal?: { proposal_id: string; status: 'pending' | 'rejected' | 'committed'; remaining_count: number };
   id: string;
   project_id: string;
   chapter_id: string;
@@ -318,6 +331,7 @@ export interface ChapterBlueprintContent {
   summary?: string;
   pov_entity_id: string | null;
   participant_entity_ids: string[];
+  mentioned_entity_ids?: string[];
   references: BlueprintReference[];
   thread_plans: BlueprintThreadPlan[];
 }
@@ -387,6 +401,10 @@ export interface BlueprintOutlineChapter {
   adopted_revision_id: string | null;
   content_hash: string;
   purpose: string;
+  direction?: string;
+  summary?: string;
+  goals?: BlueprintGoal[];
+  thread_ids?: string[];
   outline: BlueprintBeat[];
   scene_beats?: BlueprintSceneBeat[];
   diagnostics: BlueprintDiagnostic[];
@@ -558,6 +576,7 @@ export type AuthorWorkflowSource =
   };
 
 export interface ChapterWorkflowPage {
+  next_chapter?: { id: string; title: string } | null;
   project_id: string;
   chapter_id: string;
   chapter_revision_id: string | null;
@@ -573,6 +592,10 @@ export interface BranchContextManifest {
   project_id: string;
   chapter_id: string;
   chapter_title: string;
+  chapter_direction?: string;
+  chapter_purpose?: string;
+  chapter_outline?: string[];
+  chapter_scenes?: string[];
   overdue_thread_count: number;
   approaching_thread_count: number;
   unsettled_threads: Array<{ thread_id: string; title: string; urgency_status: string }>;
@@ -586,6 +609,12 @@ export interface BranchContextManifest {
 }
 
 export interface BranchSandboxOption {
+  child_run_id?: string;
+  role?: string;
+  custom_agent_id?: string;
+  model?: string;
+  provider?: string;
+  suggested_beats?: BlueprintSceneBeat[];
   id: string;
   title: string;
   summary: string;
@@ -602,8 +631,12 @@ export interface BranchSandboxFreshness {
   reason?: string;
 }
 
+export type BranchGraphRef = import('../plot/services').ForkRange;
 export interface BranchSandboxResponse {
+  graph_ref?: BranchGraphRef | null;
+  kept_branch_ids?: string[];
   sandbox_id: string;
+  prompt_hint?: string;
   project_id: string;
   chapter_id: string;
   read_only: boolean;
@@ -675,6 +708,7 @@ export interface ChapterBlindReaderResult {
   persona_label?: string;
   custom_persona_note?: string;
   window_chapter_ids: string[];
+  window_chapters?: number | null;
   model: string;
   provider: string;
   summary: string;
@@ -689,6 +723,15 @@ export interface ObservationDigest {
   drafting_cadence_mode: 'single_polish' | 'continuous_draft' | string;
   pending_settlement_chapter_count: number;
   pending_settlement_chapter_ids: string[];
+  chapter_titles?: Record<string, string>;
+  pending_canon_proposal_ids?: string[];
+  observations?: Array<{
+    kind: 'seam' | 'blind_reader' | 'style';
+    chapter_id: string | null;
+    audit_id: string;
+    finding_id: string;
+    message: string;
+  }>;
   unwaived_observation_count: number;
   unwaived_observation_counts: {
     seam: number;

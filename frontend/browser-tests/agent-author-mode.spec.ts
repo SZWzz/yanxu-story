@@ -81,9 +81,9 @@ test('作者范围为默认值，人物视角与 @ 引用独立并按稳定 ID �
 
   await page.getByLabel('创作要求').fill(`讨论两人的关系 @${author.name}`);
   await page.getByRole('option', { name: new RegExp(`^${author.name}`) }).click();
-  await expect(page.getByRole('list', { name: '本次请求的上下文' })).toContainText(author.name);
+  await expect(page.getByRole('list', { name: '本次使用的资料与选项' })).toContainText(author.name);
   await expect(page.getByTestId('pov-status')).toContainText(pov.name);
-  await page.getByRole('button', { name: `移除上下文 角色：${author.name}` }).click();
+  await page.getByRole('button', { name: `移除引用或选项 角色：${author.name}` }).click();
   await expect(page.getByTestId('pov-status')).toContainText(pov.name);
 
   await page.getByLabel('创作要求').fill(`讨论两人的关系 @${author.name}`);
@@ -102,7 +102,7 @@ test('作者范围为默认值，人物视角与 @ 引用独立并按稳定 ID �
   await page.getByLabel('创作要求').fill('讨论两人的关系 /作者');
   await page.getByRole('option', { name: /^知识范围 · 作者/ }).click();
   await expect(page.getByTestId('pov-status')).toContainText('作者');
-  await expect(page.getByRole('list', { name: '本次请求的上下文' })).toContainText(author.name);
+  await expect(page.getByRole('list', { name: '本次使用的资料与选项' })).toContainText(author.name);
   const switchedBack = await sendAndReadContext(page);
   expect(switchedBack.context).toMatchObject({ context_version: 2, knowledge_mode: 'author' });
   expect(switchedBack.context.viewer_entity_id).toBeFalsy();

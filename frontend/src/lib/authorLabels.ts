@@ -21,17 +21,17 @@ export const CANON_PROPOSAL_KIND_LABELS: Record<string, string> = {
   material_update: '资料变更',
   material_change: '资料变更',
   chapter_create: '新建章节',
-  chapter_update: '章节元数据变更',
-  semantic_refactor: '语义重构',
-  story_changeset: '故事变更集',
-  story_change: '正典变更',
+  chapter_update: '修改章节信息',
+  semantic_refactor: '统一修改故事内容',
+  story_changeset: '一组故事资料修改',
+  story_change: '设定变更',
   story_time_model_update: '时间模型变更',
   story_position_create: '新建故事位置',
   story_position_precedence_create: '位置先后关系变更',
 };
 
 export function canonProposalKindLabel(kind?: string | null): string {
-  if (!kind) return '正典提案';
+  if (!kind) return '设定提案';
   return CANON_PROPOSAL_KIND_LABELS[kind] ?? kind;
 }
 
@@ -70,6 +70,18 @@ export const SENTENCE_RHYTHM_LABELS: Record<string, string> = {
 export function sentenceRhythmLabel(value?: string | null): string {
   if (!value) return '默认自然节奏';
   return SENTENCE_RHYTHM_LABELS[value] ?? value;
+}
+
+const SCENE_BEAT_KIND_LABELS: Record<string, string> = {
+  scene: '场景',
+  opening: '开篇切入',
+  conflict: '冲突回合',
+  reveal: '揭示信息',
+  hook: '章末钩子',
+};
+
+export function beatKindLabel(kind: string): string {
+  return Object.hasOwn(SCENE_BEAT_KIND_LABELS, kind) ? SCENE_BEAT_KIND_LABELS[kind] : kind || '场景';
 }
 
 export const SCENE_TYPE_LABELS: Record<string, string> = {
@@ -111,68 +123,68 @@ export function continuityTransitionModeLabel(value?: string | null): string {
 }
 
 export const CONTINUITY_STATUS_LABELS: Record<string, string> = {
-  no_predecessor: '首章无上游',
-  aligned: '已对齐上游',
-  unlinked: '待填写入场状态',
-  explicit_jump: '显式过渡跳转',
-  entry_drift: '入场锚点有缺漏',
-  predecessor_changed: '上游蓝图已改版',
-  settlement_updated: '上游结算已更新',
+  no_predecessor: '这是第一章',
+  aligned: '与上一章衔接一致',
+  unlinked: '待填写章首情况',
+  explicit_jump: '已注明过渡方式',
+  entry_drift: '章首缺少衔接信息',
+  predecessor_changed: '上一章蓝图有改动',
+  settlement_updated: '上一章的章末回顾已更新',
 };
 
 export function continuityStatusLabel(value?: string | null): string {
   if (!value) return '未知状态';
-  return CONTINUITY_STATUS_LABELS[value] ?? value;
+  return CONTINUITY_STATUS_LABELS[value] ?? '衔接情况待核对';
 }
 
 export const CONTINUITY_SOURCE_KIND_LABELS: Record<string, string> = {
-  author_settlement: '作者修正结算',
-  auto_settlement: '自动结算（系统观察）',
-  author_edited: '作者修订结算',
-  auto_settled: '自动结算',
-  blueprint_exit: '蓝图计划出口',
-  blueprint_empty: '上游暂无出口',
-  none: '无上游',
+  author_settlement: '作者修订的章末回顾',
+  auto_settlement: '自动生成的章末回顾',
+  author_edited: '作者修订的章末回顾',
+  auto_settled: '自动生成的章末回顾',
+  blueprint_exit: '蓝图中的章末安排',
+  blueprint_empty: '上一章还没有章末安排',
+  none: '没有上一章',
 };
 
 export function continuitySourceKindLabel(value?: string | null): string {
-  if (!value) return '蓝图出口';
-  return CONTINUITY_SOURCE_KIND_LABELS[value] ?? value;
+  if (!value) return '蓝图中的章末安排';
+  return CONTINUITY_SOURCE_KIND_LABELS[value] ?? '来源待核对';
 }
 
 export const SETTLEMENT_STATUS_LABELS: Record<string, string> = {
-  pending: '待结算',
-  settled: '已自动结算',
-  author_edited: '作者修正结算',
-  failed: '结算失败',
+  pending: '待生成章末回顾',
+  settled: '已生成章末回顾',
+  author_edited: '作者修订的章末回顾',
+  failed: '章末回顾生成失败',
 };
 
 export function settlementStatusLabel(value?: string | null): string {
-  if (!value) return '未结算';
-  return SETTLEMENT_STATUS_LABELS[value] ?? value;
+  if (!value) return '尚未生成章末回顾';
+  return SETTLEMENT_STATUS_LABELS[value] ?? '回顾状态待核对';
 }
 
 export const SETTLEMENT_ORIGIN_LABELS: Record<string, string> = {
-  auto: '系统观察',
+  auto: '自动整理',
   author: '作者修正',
 };
 
 export function settlementOriginLabel(value?: string | null): string {
-  if (!value) return '系统观察';
+  if (!value) return '自动整理';
   return SETTLEMENT_ORIGIN_LABELS[value] ?? value;
 }
 
 export const SEAM_RULE_LABELS: Record<string, string> = {
-  'seam.time_jump': '时间锚跳变',
-  'seam.location_jump': '地点瞬移',
+  'seam.time_jump': '时间衔接不清',
+  'seam.location_jump': '地点突然变化',
   'seam.state_mismatch': '状态或认知矛盾',
-  'seam.emotion_reset': '情绪张力重置',
-  'seam.predecessor_stale': '上游承接已过期',
-  'seam.entry_missing_anchors': '入场锚点缺失',
+  'seam.emotion_reset': '情绪变化突然',
+  'seam.predecessor_stale': '上一章有改动，请核对衔接',
+  'seam.entry_missing_anchors': '章首缺少衔接信息',
 };
 
 export function seamRuleLabel(ruleId?: string | null): string {
-  if (!ruleId) return '章界提示';
+  if (!ruleId) return '章节衔接提示';
   return SEAM_RULE_LABELS[ruleId] ?? ruleId;
 }
 
@@ -188,10 +200,15 @@ export function findingSeverityLabel(severity?: string | null): string {
 }
 
 export const RUN_STATUS_LABELS: Record<string, string> = {
+  active: '进行中',
+  closed: '已结束',
+  converged: '已得出结论',
+  idle: '尚未开始',
   queued: '排队中',
   running: '运行中',
   waiting: '等待确认',
   waiting_user: '等待作者确认',
+  suspended: '等待作者批准',
   succeeded: '已完成',
   completed: '已完成',
   failed: '失败',
@@ -201,34 +218,40 @@ export const RUN_STATUS_LABELS: Record<string, string> = {
   staged: '待审阅',
   paused: '已暂停',
   planned: '计划中',
-  applied: '已落地',
-  reconciled: '已对账',
+  applied: '已应用',
+  reconciled: '已核对',
   stale: '已被取代',
   unknown: '未知',
-  outcome_unknown: '结果未知',
+  outcome_unknown: '结果待核对',
 };
 
 export function runStatusLabel(status?: string | null): string {
   if (!status) return '未知';
-  return RUN_STATUS_LABELS[status] ?? status;
+  return RUN_STATUS_LABELS[status] ?? '状态待核对';
 }
 
 export const ERROR_CODE_LABELS: Record<string, string> = {
+  network: '连接中断，请检查网络或写作服务是否已启动',
+  delivery_blocked: '请先处理交付检查中的问题',
+  'http error': '未能获取结果，请稍后核对',
+  'unexpected error': '暂时无法确认结果，请稍后核对',
+  settlement_invalid_output: '无法读取这次章末回顾，请重新生成',
   provider_unavailable: '模型服务暂不可用',
-  provider_timeout: '模型请求超时',
-  provider_rate_limited: '模型服务请求过于频繁',
-  provider_context_overflow: '上下文长度超过上限',
-  provider_failed: '模型调用失败',
-  provider_invalid_output: '模型返回结果格式无效',
-  provider_auth_error: '模型密钥或鉴权失败',
+  provider_timeout: '等待模型回复超时，请稍后重试',
+  provider_rate_limited: '模型服务繁忙，请稍后重试',
+  provider_context_overflow: '内容超过模型可读长度，请缩短材料或整理对话',
+  provider_failed: '模型未能完成这次任务',
+  provider_invalid_output: '模型的回复无法使用，请重新生成',
+  invalid_model_output: '模型的回复无法使用，请重新生成',
+  provider_auth_error: '模型服务未通过验证，请检查 API 密钥和访问权限',
   interaction_expired: '确认已过期',
   cancelled: '已取消',
   canceled: '已取消',
   agent_failed: '任务执行失败',
   agent_state_conflict: '状态冲突',
-  outcome_unknown: '结果未知',
-  bad_json: '文件不是合法的 JSON',
-  bad_schema: '数据结构或字段不合法',
+  outcome_unknown: '结果待核对',
+  bad_json: '无法读取文件，请检查 JSON 格式',
+  bad_schema: '文件内容不符合要求，请检查格式',
   not_found: '目标不存在',
   unauthorized: '需要登录',
   forbidden: '没有权限',
@@ -238,36 +261,64 @@ export const ERROR_CODE_LABELS: Record<string, string> = {
   prev_chapter_not_found: '上一章不存在',
   chapter_content_empty: '章节正文为空',
   chapter_not_found: '章节不存在',
-  seam_review_invalid_output: '接缝审稿结果格式无效',
+  seam_review_invalid_output: '衔接检查结果格式无效',
   blind_reader_invalid_output: '盲读审稿结果格式无效',
   blind_reader_failed: '盲读审稿执行失败',
-  reader_position_required: '缺少当前阅读章位信息',
+  reader_position_required: '请先选择读到哪一章',
   reader_scope_future_chapter: '盲读范围不能包含未来章节',
   invalid_blind_reader_persona: '盲读读者画像无效',
   invalid_custom_persona_note: '自定义画像说明无效或过长',
-  invalid_window_chapters: '正文窗口章数无效',
-  settlement_not_ready: '章节结算尚未就绪',
+  invalid_window_chapters: '请选择最近 1 至 5 章',
+  settlement_not_ready: '请先生成章末回顾',
 };
 
 export function errorCodeLabel(code?: string | null): string {
   if (!code) return '未知原因';
-  return ERROR_CODE_LABELS[code] ?? code;
+  return Object.hasOwn(ERROR_CODE_LABELS, code) ? ERROR_CODE_LABELS[code] : '暂时无法确定原因';
+}
+
+/** 只转换展示文案，判断是否可以重试仍使用原来的错误类型。 */
+export function authorErrorDetail(detail?: string | null): string {
+  const text = detail?.trim() ?? '';
+  if (!text) return '暂时无法确定原因';
+  if (Object.hasOwn(ERROR_CODE_LABELS, text)) return errorCodeLabel(text);
+  const http = /^http[ _-]?(\d{3})$/i.exec(text);
+  if (http) {
+    switch (Number(http[1])) {
+      case 401: return '请重新登录';
+      case 403: return '没有操作权限，请检查账号和项目权限';
+      case 404: return '找不到这项内容，请刷新后查看';
+      case 408:
+      case 504: return '等待超时，请先核对操作结果';
+      case 409: return '当前内容可能有变化，请先核对最新版本';
+      case 413: return '内容过大，请分成几部分处理';
+      case 422: return '请检查填写的内容是否完整、格式是否正确';
+      case 429: return '操作过于频繁，请稍后再试';
+      default: return '服务暂时无法完成操作，请稍后核对结果';
+    }
+  }
+  if (/^(malformed|invalid|unexpected)\b/i.test(text) || /响应(缺少|格式|结构|形状|不完整)|回执格式|不是一行列表|^delivery preview 缺少/.test(text)) {
+    return '收到的内容不完整或无法读取，请刷新后核对';
+  }
+  if (/^(?:a matching operation is still running|journal still running)$/i.test(text)) return '上一次操作仍在进行';
+  if (/^[a-z][a-z0-9]*(_[a-z0-9]+)+$/i.test(text)) return '暂时无法确定原因';
+  return text;
 }
 
 export const REASON_CODE_LABELS: Record<string, string> = {
   missing_evidence: '缺少依据',
-  budget_exceeded: '超出预算限制',
+  budget_exceeded: '超出本次用量上限',
   excluded: '未纳入本次范围',
-  truncated: '内容超出长度已截断',
+  truncated: '内容过长，仅显示一部分',
   not_selected: '未选中',
-  policy_excluded: '按策略排除',
+  policy_excluded: '根据当前设置跳过',
   pov_excluded: '超出当前视角可见范围',
   stale: '内容已过期',
   disabled: '未启用',
-  schema_missing: '数据表尚未初始化',
-  database_missing: '数据库尚未就绪',
+  schema_missing: '资料尚未准备好',
+  database_missing: '暂时无法读取资料',
   project_not_enabled: '当前项目未开启',
-  required_tool_unavailable: '依赖工具不可用',
+  required_tool_unavailable: '所需工具暂不可用',
   author_paused: '作者暂停',
   author_cancelled: '作者取消',
   author_revoked: '作者撤销批准',
@@ -283,7 +334,7 @@ export const REASON_CODE_LABELS: Record<string, string> = {
 
 export function reasonCodeLabel(code?: string | null): string {
   if (!code) return '原因未知';
-  return REASON_CODE_LABELS[code] ?? code;
+  return REASON_CODE_LABELS[code] ?? '暂时无法确定原因';
 }
 
 export const GAP_KIND_LABELS: Record<string, string> = {
@@ -316,6 +367,17 @@ export function skillRiskLabel(risk?: string | null): string {
 }
 
 export const APPROVAL_FIELD_LABELS: Record<string, string> = {
+  core: '基本资料',
+  fields: '资料属性',
+  field: '属性',
+  changes: '修改内容',
+  occurrence: '是否发生',
+  visibility: '可见范围',
+  notes: '备注',
+  type: '类型',
+  predicate: '关系',
+  object_value: '内容',
+  stance: '看法',
   aliases: '别名',
   author_notes: '作者备注',
   chapter_id: '章节',
@@ -330,8 +392,8 @@ export const APPROVAL_FIELD_LABELS: Record<string, string> = {
   direction: '走向',
   emotional_state: '情绪与关系状态',
   entity_id: '设定条目',
-  entry_state: '入场状态',
-  exit_state: '出口状态',
+  entry_state: '章首情况',
+  exit_state: '章末情况',
   fact: '事实',
   goals: '章节目标',
   hook: '章末钩子',
@@ -339,7 +401,7 @@ export const APPROVAL_FIELD_LABELS: Record<string, string> = {
   kind: '类型',
   location: '地点',
   message: '说明',
-  meta: '元数据',
+  meta: '附加信息',
   metadata: '补充资料',
   name: '名称',
   open_threads: '未决线索',
@@ -348,7 +410,7 @@ export const APPROVAL_FIELD_LABELS: Record<string, string> = {
   path: '路径',
   pov_distance: '视角距离',
   pov_entity_id: '视角人物',
-  pov_knowledge: '视角已知信息',
+  pov_knowledge: '视角人物知道的事',
   premise: '创作前提',
   priority: '优先级',
   purpose: '本章目的',
@@ -357,7 +419,7 @@ export const APPROVAL_FIELD_LABELS: Record<string, string> = {
   relation_type: '关系类型',
   scene_beats: '场景节拍',
   sentence_rhythm: '句式节奏',
-  settlement_id: '结算版本',
+  settlement_id: '章末回顾版本',
   blueprint_revision_id: '蓝图版本',
   status: '状态',
   structure: '整体结构',
@@ -368,7 +430,7 @@ export const APPROVAL_FIELD_LABELS: Record<string, string> = {
   tags: '标签',
   themes: '主题',
   thread_plans: '故事线计划',
-  time_anchor: '时间锚',
+  time_anchor: '故事时间',
   title: '标题',
   transition_mode: '过渡方式',
   transition_note: '过渡说明',

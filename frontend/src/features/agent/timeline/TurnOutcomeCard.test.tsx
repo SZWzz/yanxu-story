@@ -25,10 +25,33 @@ function makeTurn(overrides: Partial<TurnView> = {}): TurnView {
 }
 
 describe('TurnOutcomeCard', () => {
+  it.each([
+    '模型服务只返回了错误提示，未生成可用的内容。请稍后重新生成。',
+    '模型返回的有效分支少于 2 条。',
+  ])('keeps the specific invalid reply reason outside the folded diagnostics: %s', (reason) => {
+    const errorMessage = reason + '（诊断：provider=test；model=demo）';
+    render(
+      <TurnOutcomeCard
+        isLatestTurn
+        projectId="alpha"
+        sessionId="s1"
+        turn={makeTurn({ errorCode: 'provider_invalid_output', errorMessage })}
+        finished
+        retryNeedsReview={false}
+        onCompressContext={vi.fn()}
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(reason).closest('details')).toBeNull();
+    expect(screen.getByText(errorMessage).closest('details')?.open).toBe(false);
+    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
+  });
+
   it('renders failure category badge, readable message, primary recovery action, and diagnostics drawer', () => {
     const onRetry = vi.fn();
     render(
       <TurnOutcomeCard
+        isLatestTurn
         projectId="alpha"
         sessionId="s1"
         turn={makeTurn({ attemptCount: 2 })}
@@ -58,6 +81,7 @@ describe('TurnOutcomeCard', () => {
     const onCompress = vi.fn();
     const { rerender } = render(
       <TurnOutcomeCard
+        isLatestTurn
         projectId="alpha"
         sessionId="s1"
         turn={makeTurn({ errorCode: 'provider_context_overflow', errorMessage: 'too long' })}
@@ -68,12 +92,13 @@ describe('TurnOutcomeCard', () => {
       />,
     );
 
-    expect(screen.getByText('上下文超限')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '压缩上下文' }));
+    expect(screen.getByText('内容过长')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '整理对话' }));
     expect(onCompress).toHaveBeenCalledTimes(1);
 
     rerender(
       <TurnOutcomeCard
+        isLatestTurn
         projectId="alpha"
         sessionId="s1"
         turn={makeTurn({ outcome: 'unknown', errorCode: 'service_restarted', errorMessage: '' })}

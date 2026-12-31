@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import type {
   BlueprintContent,
@@ -62,7 +62,7 @@ function itemText(item: unknown, field: 'text' | 'note'): string {
 
 function FieldCard({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <section className="rounded-control border border-line bg-surface px-3 py-2.5">
+    <section className="min-w-0 rounded-control border border-line bg-surface px-3 py-2.5 [overflow-wrap:anywhere]">
       <h3 className="text-ui font-semibold text-ink-2">{label}</h3>
       <div className="mt-2 text-ui">{children}</div>
     </section>
@@ -82,7 +82,7 @@ function TextChange({ before, after }: { before: unknown; after: unknown }) {
         <span className="text-meta text-ink-3">当前</span>
         <span className="text-ink-2">{left || '—'}</span>
         <span aria-hidden="true" className="text-ink-3">→</span>
-        <span className="text-meta text-ink-3">提案</span>
+        <span className="text-meta text-ink-3">这版</span>
         <span className="text-ink">{right || '—'}</span>
       </p>
     );
@@ -94,7 +94,7 @@ function TextChange({ before, after }: { before: unknown; after: unknown }) {
         <p className="mt-1 whitespace-pre-wrap break-words text-ink-2">{left || '—'}</p>
       </div>
       <div>
-        <p className="text-meta text-ink-3">提案</p>
+        <p className="text-meta text-ink-3">这版</p>
         <p className="mt-1 whitespace-pre-wrap break-words text-ink">{right || '—'}</p>
       </div>
     </div>
@@ -115,7 +115,7 @@ function EntityChange({
       <span className="text-meta text-ink-3">当前</span>
       <span className="text-ink-2">{entityLabel(before, labels)}</span>
       <span aria-hidden="true" className="text-ink-3">→</span>
-      <span className="text-meta text-ink-3">提案</span>
+      <span className="text-meta text-ink-3">这版</span>
       <span className="text-ink">{entityLabel(after, labels)}</span>
     </p>
   );
@@ -369,6 +369,59 @@ function IdListChange({
   );
 }
 
+const nestedLabels: Record<string, string> = {
+  id: '编号', thread_id: '故事线', chapter_id: '章节', character_voice_cards: '人物声音',
+  style_profile: '写作风格', structure: '全书大纲', outline: '本章大纲', scene_beats: '场景', beat_kind: '场景类型', action: '行动',
+  subtext: '潜台词', outcome: '结果', plugin_fields: '扩展内容', style_guide: '文风',
+  character_voices: '人物声音', voice_profiles: '人物声音', reference_isolation: '参考隔离',
+};
+
+function readableLabel(key: string) {
+  return Object.hasOwn(nestedLabels, key) ? nestedLabels[key] : fieldLabel(key);
+}
+
+/** Some fields are lists of structured scenes or arbitrary plugin data. A count
+ * cannot convey replacements, removals or reordering inside them. */
+function FullValue({ value, compactIds = false }: { value: unknown; compactIds?: boolean }): ReactNode {
+  if (Array.isArray(value)) {
+    if (!value.length) return '空列表';
+    return <ol className="list-decimal space-y-1 pl-5">{value.map((item, i) =>
+      <li key={i}><FullValue value={item} compactIds={compactIds}/></li>)}</ol>;
+  }
+  if (isRecord(value)) {
+    if (!Object.keys(value).length) return '空白';
+    return <dl>{Object.entries(value).map(([key, item]) => (
+      <div key={key}>
+        <dt className="text-meta text-ink-3">{readableLabel(key)}</dt>
+        <dd className="pl-2"><FullValue value={item} compactIds={compactIds}/></dd>
+      </div>
+    ))}</dl>;
+  }
+  if (value === undefined) return '无此项';
+  if (value === null) return '未指定';
+  if (compactIds && typeof value === 'string' && /^(ent|thread|chapter)_[a-f0-9]{20,}$/i.test(value)) {
+    return <span title={value}>{shortId(value)}</span>;
+  }
+  return <span className="whitespace-pre-wrap">{textOf(value) || '空白'}</span>;
+}
+
+function FullChange({ before, after, compactIds }: { before: unknown; after: unknown; compactIds?: boolean }) {
+  return <div className="grid min-w-0 gap-2 @xl:grid-cols-2">
+    <div className="min-w-0 text-ink-2"><p className="text-meta text-ink-3">当前</p><FullValue value={before} compactIds={compactIds}/></div>
+    <div className="min-w-0 text-ink"><p className="text-meta text-ink-3">这版</p><FullValue value={after} compactIds={compactIds}/></div>
+  </div>;
+}
+
+function CompleteList({before, after}: {before: unknown; after: unknown}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="mt-2" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-meta text-ink-2">查看完整顺序和内容</summary>
+      {open && <FullChange compactIds before={before} after={after}/>}
+    </details>
+  );
+}
+
 function renderField(
   key: string,
   before: unknown,
@@ -393,18 +446,8 @@ function renderField(
   if (key === 'references') {
     return <ReferenceList before={before} after={after} />;
   }
-  if (typeof before === 'string' || typeof after === 'string') {
-    return <TextChange before={before} after={after} />;
-  }
-  if (Array.isArray(before) || Array.isArray(after)) {
-    const left = Array.isArray(before) ? before.length : 0;
-    const right = Array.isArray(after) ? after.length : 0;
-    return <p className="text-ink-2">{left} 条 → {right} 条</p>;
-  }
-  if (isRecord(before) || isRecord(after)) {
-    const left = isRecord(before) ? Object.keys(before).length : 0;
-    const right = isRecord(after) ? Object.keys(after).length : 0;
-    return <p className="text-ink-2">{left} 项 → {right} 项</p>;
+  if (Array.isArray(before) || Array.isArray(after) || isRecord(before) || isRecord(after)) {
+    return <FullChange before={before} after={after} />;
   }
   return <TextChange before={before} after={after} />;
 }
@@ -427,11 +470,16 @@ export function BlueprintProposalDiff({
     return <p className="text-ui text-ink-3">这一版与当前蓝图没有差异。</p>;
   }
   return (
-    <div className="grid gap-2">
-      <p className="text-meta text-ink-3">共 {keys.length} 项变化；下面按字段列出当前与提案。</p>
+    <div className="grid min-w-0 gap-2">
+      <p className="text-meta text-ink-3">{keys.length === 1
+        ? '这次只改了' + readableLabel(keys[0]) + '。'
+        : '共 ' + keys.length + ' 项变化，请逐项核对。'}</p>
       {keys.map((key) => (
-        <FieldCard key={key} label={fieldLabel(key)}>
+        <FieldCard key={key} label={readableLabel(key)}>
           {renderField(key, left[key], right[key], labels)}
+          {['participant_entity_ids', 'goals', 'outline', 'thread_plans', 'chapter_notes', 'references'].includes(key) && (
+            <CompleteList before={left[key]} after={right[key]}/>
+          )}
         </FieldCard>
       ))}
     </div>

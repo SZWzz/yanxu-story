@@ -43,7 +43,7 @@ const PLAN_STATUS_TEXT: Record<string, string> = {
   approved: '已批准，等待执行',
   executing: '执行中',
   paused: '已暂停',
-  replanning: '重规划中',
+  replanning: '正在重新规划',
   cancelling: '取消中',
   completed: '已完成',
   failed: '失败',
@@ -51,23 +51,23 @@ const PLAN_STATUS_TEXT: Record<string, string> = {
 };
 
 const STEP_STATE_TEXT: Record<string, string> = {
-  pending: '等待依赖',
+  pending: '等待前面的步骤完成',
   ready: '待执行',
   claimed: '执行中',
-  accepted: '已验收',
+  accepted: '检查通过',
   rejected: '被拒绝',
-  inconclusive: '证据不足，等待核对',
+  inconclusive: '结果待核对',
 };
 
 const ACTIVE_STATUSES = new Set(['approved', 'executing', 'cancelling', 'replanning']);
 const TERMINAL_STATUSES = new Set(['completed', 'cancelled', 'failed']);
 
 function statusText(status: string): string {
-  return PLAN_STATUS_TEXT[status] ?? `未知状态（${status || 'unknown'}）`;
+  return PLAN_STATUS_TEXT[status] ?? `状态待核对`;
 }
 
 function stepText(state: string): string {
-  return STEP_STATE_TEXT[state] ?? `未知步骤状态（${state || 'unknown'}）`;
+  return STEP_STATE_TEXT[state] ?? `步骤状态待核对`;
 }
 
 function requestId(prefix: string): string {
@@ -178,7 +178,7 @@ function PlanDraftDialog({
         {mode === 'create' ? '拟定执行计划' : '编辑计划（保存为新版本）'}
       </h3>
       <p className="mt-1 text-meta text-ink-3">
-        批准后只执行这里列出的步骤；写入与 MCP 操作仍需单独确认。
+        批准后只执行这里列出的步骤。修改文稿或使用外部工具（MCP）仍需单独确认。
       </p>
       <label className="mt-3 block text-meta text-ink-2">
         标题
@@ -232,9 +232,9 @@ function PlanDraftDialog({
             />
             {index > 0 ? (
               <label className="mt-1 flex flex-wrap items-center gap-1 text-meta text-ink-3">
-                依赖
+                先完成哪些步骤
                 <select
-                  aria-label={`第 ${index + 1} 步的依赖`}
+                  aria-label={`第 ${index + 1} 步开始前要完成的步骤`}
                   multiple
                   value={step.dependsOn}
                   onChange={(event) =>
@@ -250,7 +250,7 @@ function PlanDraftDialog({
                     </option>
                   ))}
                 </select>
-                <span>只有依赖步骤验收通过后才会执行。</span>
+                <span>所选步骤完成并通过检查后，才会开始这一步。</span>
               </label>
             ) : null}
           </li>
@@ -271,12 +271,12 @@ function PlanDraftDialog({
       ) : null}
       {generating ? (
         <p role="status" className="mt-2 text-meta text-ink-3">
-          模型只拟一份候选，会占用当前会话的请求额度；不会自动提交或执行。
+          助手只会拟一份计划草案，不会自动提交或执行。拟定草案会使用本次对话的模型额度。
         </p>
       ) : null}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button variant="primary" size="sm" disabled={!ready || busy || generating} onClick={submit}>
-          {busy ? '正在保存…' : mode === 'create' ? '提交候选' : '保存为新版本'}
+          {busy ? '正在保存…' : mode === 'create' ? '提交计划草案' : '保存为新版本'}
         </Button>
         {onGenerate ? (
           <Button
@@ -285,7 +285,7 @@ function PlanDraftDialog({
             disabled={busy || generating || !goal.trim()}
             onClick={() => onGenerate(goal.trim())}
           >
-            {generating ? '正在请模型拟定…' : '让模型拟定'}
+            {generating ? '正在请助手拟定…' : '让助手拟定'}
           </Button>
         ) : null}
         <Button size="sm" variant="quiet" onClick={onCancel} disabled={busy}>
@@ -337,12 +337,12 @@ function ArtifactViewer({
   return (
     <div className="mt-1">
       <Button size="xs" variant="quiet" onClick={() => void toggle()}>
-        {state.kind === 'ready' ? '收起产物' : '查看待审产物'}
+        {state.kind === 'ready' ? '收起成果' : '查看待审成果'}
       </Button>
-      {state.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取产物…</p> : null}
+      {state.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取成果…</p> : null}
       {state.kind === 'failed' ? (
         <p role="alert" className="text-meta text-red">
-          产物暂时读不到：{state.error}
+          成果暂时读不到：{state.error}
         </p>
       ) : null}
       {state.kind === 'ready' ? (
@@ -534,10 +534,10 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
           : current,
       );
       setDialogKey((value) => value + 1);
-      setNotice('候选已填入；请审阅步骤、依赖与验收，确认后再提交。');
+      setNotice('已填入计划草案。请先检查步骤、先后顺序和完成标准，再提交。');
     } catch (failure) {
       if (mounted.current) {
-        setError(failure instanceof Error ? failure.message : '模型没有给出可用候选');
+        setError(failure instanceof Error ? failure.message : '助手没能拟出可用的计划草案');
       }
     } finally {
       if (mounted.current) setBusy(null);
@@ -553,7 +553,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
       if (reissuing && replan) {
         // 已批准/执行过的计划：编辑 = 显式重规划，旧版本静止后发布新 revision。
         await publishPlanRevision(projectId, draft.plan!, definition, { requestId: requestId('plan-revision') });
-        setNotice('已保存为新版本；旧批准失效，需要重新审阅确认。');
+        setNotice('已保存为新版本，请重新审阅确认。之前的批准只对旧版本有效。');
       } else {
         if (reissuing) {
           // 还没批准过的候选没有"旧版本"可替代：拒绝旧候选，再提交修订后的新候选。
@@ -563,7 +563,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
           requestId: requestId('plan-create'),
           submitForReview: true,
         });
-        setNotice('候选已提交；确认步骤、依赖与验收后再批准。');
+        setNotice('已提交计划草案。请先确认步骤、先后顺序和完成标准，再批准。');
       }
       setDraft(null);
     });
@@ -577,11 +577,11 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
     return <section aria-label="执行计划" data-testid="plan-panel" className="mb-2 text-meta text-ink-3">
       <div role="dialog" aria-label="开启执行计划" className="rounded-card border border-line bg-surface p-3">
         <div className="flex items-center justify-between gap-2"><h3 className="text-ui font-medium text-ink">执行计划</h3><Button size="xs" variant="quiet" onClick={() => setDraft(null)} aria-label="关闭计划入口">关闭</Button></div>
-        <p className="mt-2 text-ui text-ink-2">{canEnable ? '启用后可拟定多步骤候选，由你审阅后批准执行。' : capability.reason === 'disabled' ? '当前环境未提供执行计划，你可以继续使用普通对话与文稿。' : '当前数据版本暂不支持执行计划，请更新应用后再试。'}</p>
+        <p className="mt-2 text-ui text-ink-2">{canEnable ? '开启后可将写作任务分成几步。你审阅并批准计划后，助手才会开始工作。' : capability.reason === 'disabled' ? '暂时无法使用执行计划，你仍可以在对话和文稿中写作。' : '当前版本暂不支持执行计划，请更新应用后再试。'}</p>
         {canEnable ? <Button className="mt-2" size="xs" variant="quiet" disabled={busy !== null} onClick={() => void act('enable', async () => {
           const next = await enablePlanCapability(projectId);
           setCapability(next);
-          setNotice('执行计划已开启；现在可以拟定候选（不会自动批准或执行）。');
+          setNotice('执行计划已开启。现在可以拟定计划草案，等你批准后才会执行。');
         })}>启用执行计划</Button> : null}
         {error ? <p role="alert" className="mt-2 text-ui text-red">{error}</p> : null}
       </div>
@@ -614,7 +614,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                 void act('enable', async () => {
                   const next = await enablePlanCapability(projectId);
                   setCapability(next);
-                  setNotice('执行计划已开启；现在可以拟定候选（不会自动批准或执行）。');
+                  setNotice('执行计划已开启。现在可以拟定计划草案，等你批准后才会执行。');
                 })
               }
             >
@@ -704,7 +704,10 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                     <span className="text-ui">
                       {index + 1}. {step.title}
                       {step.depends_on.length ? (
-                        <span className="ml-1 text-meta text-ink-3">（依赖 {step.depends_on.join('、')}）</span>
+                        <span className="ml-1 text-meta text-ink-3">（先完成{step.depends_on.map((id) => {
+                          const title = planSteps.find((item) => item.step_id === id)?.title;
+                          return title ? `「${title}」` : '未命名步骤';
+                        }).join('、')}）</span>
                       ) : null}
                     </span>
                     <span className="text-meta text-ink-2">
@@ -713,15 +716,15 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                     </span>
                   </div>
                   <details className="mt-2 text-ui text-ink-2">
-                    <summary className="cursor-pointer text-meta">步骤说明与验收</summary>
+                    <summary className="cursor-pointer text-meta">步骤说明与完成标准</summary>
                     <p className="mt-2 whitespace-pre-wrap break-words">{plan.steps.find((definition) => definition.step_id === step.step_id)?.instruction || '此版本没有提供步骤说明，请先编辑核对。'}</p>
-                    <p className="mt-2 text-meta font-medium">验收要求</p>
+                    <p className="mt-2 text-meta font-medium">完成标准</p>
                     <ul className="mt-1 space-y-1 text-meta">
                       {plan.steps.find((definition) => definition.step_id === step.step_id)?.acceptance.map((criterion) => <li key={criterion.criterion_id}>
-                        {criterion.verifier_id === 'plan.candidate_present' ? '已生成待审产物' : `自定义验收：${criterion.criterion_id}`}
+                        {criterion.verifier_id === 'plan.candidate_present' ? '已生成待审成果' : `自定义完成标准：${criterion.criterion_id}`}
                       </li>)}
                     </ul>
-                    <p className="mt-2 text-meta text-ink-3">批准后按上述步骤执行；文稿写入与高风险操作仍需单独确认。</p>
+                    <p className="mt-2 text-meta text-ink-3">批准后会按上述步骤执行。修改文稿或进行高风险操作时，仍会单独请你确认。</p>
                   </details>
                   {step.artifact_id && sessionId ? (
                     <ArtifactViewer
@@ -731,7 +734,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                     />
                   ) : null}
                   {step.state === 'inconclusive' ? (
-                    <p className="mt-1 text-meta text-ink-3">证据不足或结果未知：先核对，不提供普通重试。</p>
+                    <p className="mt-1 text-meta text-ink-3">无法确认这一步是否完成。请先核对结果，避免重复操作。</p>
                   ) : null}
                   {step.material_decisions.length ? (
                     <details className="mt-1">
@@ -765,11 +768,11 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                           await retryPlanStep(projectId, plan, step.step_id, step.binding_id, {
                             requestId: requestId('plan-retry'),
                           });
-                          setNotice('已为这一步新建一次执行；累计预算与期限不刷新。');
+                          setNotice('这一步已重新开始。已用额度和截止时间不变。');
                         })
                       }
                     >
-                      按允许重试这一步
+                      重试这一步
                     </Button>
                   ) : null}
                 </li>
@@ -777,14 +780,14 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
             </ol>
 
             <details className="mt-2">
-              <summary className="cursor-pointer text-meta text-ink-3">预算与验收</summary>
+              <summary className="cursor-pointer text-meta text-ink-3">用量与完成标准</summary>
               <ul className="mt-1 flex flex-col gap-1 text-meta text-ink-2">
-                {units.length === 0 ? <li>预算：未知（还没有账本记录，不代表 0）。</li> : null}
+                {units.length === 0 ? <li>暂无用量记录，无法确定剩余额度。</li> : null}
                 {units.map((unit) => (
                   <li key={unit.unit}>
                     {({ tokens: '模型用量（token）', model_requests: '模型请求次数', dispatches: '执行次数', cost_micros: '费用计量（微单位）' } as Record<string, string>)[unit.unit] ?? unit.unit}：已用 {unit.used === null ? '未知' : unit.used}
                     {unit.limit !== null && unit.limit !== undefined
-                      ? ` / 上限 ${unit.limit}${unit.mode === 'hard' ? '（硬限制）' : ''}`
+                      ? ` / 上限 ${unit.limit}${unit.mode === 'hard' ? '（达到上限即停止）' : ''}`
                       : ' / 上限未知'}
                     {unit.reserved ? ` · 预留 ${unit.reserved}` : ''}
                     {unit.unknown ? ` · 未知 ${unit.unknown}` : ''}
@@ -792,9 +795,9 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                   </li>
                 ))}
                 <li>
-                  批准绑定：{approval ? `${approval.decision_id}（第 ${approval.revision} 版）` : '当前没有有效批准'}
+                  批准记录：{approval ? `${approval.decision_id}（第 ${approval.revision} 版）` : '当前没有有效批准'}
                 </li>
-                <li>验收：执行完成后还需检查产物，步骤验收通过后才会解锁后续步骤。</li>
+                <li>每一步都要先检查成果，符合完成标准后才会继续。</li>
               </ul>
             </details>
 
@@ -821,7 +824,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                     onClick={() =>
                       void act(`reject:${plan.plan_id}`, async () => {
                         await decidePlan(projectId, plan, 'rejected', { requestId: requestId('plan-reject') });
-                        setNotice('已拒绝这个版本；不会派发任何步骤。');
+                        setNotice('已拒绝这个版本，不会开始其中的任何步骤。');
                       })
                     }
                   >
@@ -840,8 +843,8 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                           const result = await executePlan(projectId, approved.plan_id);
                           setNotice(
                             result.scheduled
-                              ? '已批准此版本；宿主会按依赖顺序执行并显示进度。'
-                              : '已批准此版本；已有执行驱动在跑，未重复派发。',
+                              ? '已批准此版本。助手会按计划顺序开始工作，你可以在这里查看进度。'
+                              : '已批准此版本。计划已在执行，没有重复启动。',
                           );
                         } catch (failure) {
                           setNotice(
@@ -881,7 +884,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                           requestId: requestId('plan-pause'),
                           reason: 'author_paused',
                         });
-                        setNotice('已暂停：不会再准入新步骤；在途步骤仍会如实显示。');
+                        setNotice('已暂停，不再开始新步骤。正在进行的步骤仍会显示最新进度。');
                       })
                     }
                   >
@@ -897,7 +900,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                           requestId: requestId('plan-cancel'),
                           reason: 'author_cancelled',
                         });
-                        setNotice('取消请求已记录；收敛完成前仍会显示在途/未知状态。');
+                        setNotice('已申请取消。正在进行或结果未明的步骤仍会显示，直到确认结果。');
                       })
                     }
                   >
@@ -914,7 +917,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                             requestId: requestId('plan-revoke'),
                             reason: 'author_revoked',
                           });
-                          setNotice('已撤销批准；之后不会再派发新步骤。');
+                          setNotice('已撤销批准，不会开始新的步骤。');
                         })
                       }
                     >
@@ -928,7 +931,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                     onClick={() =>
                       void act(`execute:${plan.plan_id}`, async () => {
                         const result = await executePlan(projectId, plan.plan_id);
-                        setNotice(result.scheduled ? '已请求继续执行。' : '已有执行驱动在跑，未重复派发。');
+                        setNotice(result.scheduled ? '已请求继续执行。' : '计划已在执行，没有重复启动。');
                       })
                     }
                   >
@@ -962,7 +965,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                           requestId: requestId('plan-replan'),
                           reason: 'author_replan',
                         });
-                        setNotice('已请求重规划；旧版本静止后才发布新版本。');
+                        setNotice('已请求重新规划。等当前版本停止执行后，就能查看新版本。');
                       })
                     }
                   >
@@ -978,7 +981,7 @@ function SessionPlanPanel({ projectId, sessionId }: { projectId: string; session
                           requestId: requestId('plan-cancel'),
                           reason: 'author_cancelled',
                         });
-                        setNotice('取消请求已记录；收敛完成前仍会显示在途/未知状态。');
+                        setNotice('已申请取消。正在进行或结果未明的步骤仍会显示，直到确认结果。');
                       })
                     }
                   >

@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -13,6 +14,18 @@ os.environ["STORYIDE_IDENTITY_URL"] = ""
 # not change the built-in tool catalogue of unrelated tests. Tool tests set this to "1"
 # (or call the bridge directly).
 os.environ.setdefault("STORYIDE_PLUGIN_TOOLS", "0")
+
+
+def pytest_configure(config):
+    """Isolate default app imports, including collection and inherited child environments."""
+    storage = TemporaryDirectory(prefix="yanxu-pytest-")
+    config.add_cleanup(storage.cleanup)
+    env = pytest.MonkeyPatch()
+    config.add_cleanup(env.undo)
+    for variable, folder in (("NOTES_DIR", "vault"), ("PLUGINS_DIR", "plugins")):
+        directory = Path(storage.name) / folder
+        directory.mkdir()
+        env.setenv(variable, str(directory))
 
 
 #: 已知红名单（见 `tests/known_failures.txt` 的规则）。
@@ -153,6 +166,24 @@ def isolate_provider_credentials(monkeypatch, tmp_path):
         "STORYIDE_MCP_SECRETS_FILE", str(tmp_path / "agent" / "mcp-secrets.json")
     )
     monkeypatch.delenv("STORYIDE_MCP_CONFIG_KEY", raising=False)
+
+
+@pytest.fixture()
+def api_client(monkeypatch, tmp_path):
+    """Run the app against a fresh vault, plugin directory and project registry per test."""
+
+    from fastapi.testclient import TestClient
+
+    from backend import main
+    from backend.project_context import ProjectContextRegistry
+
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    monkeypatch.setitem(main.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
+    registry = ProjectContextRegistry(default_project_id=main._story_project_id)
+    monkeypatch.setattr(main.app.state.runtime, "project_contexts", registry)
+    monkeypatch.setattr(main, "_project_contexts", registry)
+    with TestClient(main.app) as test_client:
+        yield test_client
 
 
 @pytest.fixture()

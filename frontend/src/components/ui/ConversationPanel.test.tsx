@@ -1,37 +1,16 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConversationPanel } from './ConversationPanel';
 
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe('ConversationPanel split new-chat agent picker', () => {
-  it('shows a skeleton while the task list is loading', () => {
-    render(
-      <ConversationPanel
-        projectId="proj-1"
-        projectName="长安夜雪"
-        tasks={[]}
-        selectedTaskId={null}
-        searchValue=""
-        onSearchChange={vi.fn()}
-        onSelectTask={vi.fn()}
-        onNewTask={vi.fn()}
-        onOpenStage={vi.fn()}
-        loading
-      />,
-    );
-    const loadingText = screen.getByText('正在载入任务…');
-    const status = loadingText.closest('[role="status"]');
-    expect(status).toBeTruthy();
-    expect(status!.querySelector('.animate-pulse')).toBeTruthy();
-  });
-
-  it('opens dropdown next to 新建对话, creates a chat in chosen custom agent, and groups its sessions', async () => {
-    const onNewTask = vi.fn();
+  beforeEach(() => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -62,7 +41,61 @@ describe('ConversationPanel split new-chat agent picker', () => {
         return new Response(JSON.stringify({ project_id: 'proj-1', rooms: [] }), { status: 200 });
       }),
     );
+  });
 
+  it('shows the archive badge in a custom agent group under the all filter', async () => {
+    const onSelectTask = vi.fn();
+    render(
+      <ConversationPanel
+        projectId="proj-1"
+        projectName="长安夜雪"
+        archive="all"
+        tasks={[
+          { id: 'active', title: '第一章正文', updatedAtLabel: '刚刚' },
+          { id: 'old', title: '旧稿审校', updatedAtLabel: '5分', archived: true, customAgentId: 'ag_editor' },
+        ]}
+        selectedTaskId="old"
+        searchValue=""
+        onSearchChange={vi.fn()}
+        onSelectTask={onSelectTask}
+        onNewTask={vi.fn()}
+        onOpenStage={vi.fn()}
+      />,
+    );
+
+    // Before the agent list arrives all tasks temporarily render in the writer group.
+    await screen.findByRole('button', { name: '收起 节奏编辑小严 对话' });
+    const archived = screen.getByRole('button', { name: /旧稿审校/ });
+    expect(archived.textContent).toContain('已归档');
+    expect(archived.getAttribute('aria-current')).toBe('true');
+    expect(screen.getByRole('button', { name: /第一章正文/ }).textContent).not.toContain('已归档');
+    fireEvent.click(archived);
+    expect(onSelectTask).toHaveBeenCalledWith('old');
+  });
+
+  it('shows a skeleton while the task list is loading', () => {
+    render(
+      <ConversationPanel
+        projectId="proj-1"
+        projectName="长安夜雪"
+        tasks={[]}
+        selectedTaskId={null}
+        searchValue=""
+        onSearchChange={vi.fn()}
+        onSelectTask={vi.fn()}
+        onNewTask={vi.fn()}
+        onOpenStage={vi.fn()}
+        loading
+      />,
+    );
+    const loadingText = screen.getByText('正在载入任务…');
+    const status = loadingText.closest('[role="status"]');
+    expect(status).toBeTruthy();
+    expect(status!.querySelector('.animate-pulse')).toBeTruthy();
+  });
+
+  it('opens dropdown next to 新建对话, creates a chat in chosen custom agent, and groups its sessions', async () => {
+    const onNewTask = vi.fn();
     render(
       <ConversationPanel
         projectId="proj-1"
@@ -91,7 +124,7 @@ describe('ConversationPanel split new-chat agent picker', () => {
     expect(screen.getByText('第一章正文')).toBeTruthy();
 
     // Open target agent dropdown next to 新建对话
-    const trigger = screen.getByRole('button', { name: '新建位于 主执笔 Agent，选择智能体' });
+    const trigger = screen.getByRole('button', { name: '新建位于 主执笔，选择智能体' });
     fireEvent.click(trigger);
 
     const menu = screen.getByRole('menu', { name: '选择新建对话所属智能体' });

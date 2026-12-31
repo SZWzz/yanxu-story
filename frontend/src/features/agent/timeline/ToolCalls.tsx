@@ -1,9 +1,7 @@
 import { useId, useState } from 'react';
 
 import { cn } from '../../../lib/utils';
-import type { AgentChildRunView } from '../../../domain/agentStream';
 import type { AppLinkTarget } from '../../../domain/appLinks';
-import { childRunStatusLabel } from '../ChildRuns';
 
 import {
   isSearchCall,
@@ -20,7 +18,7 @@ import { extractProposalLinkFromResult, PROPOSAL_STAGE_TOOLS } from './proposalL
 /**
  * 工具调用的渲染（2026-11-23 审计 P3-1）。
  *
- * 从 `Timeline.tsx` 搬出来：工具芯片、调用详情、子任务关联。
+ * 从 `Timeline.tsx` 搬出来：工具芯片、调用详情。
  * 它们只吃 `ExecutionCall[]`，不碰回合状态。
  */
 
@@ -49,7 +47,6 @@ export function ToolChipIcon({ kind, className }: { kind: ToolChipIconKind; clas
 
 export function ToolCallRow({
   call,
-  childRuns,
   detailId,
   open,
   onToggle,
@@ -58,7 +55,6 @@ export function ToolCallRow({
   onOpenAppLink,
 }: {
   call: ExecutionCall;
-  childRuns: AgentChildRunView[];
   detailId: string;
   open: boolean;
   onToggle: (key: string) => void;
@@ -149,9 +145,6 @@ export function ToolCallRow({
                 onOpenNarrativeTarget={onOpenNarrativeTarget}
                 onOpenAppLink={onOpenAppLink}
               />
-              <ChildAgentAssociations
-                children={childRuns.filter((child) => child.tool_call_id === call.key)}
-              />
             </div>
           </div>
         </div>
@@ -160,9 +153,8 @@ export function ToolCallRow({
   );
 }
 
-export function ToolCallChips({ calls, childRuns, onOpenVersion, onOpenNarrativeTarget, onOpenAppLink }: {
+export function ToolCallChips({ calls, onOpenVersion, onOpenNarrativeTarget, onOpenAppLink }: {
   calls: ExecutionCall[];
-  childRuns: AgentChildRunView[];
   onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint', proposalsView?: 'proposals' | 'workflows', proposalId?: string | null) => void;
   onOpenNarrativeTarget?: (target: 'threads' | 'book-blueprint') => void;
   onOpenAppLink?: (target: AppLinkTarget) => void;
@@ -185,7 +177,7 @@ export function ToolCallChips({ calls, childRuns, onOpenVersion, onOpenNarrative
   }
 
   return (
-    <section data-testid="tool-call-chips" className="w-full max-w-[var(--answer-max)] pb-1 px-1 text-ink-2" aria-label="工具调用">
+    <section data-testid="tool-call-chips" className="w-full max-w-[var(--answer-max)] pb-1 px-1 text-ink-2" aria-label="工具操作">
       <button
         type="button"
         aria-expanded={open}
@@ -207,7 +199,7 @@ export function ToolCallChips({ calls, childRuns, onOpenVersion, onOpenNarrative
         >
           <path d="M6 9l6 6 6-6" />
         </svg>
-        <span className="tabular-nums">工具调用 · {calls.length}</span>
+        <span className="tabular-nums">工具操作 · {calls.length}</span>
       </button>
 
       <div
@@ -223,7 +215,6 @@ export function ToolCallChips({ calls, childRuns, onOpenVersion, onOpenNarrative
               <ToolCallRow
                 key={call.key}
                 call={call}
-                childRuns={childRuns}
                 detailId={`${groupId}-step-${index}`}
                 open={openRows.has(call.key)}
                 onToggle={toggleRow}
@@ -239,7 +230,7 @@ export function ToolCallChips({ calls, childRuns, onOpenVersion, onOpenNarrative
               onClick={() => setShowAll((current) => !current)}
               className="mt-1 inline-flex h-7 items-center rounded-chip px-1.5 text-meta text-ink-3 underline decoration-transparent underline-offset-2 transition-colors hover:text-ink-2 hover:decoration-current"
             >
-              {showAll ? '收起较早调用' : `+${earlierCount} 个较早调用`}
+              {showAll ? '收起较早的操作' : `+${earlierCount} 项较早的操作`}
             </button>
           ) : null}
         </div>
@@ -254,6 +245,16 @@ export function ToolCallDetails({ call, onOpenVersion, onOpenNarrativeTarget, on
   onOpenNarrativeTarget?: (target: 'threads' | 'book-blueprint') => void;
   onOpenAppLink?: (target: AppLinkTarget) => void;
 }) {
+  if (call.preview) {
+    const { input, output, artifact } = call.preview;
+    return (
+      <div className="space-y-1 whitespace-pre-wrap text-meta text-ink-2 [overflow-wrap:anywhere]">
+        {input && <p>{input}</p>}
+        {output && <p>{output}</p>}
+        {artifact && <p className="font-mono text-ink-3">{artifact}</p>}
+      </div>
+    );
+  }
   if (isSearchCall(call)) {
     const sources = searchSources(call.result);
     if (sources.length > 0) return <SearchTrace calls={[call]} />;
@@ -315,35 +316,6 @@ export function ToolCallDetails({ call, onOpenVersion, onOpenNarrativeTarget, on
       ) : null}
       {call.toolName === 'apply_story_proposals' ? <StoryApplyBusinessSummary result={call.result} /> : null}
     </>
-  );
-}
-
-export function childAgentProfileLabel(profile: string): string {
-  if (profile === 'staged-collaboration') return '协作子代理（草案/提案）';
-  if (profile === 'readonly-analysis') return '分析子代理';
-  return '子代理';
-}
-
-export function ChildAgentAssociations({ children }: { children: AgentChildRunView[] }) {
-  if (children.length === 0) return null;
-  return (
-    <ul
-      aria-label="调用的子 Agent"
-      className="mt-2 flex flex-col gap-1 border-t border-line/70 pt-1.5"
-      data-testid="child-agent-association"
-    >
-      {children.map((child) => (
-        <li key={child.child_run_id} className="min-w-0 text-meta leading-[1.6]">
-          <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="font-medium text-ink-2">{childAgentProfileLabel(child.profile)}</span>
-            <span className="text-ink-3">{childRunStatusLabel(child.status)}</span>
-          </p>
-          {child.instruction ? (
-            <p className="mt-1 whitespace-pre-wrap break-words text-ink-3">{child.instruction}</p>
-          ) : null}
-        </li>
-      ))}
-    </ul>
   );
 }
 
@@ -477,7 +449,7 @@ export function StoryApplyBusinessSummary({ result }: { result: unknown }) {
       {partial ? (
         <p className="mt-1 text-ink-2">新写入 {committed} 项，之前已采用 {already} 项，{failed} 项失败，{notAttempted} 项未尝试。</p>
       ) : null}
-      {!complete && !partial ? <p className="mt-1 text-ink-2">请核对故事资料与提交记录后再继续。</p> : null}
+      {!complete && !partial ? <p className="mt-1 text-ink-2">请核对故事资料与修改记录后再继续。</p> : null}
       {applied.length > 0 || failedItems.length > 0 || notAttemptedIds.length > 0 ? (
         <ul className="mt-1 flex flex-col gap-1 text-ink-3">
           {applied.map((item, index) => {
@@ -486,7 +458,7 @@ export function StoryApplyBusinessSummary({ result }: { result: unknown }) {
             if (!proposalId) return null;
             if (row.status === 'committed') {
               const commitId = businessId(row.commit_id);
-              return commitId ? <li key={`committed:${proposalId}:${index}`}>已提交：Story Commit {commitId}</li> : null;
+              return commitId ? <li key={`committed:${proposalId}:${index}`}>修改记录：{commitId}</li> : null;
             }
             return row.status === 'already_committed'
               ? <li key={`existing:${proposalId}:${index}`}>之前已采用：{proposalId}</li>

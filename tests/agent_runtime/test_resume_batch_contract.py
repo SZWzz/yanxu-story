@@ -3,8 +3,11 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from backend.agent_core.types import AssistantMessage, StopReason, TextContent, ToolCall, ToolResultMessage, UserMessage
 from backend.agent_runtime.resume_messages import assemble_resume_messages
+from backend.agent_tools import _tool_args_hash
 
 
 ANSWER = "由作者决定：让她追查灯塔"
@@ -87,6 +90,72 @@ def test_assembles_one_terminal_result_per_call_and_never_replays_or_reasks():
     )
 
 
+@pytest.mark.parametrize("change", [
+    {"tool_name": "apply_patch"},
+    {"args_hash": _tool_args_hash({"path": "another.md"})},
+    {"args_hash": ""},
+])
+def test_reused_call_id_cannot_replay_an_unrelated_operation(change):
+    call = ToolCall(id="same", name="write_file", arguments={"path": "chapter.md"})
+    operation = {
+        "operation_id": "other", "tool_call_id": call.id, "tool_name": call.name,
+        "args_hash": _tool_args_hash(call.arguments), "status": "applied",
+        "result": {"written": "unrelated"}, **change,
+    }
+    assembled = assemble_resume_messages(
+        checkpoint=SimpleNamespace(tool_calls=(call,), messages=()),
+        operations=[operation], interactions=[],
+    )
+    assert assembled.blocked_reasons
+    assert not assembled.terminal_results
+    assert not assembled.execute_calls
+
+
+def test_an_approval_for_another_tool_cannot_restore_the_call():
+    call = ToolCall(id="same", name="write_file", arguments={"path": "chapter.md"})
+    assembled = assemble_resume_messages(
+        checkpoint=SimpleNamespace(tool_calls=(call,), messages=()), operations=[],
+        interactions=[{
+            "tool_call_id": call.id, "tool_name": "apply_patch", "kind": "approval",
+            "status": "resolved", "decision": {"approved": True},
+        }],
+    )
+    assert assembled.blocked_reasons
+    assert not assembled.execute_calls
+
+
+@pytest.mark.parametrize("source", ["operation", "transcript"])
+def test_resume_does_not_report_success_against_proven_non_application(source):
+    call = ToolCall(id="same", name="write_file", arguments={"path": "chapter.md"})
+    operation = {
+        "tool_call_id": call.id, "tool_name": call.name, "args_hash": _tool_args_hash(call.arguments),
+        "status": "reconciled", "result": {"reconciled_as": "not_applied"},
+    }
+    operations = [operation]
+    messages = []
+    if source == "operation":
+        operations.append({**operation, "result": {"reconciled_as": "applied"}})
+    else:
+        messages.append(ToolResultMessage(tool_call_id=call.id, tool_name=call.name, content=[TextContent(text="ok")]))
+    assembled = assemble_resume_messages(
+        checkpoint=SimpleNamespace(tool_calls=(call,), messages=messages),
+        operations=operations, interactions=[],
+    )
+    assert assembled.blocked_reasons
+    assert not assembled.execute_calls
+    assert not assembled.terminal_results
+
+
+def test_result_from_a_different_tool_cannot_fill_the_checkpoint():
+    call = ToolCall(id="same", name="read_file", arguments={"path": "chapter.md"})
+    other = ToolResultMessage(tool_call_id=call.id, tool_name="read_chapter", content=[TextContent(text="other")])
+    assembled = assemble_resume_messages(
+        checkpoint=SimpleNamespace(tool_calls=(call,), messages=(other,)), operations=[], interactions=[],
+    )
+    assert assembled.blocked_reasons
+    assert not assembled.terminal_results
+
+
 def test_unresolved_or_unknown_operation_blocks_the_whole_batch():
     checkpoint = _mixed_checkpoint()
     unresolved = assemble_resume_messages(
@@ -110,7 +179,10 @@ def test_unresolved_or_unknown_operation_blocks_the_whole_batch():
     )
     unknown = assemble_resume_messages(
         checkpoint=checkpoint,
-        operations=[{"tool_call_id": "write-1", "status": "outcome_unknown"}],
+        operations=[{
+            "tool_call_id": "write-1", "tool_name": "write_file", "status": "outcome_unknown",
+            "args_hash": _tool_args_hash({"path": "chapter.md"}),
+        }],
         interactions=[
             {
                 "tool_call_id": "write-1",
@@ -165,9 +237,9 @@ def test_multiple_questions_and_approvals_keep_call_order_and_answer_once():
     )
     interactions = [
         {"tool_call_id": "question-b", "kind": "question", "status": "resolved", "decision": {"answer": "她先行动"}},
-        {"tool_call_id": "write-b", "kind": "approval", "status": "resolved", "decision": {"approved": True}},
+        {"tool_call_id": "write-b", "tool_name": "write_file", "kind": "approval", "status": "resolved", "decision": {"approved": True}},
         {"tool_call_id": "question-a", "kind": "question", "status": "resolved", "decision": {"answer": "追查灯塔"}},
-        {"tool_call_id": "write-a", "kind": "approval", "status": "resolved", "decision": {"approved": True}},
+        {"tool_call_id": "write-a", "tool_name": "write_file", "kind": "approval", "status": "resolved", "decision": {"approved": True}},
     ]
 
     assembled = assemble_resume_messages(checkpoint=checkpoint, operations=[], interactions=interactions)
@@ -191,6 +263,8 @@ def test_reconciled_applied_operation_is_reused_even_if_approval_was_later_denie
             {
                 "tool_call_id": "write-1",
                 "operation_id": "op-write-1",
+                "tool_name": "write_file",
+                "args_hash": _tool_args_hash({"path": "chapter.md"}),
                 "status": "reconciled",
                 "result": {"written": "chapter.md", "reconciled_as": "applied"},
             }
@@ -232,6 +306,8 @@ def test_failed_operation_becomes_one_error_result_without_retrying_the_write():
             {
                 "tool_call_id": "write-1",
                 "operation_id": "op-write-1",
+                "tool_name": "write_file",
+                "args_hash": _tool_args_hash({"path": "chapter.md"}),
                 "status": "failed",
                 "error": {"code": "document_conflict"},
             }

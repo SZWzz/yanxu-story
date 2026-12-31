@@ -1,3 +1,6 @@
+import { openCreativeHandoff } from '../../state/creativeHandoff';
+import type { AppLinkTarget } from '../../domain/appLinks';
+import { authorErrorDetail, beatKindLabel, runStatusLabel } from '../../lib/authorLabels';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Lock, Play, Plus, Refresh, Trash, WarningTriangle } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
@@ -44,27 +47,29 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 const TOPOLOGY_LABELS: Record<SimulationTopologyKind, string> = {
-  router: '导演动态路由',
+  router: '由导演安排发言',
   round_robin: '轮流博弈',
-  fanout_gather: '并行暗骰汇聚',
-  handoff: '控制权移交',
+  fanout_gather: '各自回应后汇总',
+  handoff: '轮流指定下一位',
 };
 
 const VISIBILITY_LABELS: Record<string, string> = {
   public: '公开舞台',
   private: '角色私有',
-  coordinator_only: '仅导演/宿主',
+  coordinator_only: '仅导演可见',
 };
 
 export function SimulationStageWorkspace({
   projectId,
   initialGroupId = null,
   onSendToWriter,
+  onOpenAppLink,
   docked = false,
 }: {
   projectId: string;
   initialGroupId?: string | null;
   onSendToWriter?: (prompt: string) => void;
+  onOpenAppLink?: (target: AppLinkTarget) => void;
   /** 停靠在右侧 Dock 时隐藏页面自己的标题，避免与 Dock 标签重复。 */
   docked?: boolean;
 }) {
@@ -76,6 +81,8 @@ export function SimulationStageWorkspace({
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [activeRoom, setActiveRoom] = useState<SimulationRoom | null>(null);
   const [events, setEvents] = useState<SimulationStageEvent[]>([]);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [proposalId, setProposalId] = useState('');
   const [includePrivate, setIncludePrivate] = useState(false);
   const [selectedActorId, setSelectedActorId] = useState<string | null>(null);
   const [pausedActors, setPausedActors] = useState<Record<string, boolean>>({});
@@ -132,9 +139,9 @@ export function SimulationStageWorkspace({
     if (seq !== roomsSeqRef.current) return;
     const failures: string[] = [];
     if (presetRes.kind === 'ok') setPresets(presetRes.value.presets);
-    else failures.push(`预设（${presetRes.detail}）`);
+    else failures.push(`预设（${authorErrorDetail(presetRes.detail)}）`);
     if (agentRes.kind === 'ok') setCustomAgents(agentRes.value.agents);
-    else failures.push(`智能体（${agentRes.detail}）`);
+    else failures.push(`智能体（${authorErrorDetail(agentRes.detail)}）`);
     if (entityRes.kind === 'ok') setEntities(entityRes.entities);
     else failures.push(`资料（${entityRes.kind === 'unauthorized' ? '登录已失效' : (entityRes.detail || '未知错误')}）`);
     if (chapterRes.kind === 'ok') setChapters(chapterRes.chapters);
@@ -158,7 +165,7 @@ export function SimulationStageWorkspace({
         return nextRooms[0]?.group_id ?? null;
       });
     } else {
-      failures.push(`推演室列表（${roomRes.detail}）`);
+      failures.push(`推演室列表（${authorErrorDetail(roomRes.detail)}）`);
     }
     if (failures.length > 0) {
       setNotice(`部分数据读取失败：${failures.join('、')}`);
@@ -183,7 +190,22 @@ export function SimulationStageWorkspace({
     }
   }, [initialGroupId, rooms]);
 
+  // Keep a late room response, old selection or prior convergence out of
+  // the next room, including identical actor and turn ids across projects.
+  const roomKey = JSON.stringify([projectId, activeGroupId]);
+  const roomRef = useRef(roomKey);
+  useEffect(() => {
+    roomRef.current = roomKey;
+    setPicked([]);
+    setProposalId('');
+    setActiveRoom(null);
+    setEvents([]);
+    setConvergence(null);
+    return () => { roomRef.current = ''; };
+  }, [roomKey]);
+
   const refreshActive = useCallback(async () => {
+    if (roomKey !== roomRef.current) return;
     const seq = ++activeSeqRef.current;
     if (!activeGroupId) {
       setActiveRoom(null);
@@ -194,9 +216,9 @@ export function SimulationStageWorkspace({
       fetchSimulationRoom(projectId, activeGroupId),
       fetchSimulationEvents(projectId, activeGroupId, includePrivate),
     ]);
-    if (seq !== activeSeqRef.current) return;
+    if (seq !== activeSeqRef.current || roomKey !== roomRef.current) return;
     if (
-      roomRes.kind === 'ok'
+      roomRes.kind === 'ok' && roomRes.value.project_id === projectId && roomRes.value.group_id === activeGroupId
       && (roomRes.value.room_mode ?? 'simulation') === 'simulation'
     ) {
       setActiveRoom(roomRes.value);
@@ -205,15 +227,19 @@ export function SimulationStageWorkspace({
         nextPaused[actorId] = true;
       }
       setPausedActors(nextPaused);
-      if (eventRes.kind === 'ok') setEvents(eventRes.value.events);
-      else setNotice(`读取推演记录失败：${eventRes.detail}`);
+      if (eventRes.kind === 'ok' && eventRes.value.project_id === projectId && eventRes.value.group_id === activeGroupId) {
+        setEvents(eventRes.value.events);
+      } else {
+        setEvents([]);
+        setNotice(eventRes.kind === 'ok' ? '无法核对推演记录，请重新打开。' : '读取推演记录失败。' + authorErrorDetail(eventRes.detail));
+      }
     } else if (roomRes.kind === 'ok') {
       setActiveRoom(null);
       setEvents([]);
     } else {
-      setNotice(`读取推演室失败：${roomRes.detail}`);
+      setNotice(`读取推演室失败：${authorErrorDetail(roomRes.detail)}`);
     }
-  }, [activeGroupId, includePrivate, projectId]);
+  }, [activeGroupId, includePrivate, projectId, roomKey]);
 
   useEffect(() => {
     appliedInitialGroupIdRef.current = null;
@@ -279,7 +305,7 @@ export function SimulationStageWorkspace({
     });
     setBusy(false);
     if (res.kind !== 'ok') {
-      setNotice(`创建推演室失败：${res.detail}`);
+      setNotice(`创建推演室失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     setCreateOpen(false);
@@ -305,7 +331,7 @@ export function SimulationStageWorkspace({
     });
     setBusy(false);
     if (res.kind !== 'ok') {
-      setNotice(`保存预设失败：${res.detail}`);
+      setNotice(`保存预设失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     setNewPresetId(res.value.preset_id);
@@ -321,7 +347,7 @@ export function SimulationStageWorkspace({
     setConfirmDeletePresetId(null);
     setConfirmDeleteSelectedPreset(false);
     if (res.kind !== 'ok') {
-      setNotice(`删除预设失败：${res.detail}`);
+      setNotice(`删除预设失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     if (newPresetId === presetId) setNewPresetId('');
@@ -338,7 +364,7 @@ export function SimulationStageWorkspace({
       setNotice('已恢复默认预设模板。');
       notifySimulationsChanged();
     } else {
-      setNotice(`恢复失败：${res.detail}`);
+      setNotice(`恢复失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
@@ -349,7 +375,7 @@ export function SimulationStageWorkspace({
     setBusy(false);
     setConfirmDeleteRoom(false);
     if (res.kind !== 'ok') {
-      setNotice(`删除推演室失败：${res.detail}`);
+      setNotice(`删除推演室失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     setActiveGroupId(null);
@@ -368,13 +394,13 @@ export function SimulationStageWorkspace({
     const res = await stepSimulationRoom(projectId, activeGroupId);
     setBusy(false);
     if (res.kind !== 'ok') {
-      setNotice(`推进回合失败：${res.detail}`);
+      setNotice(`推进回合失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     if (res.value.status === 'failed') {
       setNotice(`推演失败：${res.value.error || '未知错误'}`);
     } else if (res.value.breaker_tripped) {
-      setNotice('已触发回合熔断器，推演自动暂停等待作者裁决。');
+      setNotice('已达到本轮限制，推演暂停。请查看进展后决定是否继续。');
     } else if (res.value.resource_warnings.length > 0) {
       setNotice(`资源与连续性提醒：${res.value.resource_warnings.join('；')}`);
     }
@@ -387,7 +413,7 @@ export function SimulationStageWorkspace({
     const res = await interjectSimulationRoom(projectId, activeGroupId, interjectText.trim());
     setBusy(false);
     if (res.kind !== 'ok') {
-      setNotice(`导演干预失败：${res.detail}`);
+      setNotice(`导演干预失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     setInterjectText('');
@@ -419,17 +445,17 @@ export function SimulationStageWorkspace({
     streamAbortRef.current = null;
     setBusy(false);
     if (res.kind !== 'ok') {
-      setNotice(`连续推演失败：${res.detail}`);
+      setNotice(`连续推演失败：${authorErrorDetail(res.detail)}`);
       return;
     }
     if (res.value.status === 'failed') {
       setNotice(`推演失败：${res.value.error || '未知错误'}`);
     } else if (res.value.breaker_tripped) {
-      setNotice('已触发回合熔断器，连续推演自动暂停。');
+      setNotice('已达到本轮限制，连续推演已暂停。');
     } else if (res.value.status === 'cancelled') {
       setNotice('连续推演已取消。');
     } else if (res.value.status === 'incomplete') {
-      setNotice('本段推演已达到步数上限，尚未收敛；请继续检查下一步。');
+      setNotice('已到本段推演的步数上限，暂时没有结论。请查看进展后再继续。');
     } else {
       setNotice(`连续推演已完成（共执行 ${res.value.steps_executed} 步）。`);
     }
@@ -438,17 +464,26 @@ export function SimulationStageWorkspace({
 
   const handleProposeBlueprint = async () => {
     if (!activeGroupId || !activeRoom?.chapter_id || proposingBlueprint) return;
+    setProposalId('');
     setProposingBlueprint(true);
     setNotice(null);
     const res = await proposeBlueprintFromConvergence(projectId, activeGroupId, {
       chapter_id: activeRoom.chapter_id,
     });
     setProposingBlueprint(false);
+    if (roomRef.current !== roomKey) return;
     if (res.kind !== 'ok') {
-      setNotice(`保存蓝图提案失败：${res.detail}`);
+      setNotice(`保存蓝图提案失败：${authorErrorDetail(res.detail)}`);
       return;
     }
-    setNotice(`已将 ${res.value.scene_beats_added} 个微节拍保存为待审阅的章节蓝图提案（请前往「版本管理 → 提案与盘点」采用）。`);
+    const { chapter_id, proposal, group_id } = res.value;
+    if (group_id !== activeGroupId || chapter_id !== activeRoom.chapter_id
+      || proposal?.scope_key !== 'chapter:' + chapter_id || !proposal.id || proposal.status !== 'proposed') {
+      setNotice('建议结果待核对，请在版本管理中查看。');
+      return;
+    }
+    setProposalId(proposal.id);
+    setNotice('已将 ' + res.value.scene_beats_added + ' 个节拍存为本章建议，尚未采用。');
   };
 
   const handleTogglePause = async (actorId: string) => {
@@ -460,7 +495,7 @@ export function SimulationStageWorkspace({
     if (res.kind === 'ok') {
       setPausedActors((prev) => ({ ...prev, [actorId]: !isPaused }));
     } else {
-      setNotice(`操作失败：${res.detail}`);
+      setNotice(`操作失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
@@ -468,10 +503,10 @@ export function SimulationStageWorkspace({
     if (!activeGroupId) return;
     const res = await rewindSimulationRoom(projectId, activeGroupId, targetTurnSeq);
     if (res.kind === 'ok') {
-      setNotice(`已回退到回合 #${res.value.turn_seq}（新分支纪元 ${res.value.branch_epoch}）。`);
+      setNotice(`已回退到回合 #${res.value.turn_seq}（新分支编号 ${res.value.branch_epoch}）。`);
       await refreshActive();
     } else {
-      setNotice(`回退失败：${res.detail}`);
+      setNotice(`回退失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
@@ -481,10 +516,29 @@ export function SimulationStageWorkspace({
     const res = await convergeSimulationRoom(projectId, activeGroupId);
     setBusy(false);
     if (res.kind !== 'ok') {
-      setNotice(`收敛提炼失败：${res.detail}`);
+      setNotice(`整理节拍失败：${authorErrorDetail(res.detail)}`);
       return;
     }
+    if (roomRef.current !== roomKey || res.value.draft.group_id !== activeGroupId) return;
     setConvergence(res.value);
+  };
+
+  const canBring = Boolean(onOpenAppLink && activeRoom?.chapter_id && activeRoom.project_id === projectId
+    && activeRoom.group_id === activeGroupId);
+  const pickKey = (event: SimulationStageEvent) => JSON.stringify([
+    roomKey, activeRoom?.chapter_id, event.key, event.revision, event.value.name, event.value.public_text,
+  ]);
+  const isPublicLine = (event: SimulationStageEvent) =>
+    event.visibility === 'public' && (!event.value.visibility || event.value.visibility === 'public')
+    && Boolean(event.value.public_text?.trim());
+  const chosen = events.filter(event => isPublicLine(event) && picked.includes(pickKey(event)));
+  const bringBack = () => {
+    if (!canBring || !activeRoom || !chosen.length || busy) return;
+    const text = chosen.map(event => {
+      const name = event.value.name || activeRoom.cast.find(actor => actor.actor_id === event.actor_id)?.name;
+      return (name ? name + '：' : '') + event.value.public_text;
+    }).join('\n');
+    openCreativeHandoff({ kind:'stage', projectId, chapterId:activeRoom.chapter_id, text, source:activeRoom.title }, onOpenAppLink);
   };
 
   const selectedActor = activeRoom?.cast.find((m) => m.actor_id === selectedActorId) ?? null;
@@ -505,7 +559,7 @@ export function SimulationStageWorkspace({
           </div>
         ) : null}
         <span className="rounded-chip border border-line-soft bg-inset px-2 py-1 text-meta font-medium text-ink-2">
-          {activeRoom ? '剧情推演' : '只读沙盒'}
+          {activeRoom ? '剧情推演' : '仅供推演'}
         </span>
         <select
           aria-label="选择推演室"
@@ -626,9 +680,9 @@ export function SimulationStageWorkspace({
 
         {!activeRoom ? (
           <div className="grid flex-1 place-content-center gap-3 text-center text-ink-2">
-            <p className="text-title font-medium text-ink">选择一个预设或自定义阵容，开启多 Agent 推演</p>
+            <p className="text-title font-medium text-ink">选择现有阵容，或自己安排角色，开始推演</p>
             <p className="mx-auto max-w-[60ch] text-balance text-ui text-ink-3">
-              每个角色只看到自己认知范围内的信息与私有笔记；预设与自定义智能体均持久化在项目库中，可随时新增或删除。
+              每个角色只看到自己知道的事和自己的笔记。智能体会保存在本项目中，可随时增删。
             </p>
             {presets.length === 0 ? (
               <div className="flex items-center justify-center gap-2">
@@ -756,15 +810,15 @@ export function SimulationStageWorkspace({
                   );
                 })}
                 <span className="ml-auto font-mono text-meta text-ink-3">
-                  回合 #{activeRoom.turn_seq ?? 0} · {activeRoom.group_status ?? activeRoom.status}
+                  第 {activeRoom.turn_seq ?? 0} 回合 · {runStatusLabel(activeRoom.group_status ?? activeRoom.status)}
                 </span>
               </div>
 
               {selectedActor ? (
                 <div className="shrink-0 rounded-control border border-line bg-accent-tint/40 px-3 py-2 text-meta text-ink-2">
                   <strong className="text-ink">{selectedActor.name} 视角概览</strong>
-                  <span className="ml-2">实体：{selectedActor.entity_id || '非绑定专业 Agent'}</span>
-                  <span className="ml-2">预算上限：{selectedActor.max_requests ?? 8} 次请求</span>
+                  <span className="ml-2">人物：{selectedActor.entity_id ? entities.find((entity) => entity.id === selectedActor.entity_id)?.name ?? selectedActor.name : '未指定人物'}</span>
+                  <span className="ml-2">最多可请求模型 {selectedActor.max_requests ?? 8} 次</span>
                   {selectedActor.persona_prompt ? (
                     <p className="mt-1 text-ink-3">{selectedActor.persona_prompt}</p>
                   ) : null}
@@ -774,7 +828,7 @@ export function SimulationStageWorkspace({
               {/* Stage Feed */}
               <div className="min-h-0 flex-1 space-y-2 overflow-y-auto rounded-card border border-line bg-page p-3">
                 {events.length === 0 ? (
-                  <p className="text-ui text-ink-3">点击下方「推进下一回合」开始演戏，或先注入一句开场导演指令。</p>
+                  <p className="text-ui text-ink-3">点击「推进下一回合」开始推演，也可以先写一句导演指令。</p>
                 ) : (
                   events.map((event) => {
                     const text = event.value.public_text || event.value.monologue || (event.value.warnings ?? []).join('；');
@@ -793,7 +847,7 @@ export function SimulationStageWorkspace({
                         )}
                       >
                         <div className="mb-1 flex items-center gap-2 text-meta text-ink-3">
-                          <span className="font-medium text-ink">{event.value.name || event.actor_id}</span>
+                          <span className="font-medium text-ink">{event.value.name || activeRoom.cast.find((member) => member.actor_id === event.actor_id)?.name || '推演成员'}</span>
                           <span className="rounded-chip bg-hover px-1">
                             {VISIBILITY_LABELS[event.visibility] ?? event.visibility}
                           </span>
@@ -809,6 +863,18 @@ export function SimulationStageWorkspace({
                           ) : null}
                         </div>
                         <p className="whitespace-pre-wrap text-ink">{text}</p>
+                        {canBring && isPublicLine(event) && (
+                          <label className="mt-2 inline-flex cursor-pointer items-center gap-2 text-meta text-ink-2">
+                            <input type="checkbox" checked={picked.includes(pickKey(event))}
+                              aria-label={'选入备选 · ' + (event.value.name || '推演成员') + ' · ' + text.slice(0, 24)}
+                              onChange={e => {
+                                const key = pickKey(event);
+                                const checked = e.currentTarget.checked;
+                                setPicked(prev => checked ? [...prev, key] : prev.filter(item => item !== key));
+                              }}/>
+                            选入备选
+                          </label>
+                        )}
                         {(event.value.resource_warnings ?? []).length > 0 ? (
                           <p className="mt-1 text-meta text-orange">
                             风险提醒：{(event.value.resource_warnings ?? []).join('；')}
@@ -820,6 +886,14 @@ export function SimulationStageWorkspace({
                 )}
               </div>
 
+              {canBring && events.some(isPublicLine) && (
+                <div className="flex flex-wrap items-center gap-2 pt-2">
+                  <Button size="sm" variant="secondary" disabled={busy || !chosen.length} onClick={bringBack}>作为备选带回</Button>
+                  <span className="text-meta text-ink-2" role="status">
+                    只带回勾选的 {chosen.length} 段公开演绎，作为本章的假设。
+                  </span>
+                </div>
+              )}
               {/* Director Interjection Bar */}
               <div className="flex shrink-0 flex-wrap items-center gap-2 pt-1">
                 <div className="composer-pill-ring min-w-0 flex-1 rounded-full">
@@ -844,7 +918,7 @@ export function SimulationStageWorkspace({
                       disabled={busy || !interjectText.trim()}
                       onClick={() => void handleInterject()}
                     >
-                      注入指令
+                      发送指令
                     </Button>
                   </div>
                 </div>
@@ -888,7 +962,7 @@ export function SimulationStageWorkspace({
                 className="flex shrink-0 items-center gap-1 rounded-control border border-line-soft bg-inset p-1"
               >
                 {([
-                  ['draft', '收敛草案'],
+                  ['draft', '节拍草案'],
                   ['blackboard', '共享黑板'],
                   ['notes', '私有笔记'],
                 ] as const).map(([id, label]) => (
@@ -913,18 +987,18 @@ export function SimulationStageWorkspace({
               {inspectorTab === 'draft' ? (
                 <>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-meta text-ink-3">仅生成只读草案，不直接修改正典。</span>
+                    <span className="text-meta text-ink-3">仅生成只读草案，不直接修改设定。</span>
                     <Button size="xs" variant="accent" disabled={busy} onClick={() => void handleConverge()}>
                       提炼节拍
                     </Button>
                   </div>
                   <p className="flex items-center gap-1 rounded-control bg-orange-tint p-2 text-meta text-orange">
                     <WarningTriangle className="size-3 shrink-0" aria-hidden />
-                    <span>回退仅重置会话状态，外部副作用不会撤回。</span>
+                    <span>回到之前的回合只会改变这场对话，已经执行的其他操作不会撤销。</span>
                   </p>
                   {!convergence ? (
                     <p className="text-meta text-ink-3">
-                      推演告一段落后，点击「提炼节拍」将多轮博弈收敛为结构化微节拍草案（不直接改写正典）。
+                      点击「提炼节拍」，把对话中的冲突和转折整理成草案。故事设定不会改变。
                     </p>
                   ) : (
                     <div className="min-h-0 flex-1 space-y-3 overflow-y-auto text-meta">
@@ -934,7 +1008,7 @@ export function SimulationStageWorkspace({
                           {convergence.draft.scene_beats.map((beat) => (
                             <li key={beat.beat_id} className="rounded-control border border-line bg-surface p-2">
                               <div className="font-medium text-ink">
-                                [{beat.beat_kind}] {beat.title}
+                                【{beatKindLabel(beat.beat_kind)}】{beat.title}
                               </div>
                               {beat.subtext ? <p className="mt-1 text-ink-3">{beat.subtext}</p> : null}
                             </li>
@@ -957,6 +1031,11 @@ export function SimulationStageWorkspace({
                           {proposingBlueprint ? '正在保存提案…' : '保存为本章蓝图提案'}
                         </Button>
                       ) : null}
+                      {canBring && proposalId && (
+                        <Button variant="secondary" size="sm" className="w-full" onClick={() => onOpenAppLink?.({
+                          kind:'blueprint-chapter', chapterId:activeRoom.chapter_id, tab:'plan', reviewId:proposalId,
+                        })}>核对本章建议</Button>
+                      )}
                       {onSendToWriter ? (
                         <Button
                           size="sm"
@@ -964,7 +1043,7 @@ export function SimulationStageWorkspace({
                           className="w-full"
                           onClick={() => onSendToWriter(convergence.prose_prompt)}
                         >
-                          送交主 Agent 执笔
+                          交给主执笔起草
                         </Button>
                       ) : null}
                     </div>
@@ -981,7 +1060,7 @@ export function SimulationStageWorkspace({
                       return (
                         <div key={`bb:${event.key}:${event.revision}`} className="rounded-control border border-line bg-surface p-2">
                           <div className="mb-1 flex items-center gap-2 text-ink-3">
-                            <span className="font-medium text-ink">{event.value.name || event.actor_id}</span>
+                            <span className="font-medium text-ink">{event.value.name || activeRoom.cast.find((member) => member.actor_id === event.actor_id)?.name || '推演成员'}</span>
                             <span className="font-mono">r{event.revision}</span>
                           </div>
                           <p className="whitespace-pre-wrap text-ink-2">{text}</p>
@@ -995,7 +1074,7 @@ export function SimulationStageWorkspace({
                   {!includePrivate ? (
                     <p className="text-ink-3">开启「更多」里的「显示私有/导演视角」后可查看隔离的角色独白与导演指令。</p>
                   ) : privateEvents.length === 0 ? (
-                    <p className="text-ink-3">暂无私有笔记或宿主提醒。</p>
+                    <p className="text-ink-3">暂无角色笔记或系统提醒。</p>
                   ) : (
                     privateEvents.map((event) => {
                       const text = event.value.monologue || event.value.public_text || (event.value.warnings ?? []).join('；');
@@ -1003,7 +1082,7 @@ export function SimulationStageWorkspace({
                       return (
                         <div key={`pn:${event.key}:${event.revision}`} className="rounded-control border border-line bg-surface p-2">
                           <div className="mb-1 flex items-center gap-2 text-ink-3">
-                            <span className="font-medium text-ink">{event.value.name || event.actor_id}</span>
+                            <span className="font-medium text-ink">{event.value.name || activeRoom.cast.find((member) => member.actor_id === event.actor_id)?.name || '推演成员'}</span>
                             <span className="rounded-chip bg-accent-tint px-1 text-accent-ink">
                               {VISIBILITY_LABELS[event.visibility] ?? event.visibility}
                             </span>

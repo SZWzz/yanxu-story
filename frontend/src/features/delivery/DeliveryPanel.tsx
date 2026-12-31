@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useRef, useState } from 'react';
 
 import { WarningTriangle } from 'iconoir-react';
@@ -20,6 +21,8 @@ import { storyChapterStatusLabel } from '../story/storyLabels';
 import { DeliveryHistoryRow } from './DeliveryHistoryRow';
 import { useDeliveryStore } from '../../state/delivery';
 import { ChapterStatusAction } from '../chapters/ChapterStatusAction';
+import { AuditReport } from '../chapters/AuditReport';
+import { useChapterActions } from '../chapters/ChapterActions';
 
 /**
  * 交付入口 (T18 第 4 步): preflight, the author's own 生成 action, and the list of
@@ -50,6 +53,13 @@ function issueGroupTitle(code: string, issues: DeliveryIssue[]): string {
 }
 
 function issueDetail(issue: DeliveryIssue, chapter?: { title: string; status: string }): string {
+  if (issue.code === 'blocking_finding' || issue.code === 'stale_result') {
+    const scope = issue.scope === 'unknown' ? '范围未确认，请核对来源'
+      : issue.scope === 'book' ? '涉及全书' : (issue.chapter_ids?.length ?? 0) > 1 ? '涉及多章' : '';
+    const fallback = issue.status === 'outcome_unknown' ? '生成结果待确认'
+      : issue.code === 'stale_result' ? '请核对已过期的生成结果' : '请先处理审稿中标为必须解决的问题';
+    return [chapter?.title || issue.chapter_title, scope, issue.message?.trim() || fallback].filter(Boolean).join(' · ');
+  }
   if (chapter) {
     const status = storyChapterStatusLabel(issue.status ?? chapter.status);
     return status ? `${chapter.title} · 当前状态：${status}` : chapter.title;
@@ -57,10 +67,12 @@ function issueDetail(issue: DeliveryIssue, chapter?: { title: string; status: st
   if (issue.message?.trim()) return issue.message;
   if (issue.note_path) return issue.note_path;
   if (issue.code === 'no_chapters') return '还没有任何章节，请先创建章节再生成交付文件。';
-  if (issue.code === 'stale_result') return '请回到相关章节核对生成结果后，再重新检查。';
   if (issue.code === 'chapter_content_missing') return '检查对应章节文稿是否存在并且可以读取。';
-  if (issue.code === 'blocking_finding') return '请处理章节审阅中的阻断问题，再重新检查。';
   return '请检查相关内容，处理后重新检查交付条件。';
+}
+
+function issueKeyFor(issue: DeliveryIssue, index: number) {
+  return issue.code + '-' + (issue.finding_id || issue.run_id || issue.candidate_id || issue.chapter_id || index);
 }
 
 /** `41 KB`：作者看的是"这份有多大"，不是"有多少字节"。 */
@@ -88,6 +100,8 @@ export function DeliveryPanel({
   /** 停靠在右侧 Dock 时隐藏页面自己的标题，避免与 Dock 标签重复。 */
   docked?: boolean;
 }) {
+  const actions = useChapterActions();
+  const openBookTask = actions?.projectId === projectId ? actions.openBookTask : undefined;
   const preview = useDeliveryStore((state) => state.preview);
   const artifacts = useDeliveryStore((state) => state.artifacts);
   const format = useDeliveryStore((state) => state.format);
@@ -159,7 +173,7 @@ export function DeliveryPanel({
           ? '登录状态已失效，请重新登录后上传。'
           : result.kind === 'refused'
             ? result.message
-            : `上传封面失败：${result.detail}`,
+            : `上传封面失败：${authorErrorDetail(result.detail)}`,
       );
       return;
     }
@@ -186,7 +200,7 @@ export function DeliveryPanel({
     void fetchWordCount(projectId).then((result) => {
       if (cancelled) return;
       if (result.kind === 'ok') setWordCount(result.report);
-      else if (result.kind === 'failed') setWordCountError(result.detail);
+      else if (result.kind === 'failed') setWordCountError(authorErrorDetail(result.detail));
       else if (result.kind === 'unauthorized') setWordCountError('登录状态已失效');
     });
     return () => { cancelled = true; };
@@ -201,6 +215,7 @@ export function DeliveryPanel({
     : null;
   const blocked = preview !== null && preview !== undefined && preview.status !== 'ready';
   const pendingProposalWarning = preview?.warnings?.find((warning) => warning.code === 'pending_proposals');
+  const outside = preview?.warnings?.filter(row => row.outside_selection) ?? [];
   const issueGroups = new Map<string, DeliveryIssue[]>();
   if (blocked && preview) {
     for (const issue of preview.issues) {
@@ -224,7 +239,7 @@ export function DeliveryPanel({
     const issues = preview.issues ?? [];
     let match: DeliveryIssue | undefined;
     if (chapterId && issue) {
-      match = issues.find((row) => row.chapter_id === chapterId && row.code === issue);
+      match = issues.find((row) => (row.chapter_id === chapterId || row.chapter_ids?.includes(chapterId)) && row.code === issue);
     }
     if (!match && chapterId) {
       match = issues.find((row) => row.chapter_id === chapterId);
@@ -234,7 +249,7 @@ export function DeliveryPanel({
     }
     if (match) {
       const index = issues.indexOf(match);
-      const key = `${match.code}-${match.chapter_id ?? index}`;
+      const key = issueKeyFor(match, index);
       setFocusedIssueKey(key);
       setFocusNotice(null);
       const scroll = () => {
@@ -334,7 +349,7 @@ export function DeliveryPanel({
             ) : null}
           </div>
         ) : null}
-        <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-control bg-field px-2 py-1 text-meta text-ink-2">
+        <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-control bg-field px-2 py-1 text-meta text-ink-2 @max-md:order-1">
           <input
             type="checkbox"
             checked={allowDrafts}
@@ -349,7 +364,7 @@ export function DeliveryPanel({
           data-testid="delivery-preflight"
           role="status"
           className={cn(
-            'inline-flex min-h-[22px] items-center gap-2 rounded-chip px-2 text-meta',
+            'inline-flex min-h-[22px] items-center gap-2 rounded-chip px-2 text-meta @max-md:order-1 @max-md:ml-auto',
             blocked ? 'bg-red-tint text-red' : preview?.status === 'ready' ? 'bg-green-tint text-green' : 'bg-inset text-ink-2',
           )}
         >
@@ -357,7 +372,7 @@ export function DeliveryPanel({
           {verdictText}
         </span>
         {selectedWords !== null && wordCount ? (
-          <span data-testid="delivery-word-count" className="font-mono numeric text-meta text-ink-3">
+          <span data-testid="delivery-word-count" className="font-mono numeric text-meta text-ink-3 @max-md:ml-auto">
             {selectedChapterIds.length > 0 ? '所选' : '全书'} {selectedWords.toLocaleString('zh-CN')} 字
             {selectedChapterIds.length === 0 && wordCount.target?.words
               ? ` / 目标 ${wordCount.target.words.toLocaleString('zh-CN')} 字（${Math.round((wordCount.total.words / wordCount.target.words) * 100)}%）`
@@ -369,21 +384,27 @@ export function DeliveryPanel({
             字数读不到：{wordCountError}
           </span>
         ) : null}
-        <Button
-          data-testid="delivery-generate"
-          className="ml-auto h-8 rounded-control! px-3.5"
-          size="sm"
-          variant="accent"
-          onClick={() => void create()}
-          disabled={preview?.status !== 'ready' || creating}
-        >
-          生成交付文件
-        </Button>
+        <div className="ml-auto flex w-full flex-wrap items-center gap-2 @max-md:order-2 @md:w-auto">
+          {openBookTask && <Button size="sm" variant="quiet" className="whitespace-nowrap" onClick={() => openBookTask({
+            title: '复盘全书', readOnly: true,
+            text: '请只读复盘全书，按目录顺序核对人物与时间线、章节衔接、伏笔回收和结局。列出需要优先处理的问题、对应章节及原文依据。说明实际读过和未能核对的范围。不要写入正文、创建提案或生成交付文件。',
+          })}>请助手复盘全书</Button>}
+          <Button
+            data-testid="delivery-generate"
+            className="ml-auto h-8 rounded-control! px-3.5 whitespace-nowrap"
+            size="sm"
+            variant="accent"
+            onClick={() => void create()}
+            disabled={preview?.status !== 'ready' || creating}
+          >
+            生成交付文件
+          </Button>
+        </div>
       </header>
 
       {detail ? <div className="flex shrink-0 flex-wrap items-center gap-3 text-ui">
-        <p role="alert" className="min-w-0 break-words text-orange">读不到交付面：{detail}</p>
-        <Button size="sm" variant="quiet" disabled={loading} onClick={() => void load(projectId)}>重新读取交付面</Button>
+        <p role="alert" className="min-w-0 break-words text-orange">无法读取交付信息：{authorErrorDetail(detail)}</p>
+        <Button size="sm" variant="quiet" disabled={loading} onClick={() => void load(projectId)}>重新加载交付信息</Button>
       </div> : null}
       {notice ? <p role="status" data-testid="delivery-notice" className="shrink-0 text-ui text-ink-2">{notice}</p> : null}
 
@@ -426,7 +447,7 @@ export function DeliveryPanel({
               rows={2}
               className="w-full resize-y rounded-control border border-line-strong bg-surface px-2 py-1.5 text-ui text-ink"
               value={publicationMetadata.description ?? ''}
-              placeholder="用于 EPUB 元数据与 DOCX 扉页简介…"
+              placeholder="显示在 EPUB 书籍信息和 DOCX 扉页上…"
               onChange={(event) => setPublicationMetadata({ description: event.target.value })}
             />
           </label>
@@ -529,6 +550,20 @@ export function DeliveryPanel({
         </section>
       ) : null}
 
+      {outside.length > 0 && <section aria-label="范围外提醒"
+        className="w-full max-w-[960px] shrink-0 rounded-card bg-inset px-4 py-3 text-ui text-ink-2">
+        <h2 className="font-medium">未选章节有 {outside.length} 项提醒，不影响本次交付</h2>
+        <ul className="mt-1 max-h-56 overflow-auto">
+          {outside.map((issue, index) => <li key={projectId + issueKeyFor(issue, index)}
+            className="flex flex-wrap items-center gap-2 py-1">
+            <span className="min-w-0 flex-1 break-words">{issueDetail(issue)}</span>
+            <AuditReport projectId={projectId} issue={issue} />
+            {issue.chapter_id && onOpenBlueprint && <Button size="xs" variant="quiet"
+              onClick={() => onOpenBlueprint(issue.chapter_id!)}>打开问题章蓝图</Button>}
+          </li>)}
+        </ul>
+      </section>}
+
       {focusNotice ? (
         <section
           role="status"
@@ -549,15 +584,13 @@ export function DeliveryPanel({
 
       {blocked && preview && issueGroups.size > 0 ? (
         <section aria-label="预检问题" data-testid="delivery-issues" className="w-full max-w-[960px] shrink-0 rounded-card border border-line bg-surface px-4 py-3 text-ui">
-          <div className="mb-2 flex flex-wrap items-center gap-3">
-            <div className="min-w-0 flex-1">
-              <h2 className="font-medium text-ink">处理以下问题后即可生成交付文件</h2>
-              <p className="mt-1 text-meta text-ink-2">共 <span className="font-mono numeric">{preflightIssueCount(preview.issues)}</span> 项待处理</p>
-            </div>
+          <div className="mb-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1">
+            <h2 className="col-span-full font-medium text-balance text-ink @sm:col-span-1">处理以下问题后即可生成交付文件</h2>
+            <p className="text-meta text-ink-2 @sm:row-start-2">共 <span className="font-mono numeric">{preflightIssueCount(preview.issues)}</span> 项待处理</p>
             <Button
               size="xs"
               variant="quiet"
-              className="h-7 rounded-chip! px-2 text-ui text-ink-2"
+              className="h-7 justify-self-end rounded-chip! px-2 text-ui whitespace-nowrap text-ink-2 @sm:col-start-2 @sm:row-span-2 @sm:row-start-1"
               onClick={() => void load(projectId)}
               disabled={loading}
             >
@@ -573,10 +606,10 @@ export function DeliveryPanel({
                     ? preview.chapters?.find((row) => row.id === issue.chapter_id)
                     : undefined;
                   const notePath = issue.note_path ?? chapter?.note_path;
-                  const issueKey = `${issue.code}-${issue.chapter_id ?? index}`;
+                  const issueKey = issueKeyFor(issue, index);
                   return (
                     <li
-                      key={issueKey}
+                      key={projectId + issueKey}
                       data-delivery-issue-key={issueKey}
                       data-delivery-issue-code={issue.code}
                       data-delivery-chapter-id={issue.chapter_id ?? ''}
@@ -587,13 +620,14 @@ export function DeliveryPanel({
                     >
                       <WarningTriangle className="size-3.5 shrink-0 text-red" aria-hidden />
                       <span className="min-w-0 flex-1 basis-[calc(100%-2rem)] break-words text-ui text-ink @xl:basis-0">{issueDetail(issue, chapter)}</span>
-                      <div className="flex max-w-full flex-wrap items-center gap-2 @xl:ml-auto">
+                      <AuditReport projectId={projectId} issue={issue} />
+                      <div className="flex max-w-full flex-wrap items-center gap-1 @sm:gap-2 @xl:ml-auto">
                         {issue.code === 'chapter_not_completed' && issue.chapter_id ? <ChapterStatusAction projectId={projectId} chapterId={issue.chapter_id} status={issue.status ?? chapter?.status ?? 'planned'} onChanged={() => load(projectId)} /> : null}
                         {notePath && onOpenDocument ? (
                           <Button
                             size="xs"
                             variant="quiet"
-                            className="h-6 rounded-chip! px-1.5 text-ui text-ink-2"
+                            className="h-6 rounded-chip! px-1 text-meta whitespace-nowrap text-ink-2 @sm:px-1.5 @sm:text-ui"
                             aria-label={`打开对应文稿 ${chapter?.title ?? notePath}`}
                             onClick={() => onOpenDocument(notePath)}
                           >
@@ -604,7 +638,7 @@ export function DeliveryPanel({
                           <Button
                             size="xs"
                             variant="quiet"
-                            className="h-6 rounded-chip! px-1.5 text-ui text-ink-2"
+                            className="h-6 rounded-chip! px-1 text-meta whitespace-nowrap text-ink-2 @sm:px-1.5 @sm:text-ui"
                             aria-label={`打开问题章蓝图 ${chapter?.title ?? issue.chapter_id}`}
                             onClick={() => onOpenBlueprint(issue.chapter_id as string)}
                           >

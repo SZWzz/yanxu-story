@@ -46,6 +46,7 @@ REQUEST_PARAMETERS = frozenset(
         "query",
         "tag_filters",
         "include_scene_window",
+        "allow_blank_chapter",
         "apply_viewer_filter",
         "story_position_id",
         "reader_position_id",
@@ -211,9 +212,8 @@ def _resolve_target(
     return chapter
 
 
-def _chapter_body(notes_root: str, chapter: Mapping[str, Any]) -> str:
-    content = get_note_content(str(notes_root), str(chapter.get("note_path") or ""))
-    return content or ""
+def _chapter_body(notes_root: str, chapter: Mapping[str, Any]) -> str | None:
+    return get_note_content(str(notes_root), str(chapter.get("note_path") or ""))
 
 
 # 发现通道只有一个所有者：`context_builder.collect_context_candidates`（当前章、故事记录、
@@ -278,6 +278,7 @@ def _from_discovered(
     chapter: Mapping[str, Any] | None,
     note_index: Mapping[str, str] | None = None,
     previous_chapter_id: str | None = None,
+    blank_chapter_root: str | None = None,
 ) -> dict[str, Any]:
     source_id = str(row.get("source_id") or "")
     type_ = str(row.get("type") or "")
@@ -303,6 +304,13 @@ def _from_discovered(
         and type_ == "chapter_text"
         and identifier.split("#", 1)[0] == previous_chapter_id
     )
+    if is_previous_chapter and blank_chapter_root and priority >= 0 and not text.strip():
+        # In a continuous queue, the only writing may still be in a staged
+        # candidate. Keep the empty manuscript visible as such, never as canon.
+        body = get_note_content(blank_chapter_root, str(row.get("path") or ""))
+        if body is not None and not body.strip():
+            text = "〔上一章尚无已应用正文〕"
+            row = dict(row, excerpt=text, locator=f"0-{len(body)}")
     if priority < 0:
         bucket = "constraints"  # 作者点名的进约束桶：它要的是"别挤掉"，不是"多一条证据"
     elif type_ in MEMORY_TYPES:
@@ -411,6 +419,7 @@ def _current_text_candidates(
     selection: Mapping[str, Any] | None,
     terms: list[str],
     include_scene_window: bool = True,
+    allow_blank_chapter: bool = False,
     max_chars: int = 0,
     max_tokens: int | None = None,
 ) -> list[dict[str, Any]]:
@@ -432,6 +441,10 @@ def _current_text_candidates(
         "record": ("chapter", str(chapter["id"])),
         "dedupe_key": f"{chapter.get('note_path')}@{chapter.get('current_revision_id')}",
     }
+    # A new chapter starts with a real, readable blank file. An unavailable
+    # target still has a required gap and cannot be treated as a fresh chapter.
+    if allow_blank_chapter and task_type == "continue" and body is not None and not body.strip():
+        return [_candidate(**common, text="〔本章尚无正文〕", reason="新章起点", locator=f"0-{len(body)}")]
     if not body:
         return [
             _candidate(
@@ -1448,6 +1461,7 @@ def prepare_task_context(
     editor_selection: Mapping[str, Any] | None = None,
     budget: Mapping[str, Any] | None = None,
     include_scene_window: bool = True,
+    allow_blank_chapter: bool = False,
     apply_viewer_filter: bool = True,
     agent_memory_sources_sink: list[dict[str, Any]] | None = None,
     agent_memory_source_count_sink: list[int] | None = None,
@@ -1554,6 +1568,7 @@ def prepare_task_context(
         selection=clean_selection or None,
         terms=terms,
         include_scene_window=include_scene_window,
+        allow_blank_chapter=allow_blank_chapter,
         max_chars=max_chars,
         max_tokens=max_tokens,
     )
@@ -1576,6 +1591,7 @@ def prepare_task_context(
             chapter=chapter,
             note_index=note_index,
             previous_chapter_id=previous_chapter_id,
+            blank_chapter_root=str(notes_root) if allow_blank_chapter and clean_task == "continue" else None,
         )
         for row in discovered
     ]
@@ -1738,6 +1754,7 @@ def prepare_task_context(
         "chapter_id": (chapter or {}).get("id"),
         "session_chapter_id": _text(session_chapter_id) or None,
         "include_scene_window": include_scene_window,
+        **({"allow_blank_chapter": True} if allow_blank_chapter else {}),
         "selection": clean_selection or None,
         "query": _text(query),
         "story_position_id": clean_position,

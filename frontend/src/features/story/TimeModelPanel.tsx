@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useMemo, useState } from 'react';
 
 import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
@@ -24,8 +25,8 @@ interface ConventionEntry {
 
 function errorMessage(result: { kind: string; detail?: string; message?: string }): string {
   if (result.kind === 'unauthorized') return '登录状态已失效，无法保存。';
-  if (result.kind === 'refused') return result.message ?? '服务端拒绝了这次保存。';
-  return result.detail ?? '读取或保存失败。';
+  if (result.kind === 'refused') return result.message ?? '无法保存，请检查修改内容和编辑权限。';
+  return authorErrorDetail(result.detail ?? '读取或保存失败。');
 }
 
 function positionLabel(positionId: string, byId: ReadonlyMap<string, StoryPositionRow>): string {
@@ -160,10 +161,10 @@ export function TimeModelPanel({
           ? { ...current, value: { ...current.value, settings: result.settings } }
           : current);
         setRawJson(JSON.stringify(result.settings.conventions ?? {}, null, 2));
-        setNotice(`已保存并记录 Story Commit：${result.commit.id}`);
+        setNotice(`已保存，修改记录：${result.commit.id}`);
         onSaved?.();
       } else if (result.kind === 'unknown-outcome') {
-        setNotice(result.detail);
+        setNotice(authorErrorDetail(result.detail));
         const refreshed = await fetchStoryTimeModel(projectId);
         if (refreshed.kind === 'ok') hydrate(refreshed.timeModel);
       } else {
@@ -255,7 +256,7 @@ export function TimeModelPanel({
   };
 
   if (model.kind === 'loading') return <p role="status" className="text-ui text-ink-3">正在读取项目时间约定…</p>;
-  if (model.kind === 'failed') return <p role="alert" className="text-ui text-red">{model.detail}</p>;
+  if (model.kind === 'failed') return <p role="alert" className="text-ui text-red">{authorErrorDetail(model.detail)}</p>;
 
   return (
     <div className="min-h-0 flex-1 overflow-auto text-ui" data-testid="story-time-model-panel">
@@ -264,7 +265,7 @@ export function TimeModelPanel({
           <div className="min-w-0 flex-1">
             <h3 id="story-time-settings-title" className="font-semibold">项目时间约定</h3>
             <p className="mt-1 text-meta text-ink-3">
-              历法、纪元与最小单位。先后关系以显式位置连线为准。
+              设置故事使用的历法、纪元和最小时间单位。先后顺序以你连接的时间点为准。
             </p>
           </div>
           <span className="shrink-0 rounded-chip bg-inset px-2 py-0.5 font-mono text-meta text-ink-2 numeric">版本 {model.value.settings.revision_id}</span>
@@ -455,7 +456,7 @@ export function TimeModelPanel({
                     {position.ordinal === null ? (
                       <span className="rounded-chip bg-inset px-2 py-0.5 text-meta text-ink-3">顺序未定</span>
                     ) : (
-                      <span className="rounded-chip bg-accent-tint px-2 py-0.5 font-mono text-meta text-accent-ink numeric">显式序号 {position.ordinal}</span>
+                      <span className="rounded-chip bg-accent-tint px-2 py-0.5 font-mono text-meta text-accent-ink numeric">指定序号 {position.ordinal}</span>
                     )}
                     {position.chapter_id ? (
                       <span className="rounded-chip border border-line-soft bg-page px-2 py-0.5 font-mono text-meta text-ink-3">章节 {position.chapter_id}</span>

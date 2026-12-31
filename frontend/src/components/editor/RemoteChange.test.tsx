@@ -6,7 +6,7 @@ import { useDocumentsStore } from '../../state/documents';
 
 function conflict() {
   const store = useDocumentsStore.getState();
-  store.openDocument({ documentId: 'd1', path: 'a.md', content: '服务器版本', fingerprint: 'f1' });
+  store.openDocument({ documentId: 'd1', path: 'a.md', content: '已保存版本', fingerprint: 'f1' });
   store.updateDraft('d1', '我写到一半');
   store.noteRemoteVersion('d1', { content: 'Agent 改过的正文', fingerprint: 'f2' });
 }
@@ -24,7 +24,7 @@ describe('RemoteChange', () => {
   it('keeps the draft visible as the decision point and never auto-applies the server text', () => {
     conflict();
     render(<RemoteChange documentId="d1" />);
-    expect(screen.getByRole('alert').textContent).toContain('未被覆盖');
+    expect(screen.getByRole('alert').textContent).toContain('草稿还在');
     expect(useDocumentsStore.getDraft('d1')!.draft).toBe('我写到一半');
   });
 
@@ -56,7 +56,7 @@ describe('RemoteChange', () => {
   it('accepting the server version rewrites the buffer and clears the decision', () => {
     conflict();
     render(<RemoteChange documentId="d1" />);
-    fireEvent.click(screen.getByRole('button', { name: '采用服务器版本' }));
+    fireEvent.click(screen.getByRole('button', { name: '采用已保存版本' }));
     expect(useDocumentsStore.getDraft('d1')!.draft).toBe('Agent 改过的正文');
     expect(useDocumentsStore.getDraft('d1')!.dirty).toBe(false);
     expect(useDocumentsStore.getState().conflictFor).toBeNull();

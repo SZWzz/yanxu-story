@@ -19,6 +19,7 @@ import { StatusPill } from '../../components/ui/StatusPill';
 import { DraftCandidateReview } from './DraftCandidateReview';
 import { useDocumentsStore, type EvidenceSelection } from '../../state/documents';
 import { emptyReviewDraft, reviewDraftKey, useReviewDrafts } from '../../state/reviewDrafts';
+import { authorErrorDetail, findingSeverityLabel } from '../../lib/authorLabels';
 import { cn } from '../../lib/utils';
 import { readStorageString, removeStorageItem, writeStorageString } from '../../lib/storage';
 
@@ -95,7 +96,7 @@ const REVISION_STATUS_LABEL: Record<string, string> = {
 };
 
 const GOAL_LABEL: Record<ChapterGoalResult['status'], string> = {
-  completed: '已找到对应证据',
+  completed: '已找到原文依据',
   unmet: '未完成',
   unknown: '无法判断',
 };
@@ -130,7 +131,7 @@ function ReviewInsightSummary({
       <StatusPill tone="green">目标完成 {counts.completed}</StatusPill>
       <StatusPill tone="orange">待达成 {counts.unmet}</StatusPill>
       <StatusPill tone="neutral">未判断 {counts.unknown}</StatusPill>
-      {counts.missing > 0 ? <StatusPill tone="neutral">未返回 {counts.missing}</StatusPill> : null}
+      {counts.missing > 0 ? <StatusPill tone="neutral">暂无结果 {counts.missing}</StatusPill> : null}
       <StatusPill tone="accent">其他发现 {findingCount}</StatusPill>
       {selectedCount > 0 ? <StatusPill tone="neutral">已选修稿 {selectedCount}</StatusPill> : null}
     </div>
@@ -141,7 +142,7 @@ function failureText(result: Exclude<LatestNarrativeReviewResult, { kind: 'ok' }
   if (result.kind === 'unauthorized') return '需要登录后才能读取审稿报告。';
   if (result.kind === 'not-found') return '章节不存在或已从当前项目移除。';
   if (result.kind === 'refused') return `读取审稿报告被拒绝：${result.message}`;
-  return `读取审稿报告失败：${result.detail}`;
+  return `读取审稿报告失败：${authorErrorDetail(result.detail)}`;
 }
 
 function outcomeTone(status: ChapterGoalResult['status'] | 'missing'): string {
@@ -206,8 +207,8 @@ function idempotencyKeyFor(
 function revisionResultMessage(result: { kind: string; message?: string; detail?: string }): string {
   if (result.kind === 'unauthorized') return '需要登录后才能确认或读取修稿。';
   if (result.kind === 'not-found') return '审稿报告或修稿记录已不存在，请刷新报告。';
-  if (result.kind === 'refused') return `服务端拒绝此操作：${result.message ?? '请刷新后重试。'}`;
-  if (result.kind === 'unknown-outcome') return '服务器可能已接收请求；请先核对修稿状态，再使用同一请求重试。';
+  if (result.kind === 'refused') return `暂时无法修稿：${result.message ?? '请刷新后重试。'}`;
+  if (result.kind === 'unknown-outcome') return '修稿可能已开始，请先核对进度，再重试这次修稿。';
   return `修稿操作失败：${result.detail ?? '请刷新状态后重试。'}`;
 }
 
@@ -380,7 +381,7 @@ export function ChapterReviewBody({
               setRevisionAction({
                 reportRunId,
                 state: 'unknown',
-                message: '候选暂存结果未知；刷新修稿状态后再核对。',
+                message: '还不确定候选稿是否已保存。请刷新修稿状态后核对。',
               });
             }
             return checked.state;
@@ -417,7 +418,7 @@ export function ChapterReviewBody({
           setRevisionAction({
             reportRunId,
             state: 'unknown',
-            message: '修稿已确认，但执行状态暂时无法核对；请刷新状态后重试。',
+            message: '修稿要求已确认，暂时无法核对进度。请刷新状态后重试。',
           });
         }
         return recovered;
@@ -426,7 +427,7 @@ export function ChapterReviewBody({
         setRevisionAction({
           reportRunId,
           state: 'unknown',
-          message: '修稿已确认，但工作任务尚未启动；刷新状态时会再次尝试启动同一任务。',
+          message: '修稿要求已确认，修稿尚未开始。刷新后会再试一次。',
         });
       } else {
         setRevisionAction((previous) => previous?.reportRunId === reportRunId ? null : previous);
@@ -438,7 +439,7 @@ export function ChapterReviewBody({
         setRevisionAction({
           reportRunId,
           state: 'unknown',
-          message: '修稿已确认，但工作任务启动响应中断；刷新状态后会核对并重试同一任务。',
+          message: '修稿要求已确认，但连接中断了。刷新后会先核对进度，再重试这次修稿。',
         });
       }
       return recovered;
@@ -481,13 +482,13 @@ export function ChapterReviewBody({
     return () => { current = false; };
   }, [projectId, chapterId, requestKey]);
 
+  const reportRunId = projection?.run?.id;
   useEffect(() => {
-    const reportRunId = projection?.run?.id;
     if (!reportRunId) return;
     const linkedRunId = readLinkedReviewRunId(projectId, chapterId, reportRunId);
     void refreshAndRunQueuedRevision(linkedRunId);
     return () => { revisionRequestEpoch.current += 1; };
-  }, [chapterId, projectId, projection?.run?.id, requestKey, refreshAndRunQueuedRevision]);
+  }, [chapterId, projectId, reportRunId, requestKey, refreshAndRunQueuedRevision]);
 
   useEffect(() => {
     if (!revisionLoad || revisionLoad.key !== requestKey || revisionLoad.state !== 'ready') return;
@@ -500,10 +501,10 @@ export function ChapterReviewBody({
   }, [revisionLoad, requestKey, refreshAndRunQueuedRevision]);
 
   useEffect(() => {
-    if (!projection?.run || !sourcePath || sourceSignal === null || !sourceRevisionChanged) return;
+    if (!reportRunId || !sourcePath || sourceSignal === null || !sourceRevisionChanged) return;
     if (validation?.state === 'checking' || validation?.state === 'failed') return;
-    void validateLatest(projection.run.id, sourcePath);
-  }, [projection?.run?.id, sourcePath, sourceSignal, sourceRevisionChanged, validation?.state, validateLatest]);
+    void validateLatest(reportRunId, sourcePath);
+  }, [reportRunId, sourcePath, sourceSignal, sourceRevisionChanged, validation?.state, validateLatest]);
 
   if (loaded.key !== requestKey || loaded.state === 'loading') {
     return <Shell className="rounded-control border border-line bg-surface px-3 py-2 text-ui text-ink-3" role="status">读取本章最近审稿…</Shell>;
@@ -589,7 +590,7 @@ export function ChapterReviewBody({
       setFreshnessCheck({
         key: requestKey,
         state: 'failed',
-        message: '证据绑定的章节版本与最新报告不一致；请刷新报告后再打开原文。',
+        message: '引用的原文和最新报告对应不同版本，请刷新报告后再打开原文。',
       });
       return;
     }
@@ -635,7 +636,7 @@ export function ChapterReviewBody({
       setRevisionAction({
         reportRunId,
         state: 'unknown',
-        message: '确认响应中断；请先核对状态，原请求会保留同一个幂等键。',
+        message: '确认时连接中断，暂时无法确定修稿是否开始。请先核对进度，重试时会继续处理同一次修稿。',
       });
     }
   };
@@ -706,7 +707,7 @@ export function ChapterReviewBody({
       </header>
 
       <p className="mt-1 text-ui text-ink-3">
-        {report ? '判断尚待作者核对；模型的判断不等于作者确认。' : '没有结构化目标报告，当前结果不能作为目标核对或修稿依据。'}
+        {report ? '审稿意见待作者核对。请勾选你希望修改的内容。' : '本次审稿缺少章节目标报告，暂时无法核对目标或生成修稿。'}
         {projection.run.error_code ? <span className="ml-1 font-mono">（{projection.run.error_code}）</span> : null}
       </p>
 
@@ -724,7 +725,7 @@ export function ChapterReviewBody({
 
       {report?.freshness.state === 'stale' ? (
         <InlineNotice tone="warning" role="status" compact className="mt-2">
-          章节版本已变化（{report.freshness.reason}）。这份旧报告仍可查看，但证据不定位到当前正文，修稿选择已锁定。
+          章节版本已变化。可以继续查看旧报告。请重新审稿后，再定位原文或选择修改内容。
         </InlineNotice>
       ) : null}
 
@@ -741,7 +742,7 @@ export function ChapterReviewBody({
 
       {report?.goals.length ? (
         <section className="mt-2" aria-label="章节目标判断">
-          <h4 className="mb-1 text-meta font-medium uppercase tracking-wide text-ink-3">目标与证据</h4>
+          <h4 className="mb-1 text-meta font-medium uppercase tracking-wide text-ink-3">目标与原文依据</h4>
           <ul className="space-y-2">
             {report.goals.map((goal) => {
               const result = resultsById.get(goal.id);
@@ -753,11 +754,11 @@ export function ChapterReviewBody({
                   <div className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1">
                     <p className="min-w-0 flex-1 text-ui leading-6 text-ink">{goal.text}</p>
                     <span className={cn('shrink-0 text-ui', outcomeTone(status))}>
-                      {status === 'missing' ? '未返回判断' : GOAL_LABEL[status]}
+                      {status === 'missing' ? '暂无判断' : GOAL_LABEL[status]}
                     </span>
                   </div>
                   <p className="mt-1 text-ui leading-5 text-ink-2">
-                    {result?.reason ?? '服务端未返回此目标的判断。'}
+                    {result?.reason ?? '这项目标暂无审稿结论。'}
                   </p>
                   {result?.evidence.map((evidence, index) => (
                     <EvidenceLine
@@ -842,7 +843,7 @@ export function ChapterReviewBody({
               useReviewDrafts.getState().setInstructions(projectId, chapterId, projection.run!.id, instructions);
             }}
           />
-          <p className="mt-1 text-meta text-ink-3">选择与意见暂存在本机，刷新或收起后仍保留；确认后快照由服务端保存，刷新后可恢复修稿状态。</p>
+          <p className="mt-1 text-meta text-ink-3">你的选择和意见会保存在本机，刷新或收起都不会丢失。确认后可随时刷新查看修稿进度。</p>
           <section className="mt-3 rounded-control border border-line bg-surface p-2.5" aria-label="修稿生成状态">
             {currentRevisionLoad?.state === 'loading' ? (
               <p className="text-ui text-ink-3" role="status">读取已确认修稿状态…</p>
@@ -878,10 +879,10 @@ export function ChapterReviewBody({
               </div>
             ) : null}
             {currentAction?.state === 'confirming' ? (
-              <p className="mb-2 text-ui text-ink-3" role="status">正在保存确认快照并排入修稿任务…</p>
+              <p className="mb-2 text-ui text-ink-3" role="status">正在保存你的选择，安排修稿…</p>
             ) : null}
             {currentAction?.state === 'executing' ? (
-              <p className="mb-2 text-ui text-ink-3" role="status">确认快照已保存，正在启动修稿任务…</p>
+              <p className="mb-2 text-ui text-ink-3" role="status">已保存你的选择，正在开始修稿…</p>
             ) : null}
             {currentAction && 'message' in currentAction ? (
               <p className="mb-2 text-ui text-red" role={currentAction.state === 'unknown' ? 'status' : 'alert'}>
@@ -911,7 +912,7 @@ export function ChapterReviewBody({
               </Button>
               {retryRequest && currentAction?.state === 'unknown' ? (
                 <Button size="sm" variant="quiet" disabled={revisionBusy} onClick={() => { void retryUnknownConfirmation(); }}>
-                  核对并重试原请求
+                  核对后重试
                 </Button>
               ) : null}
             </div>
@@ -961,7 +962,7 @@ function EvidenceLine({
         variant="quiet"
         disabled={!canNavigate}
         aria-label="查看原文"
-        title={canNavigate ? '打开绑定版本并定位到此引文' : '当前版本不可定位到此引文'}
+        title={canNavigate ? '打开审稿时的版本，查看这段原文' : '当前版本找不到这段原文'}
         onClick={onOpen}
       >
         查看原文
@@ -996,7 +997,7 @@ function FindingRow({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="min-w-0 flex-1 text-ui leading-6 text-ink">{finding.message}</p>
         <span className={cn('shrink-0 font-mono text-meta font-medium', severityTone)}>
-          {finding.rule_id} · {finding.severity}
+          {findingSeverityLabel(finding.severity)}
         </span>
       </div>
       {excerpt ? (
@@ -1009,7 +1010,7 @@ function FindingRow({
         <input
           type="checkbox"
           className="size-4 accent-accent"
-          aria-label={`纳入修稿：审稿发现 ${finding.rule_id}`}
+          aria-label={`纳入修稿：${finding.message}`}
           checked={choice.included}
           disabled={!enabled}
           onChange={(event) => onChange({ included: event.currentTarget.checked })}
@@ -1018,7 +1019,7 @@ function FindingRow({
       </label>
       {choice.included ? (
         <textarea
-          aria-label={`${finding.rule_id}的改写意见`}
+          aria-label={`${finding.message}的改写意见`}
           className="mt-1 min-h-11 w-full resize-y rounded-control border border-line bg-surface px-3 py-2 text-ui leading-6 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
           rows={2}
           maxLength={20_000}

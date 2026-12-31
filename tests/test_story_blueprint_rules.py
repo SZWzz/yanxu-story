@@ -139,6 +139,37 @@ def test_chapter_projection_keeps_goal_ids_and_reports_invalid_legacy_data():
     assert {"goal_without_id", "invalid_goal", "invalid_references"} <= codes
 
 
+def test_scene_beats_keep_the_author_s_words_without_changing_legacy_shapes():
+    scene = {
+        "id": "s1", "title": "饭后", "beat_kind": "余韵", "subtext": "再坐一会",
+        "action": "父亲坐了下来。\n两人没有说话。", "outcome": "女儿把包挂上椅背。", "emotion": "松了口气",
+    }
+    content = normalize_chapter_content({
+        "title": "晚饭",
+        "scene_beats": [scene, {"id": "s2", "title": "天亮了"}, {"id": "s3", "beat_kind": "Quiet Moment"}],
+    })
+    for key, value in scene.items():
+        assert content["scene_beats"][0][key] == value
+    assert content["scene_beats"][1]["beat_kind"] == "scene"
+    assert content["scene_beats"][2]["beat_kind"] == "Quiet Moment"
+    live, diagnostics = chapter_blueprint_projection({"title": "晚饭", "contract": chapter_contract_patch(content)})
+    assert not diagnostics
+    assert live == content
+
+    legacy = normalize_chapter_content({
+        "title": "晚饭",
+        "scene_beats": [{"id": "old", "title": "沉默", "beat_kind": "opening", "subtext": "留下来"}],
+    })
+    assert blueprint_content_hash(legacy) == "0bef014d06a3bea8d921c02b4a482b9403537627678b0bb7130713036d4fd83a"
+
+
+@pytest.mark.parametrize("field", ["beat_kind", "action", "outcome", "emotion"])
+def test_scene_beats_reject_invalid_or_oversized_plot_fields_without_truncation(field):
+    for value in (["invalid"], "字" * 4097, "a\x00b"):
+        with pytest.raises(BlueprintValidationError):
+            normalize_chapter_content({"scene_beats": [{"id": "s1", field: value}]})
+
+
 def test_chapter_contract_patch_carries_goals_and_the_planning_block():
     content = normalize_chapter_content({
         "title": "第一章",

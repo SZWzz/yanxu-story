@@ -70,7 +70,7 @@ function buildApplicationMenuTemplate(options = {}) {
           click: invoke('revealWorkspace'),
         },
         {
-          label: '重启本地引擎',
+          label: '重启本地服务',
           click: invoke('restartServer'),
         },
         { type: 'separator' },

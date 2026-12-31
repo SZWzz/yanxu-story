@@ -26,7 +26,7 @@ function openDocument(overrides: Record<string, unknown> = {}) {
   useDocumentsStore.getState().openDocument({
     documentId: 'd1',
     path: 'a.md',
-    content: '服务器版本',
+    content: '已保存版本',
     fingerprint: 'fp_1',
     ...overrides,
   });

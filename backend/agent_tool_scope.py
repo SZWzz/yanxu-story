@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Mapping
 
+from .agent_child_scope import CHILD_ARTIFACT_SCOPE_KEY
 from .agent_tool_contracts import AgentToolContext
 from .agent_tool_provenance import (
     policy_descriptor,
@@ -919,13 +920,15 @@ def resolve_turn_scope(store: StoryStateStore, snapshot: Mapping[str, Any]) -> d
             "missing_viewer": False,
             "missing_reader_position": not valid_position,
         }
+    # A registered child's viewer was resolved at delegation. The chapter may
+    # have changed since then, so neither refresh nor substitute its current POV.
+    child = snapshot.get(CHILD_ARTIFACT_SCOPE_KEY)
+    frozen_child = isinstance(child, Mapping) and bool(child.get("child_run_id"))
     bound_id = str(snapshot.get("chapter_id") or "").strip()
-    chapter = store.get_chapter(bound_id) if bound_id else None
+    chapter = store.get_chapter(bound_id) if bound_id and not frozen_child else None
     viewer_id = str(snapshot.get("viewer_entity_id") or "").strip() or None
-    # Preserve where a frozen viewer came from. Passing the resolved chapter POV back
-    # as if the caller selected it changes the audit/source identity to "caller".
-    # Re-resolve it from the bound chapter so history and tool scope share provenance.
-    if str(snapshot.get("viewer_entity_source") or "") == "chapter_pov":
+    viewer_source = str(snapshot.get("viewer_entity_source") or "")
+    if viewer_source == "chapter_pov" and not frozen_child:
         viewer_id = None
     purpose_applied, viewer, source = resolve_reader(
         store,
@@ -933,6 +936,8 @@ def resolve_turn_scope(store: StoryStateStore, snapshot: Mapping[str, Any]) -> d
         scope=scope,
         viewer_entity_id=viewer_id,
     )
+    if frozen_child and viewer and viewer_source:
+        source = viewer_source
     position = str(snapshot.get("story_position_id") or "").strip() or None
     reader_position = str(snapshot.get("reader_position_id") or "").strip() or position
     return {
@@ -955,9 +960,11 @@ def tool_scope(
 ) -> dict[str, Any]:
     """Resolve the current tool scope and fail closed when the POV is unknown."""
 
+    # A tool's target can supply a default POV only for an unbound turn.
+    # Reading a different chapter must preserve the original viewer.
     active = resolve_turn_scope(
         ctx.store,
-        {**ctx.context_snapshot, "chapter_id": chapter_id or ctx.context_snapshot.get("chapter_id")},
+        {**ctx.context_snapshot, "chapter_id": ctx.context_snapshot.get("chapter_id") or chapter_id},
     )
     if active.get("missing_viewer") and not allow_missing_pov:
         raise StoryStateError(

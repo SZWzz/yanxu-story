@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from backend.agent_runtime import runner, tool_exposure_controller
+from backend.agent_runtime import declaration_plan, runner, tool_exposure_controller
 from backend.main import app
 
 
@@ -16,3 +16,5 @@ _PATCHED_CAPABILITIES = tuple(
 )
 runner.ROUTING_CAPABILITIES = _PATCHED_CAPABILITIES
 tool_exposure_controller.ROUTING_CAPABILITIES = _PATCHED_CAPABILITIES
+# DeclarationPlan.resolve reads this index, built once when the module was imported.
+declaration_plan._CAPABILITIES = {item.id: item for item in _PATCHED_CAPABILITIES}

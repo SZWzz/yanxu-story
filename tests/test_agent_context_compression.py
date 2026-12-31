@@ -19,6 +19,7 @@ from backend.agent_context_compaction import (  # noqa: E402
     split_history_for_projection,
 )
 from backend.agent_service import AgentService  # noqa: E402
+from backend.ai import ProviderUnavailable  # noqa: E402
 from backend.ai import update_model_settings  # noqa: E402
 from backend.agent_core.cancellation import CancellationToken  # noqa: E402
 from backend.agent_harness import instructions_for  # noqa: E402
@@ -473,6 +474,81 @@ def test_compression_service_chunks_history_over_legacy_source_limit(tmp_path):
     sent_prompts = "\n".join(str(call.messages) for call in script.calls)
     assert all(f"来源标记-{index:03d}" in sent_prompts for index in range(100))
     assert script.requested_names == []
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_code"),
+    [(ProviderUnavailable("private endpoint"), "provider_unavailable"), (ValueError("private detail"), "compression_failed")],
+)
+def test_summary_setup_failure_is_durable_before_the_first_request(tmp_path, error, expected_code):
+    story_store = StoryStateStore(tmp_path / "alpha", project_id="alpha")
+
+    def fail_setup(**kwargs):
+        raise error
+
+    service = AgentService(lambda _: story_store, lambda _: tmp_path, stream_fn_factory=fail_setup)
+    session_id = service.create_session("alpha")["id"]
+    store = service._store("alpha")
+    original = [{"role": "user", "content": "保留未压缩的历史"}]
+    store.update_session_history(session_id, original)
+    result = asyncio.run(service.create_context_compression(
+        "alpha", session_id, operation_id="setup-failure", context={"scope": "author"},
+    ))
+
+    assert result == store.get_context_compression_operation("setup-failure")
+    assert (result["status"], result["error_code"]) == ("failed", expected_code)
+    assert "private" not in result["error_message"]
+    assert result["summary_usage"]["requests"] == 0
+    assert result["summary_usage"]["measurement_source"] == "unreported"
+    assert store.get_context_checkpoint(session_id) is None
+    assert store.get_session(session_id)["message_history"] == original
+    assert ("alpha", "setup-failure") not in service._context_compression_tokens
+
+
+@pytest.mark.parametrize("error", [ProviderUnavailable(), TimeoutError()])
+def test_canceled_preview_wins_over_a_late_provider_setup_error(tmp_path, error):
+    story = StoryStateStore(tmp_path, project_id="alpha")
+
+    def cancel_during_setup(**kwargs):
+        service.cancel_context_compression("alpha", session_id, "cancel-race")
+        raise error
+
+    service = AgentService(lambda _: story, lambda _: tmp_path, stream_fn_factory=cancel_during_setup)
+    session_id = service.create_session("alpha")["id"]
+    store = service._store("alpha")
+    store.update_session_history(session_id, [{"role": "user", "content": "保留原文"}])
+    result = asyncio.run(service.create_context_compression(
+        "alpha", session_id, operation_id="cancel-race", context={"scope": "author"},
+    ))
+    assert result["status"] == "canceled"
+    assert result["summary_usage"]["requests"] == 0
+    assert store.get_context_checkpoint(session_id) is None
+
+
+def test_local_budget_refusal_does_not_count_as_a_summary_request(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    story = StoryStateStore(tmp_path, project_id="alpha")
+    script = core_script(output_text="不应调用")
+    service = AgentService(lambda _: story, lambda _: tmp_path, stream_fn_factory=lambda **kw: script)
+    session_id = service.create_session("alpha")["id"]
+    store = service._store("alpha")
+    store.create_turn(session_id, request_id="summary-parent", prompt="整理")
+    store.update_session_history(session_id, [{"role": "user", "content": "需要摘要的历史"}])
+    guard = AsyncMock(root_task_id="summary-parent")
+    guard.reserve.return_value = None
+    guard.balance.return_value = {"available": 0, "limit": 1}
+    monkeypatch.setattr(service, "_root_budget_guard", AsyncMock(return_value=guard))
+
+    result = asyncio.run(service.create_context_compression(
+        "alpha", session_id, operation_id="no-budget", context={"scope": "author"},
+    ))
+    guard.reserve.assert_awaited_once()
+    assert script.calls == []
+    assert result["status"] == "failed"
+    assert result["summary_usage"]["requests"] == 0
+    assert result["summary_usage"]["reported_requests"] == 0
+    assert store.get_context_checkpoint(session_id) is None
 
 
 def test_incomplete_summary_output_does_not_publish_a_checkpoint(tmp_path):

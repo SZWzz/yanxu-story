@@ -3,6 +3,7 @@ import { Button as HeroButton, Description, Popover, Radio, RadioGroup } from '@
 import { OpenSelectHandGesture, ShieldCheck, WarningCircle } from 'iconoir-react';
 
 import type { AuthorizationMode } from '../../services/agent';
+import { messageWritePolicy, type AgentContextSelection } from '../../state/agent';
 import { COMPOSER_TOOL_CONTROL, COMPOSER_TOOL_ICON } from './composerToolStyles';
 import './authorization-mode.css';
 
@@ -11,9 +12,9 @@ const OPTIONS: ReadonlyArray<{
   label: string;
   hint: string;
 }> = [
-  { id: 'ask', label: '请求批准', hint: '普通写入前先请求你批准；高风险操作始终单独确认。' },
-  { id: 'auto', label: '帮我批准', hint: '新任务默认使用此模式：普通故事资料修改直接写入，高风险操作仍会请求批准。' },
-  { id: 'full', label: '完全访问权限', hint: '允许直接使用全部已注册工具，仍受 Yanxu Story 安全边界约束。' },
+  { id: 'ask', label: '请求批准', hint: '修改前先问你。涉及删除等高风险操作时，会单独请你确认。' },
+  { id: 'auto', label: '帮我批准', hint: '新任务默认使用。可直接修改普通故事资料，改正文或进行高风险操作前仍会请你确认。' },
+  { id: 'full', label: '完全访问权限', hint: '助手可以直接使用所有可用工具，包括改稿和删除内容。Yanxu Story 的安全限制仍然有效。' },
 ];
 
 const MODE_ICONS = {
@@ -33,11 +34,15 @@ export default function AuthorizationModePopover({
   disabled,
   onChange,
   onClose,
+  writePolicy,
+  onWritePolicy,
 }: {
   value: AuthorizationMode;
   disabled: boolean;
   onChange: (mode: AuthorizationMode) => void;
   onClose: () => void;
+  writePolicy?: AgentContextSelection['writePolicy'];
+  onWritePolicy?: (value: AgentContextSelection['writePolicy']) => void;
 }) {
   const [helpOpen, setHelpOpen] = useState(false);
   const helpId = useId();
@@ -129,7 +134,7 @@ export default function AuthorizationModePopover({
               </header>
               {helpOpen ? (
                 <p id={helpId} role="note" className="mt-2 rounded-control border border-line-soft bg-inset/60 px-2.5 py-2 text-meta text-ink-2">
-                  授权仅作用于当前任务；完全访问仍受服务端安全规则限制。
+                  授权只对当前任务生效。选择完全访问权限前，请确认你信任这些工具。
                 </p>
               ) : null}
 
@@ -168,6 +173,26 @@ export default function AuthorizationModePopover({
                   })}
                 </RadioGroup>
               </div>
+              {onWritePolicy && (
+                <label className="mt-2 flex items-center justify-between gap-2 border-t border-line pt-3 text-meta text-ink-2">
+                  这条消息允许的修改
+                  <select
+                    aria-label="这条消息允许的修改"
+                    className="rounded-control border border-line bg-surface px-2 py-1 text-ui text-ink"
+                    value={writePolicy ?? ''}
+                    disabled={disabled}
+                    onChange={(event) => {
+                      onWritePolicy(messageWritePolicy(event.target.value));
+                      onClose();
+                    }}
+                  >
+                    <option value="">沿用授权模式</option>
+                    <option value="no_write">只读</option>
+                    <option value="candidate_only">只给候选</option>
+                    <option value="no_candidate">不建候选</option>
+                  </select>
+                </label>
+              )}
             </div>
           </Popover.Dialog>
         </Popover.Content>

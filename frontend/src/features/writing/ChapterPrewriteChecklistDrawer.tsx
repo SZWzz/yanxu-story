@@ -74,8 +74,8 @@ export function ChapterPrewriteChecklistDrawer({
             ? 'inline-flex min-h-6 pointer-coarse:min-h-11 cursor-pointer list-none items-center gap-1 rounded-control px-1.5 py-0.5 text-meta text-ink-2 transition-colors hover:bg-hover hover:text-ink [&::-webkit-details-marker]:hidden'
             : 'flex min-h-7 pointer-coarse:min-h-11 cursor-pointer items-center justify-between gap-2 text-meta text-ink-2 hover:text-ink'
         }
-        aria-label={inline ? '本章写前速览（伏笔窗口 · 人物认知差）' : undefined}
-        title={inline ? '伏笔窗口 · 人物认知差' : undefined}
+        aria-label={inline ? '写前提醒（伏笔与人物视角）' : undefined}
+        title={inline ? '伏笔与人物视角' : undefined}
       >
         {inline ? (
           <>
@@ -84,7 +84,7 @@ export function ChapterPrewriteChecklistDrawer({
           </>
         ) : (
           <>
-            <span>本章写前速览（伏笔窗口 · 人物认知差）</span>
+            <span>写前提醒（伏笔与人物视角）</span>
             <span className="text-ink-3">{open ? '收起' : '展开'}</span>
           </>
         )}
@@ -92,11 +92,11 @@ export function ChapterPrewriteChecklistDrawer({
       {open ? (
         <div className="mt-2 grid gap-2 border-t border-line-soft pt-2 text-meta text-ink-2">
           {loading ? (
-            <p className="text-ink-3">正在读取本章伏笔与认知差…</p>
+            <p className="text-ink-3">正在查看本章伏笔和人物掌握的线索…</p>
           ) : (
             <>
               <div>
-                <p className="font-medium text-ink">临期 / 超期伏笔（<span className="numeric">{payoffs.length}</span>）</p>
+                <p className="font-medium text-ink">需要留意的伏笔（<span className="numeric">{payoffs.length}</span>）</p>
                 {payoffs.length > 0 ? (
                   <ul className="mt-1 space-y-1">
                     {payoffs.slice(0, 5).map((item) => (
@@ -108,7 +108,7 @@ export function ChapterPrewriteChecklistDrawer({
                               : 'shrink-0 rounded-chip bg-orange-tint px-1 py-0.5 text-meta font-medium text-orange'
                           }
                         >
-                          {item.urgency_status === 'overdue' ? '超期' : '临近'}
+                          {item.urgency_status === 'overdue' ? '已过回收时间' : '快到回收时间'}
                         </span>
                         <span className="min-w-0 text-ink">{item.title}</span>
                         {item.payoff_max_chapter !== null ? (
@@ -118,12 +118,12 @@ export function ChapterPrewriteChecklistDrawer({
                     ))}
                   </ul>
                 ) : (
-                  <p className="mt-1 text-ink-3">本章窗口内暂无临期或超期伏笔。</p>
+                  <p className="mt-1 text-ink-3">本章没有即将或已经超过回收期限的伏笔。</p>
                 )}
               </div>
               <div>
                 <p className="font-medium text-ink">
-                  同场人物认知差（<span className="numeric">{cognitionGaps?.gap_count ?? 0}</span>）
+                  同场人物各自知道什么（<span className="numeric">{cognitionGaps?.gap_count ?? 0}</span>）
                 </p>
                 {cognitionGaps && cognitionGaps.items.length > 0 ? (
                   <ul className="mt-1 space-y-1 pl-4 list-disc">
@@ -134,7 +134,7 @@ export function ChapterPrewriteChecklistDrawer({
                     ))}
                   </ul>
                 ) : (
-                  <p className="mt-1 text-ink-3">当前章节出场角色尚无秘密不对称或认知冲突。</p>
+                  <p className="mt-1 text-ink-3">暂未发现本章人物掌握的线索或看法有差异。</p>
                 )}
               </div>
               {onOpenStoryTarget ? (

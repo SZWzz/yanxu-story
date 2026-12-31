@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any, Mapping
@@ -102,7 +103,12 @@ def _settlement_prompts(chapter: Mapping[str, Any], body: str) -> tuple[str, str
         '  "resolved_threads": ["正文中已明确解决或揭晓的线索（没有则 []）"]\n'
         "}"
     )
-    user_prompt = "\n".join(meta_lines) + f"\n\n正文内容：\n{body[:_CHAPTER_BODY_PROMPT_LIMIT]}"
+    if len(body) > _CHAPTER_BODY_PROMPT_LIMIT:
+        gap = "\n【中段省略，仅根据可见正文结算】\n"
+        head = _CHAPTER_BODY_PROMPT_LIMIT // 4
+        tail = _CHAPTER_BODY_PROMPT_LIMIT - head - len(gap)
+        body = body[:head] + gap + body[-tail:]
+    user_prompt = "\n".join(meta_lines) + f"\n\n正文内容：\n{body}"
     return system_prompt, user_prompt
 
 
@@ -184,6 +190,34 @@ class ChapterSettlementService:
         current_hash = self._current_body_hash(chapter) if chapter is not None else None
         return self._with_freshness(row, chapter=chapter, current_body_hash=current_hash)
 
+    def record_prose_application(self, receipt: Mapping[str, Any]) -> None:
+        """Register the committed prose revision, including an append's existing text.
+
+        The document callback shares the writer's transaction. A replay can repair
+        a missing marker, but never supersede a later observation or a newer edit.
+        """
+        chapter_id = receipt.get("chapter_id")
+        revision = receipt.get("chapter_revision_id")
+        digest = receipt.get("content_fingerprint")
+        if not chapter_id or not revision or not digest:
+            return
+        try:
+            with self.store.transaction(immediate=True) as db:
+                chapter = self.store.get_chapter(chapter_id)
+                if not chapter or chapter["current_revision_id"] != revision or chapter["content_hash"] != digest:
+                    return
+                if db.execute(
+                    """SELECT 1 FROM story_chapter_settlements
+                       WHERE project_id=? AND chapter_id=? AND chapter_revision_id=?
+                       AND based_on_content_hash=? LIMIT 1""",
+                    (self.store.project_id, chapter_id, revision, digest),
+                ).fetchone():
+                    return
+                self.record_pending_settlement(chapter_id, chapter_revision_id=revision, content_hash=digest)
+        except Exception:
+            # Settlement is optional. Never reissue a prose write to repair it.
+            logging.getLogger(__name__).warning("Chapter draft pending settlement unavailable", exc_info=True)
+
     def list_settlements(self, chapter_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
         """Return newest-first project-scoped settlements annotated with dynamic freshness."""
 
@@ -218,7 +252,11 @@ class ChapterSettlementService:
         candidates = repo.list_effective_candidates(self.store, chapter_id, limit=100)
         if not candidates:
             return None
-        body_hash = self._current_body_hash(chapter)
+        return self._select_effective(candidates, chapter, self._current_body_hash(chapter))
+
+    def _select_effective(
+        self, candidates: list[dict[str, Any]], chapter: Mapping[str, Any] | None, body_hash: str | None,
+    ) -> dict[str, Any] | None:
         decorated = [
             self._with_freshness(row, chapter=chapter, current_body_hash=body_hash)
             for row in candidates
@@ -297,17 +335,17 @@ class ChapterSettlementService:
         if chapter is None:
             raise SettlementError("chapter_not_found", "章节不存在或不可见。", http_status=404)
 
-        body = (self._read_body(chapter) or "").strip()
-        if not body:
+        body = self._read_body(chapter) or ""
+        if not body.strip():
             raise SettlementError(
                 "chapter_content_empty",
-                "本章正文为空，无法生成连续性结算。",
+                "请先写本章正文，再生成章末回顾。",
                 http_status=400,
             )
 
         rev_id = str(chapter.get("current_revision_id") or "")
-        body_hash = compute_body_hash(self._read_body(chapter) or body)
-        system_prompt, user_prompt = _settlement_prompts(chapter, body)
+        body_hash = compute_body_hash(body)
+        system_prompt, user_prompt = _settlement_prompts(chapter, body.strip())
 
         try:
             response = call_configured_model_text(
@@ -315,7 +353,7 @@ class ChapterSettlementService:
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 temperature=0.1,
-                max_tokens=1200,
+                max_tokens=4096,
                 json_mode=True,
             )
         except ModelCallError as exc:
@@ -339,7 +377,7 @@ class ChapterSettlementService:
         try:
             normalized = _parse_settlement_json(str(response.get("text") or ""))
         except (ValueError, BlueprintValidationError) as exc:
-            message = f"模型返回的结算结构无效：{exc}"
+            message = "无法读取模型生成的章末回顾，请重新生成。"
             failed = self._record_failed(
                 chapter_id=chapter_id,
                 chapter=chapter,
@@ -368,7 +406,8 @@ class ChapterSettlementService:
             model=model_name,
             provider=provider_name,
         )
-        return self._with_freshness(row, chapter=chapter, current_body_hash=body_hash)
+        current = self.store.get_chapter(chapter_id)
+        return self._with_freshness(row, chapter=current, current_body_hash=self._current_body_hash(current))
 
     def run_settlements_batch(
         self,
@@ -501,6 +540,75 @@ class ChapterSettlementService:
             "limit": clamped_limit,
         }
 
+    def require_canon_source(
+        self, chapter: Mapping[str, Any], settlement_id: str | None
+    ) -> dict[str, Any]:
+        """Writing canon requires a verifiable live source, even for legacy proposals."""
+        try:
+            body = self._read_body(chapter)
+        except (OSError, UnicodeError) as exc:
+            raise SettlementError(
+                "settlement_stale", "无法读取正文，请检查本章文件后再核对回顾。", http_status=409,
+            ) from exc
+        candidates = repo.list_effective_candidates(self.store, chapter["id"], limit=100)
+        digest = compute_body_hash(body) if body and body.strip() else None
+        settlement = self._select_effective(candidates, chapter, digest)
+        if not settlement:
+            raise SettlementError("settlement_not_found", "请先生成或保存一份章末回顾。", http_status=404)
+        if (
+            (settlement_id and settlement["id"] != settlement_id)
+            or not chapter.get("current_revision_id")
+            or settlement.get("chapter_revision_id") != chapter["current_revision_id"]
+            or not digest or settlement.get("based_on_content_hash") != digest
+            or settlement["freshness"]["state"] != "fresh"
+        ):
+            raise SettlementError(
+                "settlement_stale",
+                "正文或回顾已更新，或来源无法核实。请查看最新回顾，必要时重新生成章末回顾。",
+                http_status=409,
+            )
+        return settlement
+
+    def canon_proposal_status(self, settlement: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Resume the exact review from a chapter without staging or validating anything."""
+        if settlement["project_id"] != self.store.project_id or settlement["freshness"]["state"] != "fresh":
+            return None
+        payload = settlement["payload"]
+        total = len(payload.get("new_facts", ())) + len(set(payload.get("resolved_threads", ())))
+        if not total:
+            return None
+        base = f"continuity:settlement_resync:{settlement['chapter_id']}:{settlement['id']}"
+        with self.store._connect() as conn:
+            row = conn.execute(
+                """SELECT id, status FROM proposals
+                   WHERE project_id=? AND kind='story_changeset' AND actor='continuity:settlement_resync'
+                     AND status IN ('pending','committed','rejected')
+                     AND (operation_id=? OR instr(operation_id, ?) = 1)
+                   ORDER BY (status='pending') DESC, created_at DESC, id DESC LIMIT 1""",
+                (self.store.project_id, base, base + ":"),
+            ).fetchone()
+        if not row:
+            return None
+        adopted = self.adopted_settlement_actions(settlement["chapter_id"], settlement["id"])
+        return {
+            "proposal_id": row["id"], "status": row["status"], "remaining_count": max(0, total - len(adopted)),
+        }
+
+    def adopted_settlement_actions(self, chapter_id: str, settlement_id: str) -> set[str]:
+        """An action ID is the item's original position in this immutable review."""
+        base = f"continuity:settlement_resync:{chapter_id}:{settlement_id}"
+        with self.store._connect() as conn:
+            rows = conn.execute(
+                """SELECT payload_json FROM proposals
+                   WHERE project_id=? AND status='committed' AND actor='continuity:settlement_resync'
+                   AND (operation_id=? OR instr(operation_id, ?) = 1)""",
+                (self.store.project_id, base, base + ":"),
+            ).fetchall()
+        return {
+            action["action_id"] for row in rows
+            for action in json.loads(row["payload_json"])["actions"]
+        }
+
     def propose_canon_updates_from_settlement(
         self,
         chapter_id: str,
@@ -544,32 +652,15 @@ class ChapterSettlementService:
             row = repo._decode_row(db_row) if db_row is not None else None
             if row is None:
                 raise SettlementError(
-                    "settlement_not_found", "指定的章节结算不存在或不可见。", http_status=404
+                    "settlement_not_found", "找不到这份章末回顾，或你没有查看权限。", http_status=404
                 )
             if str(row.get("status") or "") in {"pending", "failed"}:
                 raise SettlementError(
                     "settlement_not_ready",
-                    "指定的章节结算尚未完成或已失败，请先完成有效结算后再同步正典提案。",
+                    "这份章末回顾尚未生成成功，请先完成回顾再生成设定提案。",
                     http_status=409,
                 )
-            body_hash = self._current_body_hash(chapter)
-            settlement = self._with_freshness(
-                row, chapter=chapter, current_body_hash=body_hash
-            )
-        else:
-            settlement = self.get_effective_settlement(chapter_id)
-            if settlement is None:
-                raise SettlementError(
-                    "settlement_not_found", "本章暂无有效结算，请先生成或保存结算。", http_status=404
-                )
-
-        freshness = settlement.get("freshness") if isinstance(settlement.get("freshness"), Mapping) else {}
-        if freshness.get("state") == "stale":
-            raise SettlementError(
-                "settlement_stale",
-                "当前结算已落后于最新正文，请先重新生成结算后再同步正典提案。",
-                http_status=409,
-            )
+        settlement = self.require_canon_source(chapter, settlement_id)
 
         payload = settlement.get("payload") if isinstance(settlement.get("payload"), Mapping) else {}
         new_facts = [
@@ -607,7 +698,11 @@ class ChapterSettlementService:
 
         actions: list[dict[str, Any]] = []
         unmatched: list[dict[str, Any]] = []
+        adopted = self.adopted_settlement_actions(chapter_id, settlement["id"])
         for index, fact_text in enumerate(new_facts):
+            action_id = f"resync_fact_{index + 1}"
+            if action_id in adopted:
+                continue
             matches = sorted(
                 ((label, entity_id) for label, entity_id in entity_names if label in fact_text),
                 key=lambda pair: len(pair[0]),
@@ -619,14 +714,14 @@ class ChapterSettlementService:
                         "kind": "new_fact",
                         "text": fact_text,
                         "reason": "no_matching_entity",
-                        "message": "未匹配到已知实体，请手工指定事实主体。",
+                        "message": "找不到对应资料，请指定这条事实涉及的人物或事物。",
                     }
                 )
                 continue
             subject_label, subject_id = matches[0]
             actions.append(
                 {
-                    "action_id": f"resync_fact_{index + 1}",
+                    "action_id": action_id,
                     "type": "record_fact",
                     "subject_entity_id": subject_id,
                     "predicate": "settlement_fact",
@@ -636,6 +731,9 @@ class ChapterSettlementService:
 
         seen_thread_ids: set[str] = set()
         for index, thread_title in enumerate(resolved_threads):
+            action_id = f"resync_thread_{index + 1}"
+            if action_id in adopted:
+                continue
             thread_id = open_threads.get(thread_title)
             if not thread_id:
                 unmatched.append(
@@ -652,7 +750,7 @@ class ChapterSettlementService:
             seen_thread_ids.add(thread_id)
             actions.append(
                 {
-                    "action_id": f"resync_thread_{index + 1}",
+                    "action_id": action_id,
                     "type": "update_thread_status",
                     "thread_id": thread_id,
                     "status": "resolved",
@@ -676,7 +774,8 @@ class ChapterSettlementService:
                 "proposal": None,
                 "unmatched_items": unmatched,
                 "settlement_id": settlement["id"],
-                "message": "未找到可直接映射的正典变更项，请根据未匹配清单手动核对。",
+                "message": "本次回顾的设定变更已采用。" if adopted and not unmatched
+                else "暂时无法判断该更新哪些设定，请核对未匹配的内容。",
             }
 
         record = settlement

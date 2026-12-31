@@ -119,7 +119,7 @@ export function desktopPhaseLabel(phase: DesktopPhase): string {
     case 'first-run':
       return '等待选择工作区';
     case 'starting':
-      return '启动本地引擎';
+      return '正在启动本地服务';
     case 'ready':
       return '运行中';
     case 'stopping':

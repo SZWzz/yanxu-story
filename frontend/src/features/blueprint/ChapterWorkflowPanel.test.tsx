@@ -17,6 +17,7 @@ vi.mock('./services', async () => {
 import { retryAndRunNarrativeRun } from '../../services/story';
 import { proposalFromSource } from './services';
 import { fetchChapterWorkflow } from './workflowService';
+import { ChapterActions } from '../chapters/ChapterActions';
 import { ChapterWorkflowPanel } from './ChapterWorkflowPanel';
 import type { ChapterWorkflowItem, ChapterWorkflowPage, WorkflowLocator } from './types';
 
@@ -81,7 +82,7 @@ describe('ChapterWorkflowPanel', () => {
         }),
       }),
     });
-    renderPanel();
+    renderPanel(vi.fn());
 
     const latest = await screen.findByTestId('chapter-workflow-latest');
     expect(latest.textContent).toContain('失败');
@@ -89,6 +90,24 @@ describe('ChapterWorkflowPanel', () => {
     expect(screen.getByText('旧提纲')).toBeTruthy();
     expect(screen.getByText('失败的重试')).toBeTruthy();
     expect(screen.getByText('已加载 2 项')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: '打开' })).toHaveLength(1);
+  });
+
+  it.each([
+    [{ draft: '新草稿' }, '新草稿'],
+    [{ markdown: '正文稿' }, '正文稿'],
+    [{ goal_report: { goals: [{ text: '还玉' }], results: [{ reason: '他已把玉佩送还' }] } }, '他已把玉佩送还'],
+  ])('可读原始生成内容，同时隐藏运行参数与原始响应 %j', async (output, expected) => {
+    vi.mocked(fetchChapterWorkflow).mockResolvedValue({ kind: 'ok', page: page() });
+    const read = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+      project_id: 'alpha', chapter_id: 'ch_1', id: 'run_1', status: 'succeeded', result: { output, text: '原始响应' },
+    }));
+    try {
+      render(<ChapterWorkflowPanel projectId="alpha" chapterId="ch_1" inspectResults />);
+      fireEvent.click(await screen.findByRole('button', { name: '打开' }));
+      expect((await screen.findByLabelText('原始成果')).textContent).not.toContain('原始响应');
+      await waitFor(() => expect(screen.getByLabelText('原始成果').textContent).toContain(expected));
+    } finally { read.mockRestore(); }
   });
 
   it('offers an explicit retry for a failed narrative run and refreshes its result', async () => {
@@ -204,8 +223,9 @@ describe('ChapterWorkflowPanel', () => {
         proposal: { id: 'draft_1' },
       },
     } as never);
+    const actions = { projectId: 'alpha', sessionId: null, task: vi.fn(), open: vi.fn(), workflow: vi.fn(), document: vi.fn() };
     render(
-      <ChapterWorkflowPanel
+      <ChapterActions.Provider value={actions}><ChapterWorkflowPanel
         projectId="alpha"
         chapterId="ch_1"
         targetRef={{
@@ -215,7 +235,7 @@ describe('ChapterWorkflowPanel', () => {
           book_revision_id: null,
           book_hash: null,
         }}
-      />,
+      /></ChapterActions.Provider>,
     );
 
     fireEvent.click(await screen.findByRole('button', { name: '转为本章大纲提案' }));
@@ -228,5 +248,7 @@ describe('ChapterWorkflowPanel', () => {
       operation_id: expect.any(String),
     })));
     expect(await screen.findByText(/已生成待审提案/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '审阅本章大纲提案' }));
+    expect(actions.open).toHaveBeenCalledWith({ kind: 'blueprint-chapter', chapterId: 'ch_1', tab: 'plan', reviewId: 'draft_1' });
   });
 });

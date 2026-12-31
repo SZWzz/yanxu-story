@@ -31,7 +31,7 @@ const EMPTY_DRAFT: Draft = {
 const ENTITY_KINDS = ['character', 'place', 'organization', 'world', 'world_rule'];
 
 function outcomeMessage(outcome: { kind: string; message?: string; detail?: string }): string {
-  if (outcome.kind === 'refused') return outcome.message ?? '服务器拒绝了这项修改。';
+  if (outcome.kind === 'refused') return outcome.message ?? '无法保存这次修改，请检查内容和权限。';
   if (outcome.kind === 'not-found') return '关系类型已经不存在，请刷新目录。';
   if (outcome.kind === 'unknown-outcome') return '保存结果暂时无法确认。请重新读取目录核对，不要重复提交。';
   if (outcome.kind === 'unauthorized') return '当前没有修改关系类型的权限。';

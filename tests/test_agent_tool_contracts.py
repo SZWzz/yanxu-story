@@ -43,7 +43,10 @@ def test_agent_tool_contracts_are_shared_with_the_compatibility_facade():
         "agent_store",
         "child_delegator",
         "model_action_id",
+        "declaration_plan",
     )
+    plan = next(field for field in fields(agent_tools.AgentToolContext) if field.name == "declaration_plan")
+    assert plan.default is None and not plan.repr and not plan.compare
 
 
 def test_agent_argument_schemas_are_shared_with_the_compatibility_facade():

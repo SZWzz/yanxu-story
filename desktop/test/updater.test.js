@@ -56,6 +56,41 @@ test('selectReleaseForChannel picks highest non-draft release matching channel',
   assert.equal(selectReleaseForChannel(releases, 'prerelease')?.tag_name, 'v0.6.4a10');
 });
 
+test('a non-version tag cannot hide comparable versions in the same channel', () => {
+  const nightly = { tag_name: 'nightly', draft: false, prerelease: true };
+  const release = { tag_name: 'v0.6.4a10', draft: false, prerelease: true };
+  assert.equal(selectReleaseForChannel([nightly, release], 'prerelease'), release);
+  // Preserve the explicit "uncomparable" state when no parseable tag exists.
+  assert.equal(selectReleaseForChannel([nightly], 'prerelease'), nightly);
+});
+
+test('the Windows ZIP fallback cannot select darwin or a partial architecture name', () => {
+  const darwin = { name: 'Yanxu-Story-darwin-x64-0.6.5.zip' };
+  const wrongArch = { name: 'Yanxu-Story-win32-x640-0.6.5.zip' };
+  const windows = { name: 'Yanxu-Story-win32-x64-0.6.5.zip' };
+  const target = { platform: 'win32', arch: 'x64', manifest: null };
+  assert.equal(matchReleaseAsset([darwin], target).asset, null);
+  assert.equal(matchReleaseAsset([wrongArch], target).asset, null);
+  assert.equal(matchReleaseAsset([darwin, windows], target).asset, windows);
+  for (const name of ['story-win-amd64.zip', 'story-windows-x86_64.zip']) {
+    assert.equal(matchReleaseAsset([{ name }], target).asset.name, name);
+  }
+});
+
+test('a foreign manifest cannot supply a checksum through the size fallback', () => {
+  const windows = { name: 'Yanxu-Story-win32-x64-0.6.5.zip', size: 128 };
+  for (const [platform, arch] of [['darwin', 'x64'], ['win32', 'arm64']]) {
+    const manifest = parseArtifactManifest(JSON.stringify({
+      platform, arch, artifacts: [{ file: 'foreign.zip', bytes: 128, sha256: 'a'.repeat(64) }],
+    }));
+    const target = { platform: 'win32', arch: 'x64', manifest };
+    assert.equal(matchReleaseAsset([windows], target).sha256, null);
+    const digest = 'b'.repeat(64);
+    const direct = { ...windows, digest: 'sha256:' + digest };
+    assert.equal(matchReleaseAsset([direct], target).sha256, digest);
+  }
+});
+
 test('matchReleaseAsset matches platform, arch, and SHA-256 from manifest or digest', () => {
   const dmgBytes = 1024;
   const dmgSha = 'a'.repeat(64);
@@ -377,6 +412,6 @@ test('Windows installer openPath failure restarts the engine and avoids quitting
   const res = await updater.openDownloadedUpdate();
   assert.equal(res.kind, 'failed');
   assert.match(res.message, /Access denied/);
-  assert.match(res.message, /重启本地引擎/);
+  assert.match(res.message, /重启本地服务/);
   assert.deepEqual(events, ['stop', 'start']);
 });

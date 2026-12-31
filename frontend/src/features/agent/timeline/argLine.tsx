@@ -9,7 +9,7 @@ import { useId, useState } from 'react';
 
 export function relativeFromNow(iso: string, now = Date.now()): string {
   const then = Date.parse(iso);
-  if (Number.isNaN(then)) return '过期时间无法解析';
+  if (Number.isNaN(then)) return '无法确定有效期';
   const seconds = Math.round((then - now) / 1000);
   if (seconds <= 0) return '已经过期';
   if (seconds < 60) return `${seconds} 秒后过期`;
@@ -66,9 +66,9 @@ export const APPROVAL_ACTION_LABELS: Record<string, string> = {
   create_story_delivery: '生成交付稿',
   create_story_narrative_run: '启动故事创作任务',
   create_story_setting_run: '启动设定生成任务',
-  forget_agent_memory: '删除 Agent 记忆',
-  install_attached_skill_archive: '安装 Agent 技能',
-  manage_skill: '修改 Agent 技能',
+  forget_agent_memory: '删除记忆',
+  install_attached_skill_archive: '安装技能包',
+  manage_skill: '修改技能',
   run_bash: '运行命令',
   stage_blueprint_proposal: '暂存蓝图修改',
   write_chapter: '写入章节',

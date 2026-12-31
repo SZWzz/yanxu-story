@@ -326,9 +326,9 @@ def test_the_agent_endpoint_ruler_never_accepts_a_fake_provider(tmp_path):  # no
     # 其余两种由「配置来自别处」那条路试：模拟一份不是本构建写下的配置文件。
     for provider in ("fake", "offline"):
         update_model_settings(store, provider=provider)
-        with pytest.raises(ai_module.ProviderUnavailable, match="fake|test|没有配置"):
+        with pytest.raises(ai_module.ProviderUnavailable, match="测试模型|还没有可用的模型"):
             ai_module.resolve_agent_endpoint(store, None)
-        with pytest.raises(ai_module.ProviderUnavailable, match="fake|test|没有配置"):
+        with pytest.raises(ai_module.ProviderUnavailable, match="测试模型|还没有可用的模型"):
             ai_module.resolve_agent_endpoint(store, _live_snapshot(store))
     update_model_settings(store, provider="openai", base_url="https://api.openai.com/v1",
                           model="gpt-5-mini", api_key="secret")
@@ -338,7 +338,7 @@ def test_the_agent_endpoint_ruler_never_accepts_a_fake_provider(tmp_path):  # no
         reader.setattr(model_settings_module, "get_model_settings", lambda _store, value=provider: {
             **read_live(store), "provider": value})
         try:
-            with pytest.raises(ai_module.ProviderUnavailable, match="fake|test|没有配置|无效"):
+            with pytest.raises(ai_module.ProviderUnavailable, match="测试模型|还没有可用的模型|无效"):
                 ai_module.resolve_agent_endpoint(store, None)
         finally:
             reader.undo()

@@ -29,6 +29,7 @@ test.describe('全工作面触屏基线', () => {
       await nav.getByRole('button', { name: '蓝图', exact: true }).tap();
       const blueprint = page.getByTestId('blueprint-workspace');
       await blueprint.getByRole('button', { name: '章节目录', exact: true }).tap();
+      await blueprint.getByRole('button', { name: '新建章节', exact: true }).tap();
       await touchSize(blueprint.getByRole('button', { name: '新建章节并打开蓝图', exact: true }), '蓝图主操作');
       await touchSize(blueprint.getByRole('textbox', { name: '新建章节标题', exact: true }), '章节标题输入');
       await page.screenshot({ path: info.outputPath(`touch-blueprint-${theme}.png`) });
@@ -37,12 +38,12 @@ test.describe('全工作面触屏基线', () => {
       const group = settings.getByRole('button', { name: '设置分组' });
       await touchSize(group, '设置分组');
       await group.tap();
-      await touchSize(page.getByRole('option', { name: /知识检索与路由/ }), '设置分组菜单');
-      await page.getByRole('option', { name: /知识检索与路由/ }).tap();
+      await touchSize(page.getByRole('option', { name: /知识检索与工具选择/ }), '设置分组菜单');
+      await page.getByRole('option', { name: /知识检索与工具选择/ }).tap();
       await expect(settings.getByText('检索策略', { exact: true })).toBeVisible();
       await page.screenshot({ path: info.outputPath(`touch-settings-${theme}.png`) });
       await settings.getByRole('button', { name: '高级检索设置', exact: true }).tap();
-      const agentic = settings.getByRole('region', { name: 'Agentic 检索', exact: true }).getByRole('textbox', { name: '服务地址（Base URL）', exact: true });
+      const agentic = settings.getByRole('region', { name: 'AI 检索', exact: true }).getByRole('textbox', { name: '服务地址（Base URL）', exact: true });
       await agentic.scrollIntoViewIfNeeded();
       await touchSize(agentic, '辅助模型地址');
       await page.screenshot({ path: info.outputPath(`touch-advanced-${theme}.png`) });
@@ -74,7 +75,9 @@ test('浅深色对话搜索焦点使用墨青色，桌面控件保持紧凑', as
     await page.reload();
     await expect(page.getByTestId('app-nav-rail')).toBeVisible();
     const convNav = page.getByRole('navigation', { name: '项目内容' }).getByRole('button', { name: '对话', exact: true });
-    if ((await convNav.getAttribute('aria-pressed')) !== 'true') await convNav.click();
+    // 上一主题结束在交付页。主动选择对话，防止刷新后的异步位置恢复抢走焦点。
+    await convNav.click();
+    await expect(convNav).toHaveAttribute('aria-pressed', 'true');
     const expand = page.getByRole('button', { name: '展开任务侧栏', exact: true });
     if (await expand.isVisible()) await expand.click();
     await page.getByRole('button', { name: '搜索对话', exact: true }).click();

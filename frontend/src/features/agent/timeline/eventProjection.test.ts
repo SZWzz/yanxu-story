@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { memoryScopeNotice, runningActivityLabel, toolChipSummary } from './eventProjection';
+import { extractProposalLinkFromResult } from './proposalLinks';
 import { resolveToolLabel } from './toolLabels';
 
 const memoryEvent = (payload: Record<string, unknown>) => ({
@@ -39,7 +40,7 @@ describe('toolChipSummary and runningActivityLabel', () => {
       args: {},
       result: null,
     });
-    expect(contextSummary.detail).toBe('获取当前上下文');
+    expect(contextSummary.detail).toBe('查看本次写作参考');
     expect(contextSummary.mono).toBe(false);
 
     const storeSummary = toolChipSummary({
@@ -63,7 +64,7 @@ describe('toolChipSummary and runningActivityLabel', () => {
       result: null,
     });
     expect(emptySearchSummary.label).toBe('搜索');
-    expect(emptySearchSummary.detail).toBe('检索相关剧情上下文');
+    expect(emptySearchSummary.detail).toBe('查找相关剧情');
     expect(emptySearchSummary.mono).toBe(false);
 
     const storyDetailSummary = toolChipSummary({
@@ -128,32 +129,42 @@ describe('toolChipSummary and runningActivityLabel', () => {
 
   it('defines a friendly Chinese label for continue_child_run', () => {
     expect(resolveToolLabel('continue_child_run')).toMatchObject({
-      detail: '继续追问子代理',
-      running: '正在继续追问子代理',
+      detail: '继续追问协作助手',
+      running: '正在继续追问协作助手',
     });
   });
 
   it('defines a friendly Chinese label for define_subagent', () => {
     expect(resolveToolLabel('define_subagent')).toEqual({
-      label: '定义子代理',
-      detail: '定义会话内专用子代理角色',
-      running: '正在定义专用子代理',
+      label: '设置助手',
+      detail: '为本次对话设置协作助手',
+      running: '正在设置协作助手',
       icon: 'tool',
     });
   });
 
   it('defines friendly Chinese labels for manage_subagents and send_subagent_message', () => {
     expect(resolveToolLabel('manage_subagents')).toEqual({
-      label: '管理子代理',
-      detail: '查看或终止运行中的子代理',
-      running: '正在管理子代理',
+      label: '管理协作助手',
+      detail: '查看或终止运行中的协作助手',
+      running: '正在管理协作助手',
       icon: 'tool',
     });
     expect(resolveToolLabel('send_subagent_message')).toEqual({
-      label: '子代理通信',
-      detail: '向子代理发送补充指令或续聊消息',
-      running: '正在向子代理发送消息',
+      label: '补充说明',
+      detail: '向协作助手发送补充指令或续聊消息',
+      running: '正在向协作助手发送消息',
       icon: 'tool',
     });
   });
+});
+
+it.each([
+  ['stage_story_changeset', '一组故事资料修改'],
+  ['stage_chapter_change', '修改章节信息'],
+  ['stage_semantic_refactor', '统一修改故事内容'],
+])('用作者能看懂的操作命名提案链接 %s', (tool, label) => {
+  const link = extractProposalLinkFromResult(tool, { proposal_id: 'proposal_1' });
+  expect(link?.label).toBe(label);
+  expect(link?.target).toEqual({ kind: 'version-proposals', proposalId: 'proposal_1' });
 });

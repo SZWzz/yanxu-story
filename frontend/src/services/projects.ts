@@ -7,8 +7,18 @@
  * - 删除是不可撤销的，服务端要求 `confirm=true`；界面的二次确认不是装饰。
  */
 
-export type Failure = { kind: 'failed'; detail: string };
-export type Unauthorized = { kind: 'unauthorized' };
+import {
+  isTransportFailure as isTransport,
+  numberOr,
+  responseMessage as reason,
+  sendJson as send,
+  stringOr,
+  type Failure,
+  type Unauthorized,
+} from './httpClient';
+import { clearDeletedPlotCache } from './recovery';
+
+export type { Failure, Unauthorized };
 export type Refused = { kind: 'refused'; message: string; code?: string };
 
 export interface ProjectSummary {
@@ -36,46 +46,6 @@ export interface ProjectCatalog {
 }
 
 const BASE = '/api/story/projects';
-
-async function send(
-  method: string,
-  url: string,
-  body?: unknown,
-): Promise<{ response: Response; payload: unknown } | Failure | Unauthorized> {
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method,
-      credentials: 'same-origin',
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch (error) {
-    if ((error as Error)?.name === 'AbortError') throw error;
-    return { kind: 'failed', detail: 'network' };
-  }
-  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
-  const payload: unknown = await response.json().catch(() => null);
-  return { response, payload };
-}
-
-function isTransport(value: unknown): value is Failure | Unauthorized {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    ((value as Failure).kind === 'failed' || (value as Unauthorized).kind === 'unauthorized')
-  );
-}
-
-function reason(payload: unknown): string {
-  const detail = (payload as { detail?: unknown } | null)?.detail;
-  if (typeof detail === 'string') return detail;
-  const typed = (detail ?? payload ?? {}) as { message?: unknown };
-  return typeof typed.message === 'string' ? typed.message : 'http error';
-}
-
-const numberOr = (value: unknown) => (typeof value === 'number' ? value : 0);
-const stringOr = (value: unknown, fallback = '') => (typeof value === 'string' ? value : fallback);
 
 function summaryOf(payload: unknown): ProjectSummary | null {
   const row = payload as Record<string, unknown> | null;
@@ -215,5 +185,11 @@ export async function deleteProject(projectId: string): Promise<{ kind: 'ok' } |
     const code = (result.payload as { detail?: { code?: string } } | null)?.detail?.code;
     return { kind: 'refused', message: reason(result.payload), code };
   }
+  const receipt = result.payload as { deleted?: boolean; project_id?: string; id?: string } | null;
+  if (!result.response.ok || receipt?.deleted !== true || (receipt.project_id ?? receipt.id) !== projectId) {
+    return { kind: 'failed', detail: '无法核对项目删除结果，请刷新项目列表。' };
+  }
+  // 浏览器存储不可用时不能将已成功的服务端删除误报为失败。
+  await clearDeletedPlotCache(projectId).catch(() => {});
   return { kind: 'ok' };
 }

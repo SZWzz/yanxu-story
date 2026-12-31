@@ -275,7 +275,8 @@ def test_child_progress_callback_emits_on_tool_and_turn(tmp_path: Path):
     assert payload["status"] == "succeeded", payload
     assert progress_events, "expected on_progress callbacks during execution"
     assert any(ev.get("current_tool") == "get_story_fact" for ev in progress_events), progress_events
-    assert any("get_story_fact" in str(ev.get("activity") or "") for ev in progress_events), progress_events
+    assert any(ev.get("activity") == "协作助手正在使用工具。" for ev in progress_events), progress_events
+    assert all("get_story_fact" not in str(ev.get("activity") or "") for ev in progress_events)
     assert all(ev.get("status") == "running" for ev in progress_events)
     assert all(ev.get("role") == "事实核查员" for ev in progress_events)
     assert all(ev.get("model_tier") == "fast" for ev in progress_events)
@@ -356,17 +357,41 @@ def test_model_tier_fast_downgrades_reasoning_effort(tmp_path: Path):
 # --- P1-2: role & custom_agent_id bridge -----------------------------------
 
 
-def test_custom_agent_id_missing_or_disabled_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_child_agent_uses_the_parent_vault_for_profile_and_persona(tmp_path, monkeypatch):
+    story, journal, service = _seed_service(tmp_path / "local")
+    session, turn, attempt = _seed_turn(journal)
+    local = SimulationStore(story.state_dir / "simulations.sqlite3")
+    other = SimulationStore(tmp_path / "other" / ".storyide" / "simulations.sqlite3")
+    try:
+        for db, persona, effort in [(local, "本书的编辑", "low"), (other, "另一部作品", "high")]:
+            db.create_agent(
+                project_id="alpha", agent_id="editor", name="编辑", persona_prompt=persona,
+                model_profile={"reasoning_effort": effort},
+            )
+        ambient = SimpleNamespace(config={"storage": {"notes_dir": str(tmp_path / "other")}}, simulation_store=other)
+        monkeypatch.setattr("backend.agent_simulations.current_runtime", lambda: ambient)
+        settings, *_ = service._resolve_child_model_config(
+            "alpha", journal, parent_attempt=attempt, parent_session=session, turn=turn,
+            child_custom_agent_id="editor",
+        )
+        assert settings["reasoning_effort"] == "low"
+        assert service._resolve_child_custom_agent_overlay(journal, "editor", story.vault_root) == "本书的编辑"
+    finally:
+        local.close()
+        other.close()
+
+
+def test_custom_agent_id_missing_or_disabled_is_refused(tmp_path: Path):
     story, journal, _service = _seed_service(tmp_path)
     session, turn, attempt = _seed_turn(journal)
-    sim_store = SimulationStore(tmp_path / "sims.sqlite")
-    monkeypatch.setattr("backend.agent_simulations.simulation_store_for_runtime", lambda *_a, **_kw: sim_store)
+    sim_store = SimulationStore(story.state_dir / "simulations.sqlite3")
     disabled = sim_store.create_agent(
         project_id="alpha",
         name="禁用审校",
         persona_prompt="严格校对",
         enabled=False,
     )
+    sim_store.close()
     registry = _make_registry()
     ctx = AgentToolContext(
         project_id="alpha",
@@ -412,11 +437,10 @@ def test_custom_agent_id_missing_or_disabled_is_refused(tmp_path: Path, monkeypa
     assert disabled_res["code"] == "child-custom-agent-unavailable"
 
 
-def test_role_and_custom_agent_overlay_and_profile_inheritance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_role_and_custom_agent_overlay_and_profile_inheritance(tmp_path: Path):
     story, journal, service = _seed_service(tmp_path)
     session, turn, attempt = _seed_turn(journal)
-    sim_store = SimulationStore(tmp_path / "sims.sqlite")
-    monkeypatch.setattr("backend.agent_simulations.simulation_store_for_runtime", lambda *_a, **_kw: sim_store)
+    sim_store = SimulationStore(story.state_dir / "simulations.sqlite3")
     agent = sim_store.create_agent(
         project_id="alpha",
         name="冷静编辑",
@@ -424,6 +448,7 @@ def test_role_and_custom_agent_overlay_and_profile_inheritance(tmp_path: Path, m
         enabled=True,
         model_profile={"reasoning_effort": "low", "context_window_override": 32_000},
     )
+    sim_store.close()
     settings, _provider, _model, cw, _out, effort, _override = service._resolve_child_model_config(
         "alpha",
         journal,

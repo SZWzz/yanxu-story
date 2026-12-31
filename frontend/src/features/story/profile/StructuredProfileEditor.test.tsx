@@ -62,6 +62,24 @@ describe('StructuredProfileEditor 阅读态优先', () => {
     vi.clearAllMocks();
   });
 
+  it('同一资料刷新失败时继续显示可编辑草稿', async () => {
+    const props = {
+      projectId: 'alpha', title: '地点档案', description: '环境', saveLabel: '保存地点档案', fields: FIELDS,
+      onEntityReloaded: vi.fn(), patchProfile: vi.fn(),
+      fetchProfile: vi.fn().mockResolvedValueOnce({
+        kind: 'ok', profile: { entity_id: PLACE.id, revision_id: PLACE.revision_id, profile: { environment: '海雾' } },
+      }).mockResolvedValueOnce({ kind: 'failed', detail: '最新档案读取失败' }),
+    };
+    const { rerender } = render(<StructuredProfileEditor<Profile> {...props} entity={PLACE} />);
+    fireEvent.click(await screen.findByRole('button', { name: '编辑' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '环境' }), { target: { value: '临海' } });
+    rerender(<StructuredProfileEditor<Profile> {...props} entity={{ ...PLACE, revision_id: 'new' }} />);
+    await screen.findByText(/最新档案读取失败/);
+    expect(screen.queryByRole('textbox', { name: '环境' })).toHaveProperty('value', '临海');
+    expect(screen.getByRole('textbox', { name: '环境' })).toHaveProperty('disabled', false);
+    expect(props.fetchProfile).toHaveBeenCalledTimes(2);
+  });
+
   it('阅读态把版面留给档案内容，填写说明在进入编辑后显示', async () => {
     renderEditor({ environment: '常年海雾' });
     expect(await screen.findByText('常年海雾')).toBeTruthy();

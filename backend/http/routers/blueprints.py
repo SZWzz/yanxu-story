@@ -140,7 +140,20 @@ class ImportAnalysisBody(_Body):
     markdown_text: str = ""
 
 
+class BranchGraphRef(_Body):
+    graph_id: str
+    revision: int
+    route_id: str
+    node_ids: list[str]
+
+
+class BranchKeepBody(_Body):
+    branch_id: str
+    keep: bool = True
+
+
 class BranchSandboxBody(_Body):
+    graph_ref: BranchGraphRef | None = None
     prompt_hint: str = ""
     custom_scenarios: list[str] | None = None
     mode: Literal["auto", "model", "template"] = "auto"
@@ -235,11 +248,15 @@ async def blueprint_drafts(
 async def blueprint_pending_proposals(
     limit: int = Query(50, ge=1, le=100),
     project_id: str | None = None,
+    scope_key: str | None = None,
+    draft_id: str | None = None,
 ):
-    """跨 scope 的待处理提案收件箱（版本管理页的「提案」标签）。"""
+    """版本页的提案收件箱，也可按全书、本章或指定提案定位。"""
 
     try:
-        return get_blueprint_service(project_id).pending_proposals(limit=limit)
+        return get_blueprint_service(project_id).pending_proposals(
+            limit=limit, scope_key=scope_key, draft_id=draft_id,
+        )
     except (
         BlueprintValidationError,
         BlueprintCursorStale,
@@ -538,6 +555,7 @@ async def blueprint_branch_sandbox(
             chapter_id=chapter_id,
             prompt_hint=body.prompt_hint,
             custom_scenarios=body.custom_scenarios,
+            graph_ref=body.graph_ref.model_dump() if body.graph_ref else None,
             mode=body.mode,
             notes_root=notes_dir,
         )
@@ -564,6 +582,40 @@ async def blueprint_branch_sandbox_latest(
         notes_dir = notes_dir_for_runtime(current_runtime(), project_id, create=False)
         return {"sandbox": get_latest_branch_sandbox(store, chapter_id=chapter_id, notes_root=notes_dir)}
     except (BlueprintValidationError, BlueprintNotFound, StoryStateError) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.get("/chapters/{chapter_id}/branch-sandbox")
+def blueprint_branch_history(chapter_id: str, project_id: str | None = None, cursor: str | None = None, limit: int = Query(10, ge=1, le=30)):
+    from ...story_branch_sandbox import list_branch_sandboxes
+
+    try:
+        return list_branch_sandboxes(get_project_context(project_id).story_store, chapter_id=chapter_id, cursor=cursor, limit=limit)
+    except (BlueprintNotFound, StoryStateError) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.get("/chapters/{chapter_id}/branch-sandbox/{sandbox_id}")
+def blueprint_branch_round(chapter_id: str, sandbox_id: str, project_id: str | None = None):
+    from ...story_branch_sandbox import get_branch_sandbox
+
+    try:
+        notes = notes_dir_for_runtime(current_runtime(), project_id, create=False)
+        return get_branch_sandbox(get_project_context(project_id).story_store, chapter_id=chapter_id,
+                                  sandbox_id=sandbox_id, notes_root=notes)
+    except (BlueprintNotFound, StoryStateError) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
+@api_router.post("/chapters/{chapter_id}/branch-sandbox/{sandbox_id}/keep")
+def blueprint_branch_keep(chapter_id: str, sandbox_id: str, body: BranchKeepBody, project_id: str | None = None):
+    from ...story_branch_sandbox import keep_branch_option
+
+    try:
+        notes = notes_dir_for_runtime(current_runtime(), project_id, create=False)
+        return keep_branch_option(get_project_context(project_id).story_store, chapter_id=chapter_id,
+                                  sandbox_id=sandbox_id, branch_id=body.branch_id, keep=body.keep, notes_root=notes)
+    except (BlueprintNotFound, StoryStateError) as exc:
         raise blueprint_http_error(exc) from exc
 
 

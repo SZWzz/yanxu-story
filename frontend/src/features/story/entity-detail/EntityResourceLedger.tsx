@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../../lib/authorLabels';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { NavArrowDown } from 'iconoir-react';
 
@@ -86,7 +87,7 @@ export function EntityResourceLedger({
         setLoadError(
           res.kind === 'unauthorized'
             ? '登录状态已失效，无法读取资源账本。'
-            : res.detail,
+            : authorErrorDetail(res.detail),
         );
       }
     } catch (error) {
@@ -131,7 +132,7 @@ export function EntityResourceLedger({
     if (res.kind === 'ok') {
       setAdding(false);
       setForm({ name: '', category: 'item', chapterId: '', valueAfter: '', statusBadge: 'holding', note: '', message: '' });
-      setNotice(`已记录资源变更（Story Commit ${res.storyCommit.id}）。`);
+      setNotice(`已记录资源变更（修改记录 ${res.storyCommit.id}）。`);
       void loadLedger(upToChapterId);
     } else {
       setNotice(res.kind === 'refused' ? `未能入账：${res.message}` : '记录资源变更失败。');
@@ -146,7 +147,7 @@ export function EntityResourceLedger({
       : await rejectStoryChangesetProposal(projectId, proposalId);
     setProposalBusyId(null);
     if (res.kind === 'ok') {
-      setNotice(accept ? '已确认入账并生成 Story Commit。' : '已暂不处理该资源提案。');
+      setNotice(accept ? '已入账，详情可在修改记录中查看。' : '已暂不处理该资源提案。');
       void loadLedger(upToChapterId);
     } else {
       setNotice(res.kind === 'refused' ? `处理提案失败：${res.message}` : '处理提案未送达。');
@@ -333,8 +334,8 @@ export function EntityResourceLedger({
               onChange={(note) => setForm((c) => ({ ...c, note }))}
             />
             <ProjectTextField
-              label="Story Commit 说明"
-              ariaLabel="资源提交说明"
+              label="修改说明"
+              ariaLabel="资源修改说明"
               className="sm:col-span-2"
               value={form.message}
               placeholder="例如：记录第七章消耗通行火漆令"
@@ -348,7 +349,7 @@ export function EntityResourceLedger({
                 disabled={saving || !form.name.trim()}
                 onClick={() => void submitDelta()}
               >
-                {saving ? '入账中…' : '确认登记并生成 Commit'}
+                {saving ? '入账中…' : '确认登记并保存记录'}
               </Button>
             </div>
           </div>
@@ -362,8 +363,8 @@ export function EntityResourceLedger({
             {ledger.pending_proposals.map((prop) => (
               <div key={prop.proposal_id} className="grid gap-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <strong className="text-ink">待确认正典变更提案</strong>
-                  <span className="rounded-full bg-inset px-2 py-0.5 text-accent">需作者确认才改写正典</span>
+                  <strong className="text-ink">待确认设定变更提案</strong>
+                  <span className="rounded-full bg-inset px-2 py-0.5 text-accent">需作者确认才改写设定</span>
                 </div>
                 <ul className="space-y-1 text-ink-2">
                   {prop.actions.map((act, idx) => (
@@ -389,7 +390,7 @@ export function EntityResourceLedger({
                     disabled={proposalBusyId === prop.proposal_id}
                     onClick={() => void handleProposal(prop.proposal_id, true)}
                   >
-                    确认入账并生成 Commit
+                    确认入账并保存记录
                   </Button>
                 </div>
               </div>

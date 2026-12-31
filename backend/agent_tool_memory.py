@@ -322,15 +322,12 @@ def _write_layered_memory(ctx: AgentToolContext, args: ProposeAgentMemoryArgs) -
 
 def _custom_agent_env(ctx: AgentToolContext):
     """Return the isolated ``AgentEnvironment`` for an active custom agent, else ``None``."""
-    from pathlib import Path
     from .agent_environment import AgentEnvironment
 
     custom_agent_id = str(ctx.context_snapshot.get("_custom_agent_id") or "").strip()
     if not custom_agent_id:
         return None
-    env_root = str(ctx.context_snapshot.get("_agent_env_root") or "").strip()
-    root = Path(env_root) if env_root else Path(ctx.notes_root)
-    env = AgentEnvironment(root, custom_agent_id)
+    env = AgentEnvironment(ctx.notes_root, custom_agent_id)
     env.ensure_initialized()
     return env
 

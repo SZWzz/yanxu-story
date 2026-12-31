@@ -55,7 +55,7 @@ test('密钥只进不出，连不上就说连不上', async ({ page, request }) 
 
   await openSettings(page);
   await page.getByTestId('shared-provider-pool').getByRole('button', { name: /^OpenAI\b/ }).first().click();
-  const key = page.getByLabel('供应商 API 密钥');
+  const key = page.getByLabel('模型服务 API 密钥');
   await expect(key).toHaveValue('');
   await expect(key).toHaveAttribute('type', 'password');
   await expect(page.getByText(/API 密钥（已加密保存/)).toBeVisible();
@@ -64,6 +64,8 @@ test('密钥只进不出，连不上就说连不上', async ({ page, request }) 
   await page.getByRole('button', { name: '测试连接' }).click();
   const verdict = page.getByTestId('connection-verdict');
   await expect(verdict).toContainText('连不上');
+  await expect(verdict).toContainText('请检查');
+  await expect(verdict.locator('details')).not.toHaveAttribute('open');
   await expect(verdict).toContainText('provider_unavailable');
   await expect(verdict).not.toContainText('连接成功');
 
@@ -76,7 +78,7 @@ test('密钥只进不出，连不上就说连不上', async ({ page, request }) 
 
   // 不能发出去的密钥在保存这一笔就被拒：界面要说得清为什么，且不留"已配置"的假象。
   await key.fill('sk-密钥发不出去');
-  await page.getByTestId('settings-panel').getByRole('button', { name: '保存供应商配置', exact: true }).click();
+  await page.getByTestId('settings-panel').getByRole('button', { name: '保存设置', exact: true }).click();
   await expect(page.getByTestId('shared-provider-pool')).toContainText(/api_key|密钥/);
   // 被拒的写不留痕：这一份设置仍然写着"未配置"。
   await expect(page.getByText(/API 密钥（未配置/)).toBeVisible();
@@ -105,7 +107,8 @@ test('记忆：候选要作者采用才算数，采用与否以服务端列表�
   await expect(page.getByTestId('memory-active-row').filter({ hasText: `船名不能改-${stamp}` })).toHaveCount(0);
 
   await page.getByRole('button', { name: '采用' }).click();
-  await expect(page.getByText('已采用：')).toBeVisible();
+  await expect(page.getByText('已采用，助手会参考这条记忆。')).toBeVisible();
+  await expect(page.getByTestId('memory-active-row').filter({ hasText: `船名不能改-${stamp}` })).toBeVisible();
 
   const face = (await (await request.get(`/api/agent/memory?project_id=${project}&limit=50`)).json()) as {
     memories: { id: string }[];

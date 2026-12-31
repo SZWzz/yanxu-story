@@ -1,8 +1,8 @@
 {
   "name": "yanxu-story-desktop",
   "productName": "Yanxu Story",
-  "version": "0.6.4-a3",
-  "description": "Yanxu Story desktop shell: workspace picker + Python sidecar lifecycle for the existing React/Vite and FastAPI workspace.",
+  "version": "0.6.4-a4",
+  "description": "砚叙是一款长篇写作工具，可在本机编写章节、整理人物与伏笔、审阅 AI 建议。",
   "private": true,
   "main": "src/main.js",
   "author": "Yanxu Story",

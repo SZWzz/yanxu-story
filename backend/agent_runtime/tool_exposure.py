@@ -5,15 +5,20 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from collections import OrderedDict
 from dataclasses import asdict, dataclass, replace
+from threading import Lock
 from typing import Any, Mapping, Sequence
 
 from ..agent_core.messages import to_tool_declaration
-from ..agent_core.types import ToolSpec
+from ..agent_core.types import ToolDeclaration, ToolSpec
+from ..agent_tool_contracts import AgentToolContext
 from ..agent_tool_routing import ROUTING_PROFILES, RoutingDecision
 from ..agent_tools import ToolDefinition
+from .compact_tools import project_tools
 
 __all__ = [
+    "SessionToolCache",
     "ToolExposureManifest",
     "build_tool_exposure_manifest",
     "declaration_budget_tokens",
@@ -21,6 +26,7 @@ __all__ = [
     "tool_exposure_fingerprints",
     "MAX_DECLARATION_TOKENS",
     "DISCOVERY_POLICY_VERSION",
+    "PROJECTED_SCHEMA_POLICIES",
 ]
 
 MANIFEST_SCHEMA_VERSION = 2
@@ -41,7 +47,10 @@ MAX_DECLARATION_TOKENS = 34_000
 # TA04/§7: the deployment-policy discovery surface introduced by TA02. Manifests
 # written before this version decode as "profile-gated-v0" and keep that value,
 # so a resumed old turn is never silently widened into the new policy.
-DISCOVERY_POLICY_VERSION = "deployment-policy-v1"
+DISCOVERY_POLICY_VERSION = "deployment-policy-v3"
+# V2 introduced compact schema accounting. V3 also projects session-specific
+# read grants and reports the full set of tools needed by each direct request.
+PROJECTED_SCHEMA_POLICIES = frozenset({"deployment-policy-v2", DISCOVERY_POLICY_VERSION})
 # With a known model window, declarations may claim at most this share of it, so
 # a small-window model still has room for the transcript and the answer. The
 # remainder is the delivery reserve; the pre-dispatch request-budget check stays
@@ -51,6 +60,42 @@ DECLARATION_WINDOW_SHARE = 0.30
 # the core read groups; below it the request-budget gate reports the honest
 # capacity_limit instead of pretending the turn can run.
 MIN_DECLARATION_TOKENS = 1_500
+
+
+class SessionToolCache:
+    """Last verified wire order only. Never retain specs, arguments or approvals."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._orders: OrderedDict[tuple[str, str], tuple[tuple[str, ...], tuple[str, ...]]] = OrderedDict()
+
+    @staticmethod
+    def _scope(context: AgentToolContext) -> tuple[str, ...]:
+        snapshot = context.context_snapshot
+        return (
+            str(snapshot.get("agent_compressed_context_version") or 0),
+            str(snapshot.get("_custom_agent_id") or ""),
+            context.authorization_mode,
+            context.model_provider,
+            context.model_id,
+        )
+
+    def previous(self, context: AgentToolContext) -> tuple[str, ...]:
+        key = context.project_id, context.session_id
+        with self._lock:
+            saved = self._orders.get(key)
+            if saved is not None and saved[0] == self._scope(context):
+                return saved[1]
+            self._orders.pop(key, None)
+            return ()
+
+    def remember(self, context: AgentToolContext, names: tuple[str, ...]) -> None:
+        key = context.project_id, context.session_id
+        with self._lock:
+            self._orders[key] = self._scope(context), names
+            self._orders.move_to_end(key)
+            if len(self._orders) > 128:
+                self._orders.popitem(last=False)
 
 
 def declaration_budget_tokens(context_window: int | None) -> int:
@@ -63,7 +108,7 @@ def declaration_budget_tokens(context_window: int | None) -> int:
 
 
 def declaration_token_cost(definition: ToolDefinition) -> int:
-    """Estimated declaration tokens for one tool (same estimator as the manifest)."""
+    """Canonical cost of a single ungrouped declaration."""
 
     return (len(_canonical(_tool_declaration_record_from_definition(definition))) + 3) // 4
 
@@ -96,6 +141,17 @@ def _canonical(value: Any) -> bytes:
         separators=(",", ":"),
         default=str,
     ).encode("utf-8")
+
+
+def projected_schema_bytes(records: Sequence[dict[str, Any]]) -> int:
+    """Measure the adapter's whole projection. Shared fields are counted once."""
+    if not any(row["name"] == "request_tool_capabilities" for row in records):
+        return len(_canonical(records))
+    projection = project_tools([ToolDeclaration(**row) for row in records])
+    return len(_canonical([
+        {"name": tool.name, "description": tool.description, "parameters": tool.parameters}
+        for tool in projection.declarations
+    ]))
 
 
 def _normalize_routing_trace(value: Any, *, truncate: bool) -> dict[str, Any]:
@@ -462,6 +518,23 @@ class ToolExposureManifest:
     # rewrite the prompt whose fingerprint is stored in a pause checkpoint.
     initial_tool_names: tuple[str, ...] = ()
     routing_trace: dict[str, Any] | None = None
+    # Keep the canonical (sorted) set and fingerprints unchanged for replay.
+    # Old checkpoints omit the wire order and still use registry order.
+    declaration_order: tuple[str, ...] = ()
+
+    def with_author_confirmation(self, tool_name: str) -> "ToolExposureManifest":
+        """Reflect a separately persisted confirmation in the diagnostic trace."""
+        trace = self.routing_trace or {}
+        auth = trace.get("authorization") or {}
+        requirements = auth.get("requirements") or ()
+        if not any(row.get("tool_name") == tool_name for row in requirements):
+            return self
+        updated = [
+            dict(row, decision="session_grant", source="author_confirmation")
+            if row.get("tool_name") == tool_name else row
+            for row in requirements
+        ]
+        return replace(self, routing_trace={**trace, "authorization": {**auth, "requirements": updated}})
 
     def to_record(self) -> dict[str, Any]:
         record = asdict(self)
@@ -472,6 +545,8 @@ class ToolExposureManifest:
             record.pop("routing_trace", None)
         else:
             record["routing_trace"] = _normalize_routing_trace(self.routing_trace, truncate=True)
+        if not self.declaration_order:
+            record.pop("declaration_order", None)
         if len(_canonical(record)) > MAX_MANIFEST_BYTES:
             raise ValueError("tool exposure manifest exceeds its bounded storage size")
         return record
@@ -504,6 +579,9 @@ class ToolExposureManifest:
             return normalized
 
         selected = strings("selected_tool_names")
+        order = strings("declaration_order")
+        if order and (len(order) != len(set(order)) or set(order) != set(selected)):
+            raise ValueError("invalid tool exposure field: declaration_order")
         proposed = strings("proposed_tool_names")
         initial = strings("initial_tool_names") or selected
         declaration_fingerprint = text("declarations_fingerprint", 64)
@@ -584,6 +662,7 @@ class ToolExposureManifest:
             phase_evidence_refs=strings("phase_evidence_refs", item_limit=160),
             memory_subjects=strings("memory_subjects", item_limit=80),
             selected_tool_names=selected,
+            declaration_order=order,
             proposed_tool_names=proposed,
             initial_tool_names=initial,
             declarations_fingerprint=declaration_fingerprint,
@@ -607,9 +686,16 @@ class ToolExposureManifest:
             self,
             exposure_version=self.exposure_version + 1,
             selected_tool_names=tuple(sorted(set(selected_tool_names))),
+            declaration_order=stable_tool_order(self.declaration_order, selected_tool_names),
             pending_capability_requests=tuple(pending_capability_requests),
             expansion_count=self.expansion_count + 1,
         )
+
+
+def stable_tool_order(previous: Sequence[str], current: Sequence[str]) -> tuple[str, ...]:
+    """Filter removed names, then append new declarations in their given order."""
+    selected = set(current)
+    return tuple(dict.fromkeys([*(name for name in previous if name in selected), *current]))
 
 
 def build_tool_exposure_manifest(
@@ -638,6 +724,7 @@ def build_tool_exposure_manifest(
         definitions=definitions,
         tool_specs=tool_specs,
         selected_tool_names=selected_tool_names,
+        discovery_policy_version=discovery_policy_version,
     )
     profile_by_id = {profile.id: profile for profile in ROUTING_PROFILES}
     phase_order = {"read": 0, "propose": 1, "generate": 2, "apply": 3}
@@ -717,6 +804,7 @@ def tool_exposure_fingerprints(
     tool_specs: Sequence[ToolSpec] | None,
     selected_tool_names: Sequence[str],
     cached_contract_fingerprint: str | None = None,
+    discovery_policy_version: str = DISCOVERY_POLICY_VERSION,
 ) -> tuple[str, str, int, int]:
     """Return declaration and execution-contract fingerprints for an exact subset."""
     selected = set(selected_tool_names)
@@ -751,9 +839,13 @@ def tool_exposure_fingerprints(
             for name in sorted(selected)
         ]
         contract_fp = hashlib.sha256(_canonical(contracts)).hexdigest()
+    # Fingerprints always bind the complete canonical schema and execution
+    # policy. V1 checkpoints also saved the size of that unprojected schema.
+    size = (projected_schema_bytes(declarations) if discovery_policy_version in PROJECTED_SCHEMA_POLICIES
+            else len(declaration_bytes))
     return (
         hashlib.sha256(declaration_bytes).hexdigest(),
         contract_fp,
-        len(declaration_bytes),
-        (len(declaration_bytes) + 3) // 4,
+        size,
+        (size + 3) // 4,
     )

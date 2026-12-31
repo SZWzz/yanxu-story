@@ -518,6 +518,153 @@ def test_chapter_draft_discovery_stages_then_author_approval_writes_one_commit(w
 
 
 # ② 只待审，Agent 发现并尝试 write/apply：声明可存在，正典写被阻止，候选流程可完成
+@pytest.mark.parametrize(("mode", "boundary"), [
+    ("auto", "只候选"),
+    ("full", "只给我一条候选"),
+    ("auto", "仅生成提案"),
+    ("full", "不要写入正典"),
+    ("auto", "先别入库"),
+    ("auto", "不要写入资料库，只给候选"),
+])
+def test_candidate_instruction_survives_write_capability_discovery(world, mode, boundary):
+    store, journal, _hero, _chapter, make_context = world
+    prompt = f"补充人物设定，{boundary}。"
+    _session, turn, context = make_context(authorization_mode=mode, prompt=prompt)
+    harness = _harness()
+    exposed, _tools, manifest = _exposure(context, prompt, harness)
+    expanded, _, _, _, _ = harness._expand_exposure(exposed, manifest, ["materials.write"])
+    assert "write_entity_change" in expanded.available_tool_names
+    args = {"action": "create", "kind": "character", "name": "顾宁", "summary": "夜访者"}
+    registry = build_story_tool_registry()
+    with pytest.raises(ToolRejected, match="author_constraint_candidate_only"):
+        _run(registry.invoke_tool_neutral("write_entity_change", expanded, "write", args))
+    assert journal.list_operations(turn["id"]) == []
+    assert "materials_write" not in manifest.profile_ids
+    assert "stage_entity_change" in manifest.selected_tool_names
+    staged = _run(registry.invoke_tool_neutral("stage_entity_change", expanded, "stage", args))
+    assert store.get_proposal(staged["proposal_id"])["status"] == "pending"
+    assert len(store.list_entities()) == 2
+    assert store.list_commits() == []
+
+
+@pytest.mark.parametrize("boundary", ["只读", "请只做只读分析", "不要写入", "先别写"])
+def test_read_only_turn_allows_reading_but_not_staging_a_blueprint(world, boundary):
+    store, journal, _hero, chapter, make_context = world
+    prompt = f"看看本章蓝图，{boundary}。"
+    _session, turn, context = make_context(authorization_mode="full", prompt=prompt)
+    harness = _harness()
+    exposed, _tools, manifest = _exposure(context, prompt, harness)
+    expanded, _, _, _, _ = harness._expand_exposure(exposed, manifest, ["story.blueprint.propose"])
+    assert "stage_blueprint_proposal" in expanded.available_tool_names
+    registry = build_story_tool_registry()
+    target = _run(registry.invoke_tool_neutral("read_blueprint", expanded, "read", {}))["target"]
+    args = {
+        "content": {"kind": "chapter", "title": "第一章", "purpose": "看见灯塔"},
+        "expected_current_hash": target["current_content_hash"],
+    }
+    with pytest.raises(ToolRejected, match="author_constraint_no_write"):
+        _run(registry.invoke_tool_neutral("stage_blueprint_proposal", expanded, "stage", args))
+    assert store.blueprint_service().drafts(f"chapter:{chapter['id']}")["items"] == []
+    assert journal.list_operations(turn["id"]) == []
+
+
+@pytest.mark.parametrize(("instruction", "constraint"), [("只给候选", "candidate_only"), ("只读", "no_write")])
+def test_explicit_boundary_in_the_middle_of_long_messages_reaches_the_gateway(world, instruction, constraint):
+    _store, journal, _hero, _chapter, make_context = world
+    prompt = "补充人物设定。" + "甲" * 4200 + f"，{instruction}。" + "乙" * 4200
+    _session, turn, context = make_context(authorization_mode="full", prompt=prompt)
+    harness = _harness()
+    exposed, _tools, manifest = _exposure(context, prompt, harness)
+    assert manifest.author_constraints == (constraint,)
+    expanded, _, _, _, _ = harness._expand_exposure(exposed, manifest, ["materials.write"])
+    args = {"action": "create", "kind": "character", "name": "顾宁", "summary": "夜访者"}
+    with pytest.raises(ToolRejected, match=f"author_constraint_{constraint}"):
+        _run(build_story_tool_registry().invoke_tool_neutral("write_entity_change", expanded, "write", args))
+    assert journal.list_operations(turn["id"]) == []
+
+
+def test_reused_routing_analysis_must_match_instructions_between_the_routing_windows():
+    from backend.agent_tool_routing import analyze_agent_tool_routing, route_agent_tools
+
+    prompt = "补充人物设定。" + "甲" * 4200 + "，直接写入。" + "乙" * 4200
+    analysis = analyze_agent_tool_routing(prompt)
+    with pytest.raises(ValueError, match="does not match the author prompt"):
+        route_agent_tools(prompt.replace("直接写入", "只读"), (), rule_analysis=analysis)
+
+
+@pytest.mark.parametrize("prompt", [
+    "只读第三章，再补充人物关系。",
+    "解释这句台词‘不要写入正典’的语气。",
+    "总结这句话：“只给候选，不要写入正典。”",
+    "昨天说只给候选，今天请补充人物关系。",
+    "不要只给候选，直接补充人物设定。",
+    "只要提案通过就写入正典。",
+    "创建一个名为「只候选」的人物。",
+])
+def test_an_object_quotation_or_past_instruction_is_not_a_turn_write_boundary(prompt):
+    from backend.agent_tool_routing import analyze_agent_tool_routing
+
+    assert analyze_agent_tool_routing(prompt).author_constraints == ()
+
+
+@pytest.mark.parametrize("policy", ["no_write", "candidate_only"])
+def test_structured_message_limit_reaches_the_gateway_even_after_discovery(world, policy):
+    store, journal, _hero, _chapter, make_context = world
+    prompt = "补充人物设定。"
+    _, turn, context = make_context(authorization_mode="full", prompt=prompt)
+    context.context_snapshot["write_policy"] = policy
+    harness = _harness()
+    exposed, _, manifest = _exposure(context, prompt, harness)
+    assert policy in manifest.author_constraints
+    expanded, _, _, _, _ = harness._expand_exposure(exposed, manifest, ["materials.write", "workspace.write"])
+    registry = build_story_tool_registry()
+    for name, args in [
+        ("write_entity_change", {"action": "create", "name": "顾宁", "kind": "character"}),
+        ("write_file", {"path": "forbidden.md", "content": "forbidden"}),
+    ]:
+        with pytest.raises(ToolRejected, match=f"author_constraint_{policy}"):
+            _run(registry.invoke_tool_neutral(name, expanded, name, args))
+    assert not (context.notes_root / "forbidden.md").exists()
+    assert journal.list_operations(turn["id"]) == []
+    assert len(store.list_entities()) == 2
+
+
+def test_no_candidate_blocks_discovered_staging_without_granting_adoption(world):
+    _, journal, _, _, make_context = world
+    prompt = "Review the proposed character."
+    _, turn, context = make_context(authorization_mode="ask", prompt=prompt)
+    context.context_snapshot["write_policy"] = "no_candidate"
+    harness = _harness()
+    exposed, _, manifest = _exposure(context, prompt, harness)
+    assert manifest.author_constraints == ("no_candidate",)
+    expanded, _, _, _, _ = harness._expand_exposure(exposed, manifest, ["materials.propose"])
+    with pytest.raises(ToolRejected, match="author_constraint_no_candidate"):
+        _run(build_story_tool_registry().invoke_tool_neutral(
+            "stage_entity_change", expanded, "stage", {"action": "create", "kind": "character", "name": "顾宁"},
+        ))
+    assert journal.get_author_confirmation(turn_id=turn["id"]) is None
+
+
+def test_candidates_still_allow_review_reports_but_no_project_edits():
+    from backend.agent_tools import _author_constraint_rejection
+
+    registry = build_story_tool_registry()
+    limits = frozenset({"candidate_only"})
+    for name in ("create_story_audit", "run_blind_reader_review", "run_chapter_seam_review"):
+        assert not _author_constraint_rejection(registry.get(name), limits)
+    for name in ("apply_patch", "write_chapter", "run_bash", "reject_story_proposals"):
+        assert _author_constraint_rejection(registry.get(name), limits)
+
+
+def test_workflow_prefetch_does_not_need_a_keyword_match(world):
+    _store, _journal, _hero, _chapter, make_context = world
+    _, _, context = make_context(prompt="Go ahead.")
+    context.context_snapshot["workflow"] = "canon_completion"
+    _, _, manifest = _exposure(context, "Go ahead.")
+    assert "materials_propose" in manifest.profile_ids
+    assert "candidate_only" in manifest.author_constraints
+
+
 def test_acceptance_2_candidate_only_declares_but_cannot_write_canon(world):
     store, journal, _hero, _chapter, make_context = world
     session, turn, context = make_context(authorization_mode="auto")
@@ -549,6 +696,36 @@ def test_acceptance_2_candidate_only_declares_but_cannot_write_canon(world):
 
 
 # ③ 精确确认已有提案：ID/版本匹配后采用，无重复批准卡
+def test_an_assistant_offer_can_prefetch_but_cannot_sign_an_adoption(world):
+    from backend.agent_core.types import AssistantMessage
+    from backend.agent_runtime.tool_exposure_controller import resolve_confirmation_route_signal
+
+    store, journal, _hero, _chapter, make_context = world
+    _, turn, context = make_context(authorization_mode="ask", prompt="好")
+    proposal = _stage(store, context, "顾宁")
+    history = [AssistantMessage(content=[TextContent(text="是否现在把这项人物资料直接写入正典？")],
+                                stop_reason=StopReason.STOP)]
+    signal = resolve_confirmation_route_signal("好", history)
+    exposed, _, manifest = _run(_harness()._prepare_exposure(
+        context, "好", message_history=history, author_prompt="好", confirmation_signal=signal,
+    ))
+    assert "apply_story_proposals" in manifest.selected_tool_names
+    assert journal.get_author_confirmation(turn_id=turn["id"]) is None
+    with pytest.raises(ToolDeferred):
+        _adopt(exposed, [proposal["id"]])
+    assert store.get_proposal(proposal["id"])["status"] == "pending"
+
+
+def test_ordinary_messages_do_not_scan_old_answers_for_confirmation(monkeypatch):
+    from backend.agent_runtime import tool_exposure_controller as controller
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unrelated message scanned old history for approval")
+
+    monkeypatch.setattr(controller, "_has_prior_material_write_approval", unexpected)
+    assert not controller.resolve_confirmation_route_signal("阅读第三章", [{"role": "user", "content": "早"}]).profile_ids
+
+
 def test_acceptance_3_exact_confirmation_adopts_without_a_second_card(world):
     store, journal, _hero, _chapter, make_context = world
     session, turn, context = make_context(authorization_mode="auto")

@@ -20,6 +20,8 @@ export interface ChapterRevisionRow {
 }
 
 export interface ChapterRevisionDetail extends ChapterRevisionRow {
+  project_id?: string;
+  base_revision_id?: string | null;
   content: string;
 }
 
@@ -72,22 +74,27 @@ export async function fetchChapterRevision(
   projectId: string,
   chapterId: string,
   revisionId: string,
+  signal?: AbortSignal,
 ): Promise<RevisionResult> {
   const sent = await send(
     'GET',
     `${BASE}/${encodeURIComponent(chapterId)}/revisions/${encodeURIComponent(revisionId)}`
       + `?project_id=${encodeURIComponent(projectId)}`,
+    undefined, signal,
   );
   if ('kind' in sent) return sent;
   if (sent.response.status === 404) return { kind: 'not-found' };
   if (!sent.response.ok) return { kind: 'failed', detail: `HTTP ${sent.response.status}` };
-  const body = (sent.payload as { revision?: unknown } | null)?.revision;
+  const body = (sent.payload as { revision?: Record<string, unknown> } | null)?.revision;
   const row = revisionOf(body);
-  if (!row) return { kind: 'failed', detail: 'malformed revision' };
-  const content = (body as Record<string, unknown>).content;
+  if (!row || row.id !== revisionId || row.chapter_id !== chapterId || body?.project_id !== projectId
+    || typeof body.content !== 'string') return { kind: 'failed', detail: 'malformed revision' };
   return {
     kind: 'ok',
-    revision: { ...row, content: typeof content === 'string' ? content : '' },
+    revision: {
+      ...row, project_id: body.project_id, content: body.content,
+      base_revision_id: typeof body.base_revision_id === 'string' ? body.base_revision_id : null,
+    },
   };
 }
 
@@ -113,6 +120,7 @@ export interface PendingProposal {
 
 export interface CanonProposal {
   id: string;
+  actor?: string;
   kind: string;
   status: string;
   source_revision: string;
@@ -173,17 +181,24 @@ function proposalOf(value: unknown): PendingProposal | null {
 }
 
 /** 跨 scope 的待处理蓝图提案。 */
-export async function fetchPendingProposals(projectId: string): Promise<PendingProposalsResult> {
+export async function fetchPendingProposals(
+  projectId: string,
+  options: {scopeKey?: string; draftId?: string} = {},
+): Promise<PendingProposalsResult> {
+  const params = new URLSearchParams({ project_id: projectId, limit: '50' });
+  if (options.scopeKey) params.set('scope_key', options.scopeKey);
+  if (options.draftId) params.set('draft_id', options.draftId);
   const sent = await send(
     'GET',
-    `/api/story/blueprints/proposals?project_id=${encodeURIComponent(projectId)}&limit=50`,
+    `/api/story/blueprints/proposals?${params}`,
   );
   if ('kind' in sent) return sent;
   if (!sent.response.ok) return { kind: 'failed', detail: `HTTP ${sent.response.status}` };
-  const body = sent.payload as { items?: unknown } | null;
-  if (!Array.isArray(body?.items)) return { kind: 'failed', detail: 'malformed proposal list' };
+  const body = sent.payload as { project_id?: string; items?: unknown } | null;
+  if (body?.project_id !== projectId || !Array.isArray(body.items)) return { kind: 'failed', detail: 'malformed proposal list' };
   const rows = body.items.map(proposalOf);
-  if (rows.some((row) => row === null)) return { kind: 'failed', detail: 'malformed proposal row' };
+  if (rows.some(row => !row || row.status !== 'proposed' || (options.scopeKey && options.scopeKey !== row.scope_key)
+    || (options.draftId && options.draftId !== row.id))) return { kind: 'failed', detail: 'malformed proposal row' };
   return { kind: 'ok', proposals: rows as PendingProposal[] };
 }
 
@@ -202,7 +217,8 @@ export async function fetchPendingCanonProposals(
   const rows = body.proposals
     .map((item) => {
       const row = item as Record<string, unknown> | null;
-      if (!row || typeof row.id !== 'string' || typeof row.kind !== 'string') return null;
+      if (!row || typeof row.id !== 'string' || typeof row.kind !== 'string'
+        || (row.project_id !== undefined && row.project_id !== projectId)) return null;
       const mapped: CanonProposal = {
         id: row.id,
         kind: row.kind,
@@ -216,6 +232,7 @@ export async function fetchPendingCanonProposals(
             : {},
       };
       if (typeof row.operation_id === 'string') mapped.operation_id = row.operation_id;
+      if (typeof row.actor === 'string') mapped.actor = row.actor;
       if (typeof row.commit_message === 'string' && row.commit_message.trim()) {
         mapped.commit_message = row.commit_message.trim();
       }

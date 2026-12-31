@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "95c03e63298f684ebe0c9a533853375806a477f6380406ec8f81dad9d1509f97",
+  "category": "story-review",
+  "category_description": "连贯性、事实一致性、逻辑、校对与文稿质量审阅",
+  "when_to_use": [
+    "跨章查证时间、归属或知情"
+  ],
+  "avoid_when": [
+    "仅寻找创意或不同写法"
+  ]
+}

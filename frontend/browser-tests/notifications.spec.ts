@@ -53,13 +53,13 @@ test('通知收件箱：真实提案生成未读、已读持久化、全部已�
   expect(dialogBox?.x).toBe(0);
   expect(dialogBox?.width).toBeLessThanOrEqual(440);
   await expect(dialog.getByText('2 条未读')).toBeVisible();
-  await expect(dialog.getByText('正典提案等待审阅')).toHaveCount(2);
-  await expect(dialog.getByText('有一份「fact」提案等待你确认。')).toBeVisible();
-  await expect(dialog.getByText('有一份「relationship」提案等待你确认。')).toBeVisible();
+  await expect(dialog.getByText('设定提案等待审阅')).toHaveCount(2);
+  await expect(dialog.getByText('查看「故事事实」提案，再决定是否采用。')).toBeVisible();
+  await expect(dialog.getByText('查看「关系设定」提案，再决定是否采用。')).toBeVisible();
 
   // Opening a notification marks it read and routes to the existing version
   // workspace's proposals tab; it does not create a second notification page.
-  await dialog.getByRole('button', { name: /有一份「fact」提案等待你确认/ }).click();
+  await dialog.getByRole('button', { name: /查看「故事事实」提案/ }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByTestId('version-workspace')).toBeVisible();
   await expect(page.getByTestId('version-tab-proposals')).toHaveAttribute('aria-selected', 'true');
@@ -72,7 +72,7 @@ test('通知收件箱：真实提案生成未读、已读持久化、全部已�
   await bellAfterReload.click();
   const reopened = page.getByRole('dialog', { name: '通知' });
   await expect(reopened.getByText('1 条未读')).toBeVisible();
-  await expect(reopened.getByText('正典提案等待审阅')).toHaveCount(2);
+  await expect(reopened.getByText('设定提案等待审阅')).toHaveCount(2);
 
   await reopened.getByRole('button', { name: '全部标为已读' }).click();
   await expect(reopened.getByText('0 条未读')).toBeVisible();

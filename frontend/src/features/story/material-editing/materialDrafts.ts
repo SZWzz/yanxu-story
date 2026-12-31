@@ -48,7 +48,7 @@ function memoryMap(): Map<string, string> {
 function activateFallback(error: unknown): void {
   memoryMap();
   if (fallbackDetail === null) {
-    fallbackDetail = error instanceof Error ? error.message : 'localStorage 不可用，草稿只保留在本次会话里。';
+    fallbackDetail = error instanceof Error ? error.message : '浏览器无法在本机保存草稿，请在离开前保存修改。';
   }
 }
 

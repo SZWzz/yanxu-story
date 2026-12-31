@@ -11,6 +11,7 @@ import json
 import sqlite3
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
+from .story_plot_schema import PLOT_TABLES
 from .story_state_base import (
     CHAPTER_STATUSES,
     COGNITION_BEARING_RECORD_TYPES,
@@ -36,6 +37,7 @@ from .story_state_base import (
     STORY_QUERY_MAX_CHARS,
     THREAD_STATUSES,
     VISIBILITY_CARRIER_TABLES,
+    StoryProjectNotFound,
     StoryRevisionError,
     StoryStateError,
     _json_value,
@@ -105,7 +107,7 @@ def get_project(store: Any, *, create_if_missing: bool=True) -> dict[str, Any]:
                 "SELECT * FROM projects WHERE id = ?", (store.project_id,)
             ).fetchone()
             if row is None:
-                raise StoryStateError(f"project not found: {store.project_id}")
+                raise StoryProjectNotFound(f"project not found: {store.project_id}")
         project = dict(row)
         project["publication"] = _normalize_publication(project.pop("publication_json", "{}"))
         project["drafting_cadence_mode"] = _normalize_drafting_cadence_mode(
@@ -272,6 +274,7 @@ def delete_project(store: Any, project_id: str | None=None) -> dict[str, Any]:
             raise StoryStateError("default project cannot be deleted")
 
         deletion_priority = (
+            *PLOT_TABLES,
             "story_creation_guide_operations",
             "story_creation_guides",
             # 蓝图四表（B05）：草稿/版本/操作先于 heads 删，逐表计数才说实话。

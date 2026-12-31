@@ -16,9 +16,7 @@ import json
 from pathlib import Path, PurePosixPath
 import random
 import re
-import io
 import uuid
-import zipfile
 from typing import Any, Iterable, Mapping
 
 from .ai import get_model_settings_snapshot, story_task_output_protocol
@@ -31,6 +29,7 @@ from .delivery_paths import (
 from .document_service import DocumentService
 from .execution_admission import execution_admission_lock
 from .story_jobs import DurableJobService, JobError
+from .story_delivery_renderers import render_docx, render_epub
 from .story_documents import content_fingerprint
 from .story_knowledge import story_record_document_path, sync_story_record
 from .story_review import CHAPTER_GOAL_REPORT_BYTES, ReviewError, ReviewService
@@ -113,6 +112,43 @@ def _parse(value: str | None, default: Any) -> Any:
         return json.loads(value)
     except (TypeError, json.JSONDecodeError):
         return default
+
+
+def _finding_scope(audit, row):
+    """Use both the report and the finding. Seam and blind reviews span chapters."""
+    owner = audit.get("chapter_id")
+    ids = {owner} if owner else set()
+    report = audit.get("report")
+    manual = report.get("manual_report", {}) if isinstance(report, Mapping) and report else None
+    source = _parse(row["source_json"], None)
+    rule = row["rule_id"]
+    seam = rule.startswith("seam.")
+    blind = rule.startswith("reader.")
+    has_window = False
+    for data in (manual, source):
+        if not isinstance(data, Mapping):
+            return "unknown", ids
+        scope = data.get("scope", "chapter")
+        kind = data.get("kind")
+        if (scope in ("book", "project", "global", "all") or kind in ("book", "book_review", "global")
+                or rule.startswith(("book.", "global."))):
+            return "book", ids
+        if scope not in ("chapter", "chapters", "cross_chapter"):
+            return "unknown", ids
+        seam |= kind in ("seam_review", "seam_deterministic") or scope == "cross_chapter"
+        blind |= kind == "blind_reader"
+        for key, value in data.items():
+            if key == "chapter_id" or key.endswith("_chapter_id"):
+                value = [value]
+            elif key != "chapter_ids" and not key.endswith("_chapter_ids"):
+                continue
+            if not isinstance(value, list) or not value or not all(isinstance(cid, str) and cid for cid in value):
+                return "unknown", ids
+            ids.update(value)
+            has_window |= key == "window_chapter_ids"
+    if not owner or (seam and len(ids) < 2) or (blind and not has_window):
+        return "unknown", ids
+    return "chapter", ids
 
 
 def _fingerprint(value: Any) -> str:
@@ -365,6 +401,8 @@ class NarrativeStore:
             return {"state": "stale", "reason": "chapter_content_unavailable"}
         if content_fingerprint(content) != expected_content_fingerprint:
             return {"state": "stale", "reason": "chapter_content_changed"}
+        if "plot_artifact" in run_input and not self._plot_source_current(run_input, chapter_id):
+            return {"state": "stale", "reason": "plot_source_changed"}
         return self._run_context_freshness(run_id, current_fingerprints, run_row)
 
     @staticmethod
@@ -736,6 +774,27 @@ class NarrativeStore:
             raise NarrativeError("selected card is invalid", code="narrative_card_invalid")
         return card_set, card
 
+    def _provider_settings_snapshot(self) -> dict[str, Any]:
+        """Freeze only the allowlisted settings for a durable narrative run."""
+        model_settings = get_model_settings_snapshot(self.store)
+        return {
+            "provider": str(model_settings.get("provider") or "offline"),
+            "base_url": str(model_settings.get("base_url") or ""),
+            "model": str(model_settings.get("model") or ""),
+            "reasoning_effort": str(model_settings.get("reasoning_effort") or "none"),
+            "timeout_seconds": float(model_settings.get("timeout_seconds") or 30.0),
+            "context_window": model_settings.get("context_window"),
+            "max_output_tokens": model_settings.get("max_output_tokens"),
+            "context_window_source": str(model_settings.get("context_window_source") or ""),
+            "context_limits_persisted": bool(model_settings.get("context_limits_persisted")),
+            "settings_updated_at": str(model_settings.get("settings_updated_at") or ""),
+            "secret_source": str(model_settings.get("secret_storage") or "none"),
+            "secret_version": int(model_settings.get("secret_version") or 0),
+            "secret_fingerprint": str(model_settings.get("secret_fingerprint") or ""),
+            "durable_context_window": model_settings.get("durable_context_window"),
+            "durable_max_output_tokens": model_settings.get("durable_max_output_tokens"),
+        }
+
     def create_run(
         self,
         *,
@@ -796,24 +855,7 @@ class NarrativeStore:
                         )
                     return self.get_run(str(previous["id"]))
         output_protocol = story_task_output_protocol(kind)
-        model_settings = get_model_settings_snapshot(self.store)
-        provider_settings_snapshot = {
-            "provider": str(model_settings.get("provider") or "offline"),
-            "base_url": str(model_settings.get("base_url") or ""),
-            "model": str(model_settings.get("model") or ""),
-            "reasoning_effort": str(model_settings.get("reasoning_effort") or "none"),
-            "timeout_seconds": float(model_settings.get("timeout_seconds") or 30.0),
-            "context_window": model_settings.get("context_window"),
-            "max_output_tokens": model_settings.get("max_output_tokens"),
-            "context_window_source": str(model_settings.get("context_window_source") or ""),
-            "context_limits_persisted": bool(model_settings.get("context_limits_persisted")),
-            "settings_updated_at": str(model_settings.get("settings_updated_at") or ""),
-            "secret_source": str(model_settings.get("secret_storage") or "none"),
-            "secret_version": int(model_settings.get("secret_version") or 0),
-            "secret_fingerprint": str(model_settings.get("secret_fingerprint") or ""),
-            "durable_context_window": model_settings.get("durable_context_window"),
-            "durable_max_output_tokens": model_settings.get("durable_max_output_tokens"),
-        }
+        provider_settings_snapshot = self._provider_settings_snapshot()
         normalized_chapter_id = str(chapter_id or "")
         chapter = self._chapter(normalized_chapter_id) if normalized_chapter_id else None
         if kind != "setting" and chapter is None:
@@ -1352,6 +1394,25 @@ class NarrativeStore:
             "error_code": str(error.get("code") or "") or None,
         }
 
+    def _existing_review_revision_id(
+        self, connection: Any, idempotency_key: str, request_fingerprint: str
+    ) -> str | None:
+        """Use the caller's connection for both the early replay and the locked recheck."""
+        previous = connection.execute(
+            "SELECT id, input_json FROM narrative_runs WHERE project_id = ? AND idempotency_key = ?",
+            (self.store.project_id, idempotency_key),
+        ).fetchone()
+        if previous is None:
+            return None
+        previous_input = _parse(previous["input_json"], {})
+        snapshot = previous_input.get("chapter_review_snapshot") if isinstance(previous_input, Mapping) else None
+        if not isinstance(snapshot, Mapping) or str(snapshot.get("request_fingerprint") or "") != request_fingerprint:
+            raise NarrativeError(
+                "idempotency key was already used with different review choices",
+                code="narrative_idempotency_conflict",
+            )
+        return str(previous["id"])
+
     def confirm_chapter_review_revision(
         self,
         review_run_id: str,
@@ -1416,39 +1477,17 @@ class NarrativeStore:
             pass
 
         with self.store._connect() as connection:
-            previous = connection.execute(
-                "SELECT id, input_json FROM narrative_runs WHERE project_id = ? AND idempotency_key = ?",
-                (self.store.project_id, stable_idempotency),
-            ).fetchone()
-        if previous is not None:
-            previous_input = _parse(previous["input_json"], {})
-            previous_snapshot = previous_input.get("chapter_review_snapshot") if isinstance(previous_input, Mapping) else None
-            if not isinstance(previous_snapshot, Mapping) or str(previous_snapshot.get("request_fingerprint") or "") != request_fingerprint:
-                raise NarrativeError(
-                    "idempotency key was already used with different review choices",
-                    code="narrative_idempotency_conflict",
-                )
-            return self.get_run(str(previous["id"]))
+            previous_id = self._existing_review_revision_id(connection, stable_idempotency, request_fingerprint)
+        if previous_id is not None:
+            return self.get_run(previous_id)
 
         # Bring a completed durable review job into the narrative projection before
         # validation. The write transaction below repeats all mutable checks.
         self.get_run(review_run_id)
 
         with execution_admission_lock(self.store.state_dir), self.store.transaction(immediate=True) as connection:
-            previous = connection.execute(
-                "SELECT id, input_json FROM narrative_runs WHERE project_id = ? AND idempotency_key = ?",
-                (self.store.project_id, stable_idempotency),
-            ).fetchone()
-            if previous is not None:
-                previous_input = _parse(previous["input_json"], {})
-                previous_snapshot = previous_input.get("chapter_review_snapshot") if isinstance(previous_input, Mapping) else None
-                if not isinstance(previous_snapshot, Mapping) or str(previous_snapshot.get("request_fingerprint") or "") != request_fingerprint:
-                    raise NarrativeError(
-                        "idempotency key was already used with different review choices",
-                        code="narrative_idempotency_conflict",
-                    )
-                run_id = str(previous["id"])
-            else:
+            run_id = self._existing_review_revision_id(connection, stable_idempotency, request_fingerprint)
+            if run_id is None:
                 report_row = connection.execute(
                     "SELECT * FROM narrative_runs WHERE id = ? AND project_id = ? AND kind = 'review'",
                     (review_run_id, self.store.project_id),
@@ -1533,24 +1572,7 @@ class NarrativeStore:
                 manifest = dict(report_context) if isinstance(report_context, Mapping) else {}
                 chapter_contract = review_input.get("chapter_contract")
                 chapter_contract = dict(chapter_contract) if isinstance(chapter_contract, Mapping) else {}
-                model_settings = get_model_settings_snapshot(self.store)
-                provider_settings_snapshot = {
-                    "provider": str(model_settings.get("provider") or "offline"),
-                    "base_url": str(model_settings.get("base_url") or ""),
-                    "model": str(model_settings.get("model") or ""),
-                    "reasoning_effort": str(model_settings.get("reasoning_effort") or "none"),
-                    "timeout_seconds": float(model_settings.get("timeout_seconds") or 30.0),
-                    "context_window": model_settings.get("context_window"),
-                    "max_output_tokens": model_settings.get("max_output_tokens"),
-                    "context_window_source": str(model_settings.get("context_window_source") or ""),
-                    "context_limits_persisted": bool(model_settings.get("context_limits_persisted")),
-                    "settings_updated_at": str(model_settings.get("settings_updated_at") or ""),
-                    "secret_source": str(model_settings.get("secret_storage") or "none"),
-                    "secret_version": int(model_settings.get("secret_version") or 0),
-                    "secret_fingerprint": str(model_settings.get("secret_fingerprint") or ""),
-                    "durable_context_window": model_settings.get("durable_context_window"),
-                    "durable_max_output_tokens": model_settings.get("durable_max_output_tokens"),
-                }
+                provider_settings_snapshot = self._provider_settings_snapshot()
                 snapshot = {
                     "version": 1,
                     "report_run_id": review_run_id,
@@ -1590,6 +1612,17 @@ class NarrativeStore:
                     "provider_settings_snapshot": provider_settings_snapshot,
                     "chapter_review_snapshot": snapshot,
                 }
+                if reviewed_source["source_kind"] == "candidate_review":
+                    original = self.get_candidate(reviewed_source["source_id"])
+                    owner = self.get_run(original["narrative_run_id"], sync_job=False)["input"]
+                    if "plot_artifact" in owner:
+                        if original["status"] != "staged" or original["freshness"]["state"] != "fresh":
+                            raise NarrativeError("剧情图成果已过期，请重新送审。", code="context_preview_stale")
+                        # Carry the approval through subsequent revisions. Only the reviewed
+                        # candidate body goes to the writer, never the discarded plot branches.
+                        input_data["plot_artifact"] = owner["plot_artifact"]
+                        if origin := owner.get("plot_origin_source") or owner.get("workflow_source"):
+                            input_data["plot_origin_source"] = origin
                 prompt_snapshot = {
                     key: snapshot[key]
                     for key in (
@@ -2213,6 +2246,102 @@ class NarrativeStore:
             "document_sync": document_sync,
         }
 
+    def _plot_source_current(self, source: Mapping[str, Any], chapter_id: str) -> bool:
+        from .agent_store import AgentStore
+        from .story_plot import PlotService
+        from .story_workflow_sources import assert_workflow_source_current
+
+        binding = source.get("plot_artifact")
+        if not isinstance(binding, Mapping) or not self.store.agent_db_path.is_file():
+            return False
+        try:
+            graph = PlotService(self.store, self.notes_root).check_confirmation(
+                binding["plot_graph_id"], binding["plot_confirmation_id"], binding["session_id"]
+            )
+            if origin := source.get("plot_origin_source") or source.get("workflow_source"):
+                assert_workflow_source_current(self.store, self.notes_root, origin)
+            artifact = AgentStore(self.store).get_artifact(binding["artifact_id"], session_id=binding["session_id"])
+            return bool(
+                graph["status"] == "draft_ready"
+                and graph["chapter_id"] == chapter_id
+                and graph["selected_route_id"] == binding["plot_route_id"]
+                and graph["revision"] == binding["plot_revision"]
+                and graph["turn_id"] == binding["turn_id"]
+                and graph["artifact_id"] == binding["artifact_id"]
+                and artifact
+                and artifact["status"] == "staged"
+                and not artifact["incomplete"]
+                and artifact["target_chapter_id"] == chapter_id
+                and artifact["artifact_version"] == binding["artifact_version"]
+                and artifact["content_sha256"] == binding["content_sha256"] == content_fingerprint(artifact["content"])
+            )
+        except (StoryStateError, WorkflowSourceError, KeyError, ValueError):
+            return False
+
+    def import_plot_draft(
+        self,
+        chapter_id: str,
+        *,
+        provenance: Mapping[str, Any],
+        workflow_source: Mapping[str, Any] | None,
+        content: str,
+        title: str,
+    ) -> dict[str, Any]:
+        """Preserve a real Agent delivery in the existing candidate ledger. No job is created."""
+        key = f"plot-import:{provenance['artifact_id']}:{provenance['artifact_version']}"
+        with self.store.transaction(immediate=True) as db:
+            chapter = self._chapter(chapter_id)
+            inputs = {
+                "chapter_id": chapter_id,
+                "chapter_revision_id": chapter["current_revision_id"],
+                "chapter_title": chapter["title"],
+                "chapter_contract": chapter.get("contract") or {},
+                "plot_artifact": dict(provenance),
+            }
+            if workflow_source:
+                inputs["workflow_source"] = dict(workflow_source)
+            if not self._plot_source_current(inputs, chapter_id):
+                raise NarrativeError("原剧情图或成果已变化，请重新核对。", code="stale_result")
+            existing = db.execute(
+                """SELECT r.kind, r.input_fingerprint, d.id FROM narrative_runs r
+                LEFT JOIN draft_candidates d ON r.id = d.narrative_run_id AND r.project_id = d.project_id
+                WHERE r.project_id = ? AND r.idempotency_key = ?""",
+                (self.store.project_id, key),
+            ).fetchone()
+            if existing:
+                if (
+                    existing["kind"] != "artifact_draft"
+                    or existing["input_fingerprint"] != _fingerprint(inputs)
+                    or not existing["id"]
+                ):
+                    raise NarrativeError("该成果转存记录冲突。", code="stale_result")
+                # The candidate may already contain edits by its author. Never replace them on retry.
+                return self.get_candidate(existing["id"])
+            run_id = f"narrative_{uuid.uuid4().hex}"
+            now = _now()
+            db.execute(
+                """INSERT INTO narrative_runs
+                (id, project_id, chapter_id, kind, idempotency_key, input_json, result_json,
+                 input_fingerprint, context_fingerprint, status, created_at, updated_at)
+                VALUES (?, ?, ?, 'artifact_draft', ?, ?, ?, ?, ?, 'imported', ?, ?)""",
+                (
+                    run_id,
+                    self.store.project_id,
+                    chapter_id,
+                    key,
+                    _json(inputs),
+                    _json({"title": "剧情图成果转存", "output": content}),
+                    _fingerprint(inputs),
+                    _fingerprint(provenance),
+                    now,
+                    now,
+                ),
+            )
+            candidate = self.stage_draft_candidate(run_id, title=title, content=content)
+            if candidate["freshness"]["state"] != "fresh":
+                raise NarrativeError("转存依据已变化。", code="stale_result")
+            return candidate
+
     def stage_draft_candidate(
         self,
         run_id: str,
@@ -2222,7 +2351,10 @@ class NarrativeStore:
         risks: Iterable[Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         run = self.get_run(run_id)
-        if run["kind"] != "draft":
+        if run["kind"] == "artifact_draft":
+            if run["status"] != "imported" or (run.get("result") or {}).get("output") != content:
+                raise NarrativeError("候选内容与已转存的剧情图成果不一致。", code="stale_result")
+        elif run["kind"] != "draft":
             raise NarrativeError("only a draft run can create a draft candidate")
         if run["status"] in {"failed", "canceled", "outcome_unknown", "stale"}:
             raise NarrativeError("cannot stage a candidate from an unsuccessful run")
@@ -2499,6 +2631,8 @@ class NarrativeStore:
                 )
 
         def mark_candidate_applied(updated_chapter: Mapping[str, Any]) -> None:
+            from .story_continuity_service import ChapterSettlementService
+
             with self.store._connect() as connection:
                 self._mark_candidate_applied(
                     connection,
@@ -2507,6 +2641,19 @@ class NarrativeStore:
                     str(author_message or "").strip(),
                     str(candidate.get("content") or ""),
                 )
+                binding = self.get_run(candidate["narrative_run_id"], sync_job=False)["input"].get("plot_artifact")
+                if binding:
+                    from .story_plot import PlotService
+
+                    PlotService(self.store, self.notes_root).transition(
+                        binding["plot_graph_id"], binding["plot_confirmation_id"], "applied",
+                        artifact_id=binding["artifact_id"], turn_id=binding["turn_id"],
+                    )
+                ChapterSettlementService(self.store).record_prose_application({
+                    "chapter_id": candidate["chapter_id"],
+                    "chapter_revision_id": updated_chapter["current_revision_id"],
+                    "content_fingerprint": updated_chapter["content_hash"],
+                })
 
         try:
             updated = adapter.update(
@@ -2611,11 +2758,11 @@ class NarrativeStore:
     def _delivery_workflow_issues(self) -> list[dict[str, Any]]:
         issues: list[dict[str, Any]] = []
         blocking_rows: list[Any] = []
-        staged_candidate_ids: list[str] = []
+        staged_candidates: list[Any] = []
         with self.store._connect() as connection:
             if self.store._table_exists(connection, "story_findings"):
                 finding_query = """
-                    SELECT f.id, f.audit_id, f.message, f.severity
+                    SELECT f.id, f.audit_id, f.message, f.rule_id, f.source_json
                     FROM story_findings f
                     LEFT JOIN story_audits a ON a.id = f.audit_id AND a.project_id = f.project_id
                     WHERE f.project_id = ? AND f.status = 'active' AND f.severity = 'error'
@@ -2632,42 +2779,53 @@ class NarrativeStore:
                 blocking_rows = connection.execute(finding_query, (self.store.project_id,)).fetchall()
             if self.store._table_exists(connection, "narrative_runs"):
                 rows = connection.execute(
-                    "SELECT id, status FROM narrative_runs WHERE project_id = ? AND status IN ('outcome_unknown', 'stale')",
+                    "SELECT id, status, chapter_id FROM narrative_runs WHERE project_id = ? AND status IN ('outcome_unknown', 'stale')",
                     (self.store.project_id,),
                 ).fetchall()
                 for row in rows:
-                    issues.append({"code": "stale_result", "run_id": row["id"], "status": row["status"]})
+                    issues.append({"code": "stale_result", "run_id": row["id"], "status": row["status"],
+                                   "chapter_id": row["chapter_id"]})
             if self.store._table_exists(connection, "draft_candidates"):
-                rows = connection.execute(
-                    "SELECT id FROM draft_candidates WHERE project_id = ? AND status = 'staged'",
+                staged_candidates = connection.execute(
+                    """SELECT id, chapter_id, narrative_run_id, base_revision_id, status
+                       FROM draft_candidates WHERE project_id = ? AND status = 'staged'""",
                     (self.store.project_id,),
                 ).fetchall()
-                for row in rows:
-                    staged_candidate_ids.append(str(row["id"]))
         if blocking_rows:
             from .story_review import ReviewService
 
             review = ReviewService(self.store, notes_root=self.notes_root)
-            audit_freshness: dict[str, bool] = {}
+            audits = {}
             for row in blocking_rows:
                 audit_id = str(row["audit_id"] or "")
-                if audit_id not in audit_freshness:
-                    audit = review.get_audit(audit_id) if audit_id else None
-                    audit_freshness[audit_id] = bool(
-                        audit and audit.get("freshness", {}).get("state") == "fresh"
-                    )
-                if not audit_freshness[audit_id]:
+                if audit_id not in audits:
+                    audits[audit_id] = review.get_audit(audit_id) or {}
+                audit = audits[audit_id]
+                freshness = audit.get("freshness", {})
+                if freshness.get("reason") in ("chapter_revision_changed", "source_material_changed"):
                     continue
-                issues.append({"code": "blocking_finding", "finding_id": row["id"], "message": row["message"]})
-        for candidate_id in staged_candidate_ids:
-            candidate = self.get_candidate(candidate_id)
-            freshness = candidate.get("freshness") or {"state": "unverifiable", "reason": "missing_freshness"}
+                scope, chapter_ids = _finding_scope(audit, row)
+                # Missing or outdated prose evidence does not make the recorded
+                # chapter IDs unknown. Keep blocking every affected chapter.
+                if freshness.get("state") != "fresh" and freshness.get("reason") not in (
+                    "seam_source_changed", "seam_source_unverified", "reader_window_changed", "reader_window_unverified",
+                ):
+                    scope = "unknown"
+                issues.append({
+                    "code": "blocking_finding", "finding_id": row["id"], "message": row["message"],
+                    "audit_id": audit_id if audit else None, "chapter_id": audit.get("chapter_id"),
+                    "scope": scope,
+                    "chapter_ids": sorted(chapter_ids),
+                })
+        # A preflight must not reconcile a run's unknown outcome while reading a draft.
+        for candidate in staged_candidates:
+            freshness = self._candidate_freshness(dict(candidate))
             if freshness.get("state") != "fresh":
                 issues.append(
                     {
                         "code": "stale_result",
-                        "candidate_id": candidate_id,
-                        "chapter_id": candidate.get("chapter_id"),
+                        "candidate_id": candidate["id"],
+                        "chapter_id": candidate["chapter_id"],
                         "freshness": freshness,
                     }
                 )
@@ -2684,13 +2842,31 @@ class NarrativeStore:
         if format not in DELIVERY_FORMATS:
             raise NarrativeError(f"unsupported delivery format: {format}")
         chapters = self._delivery_chapters(chapter_ids)
-        issues: list[dict[str, Any]] = self._delivery_workflow_issues()
+        issues: list[dict[str, Any]] = []
         pending_proposals = self.store.list_proposals(status="pending")
         warnings: list[dict[str, Any]] = (
             [{"code": "pending_proposals", "count": len(pending_proposals)}]
             if pending_proposals
             else []
         )
+        workflow = self._delivery_workflow_issues()
+        if workflow:
+            selected = {chapter["id"] for chapter in chapters}
+            titles = {chapter["id"]: chapter["title"] for chapter in self._ordered_delivery_chapters()}
+            for issue in workflow:
+                owner = issue.get("chapter_id")
+                affected = set(issue.get("chapter_ids", [owner]))
+                if owner in titles:
+                    issue["chapter_title"] = titles[owner]
+                else:
+                    issue.pop("chapter_id", None)
+                if owner not in titles or not affected.issubset(titles):
+                    issue["scope"] = "unknown"
+                    issue.pop("chapter_ids", None)
+                if issue.get("scope", "chapter") == "chapter" and selected.isdisjoint(affected):
+                    warnings.append({**issue, "outside_selection": True})
+                else:
+                    issues.append(issue)
         for chapter in chapters:
             if chapter["status"] != "completed":
                 issue = {"code": "chapter_not_completed", "chapter_id": chapter["id"], "status": chapter["status"]}
@@ -2762,288 +2938,9 @@ class NarrativeStore:
             return data, "webp", "image/webp"
         raise NarrativeError("封面图片仅支持有效的 PNG、JPEG 或 WebP 文件。", code="invalid_cover_format")
 
-    @staticmethod
-    def _render_epub(
-        title: str,
-        chapters: list[tuple[str, str]],
-        *,
-        author: str = "",
-        description: str = "",
-        language: str = "zh-CN",
-        cover: tuple[bytes, str, str] | None = None,
-    ) -> bytes:
-        """最小 EPUB 3（含出版元数据、CSS、导航与可选封面图）。
-
-        **`mimetype` 必须是第一个条目且不压缩** —— 这是 EPUB 规范的硬要求，
-        写错则所有阅读器拒收。所以它单独 `writestr` 且 `ZIP_STORED`。
-        """
-        from datetime import datetime, timezone
-
-        modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        lang = (language or "zh-CN").strip() or "zh-CN"
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr(
-                zipfile.ZipInfo("mimetype"),
-                "application/epub+zip",
-                compress_type=zipfile.ZIP_STORED,
-            )
-            archive.writestr(
-                "META-INF/container.xml",
-                '<?xml version="1.0" encoding="UTF-8"?>'
-                '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
-                '<rootfiles><rootfile full-path="OEBPS/content.opf" '
-                'media-type="application/oebps-package+xml"/></rootfiles></container>',
-            )
-            archive.writestr(
-                "OEBPS/style.css",
-                "body { font-family: serif; line-height: 1.8; margin: 1.2em; }\n"
-                "h1, h2 { text-align: center; margin: 1.4em 0 1em; }\n"
-                "p { text-indent: 2em; margin: 0.45em 0; }\n"
-                ".cover { text-align: center; margin: 0; padding: 0; }\n"
-                ".cover img { max-width: 100%; height: auto; }\n",
-            )
-            items: list[str] = [
-                '<item id="style" href="style.css" media-type="text/css"/>',
-            ]
-            spine: list[str] = []
-            nav_entries: list[str] = []
-
-            if cover is not None:
-                cover_bytes, cover_ext, cover_mime = cover
-                cover_name = f"cover.{cover_ext}"
-                archive.writestr(f"OEBPS/{cover_name}", cover_bytes)
-                archive.writestr(
-                    "OEBPS/cover.xhtml",
-                    '<?xml version="1.0" encoding="UTF-8"?>'
-                    f'<html xmlns="http://www.w3.org/1999/xhtml" lang="{html_escape(lang)}">'
-                    f'<head><title>{html_escape(title)}</title>'
-                    '<link rel="stylesheet" type="text/css" href="style.css"/></head>'
-                    f'<body class="cover"><img src="{cover_name}" alt="{html_escape(title)}"/></body></html>',
-                )
-                items.append(
-                    f'<item id="cover-image" href="{cover_name}" media-type="{cover_mime}" properties="cover-image"/>'
-                )
-                items.append(
-                    '<item id="cover-page" href="cover.xhtml" media-type="application/xhtml+xml"/>'
-                )
-                spine.append('<itemref idref="cover-page"/>')
-
-            for index, (chapter_title, content) in enumerate(chapters, start=1):
-                name = f"chapter-{index}.xhtml"
-                body = "".join(
-                    f"<p>{html_escape(paragraph)}</p>"
-                    for paragraph in content.split("\n")
-                    if paragraph.strip()
-                )
-                archive.writestr(
-                    f"OEBPS/{name}",
-                    '<?xml version="1.0" encoding="UTF-8"?>'
-                    f'<html xmlns="http://www.w3.org/1999/xhtml" lang="{html_escape(lang)}">'
-                    f"<head><title>{html_escape(chapter_title)}</title>"
-                    '<link rel="stylesheet" type="text/css" href="style.css"/></head>'
-                    f"<body><h2>{html_escape(chapter_title)}</h2>{body}</body></html>",
-                )
-                items.append(
-                    f'<item id="chapter{index}" href="{name}" media-type="application/xhtml+xml"/>'
-                )
-                spine.append(f'<itemref idref="chapter{index}"/>')
-                nav_entries.append(
-                    f'<li><a href="{name}">{html_escape(chapter_title)}</a></li>'
-                )
-            archive.writestr(
-                "OEBPS/nav.xhtml",
-                '<?xml version="1.0" encoding="UTF-8"?>'
-                '<html xmlns="http://www.w3.org/1999/xhtml" '
-                f'xmlns:epub="http://www.idpf.org/2007/ops" lang="{html_escape(lang)}">'
-                f"<head><title>{html_escape(title)}</title></head>"
-                '<body><nav epub:type="toc" id="toc">'
-                f"<h1>{html_escape(title)}</h1><ol>{''.join(nav_entries)}</ol>"
-                "</nav></body></html>",
-            )
-            items.append(
-                '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
-            )
-            meta_extras = ""
-            if author.strip():
-                meta_extras += f"<dc:creator>{html_escape(author.strip())}</dc:creator>"
-            if description.strip():
-                meta_extras += f"<dc:description>{html_escape(description.strip())}</dc:description>"
-            archive.writestr(
-                "OEBPS/content.opf",
-                '<?xml version="1.0" encoding="UTF-8"?>'
-                '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">'
-                '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
-                f'<dc:identifier id="bookid">urn:uuid:{uuid.uuid4()}</dc:identifier>'
-                f"<dc:title>{html_escape(title)}</dc:title>"
-                f"<dc:language>{html_escape(lang)}</dc:language>"
-                f"{meta_extras}"
-                f'<meta property="dcterms:modified">{modified}</meta>'
-                "</metadata>"
-                f'<manifest>{"".join(items)}</manifest>'
-                f'<spine>{"".join(spine)}</spine></package>',
-            )
-        return buffer.getvalue()
-
-    @staticmethod
-    def _render_docx(
-        title: str,
-        chapters: list[tuple[str, str]],
-        *,
-        author: str = "",
-        description: str = "",
-        language: str = "zh-CN",
-        cover: tuple[bytes, str, str] | None = None,
-    ) -> bytes:
-        """最小 OOXML（含 core.xml、扉页、Heading1、分页与可选封面图）。"""
-        from datetime import datetime, timezone
-
-        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-        def paragraph(
-            text: str,
-            *,
-            bold: bool = False,
-            size: int = 24,
-            style: str = "",
-            page_break_before: bool = False,
-        ) -> str:
-            run_props = f'<w:rPr><w:b/><w:sz w:val="{size}"/></w:rPr>' if bold else f'<w:rPr><w:sz w:val="{size}"/></w:rPr>'
-            ppr = ""
-            if style or page_break_before:
-                ppr = "<w:pPr>"
-                if style:
-                    ppr += f'<w:pStyle w:val="{style}"/>'
-                if page_break_before:
-                    ppr += "<w:pageBreakBefore/>"
-                ppr += "</w:pPr>"
-            return (
-                "<w:p>" + ppr + "<w:r>" + run_props
-                + f'<w:t xml:space="preserve">{html_escape(text)}</w:t></w:r></w:p>'
-            )
-
-        body: list[str] = []
-        extra_doc_rels = ""
-        extra_content_types = ""
-        if cover is not None:
-            _cover_bytes, cover_ext, cover_mime = cover
-            cover_file = f"cover.{cover_ext}"
-            extra_content_types += f'<Default Extension="{cover_ext}" ContentType="{cover_mime}"/>'
-            extra_doc_rels += (
-                '<Relationship Id="rId2" '
-                'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
-                f'Target="media/{cover_file}"/>'
-            )
-            body.append(
-                "<w:p><w:r><w:drawing>"
-                '<wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
-                'distT="0" distB="0" distL="0" distR="0">'
-                '<wp:extent cx="4572000" cy="6096000"/>'
-                '<wp:docPr id="1" name="Cover"/>'
-                '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
-                '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
-                '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
-                '<pic:nvPicPr><pic:cNvPr id="0" name="cover"/><pic:cNvPicPr/></pic:nvPicPr>'
-                '<pic:blipFill>'
-                '<a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rId2"/>'
-                '<a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
-                '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="4572000" cy="6096000"/></a:xfrm>'
-                '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>'
-                "</pic:pic></a:graphicData></a:graphic></wp:inline>"
-                "</w:drawing></w:r></w:p>"
-            )
-
-        # 扉页：书名 + 可选作者 + 可选简介
-        body.append(paragraph(title, bold=True, size=36, style="Title"))
-        if author.strip():
-            body.append(paragraph(f"作者：{author.strip()}", size=24))
-        if description.strip():
-            body.append(paragraph(description.strip(), size=22))
-
-        for index, (chapter_title, content) in enumerate(chapters):
-            body.append(
-                paragraph(
-                    chapter_title,
-                    bold=True,
-                    size=28,
-                    style="Heading1",
-                    page_break_before=True if (index > 0 or author.strip() or description.strip() or cover is not None) else False,
-                )
-            )
-            for line in content.split("\n"):
-                if line.strip():
-                    body.append(paragraph(line))
-
-        document = (
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-            f'<w:body>{"".join(body)}</w:body></w:document>'
-        )
-        styles = (
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-            '<w:style w:type="paragraph" w:default="1" w:styleId="Normal">'
-            '<w:name w:val="Normal"/></w:style>'
-            '<w:style w:type="paragraph" w:styleId="Title">'
-            '<w:name w:val="Title"/><w:basedOn w:val="Normal"/>'
-            '<w:pPr><w:spacing w:before="240" w:after="240"/></w:pPr>'
-            '<w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style>'
-            '<w:style w:type="paragraph" w:styleId="Heading1">'
-            '<w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>'
-            '<w:pPr><w:outlineLvl w:val="0"/><w:spacing w:before="240" w:after="120"/></w:pPr>'
-            '<w:rPr><w:b/><w:sz w:val="28"/></w:rPr></w:style>'
-            "</w:styles>"
-        )
-        core_xml = (
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
-            'xmlns:dc="http://purl.org/dc/elements/1.1/" '
-            'xmlns:dcterms="http://purl.org/dc/terms/" '
-            'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
-            f"<dc:title>{html_escape(title)}</dc:title>"
-            f"<dc:creator>{html_escape(author.strip())}</dc:creator>"
-            f"<dc:description>{html_escape(description.strip())}</dc:description>"
-            f"<dc:language>{html_escape((language or 'zh-CN').strip() or 'zh-CN')}</dc:language>"
-            f'<dcterms:created xsi:type="dcterms:W3CDTF">{now_iso}</dcterms:created>'
-            f'<dcterms:modified xsi:type="dcterms:W3CDTF">{now_iso}</dcterms:modified>'
-            "</cp:coreProperties>"
-        )
-        content_types = (
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-            '<Default Extension="xml" ContentType="application/xml"/>'
-            f"{extra_content_types}"
-            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
-            '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
-            '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
-            "</Types>"
-        )
-        rels = (
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
-            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
-            "</Relationships>"
-        )
-        document_rels = (
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
-            f"{extra_doc_rels}"
-            "</Relationships>"
-        )
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("[Content_Types].xml", content_types)
-            archive.writestr("_rels/.rels", rels)
-            archive.writestr("docProps/core.xml", core_xml)
-            archive.writestr("word/document.xml", document)
-            archive.writestr("word/styles.xml", styles)
-            archive.writestr("word/_rels/document.xml.rels", document_rels)
-            if cover is not None:
-                archive.writestr(f"word/media/cover.{cover[1]}", cover[0])
-        return buffer.getvalue()
+    # Preserve both class and instance access for existing delivery integrations.
+    _render_epub = staticmethod(render_epub)
+    _render_docx = staticmethod(render_docx)
 
     def _render_delivery(
         self,

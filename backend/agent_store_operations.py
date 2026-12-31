@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .agent_limits import bounded_value
 from .agent_limits import serialized_size
-from .agent_store_util import _json
+from .agent_store_util import _json, operation_effect
 from typing import Any
 from typing import Mapping
 from typing import Sequence
@@ -126,10 +126,7 @@ class AgentOperationStoreMixin:
             ).fetchall()
         for row in rows:
             operation = self._operation_row(row)
-            if operation.get("status") == "applied":
-                return operation
-            result = operation.get("result")
-            if isinstance(result, Mapping) and result.get("reconciled_as") == "applied":
+            if operation_effect(operation) == "applied":
                 return operation
         return None
 
@@ -516,16 +513,16 @@ class AgentOperationStoreMixin:
 
         This is the dispatch barrier used by the tool gateway: until business evidence
         settles it, no further mutation (local or external) may be dispatched on top.
-        A *reconciled* row is not unknown any more and does not block.
+        A reconciled row must have an explicit verdict before another write can start.
         """
 
         with self._lock, self._connect() as connection:
-            row = connection.execute(
-                "SELECT 1 FROM agent_v2_operations WHERE turn_id = ? AND project_id = ? "
-                "AND status = 'outcome_unknown' LIMIT 1",
+            rows = connection.execute(
+                "SELECT status, result_json FROM agent_v2_operations WHERE turn_id = ? AND project_id = ? "
+                "AND status IN ('outcome_unknown', 'reconciled')",
                 (turn_id, self.project_id),
-            ).fetchone()
-        return row is not None
+            )
+            return any(operation_effect(dict(row)) == "outcome_unknown" for row in rows)
 
     def has_unknown_mutating_operation(self, turn_id: str) -> bool:
         with self._lock, self._connect() as connection:
@@ -533,18 +530,12 @@ class AgentOperationStoreMixin:
                 "SELECT status, result_json FROM agent_v2_operations WHERE turn_id = ? AND project_id = ? AND status IN ('planned', 'running', 'outcome_unknown', 'reconciled')",
                 (turn_id, self.project_id),
             ).fetchall()
-        for row in rows:
-            if str(row["status"]) != "reconciled":
-                return True
-            result = _json(row["result_json"], {})
-            if isinstance(result, Mapping) and result.get("reconciled_as") == "applied":
-                return True
-        return False
+        return any(operation_effect(dict(row)) != "not_applied" for row in rows)
 
     def has_reconciled_applied_operation(self, turn_id: str) -> bool:
         with self._lock, self._connect() as connection:
             rows = connection.execute(
-                "SELECT result_json FROM agent_v2_operations WHERE turn_id = ? AND project_id = ? AND status = 'reconciled'",
+                "SELECT status, result_json FROM agent_v2_operations WHERE turn_id = ? AND project_id = ? AND status = 'reconciled'",
                 (turn_id, self.project_id),
             ).fetchall()
-        return any((_json(row["result_json"], {}) or {}).get("reconciled_as") == "applied" for row in rows)
+        return any(operation_effect(dict(row)) == "applied" for row in rows)

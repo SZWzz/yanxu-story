@@ -1,4 +1,7 @@
-import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState,
+  type ComponentPropsWithoutRef, type KeyboardEvent, type ReactNode, type RefObject,
+} from 'react';
 import { NavArrowDown, Plus, Square, Xmark } from 'iconoir-react';
 import { Button } from './Button';
 import { InlineNotice } from './InlineNotice';
@@ -70,6 +73,72 @@ function resizePromptTextarea(textarea: HTMLTextAreaElement) {
   const contentHeight = textarea.scrollHeight;
   textarea.style.height = `${Math.min(contentHeight, maxHeight)}px`;
   textarea.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden';
+}
+
+/** Shared chat controls. Draft ownership and submission stay with each conversation. */
+export function PromptFrame({ children, className, ...props }: ComponentPropsWithoutRef<'div'>) {
+  return (
+    <div className={cn('composer-pill-ring flex shrink-0 flex-col rounded-window', className)} {...props}>
+      <div className="flex flex-col gap-2 rounded-window bg-surface p-2">{children}</div>
+    </div>
+  );
+}
+
+export function PromptTextarea({
+  inputRef, onEnter, onKeyDown, onChange, onCompositionStart, onCompositionEnd, ...props
+}: ComponentPropsWithoutRef<'textarea'> & {
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
+  onEnter: () => void;
+}) {
+  const localRef = useRef<HTMLTextAreaElement>(null);
+  const box = inputRef ?? localRef;
+  const composing = useRef(false);
+  useEffect(() => {
+    if (box.current) resizePromptTextarea(box.current);
+  }, [box, props.value]);
+
+  return (
+    <textarea
+      {...props}
+      ref={box}
+      rows={2}
+      className="max-h-40 min-h-[60px] w-full resize-none overflow-y-hidden border-0 bg-transparent px-3 py-2.5 text-body leading-6 text-ink shadow-none placeholder:text-ink-3 focus-visible:outline-none focus-visible:ring-0"
+      onChange={event => {
+        resizePromptTextarea(event.currentTarget);
+        onChange?.(event);
+      }}
+      onCompositionStart={event => {
+        composing.current = true;
+        onCompositionStart?.(event);
+      }}
+      onCompositionEnd={event => {
+        composing.current = false;
+        onCompositionEnd?.(event);
+      }}
+      onKeyDown={event => {
+        // Let the IME and the parent autocomplete consume Enter first.
+        if (event.nativeEvent.isComposing || event.keyCode === 229 || composing.current) return;
+        onKeyDown?.(event);
+        if (event.defaultPrevented || event.key !== 'Enter' || event.shiftKey) return;
+        event.preventDefault();
+        onEnter();
+      }}
+    />
+  );
+}
+
+export function PromptAction({ stop, ...props }: ComponentPropsWithoutRef<'button'> & { stop?: boolean }) {
+  return (
+    <Button
+      variant={stop ? 'danger' : 'quiet'}
+      size="sm"
+      className={cn(
+        'h-7 rounded-full px-3',
+        !stop && 'bg-send text-send-foreground hover:bg-send/90 disabled:bg-hover disabled:text-ink-3',
+      )}
+      {...props}
+    />
+  );
 }
 
 const SUMMARY_TONE: Record<ModelSummary['tone'], string> = {
@@ -202,7 +271,7 @@ export function PromptBar({
   submitting = false,
   retryPending = false,
   error = null,
-  placeholder = '说明这一次想推进什么（输入 @ 引用资料，/ 切换工作流或目标）',
+  placeholder = '想写什么，或想改哪一段？输入 @ 引用资料，/ 选择写作任务或目标',
   focusToken = 0,
 }: PromptBarProps) {
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -277,10 +346,6 @@ export function PromptBar({
   }, [modelPickerOpen]);
 
   useEffect(() => {
-    if (boxRef.current) resizePromptTextarea(boxRef.current);
-  }, [value]);
-
-  useEffect(() => {
     setActiveIndex(firstEnabledIndex);
   }, [triggerMatch?.trigger, triggerMatch?.query, visibleAutocompleteItems, firstEnabledIndex]);
 
@@ -352,8 +417,6 @@ export function PromptBar({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    // IME guard: Enter during CJK composition picks a candidate, it must not send.
-    if (event.nativeEvent.isComposing || event.keyCode === 229 || composingRef.current) return;
     if (triggerMatch) {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -387,18 +450,12 @@ export function PromptBar({
         return;
       }
     }
-    if (event.key !== 'Enter' || event.shiftKey) return;
-    event.preventDefault();
-    submit();
   }
 
   return (
     <>
-    <div
-      className={cn(
-        'composer-pill-ring flex shrink-0 flex-col rounded-window',
-        draggingFiles && 'ring-2 ring-accent',
-      )}
+    <PromptFrame
+      className={draggingFiles ? 'ring-2 ring-accent' : undefined}
       data-testid="composer"
       onDragOver={(event) => {
         if (!onDropFiles || attachDisabled) return;
@@ -420,14 +477,13 @@ export function PromptBar({
         onDropFiles(files);
       }}
     >
-      <div className="flex flex-col gap-2 rounded-window bg-surface p-2">
       {draggingFiles ? (
         <p role="status" className="flex items-center gap-2 rounded-control border border-dashed border-accent bg-accent-tint/60 px-3 py-2 text-ui font-medium text-accent-ink">
-          松开即可导入 .md 文档到资料库，或附加 .zip Skill 包
+          松开即可导入 .md 文档到资料库，或添加技能包（.zip）
         </p>
       ) : null}
       {contexts.length > 0 && (
-        <ul className="flex flex-wrap gap-2" aria-label="本次请求的上下文">
+        <ul className="flex flex-wrap gap-2" aria-label="本次使用的资料与选项">
           {contexts.map((context) => (
             <li key={context.id}>
               <span className="inline-flex items-center gap-1 rounded-chip border border-line-soft bg-inset py-0.5 pr-1 pl-2 text-ui text-ink-2">
@@ -435,7 +491,7 @@ export function PromptBar({
                 <button
                   type="button"
                   onClick={() => onRemoveContext(context.id)}
-                  aria-label={`移除上下文 ${context.label}`}
+                  aria-label={`移除引用或选项 ${context.label}`}
                   className="size-4 rounded-full hover:bg-hover-2 hover:text-ink"
                 >
                   <Xmark className="size-3" aria-hidden />
@@ -447,15 +503,15 @@ export function PromptBar({
       )}
 
       <div className="relative min-w-0">
-        <textarea
-        ref={boxRef}
+        <PromptTextarea
+        inputRef={boxRef}
+        onEnter={submit}
         value={value}
         onChange={(event) => {
           if (caretFrameRef.current !== null) {
             cancelAnimationFrame(caretFrameRef.current);
             caretFrameRef.current = null;
           }
-          resizePromptTextarea(event.currentTarget);
           const nextValue = event.target.value;
           const nextCursor = cursorAfterComposerInput(value, nextValue, event.target.selectionStart);
           cursorRef.current = nextCursor;
@@ -478,7 +534,6 @@ export function PromptBar({
         onKeyDown={onKeyDown}
         readOnly={submitting || retryPending}
         placeholder={placeholder}
-        rows={2}
         aria-label="创作要求"
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? 'composer-error' : undefined}
@@ -491,7 +546,6 @@ export function PromptBar({
             : undefined
         }
         aria-autocomplete="list"
-        className="max-h-40 min-h-[60px] w-full resize-none overflow-y-hidden border-0 bg-transparent px-3 py-2.5 text-body leading-6 text-ink shadow-none placeholder:text-ink-3 focus-visible:outline-none focus-visible:ring-0"
       />
         {triggerMatch ? (
           <div className="absolute bottom-[calc(100%+0.5rem)] left-0 z-40 w-full max-w-[28rem]">
@@ -517,7 +571,7 @@ export function PromptBar({
       )}
       {retryPending ? (
         <InlineNotice tone="warning" role="status" compact className="mx-1">
-          提交结果尚未核实，原始输入与上下文已保留；重试会核对同一请求，不会新建不同内容的请求。
+          还不确定消息是否送达，已保留你的输入和引用。重试时会先核对这条消息，避免重复发送。
         </InlineNotice>
       ) : null}
       {disabledReason && (
@@ -540,7 +594,7 @@ export function PromptBar({
                 onClick={onAttach}
                 disabled={attachDisabled}
                 aria-label="添加附件"
-                title="上传文档 (.md) 或 Skill 包 (.zip)"
+                title="上传文档 (.md) 或技能包 (.zip)"
               >
               <Plus className="size-4" aria-hidden />
             </Button>
@@ -558,7 +612,7 @@ export function PromptBar({
             <button
               type="button"
               onClick={onOpenCompression}
-              aria-label="查看与压缩上下文"
+              aria-label="查看用量与整理对话"
               aria-describedby={contextUsageTooltipId}
               className="grid size-7 place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
@@ -607,7 +661,7 @@ export function PromptBar({
               className="pointer-events-none absolute right-0 bottom-full z-50 mb-2 flex w-max max-w-[min(80vw,20rem)] flex-col gap-1 rounded-card bg-surface px-3 py-2 text-meta leading-snug text-ink opacity-0 shadow-raised transition-opacity duration-150 group-hover/context-ring:opacity-100 group-focus-within/context-ring:opacity-100"
             >
               <span className="flex items-center justify-between gap-3">
-                <span className="font-medium text-ink">上下文用量</span>
+                <span className="font-medium text-ink">对话与资料用量</span>
                 {contextPercent !== null ? (
                   <span
                     className={cn(
@@ -639,6 +693,7 @@ export function PromptBar({
                 </span>
               ) : null}
               <span className="whitespace-pre-line text-ink-2 tabular-nums">{contextUsageLabel}</span>
+              <span>模型一次能读的内容有限。对话过长时，可以整理成摘要，原消息仍可查看。</span>
             </span>
         </span>
         {onOpenModelPicker ? (
@@ -724,13 +779,8 @@ export function PromptBar({
               中止并改发
             </Button>
           ) : null}
-          <Button
-            variant={onStop ? 'danger' : 'quiet'}
-            size="sm"
-            className={cn(
-              'h-7 rounded-full px-3',
-              !onStop && 'bg-send text-send-foreground hover:bg-send/90 disabled:bg-hover disabled:text-ink-3',
-            )}
+          <PromptAction
+            stop={Boolean(onStop)}
             onClick={onStop ?? submit}
             disabled={onStop ? stopping : !canSend}
             aria-label={onStop
@@ -745,12 +795,11 @@ export function PromptBar({
                 <Square className="size-3" aria-hidden />
                 {stopping ? '中止中' : stopLabel}
               </>
-            ) : submitting ? '提交中' : retryPending ? '核对并重试原请求' : '发送'}
-          </Button>
+            ) : submitting ? '提交中' : retryPending ? '核对后重试' : '发送'}
+          </PromptAction>
         </div>
       </div>
-      </div>
-    </div>
+    </PromptFrame>
     {footer ? <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2 px-1 empty:hidden" data-testid="composer-footer">{footer}</div> : null}
     </>
   );

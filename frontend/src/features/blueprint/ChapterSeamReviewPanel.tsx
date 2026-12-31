@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
+import { useChapterWorkflowChanges } from '../../state/chapterWorkflowChanges';
 import {
+  authorErrorDetail,
   errorCodeLabel,
   findingSeverityLabel,
   seamRuleLabel,
@@ -25,10 +27,12 @@ function severityToneClass(severity: string): string {
 export function ChapterSeamReviewPanel({
   projectId,
   chapterId,
+  prevChapterId,
   onAuditChanged,
 }: {
   projectId: string;
   chapterId: string;
+  prevChapterId?: string;
   onAuditChanged?: () => void;
 }) {
   const [review, setReview] = useState<ChapterSeamReviewResult | null>(null);
@@ -38,7 +42,11 @@ export function ChapterSeamReviewPanel({
   const [reasonDrafts, setReasonDrafts] = useState<Record<string, string>>({});
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const scopeKey = `${projectId}:${chapterId}`;
+  const scopeKey = JSON.stringify([projectId, chapterId, prevChapterId]);
+  const [version, notify] = useChapterWorkflowChanges(projectId, 'seam', chapterId);
+  const matches = useCallback((item: ChapterSeamReviewResult) =>
+    item.chapter_id === chapterId && (!prevChapterId || item.prev_chapter_id === prevChapterId),
+  [chapterId, prevChapterId]);
   const scopeKeyRef = useRef(scopeKey);
   const mountedRef = useRef(true);
   const loadAbortRef = useRef<AbortController | null>(null);
@@ -62,27 +70,29 @@ export function ChapterSeamReviewPanel({
     setLoadState('loading');
   }, [projectId, chapterId, scopeKey]);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
-    const targetScope = `${projectId}:${chapterId}`;
+  const load = useCallback(async () => {
+    const targetScope = scopeKey;
     loadAbortRef.current?.abort();
-    const controller = signal ? null : new AbortController();
-    const effectiveSignal = signal ?? controller?.signal;
-    if (controller) loadAbortRef.current = controller;
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const effectiveSignal = controller.signal;
     setLoadState('loading');
+    setNotice(null);
     setErrorMessage(null);
     let result: Awaited<ReturnType<typeof fetchLatestSeamReview>>;
     try {
-      result = await fetchLatestSeamReview(projectId, chapterId, effectiveSignal);
+      result = await fetchLatestSeamReview(projectId, chapterId, effectiveSignal, prevChapterId);
     } catch (error) {
-      if ((error as Error)?.name === 'AbortError') return;
+      if (effectiveSignal.aborted || (error as Error)?.name === 'AbortError') return;
       if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
       setLoadState('failed');
-      setErrorMessage('接缝审稿读取失败，请检查服务是否在线。');
+      setErrorMessage('衔接检查读取失败，请检查服务是否在线。');
       return;
     }
     if (!mountedRef.current || scopeKeyRef.current !== targetScope || effectiveSignal?.aborted) return;
     if (result.kind === 'ok') {
-      setReview(result.value.seam_review);
+      const latest = result.value.seam_review;
+      setReview(latest && matches(latest) ? latest : null);
       setLoadState('ready');
       return;
     }
@@ -91,18 +101,15 @@ export function ChapterSeamReviewPanel({
       result.kind === 'refused'
         ? result.message
         : result.kind === 'failed'
-          ? `接缝审稿读取失败：${result.detail}`
-          : '章界接缝审稿记录暂不可访问。',
+          ? `衔接检查读取失败：${authorErrorDetail(result.detail)}`
+          : '衔接检查记录暂不可访问。',
     );
-  }, [projectId, chapterId]);
+  }, [projectId, chapterId, scopeKey, matches, prevChapterId]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => {
-      controller.abort();
-    };
-  }, [load]);
+    void load();
+    return () => loadAbortRef.current?.abort();
+  }, [load, version]);
 
   const handleRun = async () => {
     if (running) return;
@@ -110,24 +117,33 @@ export function ChapterSeamReviewPanel({
     setRunning(true);
     setErrorMessage(null);
     setNotice(null);
-    const result = await runChapterSeamReview(projectId, chapterId);
+    const result = prevChapterId
+      ? await runChapterSeamReview(projectId, chapterId, { prevChapterId })
+      : await runChapterSeamReview(projectId, chapterId);
+    if (result.kind === 'ok' && matches(result.seamReview)) notify('seam');
     if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
     setRunning(false);
     if (result.kind === 'ok') {
+      if (!matches(result.seamReview)) {
+        setErrorMessage('检查结果与所选章节不符，请重新检查。');
+        return;
+      }
+      loadAbortRef.current?.abort();
+      setLoadState('ready');
       setReview(result.seamReview);
       setNotice(
         result.seamReview.findings.length === 0
-          ? '接缝审稿完成，未发现需要处理的跳变。'
-          : `接缝审稿完成，发现 ${result.seamReview.findings.length} 处待核对衔接点。`,
+          ? '衔接检查完成，没有发现衔接问题。'
+          : `衔接检查完成，发现 ${result.seamReview.findings.length} 处待核对衔接点。`,
       );
       onAuditChanged?.();
       return;
     }
     if (result.kind === 'unauthorized') {
-      setErrorMessage('登录状态已失效，无法执行章界接缝审稿。');
+      setErrorMessage('登录状态已失效，无法执行衔接检查。');
       return;
     }
-    const label = result.code ? errorCodeLabel(result.code) : '接缝审稿失败';
+    const label = result.code ? errorCodeLabel(result.code) : '衔接检查失败';
     setErrorMessage(`${label}：${result.message}`);
   };
 
@@ -139,6 +155,7 @@ export function ChapterSeamReviewPanel({
     setErrorMessage(null);
     setNotice(null);
     const result = await waiveSeamFinding(projectId, findingId, reason);
+    if (result.kind === 'ok') notify('seam');
     if (!mountedRef.current || scopeKeyRef.current !== targetScope) return;
     setWaivingId(null);
     if (result.kind === 'ok') {
@@ -170,30 +187,31 @@ export function ChapterSeamReviewPanel({
       return;
     }
     if (result.kind === 'unauthorized') {
-      setErrorMessage('登录状态已失效，无法豁免该发现。');
+      setErrorMessage('登录状态已失效，无法忽略这条提醒。');
       return;
     }
-    setErrorMessage(`豁免失败：${result.message}`);
+    setErrorMessage(`未能忽略提醒：${result.message}`);
   };
 
+  const stale = review?.freshness && review.freshness.state !== 'fresh';
   const suppressedCount = review?.suppressed_findings?.length ?? 0;
 
   return (
     <section
-      aria-label="章界接缝审稿"
+      aria-label="衔接检查"
       data-testid="chapter-seam-review-panel"
-      className="grid gap-2 rounded-control border border-line bg-inset p-3"
+      className="@container grid min-w-0 grid-cols-1 gap-2 rounded-control border border-line bg-inset p-3 [overflow-wrap:anywhere]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-ui font-semibold text-ink">章界接缝审稿</h3>
+          <h3 className="text-ui font-semibold text-ink">衔接检查</h3>
           {review ? (
             <span className="rounded-full border border-line-strong bg-surface px-2 py-0.5 text-meta text-ink-2">
               对比：{review.prev_chapter_title || '上一章'}
             </span>
           ) : (
             <span className="text-meta text-ink-3">
-              {loadState === 'loading' ? '正在读取…' : '尚未执行章界接缝审稿'}
+              {loadState === 'loading' ? '正在读取…' : loadState === 'failed' ? '读取失败' : '暂无检查报告'}
             </span>
           )}
           {suppressedCount > 0 ? (
@@ -201,7 +219,7 @@ export function ChapterSeamReviewPanel({
               data-testid="seam-suppressed-count"
               className="rounded-full border border-line bg-surface px-2 py-0.5 text-meta text-ink-3"
             >
-              已忽略 {suppressedCount} 条豁免项
+              已忽略 {suppressedCount} 条提醒
             </span>
           ) : null}
         </div>
@@ -210,7 +228,7 @@ export function ChapterSeamReviewPanel({
             刷新
           </Button>
           <Button size="xs" variant="secondary" disabled={running || Boolean(waivingId)} onClick={() => { void handleRun(); }}>
-            {running ? '正在审稿…' : '运行章界接缝审稿'}
+            {running ? '正在审稿…' : '检查章节衔接'}
           </Button>
         </div>
       </div>
@@ -220,9 +238,16 @@ export function ChapterSeamReviewPanel({
           {errorMessage}
         </p>
       ) : null}
-      {notice ? <p role="status" className="text-meta text-green">{notice}</p> : null}
+      {notice && !stale && loadState === 'ready' ? <p role="status" className="text-meta text-green">{notice}</p> : null}
 
-      {review ? (
+      {review && stale ? (
+        <p role="status" className="text-meta text-orange">
+          {review.freshness?.reason === 'chapter_revision_changed' || review.freshness?.reason === 'seam_source_changed'
+            ? '正文已变更，需重新检查。'
+            : review.freshness?.reason === 'seam_source_unverified'
+              ? '无法核验这次检查的依据，需重新检查。' : '检查依据已变更，需重新检查。'}
+        </p>
+      ) : review && loadState === 'ready' ? (
         <div className="grid gap-2">
           {review.summary ? (
             <p data-testid="seam-review-summary" className="rounded-control border border-line bg-surface px-2.5 py-2 text-meta text-ink-2">
@@ -232,7 +257,7 @@ export function ChapterSeamReviewPanel({
 
           {review.findings.length === 0 ? (
             <p className="rounded-control border border-line bg-surface px-2.5 py-2 text-meta text-green">
-              未发现明显接缝跳变。
+              没有发现明显的衔接问题。
             </p>
           ) : (
             <ul className="grid gap-2">
@@ -253,7 +278,7 @@ export function ChapterSeamReviewPanel({
                     </div>
                     {finding.waived ? (
                       <span className="rounded-full border border-line bg-inset px-2 py-0.5 text-meta text-green">
-                        已豁免（有意跳跃）
+                        已忽略（有意跳跃）
                       </span>
                     ) : null}
                   </div>
@@ -261,7 +286,7 @@ export function ChapterSeamReviewPanel({
                   <p className="text-ui text-ink">{finding.message}</p>
 
                   {finding.source?.prev_quote || finding.source?.curr_quote ? (
-                    <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="grid gap-2 @md:grid-cols-2">
                       {finding.source.prev_quote ? (
                         <div className="rounded-control border border-line bg-inset px-2.5 py-1.5">
                           <p className="text-meta text-ink-3">上一章结尾证据</p>
@@ -287,14 +312,14 @@ export function ChapterSeamReviewPanel({
                   {finding.waived ? (
                     finding.waivers[0]?.reason ? (
                       <p className="text-meta text-ink-3">
-                        豁免说明：{finding.waivers[0].reason}
+                        忽略原因：{finding.waivers[0].reason}
                       </p>
                     ) : null
                   ) : (
                     <div className="flex flex-wrap items-end gap-2">
-                      <div className="min-w-[180px] flex-1">
+                      <div className="min-w-0 grow basis-44">
                         <ProjectTextField
-                          label="豁免说明"
+                          label="忽略原因"
                           value={reasonDrafts[finding.id] ?? DEFAULT_WAIVER_REASON}
                           onChange={(value) =>
                             setReasonDrafts((prev) => ({ ...prev, [finding.id]: value }))
@@ -307,7 +332,7 @@ export function ChapterSeamReviewPanel({
                         disabled={waivingId === finding.id || running}
                         onClick={() => { void handleWaive(finding.id); }}
                       >
-                        {waivingId === finding.id ? '豁免中…' : '标记为有意跳跃'}
+                        {waivingId === finding.id ? '正在忽略…' : '标记为有意跳跃'}
                       </Button>
                     </div>
                   )}
@@ -319,7 +344,7 @@ export function ChapterSeamReviewPanel({
       ) : null}
 
       <p className="text-meta text-ink-3">
-        接缝审稿只记录审计发现，不会自动修改章节正文。
+        点「检查章节衔接」会请助手另做一次检查，生成可逐条处理的报告。正文保持不变。
       </p>
     </section>
   );

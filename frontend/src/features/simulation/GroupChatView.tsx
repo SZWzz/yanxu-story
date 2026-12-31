@@ -1,3 +1,6 @@
+import type { AppLinkTarget } from '../../domain/appLinks';
+import { fetchPendingProposals } from '../../services/version';
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { EditPencil, WarningTriangle } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
@@ -57,6 +60,7 @@ export function GroupChatView({
   onRefresh,
   onDeleted,
   onOpenVersion,
+  onOpenAppLink,
   onOpenDocument,
 }: {
   projectId: string;
@@ -67,6 +71,7 @@ export function GroupChatView({
   onRoomChange?: (room: SimulationRoom) => void;
   onRefresh?: () => void;
   onDeleted?: (roomId: string) => void;
+  onOpenAppLink?: (target: AppLinkTarget) => void;
   onOpenVersion?: (tab?: 'proposals' | 'canon' | 'prose' | 'blueprint') => void;
   onOpenDocument?: (path: string) => void;
 }) {
@@ -88,6 +93,7 @@ export function GroupChatView({
   const pollTimerRef = useRef<number | null>(null);
   const stickToBottomRef = useRef(true);
   const roomGeneration = useRef(0);
+  const suggestionLookup = useRef(0);
   const draftRef = useRef('');
   draftRef.current = draft;
   const timelineRef = useRef<HTMLDivElement>(null);
@@ -123,7 +129,39 @@ export function GroupChatView({
     submittingRef.current = false;
     pendingClientMessageId.current = null;
     pendingOriginalText.current = null;
-  }, [roomId]);
+  }, [roomId, projectId]);
+
+  const openSuggestion = async (id: string | undefined, blueprint: boolean) => {
+    if (!room || room.project_id !== projectId) return;
+    const token = ++suggestionLookup.current;
+    const generation = roomGeneration.current;
+    if (!onOpenAppLink) {
+      onOpenVersion?.('proposals');
+      return;
+    }
+    if (!blueprint || !id) {
+      onOpenAppLink({kind:'version-proposals', proposalId:id});
+      return;
+    }
+    // Legacy group receipts carry only a label and an id. Labels can be
+    // translated or stale, so resolve the scope in this project's inbox.
+    setNotice(null);
+    const result = await fetchPendingProposals(projectId, {draftId:id}).catch(() => null);
+    if (!alive.current || generation !== roomGeneration.current || token !== suggestionLookup.current) return;
+    if (result?.kind !== 'ok') {
+      setNotice('暂时无法核对这条建议，请稍后再试。');
+      return;
+    }
+    const proposal = result.proposals.find(item => item.id === id && item.status === 'proposed');
+    if (proposal?.scope_key === 'book' && proposal.scope_kind === 'book') {
+      onOpenAppLink({kind:'blueprint-book', reviewId:id});
+    } else if (proposal?.scope_kind === 'chapter' && proposal.chapter_id && proposal.scope_key === 'chapter:' + proposal.chapter_id) {
+      onOpenAppLink({kind:'blueprint-chapter',chapterId:proposal.chapter_id,tab:'plan',reviewId:id});
+    } else {
+      setNotice('这条建议已处理或不属于当前作品。');
+    }
+  };
+
   const updateDraft = (value: string) => {
     draftRef.current = value;
     setDraft(value);
@@ -275,7 +313,7 @@ export function GroupChatView({
       // to this exact original body for an explicit retry of the same text.
       if (!draftRef.current.trim()) updateDraft(text);
       setFuture(current => current.filter(event => event.key !== pendingAuthor.key));
-      setNotice(`发送失败：${res.detail}。${draftRef.current === text ? '草稿已保留，可以重试。' : '原消息失败，已保留当前草稿。'}`);
+      setNotice(`发送失败：${authorErrorDetail(res.detail)}。${draftRef.current === text ? '草稿已保留，可以重试。' : '原消息失败，已保留当前草稿。'}`);
       return;
     }
     pendingClientMessageId.current = null;
@@ -303,7 +341,7 @@ export function GroupChatView({
     if (!alive.current || generation !== roomGeneration.current || room.group_id !== roomIdAtSubmit) return;
     if (res.kind !== 'ok') {
       setStopping(false);
-      setNotice(`停止失败：${res.detail}。请确认当前回复是否仍在继续。`);
+      setNotice(`停止失败：${authorErrorDetail(res.detail)}。请确认当前回复是否仍在继续。`);
       return;
     }
     // Show the immediate acknowledgement while the in-flight send resolves.
@@ -324,7 +362,7 @@ export function GroupChatView({
     const res = await retryGroupChatMessage(projectId, room.group_id);
     if (!alive.current || generation !== roomGeneration.current || room.group_id !== roomIdAtSubmit) return;
     setRetrying(false);
-    if (res.kind !== 'ok') setNotice(`重试失败：${res.detail}`);
+    if (res.kind !== 'ok') setNotice(`重试失败：${authorErrorDetail(res.detail)}`);
     else if (res.value.status === 'failed') setNotice(`仍未完成：${res.value.error || '未知错误'}`);
     else if (res.value.status === 'cancelled') setNotice('重试已停止，已完成的发言仍保留。');
     onRefresh?.();
@@ -453,31 +491,15 @@ export function GroupChatView({
                               </span>
                               <span>{prop.label || prop.type}</span>
                               {prop.reason ? <span className="text-ink-3">（{prop.reason}）</span> : null}
+                              {prop.status === 'staged' && (onOpenAppLink || onOpenVersion) && (
+                                <button type="button" onClick={() => void openSuggestion(prop.proposal_id, prop.target === 'blueprint')}
+                                  className="rounded-control border border-line bg-surface px-2 py-1 text-meta text-ink-2 hover:bg-hover hover:text-ink">
+                                  {prop.target === 'blueprint' ? '查看蓝图提案' : '前往版本管理采用'}
+                                </button>
+                              )}
                             </li>
                           ))}
                         </ul>
-                        {onOpenVersion && value.staged_proposals.some(prop => prop.status === 'staged') ? (
-                          <div className="flex flex-wrap gap-2 pt-0.5">
-                            {value.staged_proposals.some(prop => prop.status === 'staged' && prop.target !== 'blueprint') ? (
-                              <button
-                                type="button"
-                                onClick={() => onOpenVersion('proposals')}
-                                className="rounded-control border border-line bg-surface px-2 py-1 text-meta text-ink-2 hover:bg-hover hover:text-ink"
-                              >
-                                前往版本管理采用
-                              </button>
-                            ) : null}
-                            {value.staged_proposals.some(prop => prop.status === 'staged' && prop.target === 'blueprint') ? (
-                              <button
-                                type="button"
-                                onClick={() => onOpenVersion('blueprint')}
-                                className="rounded-control border border-line bg-surface px-2 py-1 text-meta text-ink-2 hover:bg-hover hover:text-ink"
-                              >
-                                查看蓝图提案
-                              </button>
-                            ) : null}
-                          </div>
-                        ) : null}
                       </div>
                     ) : null}
                     {handoffNames.length > 0 ? (

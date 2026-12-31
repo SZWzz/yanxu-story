@@ -1,4 +1,5 @@
 import {
+  applyEvents,
   emptyProjection,
   mergeReplayEvents,
   reduceTimeline,
@@ -10,6 +11,8 @@ import {
   replayTimelineEvents,
   type AgentSessionRow,
 } from '../services/agent';
+import { noteWorkflowTool } from './chapterWorkflowChanges';
+import { useArtifactsStore } from './artifacts';
 
 /**
  * Coordinates two-phase session opening, warm incremental switching, request
@@ -39,6 +42,29 @@ export interface SessionOpenCoordinator {
   open: (projectId: string, sessionId: string, options?: { force?: boolean }) => Promise<void>;
   abort: (sessionId: string) => void;
   abortAll: () => void;
+}
+
+// A snapshot can advance the cursor past a completed tool before SSE reconnects.
+// Compare actual frames, not lastSequence (the snapshot watermark includes holes).
+function noteWorkflowReplay(projectId: string, sessionId: string, previous: StreamProjection | null, page: TimelineBody['events']) {
+  const updates = page?.filter(event => event.type === 'tool_finished' || event.type === 'artifact_applied');
+  if (!updates?.length) return;
+  const seen = new Set(previous?.events.map(event => event.sequence));
+  for (const event of updates) {
+    if (seen.has(event.sequence)) continue;
+    seen.add(event.sequence);
+    if (event.type === 'tool_finished') {
+      noteWorkflowTool(projectId, event);
+      continue;
+    }
+    // Reconcile an outstanding card, without loading every historic manuscript.
+    const state = useArtifactsStore.getState();
+    const id = event.payload?.artifact_id;
+    if (event.status === 'succeeded' && state.projectId === projectId && state.sessionId === sessionId &&
+        typeof id === 'string' && state.rows.some(row => row.artifact_id === id && row.status === 'staged')) {
+      state.noteArtifactEvent(sessionId, event.type, id);
+    }
+  }
 }
 
 function maybeAutoTitle(host: SessionOpenHost, projectId: string, sessionId: string, projection: StreamProjection) {
@@ -108,7 +134,10 @@ export function createSessionOpenCoordinator(host: SessionOpenHost): SessionOpen
         if (!isCurrent(sessionId, generation, token, controller)) return;
         const latest = host.getStreamProjection(sessionId) ?? emptyProjection();
         const merged = mergeReplayEvents(latest, pageEvents);
-        if (merged !== latest) host.patchStream(sessionId, { projection: merged });
+        if (merged !== latest) {
+          host.patchStream(sessionId, { projection: merged });
+          noteWorkflowReplay(projectId, sessionId, latest, pageEvents);
+        }
         const lastPageSeq = pageEvents[pageEvents.length - 1]?.sequence;
         if (typeof lastPageSeq === 'number' && Number.isFinite(lastPageSeq)) {
           pendingReplayBySession.set(sessionId, { after: lastPageSeq, watermark });
@@ -164,8 +193,12 @@ export function createSessionOpenCoordinator(host: SessionOpenHost): SessionOpen
     const incrementalAfter = canIncremental ? existingProjection!.lastSequence : undefined;
     const previousPendingReplay = pendingReplayBySession.get(sessionId);
 
-    host.setActiveSession(projectId, sessionId);
-    host.patchStream(sessionId, { status: 'connecting', detail: null });
+    // A forced snapshot can run alongside an open SSE connection. The stream
+    // owner changes liveness itself if it also needs to reconnect.
+    if (!options.force) {
+      host.setActiveSession(projectId, sessionId);
+      host.patchStream(sessionId, { status: 'connecting', detail: null });
+    }
 
     let snapshotApplied = false;
     const applyAuthoritativeTimeline = (
@@ -177,10 +210,28 @@ export function createSessionOpenCoordinator(host: SessionOpenHost): SessionOpen
       const epochChanged = Boolean(
         currentProjection.eventEpoch && serverEpoch && currentProjection.eventEpoch !== serverEpoch,
       );
-      const restoredBehindCursor = timeline.last_sequence < currentProjection.lastSequence;
-      const baseline = epochChanged || restoredBehindCursor ? emptyProjection() : currentProjection;
-      const replayedProjection = reduceTimeline(timeline, baseline);
+      // Only a watermark behind the cursor at request start implies a restore.
+      // SSE may have advanced while this same-epoch snapshot was in flight.
+      const startSequence = existingProjection?.lastSequence ?? 0;
+      const restoredBehindCursor = timeline.last_sequence < startSequence;
+      let replayedProjection: StreamProjection;
+      if (epochChanged || restoredBehindCursor) {
+        replayedProjection = reduceTimeline(timeline);
+      } else if (timeline.last_sequence < currentProjection.lastSequence) {
+        const incoming = currentProjection.events.filter((event) => event.sequence > startSequence);
+        const throughSnapshot = applyEvents(
+          existingProjection ?? emptyProjection(),
+          incoming.filter((event) => event.sequence <= timeline.last_sequence),
+        );
+        replayedProjection = applyEvents(
+          reduceTimeline(timeline, throughSnapshot),
+          incoming.filter((event) => event.sequence > timeline.last_sequence),
+        );
+      } else {
+        replayedProjection = reduceTimeline(timeline, currentProjection);
+      }
       host.patchStream(sessionId, { projection: replayedProjection });
+      noteWorkflowReplay(projectId, sessionId, epochChanged || restoredBehindCursor ? null : currentProjection, timeline.events);
       maybeAutoTitle(host, projectId, sessionId, replayedProjection);
 
       const watermark = timeline.event_watermark;
@@ -235,6 +286,7 @@ export function createSessionOpenCoordinator(host: SessionOpenHost): SessionOpen
       const currentProjection = host.getStreamProjection(sessionId) ?? emptyProjection();
       const replayedProjection = reduceTimeline(result.timeline, currentProjection);
       host.patchStream(sessionId, { projection: replayedProjection });
+      noteWorkflowReplay(projectId, sessionId, currentProjection, result.timeline.events);
       maybeAutoTitle(host, projectId, sessionId, replayedProjection);
       if (previousPendingReplay && previousPendingReplay.after < previousPendingReplay.watermark) {
         startBackgroundReplay(

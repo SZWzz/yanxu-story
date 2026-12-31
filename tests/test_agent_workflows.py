@@ -463,14 +463,18 @@ def _real_turn(tmp_path, *, content="写", workflow=None, selection=None, chapte
         session = service.create_session(project_id, chapter_id=chapter_id)
         if context:
             context = _prepared_context(service, project_id, session["id"], content, context)
-        await service.submit_message(
-            project_id,
-            session["id"],
-            request_id=f"req-{uuid4().hex[:8]}",
-            content=content,
-            provider="fake",
-            context=context or None,
-        )
+        if workflow == "continue_chapter":
+            from plot_support import reviewed_chapter
+            await reviewed_chapter(service, project_id, session["id"], chapter_id)
+        else:
+            await service.submit_message(
+                project_id,
+                session["id"],
+                request_id=f"req-{uuid4().hex[:8]}",
+                content=content,
+                provider="fake",
+                context=context or None,
+            )
         for _ in range(600):
             turn = service.timeline(project_id, session["id"])["turns"][0]
             if turn["status"] in {"succeeded", "failed", "canceled", "outcome_unknown"}:
@@ -569,8 +573,17 @@ def test_explicit_target_chapter_overrides_the_session_chapter_for_artifact_dest
             context=context,
             target_selection=selection,
         )
+        from plot_support import reviewed_chapter
         for _ in range(600):
-            turn = service.timeline("alpha", session["id"])["turns"][0]
+            turns = service.timeline("alpha", session["id"])["turns"]
+            if len(turns) == 1 and turns[0]["status"] == "failed":
+                # Unstructured model prose in the planning turn must not be staged.
+                assert not service.list_artifacts("alpha", session["id"])["artifacts"]
+                origin = service._store("alpha").get_turn(turns[0]["id"])
+                assert origin["chapter_id"] == target["id"]
+                await reviewed_chapter(service, "alpha", session["id"], origin["chapter_id"])
+                continue
+            turn = turns[-1]
             if turn["status"] in {"succeeded", "failed", "canceled", "outcome_unknown"}:
                 return session["id"], turn
             await asyncio.sleep(0.01)

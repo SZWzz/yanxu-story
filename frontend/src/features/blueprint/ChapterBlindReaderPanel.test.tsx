@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { invalidateChapterRead } from '../../state/chapterReadVersions';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChapterBlindReaderPanel } from './ChapterBlindReaderPanel';
@@ -65,6 +66,53 @@ describe('ChapterBlindReaderPanel', () => {
     vi.clearAllMocks();
   });
 
+  it('从历史盲读恢复阅读章数，手动调整后刷新不覆盖，换章重新读取', async () => {
+    vi.mocked(services.fetchLatestBlindReader)
+      .mockResolvedValueOnce({ kind: 'ok', value: { blind_reader: makeReview({ window_chapters: 2 }) } })
+      .mockResolvedValueOnce({ kind: 'ok', value: { blind_reader: makeReview({
+        window_chapters: 2, freshness: { state: 'stale', reason: 'reader_window_changed' },
+      }) } })
+      .mockResolvedValueOnce({ kind: 'ok', value: { blind_reader: null } });
+    const view = render(<ChapterBlindReaderPanel projectId="proj-1" chapterId="ch-2" />);
+    await screen.findByTestId('blind-reader-summary');
+    const windowSize = () => (screen.getByLabelText('读最近几章') as HTMLSelectElement).value;
+    expect(windowSize()).toBe('2');
+    fireEvent.change(screen.getByLabelText('读最近几章'), {target:{value:'1'}});
+    fireEvent.click(screen.getByRole('button', {name:'刷新'}));
+    await screen.findByText(/盲读范围内的章节已变化/);
+    expect(windowSize()).toBe('1');
+    view.rerender(<ChapterBlindReaderPanel projectId="proj-1" chapterId="ch-3" />);
+    await screen.findByText('尚未执行盲读审稿');
+    expect(windowSize()).toBe('3');
+  });
+
+  it('刷新盲读报告时保留未提交的画像，不能忽略过期的反馈', async () => {
+    vi.mocked(services.fetchLatestBlindReader)
+      .mockResolvedValueOnce({kind:'ok',value:{blind_reader:null}})
+      .mockResolvedValueOnce({kind:'ok', value:{blind_reader:makeReview({
+        freshness: {state:'stale', reason:'chapter_revision_changed'},
+      })}});
+    render(<ChapterBlindReaderPanel projectId="proj-1" chapterId="ch-2" />);
+    await screen.findByText('尚未执行盲读审稿');
+    fireEvent.change(screen.getByLabelText('读者画像'), {target: {value:'custom'}});
+    fireEvent.change(screen.getByLabelText(/自定义画像说明/), {target: {value:'喜欢留白的读者'}});
+    act(() => invalidateChapterRead('proj-1','ch-2'));
+    await screen.findByText('已过期，正文已修改');
+    expect(screen.getByDisplayValue('喜欢留白的读者')).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'忽略这条提醒'})).toBeNull();
+  });
+
+  it('迟到的盲读查询不能覆盖刚完成的审稿', async () => {
+    let resolve!: (result: Awaited<ReturnType<typeof services.fetchLatestBlindReader>>) => void;
+    vi.mocked(services.fetchLatestBlindReader).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    vi.mocked(services.runChapterBlindReader).mockResolvedValue({ kind:'ok', blindReader:makeReview({summary:'新盲读意见'}) });
+    render(<ChapterBlindReaderPanel projectId="proj-1" chapterId="ch-2" />);
+    fireEvent.click(screen.getByRole('button',{name:'运行盲读审稿'}));
+    await screen.findByText('新盲读意见');
+    await act(async () => resolve({kind:'ok', value:{blind_reader:null}}));
+    expect(screen.getByText('新盲读意见')).toBeTruthy();
+  });
+
   it('renders five channels and highlights spoiler_risk items', async () => {
     vi.mocked(services.fetchLatestBlindReader).mockResolvedValue({
       kind: 'ok',
@@ -103,7 +151,7 @@ describe('ChapterBlindReaderPanel', () => {
       expect(screen.getByText('尚未执行盲读审稿')).toBeTruthy();
     });
     fireEvent.change(screen.getByLabelText('读者画像'), { target: { value: 'jinjiang_emotion' } });
-    fireEvent.change(screen.getByLabelText('正文窗口章数'), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText('读最近几章'), { target: { value: '2' } });
     fireEvent.click(screen.getByRole('button', { name: '运行盲读审稿' }));
     await waitFor(() => {
       expect(services.runChapterBlindReader).toHaveBeenCalledWith('proj-1', 'ch-2', {
@@ -165,10 +213,10 @@ describe('ChapterBlindReaderPanel', () => {
     render(<ChapterBlindReaderPanel projectId="proj-1" chapterId="ch-2" onAuditChanged={onAuditChanged} />);
     await screen.findByTestId('blind-finding-finding-1');
 
-    fireEvent.click(screen.getByRole('button', { name: '标记为豁免' }));
+    fireEvent.click(screen.getByRole('button', { name: '忽略这条提醒' }));
     await waitFor(() => {
       expect(services.waiveSeamFinding).toHaveBeenCalledWith('proj-1', 'finding-1', '作者确认此反馈为有意设计');
-      expect(screen.getByTestId('blind-finding-finding-1').textContent).toContain('已豁免');
+      expect(screen.getByTestId('blind-finding-finding-1').textContent).toContain('已忽略');
       expect(onAuditChanged).toHaveBeenCalledTimes(1);
     });
   });

@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 /**
  * 蓝图 HTTP 客户端（B06 起用；写侧在 B07 接入）。
  *
@@ -10,6 +11,7 @@ import type {
   BlueprintAdoptionReceipt,
   BlueprintAnalysisImportResult,
   BlueprintChapterPage,
+  BlueprintCharacterVoiceCard,
   BlueprintCurrent,
   BlueprintDraftDetail,
   BlueprintDraftPage,
@@ -195,13 +197,21 @@ export async function saveBlueprintDraft(
   projectId: string,
   request: SaveDraftRequest,
 ): Promise<BlueprintWriteResult<BlueprintDraftWriteReceipt>> {
-  const editing = Boolean(request.draft_id);
-  return sendWrite<BlueprintDraftWriteReceipt>(
-    'POST',
-    editing ? `/drafts/${encodeURIComponent(String(request.draft_id))}` : '/drafts',
-    projectId,
-    request,
-  );
+  // EditDraftBody is intentionally smaller than the body for a new draft.
+  const { content, expected_draft_revision, operation_id, draft_id } = request;
+  const result = draft_id
+    ? await sendWrite<BlueprintDraftWriteReceipt>('PATCH', '/drafts/' + encodeURIComponent(draft_id), projectId,
+      { content, expected_draft_revision, operation_id })
+    : await sendWrite<BlueprintDraftWriteReceipt>('POST', '/drafts', projectId, request);
+  if (result.kind !== 'ok') return result;
+  const receipt = result.value;
+  if (receipt.project_id !== projectId || receipt.scope_key !== request.scope_key || receipt.operation_id !== operation_id
+    || !receipt.draft_id || (draft_id && receipt.draft_id !== draft_id) || receipt.status !== 'editing'
+    || receipt.revision !== (expected_draft_revision ?? 0) + 1 || !receipt.content_hash
+    || (request.base_content_hash && receipt.base_content_hash !== request.base_content_hash)) {
+    return { kind: 'unknown', detail: 'malformed receipt' };
+  }
+  return result;
 }
 
 export async function adoptBlueprintDraft(
@@ -214,7 +224,14 @@ export async function adoptBlueprintDraft(
     operation_id: string;
   },
 ): Promise<BlueprintWriteResult<BlueprintAdoptionReceipt>> {
-  return sendWrite<BlueprintAdoptionReceipt>('POST', '/adopt', projectId, request);
+  const result = await sendWrite<BlueprintAdoptionReceipt>('POST', '/adopt', projectId, request);
+  if (result.kind !== 'ok') return result;
+  const receipt = result.value;
+  if (receipt.project_id !== projectId || receipt.operation_id !== request.operation_id || !receipt.scope_key
+    || receipt.adopted_from_draft_id !== request.draft_id || !receipt.revision_id || !receipt.content_hash) {
+    return { kind: 'unknown', detail: 'malformed receipt' };
+  }
+  return result;
 }
 
 /** 把作者选定的一份服务端成果转成待审蓝图提案；不会直接采用。 */
@@ -323,6 +340,8 @@ export async function previewBlueprintStyle(
     viewer_name?: string;
     temporary_override?: string;
     forbidden_proper_nouns?: string[];
+    character_voice_cards?: BlueprintCharacterVoiceCard[];
+    onstage_entity_ids?: string[];
   },
   signal?: AbortSignal,
 ): Promise<BlueprintResult<BlueprintStylePreviewResult>> {
@@ -395,7 +414,7 @@ export async function fetchChapterContextManifest(
 export async function generateBranchSandbox(
   projectId: string,
   chapterId: string,
-  payload: { promptHint?: string; customScenarios?: string[]; mode?: 'auto' | 'model' | 'template' } = {},
+  payload: { graphRef?: BranchSandboxResponse['graph_ref']; promptHint?: string; customScenarios?: string[]; mode?: 'auto' | 'model' | 'template' } = {},
 ): Promise<BlueprintWriteResult<BranchSandboxResponse>> {
   let result: Transport;
   try {
@@ -403,6 +422,7 @@ export async function generateBranchSandbox(
       'POST',
       endpoint(`/chapters/${encodeURIComponent(chapterId)}/branch-sandbox`, projectId),
       {
+        ...(payload.graphRef ? { graph_ref: payload.graphRef } : {}),
         prompt_hint: payload.promptHint ?? '',
         mode: payload.mode ?? 'auto',
         ...(payload.customScenarios ? { custom_scenarios: payload.customScenarios } : {}),
@@ -422,13 +442,42 @@ export async function generateBranchSandbox(
     const d = detail as { message?: unknown };
     return {
       kind: 'refused',
-      message: typeof d.message === 'string' ? d.message : `请求失败（HTTP ${result.response.status}）`,
+      message: typeof d.message === 'string' ? d.message : `请求失败（${authorErrorDetail(`http_${result.response.status}`)}）`,
     };
   }
   return {
     kind: 'refused',
-    message: typeof detail === 'string' && detail ? detail : `请求失败（HTTP ${result.response.status}）`,
+    message: typeof detail === 'string' && detail ? detail : `请求失败（${authorErrorDetail(`http_${result.response.status}`)}）`,
   };
+}
+
+export interface BranchRound {
+  sandbox_id: string;
+  prompt_hint: string;
+  titles: string[];
+  kept_branch_ids: string[];
+  created_at: string;
+}
+
+export async function branchHistory(projectId: string, chapterId: string, cursor?: string) {
+  const url = endpoint('/chapters/' + encodeURIComponent(chapterId) + '/branch-sandbox', projectId, { cursor });
+  const result = await send('GET', url);
+  if (isTransportFailure(result) || !result.response.ok) return null;
+  return result.payload as { items: BranchRound[]; next_cursor: string | null };
+}
+
+export async function fetchBranchRound(projectId: string, chapterId: string, id: string, signal?: AbortSignal) {
+  const path = '/chapters/' + encodeURIComponent(chapterId) + '/branch-sandbox/' + encodeURIComponent(id);
+  const result = await send('GET', endpoint(path, projectId), undefined, signal);
+  if (isTransportFailure(result) || !result.response.ok) return null;
+  const round = result.payload as BranchSandboxResponse;
+  return round?.project_id === projectId && round.chapter_id === chapterId && round.sandbox_id === id ? round : null;
+}
+
+export function keepBranch(projectId: string, chapterId: string, id: string, branchId: string, keep: boolean) {
+  return sendWrite<BranchSandboxResponse>('POST',
+    '/chapters/' + encodeURIComponent(chapterId) + '/branch-sandbox/' + encodeURIComponent(id) + '/keep',
+    projectId, { branch_id: branchId, keep });
 }
 
 export async function fetchLatestBranchSandbox(
@@ -529,14 +578,14 @@ export async function runChapterSettlement(
     return {
       kind: 'failed',
       code: typeof typed.code === 'string' ? typed.code : 'settlement_failed',
-      message: typeof typed.message === 'string' ? typed.message : `结算失败（HTTP ${result.response.status}）`,
+      message: typeof typed.message === 'string' ? typed.message : `章末回顾生成失败（${authorErrorDetail(`http_${result.response.status}`)}）`,
       settlement: typed.settlement,
     };
   }
   return {
     kind: 'failed',
     code: 'settlement_failed',
-    message: typeof detail === 'string' && detail ? detail : `结算失败（HTTP ${result.response.status}）`,
+    message: typeof detail === 'string' && detail ? detail : `章末回顾生成失败（${authorErrorDetail(`http_${result.response.status}`)}）`,
   };
 }
 
@@ -620,13 +669,13 @@ export async function proposeCanonFromSettlement(
     return {
       kind: 'failed',
       code: typeof typed.code === 'string' ? typed.code : 'proposal_failed',
-      message: typeof typed.message === 'string' ? typed.message : `正典提案失败（HTTP ${result.response.status}）`,
+      message: typeof typed.message === 'string' ? typed.message : `设定提案失败（${authorErrorDetail(`http_${result.response.status}`)}）`,
     };
   }
   return {
     kind: 'failed',
     code: 'proposal_failed',
-    message: typeof detail === 'string' && detail ? detail : `正典提案失败（HTTP ${result.response.status}）`,
+    message: typeof detail === 'string' && detail ? detail : `设定提案失败（${authorErrorDetail(`http_${result.response.status}`)}）`,
   };
 }
 
@@ -656,8 +705,11 @@ export async function fetchLatestSeamReview(
   projectId: string,
   chapterId: string,
   signal?: AbortSignal,
+  prevChapterId?: string,
 ): Promise<BlueprintResult<{ seam_review: ChapterSeamReviewResult | null }>> {
-  const url = chapterEndpoint(`/${encodeURIComponent(chapterId)}/seam-review/latest`, projectId);
+  const url = chapterEndpoint(`/${encodeURIComponent(chapterId)}/seam-review/latest`, projectId, {
+    prev_chapter_id: prevChapterId,
+  });
   const result = await send('GET', url, undefined, signal);
   if (isTransportFailure(result)) {
     return result.kind === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed', detail: result.detail };
@@ -702,13 +754,13 @@ export async function runChapterSeamReview(
     return {
       kind: 'failed',
       code: typeof typed.code === 'string' ? typed.code : 'seam_review_failed',
-      message: typeof typed.message === 'string' ? typed.message : `接缝审稿失败（HTTP ${result.response.status}）`,
+      message: typeof typed.message === 'string' ? typed.message : `衔接检查失败（${authorErrorDetail(`http_${result.response.status}`)}）`,
     };
   }
   return {
     kind: 'failed',
     code: 'seam_review_failed',
-    message: typeof detail === 'string' && detail ? detail : `接缝审稿失败（HTTP ${result.response.status}）`,
+    message: typeof detail === 'string' && detail ? detail : `衔接检查失败（${authorErrorDetail(`http_${result.response.status}`)}）`,
   };
 }
 
@@ -803,13 +855,13 @@ export async function runChapterBlindReader(
     return {
       kind: 'failed',
       code: typeof typed.code === 'string' ? typed.code : 'blind_reader_failed',
-      message: typeof typed.message === 'string' ? typed.message : `盲读审稿失败（HTTP ${result.response.status}）`,
+      message: typeof typed.message === 'string' ? typed.message : `盲读审稿失败（${authorErrorDetail(`http_${result.response.status}`)}）`,
     };
   }
   return {
     kind: 'failed',
     code: 'blind_reader_failed',
-    message: typeof detail === 'string' && detail ? detail : `盲读审稿失败（HTTP ${result.response.status}）`,
+    message: typeof detail === 'string' && detail ? detail : `盲读审稿失败（${authorErrorDetail(`http_${result.response.status}`)}）`,
   };
 }
 

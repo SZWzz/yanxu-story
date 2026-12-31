@@ -129,8 +129,8 @@ describe('LocalRagModelManagerCard', () => {
         onStop={vi.fn()}
       />,
     );
-    expect(screen.getByText(/内置运行时/)).toBeTruthy();
-    expect(screen.getByText(/空闲 15 分钟自动卸载/)).toBeTruthy();
+    expect(screen.getByText(/使用随附程序/)).toBeTruthy();
+    expect(screen.getByText(/空闲 15 分钟后自动释放内存/)).toBeTruthy();
     expect(screen.getByText(/127\.0\.0\.1:49211/)).toBeTruthy();
 
     rerender(
@@ -146,7 +146,7 @@ describe('LocalRagModelManagerCard', () => {
         onStop={vi.fn()}
       />,
     );
-    expect(screen.getByText(/空闲已自动卸载/)).toBeTruthy();
+    expect(screen.getByText(/已自动释放内存/)).toBeTruthy();
   });
 
   it('triggers onImport when selecting a local GGUF file and displays error notices', () => {
@@ -184,13 +184,13 @@ describe('LocalRagModelManagerCard', () => {
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: '国内镜像 (hf-mirror.com)' }));
-    fireEvent.change(screen.getByLabelText('本地模型空闲卸载时间'), { target: { value: '1800' } });
+    fireEvent.change(screen.getByLabelText('本地模型空闲多久后释放内存'), { target: { value: '1800' } });
     fireEvent.click(screen.getByRole('button', { name: '保存运行设置' }));
     expect(onSave).toHaveBeenCalledWith({
       hfEndpoint: 'https://hf-mirror.com',
       idleTimeoutSeconds: 1800,
     });
-    fireEvent.click(screen.getByRole('button', { name: /释放全部内存/ }));
+    fireEvent.click(screen.getByRole('button', { name: /释放模型内存/ }));
     expect(onStopAll).toHaveBeenCalledTimes(1);
   });
 
@@ -273,7 +273,7 @@ describe('LocalRagModelManagerCard', () => {
       status: makeStatus({ downloaded: true, status: 'not_downloaded', running: false, port: null }),
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /释放全部内存/ }));
+      fireEvent.click(screen.getByRole('button', { name: /释放模型内存/ }));
       await Promise.resolve();
       await Promise.resolve();
     });

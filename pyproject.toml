@@ -123,6 +123,8 @@ version = {file = "VERSION"}
 skills = [
     "*/SKILL.md",
     "*/LICENSE",
+    "*/NOTICE",
+    "*/references/*-LICENSE.txt",
     "*/.storyide-routing.json",
     "*/*/*.md",
     "*/*/*.json",

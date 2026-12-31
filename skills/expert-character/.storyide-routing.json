@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "7dd324c47f07a844ec7de8c4fec40724a27460dc03dc1cfa08f92bf96b826dce",
+  "category": "story-review",
+  "category_description": "连贯性、事实一致性、逻辑、校对与文稿质量审阅",
+  "when_to_use": [
+    "人物选择突兀或情感缺少铺垫"
+  ],
+  "avoid_when": [
+    "只核对具体时点或物件去向"
+  ]
+}

@@ -695,7 +695,7 @@ C3 之后 `dispatch` 发出的 `request_budget` 载荷里已经带 `projection_a
 摘要不是独立的一次运行。宿主原来只按 `policy.summary_deadline_seconds` 等摘要，跟运行期限没关系 ——
 于是一次「摘要拖过运行期限」会让整跑以超时收尾，而摘要本身并不产生正典效果。
 
-落点：`backend/agent_service.py#summary_wait_budget`（纯函数）+ `_runtime_context_projector` 里的摘要等待：
+落点：`backend/agent_service_projection.py#summary_wait_budget`（纯函数）+ `_runtime_context_projector` 里的摘要等待：
 
 | 输入 | 结果 |
 | --- | --- |

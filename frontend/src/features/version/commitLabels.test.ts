@@ -30,3 +30,12 @@ describe('humanCommitMessage', () => {
     );
   });
 });
+
+it('显示内置的修改说明，保留作者自己的标题', () => {
+  expect(humanCommitMessage('Agent 已确认的故事变更 [agent-operation:op]')).toBe('助手已确认的设定修改');
+  expect(humanCommitMessage('作者确认采用故事变更集')).toBe('已采用一组故事资料修改');
+  expect(humanCommitMessage('作者确认的故事变更')).toBe('已确认故事资料修改');
+  expect(humanCommitMessage('作者采用资料候选')).toBe('已采用资料建议');
+  expect(humanCommitMessage('作者采用资料候选（candidate_abcdef0123）')).toBe('已采用资料建议');
+  expect(humanCommitMessage('作者采用资料候选（改成妹妹先到）')).toBe('作者采用资料候选（改成妹妹先到）');
+});

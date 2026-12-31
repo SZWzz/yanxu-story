@@ -200,7 +200,7 @@ test.describe('模型不可用的就近恢复（UI-08）', () => {
 
     const failed = page.locator('[data-outcome="failed"]').last();
     await expect(failed).toBeVisible({ timeout: 60_000 });
-    await expect(failed).toContainText(/模型服务.*不可用|没有配置可用/);
+    await expect(failed).toContainText(/模型服务.*不可用|还没有可用的模型/);
     await expect(failed.getByText('provider_unavailable', { exact: true })).toBeHidden();
     await failed.getByText('错误诊断', { exact: true }).click();
     await expect(failed.getByText('provider_unavailable', { exact: true })).toBeVisible();

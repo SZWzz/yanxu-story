@@ -1,4 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
+
+test.beforeEach(async ({ request }) => {
+  await ensureExistingStoryWorkspace(request);
+});
 
 async function palette(page: Page) {
   return page.getByTestId('app-nav-rail').evaluate((aside) => {

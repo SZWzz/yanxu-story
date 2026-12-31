@@ -36,7 +36,7 @@
 # 2 passed
 ```
 
-- `backend/agent_service.py#_run_turn`：heartbeat 在 claim 之后、`_prepare_claimed_run`
+- `backend/agent_service_lifecycle.py#_run_turn`：heartbeat 在 claim 之后、`_prepare_claimed_run`
   之前启动；准备阶段可 await；准备失败停 heartbeat；早期 heartbeat 复用进
   `_StreamPhaseState`；heartbeat 失效时 `token.cancel()`。
 - 心跳租约窗口 `lease_seconds=max(30.0, interval * 4)`：长同步工作（1M 上下文）期间

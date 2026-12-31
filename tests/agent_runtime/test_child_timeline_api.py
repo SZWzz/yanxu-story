@@ -152,7 +152,7 @@ def test_reading_a_result_checks_ownership_and_digest(tmp_path):
         )
     with pytest.raises(Exception) as raised:
         _run(service.read_child_result("alpha", session["id"], turn["id"], child_run_id))
-    assert "digest" in str(raised.value)
+    assert "协作助手的完整答复与保存时的记录不符，无法显示。" in str(raised.value)
 
 
 def test_cancelling_one_child_over_http_is_idempotent_and_leaves_siblings_alone(tmp_path, monkeypatch):

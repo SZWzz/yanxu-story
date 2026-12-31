@@ -290,9 +290,9 @@ export function MaterialLibrary({
       {error ? (
         <div role="alert" className="flex flex-wrap items-center gap-2 py-1 text-ui text-red">
           {/* 技术细节放 `title`：作者看人话，排查的人悬停能看到原文。 */}
-          <span className="min-w-0 flex-1" title={error}>读不到这一面，可以重新读取。</span>
+          <span className="min-w-0 flex-1" title={error}>故事资料读取失败。</span>
           {onRetry ? (
-            <Button size="xs" variant="quiet" onClick={onRetry}>重新读取这一面</Button>
+            <Button size="xs" variant="quiet" onClick={onRetry}>重新读取资料</Button>
           ) : null}
         </div>
       ) : null}

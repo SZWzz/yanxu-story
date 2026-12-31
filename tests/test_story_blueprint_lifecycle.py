@@ -225,6 +225,8 @@ def test_story_commit_restore_revalidates_the_adoption_without_rewriting_ledger(
     # contract 里的指针被这次外部修改拿掉了：DTO 如实报「没有指针」，而不是拿台账冒充当前采用。
     assert changed["adopted_revision_id"] is None
     assert {item["code"] for item in changed["diagnostics"]} == {"adopted_pointer_missing"}
+    assert "已采用" in changed["diagnostics"][0]["detail"]
+    assert "比较" in changed["diagnostics"][0]["detail"]
     assert repo.get_head(store, scope)["current_revision_id"] == env["adoption"]["revision_id"]
 
     # 恢复到采用时的状态：读取重新比较 live 字段，蓝图自动重新对齐。

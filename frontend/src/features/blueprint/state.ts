@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
 import { fetchBlueprintChapters, fetchBlueprintCurrent } from './services';
+import type { EditorDraftSeed } from './editorDrafts';
 import type { BlueprintChapterSummary, BlueprintContent, BlueprintCurrent } from './types';
 
 /**
@@ -26,6 +27,10 @@ export type BlueprintStatus =
   | 'unauthorized'
   | 'failed';
 
+type ReviewedBasis = Pick<EditorDraftSeed, 'baseContentHash' | 'baseAdoptedRevisionId' | 'baseBookRevisionId' | 'reviewRequired'> & { source?: 'history' };
+
+type ChapterStage = import('../chapters/ChapterActions').ChapterStage;
+
 interface BlueprintWorkspaceState {
   reviewRequest: { projectId: string; scopeKey: string; draftId?: string; token: number } | null;
   requestReview: (projectId: string, scopeKey: string, draftId?: string) => void;
@@ -33,9 +38,10 @@ interface BlueprintWorkspaceState {
     projectId: string;
     scopeKey: string;
     tab: 'plan' | 'workflow';
+    stage?: ChapterStage;
     token: number;
   } | null;
-  requestNavigation: (projectId: string, scopeKey: string, tab?: 'plan' | 'workflow') => void;
+  requestNavigation: (projectId: string, scopeKey: string, tab?: 'plan' | 'workflow', stage?: ChapterStage) => void;
   clearNavigationRequest: () => void;
   /**
    * 「以此提案编辑」：版本管理页把提案内容交给蓝图工作区，等工作区读完 current 再
@@ -45,9 +51,10 @@ interface BlueprintWorkspaceState {
     projectId: string;
     scopeKey: string;
     content: BlueprintContent;
+    basis?: ReviewedBasis;
     token: number;
   } | null;
-  requestCopyToEdit: (projectId: string, scopeKey: string, content: BlueprintContent) => void;
+  requestCopyToEdit: (projectId: string, scopeKey: string, content: BlueprintContent, basis?: ReviewedBasis) => void;
   clearCopyRequest: () => void;
   projectId: string | null;
   scopeKey: string;
@@ -216,14 +223,14 @@ export const useBlueprintStore = create<BlueprintWorkspaceState>()((set, get) =>
     set({ reviewRequest: { projectId, scopeKey, draftId, token: ++reviewToken } });
   },
 
-  requestNavigation: (projectId, scopeKey, tab = 'plan') => {
-    set({ navigationRequest: { projectId, scopeKey, tab, token: ++navigationToken } });
+  requestNavigation: (projectId, scopeKey, tab = 'plan', stage) => {
+    set({ navigationRequest: { projectId, scopeKey, tab, stage, token: ++navigationToken } });
   },
 
   clearNavigationRequest: () => set({ navigationRequest: null }),
 
-  requestCopyToEdit: (projectId, scopeKey, content) => {
-    set({ copyRequest: { projectId, scopeKey, content, token: ++copyToken } });
+  requestCopyToEdit: (projectId, scopeKey, content, basis) => {
+    set({ copyRequest: { projectId, scopeKey, content, basis, token: ++copyToken } });
   },
 
   clearCopyRequest: () => set({ copyRequest: null }),

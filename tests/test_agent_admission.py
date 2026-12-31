@@ -6,9 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 
 import pytest
-from fastapi.testclient import TestClient
 
-from backend import main
 from backend.agent_store import AgentStore
 from backend.agent_service import AgentService
 from backend.execution_admission import AdmissionError
@@ -20,21 +18,6 @@ def _agent(root, project_id: str) -> AgentStore:
     story = StoryStateStore(root, project_id=project_id)
     story.get_project()
     return AgentStore(story)
-
-
-@pytest.fixture()
-def api_client(monkeypatch, tmp_path):
-    from backend.project_context import ProjectContextRegistry
-
-    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
-    monkeypatch.setitem(main.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
-    monkeypatch.setattr(
-        main,
-        "_project_contexts",
-        ProjectContextRegistry(default_project_id=main._story_project_id),
-    )
-    with TestClient(main.app) as test_client:
-        yield test_client
 
 
 def _create_api_project(client, project_id: str = "alpha") -> None:

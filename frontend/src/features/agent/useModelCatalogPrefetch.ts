@@ -17,15 +17,13 @@ export function useModelCatalogPrefetch(
   status: SettingsStatus,
   settings: ModelSettings | null,
 ): void {
-  const available = status === 'ready'
-    && settings !== null
-    && settings.status !== 'offline'
-    && settings.model.trim() !== '';
+  const { provider, baseUrl, model, status: connectionStatus } = settings ?? {};
+  const available = status === 'ready' && connectionStatus !== 'offline' && Boolean(model?.trim());
 
   useEffect(() => {
-    if (!available || !settings) return;
-    prefetchModelCatalog(projectId, settings.provider, settings.baseUrl);
-  }, [available, projectId, settings?.provider, settings?.baseUrl, settings?.model, settings?.status]);
+    if (!available || provider === undefined || baseUrl === undefined) return;
+    prefetchModelCatalog(projectId, provider, baseUrl);
+  }, [available, projectId, provider, baseUrl, model, connectionStatus]);
 
   useEffect(() => {
     if (!available) return;

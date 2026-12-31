@@ -316,7 +316,7 @@ describe('PromptBar', () => {
 
   it('removes a context chip by id', () => {
     const props = renderBar({ contexts: [{ id: 'c1', label: '第八章' }] });
-    fireEvent.click(screen.getByRole('button', { name: '移除上下文 第八章' }));
+    fireEvent.click(screen.getByRole('button', { name: '移除引用或选项 第八章' }));
     expect(props.onRemoveContext).toHaveBeenCalledWith('c1');
   });
 
@@ -345,8 +345,8 @@ describe('PromptBar', () => {
     const box = screen.getByLabelText('创作要求') as HTMLTextAreaElement;
     expect(box.readOnly).toBe(true);
     expect(box.value).toBe('保留的原始输入');
-    expect(screen.getByText(/重试会核对同一请求/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '核对并重试原请求' }));
+    expect(screen.getByText(/重试时会先核对这条消息/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '核对后重试' }));
     expect(props.onSubmit).toHaveBeenCalledWith('保留的原始输入');
   });
 

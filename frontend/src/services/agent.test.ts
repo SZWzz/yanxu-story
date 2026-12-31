@@ -38,6 +38,7 @@ import {
   fetchTeamCollaboration,
   updateTeamCollaboration,
   fetchChildTranscript,
+  sendChildMessage,
 } from './agent';
 import type { AgentEventPayload } from '../domain/agentStream';
 
@@ -353,6 +354,23 @@ describe('session mutations', () => {
     });
     expect(calls[0].url).toContain('/api/agent/sessions/s1/skills?');
     expect(calls[0].body).toEqual({ context: { scope: 'author' } });
+  });
+
+  it('按当前会话读取正文审读名单，不从技能搜索结果推断专家身份', async () => {
+    const payload = {
+      project_id: 'alpha', session_id: 's1', items: [], has_more: false,
+      prose_reviewers: ['expert_deai', 'expert_style_consistency'],
+    };
+    const request = () => fetchAgentSkills('alpha', 's1', {}, 'expert-');
+    respond(200, payload);
+    expect(await request()).toEqual({
+      kind: 'ok', items: [], hasMore: false, proseReviewers: payload.prose_reviewers,
+    });
+    expect(calls[0].url).toBe('/api/agent/sessions/s1/skills?project_id=alpha&q=expert-');
+    respond(200, { ...payload, session_id: 'other' });
+    expect((await request()).kind).toBe('failed');
+    respond(200, { ...payload, prose_reviewers: [false] });
+    expect((await request()).kind).toBe('failed');
   });
 
   it('creates, reads, confirms, and cancels a versioned context compression operation', async () => {
@@ -705,6 +723,21 @@ describe('event stream', () => {
     expect(seen.map((event) => event.cursor)).toEqual(['c1', 'c2']);
     expect(statuses.at(-1)).toBe('closed');
     expect(calls[0].url).toBe('/api/agent/sessions/s1/events/stream?project_id=alpha&after=0');
+  });
+
+  it('keeps both durable events and their cursors when CRLF spans network chunks', async () => {
+    streamingFetch([
+      'id: epoch:1\r\ndata: {"sequence":1,"type":"run_queued"}\r\n\r',
+      '\nid: epoch:2\r',
+      '\ndata: {"sequence":2,"type":"run_finished"}\r\n\r\n',
+    ]);
+    const seen: AgentEventPayload[] = [];
+    await streamAgentEvents('alpha', 's1', {
+      after: 0,
+      onEvent: (event) => seen.push(event),
+      onStatus: () => {},
+    });
+    expect(seen.map(({ sequence, cursor }) => [sequence, cursor])).toEqual([[1, 'epoch:1'], [2, 'epoch:2']]);
   });
 
   it('reassembles a frame split across network chunks', async () => {
@@ -1074,6 +1107,19 @@ describe('artifacts', () => {
     });
   });
 
+  it('carries a whole chapter confirmation only from the reviewed preview, without submitting draft text', async () => {
+    const hash = 'a'.repeat(64);
+    respond(200, { status: 'ready', placement: 'replace', written_text: '净稿', target_version: 'fp-9',
+      replacement_hash: hash, review_content: '净稿' });
+    const plan = await previewArtifactApply('alpha', 's1', 'a1', { artifactVersion: 1, targetVersion: 'fp-9' });
+    expect(plan).toMatchObject({ status: 'ready', replacementHash: hash, reviewContent: '净稿' });
+    if (plan.kind !== 'ok' || plan.status !== 'ready') throw new Error('preview missing');
+    respond(200, { status: 'applied' });
+    await applyArtifact('alpha', 's1', 'a1', { artifactVersion: 1, targetVersion: 'fp-9',
+      requestId: 'write', replacementHash: plan.replacementHash });
+    expect(calls[1].body).toEqual({ artifact_version: 1, request_id: 'write', target_version: 'fp-9', replacement_hash: hash });
+  });
+
   it('carries a refused preview, and refuses to invent a placement', async () => {
     respond(200, { status: 'stale', detail: '目标已经不是引用时的那一版' });
     expect(
@@ -1239,6 +1285,32 @@ describe('fetchChildTranscript', () => {
     expect(await fetchChildTranscript('alpha', 's1', 't1', 'child-1')).toEqual({
       kind: 'failed',
       detail: 'transcript not found',
+    });
+  });
+});
+
+describe('子代理追问', () => {
+  it('只向目标子代理发自然语言和请求标识，并从过程响应读回终态', async () => {
+    const child = { child_run_id: 'next', status: 'planned', continued_from_child_run_id: 'c/1', instruction: '接着查' };
+    respond(202, { child });
+    expect(await sendChildMessage('甲', 's/1', 't1', 'c/1', '接着查', 'r1')).toEqual({ child });
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      url: '/api/agent/sessions/s%2F1/turns/t1/child-runs/c%2F1/messages?project_id=%E7%94%B2',
+      body: { message: '接着查', request_id: 'r1' },
+    });
+    respond(200, { child_run_id: 'next', steps: [], child: { ...child, status: 'failed' } });
+    expect(await fetchChildTranscript('甲', 's/1', 't1', 'next')).toMatchObject({ child: { status: 'failed' } });
+  });
+
+  it('拒绝把空响应或不相关的子任务当作追问成功', async () => {
+    for (const body of [{}, { child: { child_run_id: 'other', continued_from_child_run_id: 'wrong' } }]) {
+      respond(200, body);
+      expect(await sendChildMessage('p', 's1', 't1', 'c1', '核对', 'r1')).toMatchObject({ kind: 'failed' });
+    }
+    respond(409, { detail: { code: 'root_budget_exhausted', message: '本次任务的请求额度已用完。' } });
+    expect(await sendChildMessage('p', 's1', 't1', 'c1', '核对', 'r1')).toEqual({
+      kind: 'failed', detail: '本次任务的请求额度已用完。',
     });
   });
 });

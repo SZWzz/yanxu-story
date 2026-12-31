@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { authorErrorDetail } from '../../../lib/authorLabels';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { focusMaterialEditor, useMaterialEditAction } from '../material-editing/materialEditActions';
 
 import { ProjectTextAreaField } from '../../../components/forms/ProjectTextAreaField';
@@ -44,11 +45,11 @@ function storableWorldRuleDraft(stored: MaterialDraft): WorldRuleProfileDraft {
 }
 
 function resultMessage(result: { kind: string; message?: string; detail?: string }): string {
-  if (result.kind === 'refused') return result.message ?? '服务器拒绝了这项修改。';
+  if (result.kind === 'refused') return result.message ?? '无法保存这次修改，请检查内容和权限。';
   if (result.kind === 'not-found') return '世界规则已不存在，请重新读取。';
   if (result.kind === 'unauthorized') return '当前没有修改规则设定的权限。';
-  if (result.kind === 'unknown-outcome') return '保存结果暂时无法确认，正在读取服务器最新版本…';
-  return result.detail ?? '规则设定读取或保存失败。';
+  if (result.kind === 'unknown-outcome') return '保存结果暂时无法确认，正在读取最新保存的版本…';
+  return authorErrorDetail(result.detail ?? '规则设定读取或保存失败。');
 }
 
 export function WorldRuleProfileEditor({
@@ -72,11 +73,11 @@ export function WorldRuleProfileEditor({
   const draftRef = useRef(draft);
   const loadedIdentityRef = useRef({ projectId, entityId: entity.id });
 
-  const updateLoaded = (next: LoadState<StoryWorldRuleProfile>) => {
+  const updateLoaded = useCallback((next: LoadState<StoryWorldRuleProfile>) => {
     loadedRef.current = next;
     if (next.kind === 'ready') loadedIdentityRef.current = { projectId, entityId: entity.id };
     setLoaded(next);
-  };
+  }, [projectId, entity.id]);
 
   const updateDraft = (next: WorldRuleProfileDraft) => {
     draftRef.current = next;
@@ -145,7 +146,7 @@ export function WorldRuleProfileEditor({
       else updateLoaded({ kind: 'failed', detail });
     });
     return () => { active = false; };
-  }, [projectId, entity.id, entity.revision_id, reloadToken]);
+  }, [projectId, entity.id, entity.revision_id, updateLoaded, reloadToken]);
 
   const save = async (): Promise<MaterialSaveOutcome> => {
     if (loaded.kind !== 'ready' || saving) return 'failed';
@@ -165,7 +166,7 @@ export function WorldRuleProfileEditor({
       if (reconciled.kind === 'ok') {
         updateLoaded({ kind: 'ready', value: reconciled.profile });
         setConflictProfile(null);
-        setNotice('已读取服务器最新版本；你的草稿仍保留，请核对后再保存。');
+        setNotice('已读取最新保存的版本；你的草稿仍保留，请核对后再保存。');
       }
       return 'unknown';
     }
@@ -313,7 +314,7 @@ export function WorldRuleProfileEditor({
       {loaded.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取规则设定…</p> : null}
       {loaded.kind === 'failed' ? (
         <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-ui text-red">规则设定读取失败：{loaded.detail}</p>
+          <p role="alert" className="text-ui text-red">规则设定读取失败：{authorErrorDetail(loaded.detail)}</p>
           <Button size="xs" variant="quiet" onClick={() => setReloadToken((value) => value + 1)}>重新读取</Button>
         </div>
       ) : null}
@@ -326,7 +327,7 @@ export function WorldRuleProfileEditor({
             updateLoaded({ kind: 'ready', value: conflictProfile });
             setConflictProfile(null);
             setError(null);
-            setNotice('已使用服务器最新版本作为保存基线；未保存草稿已保留。');
+            setNotice('将基于最新版本保存。你尚未保存的修改仍在草稿里。');
           }}
         >
           使用最新版本并保留草稿

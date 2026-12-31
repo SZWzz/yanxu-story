@@ -285,8 +285,8 @@ test('Agent 授权方式使用非模态单选 Popover，保留说明、草稿并
   const group = dialog.getByRole('radiogroup', { name: '授权模式' });
   await expect(group.getByRole('radio')).toHaveCount(3);
   await expect(group.getByRole('radio', { name: '帮我批准' })).toBeChecked();
-  await expect(group).toContainText('普通写入前先请求你批准；高风险操作始终单独确认。');
-  await expect(group).toContainText('允许直接使用全部已注册工具，仍受 Yanxu Story 安全边界约束。');
+  await expect(group).toContainText('修改前先问你。涉及删除等高风险操作时，会单独请你确认。');
+  await expect(group).toContainText('助手可以直接使用所有可用工具，包括改稿和删除内容。Yanxu Story 的安全限制仍然有效。');
 
   const bounds = await dialog.boundingBox();
   expect(bounds).not.toBeNull();
@@ -415,12 +415,13 @@ test.describe('T20 §10.1 运行时形状', () => {
     const midRun = await noteText(path);
     expect(midRun).toContain(MANUAL);
 
-    const card = page.locator('[data-artifact]').first();
-    await expect(card, '回合没有产出成果卡片').toBeVisible({ timeout: 60_000 });
+    const trigger = page.getByTestId('draft-review-trigger');
+    await expect(trigger).toBeVisible({ timeout: 60_000 });
+    await trigger.click();
+    const card = page.getByTestId('docked-draft').locator('[data-artifact]');
 
     // 对比：作者已经写过一版，成果的 base_fingerprint 已经过期 —— 服务端必须这么说。
-    await card.getByRole('button', { name: /对比目标/ }).click();
-    const refused = page.getByTestId('artifact-refused');
+    const refused = card.getByTestId('artifact-refused');
     await expect(refused).toBeVisible({ timeout: 20_000 });
     // 界面说的是人话，机器码在服务的回答里：两边都要对上同一个原因。
     await expect(refused).toContainText('目标已经不是引用时的那一版');
@@ -469,6 +470,6 @@ test.describe('T20 §10.1 运行时形状', () => {
     const timeline = await (await backend.api.get(`/api/agent/sessions/${session}?project_id=${project}`)).json();
     expect(timeline.turns.length).toBe(1);
     expect(timeline.turns[0].assistant_text).toBe(ANSWER);
-    await expect(page.getByText(/事件流读取失败|需要登录/)).toHaveCount(0);
+    await expect(page.getByText(/无法获取最新进度|需要登录/)).toHaveCount(0);
   });
 });

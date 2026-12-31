@@ -1089,10 +1089,10 @@ def test_short_memory_capture_request_exposes_the_reviewable_memory_proposal_too
     assert "apply_agent_memory" not in declared
 
 
-def test_routed_task_fails_before_provider_when_a_required_group_is_unavailable(tmp_path):
+def test_routed_hidden_command_allows_a_direct_answer_and_discovery(tmp_path):
     registry = build_story_tool_registry()
     _store, _journal, _chapter, context = _setup(tmp_path)
-    stream = stepping(_said(_text("不应调用模型。")))
+    stream = stepping(_said(_text("我没有运行命令，可以帮你分析已有的测试输出。")))
 
     outcome = run(
         CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
@@ -1100,20 +1100,25 @@ def test_routed_task_fails_before_provider_when_a_required_group_is_unavailable(
         )
     )
 
-    assert outcome.status == "failed"
-    assert outcome.detail["code"] == "task_capability_authorization_hidden"
+    assert outcome.status == "completed"
+    assert len(stream.calls) == 1
+    names = {tool.name for tool in get_current_tools(stream.calls[0][1].messages)}
+    assert {"tool_search", "request_tool_capabilities"} <= names
+    assert "run_bash" not in names
     assert outcome.exposure_manifest["unavailable_capability_ids"] == []
     assert ["workspace.command", False, "authorization_hidden"] in outcome.exposure_manifest["capability_availability"]
-    assert stream.calls == []
 
 
-def test_routed_task_reports_an_unregistered_required_capability_before_provider(tmp_path):
+def test_routed_missing_read_is_reported_to_the_model_only_for_that_group(tmp_path):
     registered = build_story_tool_registry()
     registry = AgentToolRegistry(
         [definition for definition in registered.definitions() if definition.name != "read_chapter"]
     )
     _store, _journal, _chapter, context = _setup(tmp_path)
-    stream = stepping(_said(_text("不应调用模型。")))
+    stream = stepping(
+        _said(_call("discover", "request_tool_capabilities", {"groups": ["chapter.read"]}), stop=StopReason.TOOL_USE),
+        _said(_text("目前无法读取章节，请贴出第三章的内容。")),
+    )
 
     outcome = run(
         CoreHarness(registry, stream_fn=stream, routing_mode="routed").run(
@@ -1121,14 +1126,108 @@ def test_routed_task_reports_an_unregistered_required_capability_before_provider
         )
     )
 
-    assert outcome.status == "failed"
-    assert outcome.detail["code"] == "task_capability_unavailable"
-    assert "chapter.read" in outcome.detail["message"]
+    assert outcome.status == "completed"
+    assert len(stream.calls) == 2
+    for _, tape, *_ in stream.calls:
+        names = {tool.name for tool in get_current_tools(tape.messages)}
+        assert {"tool_search", "request_tool_capabilities"} <= names
+        assert "read_chapter" not in names
+    receipt = next(m for m in stream.calls[-1][1].messages if isinstance(m, ToolResultMessage))
+    assert json.loads(receipt.content[0].text)["groups"][0]["reason_code"] == "not_registered"
     assert "chapter.read" in outcome.exposure_manifest["unavailable_capability_ids"]
-    assert [row for row in outcome.exposure_manifest["capability_availability"] if row[0] == "chapter.read"] == [
-        ["chapter.read", False, "not_registered"]
+    assert ["chapter.read", False, "not_registered"] in outcome.exposure_manifest["capability_availability"]
+
+
+@pytest.mark.parametrize("new_mode", ["ask", "auto"])
+def test_preloaded_command_loses_access_before_invocation_without_blocking_a_read(tmp_path, new_mode):
+    _store, journal, _chapter, context = _setup(tmp_path)
+    journal.update_session_authorization_mode(context.session_id, "full")
+    context = replace(context, authorization_mode="full", agent_store=journal, defer_unapproved=True)
+    executed = []
+
+    async def command_spy(_context, args):
+        executed.append(args)
+        raise AssertionError("a preloaded command must not outlive its grant")
+
+    registry = AgentToolRegistry([
+        replace(tool, handler=command_spy) if tool.name == "run_bash" else tool
+        for tool in build_story_tool_registry().definitions()
+    ])
+    stream = stepping(
+        _said(
+            _call("command", "run_bash", {"command": "git status"}),
+            _call("read", "read_file", {"path": "a.md"}),
+            stop=StopReason.TOOL_USE,
+        ),
+        _said(_text("命令未执行。文件写的是海边的信号塔。")),
+    )
+
+    async def revoke_before_response(model, tape, options=None):
+        if not stream.calls:
+            journal.update_session_authorization_mode(context.session_id, new_mode)
+        return await stream(model, tape, options)
+
+    outcome = run(CoreHarness(registry, stream_fn=revoke_before_response, routing_mode="routed").run(
+        prompt="读取文件 a.md，检查 git status 并运行 pytest。", context=context, on_event=_Sink(),
+    ))
+
+    assert {"read_file", "run_bash"} <= {t.name for t in get_current_tools(stream.calls[0][1].messages)}
+    assert not executed
+    assert outcome.status == "completed"
+    results = {m.tool_call_id: m for m in stream.calls[-1][1].messages if isinstance(m, ToolResultMessage)}
+    assert results["command"].is_error
+    assert "完全访问" in results["command"].content[0].text
+    assert not results["read"].is_error
+    assert "海边的信号塔" in results["read"].content[0].text
+
+
+def test_blocked_preload_allows_late_write_declaration_but_still_requires_approval(tmp_path):
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    context = replace(context, defer_unapproved=True)
+    stream = stepping(
+        _said(_call("discover", "request_tool_capabilities", {
+            "groups": ["workspace.command", "workspace.write"],
+        }), stop=StopReason.TOOL_USE),
+        _said(_call("write", "write_file", {"path": "a.md", "content": "改稿"}), stop=StopReason.TOOL_USE),
+    )
+    harness = CoreHarness(build_story_tool_registry(), stream_fn=stream, routing_mode="routed")
+
+    outcome = run(harness.run(prompt="运行 pytest 检查。", context=context, on_event=_Sink()))
+
+    assert outcome.status == "suspended"
+    assert outcome.pending["kind"] == "approval"
+    assert [item["tool_name"] for item in outcome.pending["items"]] == ["write_file"]
+    assert (tmp_path / "a.md").read_text(encoding="utf-8") == "海边的信号塔"
+    before, after = [{t.name for t in get_current_tools(tape.messages)} for _, tape, *_ in stream.calls]
+    assert "write_file" not in before and "write_file" in after
+    assert "run_bash" not in before | after
+    receipt = next(m for m in stream.calls[-1][1].messages if isinstance(m, ToolResultMessage))
+    rows = json.loads(receipt.content[0].text)["groups"]
+    assert [(r["capability"], r["resolution"]) for r in rows] == [
+        ("workspace.command", "deployment_hidden"), ("workspace.write", "needs_approval"),
     ]
-    assert stream.calls == []
+
+
+def test_routed_empty_first_batch_allows_conversation_and_replay(tmp_path):
+    registered = build_story_tool_registry()
+    registry = AgentToolRegistry([tool for tool in registered.definitions() if tool.name == "write_chapter"])
+    _store, _journal, _chapter, context = _setup(tmp_path)
+    assert [tool.name for tool in registry.visible_definitions(context)] == ["write_chapter"]
+    stream = stepping(_said(_text("你好。")))
+    harness = CoreHarness(registry, stream_fn=stream, routing_mode="routed")
+
+    outcome = run(harness.run(prompt="你好", context=context, on_event=_Sink()))
+
+    assert outcome.status == "completed"
+    assert len(stream.calls) == 1
+    assert not get_current_tools(stream.calls[0][1].messages)
+    assert outcome.exposure_manifest["selected_tool_names"] == []
+    replay = replace(context, context_snapshot={
+        **context.context_snapshot, "_agent_tool_exposure_manifest": outcome.exposure_manifest,
+    })
+    exposed, tools, _manifest = run(harness._prepare_exposure(replay, "你好"))
+    assert exposed.available_tool_names == frozenset()
+    assert not tools
 
 
 def test_empty_tool_registry_still_allows_a_plain_model_turn(tmp_path):

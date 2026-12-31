@@ -4,7 +4,7 @@ import { useCapability, useLicensingStore } from '../../state/licensing';
 
 export const CAPABILITY_LABELS: Record<string, string> = {
   'agent.plans': '执行计划',
-  'agent.child_runs': '子代理',
+  'agent.child_runs': '协作助手',
   'agent.long_tasks': '长任务',
   'agent.memory': '长期记忆',
   'retrieval.local_rag': '本地检索',

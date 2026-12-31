@@ -60,6 +60,8 @@ class CreateAgentBody(BaseModel):
     persona_prompt: str = ""
     model: str = ""
     provider_route: str = ""
+    specialties: list[str] = Field(default_factory=list, max_length=16)
+    auto_participate: bool = True
     approval_mode: str = "inherit"
     allowed_tools: list[str] = Field(default_factory=list)
     enabled_skills: list[str] = Field(default_factory=list)
@@ -87,6 +89,8 @@ class UpdateAgentBody(BaseModel):
     soul_sections: dict[str, Any] | None = None
     model: str | None = None
     provider_route: str | None = None
+    specialties: list[str] | None = Field(None, max_length=16)
+    auto_participate: bool | None = None
     approval_mode: str | None = None
     allowed_tools: list[str] | None = None
     enabled_skills: list[str] | None = None
@@ -153,6 +157,7 @@ class AgentExtensionsBody(BaseModel):
     skills_mode: str | None = None
     enabled_skills: list[str] | None = None
     disabled_skills: list[str] | None = None
+    expert_skills: list[str] = Field(default_factory=list, max_length=2)
     plugins_mode: str | None = None
     enabled_plugins: list[str] | None = None
     disabled_plugins: list[str] | None = None

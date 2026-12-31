@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../../lib/authorLabels';
 import { useEffect, useState } from 'react';
 
 import { ProjectSelect } from '../../../components/forms/ProjectSelect';
@@ -16,11 +17,11 @@ type WorldOption = { id: string; label: string };
 const PAGE_SIZE = 50;
 
 function resultMessage(result: { kind: string; message?: string; detail?: string }): string {
-  if (result.kind === 'refused') return result.message ?? '服务器拒绝了这项修改。';
+  if (result.kind === 'refused') return result.message ?? '无法保存这次修改，请检查内容和权限。';
   if (result.kind === 'not-found') return '世界规则或世界已不存在，请重新读取。';
   if (result.kind === 'unauthorized') return '当前没有修改所属世界的权限。';
-  if (result.kind === 'unknown-outcome') return '保存结果暂时无法确认，正在读取服务器最新归属…';
-  return result.detail ?? '所属世界读取或保存失败。';
+  if (result.kind === 'unknown-outcome') return '保存结果暂时无法确认，正在读取最新的归属…';
+  return authorErrorDetail(result.detail ?? '所属世界读取或保存失败。');
 }
 
 export function WorldRuleBindingSection({
@@ -118,7 +119,7 @@ export function WorldRuleBindingSection({
         setOwner({ kind: 'ok', value: reconciled.owner });
         setSelectedWorldId(reconciled.owner.owner_world_id ?? '');
         setError(null);
-        setNotice('已读取服务器最新归属，请确认后再继续。');
+        setNotice('已读取最新的归属，请确认后再继续。');
       }
       return;
     }
@@ -164,8 +165,8 @@ export function WorldRuleBindingSection({
         </div>
       </div>
       {owner.kind === 'loading' || worlds.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取世界归属…</p> : null}
-      {owner.kind === 'failed' ? <p role="alert" className="text-ui text-red">归属读取失败：{owner.detail}</p> : null}
-      {worlds.kind === 'failed' ? <p role="alert" className="text-ui text-red">世界清单读取失败：{worlds.detail}</p> : null}
+      {owner.kind === 'failed' ? <p role="alert" className="text-ui text-red">归属读取失败：{authorErrorDetail(owner.detail)}</p> : null}
+      {worlds.kind === 'failed' ? <p role="alert" className="text-ui text-red">世界清单读取失败：{authorErrorDetail(worlds.detail)}</p> : null}
       {worlds.kind === 'ok' && worldsHaveMore ? (
         <Button size="xs" variant="quiet" disabled={loadingMore} onClick={() => void loadMoreWorlds()}>
           {loadingMore ? '正在读取…' : '加载更多世界'}

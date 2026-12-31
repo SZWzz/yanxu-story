@@ -302,14 +302,14 @@ def test_active_branding_copy_is_yanxu_story_across_ui_mcp_and_locales():
     # MCP 面板改成按能力命名（「外部工具（MCP）」），产品名只留在关于页与设置外壳，
     # 这里断面板自己的身份，不再要求它复述产品名。
     assert "外部工具（MCP）" in mcp_panel
-    assert "Yanxu Story 安全边界" in auth
+    assert "Yanxu Story 的安全限制仍然有效" in auth
 
     zh = json.loads((ROOT / "locales" / "zh-CN.json").read_text(encoding="utf-8"))
     en = json.loads((ROOT / "locales" / "en-US.json").read_text(encoding="utf-8"))
     assert zh["homepage"]["welcome"] == "欢迎使用 Yanxu Story"
     assert en["homepage"]["welcome"] == "Welcome to Yanxu Story"
-    assert "Yanxu Story 后端" in zh["settings"]["backend_description"]
-    assert "Yanxu Story backend" in en["settings"]["backend_description"]
+    assert "Yanxu Story 的版本" in zh["settings"]["backend_description"]
+    assert "Yanxu Story version" in en["settings"]["backend_description"]
     assert "Yanxu Story 的内置" in zh["settings"]["embedding_description"]
     assert "Yanxu Story's built-in" in en["settings"]["embedding_description"]
 
@@ -340,10 +340,11 @@ def test_032_product_taglines_describe_story_creation_not_a_knowledge_base():
     zh = json.loads((ROOT / "locales" / "zh-CN.json").read_text(encoding="utf-8"))
     en = json.loads((ROOT / "locales" / "en-US.json").read_text(encoding="utf-8"))
 
-    assert zh["app"]["tagline"] == "本地优先的故事创作工作台"
-    assert zh["login"]["tagline"] == "本地优先的故事创作工作台"
-    assert en["app"]["tagline"] == "A local-first workspace for long-form writing"
-    assert en["login"]["tagline"] == "A local-first workspace for long-form writing"
+    uk = json.loads((ROOT / "locales" / "en-GB.json").read_text(encoding="utf-8"))
+    for section in ("app", "login"):
+        assert zh[section]["tagline"] == "在自己的电脑上写长篇，整理故事设定"
+        assert en[section]["tagline"] == "Write your novel and keep your story notes on your computer"
+        assert uk[section]["tagline"] == en[section]["tagline"]
 
 
 def test_all_locale_taglines_are_storyide_safe_and_partial_surfaces_are_explicit():
@@ -366,10 +367,10 @@ def test_storyide_copy_and_status_labels_match_the_current_product_model():
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     mcp_tools = (ROOT / "mcp_server" / "tools.py").read_text(encoding="utf-8")
 
-    assert zh["story"]["model_settings_description"] == "配置全局生效；密钥不会写入项目数据库或备份。"
-    assert en["story"]["model_settings_description"] == "This configuration applies globally; the API key is not written to project databases or backups."
-    assert "知识图谱和反向链接" in zh["story"]["rag_description"]
-    assert "graph nodes, and backlinks" in en["story"]["rag_description"]
+    assert zh["story"]["model_settings_description"] == "所有项目共用这些设置。密钥只保存在本机，不会随项目备份导出。"
+    assert en["story"]["model_settings_description"] == "These settings apply to all projects. Your key stays on this device and out of project backups."
+    assert "人物关系和引用" in zh["story"]["rag_description"]
+    assert "relationships and references" in en["story"]["rag_description"]
     assert zh["settings"]["backend_upload"] == "文档上传上限"
     assert en["settings"]["backend_upload"] == "Document upload limit"
     assert zh["sidebar"]["folders_and_notes"] == "项目文档"

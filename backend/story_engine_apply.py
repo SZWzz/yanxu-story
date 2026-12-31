@@ -50,6 +50,64 @@ def _canonical(value: Any) -> bytes:
     ).encode("utf-8")
 
 
+def validate_story_changeset_proposal(
+    store: Any,
+    proposal: Mapping[str, Any],
+    *,
+    notes_root: str | Path | None,
+    allow_file_backed: bool,
+) -> dict[str, Any]:
+    """Recheck both the frozen scope and any server-bound settlement source."""
+    preview = validate_story_changeset_payload(
+        store, proposal.get("payload") or {}, notes_root=notes_root, allow_file_backed=allow_file_backed,
+    )
+    prefix = "continuity:settlement_resync:"
+    operation = str(proposal.get("operation_id") or "")
+    key = str(proposal.get("idempotency_key") or "")
+    if not operation.startswith(prefix) and not key.startswith(prefix):
+        return preview
+
+    # This existing key also identifies pre-upgrade proposals. The two IDs
+    # point to an append-only settlement; retries may have a suffix.
+    from .story_continuity_service import ChapterSettlementService, SettlementError
+
+    chapter_id, _, rest = operation.removeprefix(prefix).partition(":")
+    settlement_id = rest.partition(":")[0]
+    if operation != key or not settlement_id or proposal.get("actor") != "continuity:settlement_resync":
+        raise StoryEngineApplyError("validation_expired", "无法核实原章末回顾。")
+    chapter = store.get_chapter(chapter_id)
+    if not chapter:
+        raise StoryEngineApplyError("validation_expired", "找不到回顾对应的章节。")
+    service = ChapterSettlementService(store, notes_root)
+    try:
+        service.require_canon_source(chapter, settlement_id)
+    except SettlementError as exc:
+        raise StoryEngineApplyError("validation_expired", exc.message) from exc
+
+    adopted = service.adopted_settlement_actions(chapter_id, settlement_id)
+    targets = {}
+    for action in preview["actions"]:
+        if action["action_id"] in adopted:
+            raise StoryEngineApplyError("validation_expired", "这份回顾中的部分变更已采用，请重新生成剩余提案。")
+        target = action["target"]["id"]
+        if action["type"] == "record_fact":
+            name = (store.get_entity(target) or {}).get("name")
+        elif action["type"] == "update_thread_status":
+            name = (store.get_thread(target) or {}).get("title")
+        else:
+            raise StoryEngineApplyError("validation_blocked", "回顾提案中有不支持的变更。")
+        if not name:
+            raise StoryEngineApplyError("validation_expired", "找不到提案对应的资料或故事线。")
+        targets[action["action_id"]] = name
+    preview["settlement_review"] = {
+        "chapter_id": chapter_id,
+        "settlement_id": settlement_id,
+        "chapter_title": chapter["title"],
+        "targets": targets,
+    }
+    return preview
+
+
 def validate_story_changeset_payload(
     store: Any,
     payload: Mapping[str, Any],

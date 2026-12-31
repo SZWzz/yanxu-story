@@ -1,4 +1,5 @@
 import { formatAppLink, parseAppLink } from '../../../domain/appLinks';
+import { canonProposalKindLabel } from '../../../lib/authorLabels';
 import type { ExecutionCall } from './eventProjection';
 import { recordValue } from './eventProjection';
 
@@ -26,6 +27,7 @@ export interface ProposalLinkItem {
   target: { kind: 'version-proposals'; proposalId: string };
   label: string;
   category: 'blueprint' | 'canon';
+  scopeKey?: string;
 }
 
 function nonEmptyString(value: unknown): string | null {
@@ -50,7 +52,7 @@ function buildProposalLabel(toolName: string, result: Record<string, unknown>): 
     case 'stage_style_profile':
       return '文风蓝图提案';
     case 'stage_story_changeset':
-      return '故事变更集提案';
+      return canonProposalKindLabel('story_changeset');
     case 'stage_entity_change': {
       const name = nonEmptyString(affected.entity_name) ?? nonEmptyString(result.entity_name);
       return name ? `人物/设定提案：${name}` : '设定提案';
@@ -64,12 +66,12 @@ function buildProposalLabel(toolName: string, result: Record<string, unknown>): 
     case 'stage_material_change':
       return '资料变更提案';
     case 'stage_chapter_change':
-      return '章节元数据提案';
+      return canonProposalKindLabel('chapter_update');
     case 'stage_semantic_refactor':
-      return '语义重构提案';
+      return canonProposalKindLabel('semantic_refactor');
     case 'stage_story_change':
     default:
-      return '正典变更提案';
+      return '设定修改提案';
   }
 }
 
@@ -102,16 +104,22 @@ export function extractProposalLinkFromResult(
     href,
     target,
     label: buildProposalLabel(toolName, obj),
+    ...(category === 'blueprint' ? {
+      scopeKey: nonEmptyString(recordValue(obj.proposal).scope_key) ?? nonEmptyString(obj.scope_key) ?? undefined,
+    } : {}),
     category,
   };
 }
 
-export function extractTurnProposalLinks(calls: readonly ExecutionCall[]): ProposalLinkItem[] {
+export function extractTurnProposalLinks(calls: readonly ExecutionCall[], projectId?: string): ProposalLinkItem[] {
   const seen = new Set<string>();
   const items: ProposalLinkItem[] = [];
   for (const call of calls) {
     if (call.status !== '已完成') continue;
     if (!PROPOSAL_STAGE_TOOLS.has(call.toolName)) continue;
+    const result = recordValue(call.result);
+    if (projectId && [result.project_id, recordValue(result.proposal).project_id]
+      .some(id => id !== undefined && id !== projectId)) continue;
     const item = extractProposalLinkFromResult(call.toolName, call.result);
     if (!item || seen.has(item.proposalId)) continue;
     seen.add(item.proposalId);

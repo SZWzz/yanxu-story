@@ -14,7 +14,13 @@ from ..agent_tool_routing import ROUTING_PROFILES, _present_object_domains
 from ..context_builder import estimate_context_tokens
 from ..provider_openai import CLIENT_IDENTITY_HEADERS
 from ..semantic_routing_settings import SEMANTIC_ROUTING_PROVIDERS
-from .tool_semantic_router import SemanticRouteOutcome
+from .tool_semantic_router import (
+    MAX_QUERY_CHARS as MAX_QUERY_CHARS,
+    SemanticRouteOutcome,
+    _cancelled,
+    _wait_for_cancellation,
+    bound_semantic_query as _bound_author_text,
+)
 
 # AC35：通用预算/缓存/候选校验用包内实现；四模式、Jev wire 请求、严格解析、
 # 置信度阈值与既有 fallback_reason 留宿主。差异与归属见
@@ -31,7 +37,6 @@ from yanxu_harness.decisions import (
 
 MAX_RESPONSE_BYTES = 64 * 1024
 MAX_REQUEST_BYTES = 64 * 1024
-MAX_QUERY_CHARS = 8_193
 MAX_PROFILE_QUESTIONS = 64
 MAX_SELECTED_INTENTS = 8
 MIN_CONFIDENCE = 0.65
@@ -109,44 +114,12 @@ def _unit_interval_number(value: Any) -> float | None:
     return number if math.isfinite(number) and 0 <= number <= 1 else None
 
 
-def _bound_author_text(value: Any) -> tuple[str, bool]:
-    text = str(value or "").strip()
-    if len(text) <= MAX_QUERY_CHARS:
-        return text, False
-    marker = "\n[中间内容已省略]\n"
-    available = MAX_QUERY_CHARS - len(marker)
-    head_size = available // 2
-    tail_size = available - head_size
-    return f"{text[:head_size]}{marker}{text[-tail_size:]}", True
-
-
 def _trace_outcome(
     outcome: SemanticRouteOutcome,
     base: Mapping[str, Any],
     **updates: Any,
 ) -> SemanticRouteOutcome:
     return replace(outcome, trace={**base, **outcome.trace, **updates})
-
-
-def _cancelled(token: Any) -> bool:
-    if token is None:
-        return False
-    value = getattr(token, "cancelled", False)
-    if callable(value):
-        value = value()
-    if value:
-        return True
-    checker = getattr(token, "is_cancelled", None)
-    return bool(checker()) if callable(checker) else False
-
-
-async def _wait_for_cancellation(token: Any) -> None:
-    waiter = getattr(token, "wait_cancelled", None)
-    if callable(waiter):
-        await waiter()
-        return
-    while not _cancelled(token):
-        await asyncio.sleep(0.01)
 
 
 def _prefilter_profiles_for_budget(

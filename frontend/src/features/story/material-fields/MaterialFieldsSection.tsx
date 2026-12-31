@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { authorErrorDetail } from '../../../lib/authorLabels';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { ProjectSelect } from '../../../components/forms/ProjectSelect';
 import { ProjectTextAreaField } from '../../../components/forms/ProjectTextAreaField';
@@ -55,15 +56,7 @@ const VALUE_TYPE_LABELS: ReadonlyArray<{ value: MaterialValueType; label: string
  * 添加属性走“作者类型目录里已有的定义”，或就地新建一个（默认短文本，填名字即可）；
  * 值仍然按实体 revision 保存（独立 CAS），字段定义的改动不在这里做。
  */
-export function MaterialFieldsSection({
-  projectId,
-  entity,
-  onEntityReloaded,
-  materialTypeKey,
-  refreshToken = 0,
-  defaultExpanded = false,
-  compactRead = false,
-}: {
+type MaterialFieldsProps = {
   projectId: string;
   entity: StoryEntityRow;
   onEntityReloaded: (entity: StoryEntityRow) => void;
@@ -75,7 +68,21 @@ export function MaterialFieldsSection({
   defaultExpanded?: boolean;
   /** Writing view: short filled values first; detailed and empty fields stay available on demand. */
   compactRead?: boolean;
-}) {
+};
+
+export function MaterialFieldsSection(props: MaterialFieldsProps) {
+  return <EntityFields key={JSON.stringify([props.projectId, props.entity.id])} {...props} />;
+}
+
+function EntityFields({
+  projectId,
+  entity,
+  onEntityReloaded,
+  materialTypeKey,
+  refreshToken = 0,
+  defaultExpanded = false,
+  compactRead = false,
+}: MaterialFieldsProps) {
   const policy = getEntityPresentationPolicy(entity.kind);
   const canEdit = !policy.readOnlyCompatibility;
   const [open, setOpen] = useState(defaultExpanded);
@@ -119,24 +126,30 @@ export function MaterialFieldsSection({
   const typeKey =
     materialTypeKey ?? snapshotTypeKey ?? `builtin:${policy.canonicalKind ?? entity.kind}`;
 
+  const readRequest = useRef(0);
+  const dirty = useRef(false);
   const load = useCallback(async () => {
+    const request = ++readRequest.current;
     setLoading(true);
     setError(null);
     const [valuesResult, fieldsResult] = await Promise.all([
       fetchMaterialValues(projectId, entity.id),
       fetchMaterialFields(projectId, typeKey),
     ]);
+    if (request !== readRequest.current) return;
     setLoading(false);
     setLoaded(true);
     if (valuesResult.kind !== 'ok') {
-      setError(valuesResult.kind === 'failed' ? valuesResult.detail : valuesResult.kind);
+      setError(valuesResult.kind === 'failed' ? authorErrorDetail(valuesResult.detail) : valuesResult.kind);
       return;
     }
+    setCatalog(fieldsResult.kind === 'ok' ? fieldsResult.value : []);
+    // Reloading the directory must not replace typed values or silently advance their CAS baseline.
+    if (dirty.current) return;
     setDefinitions(valuesResult.value.definitions);
     setValues(valuesResult.value.values);
     setRevisionId(valuesResult.value.revision_id);
     setSnapshotTypeKey(valuesResult.value.type_key ?? null);
-    setCatalog(fieldsResult.kind === 'ok' ? fieldsResult.value : []);
     baseline.current = {
       definitions: valuesResult.value.definitions,
       values: valuesResult.value.values,
@@ -159,12 +172,13 @@ export function MaterialFieldsSection({
         ? '已恢复上次保留的扩展属性草稿；确认后再保存。'
         : '资料版本已变化；保留的扩展属性草稿仍可编辑，保存时会检测版本冲突。',
     );
-  }, [projectId, entity.id, typeKey, refreshToken]);
+  }, [projectId, entity.id, typeKey]);
 
   useEffect(() => {
     if (!open) return;
     void load();
-  }, [open, load]);
+    return () => { readRequest.current += 1; };
+  }, [open, load, refreshToken]);
 
   const boundIds = new Set(definitions.map((row) => row.id));
   const available = catalog.filter((row) => !boundIds.has(row.id) && row.active);
@@ -187,6 +201,9 @@ export function MaterialFieldsSection({
     const result = await writeMaterialValues(projectId, entity.id, payload, revisionId);
     setBusy(false);
     if (result.kind === 'ok') {
+      // A pending directory refresh was issued against the pre-save revision.
+      readRequest.current += 1;
+      setLoading(false);
       setDefinitions(result.value.definitions);
       setValues(result.value.values);
       setRevisionId(result.value.revision_id);
@@ -272,6 +289,9 @@ export function MaterialFieldsSection({
 
   const sectionDirty = editing
     && Object.keys(changedFieldValues(drafts, draftFromValues(values), valueTypes)).length > 0;
+  useLayoutEffect(() => {
+    dirty.current = sectionDirty;
+  }, [sectionDirty]);
   const section = useMaterialEditSection({
     projectId,
     entityId: entity.id,

@@ -4,6 +4,7 @@ import {
   applyEvents,
   emptyProjection,
   eventLabels,
+  mergeReplayEvents,
   reduceTimeline,
   streamStatus,
   type AgentContextState,
@@ -146,6 +147,77 @@ describe('stream projection', () => {
     expect(state.turns['turn-1'].assistantText).toBe('定稿');
   });
 
+  it('requires plot confirmation before replay and accepts unambiguous public failures without attempt IDs', () => {
+    const failed = {
+      id: 'turn-1', status: 'failed', error_code: 'provider_invalid_output',
+      attempts: [{ id: 'a1', attempt_no: 1 }], attempt_count: 1,
+    };
+    const plot = reduceTimeline({ turns: [{ ...failed, context: { _plot_confirmation_id: 'confirmation' } }] });
+    expect(plot.turns['turn-1'].retryable).toBe(false);
+    const publicEvent = {
+      sequence: 4, type: 'run_failed', turn_id: 'turn-1',
+      payload: { code: 'provider_invalid_output', partial_text: null, retryable: false },
+    };
+    const single = reduceTimeline({ turns: [failed] });
+    expect(mergeReplayEvents(single, [publicEvent]).turns['turn-1']).toMatchObject({
+      retryable: false, answerRejected: true,
+    });
+    const later = reduceTimeline({ turns: [{
+      ...failed, attempts: [{ id: 'a2', attempt_no: 2 }], attempt_count: 2, assistant_text: '第二次写出的内容',
+    }] });
+    expect(mergeReplayEvents(later, [publicEvent]).turns['turn-1'].assistantText).toBe('第二次写出的内容');
+  });
+
+  it('removes rejected streamed output from the answer without dropping the events, including after recovery', () => {
+    const events = [
+      event(1, 'run_started', { attempt_id: 'a1' }),
+      event(2, 'assistant_message_delta', { payload: { text_delta: 'stream error: stream disconnected ' } }),
+      event(3, 'assistant_message_delta', { payload: { text_delta: 'before completion: error decoding response body' } }),
+      event(4, 'run_failed', { attempt_id: 'a1', payload: {
+        code: 'provider_invalid_output', message: '模型的回复无法使用', partial_text: null, retryable: false,
+      } }),
+    ];
+    const live = applyEvents(emptyProjection(), events.slice(0, 3));
+    const rejected = applyEvents(live, events.slice(3));
+    const snapshot = {
+      turns: [{
+        id: 'turn-1', status: 'failed', error_code: 'provider_invalid_output',
+        assistant_text: live.turns['turn-1'].assistantText, attempts: [{ id: 'a1', attempt_no: 1 }],
+      }],
+      last_sequence: 4,
+    };
+    expect(snapshot.turns[0].assistant_text).toContain('stream disconnected');
+    const recovered = mergeReplayEvents(reduceTimeline(snapshot), events);
+    for (const state of [rejected, reduceTimeline(snapshot, rejected), recovered, reduceTimeline(snapshot, recovered)]) {
+      expect(state.turns['turn-1']).toMatchObject({ outcome: 'failed', errorCode: 'provider_invalid_output', assistantText: '', retryable: false });
+      expect(state.events).toEqual(events);
+    }
+    const retry = applyEvents(rejected, [
+      event(5, 'run_retry', { attempt_id: 'a2' }),
+      event(6, 'assistant_message_delta', { attempt_id: 'a2', payload: { text_delta: '重试的正文' } }),
+    ]);
+    expect(retry.turns['turn-1'].assistantText).toBe('重试的正文');
+    expect(retry.turns['turn-1'].retryable).toBeUndefined();
+    const later = reduceTimeline({ turns: [{
+      ...snapshot.turns[0], assistant_text: '可用的部分正文', attempts: [{ id: 'a2', attempt_no: 2 }],
+    }] }, recovered);
+    expect(later.turns['turn-1'].assistantText).toBe('可用的部分正文');
+    expect(later.turns['turn-1'].retryable).toBeUndefined();
+  });
+
+  it.each([
+    ['run_failed', { code: 'provider_invalid_output', partial_text: '可保留的正文' }],
+    ['run_failed', { code: 'provider_invalid_output' }],
+    ['run_failed', { code: 'provider_timeout', partial_text: null }],
+    ['run_canceled', { code: 'provider_invalid_output', partial_text: null }],
+  ] as const)('keeps valid or unclassified partial text for %s %j', (type, payload) => {
+    const state = applyEvents(emptyProjection(), [
+      event(1, 'assistant_message_delta', { payload: { text_delta: '可保留的正文' } }),
+      event(2, type, { payload }),
+    ]);
+    expect(state.turns['turn-1'].assistantText).toBe('可保留的正文');
+  });
+
   it('reports the five terminal outcomes distinctly', () => {
     const terminal: Array<[string, string]> = [
       ['run_finished', 'succeeded'],
@@ -158,6 +230,12 @@ describe('stream projection', () => {
       const state = applyEvents(emptyProjection(), [event(1, 'run_queued'), event(2, type)]);
       expect(state.turns['turn-1'].outcome).toBe(expected);
     }
+  });
+
+  it('恢复后台任务时保留服务端结果未确认状态，不能继续显示运行中', () => {
+    const known = applyEvents(emptyProjection(), [event(1, 'run_started')]);
+    const resumed = reduceTimeline({ turns: [{ id: 'turn-1', status: 'outcome_unknown' }], events: [] }, known);
+    expect(resumed.turns['turn-1'].outcome).toBe('unknown');
   });
 
   it('surfaces a provider failure with its real code instead of an empty answer', () => {
@@ -267,6 +345,15 @@ describe('stream projection', () => {
     expect(state.events).toHaveLength(1);
     expect(state.lastSequence).toBe(1);
     expect(streamStatus(state)).toBe('running');
+  });
+
+  it('keeps the last durable event when the heartbeat arrives before historical replay', () => {
+    const snapshot = reduceTimeline({ last_sequence: 4, event_cursor: 'cursor-4' });
+    const connected = applyEvents(snapshot, [event(4, 'heartbeat', { cursor: 'cursor-4' })]);
+    const finished = event(4, 'run_finished');
+    const replayed = mergeReplayEvents(connected, [finished]);
+    expect(replayed.events).toEqual([finished]);
+    expect(replayed.eventCursor).toBe('cursor-4');
   });
 
   it('follows the newest turn only, so a stale turn cannot dim a live one', () => {
@@ -588,6 +675,26 @@ describe('只读子任务进入回合投影（HA05）', () => {
 });
 
 describe('ephemeral child_progress events', () => {
+  it('只投影专家类别，迟到的进度不能更改历史记录', () => {
+    const progress = (id: string, expert?: string) => event(0, 'child_progress', {
+      payload: { child_run_id: id, status: 'running', expert_kind: expert, custom_agent_id: 'private', role: '林老师' },
+    });
+    const live = applyEvents(emptyProjection(), [
+      event(1, 'run_started'), progress('a', 'project'), progress('b'), progress('b', 'builtin'),
+      progress('a'), progress('c', 'unsupported'),
+    ]);
+    expect(live.turns['turn-1'].childRuns.map(child => child.expert_kind)).toEqual(['project', 'builtin', undefined]);
+    expect(JSON.stringify(live.turns['turn-1'].childRuns)).not.toContain('private');
+    const complete = reduceTimeline({ turns: [{
+      id: 'turn-1', status: 'succeeded',
+      // 兼容未带身份字段的旧快照。
+      child_runs: live.turns['turn-1'].childRuns.map(child => ({ ...child, expert_kind: undefined,
+        status: 'succeeded' })),
+    }] }, live);
+    const late = applyEvents(complete, [progress('a', 'builtin')]);
+    expect(late.turns['turn-1'].childRuns[0].expert_kind).toBe('project');
+  });
+
   it('updates planned -> running, updates live budget and tool activity, and never corrupts lastSequence or events', () => {
     let state = applyEvents(emptyProjection(), [
       event(1, 'run_queued'),
@@ -720,6 +827,23 @@ describe('ephemeral child_progress events', () => {
       budget_used: 1,
     });
     expect(state.turns['turn-1'].firstSequence).toBe(1);
+  });
+
+  it.each([true, false])('超时帧先于持久快照到达也能显示审查超时，保留已有进度 %s', existing => {
+    const child_run_id = 'child_plot_review_demo';
+    let state = applyEvents(emptyProjection(), [
+      event(1, 'run_started'),
+      ...(existing ? [event(0, 'child_progress', { payload: { child_run_id, status: 'running' } })] : []),
+      event(0, 'child_progress', { payload: { child_run_id, status: 'failed', error_code: 'child_deadline_exceeded' } }),
+    ]);
+    expect(state.turns['turn-1'].childRuns[0]).toMatchObject({ status: 'failed', error_code: 'child_deadline_exceeded' });
+    state = reduceTimeline({
+      session: { id: 's1' }, turns: [{ id: 'turn-1', status: 'succeeded', child_runs: [{
+        child_run_id, status: 'running', profile: 'readonly-analysis', instruction: '审查剧情图',
+        tools: [], material_refs: [], budget_unit: 'model_requests', budget_reserved: 1, budget_used: 1,
+      }] }], events: [], last_sequence: 2,
+    }, state);
+    expect(state.turns['turn-1'].childRuns[0]).toMatchObject({ status: 'failed', error_code: 'child_deadline_exceeded' });
   });
 
   it('never overwrites a terminal child with a late child_progress frame', () => {

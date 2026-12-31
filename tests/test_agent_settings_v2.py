@@ -100,7 +100,7 @@ def test_default_agent_profile_persists_per_project(tmp_path: Path) -> None:
     env_b.ensure_initialized()
 
     # Defaults before customization
-    assert env_a.read_profile()["name"] == "主执笔 Agent"
+    assert env_a.read_profile()["name"] == "主执笔"
     env_a.write_profile({
         "name": "陆执笔",
         "avatar_color": "orange",
@@ -111,7 +111,7 @@ def test_default_agent_profile_persists_per_project(tmp_path: Path) -> None:
     assert env_a.read_profile()["name"] == "陆执笔"
     assert env_a.read_soul().startswith("## 职责目标")
     # Vault B stays completely isolated
-    assert env_b.read_profile()["name"] == "主执笔 Agent"
+    assert env_b.read_profile()["name"] == "主执笔"
     assert env_b.read_soul() == ""
 
     overlay = build_agent_runtime_overlay(env_a, agent_record=env_a.read_profile())
@@ -375,6 +375,191 @@ def test_simulations_api_v2_provider_pool_default_agent_and_export_import(
     assert [s["name"] for s in new_ext["private_skills"]] == ["my-audit"]
 
 
+def test_expert_skill_policy_handles_old_files_and_independent_agents(tmp_path: Path) -> None:
+    env = AgentEnvironment(tmp_path, "assistant")
+    env.ensure_initialized()
+    env.extensions_path.write_text('{"skills_mode":"all","disabled_skills":["story-review"]}', encoding="utf-8")
+    assert env.read_extensions()["expert_skills"] == []
+    names = ["expert-character", "expert-reader"]
+    policy = env.write_extensions(expert_skills=names)
+    assert policy["expert_skills"] == names
+    assert policy["disabled_skills"] == ["story-review"]
+    assert AgentEnvironment(tmp_path, "assistant").read_extensions()["expert_skills"] == names
+    assert AgentEnvironment(tmp_path, "other").read_extensions()["expert_skills"] == []
+    assert AgentEnvironment(tmp_path / "another-book", "assistant").read_extensions()["expert_skills"] == []
+    assert env.write_extensions(plugins_mode="selected")["expert_skills"] == names
+    assert env.write_extensions(disabled_skills=["expert-reader"])["expert_skills"] == ["expert-character"]
+    assert env.write_extensions(disabled_skills=[])["expert_skills"] == ["expert-character"]
+    assert env.write_extensions(skills_mode="selected", enabled_skills=[])["expert_skills"] == []
+    assert env.write_extensions(enabled_skills=names)["expert_skills"] == []
+    assert env.write_extensions(expert_skills=names)["expert_skills"] == names
+    assert env.write_extensions(expert_skills=[])["expert_skills"] == []
+
+
+def test_expert_skill_policy_never_grants_from_malformed_or_default_files(tmp_path: Path, monkeypatch):
+    import json
+
+    def unexpected_catalog(*args):
+        pytest.fail("Disabled or malformed bindings should not cause a catalog scan")
+
+    monkeypatch.setattr(AgentEnvironment, "list_shared_skills", unexpected_catalog)
+    default = AgentEnvironment(tmp_path, DEFAULT_AGENT_ENV_ID)
+    default.ensure_initialized()
+    default.extensions_path.write_text('{"expert_skills": ["expert-reader"]}', encoding="utf-8")
+    assert default.read_extensions()["expert_skills"] == []
+    env = AgentEnvironment(tmp_path, "assistant")
+    env.ensure_initialized()
+    for invalid in (None, "expert-plot", [{}], ["expert-reader"] * 2, ["story-review"], []):
+        env.extensions_path.write_text(json.dumps({"expert_skills": invalid}), encoding="utf-8")
+        assert env.read_extensions()["expert_skills"] == []
+
+
+def test_expert_skill_policy_does_not_rescan_catalog_per_agent(monkeypatch, tmp_path):
+    from backend.http.routers import simulations as sim_router
+
+    _configure_provider_store(monkeypatch, tmp_path)
+    _, store = _bind_proj1_router(monkeypatch, tmp_path)
+    calls = []
+
+    def shared(env):
+        calls.append(env.vault_root)
+        return [{"name": "expert-structure", "source": "builtin"}]
+
+    monkeypatch.setattr(AgentEnvironment, "list_shared_skills", shared)
+    monkeypatch.setattr(sim_router, "_list_installed_plugins_safe", lambda: [])
+    for i in range(5):
+        row = store.create_agent(project_id="proj-1", name=f"编辑 {i}")
+        env = sim_router._agent_env(store, row["agent_id"], "proj-1")
+        env.ensure_initialized(row)
+        env.extensions_path.write_text('{"expert_skills": ["expert-structure"]}', encoding="utf-8")
+    data = sim_router.list_agents("proj-1")
+    assert len(data["agents"]) == 5
+    assert all(row["extensions_summary"]["skills_enabled"] == 1 for row in data["agents"])
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("origin", ["private", "project", "plugin", "invalid-project"])
+def test_pinned_expert_skills_recheck_shadowing_at_read_and_write(tmp_path, monkeypatch, origin):
+    env = AgentEnvironment(tmp_path, "assistant")
+    env.ensure_initialized()
+    names = ["expert-character", "expert-reader"]
+    env.write_extensions(expert_skills=names)
+    name = names[0]
+    text = f"---\nname: {name}\ndescription: 私有重名\n---\n不能冒充内置技能"
+    if origin == "private":
+        env.write_private_skill(name, text)
+    else:
+        target = tmp_path / ("plugin" if origin == "plugin" else "skills") / name
+        target.mkdir(parents=True)
+        (target / "SKILL.md").write_text(text if origin != "invalid-project" else "无效", encoding="utf-8")
+        if origin == "plugin":
+            monkeypatch.setattr("backend.plugin_host.plugin_skill_mounts", lambda: [("custom", target)])
+    assert env.read_extensions()["expert_skills"] == ["expert-reader"]
+    with pytest.raises(ValueError):
+        env.write_extensions(expert_skills=[name])
+    assert env.read_extensions()["expert_skills"] == ["expert-reader"]
+
+
+def test_agent_expert_skill_api_and_export_import(monkeypatch, tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.http.routers import simulations as sim_router
+
+    _configure_provider_store(monkeypatch, tmp_path)
+    _, store = _bind_proj1_router(monkeypatch, tmp_path)
+    monkeypatch.setattr(sim_router, "_list_installed_plugins_safe", lambda: [])
+    app = FastAPI()
+    app.include_router(sim_router.simulations_api_router, prefix="/api")
+    client = TestClient(app)
+    base = "/api/projects/proj-1/simulations/agents"
+    agent = client.post(base, json={"name": "文风顾问"}).json()
+    route = f"{base}/{agent['agent_id']}"
+    methods = ["expert-style", "expert-reader"]
+    update = {"expert_skills": methods, "skills_mode": "selected", "enabled_skills": methods}
+    assert client.get(f"{base}/default/extensions").json()["expert_skills"] == []
+    assert client.put(f"{base}/default/extensions", json=update).status_code == 422
+    saved = client.put(f"{route}/extensions", json=update)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["expert_skills"] == methods
+    assert {s["name"] for s in saved.json()["skills"] if s["enabled"] and s["source"] == "builtin"} == set(methods)
+    for invalid in (["story-review"], ["unknown"], ["expert-world"], methods + ["expert-style"],
+                    ["expert-style"] * 2, None, "expert-style", [1], [""], [" expert-style"]):
+        rejected = client.put(f"{route}/extensions", json={"expert_skills": invalid})
+        assert rejected.status_code == 422, rejected.text
+    assert client.get(f"{route}/extensions").json()["expert_skills"] == methods
+    exported = client.get(f"{route}/export").json()
+    assert exported["extensions"]["expert_skills"] == methods
+    restored = client.post(f"{base}/import", json={"payload": {**exported, "name": "新顾问"}})
+    assert restored.status_code == 201, restored.text
+    new_path = f"{base}/{restored.json()['agent_id']}/extensions"
+    assert client.get(new_path).json()["expert_skills"] == methods
+    assert client.put(new_path, json={"enabled_skills": ["expert-style"]}).json()["expert_skills"] == ["expert-style"]
+    assert client.get(f"{route}/extensions").json()["expert_skills"] == methods
+    agent_dirs = sim_router._agent_env(store, agent["agent_id"], "proj-1").root.parent
+    previous = set(agent_dirs.iterdir())
+    for conflict in (
+        {"extensions": {"expert_skills": ["expert-style"], "disabled_skills": ["expert-style"]}},
+        {"extensions": {"expert_skills": ["expert-reader"] * 2}},
+        {"extensions": {"expert_skills": None}},
+        {"extensions": {"expert_skills": methods + ["expert-structure"]}},
+        {"private_skills": [{"name": "expert-reader", "content": "同名私有技能"}]},
+    ):
+        bad = client.post(f"{base}/import", json={"payload": {**exported, **conflict, "name": "配置损坏"}})
+        assert bad.status_code == 422, bad.text
+        assert len(store.list_agents("proj-1")) == 2
+        assert set(agent_dirs.iterdir()) == previous
+
+
+def test_export_import_of_private_expert_copy_retains_trusted_licenses(monkeypatch, tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from backend.http.routers import simulations as sim_router
+    from backend.resource_paths import resource_root
+
+    _configure_provider_store(monkeypatch, tmp_path)
+    _, store = _bind_proj1_router(monkeypatch, tmp_path)
+    monkeypatch.setattr(sim_router, "_list_installed_plugins_safe", lambda: [])
+    app = FastAPI()
+    app.include_router(sim_router.simulations_api_router, prefix="/api")
+    client = TestClient(app)
+    base = "/api/projects/proj-1/simulations/agents"
+    agent_id = client.post(base, json={"name": "书评人"}).json()["agent_id"]
+    private = sim_router._agent_env(store, agent_id, "proj-1").private_skills_dir
+    expected = {}
+    for name in ("expert-structure", "expert-character", "expert-world", "expert-style"):
+        res = client.post(f"{base}/{agent_id}/skills/{name}/install-private")
+        assert res.status_code == 201
+        origin = resource_root() / "skills" / name
+        expected[name] = {
+            file.relative_to(origin).as_posix(): file.read_text(encoding="utf-8")
+            for file in [origin / "LICENSE", origin / "references" / "provenance.md", origin / "NOTICE",
+                         *origin.glob("references/*-LICENSE.txt")] if file.is_file()
+        }
+        assert "LICENSE" in expected[name] and "references/provenance.md" in expected[name]
+        for rel, text in expected[name].items():
+            assert (private / name / rel).read_text(encoding="utf-8") == text
+    custom = "只看时间线变动。"
+    assert client.put(f"{base}/{agent_id}/skills/expert-plot", json={"content": custom}).status_code == 200
+    (private / "expert-world" / "NOTICE").write_text("不能随导出附带的私有文本", encoding="utf-8")
+    assert "private_skills" not in client.get(f"{base}/{agent_id}/export").json()
+    data = client.get(f"{base}/{agent_id}/export?include_skills=true").json()
+    for item in data["private_skills"]:
+        if item["name"] in expected:
+            assert item["attribution"] == expected[item["name"]]
+        else:
+            assert item["name"] == "expert-plot" and "attribution" not in item
+        item["attribution"] = {"LICENSE": "伪造许可", "../../../overwritten": "禁止写入"}
+    restored = client.post(f"{base}/import", json={"payload": {**data, "name": "书评人副本"}})
+    assert restored.status_code == 201, restored.text
+    copied = sim_router._agent_env(store, restored.json()["agent_id"], "proj-1").private_skills_dir
+    assert not (copied.parent.parent / "overwritten").exists()
+    for name, files in expected.items():
+        for rel, text in files.items():
+            assert (copied / name / rel).read_text(encoding="utf-8") == text
+    assert not (copied / "expert-plot" / "LICENSE").exists()
+    assert (copied / "expert-plot" / "SKILL.md").read_text(encoding="utf-8").strip() == custom
+
+
 def test_prompt_index_filters_agent_disabled_skills_and_orders_soul_after_core(
     tmp_path: Path,
 ) -> None:
@@ -577,3 +762,114 @@ def test_apply_history_window_keeps_recent_messages_on_safe_boundary() -> None:
     assert len(trimmed) <= 4
     # Full window leaves history untouched
     assert len(apply_history_window(history, 24)) == len(history)
+
+
+def test_capabilities_expose_specialist_templates_and_blind_reader_tool(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend.http.routers import simulations as sim_router
+
+    _configure_provider_store(monkeypatch, tmp_path)
+    _bind_proj1_router(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        "backend.agent_environment.get_model_settings",
+        lambda _store: {"provider": "openai", "model": "gpt-5-mini"},
+    )
+    monkeypatch.setattr(sim_router, "_list_catalog_skills_for_env", lambda _env: [])
+    monkeypatch.setattr(sim_router, "_list_installed_plugins_safe", lambda: [])
+
+    app = FastAPI()
+    app.include_router(sim_router.simulations_api_router, prefix="/api")
+    client = TestClient(app)
+
+    res = client.get("/api/projects/proj-1/simulations/capabilities")
+    assert res.status_code == 200, res.text
+    caps = res.json()
+
+    soul_ids = {item["id"] for item in caps["soul_templates"]}
+    for expected in ("chapter_planner", "branch_explorer", "blind_reader", "settlement_steward"):
+        assert expected in soul_ids
+
+    agent_templates = {item["id"]: item for item in caps["agent_templates"]}
+    for expected_id, expected_soul in (
+        ("chapter_planner", "chapter_planner"),
+        ("branch_explorer", "branch_explorer"),
+        ("blind_reader_reviewer", "blind_reader"),
+        ("settlement_canon_steward", "settlement_steward"),
+    ):
+        assert expected_id in agent_templates
+        assert agent_templates[expected_id]["soul_template_id"] == expected_soul
+        assert agent_templates[expected_id]["soul_template_id"] in soul_ids
+
+    for tpl in caps["agent_templates"]:
+        assert tpl["soul_template_id"] in soul_ids
+
+    tool_ids = {item["id"] for item in caps["tools"]}
+    assert "blind_reader_review" in tool_ids
+    assert "propose_story_changes" in tool_ids
+    assert "propose_blueprint_changes" in tool_ids
+
+
+def test_specialist_capability_bundles_isolate_blind_reader_and_extend_continuity() -> None:
+    from backend.agent_environment import filter_visible_tools_for_agent
+
+    visible = frozenset({
+        "get_current_context",
+        "read_chapter",
+        "list_story_chapters",
+        "run_blind_reader_review",
+        "read_blueprint",
+        "stage_blueprint_proposal",
+        "list_story_entities",
+        "get_story_entity",
+        "get_story_graph",
+        "search_story",
+        "get_story_project",
+        "get_story_rules",
+        "get_material_schema",
+        "get_material_detail",
+        "list_story_facts",
+        "list_story_threads",
+        "read_chapter_settlement",
+        "run_chapter_settlement",
+        "run_chapter_seam_review",
+        "write_chapter",
+    })
+
+    blind_tools = filter_visible_tools_for_agent(
+        visible,
+        ["read_chapters", "blind_reader_review"],
+        is_default=False,
+    )
+    assert "run_blind_reader_review" in blind_tools
+    assert "read_chapter" in blind_tools
+    for forbidden in (
+        "read_blueprint",
+        "stage_blueprint_proposal",
+        "list_story_entities",
+        "get_story_entity",
+        "get_story_graph",
+        "search_story",
+        "get_story_project",
+        "get_story_rules",
+        "get_material_schema",
+        "get_material_detail",
+        "list_story_facts",
+        "list_story_threads",
+        "read_chapter_settlement",
+        "run_chapter_settlement",
+        "write_chapter",
+    ):
+        assert forbidden not in blind_tools
+
+    continuity_tools = filter_visible_tools_for_agent(
+        visible,
+        ["check_continuity"],
+        is_default=False,
+    )
+    assert "read_chapter_settlement" in continuity_tools
+    assert "run_chapter_settlement" in continuity_tools
+    assert "run_chapter_seam_review" in continuity_tools

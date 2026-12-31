@@ -21,6 +21,7 @@ type SuggestionStatus = 'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized'
 export default function KnowledgeScopePopover({
   characters,
   compactLabel,
+  collaboration,
   fullLabel,
   hasMore,
   mode,
@@ -39,6 +40,7 @@ export default function KnowledgeScopePopover({
   characters: AgentContextSuggestion[];
   compactLabel?: string;
   fullLabel: string;
+  collaboration?: React.ReactNode;
   hasMore: boolean;
   mode: KnowledgeMode;
   onClose: () => void;
@@ -157,6 +159,7 @@ export default function KnowledgeScopePopover({
                   ×
                 </HeroButton>
               </header>
+              {collaboration}
 
               <section aria-label="人物视角筛选" className="mt-3">
                 <h3 className="mb-2 px-1 text-meta font-medium text-ink-3">人物视角</h3>

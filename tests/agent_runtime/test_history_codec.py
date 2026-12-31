@@ -259,6 +259,51 @@ def test_an_approved_call_that_already_landed_owes_no_second_execution():
     assert owed == [], f"已经落地的写不能被算成还欠着：{owed}"
 
 
+@pytest.mark.parametrize("field", ["turn_id", "args_hash", "tool_name"])
+def test_an_applied_operation_with_the_same_call_id_cannot_settle_another_approval(field):
+    _data, rows = _scenario("scenario-approval-pending.json")
+    operation = rows["agent_v2_operations"][0]
+    operation[field] = "another-binding"
+
+    pending = migrate_history(**_rows_to_args(rows)).pending
+    assert pending is not None
+    assert pending["unexecuted_tool_call_ids"] == (operation["tool_call_id"],)
+    assert not pending["items"][0]["landed"]
+
+
+@pytest.mark.parametrize("verdict", ["applied", "not_applied", "missing"])
+def test_migrated_approval_requires_evidence_of_actual_application(verdict):
+    _data, rows = _scenario("scenario-approval-pending.json")
+    operation = rows["agent_v2_operations"][0]
+    operation.update(status="reconciled", result_json=json.dumps({"reconciled_as": verdict}))
+    if verdict == "missing":
+        with pytest.raises(MigrationBlocked, match="unknown_operation"):
+            migrate_history(**_rows_to_args(rows))
+        return
+
+    migrated = migrate_history(**_rows_to_args(rows))
+    if verdict == "applied":
+        assert migrated.pending is None
+        assert len(migrated.migrated_mutations) == 1
+    else:
+        assert migrated.migrated_mutations == ()
+        assert migrated.pending["unexecuted_tool_call_ids"] == (operation["tool_call_id"],)
+
+
+def test_legacy_checkpoint_preserves_the_reconciliation_verdict():
+    from backend.agent_runtime.checkpoint import checkpoint_from_legacy_batch
+
+    items = [
+        {"tool_name": "write_file", "tool_call_id": key, "args_hash": "args", "landed": [{
+            "tool_call_id": key, "status": "reconciled", "result": {"reconciled_as": key},
+        }]}
+        for key in ("applied", "not_applied")
+    ]
+    checkpoint = checkpoint_from_legacy_batch(run_id="resume", batch={"items": items}, transcript=[])
+    assert checkpoint.executed_tool_call_ids == ("applied",)
+    assert checkpoint.unexecuted_tool_call_ids == ("not_applied",)
+
+
 def test_a_rejected_interaction_is_not_recorded_as_an_executed_mutation(tmp_path):
     _data, rows = _scenario("scenario-rejected-interaction.json")
     result = migrate_history(**_rows_to_args(rows))

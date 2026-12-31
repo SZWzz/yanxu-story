@@ -280,7 +280,7 @@ def test_draft_and_history_reads_are_summaries_with_detail_on_demand(tmp_path):
         status="editing",
         content={"kind": "book", "premise": "草稿前提"},
         content_hash="h1",
-        base_content_hash="",
+        base_content_hash=blueprint_content_hash(empty_book_content()),
         base_adopted_revision_id=None,
         base_book_revision_id=None,
     )

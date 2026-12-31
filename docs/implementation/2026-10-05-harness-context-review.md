@@ -50,7 +50,7 @@ flowchart TD
 - **最终打包没有只裁正文不改清单。** pack 的末尾按完整块退让，重新计算留下来源的预算，产物有实际 model_input hash；preview 校验会重新构建比较。未发现这一部分新的确定性缺陷。
 - **成功持久化、事件投影和作者审批均有实际生产接线。** 不能把这些层描述为仅有接口或未接入的空壳。
 
-证据入口：`backend/agent_service.py#_core_history_payload`、`backend/agent_runtime/history.py#bounded_core_history`、`backend/agent_service.py#_context_history_after_checkpoint`、`backend/agent_service.py#confirm_context_compression`、`backend/agent_service.py#validate_context_preparation`。
+证据入口：`backend/agent_service_resume.py#_core_history_payload`、`backend/agent_runtime/history.py#bounded_core_history`、`backend/agent_service_compression.py#_context_history_after_checkpoint`、`backend/agent_service_compression.py#confirm_context_compression`、`backend/agent_service.py#validate_context_preparation`。
 
 ## 3. 新增已确认问题
 
@@ -104,7 +104,7 @@ flowchart TD
 
 **根因：** service 生成带答案的 resume_prompt，混批却走 harness.resume；prompt 仅作为 planning_prompt 使用，没有成为模型消息。恢复把已答 question 当未执行调用再次运行，handler 仍产生 deferral。`resume_suspended_turn` 仅用 ID 判断“配平”，把再次挂起也计成完成。
 
-证据：`backend/agent_service.py#_question_resume_prompt`、`backend/agent_service.py#_core_resume_ready`、`backend/agent_service.py#_drive_harness`、`backend/agent_runtime/checkpoint.py#resume_suspended_turn`、`backend/agent_runtime/runner.py#resume`、`backend/agent_tools.py#_ask_user_question`。
+证据：`backend/agent_service_resume.py#_question_resume_prompt`、`backend/agent_service_resume.py#_core_resume_ready`、`backend/agent_service_streaming.py#_drive_harness`、`backend/agent_runtime/checkpoint.py#resume_suspended_turn`、`backend/agent_runtime/runner.py#resume`、`backend/agent_tools.py#_ask_user_question`。
 
 复现：`test_production_mixed_batch_preserves_author_answer`，证据 `production-mixed-evidence.json`。同时有 reviewer 的 `test_answer_to_question_in_mixed_batch_reaches_resumed_model` 对照。
 
@@ -125,7 +125,7 @@ flowchart TD
 - 剩余空间为负时只是把输出压到至少 1，仍构造请求。
 - 生产 `CoreHarness._config` 未接每次请求的 context transform/prepare gate；起跑时裁过历史之后，后续工具结果继续累积，不重新核对完整窗口。
 
-证据：`backend/agent_harness.py#context_input_char_budget`、`backend/agent_service.py#_prepare_claimed_run`、`backend/agent_runtime/runner.py#_config`、`backend/agent_runtime/provider.py#_max_tokens_for`、`backend/agent_runtime/provider.py#build_payload`。
+证据：`backend/agent_harness.py#context_input_char_budget`、`backend/agent_service_preparation.py#_prepare_claimed_run`、`backend/agent_runtime/runner.py#_config`、`backend/agent_runtime/provider.py#_max_tokens_for`、`backend/agent_runtime/provider.py#build_payload`。
 
 复现：`test_small_window_actual_request_obeys_own_token_estimator`，证据 `request-budget-evidence.json`。预备包预算本身的最终裁剪可以正确，整体请求依然超预算，二者不能混为一个验收。
 

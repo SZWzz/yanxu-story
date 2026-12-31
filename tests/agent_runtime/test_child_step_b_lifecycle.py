@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ from backend.agent_child_policy import (
     normalize_child_options,
 )
 from backend.agent_child_runner import ReadonlyChildRunner
+from backend.agent_child_scope import build_scope_fact
 from backend.agent_contracts import public_child_run
 from backend.agent_core.types import (
     AssistantMessage,
@@ -225,6 +227,52 @@ def test_step_b_tools_registered_gated_and_routed():
     assert SendSubagentMessageArgs(child_run_id="c1", message="hi").wait is False
     with pytest.raises(ValueError):
         ManageSubagentsArgs(action="cancel", child_run_ids=[])
+
+
+@pytest.mark.parametrize("parent_seconds", [None, 600])
+def test_late_delegation_and_followup_get_their_own_clock_without_extending_parent_or_replay(
+    tmp_path: Path, monkeypatch, parent_seconds: int | None,
+):
+    from backend import agent_service_children
+
+    story, journal, service, notes = _seed_env(tmp_path)
+    service.agent_run_deadline_seconds = parent_seconds
+    service.child_deadline_seconds = 300
+    session, turn, attempt = _seed_turn(journal)
+    started = datetime.fromisoformat(attempt["created_at"]).astimezone(timezone.utc)
+    now = started
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(agent_service_children, "datetime", Clock)
+    delegator = service._child_delegator_for_run(
+        project_id="alpha",
+        session_id=session["id"],
+        store=journal,
+        context=_make_author_context(story, journal, notes, session, turn, attempt),
+        registry=build_story_tool_registry(),
+        settings={},
+        provider="fixture",
+    )
+    # Prepare the delegate before the parent begins, but only call it after a long analysis.
+    now += timedelta(seconds=500)
+    request = {"instruction": "核对", "call_id": "check", "model_action_id": "step-1"}
+    child_id = _run(delegator.start(request))["child_run_id"]
+    deadline = started + timedelta(seconds=parent_seconds or 800)
+    assert datetime.fromisoformat(journal.get_child_run(child_id)["deadline_at"]) == deadline
+
+    now += timedelta(seconds=30)
+    assert _run(delegator.start(request))["child_run_id"] == child_id
+    assert datetime.fromisoformat(journal.get_child_run(child_id)["deadline_at"]) == deadline
+    journal.update_child_run(child_id, status="succeeded", result={"findings": "结论", "sources": []})
+    followup = _run(delegator.continue_from({
+        "child_run_id": child_id, "instruction": "再核对", "call_id": "again", "model_action_id": "step-2",
+    }))
+    followup_deadline = journal.get_child_run(followup["child_run_id"])["deadline_at"]
+    assert datetime.fromisoformat(followup_deadline) == started + timedelta(seconds=parent_seconds or 830)
 
 
 def test_load_continuation_messages_sanitizes_tool_pairs_and_caps(tmp_path: Path):
@@ -671,7 +719,7 @@ def test_mid_run_steering_injected_into_next_model_turn(tmp_path: Path):
         stream_fn=_steering_stream,
         model=Model(id="fixture-model", provider="fixture", context_window=64_000, max_output_tokens=2048),
         parent_context=ctx,
-        scope_fact={"scope": "author", "fingerprint": "fp-author"},
+        scope_fact=build_scope_fact({"scope": "author"}),
         scope_refs=(),
         parent_remaining_budget=10.0,
         visible_tool_names=("get_story_rules",),
@@ -699,7 +747,7 @@ def test_mid_run_steering_injected_into_next_model_turn(tmp_path: Path):
         and "Also verify protagonist age" in str(getattr(m, "content", ""))
         for m in turn_messages[1]
     )
-    assert any("已收到父代理补充指令" in str(ev.get("activity") or "") for ev in progress_events)
+    assert any(ev.get("activity") == "协作助手已收到主任务的补充说明。" for ev in progress_events)
 
 
 def test_manage_subagents_list_cancel_cancel_all_and_isolation(tmp_path: Path):

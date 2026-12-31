@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../../lib/authorLabels';
 import { useCallback, useEffect, useState } from 'react';
 import { Checkbox } from '@heroui/react';
 
@@ -68,7 +69,7 @@ export function MaterialTypeManager({
       return;
     }
     setTypes([]);
-    setError(result.kind === 'failed' ? result.detail : result.kind);
+    setError(result.kind === 'failed' ? authorErrorDetail(result.detail) : result.kind);
   }, [projectId, includeInactive]);
 
   useEffect(() => {
@@ -279,7 +280,7 @@ export function MaterialTypeManager({
           ))}
         </ul>
         <p className="text-meta text-ink-3">
-          预设类型（{builtinTypes.length} 类）由服务端目录投影，不能改名或停用：
+          预设类型（{builtinTypes.length} 类）由应用提供，不能改名或停用：
           {' '}
           {builtinTypes.map((row) => row.label).join('、')}
         </p>

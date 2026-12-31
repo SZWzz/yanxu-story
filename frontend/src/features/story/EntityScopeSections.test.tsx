@@ -100,7 +100,7 @@ describe('EntityScopeSections', () => {
   it('says a record type without a visibility column has none, instead of calling it public', async () => {
     mount();
     await waitFor(() => expect(screen.getByText(/这一类资料没有逐条可见性/)).toBeTruthy());
-    expect(screen.getByText(/报数不报名/)).toBeTruthy();
+    expect(screen.getByText(/看不到名单上的名字/)).toBeTruthy();
     // 没有可见性列就没有名单那一行，也不假装「0 位」。
     expect(screen.queryByTestId('visibility-grants')).toBeNull();
     expect(screen.getByText('还没有登记披露；这不等于「没人知道」。')).toBeTruthy();

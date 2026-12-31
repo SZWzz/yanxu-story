@@ -251,8 +251,8 @@ function loadSettings() {
   if (result.kind === 'corrupt') {
     // Never guess what a broken file meant; the author re-confirms the location.
     status.notice = result.quarantinedTo
-      ? `desktop-settings.json 无法读取，已保留为 ${path.basename(result.quarantinedTo)}；请重新选择工作区。`
-      : 'desktop-settings.json 无法读取，请重新选择工作区。';
+      ? `无法读取桌面版设置。原文件已保留为 ${path.basename(result.quarantinedTo)}，请重新选择工作区。`
+      : '无法读取桌面版设置，请重新选择工作区。';
     log('settings.corrupt', { reason: result.reason, quarantinedTo: result.quarantinedTo });
   }
   return { version: 1, workspaceRoot: null, preferences: {} };
@@ -265,7 +265,7 @@ function persistWorkspace(root) {
     settingsStore.save(settings);
   } catch (error) {
     log('settings.save-failed', { code: error && error.code });
-    status.notice = '工作区位置已用于本次运行，但写入设置文件失败；下次启动会再次询问。';
+    status.notice = '本次可以使用这个文件夹，但未能保存位置。下次启动时需要重新选择。';
   }
 }
 
@@ -310,7 +310,7 @@ async function startEngineUnlocked() {
       if (supervisor !== activeSupervisor || quitting) return;
       fail(
         'sidecar-exited',
-        '本地引擎已退出，工作区不再可用。',
+        '本地服务已退出。请重启本地服务，再打开工作区。',
         `code=${code === null ? 'null' : code} signal=${signal === null ? 'null' : signal}`,
       );
       if (mainWindow && !mainWindow.isDestroyed()) showBootPage();
@@ -359,7 +359,7 @@ async function startEngineUnlocked() {
     if (quitting) return false;
     fail(
       (error && error.code) || 'sidecar-failed',
-      (error && error.message) || '本地引擎启动失败。',
+      (error && error.message) || '本地服务启动失败。',
       (error && error.detail) || '',
     );
     if (mainWindow && !mainWindow.isDestroyed()) await showBootPage();
@@ -466,7 +466,7 @@ async function switchWorkspace() {
       message: `切换到这个工作区？\n\n新位置：${inspected.root}`,
       detail:
         `旧位置的数据不会移动、复制或删除：${previous}\n` +
-        '里面已有的项目和 .storyide 状态仍留在原处，需要时可以再切回去。',
+        '原有项目和写作记录都会保留，需要时可以切回原来的文件夹。',
     });
     if (confirmation.response !== 0) return { kind: 'canceled', status: snapshot() };
   }
@@ -664,7 +664,7 @@ if (!gotLock) {
     createWindow();
     boot().catch((error) => {
       log('boot.failed', { message: error && error.message });
-      fail('boot-failed', '桌面外壳启动失败。', (error && error.message) || '');
+      fail('boot-failed', '砚叙启动失败，请重试。', (error && error.message) || '');
     });
   });
 

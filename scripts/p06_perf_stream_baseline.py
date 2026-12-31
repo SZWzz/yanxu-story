@@ -927,7 +927,7 @@ def main() -> int:
             "provider": "本地 OpenAI 形状桩 tests/stub_openai_server.py，逐帧发送，不是真 Provider（§8 第 4 条另报告）",
         },
         "delta_coalescing_policy": {
-            "code": "backend/agent_service.py#_record_harness_event + backend/agent_runtime/provider.py#OpenAICompatStream",
+            "code": "backend/agent_service_streaming.py#_record_harness_event + backend/agent_runtime/provider.py#OpenAICompatStream",
             "rule": "每回合首个 assistant delta 立即发送；后续增量累计到 1024 字符或等待 50 ms 刷新；遇非正文帧及终态先刷新",
             "consequence": "短回答可在终态前交付首段正文；逐 token 帧开销仍不适用于当前路径",
         },

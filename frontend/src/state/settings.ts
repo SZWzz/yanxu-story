@@ -117,7 +117,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
         status: 'ready',
         // A changed provider invalidates the previous answer about the old one.
         test: { kind: 'idle' },
-        notice: patch.apiKey ? '已保存（密钥只写入，不回显）。' : null,
+        notice: patch.apiKey ? '已保存。为保护密钥，保存后不再显示。' : null,
       });
       return 'ok';
     },

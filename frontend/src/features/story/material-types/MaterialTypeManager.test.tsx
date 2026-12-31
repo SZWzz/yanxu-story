@@ -135,7 +135,7 @@ describe('MaterialTypeManager', () => {
     vi.mocked(fetchMaterialTypes).mockResolvedValue({ kind: 'failed', detail: 'network' });
     render(<MaterialTypeManager projectId="alpha" />);
 
-    expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'network');
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', '连接中断，请检查网络或写作服务是否已启动');
   });
 
   it('用自定义类型直接建条目：只填名字，建好后交给容器打开', async () => {

@@ -6,7 +6,7 @@ import type { AgentSoulSections, SoulTemplate } from '../../services/simulations
 
 const SECTION_META: Array<{ key: keyof AgentSoulSections; label: string; placeholder: string; rows: number }> = [
   { key: 'mission', label: '职责目标', placeholder: '它负责什么？解决哪类写作/审校问题？', rows: 2 },
-  { key: 'constraints', label: '硬性禁忌', placeholder: '每行一条，例如：不得改写已定正典设定、不得泄露未解锁 POV 信息', rows: 3 },
+  { key: 'constraints', label: '硬性禁忌', placeholder: '每行一条，例如：沿用已确认的设定，不透露视角人物还不知道的事', rows: 3 },
   { key: 'tone', label: '语气与表达风格', placeholder: '例如：冷峻克制，重动作与感官细节，少做空泛总结', rows: 2 },
   { key: 'output_format', label: '输出格式要求', placeholder: '例如：按【严重/中等/提示】分级输出，或直接给出正文', rows: 2 },
   { key: 'examples', label: '示范片段（可选）', placeholder: '放一段你希望它模仿的语气/结构示例', rows: 2 },
@@ -73,7 +73,7 @@ export function AgentSoulEditor({
   templates = [],
   saving = false,
   compact = false,
-  saveLabel = '保存 SOUL.md',
+  saveLabel = '保存写作指令',
   onSave,
 }: {
   initialMarkdown: string;
@@ -157,7 +157,7 @@ export function AgentSoulEditor({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
           role="tablist"
-          aria-label="SOUL.md 编辑模式"
+          aria-label="指令编辑方式"
           onKeyDown={handleTabKeyDown}
           className="inline-flex items-center gap-1 rounded-control border border-line-soft bg-inset p-1"
         >
@@ -174,7 +174,7 @@ export function AgentSoulEditor({
               mode === 'form' ? 'bg-surface text-ink shadow-hairline' : 'text-ink-2 hover:text-ink',
             )}
           >
-            结构化表单
+            分项填写
           </button>
           <button
             id={`${tabsId}-tab-markdown`}
@@ -280,7 +280,7 @@ export function AgentSoulEditor({
       ) : (
         <div id={`${tabsId}-panel-markdown`} role="tabpanel" aria-labelledby={`${tabsId}-tab-markdown`}>
           <textarea
-            aria-label="SOUL.md Markdown 内容"
+            aria-label="写作指令（Markdown）"
             rows={compact ? 8 : 12}
             value={markdown}
             onChange={(e) => updateMarkdown(e.target.value)}
@@ -292,7 +292,7 @@ export function AgentSoulEditor({
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-soft pt-2">
         <span className="text-meta text-ink-3">
-          保存后写入独立目录 SOUL.md，对下一轮发言立即生效（不影响历史消息）。
+          保存后从下一次发言起生效，已有对话不会改变。
         </span>
         <Button
           size="sm"

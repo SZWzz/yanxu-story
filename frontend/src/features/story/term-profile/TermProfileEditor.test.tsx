@@ -80,7 +80,7 @@ describe('TermProfileEditor', () => {
 
     rerender(<TermProfileEditor projectId="alpha" entity={{ ...TERM, revision_id: 'rev_term_2' }} onEntityReloaded={vi.fn()} />);
 
-    await screen.findByText('术语版本已变化；未保存草稿已保留，请核对服务器最新版。');
+    await screen.findByText('术语版本已变化；未保存草稿已保留，请核对最新保存的版本。');
     expect(aliases).toHaveProperty('value', '作者草稿');
     const save = screen.getByRole('button', { name: '保存术语档案' });
     expect(save).toHaveProperty('disabled', true);

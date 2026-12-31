@@ -527,3 +527,95 @@ def _promotable(context: AgentToolContext) -> HostToolGatewayBackend:
         context_factory=lambda _context, _intent: context,
         journal_factory=lambda: context.operation_journal,
     )
+
+
+@pytest.mark.parametrize("foreign", ["arguments", "session", "project", "turn", "tool", "call"])
+def test_recovery_and_admission_validate_the_same_call_before_reading_evidence(tmp_path, foreign):
+    journal, context = _ledger(tmp_path)
+    intent = _intent(context)
+    _record(journal, context, intent, "applied", result={"written": "private"})
+    if foreign == "turn":
+        other = journal.create_turn(context.session_id, request_id="second", prompt="另一个回合")
+        context = replace_context(context, turn_id=other["id"])
+    else:
+        overrides = {
+            "arguments": {"raw_arguments": {"path": "other.md"}},
+            "session": {"session_id": "different-session"},
+            "project": {"namespace": "beta"},
+            "tool": {"tool_name": "different_tool"},
+            "call": {"call_id": "different-call"},
+        }
+        intent = replace_context(intent, **overrides[foreign])
+    backend = _backend(context)
+    observed = _run(backend.observe(intent))
+    assert observed.observation is OperationObservation.UNAVAILABLE
+    assert observed.receipt is None
+    assert _run(backend.admit(intent)).decision is AdmissionDecision.BINDING_CONFLICT
+
+
+def test_failed_context_resolution_cannot_be_treated_as_no_journal(tmp_path):
+    journal, context = _ledger(tmp_path)
+    intent = _intent(context)
+    backend = _backend(context)
+
+    def unavailable(*_args):
+        raise RuntimeError("context unavailable")
+
+    backend.context_factory = unavailable
+    assert _run(backend.observe(intent)).observation is OperationObservation.UNAVAILABLE
+    with pytest.raises(ContractError):
+        _run(backend.admit(intent))
+    assert not journal.list_operations(context.turn_id)
+
+
+def test_empty_raw_arguments_use_the_host_fingerprint_on_replay(tmp_path):
+    journal, context = _ledger(tmp_path)
+    intent = _intent(context, arguments={})
+    _record(journal, context, intent, "applied", result={"ok": True})
+    backend = _backend(context)
+    assert _run(backend.observe(intent)).observation is OperationObservation.RECEIPT
+    assert _run(backend.admit(intent)).decision is AdmissionDecision.EXISTING_RECEIPT
+
+
+def test_host_ledger_reader_never_reports_non_application_as_a_success(tmp_path):
+    from backend.agent_runtime.harness_ports import HostLedgerReader
+
+    journal, context = _ledger(tmp_path)
+    intent = _intent(context, tool_name="write_file")
+    _record(journal, context, intent, "outcome_unknown")
+    journal.reconcile_operation(intent.operation_id, decision="not_applied", current_hash=None)
+
+    reader = HostLedgerReader(journal, context.project_id)
+    receipt, = reader.receipts(context.turn_id)
+    assert receipt.state is EffectState.FAILED
+    assert receipt.result["reconciled_as"] == "not_applied"
+    assert _run(_backend(context).observe(intent)).observation is OperationObservation.ABSENT
+
+
+def test_non_application_is_not_a_completed_write_when_the_checkpoint_is_missing(tmp_path):
+    from backend.agent_service import AgentEngineBlocked, AgentService
+
+    journal, context = _ledger(tmp_path)
+    service = AgentService(lambda _: context.store, lambda _: tmp_path)
+    intent = _intent(context, tool_name="write_file")
+    interaction = {
+        "kind": "approval", "status": "resolved", "decision": {"approved": True},
+        "turn_id": context.turn_id, "tool_name": intent.tool_name,
+        "tool_call_id": intent.call_id, "args_hash": _host_hash(intent),
+    }
+    _record(journal, context, intent, "outcome_unknown")
+    journal.reconcile_operation(intent.operation_id, decision="not_applied", current_hash=None)
+    with pytest.raises(AgentEngineBlocked):
+        service._require_approved_batch_is_resumable(journal, context.turn_id, [interaction])
+
+
+@pytest.mark.parametrize("verdict,blocks,applied", [
+    (None, True, False), ({"reconciled_as": "bad"}, True, False), (["invalid"], True, False),
+    ({"reconciled_as": "not_applied"}, False, False), ({"reconciled_as": "applied"}, False, True),
+])
+def test_only_explicit_reconciliation_unblocks_mutation_and_classifies_retries(tmp_path, verdict, blocks, applied):
+    journal, context = _ledger(tmp_path)
+    _record(journal, context, _intent(context), "reconciled", result=verdict)
+    assert journal.has_unknown_outcome_operation(context.turn_id) is blocks
+    assert journal.has_unknown_mutating_operation(context.turn_id) is (blocks or applied)
+    assert journal.has_reconciled_applied_operation(context.turn_id) is applied

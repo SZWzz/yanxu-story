@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Book, GitCommit } from 'iconoir-react';
 
+import { useChapterActions } from '../chapters/ChapterActions';
 import { Button } from '../../components/ui/Button';
 import {
+  authorErrorDetail,
   approvalFieldLabel,
   canonProposalKindLabel,
   formatHumanValue,
 } from '../../lib/authorLabels';
-import { newOperationId } from '../../lib/operationId';
+import { copyReviewedProposal, matchesProposal, proposalIsFresh, useProposalDecisions } from './blueprintReview';
 import { localDateTime } from '../../lib/time';
 import { fetchChapters, fetchEntities } from '../../services/story';
 import {
@@ -17,17 +19,16 @@ import {
   type PendingProposal,
 } from '../../services/version';
 import {
-  adoptBlueprintDraft,
   fetchBlueprintCurrent,
   fetchBlueprintDraft,
-  rejectBlueprintProposal,
 } from '../blueprint/services';
-import { useBlueprintStore } from '../blueprint/state';
-import type { BlueprintContent, BlueprintCurrent } from '../blueprint/types';
+import type { BlueprintCurrent, BlueprintDraftDetail } from '../blueprint/types';
 import { useAgentStore } from '../../state/agent';
+import { useChapterWorkflowChanges } from '../../state/chapterWorkflowChanges';
 import { BlueprintProposalDiff } from './BlueprintProposalDiff';
 import { StoryMaterialWorkflowPanel } from '../story/StoryMaterialWorkflowPanel';
-import { SPLIT_LAYOUT, SPLIT_LIST, blueprintWriteErrorText } from './versionShared';
+import { settlementChapter, SettlementProposalReview } from './SettlementProposalReview';
+import { SPLIT_LAYOUT, SPLIT_LIST } from './versionShared';
 
 function sessionIdOfCanonProposal(row: CanonProposal): string | null {
   const payload = row.payload ?? {};
@@ -148,31 +149,42 @@ export function ProposalsTab({
   const [view, setView] = useState<'proposals' | 'workflows'>(initialView);
   const [proposals, setProposals] = useState<PendingProposal[]>([]);
   const [canon, setCanon] = useState<CanonProposal[]>([]);
+  const [proposalVersion] = useChapterWorkflowChanges(projectId, 'proposal');
   const [selected, setSelected] = useState<SelectedProposal>(null);
-  const [detail, setDetail] = useState<{
-    draft: BlueprintContent;
+  const [review, setReview] = useState<{
+    proposal: PendingProposal;
+    draft: BlueprintDraftDetail;
     current: BlueprintCurrent;
   } | null>(null);
+  const [reviewError, setReviewError] = useState('');
+  const listEpoch = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const navigation = useChapterActions();
   const [notice, setNotice] = useState<string | null>(null);
+  const [returnTo, setReturnTo] = useState<{ projectId: string; chapterId: string; message: string } | null>(null);
   const [missingTargetNotice, setMissingTargetNotice] = useState<string | null>(null);
   const handledTarget = useRef<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const decisions = useProposalDecisions(projectId);
+  const { busy } = decisions;
   const [labels, setLabels] = useState<{
     entityNames: Map<string, string>;
     chapterTitles: Map<string, string>;
   }>({ entityNames: new Map(), chapterTitles: new Map() });
 
   const load = useCallback(async () => {
+    const epoch = ++listEpoch.current;
     setLoading(true);
+    setReview(null);
+    setReviewError('');
     const [blueprints, canonResult] = await Promise.all([
       fetchPendingProposals(projectId),
       fetchPendingCanonProposals(projectId),
     ]);
+    if (epoch !== listEpoch.current) return;
     setLoading(false);
     if (blueprints.kind !== 'ok') {
-      setError(blueprints.kind === 'failed' ? blueprints.detail : '提案读取失败');
+      setError(blueprints.kind === 'failed' ? authorErrorDetail(blueprints.detail) : '提案读取失败');
       return;
     }
     const canonRows = canonResult.kind === 'ok' ? canonResult.proposals : [];
@@ -192,10 +204,13 @@ export function ProposalsTab({
 
   useEffect(() => {
     void load();
-  }, [load]);
+    return () => { listEpoch.current += 1; };
+  }, [load, decisions.epoch, proposalVersion]);
 
   useEffect(() => {
     handledTarget.current = null;
+    setNotice(null);
+    setReturnTo(null);
     setMissingTargetNotice(null);
   }, [projectId]);
 
@@ -228,9 +243,12 @@ export function ProposalsTab({
   const selectedCanon = selected?.kind === 'canon'
     ? (canon.find((row) => row.id === selected.id) ?? null)
     : null;
-  const selectedId = selectedProposal?.id ?? null;
-  const selectedScopeKey = selectedProposal?.scope_key ?? null;
-
+  const chapterId = selectedCanon && settlementChapter(selectedCanon);
+  // Do not display the previous diff for even one render while the selection changes.
+  const detail = !loading && !error && review?.proposal === selectedProposal
+    && review.current.project_id === projectId ? review : null;
+  const canAdopt = detail && proposalIsFresh(detail);
+  const blocked = busy || decisions.pending.some(op => op.scope === selectedProposal?.scope_key);
   useEffect(() => {
     if (!targetProposalId) {
       setMissingTargetNotice(null);
@@ -268,81 +286,49 @@ export function ProposalsTab({
   }, [canon, loading, proposals, targetProposalId, targetToken]);
 
   useEffect(() => {
-    if (!selectedId || !selectedScopeKey) {
-      setDetail(null);
-      return;
-    }
+    setReview(null);
+    setReviewError('');
+    if (!selectedProposal || loading || error) return;
     let live = true;
     void Promise.all([
-      fetchBlueprintDraft(projectId, selectedId),
-      fetchBlueprintCurrent(projectId, selectedScopeKey),
+      fetchBlueprintDraft(projectId, selectedProposal.id),
+      fetchBlueprintCurrent(projectId, selectedProposal.scope_key),
     ]).then(([draft, current]) => {
       if (!live) return;
-      if (draft.kind !== 'ok' || current.kind !== 'ok') {
-        setError('这一条提案读不出来');
-        setDetail(null);
+      if (draft.kind !== 'ok' || current.kind !== 'ok'
+        || !matchesProposal(projectId, selectedProposal, draft.value, current.value)) {
+        setReviewError('无法核对这份提案。请重新读取后再决定。');
         return;
       }
-      setDetail({ draft: draft.value.content, current: current.value });
+      setReview({ proposal: selectedProposal, draft: draft.value, current: current.value });
+    }).catch(() => {
+      if (live) setReviewError('暂时读不到提案，请稍后再试。');
     });
     return () => {
       live = false;
     };
-  }, [projectId, selectedId, selectedScopeKey]);
+  }, [projectId, selectedProposal, loading, error]);
 
-  const adopt = useCallback(async () => {
-    if (!selectedProposal) return;
-    setBusy(true);
+  async function decide(action: 'adopt' | 'reject') {
+    if (blocked || !detail || (action === 'adopt' && !canAdopt)) return;
     setNotice(null);
-    const current = await fetchBlueprintCurrent(projectId, selectedProposal.scope_key);
-    if (current.kind !== 'ok') {
-      setBusy(false);
-      setNotice('读不到当前蓝图');
-      return;
+    const epoch = listEpoch.current;
+    const result = await decisions.decide(detail, action);
+    if (epoch !== listEpoch.current) return;
+    if (result === 'applied') {
+      setMissingTargetNotice(null);
+      setNotice(action === 'adopt' ? '已采用这一版蓝图。' : '已驳回这一条提案。');
+    } else if (result === 'conflict') {
+      setReview(null);
+      setReviewError('提案或蓝图有更新，请重新核对。');
     }
-    const result = await adoptBlueprintDraft(projectId, {
-      draft_id: selectedProposal.id,
-      expected_draft_revision: selectedProposal.revision,
-      expected_current_hash: current.value.content_hash,
-      expected_adopted_revision_id: current.value.adopted_revision_id,
-      operation_id: newOperationId(),
-    });
-    setBusy(false);
-    if (result.kind !== 'ok') {
-      setNotice(blueprintWriteErrorText(result, '采用没有完成'));
-      return;
-    }
-    setMissingTargetNotice(null);
-    setNotice('已采用这一版蓝图。');
-    await load();
-  }, [projectId, selectedProposal, load]);
+  }
 
-  const reject = useCallback(async () => {
-    if (!selectedProposal) return;
-    setBusy(true);
-    setNotice(null);
-    const result = await rejectBlueprintProposal(projectId, selectedProposal.id, {
-      expected_draft_revision: selectedProposal.revision,
-      operation_id: newOperationId(),
-    });
-    setBusy(false);
-    if (result.kind !== 'ok') {
-      setNotice(blueprintWriteErrorText(result, '驳回没有完成'));
-      return;
-    }
-    setMissingTargetNotice(null);
-    setNotice('已驳回这一条提案。');
-    await load();
-  }, [projectId, selectedProposal, load]);
-
-  const copyToEdit = useCallback(() => {
-    if (!selectedProposal || !detail) return;
-    // 种子交给蓝图工作区去种：它读完 current 之后才种，否则会被编辑器挂载时的基线覆盖。
-    useBlueprintStore
-      .getState()
-      .requestCopyToEdit(projectId, selectedProposal.scope_key, detail.draft);
-    onOpenBlueprint?.(selectedProposal.scope_key);
-  }, [selectedProposal, detail, projectId, onOpenBlueprint]);
+  function copyToEdit() {
+    if (blocked || !detail || !onOpenBlueprint) return;
+    copyReviewedProposal(detail);
+    onOpenBlueprint(detail.proposal.scope_key);
+  }
 
   useEffect(() => {
     setView(initialView);
@@ -367,7 +353,7 @@ export function ProposalsTab({
           aria-pressed={view === 'workflows'}
           onClick={() => setView('workflows')}
         >
-          资料盘点工作流
+          核对资料
         </Button>
       </div>
       {view === 'workflows' ? (
@@ -381,7 +367,7 @@ export function ProposalsTab({
     <div className={`${SPLIT_LAYOUT} min-h-0 flex-1`} data-testid="version-proposals">
       <div className={SPLIT_LIST}>
         <div className="shrink-0 border-b border-line-soft px-3 py-2 font-mono numeric text-meta text-ink-3">
-          {loading ? '读取中…' : `${total} 条待确认 · ${proposals.length} 条蓝图 · ${canon.length} 条正典`}
+          {loading ? '读取中…' : `${total} 条待确认 · ${proposals.length} 条蓝图 · ${canon.length} 条设定`}
         </div>
         {missingTargetNotice ? (
           <p
@@ -401,8 +387,10 @@ export function ProposalsTab({
               role="option"
               data-testid="version-proposal-row"
               data-proposal-id={row.id}
+              disabled={busy || loading}
               aria-selected={selected?.kind === 'blueprint' && selected.id === row.id}
               onClick={() => {
+                setNotice(null);
                 setSelected({ kind: 'blueprint', id: row.id });
                 setMissingTargetNotice(null);
               }}
@@ -427,11 +415,12 @@ export function ProposalsTab({
                 </span>
               </span>
               <span className="text-meta text-ink-3">
-                {row.origin === 'ai' ? 'Agent 提案' : '手工副本'} · {localDateTime(row.updated_at)}
+                {row.origin === 'ai' ? '助手提案' : '手工副本'} · {localDateTime(row.updated_at)}
               </span>
             </button>
           ))}
           {canon.map((row) => {
+            const sourceChapter = settlementChapter(row);
             const ownerSessionId = sessionIdOfCanonProposal(row);
             const ownerInSessions = Boolean(
               ownerSessionId && sessions.some((session) => session.id === ownerSessionId),
@@ -440,8 +429,8 @@ export function ProposalsTab({
               ? sessions.find((s) => s.id === ownerSessionId)?.title
               : undefined;
             const isSelected = selected?.kind === 'canon' && selected.id === row.id;
-            const targetName = canonProposalTargetName(row, labels);
-            const kindLabel = canonProposalKindLabel(row.kind);
+            const targetName = sourceChapter ? labels.chapterTitles.get(sourceChapter) : canonProposalTargetName(row, labels);
+            const kindLabel = sourceChapter ? '章末回顾' : canonProposalKindLabel(row.kind);
             return (
               <div
                 key={row.id}
@@ -457,7 +446,9 @@ export function ProposalsTab({
               >
                 <button
                   type="button"
+                  disabled={busy || loading}
                   onClick={() => {
+                    setNotice(null);
                     setSelected({ kind: 'canon', id: row.id });
                     setMissingTargetNotice(null);
                   }}
@@ -470,11 +461,11 @@ export function ProposalsTab({
                     </span>
                   </span>
                   <span className="text-meta text-ink-3">
-                    正典提案 · {localDateTime(row.created_at)}
+                    设定提案 · {localDateTime(row.created_at)}
                     {ownerTitle ? ` · ${ownerTitle}` : ''}
                   </span>
                 </button>
-                {ownerSessionId && ownerInSessions && onSelectTask ? (
+                {sourceChapter ? null : ownerSessionId && ownerInSessions && onSelectTask ? (
                   <Button
                     size="xs"
                     variant="quiet"
@@ -495,50 +486,82 @@ export function ProposalsTab({
         </div>
       </div>
       <div className="min-h-0 min-w-0 overflow-auto px-5 py-4">
+        {decisions.pending.map(op => (
+          <div role="alert" key={op.operation} className="mb-3 flex flex-wrap gap-1 text-ui text-orange">
+            {op.action === 'adopt' ? '采用' : op.action === 'reject' ? '驳回' : '另存'}结果待核对
+            <Button variant="secondary" disabled={busy} onClick={async () => {
+              const result = await decisions.check(op);
+              if (result) setNotice(result === 'applied' ? '上次操作已生效。' : '上次操作未生效。');
+            }}>核对结果</Button>
+          </div>
+        ))}
+        {decisions.error && <p role="alert" className="text-ui text-orange">{decisions.error}</p>}
         {notice ? (
           <p role="status" className="mb-3 text-ui text-ink-2">
             {notice}
+            {returnTo?.projectId === projectId && returnTo.message === notice && navigation?.projectId === projectId && (
+              <Button size="xs" variant="quiet" onClick={() => navigation.workflow(returnTo.chapterId, 'continuity')}>返回本章</Button>
+            )}
           </p>
         ) : null}
         {selectedProposal ? (
           <>
             <h2 className="text-body font-semibold text-ink">{selectedProposal.scope_label}</h2>
             <p className="text-meta text-ink-3">
-              {selectedProposal.origin === 'ai' ? 'Agent 提案' : '手工副本'} ·{' '}
+              {selectedProposal.origin === 'ai' ? '助手提案' : '手工副本'} ·{' '}
               {localDateTime(selectedProposal.updated_at)} ·{' '}
-              {selectedProposal.freshness.state === 'fresh' ? '基于当前蓝图' : '基于旧版蓝图'}
+              {(detail ? canAdopt : selectedProposal.freshness.state === 'fresh') ? '基于当前蓝图' : '基于旧版蓝图'}
             </p>
             {detail ? (
               <div className="mt-3" data-testid="version-proposal-diff">
                 <BlueprintProposalDiff
                   before={detail.current.content}
-                  after={detail.draft}
+                  after={detail.draft.content}
                   labels={labels}
                 />
+              </div>
+            ) : reviewError ? (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <p className="text-ui text-orange" role="alert">{reviewError}</p>
+                <Button size="sm" variant="quiet" onClick={() => void load()}>重新读取提案</Button>
               </div>
             ) : (
               <p className="mt-3 text-ui text-ink-3">正在读取差异…</p>
             )}
             <div className="flex flex-wrap items-center gap-3 pt-4">
-              <Button size="sm" variant="primary" disabled={busy} onClick={() => void adopt()}>
+              <Button size="sm" variant="primary" disabled={blocked || !canAdopt} onClick={() => void decide('adopt')}>
                 {busy ? '正在处理…' : '采用这一版'}
               </Button>
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={busy || !detail || !onOpenBlueprint}
+                disabled={blocked || !detail || !onOpenBlueprint}
                 onClick={copyToEdit}
               >
                 以此提案编辑
               </Button>
-              <Button size="sm" variant="quiet" disabled={busy} onClick={() => void reject()}>
+              <Button size="sm" variant="quiet" disabled={blocked || !detail} onClick={() => void decide('reject')}>
                 驳回
               </Button>
               <span className="text-meta text-ink-3">
-                采用会新增一个蓝图版本；当前这一版不会丢。
+                {detail && !canAdopt ? '蓝图有更新。可以复制提案，对照后再编辑。' : '采用会新增一个蓝图版本，当前版本仍会保留。'}
               </span>
             </div>
           </>
+        ) : selectedCanon && chapterId ? (
+          !loading && !error && <SettlementProposalReview
+            key={JSON.stringify([projectId, selectedCanon.id])}
+            projectId={projectId}
+            chapterId={chapterId}
+            title={labels.chapterTitles.get(chapterId)}
+            row={selectedCanon}
+            onResolved={message => {
+              setReturnTo({ projectId, chapterId, message });
+              setNotice(message);
+              setMissingTargetNotice(null);
+              setCanon(rows => rows.filter(row => row.id !== selectedCanon.id));
+            }}
+          />
         ) : selectedCanon ? (
           <CanonProposalDetail
             proposal={selectedCanon}
@@ -549,7 +572,7 @@ export function ProposalsTab({
         ) : (
           <p className="text-ui text-ink-3">
             {canon.length > 0
-              ? '正典提案在对话里确认；这里只列出它们，避免它们悄悄挂着。'
+              ? '请回到原对话确认是否采用设定提案。'
               : '没有待确认的提案。'}
           </p>
         )}
@@ -587,7 +610,7 @@ function CanonProposalDetail({
           {targetName ? `${kindLabel}：${targetName}` : kindLabel}
         </h2>
         <p className="text-meta text-ink-3">
-          正典提案 · {localDateTime(proposal.created_at)}
+          设定提案 · {localDateTime(proposal.created_at)}
           {ownerSession?.title ? ` · 来自对话「${ownerSession.title}」` : ''}
         </p>
       </div>
@@ -634,7 +657,7 @@ function CanonProposalDetail({
           </Button>
         ) : null}
         <span className="text-meta text-ink-3">
-          正典提案需在发起它的对话中确认采用；此处可先核对详情，避免遗漏。
+          请核对修改内容，再回到原对话决定是否采用。
         </span>
       </div>
     </div>

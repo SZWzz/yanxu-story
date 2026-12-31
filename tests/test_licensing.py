@@ -18,9 +18,8 @@ from pathlib import Path
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from fastapi.testclient import TestClient
 
-from backend import licensing, main
+from backend import licensing
 
 FEATURES = ("agent.plans", "retrieval.local_rag")
 
@@ -188,26 +187,11 @@ def test_the_license_file_lives_outside_the_vault(monkeypatch, tmp_path) -> None
 # --- HTTP 面 --------------------------------------------------------------
 
 
-@pytest.fixture()
-def client(monkeypatch, tmp_path):
-    from backend.project_context import ProjectContextRegistry
-
-    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
-    monkeypatch.setitem(main.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
-    monkeypatch.setattr(
-        main,
-        "_project_contexts",
-        ProjectContextRegistry(default_project_id=main._story_project_id),
-    )
-    with TestClient(main.app) as test_client:
-        yield test_client
-
-
-def test_the_license_endpoint_never_returns_the_signature(env, client) -> None:
+def test_the_license_endpoint_never_returns_the_signature(env, api_client) -> None:
     path, private = env
     _write(path, _payload(), private)
 
-    response = client.get("/api/license")
+    response = api_client.get("/api/license")
 
     assert response.status_code == 200, response.text
     body = response.json()
@@ -217,27 +201,27 @@ def test_the_license_endpoint_never_returns_the_signature(env, client) -> None:
     assert "signature" not in json.dumps(body)
 
 
-def test_config_exposes_the_same_state(env, client) -> None:
+def test_config_exposes_the_same_state(env, api_client) -> None:
     path, private = env
 
-    free = client.get("/api/config").json()
+    free = api_client.get("/api/config").json()
     assert free["licenseState"] == "none"
     assert free["licensePlan"] == ""
     # 默认可不锁定任何入口；前端靠这一格决定是否渲染锁定态。
     assert free["licenseEnforced"] is False
 
     _write(path, _payload(), private)
-    paid = client.get("/api/config").json()
+    paid = api_client.get("/api/config").json()
     assert paid["licenseState"] == "active"
     assert paid["licensePlan"] == "buyout"
 
 
-def test_an_invalid_file_degrades_to_free_and_says_why(env, client) -> None:
+def test_an_invalid_file_degrades_to_free_and_says_why(env, api_client) -> None:
     path, _private = env
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("{bad", encoding="utf-8")
 
-    body = client.get("/api/license").json()
+    body = api_client.get("/api/license").json()
 
     assert body["state"] == "invalid"
     assert body["verified"] is False
@@ -245,16 +229,16 @@ def test_an_invalid_file_degrades_to_free_and_says_why(env, client) -> None:
     assert body["features"] == []
 
 
-def test_import_license_endpoint_validates_and_persists(env, client) -> None:
+def test_import_license_endpoint_validates_and_persists(env, api_client) -> None:
     path, private = env
     doc = {"payload": _payload(holder="导入作者"), "sig": _sign(private, _payload(holder="导入作者"))}
-    bad = client.post(
+    bad = api_client.post(
         "/api/license/import",
         files={"file": ("license.json", b"{not-json", "application/json")},
     )
     assert bad.status_code == 400
 
-    res = client.post(
+    res = api_client.post(
         "/api/license/import",
         files={"file": ("license.json", json.dumps(doc, ensure_ascii=False).encode("utf-8"), "application/json")},
     )

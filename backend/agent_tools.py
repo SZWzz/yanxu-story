@@ -35,12 +35,24 @@ from .agent_chapter_drafts import (
 )
 
 from .agent_authorization import decide_tool_authorization, live_authorization_mode, normalize_authorization_mode
-from .agent_capability_status import stable_capability_request_id, status_fields
+from .agent_capability_status import DiscoveryResult, stable_capability_request_id, status_fields
+from .agent_child_policy import CHILD_PROFILE_STAGED, child_staging_restriction, readonly_tool_subset
 from .agent_links import blueprint_link
+from .agent_plot_schema import is_plot_argument_error
+from .agent_tool_search import search_deployable_tools
 from .agent_tool_registry import (
     MAX_CONTEXT_TOOL_RESULT_CHARS,
     MAX_STORY_RULES_TOOL_RESULT_CHARS,
     build_story_tool_catalog,
+)
+from .agent_tool_plot import (
+    get_plot_changes as _get_plot_changes,
+    propose_plot_patch as _propose_plot_patch,
+    read_plot_graph as _read_plot_graph,
+    read_plot_node as _read_plot_node,
+    request_plot_confirmation as _request_plot_confirmation,
+    stage_plot_graph as _stage_plot_graph,
+    validate_plot_graph as _validate_plot_graph,
 )
 from .agent_tool_blueprints import (
     read_blueprint as _read_blueprint,
@@ -48,6 +60,7 @@ from .agent_tool_blueprints import (
 )
 from .agent_runtime.neutral_result import neutral_outcome
 from .agent_tool_contracts import (
+    EXTERNAL_PREFETCH_LIMIT,
     AgentToolContext,
     ToolAccess,
     ToolDefinition,
@@ -147,6 +160,7 @@ from .agent_tool_schemas import (
     CreateAuditArgs,
     CreateDeliveryArgs,
     RequestToolCapabilitiesArgs,
+    ExternalDiscoveryArgs,
     CalculateArgs,
     ReadDocumentArgs,
     WebSearchArgs,
@@ -608,6 +622,26 @@ def _looks_like_write_tool(tool_name: str, details: Mapping[str, Any]) -> bool:
     return lowered.startswith(_WRITE_TOOL_PREFIXES)
 
 
+_TRANSIENT_RETRYABLE_ERROR_CODES = frozenset(
+    {
+        "provider_failed",
+        "provider_timeout",
+        "rate_limited",
+        "service_unavailable",
+        "upstream_unavailable",
+    }
+)
+
+
+def _is_transient_retryable_tool_result(result: Any) -> bool:
+    if not isinstance(result, Mapping):
+        return False
+    if result.get("retryable") is True:
+        return True
+    code = str(result.get("error_code") or result.get("code") or "").strip().casefold()
+    return code in _TRANSIENT_RETRYABLE_ERROR_CODES
+
+
 @dataclass
 class ToolLoopGuard:
     """Small deterministic guard for repeated or fruitless tool calls.
@@ -637,6 +671,8 @@ class ToolLoopGuard:
     _error_consecutive: int = field(default=0, init=False, repr=False)
     _batch_error_consecutive: int = field(default=0, init=False, repr=False)
     _failed_turns_consecutive: int = field(default=0, init=False, repr=False)
+    _plot_shape_failures: int = field(default=0, init=False, repr=False)
+    _plot_correction_used: bool = field(default=False, init=False, repr=False)
     _last_error_tool_name: str = field(default="", init=False, repr=False)
     _same_tool_error_consecutive: int = field(default=0, init=False, repr=False)
     _last_error_signature: str = field(default="", init=False, repr=False)
@@ -646,6 +682,7 @@ class ToolLoopGuard:
     _mutation_count: int = field(default=0, init=False, repr=False)
     _inspection_complete: bool = field(default=False, init=False, repr=False)
     _verification_complete: bool = field(default=False, init=False, repr=False)
+    _transient_retry_signature: str = field(default="", init=False, repr=False)
 
     def configure_plan(
         self,
@@ -713,6 +750,7 @@ class ToolLoopGuard:
         else:
             self._last_signature = signature
             self._identical_consecutive = 1
+            self._transient_retry_signature = ""
         if self._identical_consecutive >= max(2, int(self.max_identical_consecutive)):
             raise AgentLoopCircuitOpen(
                 "duplicate_tool_call",
@@ -815,8 +853,23 @@ class ToolLoopGuard:
                     )
         if error_result:
             self._error_consecutive += 1
+            effective_sig = (
+                f"{str(tool_name).strip()}:{_tool_args_hash(raw_args)}"
+                if raw_args is not None and str(tool_name).strip()
+                else self._last_signature
+            )
+            if (
+                effective_sig
+                and _is_transient_retryable_tool_result(result)
+                and self._transient_retry_signature != effective_sig
+            ):
+                # Allow one immediate retry after a transient upstream error
+                # (e.g. HTTP 503/timeout); a third identical attempt still trips.
+                self._transient_retry_signature = effective_sig
+                self._identical_consecutive = 0
         else:
             self._error_consecutive = 0
+            self._transient_retry_signature = ""
         if self._error_consecutive >= 3:
             raise AgentLoopCircuitOpen(
                 "repeated_tool_error",
@@ -863,6 +916,10 @@ class ToolLoopGuard:
 
         turn_successes = 0
         turn_errors = 0
+        plot_shape_error = False
+        had_prior_batch_error = self._batch_error_consecutive > 0
+        had_prior_same_tool = self._same_tool_error_consecutive > 0
+        batch_not_found_tools: set[str] = set()
 
         for result in tool_results:
             if isinstance(result, Mapping):
@@ -895,9 +952,10 @@ class ToolLoopGuard:
                 continue
 
             text = _extract_result_text(content)
+            invalid_plot = is_error and is_plot_argument_error(effective_name, text)
             # Exclude budget_refused: controlled finalization handles exhausted dispatches
             if is_error and (
-                "budget_refused" in text.lower()
+                (not invalid_plot and "budget_refused" in text.lower())
                 or str(details_map.get("code") or "") == "budget_refused"
             ):
                 continue
@@ -905,8 +963,25 @@ class ToolLoopGuard:
             signature = f"{effective_name}:{_tool_args_hash(call_args)}"
             if is_error:
                 turn_errors += 1
-                self._batch_error_consecutive += 1
-                is_not_found = bool(_TOOL_NOT_FOUND_RE.search(text))
+                plot_shape_error = len(tool_results) == 1 and invalid_plot
+                is_not_found = not invalid_plot and bool(_TOOL_NOT_FOUND_RE.search(text))
+                # Parallel calls to the same unactivated/missing tool inside a single
+                # model response were emitted before the model saw any error feedback
+                # (e.g. "call request_tool_capabilities(...) first"). Count them once
+                # per batch so the model gets a chance to self-correct on the next turn.
+                if is_not_found and effective_name and effective_name in batch_not_found_tools:
+                    continue
+                if is_not_found and effective_name:
+                    batch_not_found_tools.add(effective_name)
+
+                batch_limit = max(2, int(self.max_batch_error_consecutive))
+                same_tool_limit = max(2, int(self.max_same_tool_error_consecutive))
+                not_found_limit = max(2, int(self.max_tool_not_found_consecutive))
+                identical_limit = max(2, int(self.max_identical_error_consecutive))
+
+                if had_prior_batch_error or self._batch_error_consecutive < batch_limit - 1:
+                    self._batch_error_consecutive += 1
+
                 if is_not_found:
                     self._tool_not_found_consecutive += 1
                 else:
@@ -919,27 +994,29 @@ class ToolLoopGuard:
                     self._identical_error_consecutive = 1
 
                 if effective_name and effective_name == self._last_error_tool_name:
-                    self._same_tool_error_consecutive += 1
+                    if had_prior_same_tool or self._same_tool_error_consecutive < same_tool_limit - 1:
+                        self._same_tool_error_consecutive += 1
                 else:
                     self._last_error_tool_name = effective_name
                     self._same_tool_error_consecutive = 1
+                    had_prior_same_tool = False
 
-                if self._identical_error_consecutive >= max(2, int(self.max_identical_error_consecutive)):
+                if self._identical_error_consecutive >= identical_limit:
                     raise AgentLoopCircuitOpen(
                         "duplicate_tool_call",
                         f"Agent 连续 {self._identical_error_consecutive} 次触发相同的工具错误（{effective_name}），已停止以避免死循环。",
                     )
-                if self._tool_not_found_consecutive >= max(2, int(self.max_tool_not_found_consecutive)):
+                if self._tool_not_found_consecutive >= not_found_limit:
                     raise AgentLoopCircuitOpen(
                         "repeated_tool_error",
                         f"Agent 连续 {self._tool_not_found_consecutive} 次调用不存在的工具（{effective_name}），已停止以避免无效循环。",
                     )
-                if self._same_tool_error_consecutive >= max(2, int(self.max_same_tool_error_consecutive)):
+                if self._same_tool_error_consecutive >= same_tool_limit:
                     raise AgentLoopCircuitOpen(
                         "repeated_tool_error",
                         f"Agent 对工具 {effective_name} 连续失败 {self._same_tool_error_consecutive} 次（即使参数微调），已停止以避免硬试循环。",
                     )
-                if self._batch_error_consecutive >= max(2, int(self.max_batch_error_consecutive)):
+                if self._batch_error_consecutive >= batch_limit:
                     raise AgentLoopCircuitOpen(
                         "repeated_tool_error",
                         f"Agent 跨轮连续 {self._batch_error_consecutive} 次工具调用失败，已停止以避免死循环。",
@@ -947,11 +1024,14 @@ class ToolLoopGuard:
             else:
                 turn_successes += 1
                 self._batch_error_consecutive = 0
+                had_prior_batch_error = False
                 self._last_error_tool_name = ""
                 self._same_tool_error_consecutive = 0
+                had_prior_same_tool = False
                 self._last_error_signature = ""
                 self._identical_error_consecutive = 0
                 self._tool_not_found_consecutive = 0
+                batch_not_found_tools.clear()
 
                 if tool_access_resolver is not None:
                     access = str(tool_access_resolver(effective_name) or "read").strip().lower()
@@ -975,9 +1055,21 @@ class ToolLoopGuard:
 
         if turn_successes > 0:
             self._failed_turns_consecutive = 0
+            self._plot_shape_failures = 0
         elif turn_errors > 0:
             self._failed_turns_consecutive += 1
+            self._plot_shape_failures = self._plot_shape_failures + 1 if plot_shape_error else 0
             if self._failed_turns_consecutive >= max(2, int(self.max_failed_turns_consecutive)):
+                # Only extend the default all-failed-turn limit once per run, for
+                # isolated plot argument failures. Duplicate, tool, dispatch and
+                # mutation limits still apply before this point.
+                if (
+                    self.max_failed_turns_consecutive == 3
+                    and self._plot_shape_failures == self._failed_turns_consecutive
+                    and not self._plot_correction_used
+                ):
+                    self._plot_correction_used = True
+                    return
                 raise AgentLoopCircuitOpen(
                     "repeated_tool_error",
                     f"Agent 已连续 {self._failed_turns_consecutive} 轮工具调用全部失败，已停止以避免死循环。",
@@ -1155,8 +1247,10 @@ def _author_constraint_rejection(definition: ToolDefinition, constraints: frozen
     effects = set(definition.side_effects or ())
     if "no_write" in constraints:
         return "author_constraint_no_write: the author explicitly forbade writing in this turn"
-    if effects.intersection({"canon_write", "schema_write"}) and "candidate_only" in constraints:
-        return "author_constraint_candidate_only: the author asked for a reviewable candidate instead of a canon write"
+    if "candidate_only" in constraints and (
+        effects not in ({"candidate_write"}, {"audit_write"}) or definition.name == "reject_story_proposals"
+    ):
+        return "author_constraint_candidate_only: the author allowed reviewable candidates only"
     if "candidate_write" in effects and "no_candidate" in constraints:
         return "author_constraint_no_candidate: the author explicitly forbade staging a candidate this turn"
     return ""
@@ -1396,6 +1490,7 @@ class AgentToolRegistry:
 
     def __init__(self, definitions: list[ToolDefinition] | None = None) -> None:
         self._definitions: dict[str, ToolDefinition] = {}
+        self._external_count = 0
         for definition in definitions or []:
             self.register(definition)
 
@@ -1406,6 +1501,19 @@ class AgentToolRegistry:
         if name in self._definitions:
             raise ValueError(f"duplicate StoryIDE agent tool: {name}")
         self._definitions[name] = definition
+        if definition.bound_external:
+            self._external_count += 1
+        # Avoid changing the schema and checkpoint fingerprint for ordinary
+        # registries. A large deployment gets one stable search schema, never
+        # an enum containing all of its external tools.
+        if self._external_count > EXTERNAL_PREFETCH_LIMIT:
+            discovery = self._definitions.get("request_tool_capabilities")
+            if discovery and discovery.args_model is RequestToolCapabilitiesArgs:
+                # Three status rows repeat both the binding ID and up to 240
+                # characters of provider call ID. Keep their routing data inline.
+                self._definitions[discovery.name] = replace(
+                    discovery, args_model=ExternalDiscoveryArgs, max_result_chars=4_000,
+                )
 
     def get(self, name: str) -> ToolDefinition:
         try:
@@ -1511,6 +1619,12 @@ class AgentToolRegistry:
             _detail = denial_detail(_capability)
             raise ToolRejected(f"license_required: {_detail['message']}")
         args = validate_tool_arguments(_definition, raw_args)
+        from .agent_plot_flow import check_plot_tool
+        check_plot_tool(tool_context, _definition, args)
+        if tool_context.context_snapshot.get("creative_team") and not tool_context.context_snapshot.get("_plot_phase"):
+            from .agent_creative_team import check_creative_tool
+
+            check_creative_tool(tool_context, _definition)
         inspected_receipt: Mapping[str, Any] | None = None
         if tool_context.loop_guard is not None:
             # A model can have the current target in a previous turn's
@@ -1550,6 +1664,10 @@ class AgentToolRegistry:
             _definition,
             live_authorization_mode(tool_context),
         )
+        # A previously declared command can outlive full access. No approval
+        # card can restore that scope, so reject only this call before journaling.
+        if _definition.name == "run_bash" and authorization.mode != "full":
+            raise ToolRejected("authorization_hidden: 执行命令需要当前会话的「完全访问」权限，命令未执行。")
         # Custom-agent memory_write_mode enforcement (read_only / ask / auto).
         if _definition.name in {"propose_agent_memory", "forget_agent_memory"}:
             mem_write_mode = str(
@@ -2111,6 +2229,12 @@ class AgentToolRegistry:
                     read_only=_definition.access == "read",
                     raw_args=raw_args,
                 )
+            if (
+                _definition.name == "request_tool_capabilities"
+                and isinstance(result, Mapping)
+                and isinstance(result.get("groups"), (list, tuple))
+            ):
+                return DiscoveryResult(result, _definition.max_result_chars)
             if serialized_size(result) > _definition.max_result_chars:
                 offloaded = _offloaded_tool_result(
                     result, tool_context=tool_context, definition=_definition, tool_call_id=tool_call_id
@@ -2893,6 +3017,19 @@ async def _write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> dict[
         ),
         None,
     )
+    project_row = ctx.store.get_project() or {}
+    cadence_mode = str(project_row.get("drafting_cadence_mode") or "single_polish")
+    if cadence_mode == "continuous_draft":
+        next_step_hint = (
+            "当前为连续草稿模式：建议调用 run_chapter_settlement 刷新本章收尾交接单以承接下一章，"
+            "无需展开长篇审稿，可直接继续下一章。"
+        )
+    else:
+        next_step_hint = (
+            "当前为逐章精修模式：建议调用 run_chapter_settlement 生成本章收尾交接单；"
+            "如有新事实或已收束伏笔，再调用 propose_canon_from_settlement 暂存待审正典提案，"
+            "并询问作者是否做接缝/盲读检查或进入下一章。"
+        )
     return {
         "project_id": ctx.project_id,
         "status": "committed",
@@ -2902,6 +3039,8 @@ async def _write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> dict[
         "before_hash": str((base_revision or {}).get("content_hash") or _sha256_text(old_content or "")),
         "after_hash": after_hash,
         "settlement_status": settlement_status,
+        "drafting_cadence_mode": cadence_mode,
+        "next_step_hint": next_step_hint,
         "message": "作者已确认，章节正文已写入正典并记录 Story Commit。",
     }
 
@@ -3252,6 +3391,24 @@ async def _request_tool_capabilities(
         }
     calls = int(state.get("discovery_calls") or 0)
     state["discovery_calls"] = calls + 1
+    if isinstance(args, ExternalDiscoveryArgs) and args.groups == ["external.find"]:
+        # Only frozen aliases and server-issued group IDs leave the process.
+        # Remote descriptions and raw binding metadata are never instructions.
+        query = args.query.strip().casefold()
+        matches = [
+            {"group": group, "tool": name}
+            for group in sorted(eligible_groups) if group.startswith("external.")
+            for name in capability_tools.get(group, ())
+            if name in candidate_names and name in registered_names
+            and (not query or query in name.casefold() or query in group.casefold())
+        ]
+        page = matches[args.offset:args.offset + 4]
+        end = args.offset + len(page)
+        return {
+            "matches": page,
+            "next_offset": end if end < len(matches) else None,
+            "note": "Request the returned group IDs via groups to load their schemas next batch. No action was approved.",
+        }
     refusals = state.get("refusals")
     refusals = refusals if isinstance(refusals, dict) else {}
     state["refusals"] = refusals
@@ -3299,9 +3456,25 @@ async def _request_tool_capabilities(
 
     results: list[dict[str, Any]] = []
     requested: list[str] = []
-    queued_tokens = 0
+    # Several discovery calls can execute before the next provider batch.
+    # Reserve each queued schema once until the controller settles that batch.
+    reserved = {
+        group for groups in (pending_value.values() if isinstance(pending_value, dict) else ())
+        if isinstance(groups, (list, tuple)) for group in groups if isinstance(group, str)
+    }
+    queued_tokens = sum(int(declaration_tokens.get(group) or 0) for group in reserved)
+    plan = ctx.declaration_plan
+    planned = set(available_names)
+    if plan is not None:
+        for group in sorted(reserved):
+            prior = plan.resolve(group, planned)
+            if prior is not None:
+                planned.update(prior.names)
+
     for group in args.groups:
         names = [str(name) for name in capability_tools.get(group, ()) if str(name)]
+        expansion = plan.resolve(group, planned) if plan is not None and group in eligible_groups else None
+        cost = 0 if group in reserved else int(declaration_tokens.get(group) or 0)
         if not has_status_metadata:
             legacy_status = "requested" if names and set(names) <= candidate_names and group in eligible_groups else "unavailable"
             results.append(
@@ -3324,12 +3497,17 @@ async def _request_tool_capabilities(
                     {"status": "unavailable", "reason_code": "not_exposed_by_configuration"},
                 )
             )
-        elif all(name in available_names for name in names):
+        elif plan is not None and expansion is None:
+            results.append(refused(group, names, {"status": "unavailable", "reason_code": "dependency_unavailable"}))
+        elif (expansion.names if expansion is not None else set(names)) <= available_names:
             status = "already_available"
             results.append(
                 group_result(group, status, names, declaration_state="active", reason_code="already_declared")
             )
-        elif capacity_known and used_tokens + queued_tokens + int(declaration_tokens.get(group) or 0) > budget_tokens:
+        elif capacity_known and (
+            not plan.fits(planned | expansion.names, budget_tokens - max(0, used_tokens - plan.tokens(available_names)))
+            if plan is not None else used_tokens + queued_tokens + cost > budget_tokens
+        ):
             # Capacity is a resource fact: never reported as an author refusal
             # or a provider failure.
             results.append(
@@ -3339,7 +3517,11 @@ async def _request_tool_capabilities(
             status = "requested"
             if has_identity:
                 requested.append(group)
-                queued_tokens += int(declaration_tokens.get(group) or 0)
+                if expansion is not None:
+                    planned.update(expansion.names)
+                else:
+                    queued_tokens += cost
+                    reserved.add(group)
                 results.append(
                     group_result(
                         group,
@@ -3504,6 +3686,12 @@ async def _delegate_child_task(
     raw_budget = getattr(args, "budget", None)
     budget = 48.0 if raw_budget is None else float(raw_budget)
     wait = bool(getattr(args, "wait", True))
+    if (getattr(tool_context, "context_snapshot", None) or {}).get("_creative_consultation"):
+        from .agent_experts import EXPERT_REQUEST_CAP
+
+        if not wait:
+            raise ToolRejected("本轮要在同一条回复中汇总专家意见，请等待结果。")
+        budget = min(budget, EXPERT_REQUEST_CAP)
     execution_mode = "sync" if wait else "background"
     started = await delegator.start(
         {
@@ -3644,6 +3832,7 @@ async def _continue_child_run(tool_context: AgentToolContext, args: Any) -> Any:
     started = await delegator.continue_from(
         {
             "child_run_id": str(getattr(args, "child_run_id", "") or ""),
+            "staging_restriction": child_staging_restriction(tool_context.context_snapshot),
             "instruction": str(getattr(args, "instruction", "") or ""),
             "budget": budget,
             "model_tier": str(getattr(args, "model_tier", "inherit") or "inherit"),
@@ -3723,8 +3912,16 @@ async def _send_subagent_message(tool_context: AgentToolContext, args: Any) -> A
         tool_context.session_id or ""
     ):
         raise ToolRejected(f"child-run-not-found: 子任务不在当前会话内：{target_id}")
+    delegator = getattr(tool_context, "child_delegator", None)
+    restriction = child_staging_restriction(tool_context.context_snapshot)
     child_status = str(row.get("status") or "")
     if child_status in {"planned", "running"}:
+        # A live child cannot have its existing grants narrowed by an inbox message.
+        if restriction and row.get("profile") == CHILD_PROFILE_STAGED:
+            registry = getattr(delegator, "registry", None)
+            tools = tuple(row.get("tools") or ())
+            if registry is None or set(tools) - set(readonly_tool_subset(registry, tools)):
+                raise ToolRejected(f"author_constraint_{restriction}: 本轮禁止暂存，不能指挥仍可写入的协作子任务。")
         if not hasattr(agent_store, "enqueue_child_message"):
             raise ToolRejected("当前存储不支持运行中子代理收件箱。")
         try:
@@ -3745,12 +3942,12 @@ async def _send_subagent_message(tool_context: AgentToolContext, args: Any) -> A
     if child_status not in {"succeeded", "failed"}:
         raise ToolRejected(f"子任务状态异常（{child_status or 'unknown'}），无法发送消息。")
 
-    delegator = getattr(tool_context, "child_delegator", None)
     if delegator is None or not hasattr(delegator, "continue_from"):
         raise ToolRejected("子任务续跑在当前运行里不可用（这一跑没有配置子任务执行器）。")
     started = await delegator.continue_from(
         {
             "child_run_id": target_id,
+            "staging_restriction": restriction,
             "instruction": message,
             "budget": budget,
             "execution_mode": "sync" if wait else "background",
@@ -3984,6 +4181,13 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_open_agent_history', _open_agent_history),
         ('_open_story_knowledge', _open_story_knowledge),
         ('_read_blueprint', _read_blueprint),
+        ('_get_plot_changes', _get_plot_changes),
+        ('_propose_plot_patch', _propose_plot_patch),
+        ('_read_plot_graph', _read_plot_graph),
+        ('_read_plot_node', _read_plot_node),
+        ('_request_plot_confirmation', _request_plot_confirmation),
+        ('_stage_plot_graph', _stage_plot_graph),
+        ('_validate_plot_graph', _validate_plot_graph),
         ('_read_chapter_settlement', _read_chapter_settlement),
         ('_run_chapter_settlement', _run_chapter_settlement),
         ('_run_chapter_seam_review', _run_chapter_seam_review),
@@ -3998,6 +4202,7 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_read_chapter', _read_chapter),
         ('_read_file', _read_file),
         ('_read_document', _read_document),
+        ('_tool_search', search_deployable_tools),
         ('_request_tool_capabilities', _request_tool_capabilities),
         ('_replace_story_card', _replace_story_card),
         ('_run_bash', _run_bash),

@@ -18,8 +18,7 @@ import type { AccountView } from './AccountMenu';
 /**
  * 账号信息弹窗。
  *
- * 只回答"我是谁、我在哪、账号设置同步到哪一步"。服务商、接口地址、超时这些是这台机器的
- * 连接配置，归「设置 → 模型供应商」管 —— 同一个配置不能有两个入口。
+ * 展示账号、工作区和设置同步状态。模型连接信息统一在「设置 → 模型服务」中编辑。
  *
  * 视觉沿用产品里其它模态（`ProjectSetupDialog`、`QuickOpenDialog` 的同一套 `Modal` 约定）：
  * 圆角窗口 + `shadow-overlay`、标题栏与页脚用 `border-line` 分隔、正文 15px、说明 11px。
@@ -191,7 +190,7 @@ export function AccountDialog({ open, onClose, account, onLogout }: AccountDialo
                 <dd className="truncate text-ui text-ink">{account.email || '未提供'}</dd>
               </div>
               <div className="grid gap-1">
-                <dt className="text-meta text-ink-3">账号 ID</dt>
+                <dt className="text-meta text-ink-3">账号编号</dt>
                 <dd className="truncate font-mono text-ui text-ink">{snapshot?.account || '未提供'}</dd>
               </div>
               <div className="grid gap-1">
@@ -240,7 +239,10 @@ export function AccountDialog({ open, onClose, account, onLogout }: AccountDialo
             ) : null}
 
             <p className="mt-4 text-ui leading-relaxed text-ink-3">
-              服务商、接口地址与上下文这些连接配置在「设置 → 模型供应商」里，由这台机器管理；API 密钥也不会离开本机。
+              {snapshot && ['synced', 'pending', 'conflict'].includes(snapshot.state)
+                ? '默认模型和远程服务地址可随账号同步。'
+                : null}
+              API 密钥和本机服务地址不会同步，换设备后请在「设置 → 模型服务」中重新填写。
             </p>
           </Modal.Body>
 

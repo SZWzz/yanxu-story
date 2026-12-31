@@ -57,7 +57,7 @@ const PREVIEW = {
 function renderSection(
   handlers: {
     onCandidates?: (url: string) => Response;
-    onPreview?: (url: string) => Response;
+    onPreview?: (url: string) => Response | Promise<Response>;
     onApply?: (url: string, body: Record<string, unknown>) => Response;
     onReject?: (url: string, body: Record<string, unknown>) => Response;
     onCreateField?: (url: string, body: Record<string, unknown>) => Response;
@@ -82,7 +82,10 @@ function renderSection(
       });
     }
     if (url.includes('/preview')) {
-      return handlers.onPreview?.(url) ?? jsonResponse(PREVIEW);
+      return handlers.onPreview?.(url) ?? jsonResponse({
+        ...PREVIEW,
+        selected_paths: new URL(url, 'http://localhost').searchParams.get('selected_paths')?.split(',') ?? PREVIEW.selected_paths,
+      });
     }
     if (url.includes('/proposals/')) {
       return handlers.onReject?.(url, body) ?? jsonResponse({ id: 'proposal_1', status: 'rejected' });
@@ -126,7 +129,7 @@ describe('MaterialCandidatePreview', () => {
   it('画出候选的 before/after，并说明新属性只是建议', async () => {
     renderSection();
 
-    expect(await screen.findByText('资料候选（来自 Agent，尚未写入）')).toBeTruthy();
+    expect(await screen.findByText('助手建议的资料修改（尚未采用）')).toBeTruthy();
     expect(screen.getByText('旧简介')).toBeTruthy();
     expect(screen.getByText('候选简介')).toBeTruthy();
     expect(screen.getByTestId('material-candidate-suggestions').textContent).toContain('出身');
@@ -151,7 +154,10 @@ describe('MaterialCandidatePreview', () => {
       onCandidates: () => jsonResponse({
         candidates: [{ ...ROW, changed_fields: ['builtin:appearance', 'builtin:aliases'] }],
       }),
-      onPreview: () => jsonResponse(profilePreview),
+      onPreview: (url) => jsonResponse({
+        ...profilePreview,
+        selected_paths: new URL(url, 'http://localhost').searchParams.get('selected_paths')?.split(','),
+      }),
     });
     await screen.findByText('雾港、北岸旧城');
     expect(screen.getByText('旧外貌')).toBeTruthy();
@@ -168,9 +174,30 @@ describe('MaterialCandidatePreview', () => {
     expect(applyCall?.body).toMatchObject({ selected_paths: ['builtin:aliases'] });
   });
 
+  it('改选后的预览还未返回时不能用上次的指纹提交', async () => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const { calls } = renderSection({
+      onPreview: (url) => url.includes('selected_paths=summary') ? pending : jsonResponse(PREVIEW),
+    });
+    await screen.findByText('候选简介');
+    fireEvent.click(screen.getByLabelText('采用名称'));
+    const apply = screen.getByRole('button', { name: '采用所选' }) as HTMLButtonElement;
+    expect(apply.disabled).toBe(true);
+    fireEvent.click(apply);
+    expect(calls.filter(({ url }) => url.includes('/apply'))).toHaveLength(0);
+
+    finish(jsonResponse({ ...PREVIEW, selected_paths: ['summary'], preview_hash: 'sha256:summary-only' }));
+    await waitFor(() => expect(apply.disabled).toBe(false));
+    fireEvent.click(apply);
+    await waitFor(() => expect(calls.find(({ url }) => url.includes('/apply'))?.body).toMatchObject({
+      selected_paths: ['summary'], preview_hash: 'sha256:summary-only', entity_revision: 'rev_1',
+    }));
+  });
+
   it('只发作者勾中的字段，并带上预览的版本与指纹', async () => {
     const { calls } = renderSection();
-    await screen.findByText('资料候选（来自 Agent，尚未写入）');
+    await screen.findByText('助手建议的资料修改（尚未采用）');
 
     fireEvent.click(screen.getByLabelText('采用名称'));
 
@@ -193,7 +220,7 @@ describe('MaterialCandidatePreview', () => {
 
   it('一个字段都不勾时采用按钮不可点', async () => {
     renderSection();
-    await screen.findByText('资料候选（来自 Agent，尚未写入）');
+    await screen.findByText('助手建议的资料修改（尚未采用）');
 
     fireEvent.click(screen.getByLabelText('采用名称'));
     fireEvent.click(screen.getByLabelText('采用简介'));
@@ -216,7 +243,7 @@ describe('MaterialCandidatePreview', () => {
           preview_hash: 'sha256:preview',
         }),
     });
-    await screen.findByText('资料候选（来自 Agent，尚未写入）');
+    await screen.findByText('助手建议的资料修改（尚未采用）');
 
     fireEvent.click(screen.getByRole('button', { name: '采用所选' }));
 
@@ -228,7 +255,7 @@ describe('MaterialCandidatePreview', () => {
     renderSection({
       onApply: () => jsonResponse({ detail: { code: 'candidate_stale', message: '过期' } }, 409),
     });
-    await screen.findByText('资料候选（来自 Agent，尚未写入）');
+    await screen.findByText('助手建议的资料修改（尚未采用）');
 
     fireEvent.click(screen.getByRole('button', { name: '采用所选' }));
 
@@ -240,7 +267,7 @@ describe('MaterialCandidatePreview', () => {
     const { calls } = renderSection({
       onApply: () => jsonResponse({ detail: 'unknown' }, 503),
     });
-    await screen.findByText('资料候选（来自 Agent，尚未写入）');
+    await screen.findByText('助手建议的资料修改（尚未采用）');
     const appliesBefore = calls.filter((call) => call.url.includes('/apply')).length;
 
     fireEvent.click(screen.getByRole('button', { name: '采用所选' }));
@@ -262,7 +289,7 @@ describe('MaterialCandidatePreview 的拒绝与建议（AM22 小件）', () => {
         return jsonResponse({ id: 'proposal_1', status: 'rejected' });
       },
     });
-    await screen.findByText('资料候选（来自 Agent，尚未写入）');
+    await screen.findByText('助手建议的资料修改（尚未采用）');
 
     fireEvent.click(screen.getByRole('button', { name: '拒绝这条候选' }));
 
@@ -278,7 +305,7 @@ describe('MaterialCandidatePreview 的拒绝与建议（AM22 小件）', () => {
 
   it('把一条建议建成字段：落到作者类型上，只是定义、不含值', async () => {
     const { calls, onFieldsChanged } = renderSection({}, { materialTypeKey: 'mtype_x' });
-    await screen.findByText('资料候选（来自 Agent，尚未写入）');
+    await screen.findByText('助手建议的资料修改（尚未采用）');
 
     fireEvent.click(await screen.findByLabelText('把建议出身建成字段'));
 

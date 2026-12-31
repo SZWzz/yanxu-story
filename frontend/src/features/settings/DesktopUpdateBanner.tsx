@@ -87,10 +87,10 @@ export function DesktopUpdateBanner() {
         <div className="mt-2 space-y-2">
           <p className="text-meta text-ink-2">
             {actionMessage || (state.platform === 'darwin'
-              ? '已通过 SHA-256 校验。打开后请退出程序并拖入「应用程序」覆盖。'
+              ? '安装包已通过完整性检查。打开后请退出程序并拖入「应用程序」覆盖。'
               : state.platform === 'win32'
-                ? '已通过 SHA-256 校验。点击后将先停止本地引擎再启动安装程序。'
-                : '已通过 SHA-256 校验。请解压后替换现有程序目录。')}
+                ? '安装包已通过完整性检查。请先保存文稿，安装时会关闭本地服务。'
+                : '安装包已通过完整性检查。请解压后替换现有程序目录。')}
           </p>
           <Button size="sm" onClick={() => void handleOpen()}>{actionLabelForPlatform(state.platform)}</Button>
         </div>

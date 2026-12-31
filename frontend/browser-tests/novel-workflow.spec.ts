@@ -174,6 +174,7 @@ test.describe('T20 §10.1 必跑链路', () => {
     await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(对话|创作任务|任务)/ }).click();
     await expect(page.getByRole('button', { name: '正在创建对话' })).toHaveCount(0);
     await expect(page.getByRole('textbox', { name: '创作要求' })).toBeEditable({ timeout: 30_000 });
+    await expect(page.getByTestId('composer-quoted-passage')).toContainText(fileName);
     await chooseWorkflow(page, '局部重写');
     await page.getByLabel('创作要求').fill('把这一段改紧一点，只留动作和声音。');
     const sent = page.waitForRequest(
@@ -183,14 +184,16 @@ test.describe('T20 §10.1 必跑链路', () => {
     const session = new URL((await sent).url()).pathname.split('/')[4];
     expect(session).toMatch(/^agent_session_/);
 
-    // ⑥ 成果：回合落到服务端，卡片由 GET /artifacts 驱动。
-    const card = page.locator('[data-artifact]').first();
-    await expect(card, '回合没有产出成果卡片').toBeVisible({ timeout: 60_000 });
+    // ⑥ 回合落到服务端，主对话保留原答复和草稿入口。
+    const trigger = page.getByTestId('draft-review-trigger');
+    await expect(trigger).toBeVisible({ timeout: 60_000 });
     await expect(
-      // 答复正文与成果卡片都带着这句话（卡片就挂在同一行里），所以取第一个匹配。
-      page.locator('ol[aria-label="任务记录"]').getByText(STUB_TEXT).first(),
+      page.locator('ol[aria-label="任务记录"]').getByText(STUB_TEXT),
       '回合没有把流式答复落到时间线上',
     ).toBeVisible({ timeout: 30_000 });
+    await trigger.click();
+    const card = page.getByTestId('docked-draft').locator('[data-artifact]');
+    await expect(card).toBeVisible();
     const artifactId = (await card.getAttribute('data-artifact')) ?? '';
     expect(artifactId).toMatch(/^agent_artifact_/);
     const listed = await (await backend.api.get(`/api/agent/sessions/${session}/artifacts?project_id=${project}`)).json();
@@ -199,14 +202,17 @@ test.describe('T20 §10.1 必跑链路', () => {
     expect(staged.applicable).toBe(true);
 
     // ⑦ 对比：diff 的"后来"那一半由服务端算（apply-preview），界面不自己拼。
-    await card.getByRole('button', { name: /对比目标/ }).click();
-    await expect(page.getByRole('button', { name: /应用到目标文档/ })).toBeVisible({ timeout: 20_000 });
+    await expect(card.getByTestId('artifact-diff')).toContainText(PASSAGE, { timeout: 20_000 });
+    await expect(card.getByRole('button', { name: /应用到目标文档/ })).toBeVisible();
 
     // ⑧ 精修：保存修订要产生新版本，旧版本仍是作者看过的那一份。
     await card.getByRole('button', { name: /^修订$/ }).click();
-    const body = page.getByLabel('成果正文');
+    const body = card.getByLabel('成果正文');
     await body.fill(`${STUB_TEXT}门外的人停了两秒，才又敲下去。`);
-    await page.getByRole('button', { name: '保存修订', exact: true }).click();
+    const saved = page.waitForResponse(response => response.request().method() === 'PATCH'
+      && new URL(response.url()).pathname === '/api/agent/sessions/' + session + '/artifacts/' + artifactId);
+    await card.getByRole('button', { name: '保存修订', exact: true }).click();
+    expect((await saved).ok()).toBe(true);
     const revised = await (
       await backend.api.get(`/api/agent/sessions/${session}/artifacts?project_id=${project}`)
     ).json();
@@ -214,9 +220,9 @@ test.describe('T20 §10.1 必跑链路', () => {
     expect(after.artifact_version).toBeGreaterThan(staged.artifact_version);
 
     // ⑨ 授权提交：作者点下去的那一次写入，落点必须是被引用的那一段。
-    await card.getByRole('button', { name: /对比目标/ }).click();
+    await expect(card.getByTestId('artifact-diff')).toContainText('门外的人停了两秒，才又敲下去。');
     await card.getByRole('button', { name: /应用到目标文档/ }).click();
-    await expect(card.getByText('已应用')).toBeVisible({ timeout: 20_000 });
+    await expect(card.getByTestId('artifact-applied-result')).toBeVisible({ timeout: 20_000 });
     const appliedText = await noteText(path);
     expect(appliedText).toContain(`${STUB_TEXT}门外的人停了两秒，才又敲下去。`);
     expect(appliedText, '局部重写替换了整篇，而不只是被引用的那一段').toContain('门外的风把沙粒推到了门槛。');

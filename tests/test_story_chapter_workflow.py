@@ -345,3 +345,13 @@ def test_a_review_item_says_what_it_reviewed(tmp_path):
     assert legacy_item["source_kind"] == "chapter_body"
     assert legacy_item["source_id"] is None
     assert legacy_item["source_hash"] is None
+
+
+def test_workflow_handoff_uses_visible_directory_order_and_stops_at_last(tmp_path):
+    store, first, _ = _env(tmp_path)
+    store.create_chapter(note_path="章节/2.md", title="存档", status="archived")
+    last = store.create_chapter(note_path="章节/3.md", title="渡口")
+    service = ChapterWorkflowService(store)
+    page = service.page(first["id"], limit=1)
+    assert page["next_chapter"] == {"id": last["id"], "title": "渡口"}
+    assert service.page(last["id"])["next_chapter"] is None

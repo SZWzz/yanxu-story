@@ -101,8 +101,8 @@ export function SkillInstallReviewPanel({
           />
           {category && !knownCategories.some((option) => option.id === category) ? (
             <ProjectTextField
-              label="自定义分类定义"
-              ariaLabel="自定义分类定义"
+              label="自定义分类说明"
+              ariaLabel="自定义分类说明"
               value={categoryDescription}
               onChange={onCategoryDescriptionChange}
               placeholder="简要说明这个自定义分类的适用范围"
@@ -133,10 +133,10 @@ export function SkillInstallReviewPanel({
       <div className="space-y-2">
         <div className="grid gap-3 @3xl:grid-cols-2">
           <div className="space-y-2">
-            <label htmlFor="skill-install-allowed" className="block text-meta font-medium text-ink-2">允许工具声明（可选，逗号 / 换行分隔）</label>
+            <label htmlFor="skill-install-allowed" className="block text-meta font-medium text-ink-2">可用工具（可选，逗号 / 换行分隔）</label>
             <textarea
               id="skill-install-allowed"
-              aria-label="允许工具声明"
+              aria-label="可用工具"
               placeholder="例如：read_chapter, write_file"
               className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               value={allowedTools}
@@ -144,10 +144,10 @@ export function SkillInstallReviewPanel({
             />
           </div>
           <div className="space-y-2">
-            <label htmlFor="skill-install-requires" className="block text-meta font-medium text-ink-2">依赖工具声明（可选，必须是允许工具的子集）</label>
+            <label htmlFor="skill-install-requires" className="block text-meta font-medium text-ink-2">必需工具（可选，从上面的可用工具中选填）</label>
             <textarea
               id="skill-install-requires"
-              aria-label="依赖工具声明"
+              aria-label="必需工具"
               placeholder="例如：read_chapter"
               className="min-h-[64px] w-full rounded-control border border-line bg-field p-2 text-ui text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               value={requiresTools}
@@ -155,15 +155,15 @@ export function SkillInstallReviewPanel({
             />
           </div>
         </div>
-        <p className="text-meta text-ink-3">工具声明只是兼容元数据：不授予权限，也不改变会话的授权模式；实际能用什么由宿主当轮声明与授权决定。</p>
+        <p className="text-meta text-ink-3">填写工具不会自动授权，也不会改变对话权限。助手只能使用本次任务中已获准的工具。</p>
         {installPreview.preview.source_declarations && (installPreview.preview.source_declarations.allowed_tools?.length || installPreview.preview.source_declarations.requires_tools?.length) ? (
-          <p className="text-meta text-ink-3">原包声明：允许 {installPreview.preview.source_declarations.allowed_tools?.join(', ') || '未声明'}；依赖 {installPreview.preview.source_declarations.requires_tools?.join(', ') || '未声明'}。</p>
+          <p className="text-meta text-ink-3">技能包原有设置 · 可用工具 {installPreview.preview.source_declarations.allowed_tools?.join(', ') || '未指定'} · 必需工具 {installPreview.preview.source_declarations.requires_tools?.join(', ') || '未指定'}。</p>
         ) : null}
         {installPreview.preview.tool_summary?.high_risk_tools?.length ? (
-          <p className="text-meta text-ink-3">声明涉及的高风险工具：{installPreview.preview.tool_summary.high_risk_tools.join(', ')}（需宿主授权，本包不会自动获得）。</p>
+          <p className="text-meta text-ink-3">这项技能可能用到高风险工具：{installPreview.preview.tool_summary.high_risk_tools.join(', ')}。安装技能不会自动授予这些权限。</p>
         ) : null}
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="secondary" disabled={busy} onClick={onSuggestAdaptation}>AI 建议适配</Button>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={onSuggestAdaptation}>请 AI 推荐设置</Button>
           {adaptMessage ? <p role="status" className="text-meta text-ink-2">{adaptMessage}</p> : null}
         </div>
       </div>

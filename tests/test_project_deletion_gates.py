@@ -12,27 +12,11 @@ from pathlib import Path
 import shutil
 
 import pytest
-from fastapi.testclient import TestClient
 
 from backend import main
 from backend.agent_store import AgentStore
 from backend.document_service import DocumentService
 from backend.story_state import StoryStateError, StoryStateStore
-
-
-@pytest.fixture()
-def client(monkeypatch, tmp_path):
-    from backend.project_context import ProjectContextRegistry
-
-    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
-    monkeypatch.setitem(main.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
-    monkeypatch.setattr(
-        main,
-        "_project_contexts",
-        ProjectContextRegistry(default_project_id=main._story_project_id),
-    )
-    with TestClient(main.app) as test_client:
-        yield test_client
 
 
 def _create_project(client, project_id: str) -> dict:
@@ -64,16 +48,16 @@ def _vault_root(client) -> Path:
 # ── 删干净 ─────────────────────────────────────────────────────────────────
 
 
-def test_deleting_a_project_removes_its_trash_copies(client):
+def test_deleting_a_project_removes_its_trash_copies(api_client):
     """回收区里的那一份是项目正文的副本：项目删了它还在，就是「没删干净」。"""
 
-    _create_project(client, "doomed")
-    _seed_documents(client, "doomed")
-    trash_root = _vault_root(client) / ".storyide" / "trash" / "doomed"
+    _create_project(api_client, "doomed")
+    _seed_documents(api_client, "doomed")
+    trash_root = _vault_root(api_client) / ".storyide" / "trash" / "doomed"
     assert trash_root.is_dir(), "前提：回收区里确实留着这个项目的字节"
     assert "要被删掉的项目文字" in next(p for p in trash_root.rglob("*.md")).read_text(encoding="utf-8")
 
-    deleted = client.request("DELETE", "/api/story/projects/doomed", json={"confirm": True})
+    deleted = api_client.request("DELETE", "/api/story/projects/doomed", json={"confirm": True})
 
     assert deleted.status_code == 200, deleted.text
     assert not trash_root.exists(), "项目删除后回收区还留着它的正文"
@@ -82,27 +66,27 @@ def test_deleting_a_project_removes_its_trash_copies(client):
     assert body["trash_documents_removed"] == 1
 
 
-def test_deleting_a_project_removes_its_deliveries(client):
+def test_deleting_a_project_removes_its_deliveries(api_client):
     """交付文件落在 `.storyide/deliveries/<project>/`，同样属于被删项目。"""
 
-    _create_project(client, "shipped")
+    _create_project(api_client, "shipped")
     notes = Path(main.get_project_notes_dir("shipped", create=True))
     (notes / "第一章.md").write_text("# 第一章\n交付用的正文\n", encoding="utf-8")
-    delivery_dir = _vault_root(client) / ".storyide" / "deliveries" / "shipped"
+    delivery_dir = _vault_root(api_client) / ".storyide" / "deliveries" / "shipped"
     delivery_dir.mkdir(parents=True, exist_ok=True)
     (delivery_dir / "delivery_1.md").write_text("# 交付\n内容\n", encoding="utf-8")
 
-    deleted = client.request("DELETE", "/api/story/projects/shipped", json={"confirm": True})
+    deleted = api_client.request("DELETE", "/api/story/projects/shipped", json={"confirm": True})
 
     assert deleted.status_code == 200, deleted.text
     assert not delivery_dir.exists()
     assert deleted.json()["deliveries_removed"] == 1
 
 
-def test_deleting_a_project_revokes_its_public_share(client, vendored_export_assets):
+def test_deleting_a_project_revokes_its_public_share(api_client, vendored_export_assets):
     """公开链接不能在被删项目上继续把正文吐出来。"""
 
-    _create_project(client, "shared")
+    _create_project(api_client, "shared")
     notes = Path(main.get_project_notes_dir("shared", create=True))
     (notes / "私密章节.md").write_text("# 私密\n只发给一个链接的正文\n", encoding="utf-8")
     from backend.share import create_share_token
@@ -110,21 +94,21 @@ def test_deleting_a_project_revokes_its_public_share(client, vendored_export_ass
     token = create_share_token(str(notes), "私密章节.md", "light")
     assert token
 
-    anonymous = client.get(f"/share/{token}", params={"project_id": "shared"})
+    anonymous = api_client.get(f"/share/{token}", params={"project_id": "shared"})
     assert anonymous.status_code == 200 and "只发给一个链接的正文" in anonymous.text
 
-    deleted = client.request("DELETE", "/api/story/projects/shared", json={"confirm": True})
+    deleted = api_client.request("DELETE", "/api/story/projects/shared", json={"confirm": True})
     assert deleted.status_code == 200, deleted.text
 
-    after = client.get(f"/share/{token}", params={"project_id": "shared"})
+    after = api_client.get(f"/share/{token}", params={"project_id": "shared"})
     assert after.status_code == 404
     assert "只发给一个链接的正文" not in after.text
 
 
-def test_deletion_requires_explicit_confirmation(client):
-    _create_project(client, "careful")
+def test_deletion_requires_explicit_confirmation(api_client):
+    _create_project(api_client, "careful")
 
-    refused = client.request("DELETE", "/api/story/projects/careful", json={})
+    refused = api_client.request("DELETE", "/api/story/projects/careful", json={})
 
     assert refused.status_code == 400
     assert "confirm=true" in refused.text
@@ -134,12 +118,12 @@ def test_deletion_requires_explicit_confirmation(client):
 # ── 只删干净这一个项目 ─────────────────────────────────────────────────────
 
 
-def test_deleting_one_project_leaves_the_other_projects_and_global_settings(client):
-    vault_root = _vault_root(client)
-    _create_project(client, "alpha-gone")
-    _create_project(client, "beta-stays")
-    _seed_documents(client, "alpha-gone")
-    _seed_documents(client, "beta-stays")
+def test_deleting_one_project_leaves_the_other_projects_and_global_settings(api_client):
+    vault_root = _vault_root(api_client)
+    _create_project(api_client, "alpha-gone")
+    _create_project(api_client, "beta-stays")
+    _seed_documents(api_client, "alpha-gone")
+    _seed_documents(api_client, "beta-stays")
     alpha_store = StoryStateStore(vault_root, project_id="alpha-gone")
     beta_store = StoryStateStore(vault_root, project_id="beta-stays")
     from backend.ai import update_model_settings
@@ -164,7 +148,7 @@ def test_deleting_one_project_leaves_the_other_projects_and_global_settings(clie
         source_history_fingerprint=compression_fingerprint, scope_fingerprint="scope",
     )
 
-    deleted = client.request("DELETE", "/api/story/projects/alpha-gone", json={"confirm": True})
+    deleted = api_client.request("DELETE", "/api/story/projects/alpha-gone", json={"confirm": True})
 
     assert deleted.status_code == 200, deleted.text
     body = deleted.json()
@@ -194,10 +178,10 @@ def test_deleting_one_project_leaves_the_other_projects_and_global_settings(clie
     assert rows and str(rows[0][0]) == "glm"
 
 
-def test_project_deletion_removes_context_state_and_all_transcript_chunks_without_touching_other_projects(client):
-    vault_root = _vault_root(client)
-    _create_project(client, "context-gone")
-    _create_project(client, "context-stays")
+def test_project_deletion_removes_context_state_and_all_transcript_chunks_without_touching_other_projects(api_client):
+    vault_root = _vault_root(api_client)
+    _create_project(api_client, "context-gone")
+    _create_project(api_client, "context-stays")
     seeded: dict[str, tuple[AgentStore, str, str]] = {}
     for project_id in ("context-gone", "context-stays"):
         agent = AgentStore(StoryStateStore(vault_root, project_id=project_id))
@@ -247,7 +231,7 @@ def test_project_deletion_removes_context_state_and_all_transcript_chunks_withou
         )
         seeded[project_id] = (agent, session["id"], snapshot["snapshot_id"])
 
-    deleted = client.request("DELETE", "/api/story/projects/context-gone", json={"confirm": True})
+    deleted = api_client.request("DELETE", "/api/story/projects/context-gone", json={"confirm": True})
 
     assert deleted.status_code == 200, deleted.text
     deleted_rows = deleted.json()["deleted_rows"]
@@ -279,7 +263,7 @@ def test_project_deletion_removes_context_state_and_all_transcript_chunks_withou
             ).fetchone()[0] >= 1
 
 
-def test_project_id_that_could_escape_the_project_parent_is_refused(client, tmp_path):
+def test_project_id_that_could_escape_the_project_parent_is_refused(api_client, tmp_path):
     """`rmtree` 之前必须先把 id 关死，否则一个恶意 id 就是一次目录穿越。"""
 
     outside = tmp_path.parent / "must-survive"
@@ -287,7 +271,7 @@ def test_project_id_that_could_escape_the_project_parent_is_refused(client, tmp_
     (outside / "keep.txt").write_text("不该被删", encoding="utf-8")
 
     for candidate in ("..", "../must-survive", "a/../../must-survive", ".storyide"):
-        refused = client.request("DELETE", f"/api/story/projects/{candidate}", json={"confirm": True})
+        refused = api_client.request("DELETE", f"/api/story/projects/{candidate}", json={"confirm": True})
         # 405/404 = the id never reaches the handler (path params cannot hold a slash and
         # ``..`` collapses onto the collection route); 400 = PROJECT_ID_RE refused it.
         assert refused.status_code in (400, 404, 405), (candidate, refused.status_code)
@@ -297,13 +281,13 @@ def test_project_id_that_could_escape_the_project_parent_is_refused(client, tmp_
 # ── 公开分享：链接只认 mint 它的项目，并且不许顺手写库 ──────────────────────
 
 
-def test_a_share_token_only_answers_in_its_own_project(client, vendored_export_assets):
+def test_a_share_token_only_answers_in_its_own_project(api_client, vendored_export_assets):
     """收件人拿到的是带 ``?project_id=`` 的完整链接；换一个作用域就必须认不出来。"""
 
     from backend.share import create_share_token
 
     for project_id in ("lettered", "other-letter"):
-        _create_project(client, project_id)
+        _create_project(api_client, project_id)
         notes = Path(main.get_project_notes_dir(project_id, create=True))
         (notes / "信件.md").write_text(f"# 信\n{project_id} 的正文\n", encoding="utf-8")
 
@@ -311,15 +295,15 @@ def test_a_share_token_only_answers_in_its_own_project(client, vendored_export_a
     token = create_share_token(str(mine_notes), "信件.md", "light")
     assert token
 
-    assert "lettered 的正文" in client.get(
+    assert "lettered 的正文" in api_client.get(
         f"/share/{token}", params={"project_id": "lettered"}
     ).text
-    stranger = client.get(f"/share/{token}", params={"project_id": "other-letter"})
+    stranger = api_client.get(f"/share/{token}", params={"project_id": "other-letter"})
     assert stranger.status_code == 404
     assert "other-letter 的正文" not in stranger.text
 
 
-def test_a_share_link_cannot_use_project_id_as_a_path(client, tmp_path):
+def test_a_share_link_cannot_use_project_id_as_a_path(api_client, tmp_path):
     """``project_id`` 会被拼进一条路径，公开路由上它必须先是一个已知的、合法的 id。"""
 
     outside = tmp_path.parent / "must-not-be-read"
@@ -329,13 +313,13 @@ def test_a_share_link_cannot_use_project_id_as_a_path(client, tmp_path):
     )
     (outside / "secret.md").write_text("# 不该被读到\n这段在 vault 之外\n", encoding="utf-8")
 
-    sneaky = client.get("/share/leak", params={"project_id": f"../{outside.name}"})
+    sneaky = api_client.get("/share/leak", params={"project_id": f"../{outside.name}"})
 
     assert sneaky.status_code == 404
     assert "这段在 vault 之外" not in sneaky.text
 
 
-def test_the_public_share_lookup_writes_nothing(client):
+def test_the_public_share_lookup_writes_nothing(api_client):
     """一个公开的 404 不该顺手在库里建出默认项目，也不该建出目录。
 
     ``get_project_notes_dir`` reads the catalog with ``ensure_default=True``, which
@@ -344,13 +328,13 @@ def test_the_public_share_lookup_writes_nothing(client):
     anonymous caller actually reaches it.
     """
 
-    vault_root = _vault_root(client)
+    vault_root = _vault_root(api_client)
     with StoryStateStore(vault_root, project_id="default")._connect() as connection:
         connection.execute("DELETE FROM projects WHERE id = ?", (main._story_project_id,))
         connection.commit()
     assert _project_rows(vault_root) == []
 
-    anonymous = client.get("/share/nosuchtoken-at-all")
+    anonymous = api_client.get("/share/nosuchtoken-at-all")
 
     assert anonymous.status_code == 404
     assert _project_rows(vault_root) == []
@@ -364,41 +348,41 @@ def _project_rows(vault_root: Path) -> list[tuple[str]]:
         return connection.execute("SELECT id FROM projects").fetchall()
 
 
-def test_a_symlinked_recycle_bin_stops_the_deletion(client, tmp_path):
+def test_a_symlinked_recycle_bin_stops_the_deletion(api_client, tmp_path):
     """回收区目录被换成指向 vault 之外的符号链接时，删除必须停下来而不是跟进去。"""
 
-    _create_project(client, "linked")
-    _seed_documents(client, "linked")
+    _create_project(api_client, "linked")
+    _seed_documents(api_client, "linked")
     outside = tmp_path.parent / "outside-target"
     outside.mkdir(parents=True, exist_ok=True)
     (outside / "keep.md").write_text("不属于这个项目", encoding="utf-8")
-    link_parent = _vault_root(client) / ".storyide" / "trash"
+    link_parent = _vault_root(api_client) / ".storyide" / "trash"
     target = link_parent / "linked"
     if target.exists():
         shutil.rmtree(target)
     target.symlink_to(outside, target_is_directory=True)
 
-    refused = client.request("DELETE", "/api/story/projects/linked", json={"confirm": True})
+    refused = api_client.request("DELETE", "/api/story/projects/linked", json={"confirm": True})
 
     assert refused.status_code == 400
     assert "path is invalid" in refused.text
     assert (outside / "keep.md").read_text(encoding="utf-8") == "不属于这个项目"
 
 
-def test_a_symlinked_project_storage_parent_stops_the_deletion(client, tmp_path):
+def test_a_symlinked_project_storage_parent_stops_the_deletion(api_client, tmp_path):
     """项目目录的父级也必须留在 vault 内，不能先 resolve 再把外部目录当根。"""
 
-    _create_project(client, "outside-project")
+    _create_project(api_client, "outside-project")
     outside = tmp_path.parent / "outside-projects"
     victim = outside / "outside-project" / "keep.md"
     victim.parent.mkdir(parents=True)
     victim.write_text("项目目录之外的文件", encoding="utf-8")
 
-    projects_root = _vault_root(client) / ".storyide" / "projects"
+    projects_root = _vault_root(api_client) / ".storyide" / "projects"
     projects_root.rename(projects_root.with_name("projects-saved"))
     projects_root.symlink_to(outside, target_is_directory=True)
 
-    refused = client.request(
+    refused = api_client.request(
         "DELETE", "/api/story/projects/outside-project", json={"confirm": True}
     )
 
@@ -406,27 +390,27 @@ def test_a_symlinked_project_storage_parent_stops_the_deletion(client, tmp_path)
     assert "path is invalid" in refused.text
     assert victim.read_text(encoding="utf-8") == "项目目录之外的文件"
     assert "outside-project" in {
-        project["id"] for project in client.get("/api/story/projects").json()["projects"]
+        project["id"] for project in api_client.get("/api/story/projects").json()["projects"]
     }
 
 
 @pytest.mark.parametrize("area", ("trash", "deliveries"))
-def test_a_symlinked_auxiliary_storage_parent_stops_project_deletion(client, tmp_path, area):
+def test_a_symlinked_auxiliary_storage_parent_stops_project_deletion(api_client, tmp_path, area):
     """回收区和交付目录的父级也不得把删除带出 vault。"""
 
     project_id = f"outside-{area}"
-    _create_project(client, project_id)
+    _create_project(api_client, project_id)
     outside = tmp_path.parent / f"outside-{area}-root"
     victim = outside / project_id / "keep.md"
     victim.parent.mkdir(parents=True)
     victim.write_text("项目之外的辅助文件", encoding="utf-8")
 
-    area_root = _vault_root(client) / ".storyide" / area
+    area_root = _vault_root(api_client) / ".storyide" / area
     area_root.mkdir(parents=True, exist_ok=True)
     area_root.rename(area_root.with_name(f"{area}-saved"))
     area_root.symlink_to(outside, target_is_directory=True)
 
-    refused = client.request(
+    refused = api_client.request(
         "DELETE", f"/api/story/projects/{project_id}", json={"confirm": True}
     )
 
@@ -434,19 +418,19 @@ def test_a_symlinked_auxiliary_storage_parent_stops_project_deletion(client, tmp
     assert "path is invalid" in refused.text
     assert victim.read_text(encoding="utf-8") == "项目之外的辅助文件"
     assert project_id in {
-        project["id"] for project in client.get("/api/story/projects").json()["projects"]
+        project["id"] for project in api_client.get("/api/story/projects").json()["projects"]
     }
 
 
-def test_deleting_a_project_removes_its_derived_index_rows(client):
+def test_deleting_a_project_removes_its_derived_index_rows(api_client):
     """索引是派生缓存，但它带 project_id：删除必须把本项目那几行一并带走。"""
 
     from backend.story_rag_index_repository import RagIndexRepository
 
     repositories = {}
     for project_id in ("alpha", "beta"):
-        _create_project(client, project_id)
-        store = StoryStateStore(_vault_root(client), project_id=project_id)
+        _create_project(api_client, project_id)
+        store = StoryStateStore(_vault_root(api_client), project_id=project_id)
         repository = RagIndexRepository(store)
         repository.ensure_schema()
         repository.begin_generation(
@@ -459,7 +443,7 @@ def test_deleting_a_project_removes_its_derived_index_rows(client):
         )
         repositories[project_id] = repository
 
-    deleted = client.request("DELETE", "/api/story/projects/alpha", json={"confirm": True})
+    deleted = api_client.request("DELETE", "/api/story/projects/alpha", json={"confirm": True})
     assert deleted.status_code == 200, deleted.text
 
     with repositories["alpha"].store._connect() as connection:

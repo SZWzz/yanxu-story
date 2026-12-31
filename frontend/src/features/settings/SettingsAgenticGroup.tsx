@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { authorErrorDetail } from '../../lib/authorLabels';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { reasoningOptionLabel } from '../../lib/reasoningLabels';
 import { Button } from '../../components/ui/Button';
@@ -30,8 +31,8 @@ function modelMetadataSourceLabel(source: string): string {
   if (source === 'zhipu-docs') return '智谱官方文档';
   if (source === 'models.dev') return 'models.dev 模型目录';
   if (source === 'mixed') return '多个来源';
-  if (source === 'manual') return '手动覆盖';
-  return source || '未报';
+  if (source === 'manual') return '手动设置';
+  return source || '未知';
 }
 
 export function AgenticGroup({
@@ -77,14 +78,16 @@ export function AgenticGroup({
     });
   }, [projectId, setNotice, setSaving, setState]);
 
+  const { provider, baseUrl, model } = readyValue ?? {};
+  const savedOverride = readyValue?.contextWindowSource === 'manual' && readyValue.contextWindow !== null
+    ? String(readyValue.contextWindow) : '';
   useEffect(() => {
-    if (!readyValue) return;
-    setContextWindowOverride(
-      readyValue.contextWindowSource === 'manual' && readyValue.contextWindow !== null
-        ? String(readyValue.contextWindow)
-        : '',
-    );
-  }, [readyValue?.contextWindow, readyValue?.contextWindowSource]);
+    setContextWindowOverride(savedOverride);
+  }, [savedOverride, projectId, provider, baseUrl, model]);
+
+  // Compare a response with the latest saved limits without fetching again on metadata writes.
+  const latestSettings = useRef(readyValue);
+  useEffect(() => { latestSettings.current = readyValue; }, [readyValue]);
 
   useEffect(() => {
     if (!active) return;
@@ -103,12 +106,12 @@ export function AgenticGroup({
   }, [active, projectId]);
 
   useEffect(() => {
-    if (!active || !readyValue || readyValue.provider === 'offline' || readyValue.provider === 'fake' || !readyValue.baseUrl || !readyValue.model) {
+    if (!active || !provider || provider === 'offline' || provider === 'fake' || !baseUrl || !model) {
       setModelCatalog({ kind: 'idle', provider: '', baseUrl: '', model: '', message: '', modelMetadata: {} });
       return;
     }
     let live = true;
-    const config = { provider: readyValue.provider, baseUrl: readyValue.baseUrl, model: readyValue.model };
+    const config = { provider, baseUrl, model };
     setModelCatalog({ ...config, kind: 'loading', message: '', modelMetadata: {} });
     const timeout = window.setTimeout(() => {
       void fetchAgenticRagModels(projectId, config).then((result) => {
@@ -133,13 +136,14 @@ export function AgenticGroup({
             : catalog.message ?? '',
           modelMetadata,
         });
+        const saved = latestSettings.current;
         if (
           detail?.contextWindow
-          && readyValue.contextWindowSource !== 'manual'
+          && saved && saved.contextWindowSource !== 'manual'
           && (
-            readyValue.contextWindow !== detail.contextWindow
-            || readyValue.maxOutputTokens !== detail.maxOutputTokens
-            || readyValue.contextWindowSource !== (detail.contextWindowSource || detail.metadataSource || 'provider')
+            saved.contextWindow !== detail.contextWindow
+            || saved.maxOutputTokens !== detail.maxOutputTokens
+            || saved.contextWindowSource !== (detail.contextWindowSource || detail.metadataSource || 'provider')
           )
         ) {
           save({
@@ -154,11 +158,10 @@ export function AgenticGroup({
       live = false;
       window.clearTimeout(timeout);
     };
-  }, [catalogRefresh, projectId, save, readyValue?.baseUrl, readyValue?.contextWindow,
-    readyValue?.contextWindowSource, readyValue?.maxOutputTokens, readyValue?.model, readyValue?.provider, active]);
+  }, [catalogRefresh, projectId, save, baseUrl, model, provider, active]);
 
-  if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">读取 Agentic 检索设置中…</p>;
-  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">读不到：{state.message}</p>;
+  if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">正在读取 AI 检索设置…</p>;
+  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">无法读取 AI 检索设置：{state.message}</p>;
   const value = state.value;
   const selectedCatalog = modelCatalog.provider === value.provider
     && modelCatalog.baseUrl === value.baseUrl
@@ -195,18 +198,18 @@ export function AgenticGroup({
   };
   return (
     <GroupFrame
-      title="Agentic 检索"
+      title="AI 检索"
       notice={notice}
     >
       <ProjectSwitch
         checked={value.enabled}
         onChange={(checked) => save({ enabled: checked })}
-        label="启用 Agentic 检索"
-        description="关着时这一组完全不参与取稿。"
+        label="启用 AI 检索"
+        description="让模型根据你的问题规划要查找的内容。关闭后，检索时不会使用这里的模型。"
       />
       {poolProviders.some((item) => !item.disabled && (item.configured || item.has_api_key || item.id === 'local-openai')) ? (
         <ProjectSelect
-          label="从共享供应商池选用"
+          label="选择已设置的模型服务"
           value={poolProviders.some((item) => item.id === value.provider) ? value.provider : ''}
           options={[
             { id: '', label: '手动配置' },
@@ -214,7 +217,7 @@ export function AgenticGroup({
               .filter((item) => !item.disabled && (item.configured || item.has_api_key || item.id === 'local-openai'))
               .map((item) => ({ id: item.id, label: `${item.label}（${item.id}）` })),
           ]}
-          description="选中后自动填入供应商与地址。"
+          description="选择后自动填入服务商和地址。"
           onChange={(next) => {
             if (!next) return;
             const chosen = poolProviders.find((item) => item.id === next);
@@ -228,7 +231,7 @@ export function AgenticGroup({
         />
       ) : null}
       <ProjectTextField
-        ariaLabel="Agentic 服务商"
+        ariaLabel="AI 检索服务商"
         label="服务商"
         defaultValue={value.provider}
         onBlur={(event) => {
@@ -236,7 +239,7 @@ export function AgenticGroup({
         }}
       />
       <ProjectTextField
-        ariaLabel="Agentic 服务地址"
+        ariaLabel="AI 检索服务地址"
         label="服务地址（Base URL）"
         defaultValue={value.baseUrl}
         description="离线模式可留空。"
@@ -245,7 +248,7 @@ export function AgenticGroup({
         }}
       />
       <ProjectTextField
-        ariaLabel="Agentic 模型"
+        ariaLabel="AI 检索模型"
         label="模型"
         defaultValue={value.model}
         description="使用远程服务时必填。"
@@ -268,8 +271,8 @@ export function AgenticGroup({
         />
       ) : null}
       <ProjectTextField
-        ariaLabel="Agentic API 密钥"
-        label={`API 密钥（${value.hasApiKey ? '已配置' : '未配置'}；写入后不再回显）`}
+        ariaLabel="AI 检索 API 密钥"
+        label={`API 密钥（${value.hasApiKey ? '已配置' : '未配置'}，保存后不再显示）`}
         type="password"
         autoComplete="off"
         value={apiKey}
@@ -279,8 +282,8 @@ export function AgenticGroup({
         }}
       />
       <ProjectNumberField
-        ariaLabel="agentic timeout"
-        label="超时（秒）"
+        ariaLabel="AI 检索最长等待时间"
+        label="最长等待时间（秒）"
         minValue={1}
         maxValue={300}
         defaultValue={value.timeoutSeconds}
@@ -291,7 +294,7 @@ export function AgenticGroup({
       />
 
       <fieldset className="rounded-control border border-line p-3" data-testid="context-budget">
-        <legend className="px-1 text-ui text-ink-2">上下文预算</legend>
+        <legend className="px-1 text-ui text-ink-2">模型一次能处理的内容</legend>
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <Button
             size="sm"
@@ -303,23 +306,23 @@ export function AgenticGroup({
           </Button>
           <span role="status" className="text-meta text-ink-3">
             {selectedCatalog?.kind === 'failed'
-              ? `模型清单：${selectedCatalog.message}`
+              ? `模型清单：${authorErrorDetail(selectedCatalog.message)}`
               : modelMetadata?.contextWindow
                 ? `模型信息来源：${modelMetadataSourceLabel(modelMetadata.contextWindowSource || modelMetadata.metadataSource)}`
                 : selectedCatalog?.kind === 'ready'
-                  ? '服务商清单未提供上下文长度；可手动填写。'
+                  ? '服务商未提供上下文长度，可按模型说明填写。'
                   : value.provider === 'offline' || value.provider === 'fake'
                     ? '离线模型没有服务商清单。'
                     : modelCatalog.kind === 'loading'
-                      ? '正在读取当前模型的能力信息。'
-                      : '尚未读取当前模型的能力信息。'}
+                      ? '正在读取模型的长度限制。'
+                      : '暂时还不知道模型的长度限制。'}
           </span>
         </div>
         <dl className="grid gap-x-4 gap-y-1 text-ui sm:grid-cols-2">
           <div className="min-w-0 sm:col-span-2">
             <ProjectTextField
-              ariaLabel="agentic context window override"
-              label="上下文窗口"
+              ariaLabel="AI 检索上下文长度上限"
+              label="上下文长度上限（单位为 token）"
               inputMode="numeric"
               value={contextWindowInputValue}
               placeholder={automaticContextWindow !== null ? undefined : '服务商未提供默认值'}
@@ -348,9 +351,9 @@ export function AgenticGroup({
                 </Button>
               ) : null}
               description={invalidContextWindowOverride ? (
-                <span className="text-orange">请输入正整数令牌数。</span>
+                <span className="text-orange">请输入大于零的整数。</span>
               ) : (
-                '优先取服务商清单；修改后保存为手动覆盖。'
+                '默认采用服务商给出的长度。手动修改后，以你填写的数值为准。'
               )}
               onChange={setContextWindowOverride}
               onBlur={(event) => {
@@ -368,10 +371,10 @@ export function AgenticGroup({
               }}
             />
           </div>
-          <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">最大输出</dt><dd>{value.maxOutputTokens ?? '未报'}</dd></div>
-          <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">有效输入</dt><dd>{value.effectiveInputTokens === null ? '未报' : `${value.effectiveInputTokens} tokens`}</dd></div>
-          <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">有效输出</dt><dd>{value.effectiveOutputTokens === null ? '未报' : `${value.effectiveOutputTokens} tokens`}</dd></div>
-          <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">有效输入字符</dt><dd>{value.effectiveInputChars === null ? '未报' : `${value.effectiveInputChars} 字`}</dd></div>
+          <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">模型回复上限</dt><dd>{value.maxOutputTokens ?? '未知'}</dd></div>
+          <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">可用输入长度</dt><dd>{value.effectiveInputTokens === null ? '未知' : `${value.effectiveInputTokens} tokens`}</dd></div>
+          <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">可用回复长度</dt><dd>{value.effectiveOutputTokens === null ? '未知' : `${value.effectiveOutputTokens} tokens`}</dd></div>
+          <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">预计可输入字数</dt><dd>{value.effectiveInputChars === null ? '未知' : `${value.effectiveInputChars} 字`}</dd></div>
           <div className="flex gap-2"><dt className="w-28 shrink-0 text-ink-3">来源</dt><dd>{modelMetadataSourceLabel(value.contextWindowSource)}</dd></div>
         </dl>
       </fieldset>

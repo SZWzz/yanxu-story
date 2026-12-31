@@ -229,6 +229,10 @@ class StoryStateError(ValueError):
     """Raised when a StoryIDE state operation violates a domain boundary."""
 
 
+class StoryProjectNotFound(StoryStateError):
+    """The requested project no longer has a catalog entry."""
+
+
 class StoryRevisionError(StoryStateError):
     """A stable, typed response for missing, stale, or caller-forged row versions."""
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Checkbox } from '@heroui/react';
 
 import { ProjectSelect } from '../../../components/forms/ProjectSelect';
@@ -58,23 +58,27 @@ export function MaterialTemplatePreview({
     [catalog],
   );
 
+  const catalogRequest = useRef(0);
   const load = useCallback(async () => {
+    const request = ++catalogRequest.current;
     try {
       const [templatesResult, fieldsResult] = await Promise.all([
         fetchMaterialTemplates(projectId, typeKey),
         fetchMaterialFields(projectId, typeKey),
       ]);
+      if (request !== catalogRequest.current) return;
       setTemplates(templatesResult.kind === 'ok' ? templatesResult.value : []);
       setCatalog(fieldsResult.kind === 'ok' ? fieldsResult.value : []);
     } catch {
       // 读不到模板就当没有模板：这一块不拖垮详情面板。
-      setTemplates([]);
+      if (request === catalogRequest.current) setTemplates([]);
     }
-  }, [projectId, typeKey, refreshToken]);
+  }, [projectId, typeKey]);
 
   useEffect(() => {
     void load();
-  }, [load]);
+    return () => { catalogRequest.current += 1; };
+  }, [load, refreshToken]);
 
   useEffect(() => {
     if (!template) {

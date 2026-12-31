@@ -21,45 +21,39 @@ import asyncio
 import inspect
 import math
 import re
-import hashlib
-import json
 import time
-import uuid
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 from ..agent_core.agent_loop import (
     AgentLoopConfig,
     PrepareNextTurnContext,
-    run_agent_loop,
     run_agent_loop_continue,
     run_agent_loop_result,
     validate_max_turns,
 )
 from ..agent_core.outcome import LoopSuspended, RunStatus
 from ..agent_core.events import MessageEnd, MessageStart, ToolExecutionEnd
-from ..agent_core.messages import content_text, create_initial_system_message, get_current_tools, to_tool_declaration
+from ..agent_core.messages import content_text, create_initial_system_message, to_tool_declaration
 from ..agent_core.types import (
     AgentContext,
     AssistantMessage,
     Message,
     StopReason,
     SystemMessage,
-    TextContent,
     ThinkingContent,
     ToolResultMessage,
     ToolCall,
     UserMessage,
     message_from_json,
 )
-from ..agent_authorization import live_authorization_mode
 from ..agent_harness import (
     ExecutionPlan,
     HarnessEvent,
     build_execution_plan,
     plan_mutation_guidance,
-    tool_protocol_notes_for,
 )
+from ..agent_plot_schema import is_plot_argument_error
 from ..agent_store import AgentConflict
 from ..agent_tool_provenance import policy_fingerprint, policy_for_context
 from ..agent_tools import (
@@ -70,17 +64,20 @@ from ..agent_tools import (
     ToolLoopGuard,
 )
 from ..agent_tool_routing import (
-    ALWAYS_ON_TOOL_NAMES,
     ROUTING_CAPABILITIES,
     ROUTING_PROFILES,
-    analyze_agent_tool_routing,
     bound_author_intent_text,
-    discoverable_capability_ids,
-    route_agent_tools,
 )
-from ..agent_authorization import decide_tool_authorization, normalize_authorization_mode
+from ..agent_authorization import normalize_authorization_mode
 from ..agent_tool_proposals import resolve_session_adoption_scope
-from .checkpoint import fingerprint_value, load_checkpoint, plan_resume, resume_suspended_turn, tools_fingerprint
+from .checkpoint import (
+    fingerprint_value,
+    load_checkpoint,
+    plan_resume,
+    resume_suspended_turn,
+    tools_fingerprint,
+    tools_fingerprint_for_definitions,
+)
 from .event_projection import EventProjector
 from .tool_exposure_controller import (
     ConfirmationRouteSignal,
@@ -88,19 +85,16 @@ from .tool_exposure_controller import (
     ToolExposureState,
     resolve_confirmation_route_signal,
 )
-from .extensions import core_tools_for, tool_names_for
+from .extensions import core_tools_for
 from .harness_runtime import verify_harness_runtime
 from .tool_exposure import (
-    MAX_DECLARATION_TOKENS,
+    SessionToolCache,
     ToolExposureManifest,
-    build_tool_exposure_manifest,
     declaration_budget_tokens,
-    declaration_token_cost,
     tool_exposure_fingerprints,
 )
 from .tool_semantic_router import ToolSemanticRouter
 from .tools import (
-    STOP_RUN_KEY,
     SUSPEND_KEY,
     argument_validator_for,
     core_tools,
@@ -108,32 +102,20 @@ from .tools import (
     stop_run_payload,
     unknown_run_payload,
 )
-from .provider import build_wire_payload, provider_failure
-from .stream_diagnostics import public_stream_diagnostics
+from .provider import build_wire_payload
 from .request_budget import (
-    BudgetRejectedStream,
     RequestBudgetExceeded,
     clamp_calibration_factor,
-    effective_provider_input_tokens,
     inspect_request_budget,
-    update_token_calibration_factor,
 )
 
+from .model_dispatch import ModelDispatch
 __all__ = ["CoreHarness", "CoreRunOutcome"]
 
 EventSink = Callable[[HarnessEvent], Awaitable[None]]
 InstructionsFor = Callable[[AgentToolContext, ExecutionPlan | None], str]
 MAX_AUTOMATIC_OUTPUT_CONTINUATIONS = 6
-MAX_CONTEXT_OVERFLOW_RETRIES_PER_REQUEST = 1
-MAX_DISCONNECT_RETRIES_PER_REQUEST = 2
 DISCONNECT_RETRY_DELAYS_SECONDS: tuple[float, ...] = (0.5, 1.5)
-_TRANSIENT_DISCONNECT_ERROR_TOKENS = (
-    "RemoteDisconnected",
-    "ConnectionResetError",
-    "BrokenPipeError",
-    "IncompleteRead",
-    "SSLEOFError",
-)
 _INTERNAL_OUTPUT_CONTINUATION_PREFIX = "[Yanxu internal output continuation v1]"
 _INTERNAL_OUTPUT_CONTINUATION_PROMPT = (
     f"{_INTERNAL_OUTPUT_CONTINUATION_PREFIX}\n"
@@ -170,353 +152,6 @@ def _has_nonempty_thinking(message: AssistantMessage) -> bool:
                 return True
     return False
 
-
-def _has_visible_output_or_tool_call(message: AssistantMessage) -> bool:
-    for block in message.content or ():
-        block_type = getattr(block, "type", None)
-        if block_type == "text" and str(getattr(block, "text", "") or ""):
-            return True
-        if isinstance(block, ToolCall) or block_type in {"tool_call", "toolCall"}:
-            return True
-    return False
-
-
-def _retryable_disconnect_reason(
-    final: AssistantMessage,
-    diagnostics: Mapping[str, Any] | None,
-) -> str | None:
-    if final.stop_reason is not StopReason.ERROR:
-        return None
-    code, _, detail = str(final.error_message or "").partition(":")
-    code = code.strip()
-    close_reason = str((diagnostics or {}).get("close_reason") or "").strip()
-    if code == "provider_failed" and (
-        close_reason == "eof"
-        or (not close_reason and "without a terminal frame (EOF)" in detail)
-    ):
-        return "eof"
-    if code == "provider_unavailable":
-        if "ConnectionRefusedError" in detail:
-            return None
-        if any(token in detail for token in _TRANSIENT_DISCONNECT_ERROR_TOKENS):
-            return "transport_disconnect"
-    return None
-
-
-async def _sleep_with_cancel(
-    delay_seconds: float,
-    signal: Any,
-    deadline_at: float | None,
-) -> bool:
-    """Sleep up to delay_seconds in cancellable slices; return False if cancelled or expired."""
-    remaining = max(0.0, float(delay_seconds))
-    while remaining > 0.0:
-        if bool(getattr(signal, "cancelled", False)):
-            return False
-        if deadline_at is not None and time.time() >= deadline_at:
-            return False
-        step = min(0.05, remaining)
-        await asyncio.sleep(step)
-        remaining -= step
-    if bool(getattr(signal, "cancelled", False)):
-        return False
-    if deadline_at is not None and time.time() >= deadline_at:
-        return False
-    return True
-
-
-class _DisconnectRecoveryStream:
-    """Retry transient stream disconnects only before visible text or tool calls."""
-
-    def __init__(
-        self,
-        initial: Any,
-        initial_raw: Any,
-        recover: Callable[
-            [Any, int, AssistantMessage, bool, bool, int],
-            Awaitable[tuple[Any, Any, int] | None],
-        ],
-        *,
-        initial_ordinal: int = 1,
-    ) -> None:
-        self._active = initial
-        self._active_raw = initial_raw
-        self._active_ordinal = initial_ordinal
-        self._recover = recover
-        self._final: AssistantMessage | None = None
-
-    async def __aiter__(self):
-        emitted_start = False
-        retry_index = 0
-        while True:
-            saw_visible_text = False
-            saw_tool_call = False
-            saw_error = False
-            error_frame: Any = None
-            async for frame in self._active:
-                kind = frame.get("type") if isinstance(frame, Mapping) else getattr(frame, "type", None)
-                if kind == "error":
-                    saw_error = True
-                    error_frame = frame
-                    break
-                if kind == "start":
-                    if emitted_start:
-                        continue
-                    emitted_start = True
-                elif kind == "text_delta":
-                    text_delta = frame.get("text_delta") if isinstance(frame, Mapping) else getattr(frame, "text_delta", "")
-                    if str(text_delta or ""):
-                        saw_visible_text = True
-                elif kind in {"toolcall_start", "toolcall_delta", "toolcall_end"}:
-                    saw_tool_call = True
-                yield frame
-            final = await self._active.result()
-            retry_index += 1
-            recovered = await self._recover(
-                self._active_raw,
-                self._active_ordinal,
-                final,
-                saw_visible_text,
-                saw_tool_call,
-                retry_index,
-            )
-            if recovered is not None:
-                self._active, self._active_raw, self._active_ordinal = recovered
-                continue
-            self._final = final
-            if saw_error and error_frame is not None:
-                yield error_frame
-            return
-
-    async def result(self) -> AssistantMessage:
-        if self._final is None:
-            self._final = await self._active.result()
-        return self._final
-
-
-class _ContextOverflowRecoveryStream:
-    """Hide only a clean, explicit provider context rejection while one retry is prepared."""
-
-    def __init__(
-        self,
-        initial: Any,
-        recover: Callable[[AssistantMessage, bool], Awaitable[Any | None]],
-        on_retry_final: Callable[[AssistantMessage], Awaitable[None]] | None = None,
-    ) -> None:
-        self._initial = initial
-        self._recover = recover
-        self._on_retry_final = on_retry_final
-        self._active = initial
-        self._final: AssistantMessage | None = None
-        self._retry_final_notified = False
-
-    async def _notify_retry_final(self) -> None:
-        if (
-            self._active is self._initial
-            or self._on_retry_final is None
-            or self._retry_final_notified
-            or self._final is None
-        ):
-            return
-        self._retry_final_notified = True
-        await self._on_retry_final(self._final)
-
-    async def __aiter__(self):
-        saw_frame = False
-        async for frame in self._initial:
-            kind = frame.get("type") if isinstance(frame, Mapping) else getattr(frame, "type", None)
-            if kind == "error":
-                final = await self._initial.result()
-                retry_stream = await self._recover(final, saw_frame)
-                if retry_stream is not None:
-                    self._active = retry_stream
-                    async for retry_frame in retry_stream:
-                        yield retry_frame
-                    self._final = await retry_stream.result()
-                    await self._notify_retry_final()
-                    return
-                self._final = final
-                yield frame
-                return
-            saw_frame = True
-            yield frame
-        self._final = await self._initial.result()
-        retry_stream = await self._recover(self._final, saw_frame)
-        if retry_stream is not None:
-            self._active = retry_stream
-            async for retry_frame in retry_stream:
-                yield retry_frame
-            self._final = await retry_stream.result()
-            await self._notify_retry_final()
-
-    async def result(self) -> AssistantMessage:
-        if self._final is None:
-            self._final = await self._active.result()
-        await self._notify_retry_final()
-        return self._final
-
-
-class _RequestUsageStream:
-    """Keep provider input usage tied to the exact request that produced it."""
-
-    def __init__(self, stream: Any, on_result: Callable[[AssistantMessage], Awaitable[None]]) -> None:
-        self._stream = stream
-        self._on_result = on_result
-        self._reported = False
-
-    async def __aiter__(self):
-        async for frame in self._stream:
-            yield frame
-
-    async def result(self) -> AssistantMessage:
-        final = await self._stream.result()
-        if not self._reported:
-            self._reported = True
-            await self._on_result(final)
-        return final
-
-
-class _RunDeadlineStream:
-    """期限到点时的核心流：不再派发，给模型循环一个明确的失败终态。
-
-    与 `BudgetRejectedStream` 同一个形状（`StopReason.ERROR` + `代码: 人话`），宿主的
-    `_finish` 因此按同一条路取出 `max_runtime_exceeded`；**不是**「跑完了但没答案」。
-    """
-
-    def __init__(self, model: Any, deadline_at: float | None) -> None:
-        self._result = AssistantMessage(
-            provider=str(getattr(model, "provider", "") or ""),
-            model=str(getattr(model, "id", "") or getattr(model, "model", "") or ""),
-            stop_reason=StopReason.ERROR,
-            error_message=(
-                "max_runtime_exceeded: 这一跑的期限已到，已停止派发新的模型请求；"
-                "已发生的效果与证据保留在账本里，请缩小任务或重新发起。"
-                + (f"（期限 {deadline_at:.0f}）" if deadline_at is not None else "")
-            ),
-        )
-
-    async def __aiter__(self):
-        yield {"type": "error"}
-
-    async def result(self) -> AssistantMessage:
-        return self._result
-
-
-class _MeteredStream:
-    """把"一次真实派发"接到 typed 预算：成功消费后 settle，流里炸了就 unknown。
-
-    为什么包一层而不是在 `report_usage` 里结算：`report_usage` 只在拿到终态消息时跑，
-    连接中断/迭代器抛错那条路根本不经过它 —— 那正是"请求已经发出去、结果不可证"的形状，
-    必须落 `unknown` 继续占额，而不是悄悄释放。
-    """
-
-    def __init__(self, inner: Any, *, meter: Any, reservation: Any) -> None:
-        self._inner = inner
-        self._meter = meter
-        self._reservation = reservation
-        self._settled = False
-
-    def __aiter__(self):
-        return self._iterate()
-
-    async def _iterate(self):
-        try:
-            async for frame in self._inner:
-                yield frame
-        except BaseException as exc:  # noqa: BLE001 - 任何中断都是"结果不可证"
-            await self._mark_unknown(f"{type(exc).__name__}")
-            raise
-
-    async def _mark_unknown(self, reason: str) -> None:
-        if self._settled:
-            return
-        self._settled = True
-        try:
-            await self._meter.unknown(self._reservation, f"dispatch outcome unknown: {reason}")
-        except Exception:  # noqa: BLE001 - 记账失败不许掩盖原始失败
-            pass
-
-    async def result(self) -> Any:
-        try:
-            final = await self._inner.result()
-        except BaseException as exc:  # noqa: BLE001
-            await self._mark_unknown(f"{type(exc).__name__}")
-            raise
-        if not self._settled:
-            self._settled = True
-            try:
-                await self._meter.settle(self._reservation)
-            except Exception:  # noqa: BLE001 - 结算失败不改写这次请求已经发生的事实
-                pass
-        return final
-
-
-class _DispatchRefusedStream:
-    """宿主闸门拒绝派发时的核心流：不碰 Provider，给循环一个明确的失败终态。
-
-    闸门回的是 `代码: 人话`（例如 `child-budget-exhausted: ...`），`_finish` 因此按同一条路
-    取出那个码；**不是**「跑完了但没答案」，也不是重试 —— 拒绝的事实已经落账。
-    """
-
-    def __init__(self, model: Any, refusal: str) -> None:
-        code, _, detail = str(refusal).partition(":")
-        message = f"{code.strip()}: {detail.strip()}" if detail.strip() else str(refusal)
-        self._result = AssistantMessage(
-            provider=str(getattr(model, "provider", "") or ""),
-            model=str(getattr(model, "id", "") or getattr(model, "model", "") or ""),
-            stop_reason=StopReason.ERROR,
-            error_message=message,
-        )
-
-    async def __aiter__(self):
-        yield {"type": "error"}
-
-    async def result(self) -> AssistantMessage:
-        return self._result
-
-
-class _CancelledBeforeDispatchStream:
-    """取消已经落地时的核心流：**不再派发**，给循环一个明确的取消终态。
-
-    包内契约把「取消」的检查放在模型流与工具批次上（`_drive_loop` 只在回合边界看信号，
-    工具批次被打断之后同一回合的动作链还会走到下一次请求），所以宿主这一层的派发闸门必须
-    自己看信号：已经取消就不再发请求，回一个 `ABORTED` 终态（`_finish` 把它落成 `canceled`）。
-    这不是失败，也不是「跑完了」：它是「这一跑被取消，请求没有发出去」。
-    """
-
-    def __init__(self, model: Any, reason: str = "") -> None:
-        self._result = AssistantMessage(
-            provider=str(getattr(model, "provider", "") or ""),
-            model=str(getattr(model, "id", "") or getattr(model, "model", "") or ""),
-            stop_reason=StopReason.ABORTED,
-            error_message=reason or "cancelled: 这一跑已取消，不再派发新的模型请求。",
-        )
-
-    async def __aiter__(self):
-        yield {"type": "aborted"}
-
-    async def result(self) -> AssistantMessage:
-        return self._result
-
-
-class _ContextOverflowRejectedStream:
-    """A local second gate rejection with the same recoverable context error contract."""
-
-    def __init__(self) -> None:
-        self._final = AssistantMessage(
-            content=[],
-            stop_reason=StopReason.ERROR,
-            error_message=provider_failure(
-                "provider_context_overflow",
-                "压缩后仍超出模型上下文窗口；已完成的工具操作不会重复执行，请缩小任务或换用窗口更大的模型。",
-            ),
-        )
-
-    async def __aiter__(self):
-        yield {"type": "error"}
-
-    async def result(self) -> AssistantMessage:
-        return self._final
 
 _RETRY_CONTINUATION_CUES = (
     "再试一次", "再试下", "再试一遍", "重试一次", "重试一下", "重新试一次", "重新试一下",
@@ -819,31 +454,6 @@ def _routing_prompt_for_retry(prompt: str, history: Sequence[Any] | None) -> str
     return f"{previous}\n{prompt}"
 
 
-def _routing_prompt_for_confirmation(
-    prompt: str,
-    history: Sequence[Any] | None,
-    *,
-    author_prompt: str | None = None,
-) -> str:
-    """Thin backward-compatible wrapper around `resolve_confirmation_route_signal`."""
-
-    signal = resolve_confirmation_route_signal(
-        prompt,
-        history,
-        author_prompt=author_prompt,
-        is_explicit_retry_fn=_is_explicit_retry_prompt,
-    )
-    if not signal.profile_ids:
-        return prompt
-    if "materials_propose" in signal.profile_ids and "materials_apply" in signal.profile_ids:
-        return f"提出资料变更，并采纳这些提案入库。仅限此前明确批准的内容。\n{prompt}"
-    if "materials_apply" in signal.profile_ids:
-        return f"采纳这些提案并入库。仅限此前明确批准的内容。\n{prompt}"
-    if "materials_propose" in signal.profile_ids:
-        return f"提出资料变更，整理待审提案。\n{prompt}"
-    return prompt
-
-
 def _has_author_confirmation(context: Any, action: str) -> bool:
     """True when this turn already holds a server-recorded author confirmation.
 
@@ -864,54 +474,52 @@ def _has_author_confirmation(context: Any, action: str) -> bool:
     return bool(isinstance(record, Mapping) and record.get("status") == "active")
 
 
-def _record_author_adoption_confirmation(context: Any, decision: Any) -> None:
-    """Record the author's own adoption instruction as a server-side scope.
+def _record_author_adoption_confirmation(context: AgentToolContext, author_prompt: str) -> bool:
+    """Only the current stored author message can confirm a unique pending batch."""
 
-    TA01: the author's explicit instruction to adopt is the authority, and the
-    *scope* it refers to is resolved from this session's stored pending
-    proposals - never from the model, and never from the routing rule id alone.
-    A non-unique reference stays unresolved so the author is asked once instead
-    of the server guessing. The record is mode-independent: the author's explicit
-    confirmation is the decision, so no second card is requested in `ask` either.
-    """
-
-    profile_ids = tuple(getattr(decision, "profile_ids", ()) or ())
-    if "materials_apply" not in profile_ids:
-        return
-    evidence = tuple(getattr(decision, "rule_match_evidence", ()) or ())
-    explicit = any(
-        str(getattr(item, "profile_id", "")) == "materials_apply"
-        and str(getattr(item, "evidence_level", "")) == "explicit"
-        and not getattr(item, "rejected_reason", "")
-        for item in evidence
-    )
-    if not explicit:
-        return
+    if not isinstance(author_prompt, str) or not author_prompt:
+        return False
+    if (
+        context.context_snapshot.get("write_policy") in {"no_write", "candidate_only"}
+        or context.context_snapshot.get("workflow") == "canon_completion"
+    ):
+        return False
     journal = getattr(context, "operation_journal", None)
     recorder = getattr(journal, "record_author_confirmation", None)
     if not callable(recorder):
-        return
+        return False
     store = getattr(context, "store", None)
     if store is None:
-        return
+        return False
     try:
-        proposal_ids = resolve_session_adoption_scope(store, str(context.session_id))
+        proposal_ids = resolve_session_adoption_scope(
+            store, context.session_id, author_prompt=author_prompt, current_turn_id=context.turn_id
+        )
+        if not proposal_ids:
+            return False
+        turn = journal.get_turn(context.turn_id)
+        if (
+            not turn or turn.get("session_id") != context.session_id
+            or turn.get("prompt") != author_prompt
+            or turn.get("current_attempt_id") != context.attempt_id
+            or journal.get_author_confirmation(turn_id=context.turn_id) is not None
+        ):
+            return False
     except Exception:
         # Scope resolution is a read of project state; an unreadable store must
         # not turn into an authorization. The tool call then takes the normal
         # approval path.
-        return
-    if not proposal_ids:
-        return
+        return False
     try:
-        recorder(
+        record = recorder(
             session_id=str(context.session_id),
             turn_id=str(context.turn_id),
             attempt_id=str(context.attempt_id),
             proposal_ids=list(proposal_ids),
         )
+        return isinstance(record, Mapping) and record.get("status") == "active"
     except Exception:
-        return
+        return False
 
 
 @dataclass(frozen=True)
@@ -967,10 +575,12 @@ class _RunFace:
 
 def _is_budget_refused_result(result: Any) -> bool:
     if isinstance(result, Mapping):
+        tool_name = str(result.get("tool_name") or result.get("toolName") or "")
         is_error = bool(result.get("is_error") or result.get("isError"))
         details = result.get("details")
         content = result.get("content")
     else:
+        tool_name = str(getattr(result, "tool_name", "") or "")
         is_error = bool(getattr(result, "is_error", False))
         details = getattr(result, "details", None)
         content = getattr(result, "content", None)
@@ -989,7 +599,7 @@ def _is_budget_refused_result(result: Any) -> bool:
         )
     else:
         text = str(content or "")
-    return "budget_refused" in text.lower()
+    return "budget_refused" in text.lower() and not is_plot_argument_error(tool_name, text)
 
 
 def _routing_trace_record(
@@ -1111,7 +721,7 @@ def _routing_trace_record(
             "object_domain": item.object_domain,
             "operation": item.operation,
             "evidence_level": item.evidence_level,
-            "source": "deterministic_rule",
+            "source": item.source,
             "rejected_reason": item.rejected_reason,
         }
         for item in decision.rule_match_evidence[:128]
@@ -1276,6 +886,7 @@ class CoreHarness:
         dispatch_meter: Any = None,
         prepare_next_turn: Callable[[Any], Any] | None = None,
         tool_policy: Callable[[Mapping[str, Any]], Sequence[str] | None] | None = None,
+        session_tool_cache: SessionToolCache | None = None,
     ) -> None:
         # 起跑之前先核对"现在 import 到的这个发行物"就是被验收过的那一个：装错版本时
         # 随机 `TypeError` 或静默改语义都不算明确状态。进程内只算一次（见模块文档）。
@@ -1298,6 +909,7 @@ class CoreHarness:
         self.semantic_priority = semantic_priority if semantic_priority in {"off", "rules_only", "rules_first", "decision_first"} else "rules_first"
         self._exposure_controller = ToolExposureController(
             registry=self.registry,
+            session_tool_cache=session_tool_cache,
             enabled_extensions=self.enabled_extensions,
             routing_mode=self.routing_mode,
             routing_strategy=self.routing_strategy,
@@ -1375,11 +987,7 @@ class CoreHarness:
         # 两个引擎的耗时报从此不可比（P01 的性能基线正是拿它做对照的）。
         projector = self.projector_factory()
         author_prompt = prompt or ""
-        routing_prompt = _routing_prompt_for_confirmation(
-            _routing_prompt_for_retry(author_prompt, message_history),
-            message_history,
-            author_prompt=author_prompt,
-        )
+        routing_prompt = _routing_prompt_for_retry(author_prompt, message_history)
         history_evidence = (
             ("current_author", "author_history_derived")
             if author_prompt and routing_prompt != author_prompt
@@ -1401,31 +1009,19 @@ class CoreHarness:
                 is_explicit_retry_fn=_is_explicit_retry_prompt,
             ),
         )
-        blocked_capabilities = [
-            (capability_id, reason)
-            for capability_id, available, reason in exposure.capability_availability
-            if not available and reason in {"authorization_hidden", "not_visible"}
-        ]
-        if self.routing_mode == "routed" and (exposure.unavailable_capability_ids or blocked_capabilities):
+        # Only the live author turn may establish adoption. Planning, classifier
+        # calls and reloading a persisted plan are all read-only with respect to grants.
+        if (
+            "apply_story_proposals" in (context.deployable_tool_names or ())
+            and "_agent_tool_exposure_manifest" not in context.context_snapshot
+            and _record_author_adoption_confirmation(context, author_prompt)
+        ):
+            exposure = exposure.with_author_confirmation("apply_story_proposals")
             self._persist_exposure_manifest(context, exposure)
-            unavailable = ", ".join(exposure.unavailable_capability_ids)
-            hidden = ", ".join(
-                f"{capability_id} ({reason})" for capability_id, reason in blocked_capabilities
+            context = replace(
+                context, context_snapshot={**context.context_snapshot, "tool_exposure_manifest": exposure.to_record()},
             )
-            code = (
-                "task_capability_authorization_hidden"
-                if blocked_capabilities and not exposure.unavailable_capability_ids
-                else "task_capability_unavailable"
-            )
-            reasons = "; ".join(item for item in (unavailable, hidden) if item)
-            return CoreRunOutcome(
-                status="failed",
-                detail={
-                    "code": code,
-                    "message": f"Required Agent tool capability cannot be exposed: {reasons}",
-                },
-                exposure_manifest=exposure.to_record(),
-            )
+            tools = core_tools(self.registry, context, definitions=sorted(exposure.selected_tool_names))
         history = _as_core_messages(message_history or ())
         # Old sessions retain the former host instruction in their immutable
         # history. Supersede that count policy for a new turn without rewriting
@@ -1561,7 +1157,6 @@ class CoreHarness:
             },
         )
         exposure: ToolExposureManifest | None = None
-        pruned_run_bash = False
         unexecuted_ids = set(checkpoint.unexecuted_tool_call_ids)
         pending_tool_names = {
             item.tool_name for item in checkpoint.pending_interactions
@@ -1593,17 +1188,14 @@ class CoreHarness:
             if not str(context.run_id or ""):
                 raise AgentConflict("core 续跑缺少当前 run_id")
             exposure = replace(exposure, run_id=context.run_id)
-            selected_names = set(exposure.selected_tool_names)
-            missing_names = selected_names - candidate_names
-            if missing_names == {"run_bash"}:
-                # Switching full -> ask/auto drops run_bash from visible tools. When the
-                # pending batch itself does not need run_bash, safely prune it from the
-                # resumed exposure instead of crashing with AgentConflict.
-                selected_names = selected_names - {"run_bash"}
-                pruned_run_bash = True
-                if not selected_names:
-                    raise AgentConflict("checkpoint exposure contains tools that are no longer visible")
-            elif not selected_names or missing_names:
+            saved_names = set(exposure.selected_tool_names)
+            selected_names = saved_names & candidate_names
+            missing_names = saved_names - candidate_names
+            prune_shell = (
+                missing_names == {"run_bash"}
+                and normalize_authorization_mode(context.authorization_mode) != "full"
+            )
+            if not selected_names or (missing_names and not prune_shell):
                 raise AgentConflict("checkpoint exposure contains tools that are no longer visible")
             context = replace(
                 context,
@@ -1616,18 +1208,45 @@ class CoreHarness:
                 for definition in self.registry.visible_definitions(context)
                 if definition.name in selected_names
             ]
+            # A full -> ask/auto transition can hide an idle run_bash. Validate
+            # the entire saved set first, including bindings, using only its
+            # registered definition. Never give the live context shell access.
+            saved_definitions = definitions
+            if prune_shell:
+                if not checkpoint.tools_fingerprint:
+                    raise AgentConflict("checkpoint 的工具集指纹为空，无法核验暂停时的工具绑定")
+                try:
+                    saved_definitions = [*definitions, self.registry.get("run_bash")]
+                except KeyError as exc:
+                    raise AgentConflict("checkpoint exposure contains tools that are no longer visible") from exc
             declarations_fp, contract_fp, schema_bytes, schema_tokens = tool_exposure_fingerprints(
-                definitions=definitions,
-                tool_specs=tools,
-                selected_tool_names=sorted(selected_names),
+                definitions=saved_definitions,
+                tool_specs=None if prune_shell else tools,
+                selected_tool_names=exposure.selected_tool_names,
+                discovery_policy_version=exposure.discovery_policy_version,
             )
             legacy_contract_unavailable = (
                 exposure.schema_version == 1 and not exposure.execution_contract_fingerprint
             )
-            if pruned_run_bash:
+            if (
+                declarations_fp != exposure.declarations_fingerprint
+                or (not legacy_contract_unavailable and contract_fp != exposure.execution_contract_fingerprint)
+                or schema_bytes != exposure.schema_bytes
+                or schema_tokens != exposure.schema_estimated_tokens
+            ):
+                raise AgentConflict("checkpoint tool exposure declaration or execution contract changed")
+            fingerprint = tools_fingerprint_for_definitions(saved_definitions)
+            if prune_shell:
+                declarations_fp, contract_fp, schema_bytes, schema_tokens = tool_exposure_fingerprints(
+                    definitions=definitions,
+                    tool_specs=tools,
+                    selected_tool_names=sorted(selected_names),
+                    discovery_policy_version=exposure.discovery_policy_version,
+                )
                 exposure = replace(
                     exposure,
                     selected_tool_names=tuple(sorted(selected_names)),
+                    declaration_order=tuple(name for name in exposure.declaration_order if name in selected_names),
                     declarations_fingerprint=declarations_fp,
                     execution_contract_fingerprint=contract_fp,
                     schema_bytes=schema_bytes,
@@ -1637,18 +1256,6 @@ class CoreHarness:
                     context,
                     context_snapshot={**dict(context.context_snapshot), "tool_exposure_manifest": exposure.to_record()},
                 )
-            elif (
-                declarations_fp != exposure.declarations_fingerprint
-                or (not legacy_contract_unavailable and contract_fp != exposure.execution_contract_fingerprint)
-                or schema_bytes != exposure.schema_bytes
-                or schema_tokens != exposure.schema_estimated_tokens
-            ):
-                raise AgentConflict("checkpoint tool exposure declaration or execution contract changed")
-            fingerprint = (
-                checkpoint.tools_fingerprint
-                if pruned_run_bash and checkpoint.tools_fingerprint
-                else tools_fingerprint(self.registry, context, tool_names=sorted(selected_names))
-            )
         else:
             # Pre-routing checkpoint: validate and resume with the legacy full visible
             # tool set. Never run the router while restoring an old paused batch.
@@ -1683,10 +1290,11 @@ class CoreHarness:
         stable_snapshot = dict(context.context_snapshot)
         stable_snapshot.pop("resume_recovery_mode", None)
         stable_context = replace(context, context_snapshot=stable_snapshot)
-        from ..agent_harness import canonical_instructions_for_fingerprint
+        from ..agent_harness import canonical_instructions_for_fingerprint, instruction_capability_catalog
 
+        current_instructions = self._instructions(stable_context, execution_plan)
         current_instructions_fingerprint = fingerprint_value(
-            canonical_instructions_for_fingerprint(self._instructions(stable_context, execution_plan))
+            canonical_instructions_for_fingerprint(current_instructions)
         )
         effective_checkpoint = checkpoint
         if (
@@ -1725,6 +1333,28 @@ class CoreHarness:
                     checkpoint,
                     instructions_fingerprint=current_instructions_fingerprint,
                 )
+            elif (
+                exposure is not None and not exposure.declaration_order
+                and checkpoint.outcome.status == "suspended" and checkpoint.pending_interactions
+                and checkpoint.messages and isinstance(checkpoint.messages[0], SystemMessage)
+            ):
+                # Recreate the previous catalog from the verified deployment.
+                # Do not remove a prompt section or accept text from the archive
+                # as the expected instructions. Every other byte must match.
+                saved = checkpoint.messages[0]
+                catalog = instruction_capability_catalog(stable_context)
+                old_catalog = instruction_capability_catalog(stable_context, legacy_resume=True)
+                if (
+                    catalog and catalog != old_catalog and current_instructions.count(catalog) == 1
+                    and not saved.sections and saved.content == current_instructions.replace(catalog, old_catalog, 1)
+                    and fingerprint_value(canonical_instructions_for_fingerprint(saved.content))
+                    == checkpoint.instructions_fingerprint
+                ):
+                    effective_checkpoint = replace(
+                        checkpoint,
+                        messages=(replace(saved, content=current_instructions), *checkpoint.messages[1:]),
+                        instructions_fingerprint=current_instructions_fingerprint,
+                    )
         current_policy_fingerprint = policy_fingerprint(policy_for_context(stable_context))
         current_config_fingerprint = str(
             stable_snapshot.get("resume_config_fingerprint") or stable_snapshot.get("config_fingerprint") or ""
@@ -1859,11 +1489,14 @@ class CoreHarness:
             # suspension through the normal host path, with one result per call,
             # and do not dispatch another model request.
             face.history = list(plan.transcript)
-            return await self._finish(
+            outcome = await self._finish(
                 face,
                 [result_by_call_id[call.id] for call in plan.calls],
                 on_event,
             )
+            # Keep the verified subset on the next checkpoint. The transcript
+            # still describes the last request until the next model dispatch.
+            return replace(outcome, exposure_manifest=exposure.to_record() if exposure else None)
         if not resumed.complete:
             raise AgentConflict(
                 f"暂停的批次没配平（新执行 {len(resumed.executed)} 笔、重放 {len(resumed.replayed)} 笔）："
@@ -1876,16 +1509,22 @@ class CoreHarness:
             *(result_by_call_id[call.id] for call in plan.calls),
         ]
         if exposure is not None:
-            groups = self._settled_discovery_groups(
-                plan.transcript,
-                (*resumed.replayed, *executed_results),
-                exposure.pending_capability_requests,
+            # A previous batch may have requested the same groups. Only the
+            # suspended batch's calls and matching receipts can activate them.
+            requested_by_call = {
+                call.id: call.arguments.get("groups")
+                for call in plan.calls if call.name == "request_tool_capabilities"
+            }
+            settlement_rows = ToolExposureController.capability_status_rows(
+                [result_by_call_id[call_id] for call_id in requested_by_call], requested_by_call, context,
             )
-            if set(groups) != set(exposure.pending_capability_requests):
+            groups = {row["capability"] for row in settlement_rows}
+            expected = set(exposure.pending_capability_requests)
+            for pending in runtime_state["pending_capability_requests"].values():
+                expected.update(pending)
+            if groups != expected:
                 raise AgentConflict("checkpoint discovery requests do not match a settled request_tool_capabilities call")
-            settlement_rows = self._capability_status_rows(
-                (*resumed.replayed, *executed_results), groups,
-            )
+            runtime_state["pending_capability_requests"] = {}
             if groups:
                 context, tools, exposure, added_names, outcomes = self._expand_exposure(context, exposure, groups)
                 settlement_rows = self._settle_capability_rows(settlement_rows, outcomes, exposure)
@@ -2060,10 +1699,6 @@ class CoreHarness:
         )
 
     @staticmethod
-    def _capability_status_rows(results: Sequence[Any], requested: set[str]) -> list[dict[str, Any]]:
-        return ToolExposureController.capability_status_rows(results, requested)
-
-    @staticmethod
     def _settle_capability_rows(
         rows: Sequence[Mapping[str, Any]], outcomes: Mapping[str, bool], manifest: ToolExposureManifest,
     ) -> list[dict[str, Any]]:
@@ -2077,16 +1712,6 @@ class CoreHarness:
     ) -> str:
         return ToolExposureController.capability_settlement_summary(
             rows, protocol_notes=protocol_notes
-        )
-
-    @staticmethod
-    def _settled_discovery_groups(
-        transcript: Sequence[Any],
-        settled_results: Sequence[Any],
-        pending_groups: Sequence[str],
-    ) -> set[str]:
-        return ToolExposureController.settled_discovery_groups(
-            transcript, settled_results, pending_groups
         )
 
     def _sync_exposure_runtime_state(self, exposure_state: ToolExposureState | dict[str, Any]) -> None:
@@ -2601,641 +2226,9 @@ class CoreHarness:
         """Gate every core dispatch, including injected deterministic streams."""
 
         async def dispatch(model: Any, context: Any, options: Any = None) -> Any:
-            cancellation = _cancellation_requested(self._active_cancellation_token)
-            if cancellation is not None:
-                # 取消（跨进程的账本取消也算）在**请求发出之前**生效：不派发，回取消终态。
-                await on_event(
-                    HarnessEvent(
-                        "request_budget",
-                        "canceled_before_dispatch",
-                        {
-                            "dispatch_attempted": False,
-                            "reason": cancellation,
-                            "deadline_at": self._deadline_at,
-                        },
-                    )
-                )
-                return _CancelledBeforeDispatchStream(model, cancellation)
-            refusal = ""
-            if self.dispatch_guard is not None:
-                try:
-                    refusal = str(self.dispatch_guard() or "")
-                except Exception as exc:  # noqa: BLE001 - 闸门自己炸了也不许把请求发出去
-                    refusal = f"dispatch_guard_failed: {type(exc).__name__}"
-            if refusal:
-                code, _, detail = refusal.partition(":")
-                await on_event(
-                    HarnessEvent(
-                        "request_budget",
-                        "dispatch_refused",
-                        {
-                            "dispatch_attempted": False,
-                            "code": code.strip(),
-                            "detail": detail.strip(),
-                            "deadline_at": self._deadline_at,
-                        },
-                    )
-                )
-                return _DispatchRefusedStream(model, refusal)
-            if self._deadline_expired():
-                # 期限到点：**不发**请求。超限的跑不许以「完成」收尾（PTR-R2 的宿主面）。
-                await on_event(
-                    HarnessEvent(
-                        "request_budget",
-                        "max_runtime_exceeded",
-                        {
-                            "deadline_at": self._deadline_at,
-                            "run_deadline_seconds": self.run_deadline_seconds,
-                            "dispatch_attempted": False,
-                        },
-                    )
-                )
-                return _RunDeadlineStream(model, self._deadline_at)
-            resolved_options = dict(options or {})
-            # 投影已经由 `prepare_context` 做完（HA03 C3）：这里只做**最终闸门**与记账。
-            # 再投影一次就是双重裁剪 —— 桥接时代那段投影分支已删掉。
-            project_context = self.context_projector
-            messages = list(getattr(context, "messages", []) or ())
-            model_request_id = uuid.uuid4().hex
-            facts = dict(self._preparation_facts or {})
-            report = self._inspect_payload(model, messages, resolved_options)
-            # This DTO contains counts and one-way payload fingerprints only.
-            report = {
-                **dict(report),
-                "projection_attempted": bool(facts.get("projection_attempted")),
-                "projection_applied": bool(facts.get("projection_applied")),
-                "model_request_id": model_request_id,
-                "provider": str(getattr(model, "provider", "") or ""),
-                "model": str(getattr(model, "id", "") or getattr(model, "model", "") or ""),
-                "request_ordinal": 1,
-                "overflow_retry_count": 0,
-                **(
-                    {"pre_projection_input_tokens": facts.get("pre_projection_input_tokens")}
-                    if facts.get("projection_attempted")
-                    and isinstance(facts.get("pre_projection_input_tokens"), int)
-                    else {}
-                ),
-            }
-            if isinstance(facts.get("checkpoint_version"), int):
-                report["checkpoint_version"] = facts["checkpoint_version"]
-            if facts.get("projection_error"):
-                report["projection_error"] = str(facts["projection_error"])
-            if isinstance(facts.get("microcompact_folded_count"), int) and facts["microcompact_folded_count"] > 0:
-                report["microcompact_folded_count"] = facts["microcompact_folded_count"]
-                if isinstance(facts.get("microcompact_chars_saved"), int):
-                    report["microcompact_chars_saved"] = facts["microcompact_chars_saved"]
-            accepted = report.get("fit") is not False
-            await on_event(
-                HarnessEvent("request_budget", "accepted" if accepted else "rejected", report)
-            )
-            if not accepted:
-                return BudgetRejectedStream(model, report)
-            reservation: Any = None
-            if self.dispatch_meter is not None:
-                try:
-                    reservation = await self.dispatch_meter.reserve(
-                        dispatch_identity=f"{model_request_id}:1",
-                        request_instance=model_request_id,
-                    )
-                except Exception as exc:  # noqa: BLE001 - 预算拒绝也是"没派发"，不许发出去
-                    from .dispatch_metering import refusal_code
-
-                    code = refusal_code(exc)
-                    detail = str(exc)
-                    await on_event(
-                        HarnessEvent(
-                            "request_budget",
-                            "dispatch_refused",
-                            {
-                                "dispatch_attempted": False,
-                                "code": code,
-                                "detail": detail,
-                                "deadline_at": self._deadline_at,
-                            },
-                        )
-                    )
-                    return _DispatchRefusedStream(model, f"{code}: {detail}")
-                if reservation is None:
-                    # R-H50-02：`None` 是"这一笔没有派发权"，不是"随便发"。
-                    # 已结算/未知/已被别的执行者抢到的同一个 dispatch 身份只能读回或阻塞，
-                    # 绝不能在这里再调一次 Provider（模型请求 id 是新的就要用新身份）。
-                    await on_event(
-                        HarnessEvent(
-                            "request_budget",
-                            "dispatch_refused",
-                            {
-                                "dispatch_attempted": False,
-                                "code": "dispatch_replayed",
-                                "detail": "this dispatch identity has no fresh permission to call the provider",
-                                "deadline_at": self._deadline_at,
-                            },
-                        )
-                    )
-                    return _DispatchRefusedStream(
-                        model,
-                        "dispatch_replayed: this dispatch identity has no fresh permission to call the provider",
-                    )
-            result = self.stream_fn(model, context, self._with_calibration_option(resolved_options))
-            initial_raw_stream = await result if inspect.isawaitable(result) else result
-            next_ordinal = [2]
-
-            initial_raw_tokens = report.get("raw_estimated_input_tokens")
-            if not isinstance(initial_raw_tokens, int) or isinstance(initial_raw_tokens, bool):
-                initial_raw_tokens = report.get("estimated_input_tokens")
-
-            async def track_dispatch(
-                stream: Any,
-                request_ordinal: int,
-                *,
-                raw_estimated_tokens: int | None = None,
-            ) -> _RequestUsageStream:
-                await on_event(
-                    HarnessEvent(
-                        "context_dispatched",
-                        "dispatched",
-                        {
-                            "model_request_id": model_request_id,
-                            "request_ordinal": request_ordinal,
-                        },
-                    )
-                )
-
-                async def report_usage(final: AssistantMessage) -> None:
-                    diagnostics = public_stream_diagnostics(getattr(stream, "transport_diagnostics", None))
-                    if diagnostics:
-                        await on_event(
-                            HarnessEvent(
-                                "provider_stream_diagnostics",
-                                "closed",
-                                {
-                                    **diagnostics,
-                                    "model_request_id": model_request_id,
-                                    "request_ordinal": request_ordinal,
-                                },
-                            )
-                        )
-                    usage = getattr(final, "usage", None)
-                    input_tokens = getattr(usage, "input", None)
-                    if isinstance(input_tokens, int) and not isinstance(input_tokens, bool) and input_tokens >= 0:
-                        await on_event(
-                            HarnessEvent(
-                                "context_usage",
-                                "corrected",
-                                {
-                                    "model_request_id": model_request_id,
-                                    "request_ordinal": request_ordinal,
-                                    "input_tokens": input_tokens,
-                                },
-                            )
-                        )
-                    if getattr(final, "stop_reason", None) != StopReason.ERROR:
-                        observed_input = effective_provider_input_tokens(
-                            usage,
-                            provider=str(getattr(final, "provider", "") or getattr(model, "provider", "") or ""),
-                            api=str(
-                                getattr(final, "api", "")
-                                or getattr(self.stream_fn, "endpoint_kind", "")
-                                or ""
-                            ),
-                        )
-                        sample_raw = (
-                            raw_estimated_tokens
-                            if isinstance(raw_estimated_tokens, int) and not isinstance(raw_estimated_tokens, bool)
-                            else initial_raw_tokens
-                        )
-                        if isinstance(sample_raw, int) and not isinstance(sample_raw, bool):
-                            new_factor, updated = update_token_calibration_factor(
-                                self._token_calibration_factor,
-                                raw_estimated_tokens=sample_raw,
-                                provider_input_tokens=observed_input,
-                                has_previous_sample=self._token_calibration_samples > 0,
-                            )
-                            if updated:
-                                self._token_calibration_factor = new_factor
-                                self._token_calibration_samples += 1
-
-                return _RequestUsageStream(stream, report_usage)
-
-            initial_stream = await track_dispatch(initial_raw_stream, 1)
-            if reservation is not None:
-                initial_stream = _MeteredStream(
-                    initial_stream, meter=self.dispatch_meter, reservation=reservation
-                )
-
-            async def recover_disconnect(
-                raw_stream: Any,
-                current_ordinal: int,
-                final: AssistantMessage,
-                saw_visible_text: bool,
-                saw_tool_call: bool,
-                retry_index: int,
-            ) -> tuple[Any, Any, int] | None:
-                if retry_index > MAX_DISCONNECT_RETRIES_PER_REQUEST:
-                    return None
-                signal = resolved_options.get("signal")
-                if bool(getattr(signal, "cancelled", False)):
-                    return None
-                if self._deadline_at is not None and time.time() >= self._deadline_at:
-                    return None
-                if saw_visible_text or saw_tool_call or _has_visible_output_or_tool_call(final):
-                    return None
-                diagnostics = public_stream_diagnostics(getattr(raw_stream, "transport_diagnostics", None))
-                reason = _retryable_disconnect_reason(final, diagnostics)
-                if reason is None:
-                    return None
-                retry_refusal = ""
-                if self.dispatch_guard is not None:
-                    try:
-                        retry_refusal = str(self.dispatch_guard() or "")
-                    except Exception as exc:  # noqa: BLE001 - 闸门自己炸了也不许把重发发出去
-                        retry_refusal = f"dispatch_guard_failed: {type(exc).__name__}"
-                if retry_refusal:
-                    code, _, detail = retry_refusal.partition(":")
-                    await on_event(
-                        HarnessEvent(
-                            "request_budget",
-                            "dispatch_refused",
-                            {
-                                "model_request_id": model_request_id,
-                                "request_ordinal": current_ordinal,
-                                "reason": "retry_dispatch_refused",
-                                "dispatch_attempted": False,
-                                "code": code.strip(),
-                                "detail": detail.strip(),
-                            },
-                        )
-                    )
-                    return None
-                retry_ordinal = next_ordinal[0]
-                delay_seconds = (
-                    DISCONNECT_RETRY_DELAYS_SECONDS[
-                        min(retry_index - 1, len(DISCONNECT_RETRY_DELAYS_SECONDS) - 1)
-                    ]
-                    if DISCONNECT_RETRY_DELAYS_SECONDS
-                    else 0.0
-                )
-                error_code = str(final.error_message or "").partition(":")[0].strip()
-                retry_payload: dict[str, Any] = {
-                    "model_request_id": model_request_id,
-                    "request_ordinal": current_ordinal,
-                    "next_request_ordinal": retry_ordinal,
-                    "retry_count": retry_index,
-                    "max_retries": MAX_DISCONNECT_RETRIES_PER_REQUEST,
-                    "delay_seconds": delay_seconds,
-                    "reason": reason,
-                    "error_code": error_code,
-                }
-                upstream_ids = diagnostics.get("upstream_request_ids")
-                if isinstance(upstream_ids, Mapping) and upstream_ids:
-                    retry_payload["upstream_request_ids"] = dict(upstream_ids)
-                await on_event(HarnessEvent("provider_stream_retry", "retrying", retry_payload))
-                if not await _sleep_with_cancel(delay_seconds, signal, self._deadline_at):
-                    return None
-                retry_reservation: Any = None
-                if self.dispatch_meter is not None:
-                    try:
-                        retry_reservation = await self.dispatch_meter.reserve(
-                            dispatch_identity=f"{model_request_id}:disconnect:{retry_index}",
-                            request_instance=model_request_id,
-                        )
-                    except Exception as exc:  # noqa: BLE001 - 预算拒绝也是"没派发"，不许发出去
-                        from .dispatch_metering import refusal_code
-
-                        await on_event(
-                            HarnessEvent(
-                                "request_budget",
-                                "dispatch_refused",
-                                {
-                                    "model_request_id": model_request_id,
-                                    "request_ordinal": retry_ordinal,
-                                    "reason": "retry_dispatch_refused",
-                                    "dispatch_attempted": False,
-                                    "code": refusal_code(exc),
-                                    "detail": str(exc),
-                                },
-                            )
-                        )
-                        return None
-                    if retry_reservation is None:
-                        await on_event(
-                            HarnessEvent(
-                                "request_budget",
-                                "dispatch_refused",
-                                {
-                                    "model_request_id": model_request_id,
-                                    "request_ordinal": retry_ordinal,
-                                    "reason": "retry_dispatch_refused",
-                                    "dispatch_attempted": False,
-                                    "code": "dispatch_replayed",
-                                    "detail": "this dispatch identity has no fresh permission to call the provider",
-                                },
-                            )
-                        )
-                        return None
-                next_ordinal[0] = retry_ordinal + 1
-                retry_result = self.stream_fn(model, context, self._with_calibration_option(resolved_options))
-                retry_raw = await retry_result if inspect.isawaitable(retry_result) else retry_result
-                retry_stream = await track_dispatch(retry_raw, retry_ordinal)
-                if retry_reservation is not None:
-                    retry_stream = _MeteredStream(
-                        retry_stream, meter=self.dispatch_meter, reservation=retry_reservation
-                    )
-                return retry_stream, retry_raw, retry_ordinal
-
-            initial_stream = _DisconnectRecoveryStream(
-                initial_stream, initial_raw_stream, recover_disconnect, initial_ordinal=1
-            )
-            retry_fingerprint: list[str | None] = [None]
-            retry_dispatched = [False]
-            retry_ordinal_used = [0]
-
-            def has_context_overflow_code(final: AssistantMessage) -> bool:
-                error = final.error_message
-                return (
-                    final.stop_reason == StopReason.ERROR
-                    and isinstance(error, str)
-                    and error.partition(":")[0].strip() == "provider_context_overflow"
-                )
-
-            async def recover(final: AssistantMessage, saw_frame: bool) -> Any | None:
-                if not has_context_overflow_code(final):
-                    return None
-
-                signal = resolved_options.get("signal")
-                canceled = bool(getattr(signal, "cancelled", False))
-                clean_rejection = not saw_frame and not final.content and not canceled
-                dispatched_ordinal = max(1, int(next_ordinal[0]) - 1)
-                def try_microcompact_fallback() -> tuple[list[Any], dict[str, Any]] | None:
-                    from ..agent_context_compaction import microcompact_core_messages
-
-                    mc_messages, mc_stats = microcompact_core_messages(
-                        list(context.messages),
-                        keep_recent_tool_results=2,
-                        min_chars_to_fold=800,
-                    )
-                    if not mc_stats["applied"]:
-                        return None
-                    mc_report = self._inspect_payload(model, mc_messages, resolved_options)
-                    original_tokens = report.get("estimated_input_tokens")
-                    compacted_tokens = mc_report.get("estimated_input_tokens")
-                    if (
-                        mc_report.get("payload_fingerprint") != report.get("payload_fingerprint")
-                        and isinstance(original_tokens, int)
-                        and isinstance(compacted_tokens, int)
-                        and compacted_tokens < original_tokens
-                    ):
-                        return mc_messages, mc_stats
-                    return None
-
-                mc_fallback: tuple[list[Any], dict[str, Any]] | None = None
-                if clean_rejection and not callable(project_context) and MAX_CONTEXT_OVERFLOW_RETRIES_PER_REQUEST >= 1:
-                    mc_fallback = try_microcompact_fallback()
-
-                provider_report = {
-                    "model_request_id": model_request_id,
-                    "request_ordinal": dispatched_ordinal,
-                    "overflow_retry_count": 0,
-                    "provider_error_code": "provider_context_overflow",
-                    "payload_fingerprint": report.get("payload_fingerprint"),
-                    "retry_eligible": clean_rejection and (callable(project_context) or mc_fallback is not None),
-                }
-                await on_event(HarnessEvent("request_budget", "context_overflow", provider_report))
-                if not clean_rejection or MAX_CONTEXT_OVERFLOW_RETRIES_PER_REQUEST < 1:
-                    return None
-
-                projection_report = {
-                    **dict(report),
-                    "fit": False,
-                    "reason": "provider_context_overflow",
-                    "provider_error_code": "provider_context_overflow",
-                    "model_request_id": model_request_id,
-                    "request_ordinal": dispatched_ordinal,
-                    "overflow_retry_count": 0,
-                }
-                projected_messages: Any = None
-                recovery_mc_stats: dict[str, Any] | None = None
-                if callable(project_context):
-                    try:
-                        projected_messages = await project_context(
-                            list(context.messages),
-                            list(self._active_user_messages),
-                            model,
-                            projection_report,
-                            signal,
-                        )
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        await on_event(
-                            HarnessEvent(
-                                "request_budget",
-                                "retry_rejected",
-                                {
-                                    **provider_report,
-                                    "reason": "context_projection_failed",
-                                    "retry_ordinal": dispatched_ordinal + 1,
-                                    "dispatch_attempted": False,
-                                },
-                            )
-                        )
-                        return None
-                if projected_messages is None and not bool(getattr(signal, "cancelled", False)):
-                    fallback = mc_fallback if mc_fallback is not None else try_microcompact_fallback()
-                    if fallback is not None:
-                        projected_messages, recovery_mc_stats = fallback
-                if projected_messages is None or bool(getattr(signal, "cancelled", False)):
-                    await on_event(
-                        HarnessEvent(
-                            "request_budget",
-                            "retry_rejected",
-                            {
-                                **provider_report,
-                                "reason": "context_projection_unavailable",
-                                "retry_ordinal": dispatched_ordinal + 1,
-                                "dispatch_attempted": False,
-                            },
-                        )
-                    )
-                    return None
-
-                projected_messages = list(projected_messages)
-                retry_context = replace(context, messages=tuple(projected_messages))
-                retry_report = self._inspect_payload(model, list(projected_messages), resolved_options)
-                retry_report = {
-                    **dict(retry_report),
-                    "model_request_id": model_request_id,
-                    "provider": str(getattr(model, "provider", "") or ""),
-                    "model": str(getattr(model, "id", "") or getattr(model, "model", "") or ""),
-                    "request_ordinal": dispatched_ordinal + 1,
-                    "overflow_retry_count": 1,
-                    "projection_attempted": True,
-                    "projection_applied": True,
-                    "reason": "provider_context_overflow",
-                }
-                if recovery_mc_stats is not None and recovery_mc_stats.get("folded_count", 0) > 0:
-                    retry_report["microcompact_folded_count"] = int(recovery_mc_stats["folded_count"])
-                    retry_report["microcompact_chars_saved"] = int(recovery_mc_stats["chars_saved"])
-                fingerprint = retry_report.get("payload_fingerprint")
-                retry_fingerprint[0] = str(fingerprint) if isinstance(fingerprint, str) else None
-                if retry_report.get("fit") is False:
-                    await on_event(
-                        HarnessEvent(
-                            "request_budget",
-                            "retry_rejected",
-                            {
-                                **retry_report,
-                                "reason": "projected_context_still_over_budget",
-                                "dispatch_attempted": False,
-                            },
-                        )
-                    )
-                    return _ContextOverflowRejectedStream()
-                if retry_report.get("payload_fingerprint") == report.get("payload_fingerprint"):
-                    await on_event(
-                        HarnessEvent(
-                            "request_budget",
-                            "retry_rejected",
-                            {
-                                **retry_report,
-                                "reason": "context_projection_unchanged_request",
-                                "overflow_retry_count": 0,
-                                "dispatch_attempted": False,
-                            },
-                        )
-                    )
-                    return None
-                if bool(getattr(signal, "cancelled", False)):
-                    await on_event(
-                        HarnessEvent(
-                            "request_budget",
-                            "retry_rejected",
-                            {
-                                **retry_report,
-                                "reason": "canceled_before_retry_dispatch",
-                                "overflow_retry_count": 0,
-                                "dispatch_attempted": False,
-                            },
-                        )
-                    )
-                    return None
-                # RB03 / RB-AC14：重发也是一次**真实**派发，它必须与首次派发过同一道预算闸门。
-                # 不加这一步，context overflow 重发就是一条"免费线路"（额度只记首次，实际已发出两次）。
-                retry_refusal = ""
-                if self.dispatch_guard is not None:
-                    try:
-                        retry_refusal = str(self.dispatch_guard() or "")
-                    except Exception as exc:  # noqa: BLE001 - 闸门自己炸了也不许把重发发出去
-                        retry_refusal = f"dispatch_guard_failed: {type(exc).__name__}"
-                if retry_refusal:
-                    code, _, detail = retry_refusal.partition(":")
-                    await on_event(
-                        HarnessEvent(
-                            "request_budget",
-                            "dispatch_refused",
-                            {
-                                **retry_report,
-                                "reason": "retry_dispatch_refused",
-                                "dispatch_attempted": False,
-                                "code": code.strip(),
-                                "detail": detail.strip(),
-                            },
-                        )
-                    )
-                    return None
-                if self._deadline_expired():
-                    await on_event(
-                        HarnessEvent(
-                            "request_budget",
-                            "retry_rejected",
-                            {
-                                **retry_report,
-                                "reason": "max_runtime_exceeded",
-                                "overflow_retry_count": 0,
-                                "dispatch_attempted": False,
-                                "deadline_at": self._deadline_at,
-                            },
-                        )
-                    )
-                    return None
-                retry_ordinal = next_ordinal[0]
-                retry_reservation: Any = None
-                if self.dispatch_meter is not None:
-                    try:
-                        retry_reservation = await self.dispatch_meter.reserve(
-                            dispatch_identity=f"{model_request_id}:overflow:1",
-                            request_instance=model_request_id,
-                        )
-                    except Exception as exc:  # noqa: BLE001 - 预算拒绝也是"没派发"，不许发出去
-                        from .dispatch_metering import refusal_code
-
-                        await on_event(
-                            HarnessEvent(
-                                "request_budget",
-                                "dispatch_refused",
-                                {
-                                    **retry_report,
-                                    "model_request_id": model_request_id,
-                                    "request_ordinal": retry_ordinal,
-                                    "reason": "retry_dispatch_refused",
-                                    "dispatch_attempted": False,
-                                    "code": refusal_code(exc),
-                                    "detail": str(exc),
-                                },
-                            )
-                        )
-                        return None
-                    if retry_reservation is None:
-                        await on_event(
-                            HarnessEvent(
-                                "request_budget",
-                                "dispatch_refused",
-                                {
-                                    **retry_report,
-                                    "model_request_id": model_request_id,
-                                    "request_ordinal": retry_ordinal,
-                                    "reason": "retry_dispatch_refused",
-                                    "dispatch_attempted": False,
-                                    "code": "dispatch_replayed",
-                                    "detail": "this dispatch identity has no fresh permission to call the provider",
-                                },
-                            )
-                        )
-                        return None
-                await on_event(HarnessEvent("request_budget", "accepted", retry_report))
-                retry_dispatched[0] = True
-                retry_ordinal_used[0] = retry_ordinal
-                next_ordinal[0] = retry_ordinal + 1
-                retry_result = self.stream_fn(model, retry_context, self._with_calibration_option(resolved_options))
-                retry_raw = await retry_result if inspect.isawaitable(retry_result) else retry_result
-                retry_stream = await track_dispatch(
-                    retry_raw,
-                    retry_ordinal,
-                    raw_estimated_tokens=retry_report.get("raw_estimated_input_tokens"),
-                )
-                if retry_reservation is not None:
-                    retry_stream = _MeteredStream(
-                        retry_stream, meter=self.dispatch_meter, reservation=retry_reservation
-                    )
-                return retry_stream
-
-            async def on_retry_final(final: AssistantMessage) -> None:
-                if not retry_dispatched[0] or not has_context_overflow_code(final):
-                    return
-                await on_event(
-                    HarnessEvent(
-                        "request_budget",
-                        "context_overflow_retry_exhausted",
-                        {
-                            "model_request_id": model_request_id,
-                            "request_ordinal": retry_ordinal_used[0] or 2,
-                            "overflow_retry_count": 1,
-                            "provider_error_code": "provider_context_overflow",
-                            "payload_fingerprint": retry_fingerprint[0],
-                        },
-                    )
-                )
-
-            return _ContextOverflowRecoveryStream(initial_stream, recover, on_retry_final)
+            return await ModelDispatch(
+                self, on_event, model, context, options, DISCONNECT_RETRY_DELAYS_SECONDS,
+            ).start()
 
         return dispatch
 
@@ -3518,19 +2511,6 @@ def _as_core_messages(history: Sequence[Any]) -> list[Any]:
         else:
             messages.append(item)
     return messages
-
-
-def _cancellation_requested(token: Any) -> str | None:
-    """取消信号的读法：`cancelled` 为真就回一条给作者看的理由，否则 `None`。
-
-    只按鸭子形状读（`cancelled`/`reason`）——孩子的信号是一个每次读都同步查账本的适配器，
-    这里再包一层判断只会把「取消落地到下一次派发」之间的窗口放大。
-    """
-
-    if token is None or not bool(getattr(token, "cancelled", False)):
-        return None
-    reason = str(getattr(token, "reason", "") or "").strip()
-    return f"cancelled: {reason}" if reason else "cancelled: 这一跑已取消，不再派发新的模型请求。"
 
 
 def _terminal(messages: Sequence[Any]) -> AssistantMessage | None:

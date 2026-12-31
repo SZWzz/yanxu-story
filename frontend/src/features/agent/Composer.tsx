@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PromptBar } from '../../components/ui/PromptBar';
+import { usePlotAttachment, usePlotNavigation, type PlotRef } from '../plotNavigation';
+import { flushPlotForPrompt } from '../plot/flush';
+import { focusPlotDraft } from './plotDraftFocus';
 import { ComposerCompressionDialog } from './ComposerCompressionDialog';
 import { useCompressionDialogRequest } from './composerCompressionRequest';
 import { QuotedPassagesBar } from './QuotedPassagesBar';
 import { ComposerFooter } from './ComposerFooter';
+import { CreativeTeamPicker, useTeamInvitation } from './CreativeTeamPicker';
+import { hasCreativeTeamIntent } from '../../state/creativeTeam';
 import { Button } from '../../components/ui/Button';
 import { InlineNotice } from '../../components/ui/InlineNotice';
 import { AuthorizationModeControl } from './AuthorizationModeControl';
@@ -13,24 +18,23 @@ import { KnowledgeScopePicker } from './KnowledgeScopePicker';
 import { ChapterTaskPanelGate as ChapterTaskPanel } from './ChapterTaskPanelGate';
 import { requestPlanDraft } from './plan/planDraftRequest';
 import type { SelectionContext } from '../../state/documents';
-import { useQuotedPassagesStore } from '../../state/quotedPassages';
+import { passageContext, useQuotedPassagesStore } from '../../state/quotedPassages';
 import { useTreeStore } from '../../state/tree';
-import { flattenTree } from '../../domain/tree';
-import { useAgentStore, type AgentContextSelection } from '../../state/agent';
+import { messageWritePolicy, useAgentStore, type AgentContextSelection, type SubmitOutcome } from '../../state/agent';
+import { sourceWorkflow, workflowSourceFor } from '../../state/authorWorkflowSources';
 import { useChatDefaultsStore } from '../../state/chatDefaults';
 import { useSettingsStore } from '../../state/settings';
 import type { AuthorizationMode } from '../../services/agent';
 import { cn } from '../../lib/utils';
 import { CreationGuidance } from '../creation-guidance/CreationGuidance';
+import { IdeaReturn } from '../creation-guidance/IdeaStarter';
 import { CREATION_START_PROMPT } from '../creation-guidance/service';
 import {
   cancelAgentContextCompression,
   confirmAgentContextCompression,
   createAgentContextCompression,
-  fetchAgentContextSuggestions,
   fetchAgentContextCompression,
   fetchLatestAgentContextCompression,
-  fetchAgentSkills,
   previewAgentContext,
   uploadAgentSkillArchive,
   type AgentContextCompressionOperation,
@@ -39,18 +43,18 @@ import {
   type AgentSkillArchiveAttachment,
   type AgentContextSuggestion,
 } from '../../services/agent';
-import { fetchBlueprintChapters } from '../blueprint/services';
-import type { BlueprintChapterSummary } from '../blueprint/types';
-import { parseSlashNamespace, type ComposerAutocompleteItem } from '../../components/ui/ComposerAutocomplete';
-import { AGENT_WORKFLOW_PRESETS } from './workflowPresets';
+import type { ComposerAutocompleteItem } from '../../components/ui/ComposerAutocomplete';
+import { useComposerAutocomplete } from './composer/useComposerAutocomplete';
+import { useComposerDraft } from './composer/useComposerDraft';
+import { useComposerTarget } from './chapterTask';
 import { projectContextUsage } from '../../domain/contextUsage';
 import { DOCUMENT_IMPORT_MAX_ITEMS, DOCUMENT_IMPORT_MAX_ITEM_BYTES } from '../../services/documents';
 import {
-  CONTEXT_KIND_KEYWORDS, CONTEXT_KIND_LABELS, IMPORT_STATUS_LABELS, LazyModelPickerDialog,
-  MAX_SELECTED_SKILLS, NON_POV_SLASH_PREFIX, NON_SKILL_SLASH_PREFIX,
+  CONTEXT_KIND_LABELS, IMPORT_STATUS_LABELS, LazyModelPickerDialog,
+  MAX_SELECTED_SKILLS,
   NOOP_OPEN_DOCUMENT, NOOP_SESSION_CREATED, WORKFLOWS,
   newContextCompressionId, nextImportBatchId, type ComposerImportFeedback, type ComposerProps,
-  type ComposerTarget, type ReferencePreviewState,
+  type ReferencePreviewState,
 } from './composerSupport';
 
 export function Composer({
@@ -67,7 +71,6 @@ export function Composer({
   onBeforeSubmit,
   onOpenGoal,
 }: ComposerProps) {
-  const draft = useAgentStore((state) => (sessionId ? state.drafts[sessionId] ?? '' : ''));
   const settingsStatus = useSettingsStore((state) => state.status);
   const settings = useSettingsStore((state) => state.settings);
   const saveModelSettingsPatch = useSettingsStore((state) => state.save);
@@ -102,7 +105,6 @@ export function Composer({
       message: useSettingsStore.getState().notice || '模型设置没有保存，当前配置仍然有效。',
     };
   }, [saveModelSettingsPatch]);
-  const setDraft = useAgentStore((state) => state.setDraft);
   const beginOptimisticMessage = useAgentStore((state) => state.beginOptimisticMessage);
   const setOptimisticMessageStatus = useAgentStore((state) => state.setOptimisticMessageStatus);
   const clearOptimisticMessage = useAgentStore((state) => state.clearOptimisticMessage);
@@ -113,7 +115,8 @@ export function Composer({
   const setMode = useAgentStore((state) => state.setMode);
   const status = useAgentStore((state) => state.status);
   const detail = useAgentStore((state) => state.detail);
-  const pendingSubmission = useAgentStore((state) => (sessionId ? state.pending[sessionId] ?? null : null));
+  const pendingSubmission = useAgentStore(state =>
+    sessionId && state.pending[sessionId]?.projectId === projectId ? state.pending[sessionId] : null);
   const optimisticMessage = useAgentStore((state) => (sessionId ? state.optimisticMessages[sessionId] ?? null : null));
   const submissionStatus = useAgentStore((state) => (sessionId ? state.submissions[sessionId]?.status ?? null : null));
   const submissionPreparing = submissionStatus === 'waiting_predecessor' || submissionStatus === 'preparing' || submissionStatus === 'compacting';
@@ -134,16 +137,23 @@ export function Composer({
   });
   const [cancelingTurnId, setCancelingTurnId] = useState<string | null>(null);
   const [cancelingSubmission, setCancelingSubmission] = useState(false);
+  const [showDraftHint, setShowDraftHint] = useState(false);
+  const revealDraft = useCallback((ref?: PlotRef) => {
+    const current = useAgentStore.getState();
+    if (!ref || !sessionId || current.projectId !== projectId || current.activeSessionId !== sessionId) return;
+    setShowDraftHint(!focusPlotDraft(projectId, sessionId, ref.graph_id, ref.revision));
+  }, [projectId, sessionId]);
   const stopping = (runningTurnId !== null && cancelingTurnId === runningTurnId) || cancelingSubmission;
   useEffect(() => {
     if (cancelingTurnId && runningTurnId !== cancelingTurnId) setCancelingTurnId(null);
   }, [cancelingTurnId, runningTurnId]);
   useEffect(() => {
-    if (!sessionId || !submissionPreparing || !pendingSubmission) return;
+    if (!sessionId || !submissionPreparing || !pendingSubmission?.requestId) return;
     let canceled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
-      await refreshPendingSubmission(projectId, sessionId);
+      const outcome = await refreshPendingSubmission(projectId, sessionId);
+      if (outcome === 'plot-draft-ready') revealDraft(pendingSubmission.context.plot_ref);
       if (canceled) return;
       const latest = useAgentStore.getState().submissions[sessionId]?.status;
       if (latest === 'waiting_predecessor' || latest === 'preparing' || latest === 'compacting') {
@@ -155,7 +165,7 @@ export function Composer({
       canceled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [projectId, sessionId, pendingSubmission?.requestId, refreshPendingSubmission, submissionPreparing]);
+  }, [projectId, sessionId, pendingSubmission, refreshPendingSubmission, submissionPreparing, revealDraft]);
   /**
    * 任务章与浏览章不一致（B10）：任务绑定的是哪一章由服务端给出（`chapter_id`），
    * 浏览的是哪一章由蓝图作用域给出。两者不同就不静默发送 —— 先让作者明确表态。
@@ -166,13 +176,7 @@ export function Composer({
     ? sessions.find((row) => row.chapter_id === browsedChapterId && !row.archived) ?? null
     : null;
 
-  const documentTree = useTreeStore((state) => state.tree);
-  const targetDocuments = useMemo(
-    () => flattenTree(documentTree?.root ?? []).filter((entry) => entry.kind === 'document' && entry.documentId),
-    [documentTree],
-  );
   const quotedPassages = useQuotedPassagesStore((state) => state.passages);
-  const quoteFocusToken = useQuotedPassagesStore((state) => state.focusToken);
   const pendingQuoteWorkflow = useQuotedPassagesStore((state) => state.pendingWorkflow);
   const removeQuotedPassage = useQuotedPassagesStore((state) => state.removePassage);
   const clearQuotedPassages = useQuotedPassagesStore((state) => state.clearPassages);
@@ -182,109 +186,56 @@ export function Composer({
     sessionId ? state.optimisticMessages[sessionId]?.quotedPassages?.length ?? 0 : 0,
   );
 
-  const workflow = useAgentStore((state) => state.workflow);
+  const authorSource = useAgentStore(state => workflowSourceFor(state, projectId, sessionId));
+  const workflow = useAgentStore(state => sourceWorkflow(authorSource, state.workflow));
   const setWorkflow = useAgentStore((state) => state.setWorkflow);
+  const clearAuthorSource = useCallback(() => {
+    if (!authorSource) return;
+    useAgentStore.getState().setAuthorWorkflowSource(null, projectId, sessionId);
+    setWorkflow('');
+  }, [authorSource, projectId, sessionId, setWorkflow]);
   const [workflowNotice, setWorkflowNotice] = useState<string | null>(null);
-  /**
-   * 会话 id 落地之前打的字先寄存在这里，落地那一刻搬进这一条会话的草稿。
-   * 没有这一格，`onChange` 里的 `if (sessionId)` 会把作者刚敲的字丢掉 ——
-   * 框里看得见，发送键却永远灰着。
-   */
-  const unboundDraft = useAgentStore(state => state.homeDrafts[projectId] ?? '');
-  const setUnboundDraft = (text: string) => useAgentStore.setState(state => ({ homeDrafts: { ...state.homeDrafts, [projectId]: text } }));
-  const unboundSessionId = useRef<string | null>(null);
-  const creatingUnboundSessionRef = useRef(false);
-  const [creatingUnboundSession, setCreatingUnboundSession] = useState(false);
-  useEffect(() => {
-    if (!sessionId) return;
-    unboundSessionId.current = null;
-    if (unboundDraft !== '' && !(useAgentStore.getState().drafts[sessionId] ?? '').trim()) {
-      setDraft(sessionId, unboundDraft);
-      setUnboundDraft('');
-    }
-  }, [sessionId, unboundDraft, setDraft]);
-  /**
-   * 文稿侧的「讨论本章」「审阅已保存正文」只把一句话送到草稿槽（B13）：落到当前这条
-   * 会话的草稿，或（还没有会话时）落到未绑定草稿等会话落地。不替作者发送。
-   */
-  const composerRequest = useAgentStore((state) => state.composerRequest);
-  const [prefillToken, setPrefillToken] = useState(0);
-  useEffect(() => {
-    if (quoteFocusToken > 0) setPrefillToken((value) => value + 1);
-  }, [quoteFocusToken]);
   useEffect(() => {
     if (pendingQuoteWorkflow === 'rewrite_selection') {
+      clearAuthorSource();
       setWorkflow('rewrite_selection');
       setWorkflowNotice(null);
       consumePendingQuoteWorkflow();
     }
-  }, [pendingQuoteWorkflow, setWorkflow, consumePendingQuoteWorkflow]);
-  const [safePrefill, setSafePrefill] = useState<string | null>(null);
-  const [safeGuideTarget, setSafeGuideTarget] = useState<string | null>(null);
-  useEffect(() => { setSafePrefill(null); setSafeGuideTarget(null); }, [projectId, sessionId]);
-  useEffect(() => {
-    if (!composerRequest) return;
-    if (
-      composerRequest.targetSessionId !== undefined
-      && composerRequest.targetSessionId !== sessionId
-    ) {
-      useAgentStore.getState().clearComposerRequest();
-      return;
-    }
-    setSafeGuideTarget(null);
-    if (composerRequest.preserveDraft) {
-      const existing = sessionId ? useAgentStore.getState().drafts[sessionId] ?? '' : unboundDraft;
-      if (existing.trim()) setSafePrefill(composerRequest.text);
-      else if (sessionId) setDraft(sessionId, composerRequest.text);
-      else setUnboundDraft(composerRequest.text);
-      useAgentStore.getState().clearComposerRequest();
-      return;
-    }
-    if (sessionId) setDraft(sessionId, composerRequest.text);
-    else setUnboundDraft(composerRequest.text);
-    setPrefillToken(composerRequest.token);
-    useAgentStore.getState().clearComposerRequest();
-  }, [composerRequest, sessionId, setDraft]);
+  }, [pendingQuoteWorkflow, clearAuthorSource, setWorkflow, consumePendingQuoteWorkflow]);
   const [chapterOpen, setChapterOpen] = useState(false);
-  const [targetSelection, setTargetSelection] = useState<ComposerTarget | null>(null);
-  function applyGuideDraftTarget(chapterId: string) {
-    setTargetSelection({ kind: 'chapter', id: chapterId, label: '所选章节' });
-    useAgentStore.getState().setAuthorWorkflowSource(null);
-    setWorkflow('continue_chapter');
-  }
-  function acceptSafePrefill(append: boolean) {
-    if (!safePrefill) return;
-    const before = sessionId ? useAgentStore.getState().drafts[sessionId] ?? '' : unboundDraft;
-    const text = append ? before + '\n\n' + safePrefill : safePrefill;
-    if (safeGuideTarget) applyGuideDraftTarget(safeGuideTarget);
-    if (sessionId) setDraft(sessionId, text); else setUnboundDraft(text);
-    setSafePrefill(null); setSafeGuideTarget(null); setPrefillToken(value => value + 1);
-  }
+  useEffect(() => { if (workflow === 'continue_chapter') setChapterOpen(false); }, [workflow]);
+  const { targetSelection, setTargetSelection, writePolicy, setWritePolicy,
+    selectedReferences, setSelectedReferences, origin } = useComposerTarget(projectId, sessionId);
+  const plot = usePlotAttachment(projectId, sessionId, !!authorSource);
+  const linkedChapterId = typeof authorSource?.chapter_id === 'string' ? authorSource.chapter_id : plot?.chapterId;
+  const effectiveTarget = useMemo(() => linkedChapterId
+    ? { kind: 'chapter' as const, id: linkedChapterId }
+    : targetSelection, [linkedChapterId, targetSelection]);
+  const composerScope = useRef({ projectId, sessionId });
+  // Reset the previous task first. The incoming chapter prefill may select a new workflow.
+  useEffect(() => {
+    const previous = composerScope.current;
+    if (previous.sessionId !== null && (previous.projectId !== projectId || previous.sessionId !== sessionId)) {
+      setWorkflow('');
+      setWorkflowNotice(null);
+    }
+  }, [projectId, sessionId, setWorkflow]);
+  const {
+    draft, changeDraft, setDraft, setUnboundDraft, unboundSessionId,
+    creatingUnboundSession, creatingUnboundSessionRef, setCreatingUnboundSession,
+    creativeTeam, setCreativeTeam, invitedChapter, resetCreativeTeam,
+    prefillToken, requestGuideDraft, safePrefill, replacingMaterial, acceptSafePrefill, dismissSafePrefill,
+    taskTitle, taskBlocked,
+  } = useComposerDraft(projectId, sessionId, setTargetSelection, setWritePolicy);
 
-  const [paletteTrigger, setPaletteTrigger] = useState<'/' | '@' | null>(null);
-  const [targetChapters, setTargetChapters] = useState<BlueprintChapterSummary[]>([]);
-  const [targetChaptersLoading, setTargetChaptersLoading] = useState(false);
-  const [targetChaptersLoaded, setTargetChaptersLoaded] = useState(false);
-  const [targetChaptersHasMore, setTargetChaptersHasMore] = useState(false);
-  const targetChapterRequest = useRef(0);
-  const [contextSuggestions, setContextSuggestions] = useState<AgentContextSuggestion[]>([]);
-  const [contextSuggestionsHasMore, setContextSuggestionsHasMore] = useState(false);
-  const [contextSuggestionsStatus, setContextSuggestionsStatus] = useState<'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized'>('idle');
-  const [contextSuggestionsError, setContextSuggestionsError] = useState<string | undefined>();
-  const [povSuggestions, setPovSuggestions] = useState<AgentContextSuggestion[]>([]);
-  const [povSuggestionsStatus, setPovSuggestionsStatus] = useState<'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized'>('idle');
-  const [povSuggestionsError, setPovSuggestionsError] = useState<string | undefined>();
-  const [selectedReferences, setSelectedReferences] = useState<AgentContextSuggestion[]>([]);
   const [selectedViewer, setSelectedViewer] = useState<AgentContextSuggestion | null>(null);
   const [selectedKnowledgeMode, setSelectedKnowledgeMode] = useState<'author' | 'character' | null>(null);
-  const [skillCatalog, setSkillCatalog] = useState<AgentSkillDescriptor[]>([]);
-  const [skillCatalogStatus, setSkillCatalogStatus] = useState<'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized'>('idle');
-  const [skillCatalogError, setSkillCatalogError] = useState<string | undefined>();
-  const lastSkillFetchQueryRef = useRef<string | null>(null);
   const [selectedSkills, setSelectedSkills] = useState<AgentSkillDescriptor[]>([]);
   const [selectedReasoningEffort, setSelectedReasoningEffort] = useState<string | null>(null);
   const [compressionDialogOpen, setCompressionDialogOpen] = useState(false);
   const [homeAuthMode, setHomeAuthMode] = useState<AuthorizationMode>(() => useChatDefaultsStore.getState().defaultAuthorizationMode);
+  const activePolicy = messageWritePolicy(pendingSubmission?.context?.write_policy) ?? writePolicy;
   const compressionRequest = useCompressionDialogRequest();
   useEffect(() => {
     if (compressionRequest.token > 0 && compressionRequest.projectId === projectId && compressionRequest.sessionId === sessionId) setCompressionDialogOpen(true);
@@ -321,17 +272,6 @@ export function Composer({
   const documentImportInput = useRef<HTMLInputElement>(null);
   const activeImportScope = useRef({ projectId, sessionId });
   activeImportScope.current = { projectId, sessionId };
-  const contextSuggestionRequest = useRef(0);
-  const contextSuggestionAbort = useRef<AbortController | null>(null);
-  const contextSuggestionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const povSuggestionRequest = useRef(0);
-  const povSuggestionAbort = useRef<AbortController | null>(null);
-  const povSuggestionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const skillCatalogRequest = useRef(0);
-  const skillCatalogAbort = useRef<AbortController | null>(null);
-  const skillCatalogTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const composerScope = useRef({ projectId, sessionId });
-  const [slashQuery, setSlashQuery] = useState('');
   const [storyPositionId, setStoryPositionId] = useState('');
   const [chapterReference, setChapterReference] = useState<Omit<ReferencePreviewState, 'key'> | null>(null);
   const referenceRequest = useRef(0);
@@ -350,38 +290,10 @@ export function Composer({
     if (preserveReferenceRequest) preserveReferenceRequestForSession.current = null;
     composerScope.current = { projectId, sessionId };
     if (!changed) return;
-    if (previousSessionId !== null && (previousProjectId !== projectId || previousSessionId !== sessionId)) {
-      setWorkflow('');
-      setWorkflowNotice(null);
-    }
+    setShowDraftHint(false);
     if (previousProjectId !== projectId) clearQuotedPassages();
-    setSafePrefill(null);
-    if (contextSuggestionTimer.current) clearTimeout(contextSuggestionTimer.current);
-    contextSuggestionAbort.current?.abort();
-    contextSuggestionAbort.current = null;
-    contextSuggestionRequest.current += 1;
-    setContextSuggestions([]);
-    setContextSuggestionsHasMore(false);
-    setContextSuggestionsStatus('idle');
-    setContextSuggestionsError(undefined);
-    setSelectedReferences([]);
-    if (povSuggestionTimer.current) clearTimeout(povSuggestionTimer.current);
-    povSuggestionAbort.current?.abort();
-    povSuggestionAbort.current = null;
-    povSuggestionRequest.current += 1;
-    setPovSuggestions([]);
-    setPovSuggestionsStatus('idle');
-    setPovSuggestionsError(undefined);
     setSelectedViewer(null);
     setSelectedKnowledgeMode(null);
-    if (skillCatalogTimer.current) clearTimeout(skillCatalogTimer.current);
-    skillCatalogAbort.current?.abort();
-    skillCatalogAbort.current = null;
-    skillCatalogRequest.current += 1;
-    lastSkillFetchQueryRef.current = null;
-    setSkillCatalog([]);
-    setSkillCatalogStatus('idle');
-    setSkillCatalogError(undefined);
     setSelectedSkills([]);
     setSelectedReasoningEffort(null);
     setCompressionDialogOpen(false);
@@ -400,14 +312,8 @@ export function Composer({
     setSkillArchiveAttachment(null);
     setStoryPositionId('');
     setChapterReference(null);
-    setTargetSelection(null);
-    setTargetChapters([]);
-    setTargetChaptersLoaded(false);
-    setTargetChaptersLoading(false);
-    setTargetChaptersHasMore(false);
-    targetChapterRequest.current += 1;
     if (!preserveReferenceRequest) referenceRequest.current += 1;
-  }, [projectId, sessionId]);
+  }, [projectId, sessionId, clearQuotedPassages]);
   useEffect(() => {
     if (!sessionId) return;
     const requestId = ++compressionRecoveryRequest.current;
@@ -436,17 +342,6 @@ export function Composer({
       active = false;
     };
   }, [projectId, sessionId]);
-  useEffect(() => () => {
-    if (contextSuggestionTimer.current) clearTimeout(contextSuggestionTimer.current);
-    contextSuggestionAbort.current?.abort();
-    contextSuggestionRequest.current += 1;
-    if (povSuggestionTimer.current) clearTimeout(povSuggestionTimer.current);
-    povSuggestionAbort.current?.abort();
-    povSuggestionRequest.current += 1;
-    if (skillCatalogTimer.current) clearTimeout(skillCatalogTimer.current);
-    skillCatalogAbort.current?.abort();
-    skillCatalogRequest.current += 1;
-  }, []);
   useEffect(() => {
     if (!compressionDialogOpen) return;
     const opener = document.querySelector<HTMLElement>('[data-testid="composer"] textarea');
@@ -487,13 +382,13 @@ export function Composer({
 
   const contextScene: AgentContextSelection['scene'] =
     workflow === 'continuity_check' ? 'continuity_review' : 'chapter_generation';
-  const contextQuery = (sessionId ? draft : unboundDraft).trim();
+  const contextQuery = draft.trim();
   const viewerEntityId = selectedViewer?.kind === 'character' && selectedViewer.sourceId.startsWith('entity:')
     ? selectedViewer.sourceId.slice('entity:'.length)
     : undefined;
-  const policyChapterId = targetSelection?.kind === 'chapter'
-    ? targetSelection.id
-    : targetSelection?.kind === 'document'
+  const policyChapterId = effectiveTarget?.kind === 'chapter'
+    ? effectiveTarget.id
+    : effectiveTarget?.kind === 'document'
       ? null
       : session?.chapter_id ?? browsedChapterId ?? null;
   const defaultKnowledgeMode = (
@@ -521,7 +416,7 @@ export function Composer({
     ? 'project'
     : rewriteSelection
       ? 'selection'
-      : (targetSelection?.kind === 'chapter' || workflow) && policyChapterId
+      : (effectiveTarget?.kind === 'chapter' || workflow) && policyChapterId
         ? 'chapter'
         : 'project';
   const contextFor = useCallback((
@@ -532,8 +427,9 @@ export function Composer({
     work_scope: workScope,
     knowledge_mode: knowledgeMode,
     ...(policyChapterId ? { chapter_id: policyChapterId } : {}),
-    ...(targetSelection
-      ? { target_selection: { kind: targetSelection.kind, id: targetSelection.id } }
+    ...(authorSource ? { author_workflow_source: authorSource } : {}),
+    ...(effectiveTarget
+      ? { target_selection: { kind: effectiveTarget.kind, id: effectiveTarget.id } }
       : {}),
     ...(workflow ? { workflow } : {}),
     scene: contextScene,
@@ -552,36 +448,13 @@ export function Composer({
       : {}),
     ...(knowledgeMode === 'character' && viewerEntityId ? { viewer_entity_id: viewerEntityId } : {}),
     ...(knowledgeMode === 'character' && storyPositionId ? { story_position_id: storyPositionId } : {}),
-    ...(rewriteSelection
-      ? {
-          selection: {
-            document_id: rewriteSelection.documentId,
-            path: rewriteSelection.path,
-            fingerprint: rewriteSelection.fingerprint,
-            dirty: rewriteSelection.dirty,
-            start: rewriteSelection.start,
-            end: rewriteSelection.end,
-            text: rewriteSelection.text,
-          },
-        }
-      : {}),
-    ...(workflow !== 'rewrite_selection' && passagesOverride.length > 0
-      ? {
-          quoted_passages: passagesOverride.map((item) => ({
-            document_id: item.documentId,
-            path: item.path,
-            ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}),
-            start: item.start,
-            end: item.end,
-            text: item.text,
-          })),
-        }
-      : {}),
+    ...passageContext(rewriteSelection, workflow !== 'rewrite_selection' ? passagesOverride : undefined),
   }), [
     workScope,
     knowledgeMode,
     policyChapterId,
-    targetSelection,
+    authorSource,
+    effectiveTarget,
     workflow,
     contextScene,
     contextQuery,
@@ -591,6 +464,9 @@ export function Composer({
     rewriteSelection,
     quotedPassages,
   ]);
+  const contextForRef = useRef(contextFor);
+  contextForRef.current = contextFor;
+  const readContext = useCallback(() => contextForRef.current(), []);
   const chapterReferenceState = chapterReference?.status ?? 'idle';
   const chapterReferencePreview =
     chapterReference?.status === 'ready' ? chapterReference.preview ?? null : null;
@@ -599,7 +475,7 @@ export function Composer({
     if (!sessionId) return;
     const request = ++referenceRequest.current;
     setChapterReference({ status: 'preparing' });
-    void previewAgentContext(projectId, sessionId, contextForRef.current()).then((result) => {
+    void previewAgentContext(projectId, sessionId, readContext()).then((result) => {
       if (request !== referenceRequest.current) return;
       if (result.kind === 'ok') {
         setChapterReference({ status: 'ready', preview: result.preview });
@@ -616,15 +492,15 @@ export function Composer({
         setChapterReference({ status, detail });
       }
     });
-  }, [projectId, sessionId]);
+  }, [projectId, sessionId, readContext]);
 
   function compressionResultMessage(result: AgentContextCompressionResult): string {
     if (result.kind === 'ok') return '';
-    if (result.kind === 'unauthorized') return '需要登录后才能压缩上下文。';
-    if (result.kind === 'not-found') return '找不到这次压缩记录；没有替换现有上下文。';
+    if (result.kind === 'unauthorized') return '需要登录后才能整理对话。';
+    if (result.kind === 'not-found') return '找不到这次整理记录，原有摘要没有改变。';
     if (result.kind === 'conflict') return `${result.message}；请刷新历史后重新生成预览。`;
-    if (result.kind === 'unknown') return '服务器响应没有确认；请检查这次操作的状态，勿重复生成。';
-    return `上下文压缩失败：${result.detail}`;
+    if (result.kind === 'unknown') return '还不确定摘要是否生成，请先检查进度，避免重复生成。';
+    return `整理对话失败：${result.detail}`;
   }
 
   async function beginContextCompression(retryOfOperationId?: string) {
@@ -670,7 +546,7 @@ export function Composer({
     } catch (error) {
       if (compressionOperationIdRef.current === operationId) {
         setCompressionUnknown(true);
-        setCompressionError(error instanceof Error ? error.message : '压缩响应未确认；请检查这次操作的状态。');
+        setCompressionError(error instanceof Error ? error.message : '还不确定摘要是否生成，请检查进度。');
       }
     } finally {
       if (compressionOperationIdRef.current === operationId) setCompressionBusy(null);
@@ -702,7 +578,7 @@ export function Composer({
         if (result.kind !== 'not-found') setCompressionUnknown(result.kind === 'unknown');
       }
     } catch (error) {
-      setCompressionError(error instanceof Error ? error.message : '读取压缩状态失败。');
+      setCompressionError(error instanceof Error ? error.message : '读取摘要进度失败。');
     } finally {
       if (compressionOperationIdRef.current === operationId) setCompressionBusy(null);
     }
@@ -740,7 +616,7 @@ export function Composer({
       }
     } catch (error) {
       setCompressionUnknown(true);
-      setCompressionError(error instanceof Error ? error.message : '确认结果未确认；请检查这次操作的状态。');
+      setCompressionError(error instanceof Error ? error.message : '还不确定摘要是否生效，请检查进度。');
     } finally {
       if (compressionOperationIdRef.current === operationId) setCompressionBusy(null);
     }
@@ -769,7 +645,7 @@ export function Composer({
       }
     } catch (error) {
       setCompressionUnknown(true);
-      setCompressionError(error instanceof Error ? error.message : '取消结果未确认；请检查这次操作的状态。');
+      setCompressionError(error instanceof Error ? error.message : '还不确定是否已取消，请检查进度。');
     } finally {
       if (compressionOperationIdRef.current === operationId) setCompressionBusy(null);
     }
@@ -785,495 +661,20 @@ export function Composer({
     if (!unavailableWorkflows.includes(workflow) || optimisticQuotedCount > 0 || creatingUnboundSessionRef.current) return;
     setWorkflow('');
     setWorkflowNotice('已退回「普通回答」：局部重写需要先引用一段文字。');
-  }, [unavailableWorkflows, workflow, optimisticQuotedCount, setWorkflow]);
+  }, [unavailableWorkflows, workflow, optimisticQuotedCount, creatingUnboundSessionRef, setWorkflow]);
   const activeWorkflow = WORKFLOWS.find((item) => item.id === workflow) ?? null;
   const workflowHint = activeWorkflow?.hint ?? '';
 
   const currentTargetChapterId = browsedChapterId ?? boundChapterId;
-  const currentTargetChapter = targetChapters.find((chapter) => chapter.chapter_id === currentTargetChapterId);
-  const currentTargetChapterLabel = currentTargetChapter?.title || session?.title || '本章';
-
-  const contextForRef = useRef(contextFor);
-  contextForRef.current = contextFor;
-
-  const loadTargetChapters = useCallback(async () => {
-    if (targetChaptersLoaded || targetChaptersLoading) return;
-    setTargetChaptersLoading(true);
-    const request = ++targetChapterRequest.current;
-    const result = await fetchBlueprintChapters(projectId, { limit: 50 });
-    if (request !== targetChapterRequest.current) return;
-    setTargetChaptersLoading(false);
-    if (result.kind === 'ok') {
-      setTargetChaptersLoaded(true);
-      setTargetChapters(result.value.items);
-      setTargetChaptersHasMore(result.value.has_more);
-    }
-  }, [projectId, targetChaptersLoaded, targetChaptersLoading]);
-
-  const onAutocompleteQueryChange = useCallback((trigger: '/' | '@' | null, query: string) => {
-    setPaletteTrigger(trigger);
-    setSlashQuery(trigger === '/' ? query : '');
-    const parsedSlash = trigger === '/' ? parseSlashNamespace(query) : { namespace: null, arg: '' };
-    const trimmedQuery = query.trim();
-    const shouldFetchSkills = trigger === '/' && (
-      !trimmedQuery ||
-      parsedSlash.namespace === 'skill' ||
-      (parsedSlash.namespace === null && !NON_SKILL_SLASH_PREFIX.test(trimmedQuery))
-    );
-    const shouldFetchPov = trigger === '/' && (
-      !trimmedQuery ||
-      parsedSlash.namespace === 'pov' ||
-      (parsedSlash.namespace === null && !NON_POV_SLASH_PREFIX.test(trimmedQuery))
-    );
-    if (trigger === '/' && (!trimmedQuery || parsedSlash.namespace === 'target' || parsedSlash.namespace === null)) {
-      void loadTargetChapters();
-    }
-    if (skillCatalogTimer.current) {
-      clearTimeout(skillCatalogTimer.current);
-      skillCatalogTimer.current = null;
-    }
-    skillCatalogAbort.current?.abort();
-    skillCatalogAbort.current = null;
-    skillCatalogRequest.current += 1;
-    if (shouldFetchSkills) {
-      const request = skillCatalogRequest.current;
-      const controller = new AbortController();
-      skillCatalogAbort.current = controller;
-      const skillQuery = parsedSlash.namespace === 'skill' ? parsedSlash.arg : trimmedQuery;
-      lastSkillFetchQueryRef.current = skillQuery;
-      setSkillCatalog([]);
-      setSkillCatalogStatus('loading');
-      setSkillCatalogError(undefined);
-      skillCatalogTimer.current = setTimeout(() => {
-        void fetchAgentSkills(projectId, sessionId, {
-          ...contextForRef.current(),
-        }, skillQuery, {
-          signal: controller.signal,
-        }).then((result) => {
-          if (request !== skillCatalogRequest.current) return;
-          skillCatalogAbort.current = null;
-          skillCatalogTimer.current = null;
-          if (result.kind === 'ok') {
-            setSkillCatalog(result.items);
-            setSkillCatalogStatus('ready');
-          } else if (result.kind === 'unauthorized') {
-            setSkillCatalogStatus('unauthorized');
-            setSkillCatalogError('需要登录才能读取项目技能。');
-          } else {
-            setSkillCatalogStatus('failed');
-            setSkillCatalogError(result.kind === 'failed' ? `项目技能读取失败：${result.detail}` : '当前任务不存在。');
-          }
-        }).catch((error: unknown) => {
-          if (request !== skillCatalogRequest.current || controller.signal.aborted) return;
-          skillCatalogAbort.current = null;
-          skillCatalogTimer.current = null;
-          setSkillCatalogStatus('failed');
-          setSkillCatalogError(error instanceof Error ? error.message : '项目技能读取失败');
-        });
-      }, 120);
-    } else {
-      setSkillCatalogStatus((current) => current === 'loading' ? 'idle' : current);
-    }
-    if (povSuggestionTimer.current) {
-      clearTimeout(povSuggestionTimer.current);
-      povSuggestionTimer.current = null;
-    }
-    povSuggestionAbort.current?.abort();
-    povSuggestionAbort.current = null;
-    povSuggestionRequest.current += 1;
-    if (shouldFetchPov) {
-      const request = povSuggestionRequest.current;
-      const controller = new AbortController();
-      povSuggestionAbort.current = controller;
-      const characterQuery = parsedSlash.namespace === 'pov' ? parsedSlash.arg : trimmedQuery;
-      setPovSuggestions([]);
-      setPovSuggestionsStatus('loading');
-      setPovSuggestionsError(undefined);
-      povSuggestionTimer.current = setTimeout(() => {
-        void fetchAgentContextSuggestions(projectId, characterQuery, {
-          limit: 50,
-          kinds: ['character'],
-          signal: controller.signal,
-        }).then((result) => {
-          if (request !== povSuggestionRequest.current) return;
-          povSuggestionAbort.current = null;
-          povSuggestionTimer.current = null;
-          if (result.kind === 'ok') {
-            setPovSuggestions(result.items);
-            setPovSuggestionsStatus('ready');
-          } else if (result.kind === 'unauthorized') {
-            setPovSuggestionsStatus('unauthorized');
-            setPovSuggestionsError('需要登录才能搜索叙事视角。');
-          } else {
-            setPovSuggestionsStatus('failed');
-            setPovSuggestionsError(`叙事视角搜索失败：${result.detail}`);
-          }
-        }).catch((error: unknown) => {
-          if (request !== povSuggestionRequest.current || controller.signal.aborted) return;
-          povSuggestionAbort.current = null;
-          povSuggestionTimer.current = null;
-          setPovSuggestionsStatus('failed');
-          setPovSuggestionsError(error instanceof Error ? error.message : '叙事视角搜索失败');
-        });
-      }, 120);
-    } else {
-      setPovSuggestionsStatus((current) => current === 'loading' ? 'idle' : current);
-    }
-    if (contextSuggestionTimer.current) {
-      clearTimeout(contextSuggestionTimer.current);
-      contextSuggestionTimer.current = null;
-    }
-    contextSuggestionAbort.current?.abort();
-    contextSuggestionAbort.current = null;
-    contextSuggestionRequest.current += 1;
-    if (trigger !== '@') {
-      setContextSuggestionsStatus((current) => current === 'loading' ? 'idle' : current);
-      return;
-    }
-    setContextSuggestions([]);
-    setContextSuggestionsHasMore(false);
-    const request = contextSuggestionRequest.current;
-    const controller = new AbortController();
-    contextSuggestionAbort.current = controller;
-    setContextSuggestionsStatus('loading');
-    setContextSuggestionsError(undefined);
-    contextSuggestionTimer.current = setTimeout(() => {
-      void fetchAgentContextSuggestions(projectId, query, { limit: 50, signal: controller.signal })
-        .then((result) => {
-          if (request !== contextSuggestionRequest.current) return;
-          contextSuggestionAbort.current = null;
-          contextSuggestionTimer.current = null;
-          if (result.kind === 'ok') {
-            setContextSuggestions(result.items);
-            setContextSuggestionsHasMore(result.hasMore);
-            setContextSuggestionsStatus('ready');
-            return;
-          }
-          if (result.kind === 'unauthorized') {
-            setContextSuggestionsStatus('unauthorized');
-            setContextSuggestionsError('需要登录才能搜索项目资料。');
-            return;
-          }
-          setContextSuggestionsStatus('failed');
-          setContextSuggestionsError(`项目资料搜索失败：${result.detail}`);
-        })
-        .catch((error: unknown) => {
-          if (request !== contextSuggestionRequest.current || controller.signal.aborted) return;
-          contextSuggestionAbort.current = null;
-          contextSuggestionTimer.current = null;
-          setContextSuggestionsStatus('failed');
-          setContextSuggestionsError(error instanceof Error ? error.message : '项目资料搜索失败');
-        });
-    }, 120);
-  }, [loadTargetChapters, projectId, sessionId]);
-
-  const extraSlashMatch = useCallback((query: string) => {
-    const trimmed = query.trim();
-    if (!trimmed) return false;
-    const parsed = parseSlashNamespace(trimmed);
-    const docNeedle = (parsed.namespace === 'target' ? parsed.arg : trimmed).toLocaleLowerCase();
-    if (docNeedle && targetDocuments.some((entry) =>
-      entry.kind === 'document' && `${entry.name} ${entry.path}`.toLocaleLowerCase().includes(docNeedle),
-    )) return true;
-    if (docNeedle && targetChapters.some((chapter) =>
-      `${chapter.title} ${chapter.note_path}`.toLocaleLowerCase().includes(docNeedle),
-    )) return true;
-    if (
-      paletteTrigger === '/' &&
-      (skillCatalogStatus === 'loading' || povSuggestionsStatus === 'loading' || targetChaptersLoading)
-    ) return true;
-    return false;
-  }, [paletteTrigger, povSuggestionsStatus, skillCatalogStatus, targetChapters, targetChaptersLoading, targetDocuments]);
-
-  const isBinaryThinkingMode = Boolean(
-    settings?.reasoningEffortOptions.some((option) => option.value === 'enabled'),
-  );
-  const reasoningControlLabel = isBinaryThinkingMode ? '思考模式' : '思考强度';
-  const selectedReasoningEffortLabel = selectedReasoningEffort
-    ? settings?.reasoningEffortOptions.find((option) => option.value === selectedReasoningEffort)?.label
-      ?? selectedReasoningEffort
-    : null;
-
-  const slashItems = useMemo<ComposerAutocompleteItem[]>(() => {
-    const parsedSlash = parseSlashNamespace(slashQuery);
-    const activeSkillArg = parsedSlash.namespace === 'skill' ? parsedSlash.arg : slashQuery.trim();
-    const skillRowsServerMatched = Boolean(activeSkillArg) && lastSkillFetchQueryRef.current === activeSkillArg;
-    const skillsAtLimit = selectedSkills.length >= MAX_SELECTED_SKILLS;
-    const rows: ComposerAutocompleteItem[] = WORKFLOWS.map((item) => ({
-      id: `workflow:${item.key}`,
-      label: item.label,
-      description: item.hint,
-      keywords: item.keywords,
-      commandHint: item.commandHint,
-      group: '工作流',
-      disabled: Boolean(item.needsSelection && quotedPassages.length === 0),
-    }));
-    rows.push({
-      id: 'creation:guide',
-      label: '新作品起步',
-      description: '先梳理蓝图，再按你的选择建立资料；也可以直接试写',
-      keywords: ['guide', 'start', 'new', 'onboarding'],
-      commandHint: '/guide',
-      group: '创作起步',
-    });
-    // HUP-09：这是作者**显式**选择"先拟一份执行计划"，不是普通发送触发；普通问答不受影响。
-    rows.push({
-      id: 'plan:draft',
-      label: '拟定执行计划',
-      description: '多步复杂任务先列出可审阅步骤与依赖；批准后才执行',
-      keywords: ['plan'],
-      commandHint: '/plan',
-      group: '任务编排',
-    });
-    rows.push(
-      {
-        id: 'agent:pov:author',
-        label: '知识范围 · 作者',
-        description: '按作者可用资料回答，不继承上一条任务的人物 POV',
-        keywords: ['pov', 'perspective', 'view', 'author'],
-        commandHint: '/pov',
-        group: '叙事视角',
-      },
-    );
-    povSuggestions.forEach((suggestion) => rows.push({
-      id: `agent:pov:${suggestion.sourceId}`,
-      label: `知识范围 · 人物 · ${suggestion.label}`,
-      description: `本次请求以${suggestion.label}为叙述视角`,
-      keywords: ['pov', 'perspective', 'view', 'character'],
-      group: '叙事视角',
-      disabled: !suggestion.selectable,
-    }));
-    if (povSuggestionsStatus === 'loading') {
-      rows.push({
-        id: 'agent:pov:loading',
-        label: '正在读取角色视角…',
-        group: '叙事视角',
-        keepVisibleWhenFiltering: true,
-        disabled: true,
-      });
-    } else if (povSuggestionsStatus === 'failed' || povSuggestionsStatus === 'unauthorized') {
-      rows.push({
-        id: 'agent:pov:unavailable',
-        label: povSuggestionsError || '角色视角暂不可用',
-        group: '叙事视角',
-        keepVisibleWhenFiltering: true,
-        disabled: true,
-      });
-    } else if (povSuggestions.some((suggestion) => suggestion.kind === 'character') && povSuggestions.length >= 50) {
-      rows.push({
-        id: 'agent:pov:search-more',
-        label: '人物较多；可在 / 中搜索具体人物',
-        description: '搜索后从知识范围菜单明确选择',
-        group: '叙事视角',
-        keepVisibleWhenFiltering: true,
-        disabled: true,
-      });
-    }
-    rows.push({
-      id: 'goal:create',
-      label: '开启目标模式',
-      description: '长目标模式：为跨轮次创作设定可追踪的完成目标',
-      keywords: ['goal', 'objective'],
-      commandHint: '/goal',
-      group: '任务编排',
-    });
-    rows.push({
-      id: 'target:none',
-      label: '未指定目标',
-      description: '工作流自行决定是否产生可写入成果',
-      keywords: ['target', 'none'],
-      commandHint: '/target',
-      group: '目标',
-    });
-    rows.push({
-      id: currentTargetChapterId ? `target:chapter:${currentTargetChapterId}` : 'target:current-chapter',
-      label: '本章',
-      description: currentTargetChapterId
-        ? `成果目标：${currentTargetChapterLabel}；不会创建或切换任务`
-        : '当前任务和视图都没有绑定章节',
-      keywords: ['target', 'chapter'],
-      group: '目标',
-      disabled: !currentTargetChapterId,
-    });
-    targetChapters.forEach((chapter, index) => {
-      if (chapter.chapter_id === currentTargetChapterId) return;
-      rows.push({
-        id: `target:chapter:${chapter.chapter_id}`,
-        label: `第 ${index + 1} 章 · ${chapter.title}`,
-        description: chapter.note_path,
-        keywords: ['target', 'chapter'],
-        group: '目标',
-      });
-    });
-    if (targetChaptersHasMore) {
-      rows.push({
-        id: 'target:chapter:more',
-        label: '仅显示前 50 章，请输入关键字缩小范围',
-        group: '目标',
-        keepVisibleWhenFiltering: true,
-        disabled: true,
-      });
-    }
-    const targetDocNeedle = (parsedSlash.namespace === 'target' ? parsedSlash.arg : slashQuery.trim()).toLocaleLowerCase();
-    const matchedDocuments = targetDocNeedle
-      ? targetDocuments.filter((entry) =>
-          entry.kind === 'document' &&
-          `${entry.name} ${entry.path}`.toLocaleLowerCase().includes(targetDocNeedle),
-        )
-      : targetDocuments;
-    matchedDocuments.slice(0, 12).forEach((entry) => {
-      if (entry.kind !== 'document' || !entry.documentId) return;
-      rows.push({
-        id: `target:document:${entry.documentId}`,
-        label: `文档 · ${entry.name}`,
-        description: entry.path,
-        keywords: ['target', 'doc', 'document'],
-        group: '目标',
-      });
-    });
-    if (!targetDocNeedle && targetDocuments.length > 12) {
-      rows.push({
-        id: 'target:document:more',
-        label: `还有 ${targetDocuments.length - 12} 份文档；输入文档名过滤`,
-        group: '目标',
-        keepVisibleWhenFiltering: true,
-        disabled: true,
-      });
-    }
-    rows.push({
-      id: 'target:chapter-details',
-      label: '本章任务详情',
-      description: '查看章节目标；创建或切换任务仍需明确操作',
-      keywords: ['target', 'chapter', 'task'],
-      group: '目标',
-    });
-    rows.push({
-      id: 'agent:settings',
-      label: 'Agent 设置',
-      description: '打开现有模型和 Agent 设置',
-      keywords: ['settings', 'model', 'config', 'provider'],
-      commandHint: '/settings',
-      group: 'Agent',
-    });
-    rows.push({
-      id: 'agent:compress-context',
-      label: '压缩上下文',
-      description: '生成对话摘要供你检查；确认后才用于后续回合',
-      keywords: ['compact', 'compress', 'summarize', 'context'],
-      commandHint: '/compact',
-      group: 'Agent',
-      disabled: sessionId === null,
-    });
-    const defaultReasoningValue = isBinaryThinkingMode
-      ? settings?.effectiveReasoningEffort
-      : settings?.reasoningEffort;
-    const defaultReasoningLabel = settings?.reasoningEffortOptions.find(
-      (option) => option.value === defaultReasoningValue,
-    )?.label ?? defaultReasoningValue;
-    const defaultReasoningDescription = defaultReasoningValue
-      ? `当前模型默认：${defaultReasoningLabel}；仅影响本次请求`
-      : isBinaryThinkingMode ? '使用模型设置中的默认思考模式' : '使用模型设置中的默认档位';
-    rows.push({
-      id: 'agent:effort:default',
-      label: `${reasoningControlLabel} · 使用模型默认`,
-      description: defaultReasoningDescription,
-      keywords: ['effort', 'thinking', 'reasoning', 'think', 'default'],
-      commandHint: '/effort',
-      group: 'Agent 设置',
-    });
-    if (settingsStatus === 'ready' && settings) {
-      settings.reasoningEffortOptions.forEach((option) => rows.push({
-        id: `agent:effort:${option.value}`,
-        label: `${reasoningControlLabel} · ${option.label}`,
-        description: '仅影响本次请求',
-        keywords: ['effort', 'thinking', 'reasoning', 'think', option.value],
-        group: 'Agent 设置',
-      }));
-    }
-    skillCatalog.forEach((skill) => {
-      const alreadySelected = selectedSkills.some((item) => item.name === skill.name);
-      rows.push({
-        id: `agent:skill:${skill.name}`,
-        label: `技能 · ${skill.name}`,
-        description: skill.description,
-        keywords: ['skill', 'skills', skill.name],
-        serverMatched: skillRowsServerMatched,
-        group: 'Agent 技能',
-        disabled: skillsAtLimit && !alreadySelected,
-      });
-    });
-    if (skillsAtLimit) {
-      rows.push({
-        id: 'agent:skills-limit',
-        label: `单次最多选择 ${MAX_SELECTED_SKILLS} 个技能`,
-        group: 'Agent 技能',
-        keepVisibleWhenFiltering: true,
-        disabled: true,
-      });
-    }
-    if (skillCatalogStatus === 'loading') {
-      rows.push({
-        id: 'agent:skills-loading',
-        label: '正在读取项目技能…',
-        group: 'Agent 技能',
-        keepVisibleWhenFiltering: true,
-        disabled: true,
-      });
-    } else if (skillCatalogStatus === 'failed' || skillCatalogStatus === 'unauthorized') {
-      rows.push({
-        id: 'agent:skills-unavailable',
-        label: skillCatalogError || '项目技能暂不可用',
-        group: 'Agent 技能',
-        keepVisibleWhenFiltering: true,
-        disabled: true,
-      });
-    }
-    return rows;
-  }, [
-    currentTargetChapterId,
-    currentTargetChapterLabel,
-    quotedPassages.length,
-    settings,
-    settingsStatus,
-    sessionId,
-    selectedSkills,
-    skillCatalog,
-    skillCatalogError,
-    skillCatalogStatus,
-    povSuggestions,
-    povSuggestionsError,
-    povSuggestionsStatus,
-    targetChapters,
-    targetChaptersHasMore,
-    targetDocuments,
-    slashQuery,
-    isBinaryThinkingMode,
-    reasoningControlLabel,
-  ]);
-  const mentionItems = useMemo<ComposerAutocompleteItem[]>(() => {
-    const rows: ComposerAutocompleteItem[] = contextSuggestions.map((suggestion) => ({
-      id: `source:${suggestion.sourceId}`,
-      label: suggestion.label,
-      displayToken: `@${suggestion.label}`,
-      description: [
-        suggestion.detail,
-        suggestion.requiresConfirmation ? '选择后请在预览中核对当前版本' : '',
-      ].filter(Boolean).join(' · '),
-      keywords: CONTEXT_KIND_KEYWORDS[suggestion.kind],
-      group: CONTEXT_KIND_LABELS[suggestion.kind],
-      icon: suggestion.kind,
-      disabled: !suggestion.selectable,
-    }));
-    if (contextSuggestionsHasMore) {
-      rows.push({
-        id: 'source:more',
-        label: '仅显示前 50 项，请输入更多关键字缩小范围',
-        keepVisibleWhenFiltering: true,
-        disabled: true,
-      });
-    }
-    return rows;
-  }, [contextSuggestions, contextSuggestionsHasMore]);
+  const {
+    targetDocuments, targetChapters, currentTargetChapterLabel,
+    contextSuggestions, povSuggestions, skillCatalog,
+    reasoningControlLabel, selectedReasoningEffortLabel, autocomplete,
+  } = useComposerAutocomplete({
+    projectId, sessionId, sessionTitle: session?.title, currentTargetChapterId,
+    settings, settingsStatus, selectedReasoningEffort, selectedSkills,
+    quotedCount: quotedPassages.length, contextFor: readContext,
+  });
 
   async function importDocuments(files: File[]) {
     if (!files.length) return;
@@ -1364,11 +765,11 @@ export function Composer({
 
   async function attachSkillArchive(file: File) {
     if (!sessionId) {
-      setImportError('先选择或新建一个对话，再添加 Skill 压缩包。');
+      setImportError('先选择或新建一个对话，再添加技能包。');
       return;
     }
     if (file.size <= 0 || file.size > 10 * 1024 * 1024) {
-      setImportError(file.size <= 0 ? 'Skill 压缩包是空的。' : 'Skill 压缩包不能超过 10 MB。');
+      setImportError(file.size <= 0 ? '技能包是空的。' : '技能包不能超过 10 MB。');
       return;
     }
     const requestScope = { projectId, sessionId };
@@ -1384,11 +785,11 @@ export function Composer({
       if (result.kind === 'ok') {
         setSkillArchiveAttachment(result.attachment);
       } else if (result.kind === 'unauthorized') {
-        setImportError('需要登录后才能添加 Skill 压缩包。');
+        setImportError('需要登录后才能添加技能包。');
       } else {
         setImportError(result.detail === 'network'
           ? '上传结果未确认，请重新添加这个压缩包。'
-          : `Skill 压缩包上传失败：${result.detail}`);
+          : `技能包上传失败：${result.detail}`);
       }
     } finally {
       if (isCurrentScope()) setUploadingSkillArchive(false);
@@ -1432,6 +833,7 @@ export function Composer({
       return;
     }
     if (item.id === 'creation:guide') {
+      clearAuthorSource();
       setWorkflow('');
       useAgentStore.getState().prefillComposer(CREATION_START_PROMPT, true);
       return;
@@ -1440,24 +842,25 @@ export function Composer({
       const isPlan = item.id === 'plan:draft';
       if (sessionId) { if (isPlan) requestPlanDraft(projectId, sessionId); else onOpenGoal?.(); }
       else if (!creatingUnboundSessionRef.current) {
-        creatingUnboundSessionRef.current = true;
         setCreatingUnboundSession(true);
         void createAndOpen(projectId, isPlan ? '执行计划' : '创作目标', browsedChapterId, { authorizationMode: homeAuthMode }).then((created) => {
           if (!created) return;
           onSessionCreated?.(created);
           if (isPlan) requestPlanDraft(projectId, created);
           else onOpenGoal?.();
-        }).finally(() => { creatingUnboundSessionRef.current = false; setCreatingUnboundSession(false); });
+        }).finally(() => { setCreatingUnboundSession(false); });
       }
       return;
     }
     if (item.id.startsWith('workflow:')) {
       const option = WORKFLOWS.find((row) => `workflow:${row.key}` === item.id);
       if (!option || unavailableWorkflows.includes(option.id)) return;
+      if (option.id !== workflow) clearAuthorSource();
       setWorkflow(option.id);
       setWorkflowNotice(null);
       return;
     }
+    if (item.id.startsWith('target:') && item.id !== 'target:chapter-details') clearAuthorSource();
     if (item.id === 'target:none') {
       setTargetSelection(null);
       return;
@@ -1534,11 +937,24 @@ export function Composer({
       ? '任务默认'
       : '作者';
 
+  const canInvite = !authorSource && !plot && workflow === '' && knowledgeMode === 'author' && !skillArchiveAttachment;
+  const showTeamOptions = canInvite && !safePrefill && !pendingSubmission;
+  const teamLabel = !showTeamOptions ? '' : creativeTeam.independent_branches ? '独立推演'
+    : creativeTeam.mode === 'selected' ? '指定协作' : creativeTeam.mode === 'solo' ? '仅主执笔'
+      : creativeTeam.exclude_agent_ids?.length ? '已排除' : '';
+  const invitation = useTeamInvitation(creativeTeam, setCreativeTeam,
+    effectiveTarget?.kind === 'document' ? 'document:' + effectiveTarget.id : policyChapterId, canInvite);
+  const invitationWarning = pendingSubmission ? null : creativeTeam.independent_branches
+    && (!canInvite || (invitedChapter && policyChapterId !== invitedChapter))
+    ? '独立推演需要回到原章的作者视角。' : invitation.warning;
+
   async function send(submittedText?: string) {
+    if (invitationWarning) return;
     if (onBeforeSubmit?.() === false) return;
     if (uploadingSkillArchive || (sessionId === null && creatingUnboundSessionRef.current)) return;
+    setShowDraftHint(false);
     const creatingFirstConversation = sessionId === null;
-    const submittedDraft = (submittedText ?? (sessionId ? draft : unboundDraft)).trim();
+    const submittedDraft = (submittedText ?? draft).trim();
     const submittedPassages = quotedPassages.length > 0 ? quotedPassages.map((item) => ({ ...item })) : [];
     const submissionStartedAt = Date.now();
     let targetSessionId = sessionId;
@@ -1546,7 +962,6 @@ export function Composer({
     let optimisticMessageId: string | null = null;
     let submittedAt: number | undefined;
     if (creatingFirstConversation) {
-      creatingUnboundSessionRef.current = true;
       setCreatingUnboundSession(true);
     }
 
@@ -1564,17 +979,22 @@ export function Composer({
         if ((useAgentStore.getState().drafts[targetSessionId] ?? '') === '') {
           setDraft(targetSessionId, submittedDraft);
         }
-      } else if (unboundDraft === '') {
+      } else if (!useAgentStore.getState().homeDrafts[projectId]) {
         setUnboundDraft(submittedDraft);
       }
     };
 
     const restoreSubmittedPassages = () => {
       if (submittedPassages.length === 0) return;
-      restoreQuotedPassages(submittedPassages);
+      restoreQuotedPassages(submittedPassages, projectId, targetSessionId);
     };
 
-    const settleOptimisticMessage = (outcome: string) => {
+    const settleOptimisticMessage = (outcome: SubmitOutcome, ref?: PlotRef) => {
+      if (outcome === 'plot-draft-ready') return revealDraft(ref);
+      if (outcome === 'preparing' && composerScope.current.sessionId === targetSessionId) {
+        setWritePolicy(undefined);
+        resetCreativeTeam();
+      }
       if (!targetSessionId || !optimisticMessageId || outcome === 'preparing') return;
       if (outcome === 'outcome-unknown') {
         setOptimisticMessageStatus(targetSessionId, optimisticMessageId, 'checking');
@@ -1589,6 +1009,15 @@ export function Composer({
     };
 
     const clearOneTurnState = () => {
+      if (composerScope.current.projectId !== projectId ||
+          (composerScope.current.sessionId !== targetSessionId && !creatingFirstConversation)) return;
+      const current = workflowSourceFor(useAgentStore.getState(), projectId, targetSessionId);
+      if (current && current !== authorSource) return;
+      if (plot && usePlotNavigation.getState().attachment === plot) usePlotNavigation.getState().attach(null);
+      if (composerScope.current.sessionId === targetSessionId) {
+        setWritePolicy(undefined);
+        resetCreativeTeam();
+      }
       setWorkflow('');
       setSelectedReferences([]);
       setSelectedSkills([]);
@@ -1617,14 +1046,22 @@ export function Composer({
 
       // A transport failure leaves the immutable request snapshot for idempotent retry.
       // Do not rebuild its context from the current UI: the first request may have landed.
-      if (useAgentStore.getState().pending[targetSessionId]) {
+      const pending = useAgentStore.getState().pending[targetSessionId];
+      if (pending) {
         activateCreatedConversation();
         const outcome = await submit(projectId, targetSessionId);
+        if (outcome === 'plot-draft-ready') revealDraft(pending.context.plot_ref);
+        if (outcome === 'preparing' && composerScope.current.sessionId === targetSessionId) setWritePolicy(undefined);
         if (outcome === 'accepted') clearOneTurnState();
         return;
       }
 
-      const requiresContextPreparation = Boolean(workflow || knowledgeMode === 'character');
+      const plotRef = plot?.ref ? { ...plot.ref, revision: await flushPlotForPrompt(
+        projectId, plot.sessionId, plot.ref.graph_id, plot.ref.revision, plot.ref.node_ids,
+      ) } : undefined;
+      if (plot && (usePlotNavigation.getState().attachment !== plot ||
+          composerScope.current.sessionId !== targetSessionId || composerScope.current.projectId !== projectId)) return;
+      const requiresContextPreparation = Boolean(authorSource || workflow || knowledgeMode === 'character');
       const mentionedReferences = selectedReferences.map((item) => ({
         sourceId: item.sourceId,
         kind: item.kind,
@@ -1632,7 +1069,10 @@ export function Composer({
         ...(item.detail ? { detail: item.detail } : {}),
       }));
       const requestContext: Omit<AgentContextSelection, 'contextPreparationId' | 'contextFingerprint'> = {
+        authorWorkflowSource: authorSource,
+        ...(canInvite && hasCreativeTeamIntent(submittedDraft, creativeTeam, mentionedReferences) ? { creativeTeam } : {}),
         scene: contextScene,
+        writePolicy,
         knowledgeMode,
         workScope,
         ...(policyChapterId ? { chapterId: policyChapterId } : {}),
@@ -1641,8 +1081,9 @@ export function Composer({
         ...(mentionedReferences.length ? { mentionedReferences } : {}),
         ...(knowledgeMode === 'character' && storyPositionId ? { storyPositionId } : {}),
         ...(viewerEntityId ? { viewerEntityId } : {}),
-        ...(targetSelection
-          ? { targetSelection: { kind: targetSelection.kind, id: targetSelection.id } }
+        ...(plotRef ? { plotRef } : {}),
+        ...(effectiveTarget
+          ? { targetSelection: { kind: effectiveTarget.kind, id: effectiveTarget.id } }
           : {}),
         ...(selectedReasoningEffort ? { reasoningEffort: selectedReasoningEffort } : {}),
         ...(selectedSkills.length
@@ -1676,7 +1117,7 @@ export function Composer({
           skillArchiveAttachment ? [skillArchiveAttachment] : undefined,
           { submittedContent: submittedDraft, submittedAt, draftSnapshot: submittedDraft },
         );
-        settleOptimisticMessage(outcome);
+        settleOptimisticMessage(outcome, plotRef);
         if (outcome === 'accepted') clearOneTurnState();
         return;
       }
@@ -1686,7 +1127,10 @@ export function Composer({
       const fresh = await previewAgentContext(
         projectId,
         targetSessionId,
-        contextFor(submittedDraft, submittedPassages),
+        {
+          ...contextFor(submittedDraft, submittedPassages),
+          ...(plotRef ? { plot_ref: plotRef } : {}),
+        },
       );
       if (request !== referenceRequest.current) {
         settleOptimisticMessage('failed');
@@ -1695,7 +1139,7 @@ export function Composer({
       if (fresh.kind !== 'ok') {
         const detail = fresh.kind === 'failed' ? fresh.detail : fresh.kind === 'refused' ? fresh.message : fresh.kind === 'not-found' ? '当前项目或章节不存在' : undefined;
         const errorMessage = fresh.kind === 'unauthorized'
-          ? '需要登录后才能发送带选中段落的请求。'
+          ? '请先登录，再发送选中的段落。'
           : fresh.kind === 'not-found'
             ? '当前项目或章节不存在，无法整理选段参考资料。'
             : fresh.kind === 'failed' && fresh.detail === 'network'
@@ -1714,7 +1158,7 @@ export function Composer({
         submittedAt,
         draftSnapshot: submittedDraft,
       });
-      settleOptimisticMessage(outcome);
+      settleOptimisticMessage(outcome, plotRef);
       if (outcome === 'accepted') clearOneTurnState();
       if (outcome === 'context-stale') {
         useAgentStore.setState({ detail: '参考资料刚有变化，请直接再点一次发送。' });
@@ -1724,7 +1168,7 @@ export function Composer({
       const pending = targetSessionId ? useAgentStore.getState().pending[targetSessionId] : null;
       useAgentStore.setState({
         detail: pending
-          ? '提交状态未确认。输入已保留，可在对话中核对并重试原请求。'
+          ? '还不确定消息是否送达。已保留你的输入，请在对话中核对后重试。'
           : `发送失败：${message}`,
       });
       if (pending) {
@@ -1739,7 +1183,6 @@ export function Composer({
         preserveReferenceRequestForSession.current = null;
       }
       if (creatingFirstConversation) {
-        creatingUnboundSessionRef.current = false;
         setCreatingUnboundSession(false);
       }
     }
@@ -1765,7 +1208,7 @@ export function Composer({
   }
 
   async function stopAndSendCurrentDraft() {
-    if (!sessionId || !runningTurnId || !draft.trim() || stopping || submitting || retryPending) return;
+    if (!sessionId || !runningTurnId || !draft.trim() || stopping || submitting || retryPending || invitationWarning) return;
     const stopped = await stopRunningTurn();
     if (stopped) {
       await send();
@@ -1777,7 +1220,7 @@ export function Composer({
     const archives = files.filter((file) => file.name.toLowerCase().endsWith('.zip'));
     if (archives.length) {
       if (files.length !== 1 || archives.length !== 1) {
-        setImportError('Skill 压缩包请一次添加一个；Markdown 文档可以多选导入。');
+        setImportError('技能包请一次添加一个；Markdown 文档可以多选导入。');
         return;
       }
       void attachSkillArchive(archives[0]);
@@ -1793,7 +1236,7 @@ export function Composer({
       await cancelPendingSubmission(projectId, sessionId);
     } catch (error) {
       const message = error instanceof Error ? error.message : '未知错误';
-      useAgentStore.setState({ detail: `取消上下文准备失败：${message}` });
+      useAgentStore.setState({ detail: `未能停止整理参考资料：${message}` });
     } finally {
       setCancelingSubmission(false);
     }
@@ -1807,7 +1250,7 @@ export function Composer({
           data-testid="chapter-mismatch-notice"
           className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2 text-ui text-ink-2"
         >
-          <span>这条任务绑定的是另一章，而你在看本章的蓝图。</span>
+          <span>这条任务对应的章节和当前蓝图不同。</span>
           {sessionForBrowsedChapter ? (
             <Button
               size="xs"
@@ -1827,15 +1270,17 @@ export function Composer({
               });
             }}
           >
-            新建本章会话
+            新建本章对话
           </Button>
         </div>
       ) : null}
+      {origin && sessionId && draft.includes(origin.text.trim()) &&
+        <IdeaReturn origin={origin} projectId={projectId} sessionId={sessionId} />}
       {chapterOpen ? (
         <ChapterTaskPanel
           projectId={projectId}
           sessionId={sessionId}
-          chapterId={targetSelection?.kind === 'chapter' ? targetSelection.id : session?.chapter_id ?? null}
+          chapterId={effectiveTarget?.kind === 'chapter' ? effectiveTarget.id : session?.chapter_id ?? null}
           referencePreview={chapterReferencePreview}
           referenceState={chapterReferenceState}
           onRefreshReferences={refreshChapterReferences}
@@ -1844,25 +1289,36 @@ export function Composer({
           onSessionCreated={onSessionCreated ?? NOOP_SESSION_CREATED}
           modelSummary={chapterModelSummary}
           showToggle={false}
+          onClose={() => setChapterOpen(false)}
         />
       ) : null}
-      {targetSelection ? (
-        <div role="status" aria-label="产物目标" className="flex flex-wrap items-center gap-2 rounded-control bg-accent-tint px-3 py-2 text-ui text-ink">
-          <span>目标：{targetSelection.label}</span>
-          <span className="text-meta text-ink-3">持续生效，直至清除</span>
+      {authorSource ? (
+        <div role="status" aria-label="本次来源" className="flex items-center gap-2 text-meta text-ink-2">
+          <span className="min-w-0 truncate">
+            {authorSource.kind === 'candidate_review' ? '修稿候选' : authorSource.kind === 'blueprint_draft' ? '采用蓝图' : '提纲'}
+            {' '}{String(authorSource.candidate_id ?? authorSource.blueprint_revision_id ?? authorSource.run_id ?? '')}
+          </span>
+          <button type="button" className="shrink-0 text-accent" onClick={clearAuthorSource}>移除来源</button>
+        </div>
+      ) : !plot && targetSelection ? (
+        <div role="status" aria-label="成果目标" className="flex min-w-0 items-center gap-1 rounded-control bg-accent-tint px-2 py-1 text-ui text-ink">
+          <span className="min-w-0 flex-1 truncate" title={targetSelection.label + ' · 持续生效，直至清除'}>目标：{targetSelection.label}</span>
+          <span className="sr-only">持续生效，直至清除</span>
           {targetSelection.kind === 'chapter' ? (
             <button
               type="button"
-              aria-label="打开本章任务详情"
-              className="rounded-full px-2 py-1 text-accent-ink hover:bg-hover"
+              aria-label={chapterOpen ? '收起本章任务详情' : '打开本章任务详情'}
+              aria-expanded={chapterOpen}
+              aria-controls={chapterOpen ? 'chapter-task-panel' : undefined}
+              className="shrink-0 rounded-control px-2 py-1 text-accent-ink hover:bg-hover"
               onClick={() => setChapterOpen((open) => !open)}
             >
-              本章任务详情
+              {chapterOpen ? '收起详情' : '本章详情'}
             </button>
           ) : null}
           <button
             type="button"
-            className="rounded-full px-2 py-1 text-accent-ink hover:bg-hover"
+            className="shrink-0 rounded-control px-2 py-1 text-accent-ink hover:bg-hover"
             onClick={() => setTargetSelection(null)}
           >
             清除目标
@@ -1882,6 +1338,7 @@ export function Composer({
               aria-label="退出当前写作模式"
               title="切换回普通回答"
               onClick={() => {
+                clearAuthorSource();
                 setWorkflow('');
                 setWorkflowNotice('');
               }}
@@ -1893,17 +1350,23 @@ export function Composer({
         </div>
       ) : null}
 
+      {taskBlocked && <p role="alert" className="text-ui text-ink-2">任务目标或引用已变更，原输入已保留。请重新发起。</p>}
       {safePrefill ? <section aria-label="保留已有创作要求" className="flex flex-wrap items-center gap-2 rounded-control border border-line bg-inset px-3 py-2 text-ui text-ink-2">
-        <p className="min-w-0 flex-1">输入框已有内容。如何放入新的创作请求？</p>
+        <p className="min-w-0 flex-1">{taskTitle ? `输入框已有内容。要放入「${taskTitle}」的新请求吗？` : replacingMaterial ? '输入框里已有一段蓝图素材。要改用这次请求吗？' : '输入框已有内容。如何放入新的创作请求？'}</p>
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="xs" variant="secondary" className="pointer-coarse:min-h-11" onClick={() => acceptSafePrefill(true)}>追加到末尾</Button>
+          {!replacingMaterial && <Button size="xs" variant="secondary" className="pointer-coarse:min-h-11" onClick={() => acceptSafePrefill(true)}>追加到末尾</Button>}
           <Button size="xs" variant="quiet" className="pointer-coarse:min-h-11" onClick={() => acceptSafePrefill(false)}>替换输入内容</Button>
-          <Button size="xs" variant="quiet" className="pointer-coarse:min-h-11" onClick={() => { setSafePrefill(null); setSafeGuideTarget(null); }}>保留原内容</Button>
+          <Button size="xs" variant="quiet" className="pointer-coarse:min-h-11" onClick={dismissSafePrefill}>保留原内容</Button>
         </div>
       </section> : null}
       {workflowNotice ? (
         <InlineNotice tone="warning" role="alert" compact onDismiss={() => setWorkflowNotice(null)} dismissLabel="关闭模式提示">
           {workflowNotice}
+        </InlineNotice>
+      ) : null}
+      {showDraftHint ? (
+        <InlineNotice tone="info" role="status" compact onDismiss={() => setShowDraftHint(false)}>
+          草稿已生成。请从这次对话打开右栏的「正文对照」，核对内容后再确认写入。
         </InlineNotice>
       ) : null}
 
@@ -1912,7 +1375,7 @@ export function Composer({
         type="file"
         accept=".md,text/markdown,.zip,application/zip,application/x-zip-compressed"
         multiple
-        aria-label="选择文档或 Skill 压缩包"
+        aria-label="选择文档或技能包"
         data-testid="composer-document-import"
         className="hidden"
         onChange={(event) => {
@@ -1931,7 +1394,7 @@ export function Composer({
       {uploadingSkillArchive ? (
         <p role="status" className="flex items-center gap-2 rounded-control border border-line-soft bg-inset/70 px-3 py-2 text-ui text-ink-2">
           <span aria-hidden className="size-2 shrink-0 rounded-full bg-accent animate-pulse" />
-          正在上传并解析 Skill 压缩包…
+          正在上传并解析技能包…
         </p>
       ) : null}
       {importError ? (
@@ -1971,21 +1434,18 @@ export function Composer({
         </div>
       ) : null}
 
-      {workflow === '' && knowledgeMode === 'author' ? <CreationGuidance
+      {invitationWarning ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-meta text-ink-2">
+          {invitationWarning}
+          <Button variant="quiet" size="sm" onClick={() => resetCreativeTeam()}>取消邀请</Button>
+        </div>
+      ) : null}
+      {!authorSource && !plot && workflow === '' && knowledgeMode === 'author' ? <CreationGuidance
         key={projectId + ':' + (sessionId ?? '')}
         projectId={projectId} sessionId={sessionId}
         refreshKey={contextProjection?.order.map(id => contextProjection.turns[id]?.outcome ?? '').join('|') ?? ''}
         currentChapterId={targetSelection?.kind === 'chapter' ? targetSelection.id : currentTargetChapterId}
-        onRequestDraft={(chapterId) => {
-          const text = AGENT_WORKFLOW_PRESETS[0].prompt;
-          if ((sessionId ? useAgentStore.getState().drafts[sessionId] ?? '' : unboundDraft).trim()) {
-            setSafeGuideTarget(chapterId); setSafePrefill(text);
-          } else {
-            applyGuideDraftTarget(chapterId);
-            if (sessionId) setDraft(sessionId, text); else setUnboundDraft(text);
-            setPrefillToken(value => value + 1);
-          }
-        }}
+        onRequestDraft={requestGuideDraft}
         onOpenBlueprint={onOpenGuideBlueprint}
         onOpenMaterials={onOpenGuideMaterials}
       /> : null}
@@ -2000,14 +1460,21 @@ export function Composer({
           <>
             <AuthorizationModeControl
               value={session?.authorization_mode ?? homeAuthMode}
-              disabled={retryPending}
+              disabled={retryPending || submitting || submissionPreparing}
+              writePolicy={activePolicy}
+              onWritePolicy={setWritePolicy}
               onChange={(authorizationMode) => { if (sessionId) void setMode(projectId, sessionId, authorizationMode); else setHomeAuthMode(authorizationMode); }}
             />
             <KnowledgeScopePicker
               projectId={projectId}
               mode={knowledgeMode}
-              compactLabel={knowledgeScopeCompactLabel}
-              fullLabel={knowledgeScopeLabel}
+              compactLabel={teamLabel ? knowledgeScopeCompactLabel + ' · ' + teamLabel : knowledgeScopeCompactLabel}
+              fullLabel={teamLabel ? knowledgeScopeLabel + ' · ' + teamLabel : knowledgeScopeLabel}
+              collaboration={showTeamOptions && (
+                <CreativeTeamPicker key={JSON.stringify([projectId, sessionId])}
+                  projectId={projectId} sessionId={sessionId} sessionContext={session?.context} value={creativeTeam}
+                  {...invitation.picker} mainModel={settings?.model} />
+              )}
               selectedViewer={selectedViewer}
               storyPositionId={storyPositionId}
               onStoryPositionChange={setStoryPositionId}
@@ -2027,21 +1494,14 @@ export function Composer({
             />
           </>
         }
-        autocompleteItems={paletteTrigger === '/' ? slashItems : mentionItems}
-        mentionAutocompleteItems={mentionItems}
-        slashAutocompleteItems={slashItems}
-        extraSlashMatch={extraSlashMatch}
         onAttach={() => documentImportInput.current?.click()}
         onDropFiles={handleSelectedFiles}
         attachDisabled={importingDocuments || uploadingSkillArchive || submitting || retryPending || creatingUnboundSession || optimisticMessage?.status === 'running'}
         canSubmitWithoutText={skillArchiveAttachment !== null}
-        onAutocompleteQueryChange={onAutocompleteQueryChange}
+        {...autocomplete}
         onAutocompleteSelect={handleAutocompleteSelect}
-      value={sessionId ? draft : unboundDraft}
-        onChange={(value) => {
-          if (sessionId) setDraft(sessionId, value);
-          else setUnboundDraft(value);
-        }}
+        value={draft}
+        onChange={changeDraft}
         onSubmit={send}
         onStop={runningTurnId ? stopRunningTurn : submissionPreparing ? stopPreparingSubmission : undefined}
         onStopAndSend={runningTurnId ? stopAndSendCurrentDraft : undefined}
@@ -2057,7 +1517,7 @@ export function Composer({
             ? [{ id: 'reasoning-effort', label: `${reasoningControlLabel} · ${selectedReasoningEffortLabel}` }]
             : []),
           ...(skillArchiveAttachment
-            ? [{ id: 'skill-archive', label: `Skill ZIP · ${skillArchiveAttachment.filename}` }]
+            ? [{ id: 'skill-archive', label: `技能包 · ${skillArchiveAttachment.filename}` }]
             : []),
         ]}
         onRemoveContext={(id) => {
@@ -2094,15 +1554,14 @@ export function Composer({
           />
         ) : null}
         modelPickerOpen={modelPickerOpen}
-        disabled={blocked !== null || uploadingSkillArchive || creatingUnboundSession || optimisticMessage?.status === 'running'}
-        disabledReason={uploadingSkillArchive ? '正在上传 Skill 压缩包…' : creatingUnboundSession ? '正在开始对话…' : blocked}
+        disabled={blocked !== null || !!invitationWarning || uploadingSkillArchive || creatingUnboundSession || optimisticMessage?.status === 'running'}
+        disabledReason={uploadingSkillArchive ? '正在上传技能包…' : creatingUnboundSession ? '正在开始对话…' : blocked}
         submitting={submitting || creatingUnboundSession}
         retryPending={retryPending}
         focusToken={prefillToken}
         placeholder={quotedPassages.length > 0 ? '输入对引用段落的修改意见或问题' : undefined}
         error={blocked === null && detail !== '' ? detail : null}
-        footer={<ComposerFooter projectId={projectId} sessionId={sessionId} projection={contextProjection} />} autocompleteLoading={paletteTrigger === '@' && contextSuggestionsStatus === 'loading'}
-        autocompleteError={paletteTrigger === '@' ? contextSuggestionsError : undefined}
+        footer={<ComposerFooter projectId={projectId} sessionId={sessionId} projection={contextProjection} />}
       />
       <ComposerCompressionDialog
         open={compressionDialogOpen}

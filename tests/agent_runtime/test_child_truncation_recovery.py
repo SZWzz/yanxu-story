@@ -140,8 +140,8 @@ def test_completion_facts_recovers_truncated_output_from_output_incomplete(tmp_p
     assert facts["stop_reason"] == STOP_OUTPUT_TRUNCATED
     assert facts["findings"] == "这是被截断前已经写出的8000字有效结论。"
     assert facts["finalization"]["final_request_used"] is True
-    assert any("长度上限被截断" in item for item in facts["unverified"])
-    assert not any("没有产出可交付的正文" in item for item in facts["unverified"])
+    assert "已达到单次回复的长度上限，内容可能不完整。" in facts["unverified"]
+    assert "协作助手没有给出答复。" not in facts["unverified"]
 
 
 def test_completion_facts_recovers_truncated_output_from_history_stop_reason_length(tmp_path: Path) -> None:
@@ -168,8 +168,8 @@ def test_completion_facts_recovers_truncated_output_from_history_stop_reason_len
     assert facts["completion"] == COMPLETION_PARTIAL
     assert facts["stop_reason"] == STOP_OUTPUT_TRUNCATED
     assert facts["findings"] == "只来得及写出半份报告。"
-    assert any("长度上限被截断" in item for item in facts["unverified"])
-    assert not any("额度未用完就停了" in item for item in facts["unverified"])
+    assert "已达到单次回复的长度上限，内容可能不完整。" in facts["unverified"]
+    assert not any("任务提前结束，模型请求已用" in item for item in facts["unverified"])
 
 
 def test_completion_facts_empty_output_incomplete_stays_none_with_truncated_stop_reason(tmp_path: Path) -> None:
@@ -188,7 +188,7 @@ def test_completion_facts_empty_output_incomplete_stays_none_with_truncated_stop
     )
     assert facts["completion"] == COMPLETION_NONE
     assert facts["stop_reason"] == STOP_OUTPUT_TRUNCATED
-    assert any("没有产出可交付的正文" in item for item in facts["unverified"])
+    assert "协作助手没有给出答复。" in facts["unverified"]
 
 
 def test_execute_and_child_wait_result_preserve_truncated_findings(tmp_path: Path) -> None:

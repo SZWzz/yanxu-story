@@ -117,7 +117,7 @@ describe('composer metrics', () => {
     const metrics = screen.getByTestId('composer-metrics');
     expect(metrics.textContent).toContain('126');
     expect(metrics.textContent).toContain('tok/s');
-    expect(metrics.textContent).toContain('缓存命中');
+    expect(metrics.textContent).toContain('输入复用');
     expect(metrics.textContent).toContain('96%');
   });
 
@@ -130,7 +130,7 @@ describe('composer metrics', () => {
     const metrics = screen.getByTestId('composer-metrics');
     expect(metrics.textContent).toContain('630');
     expect(metrics.textContent).toContain('tok/s');
-    expect(metrics.textContent).not.toContain('缓存命中');
+    expect(metrics.textContent).not.toContain('输入复用');
   });
 
   it('estimates live speed from streamed text and elapsed time', () => {

@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useRef, useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { capabilityLabel } from '../../components/licensing/CapabilityNotice';
@@ -11,14 +12,14 @@ const STATE_LABEL = {
 } as const;
 
 const REASON_LABEL: Record<string, string> = {
-  bad_json: '文件不是合法的 JSON',
-  bad_schema: '文件结构或字段不合法',
-  product: '授权不是给这款产品的',
-  plan: '授权档位不受支持',
-  features: '授权里的能力列表不合法',
+  bad_json: '无法识别文件格式，请选择原始授权文件',
+  bad_schema: '授权文件内容有误，请重新获取',
+  product: '这份授权适用于其他产品',
+  plan: '当前版本不支持这类授权',
+  features: '无法识别授权中的功能列表',
   signature: '签名校验不通过（文件可能被改过）',
-  no_public_key: '本构建没有配置签发公钥，无法验证任何授权',
-  unreadable: '文件存在但读不出来（权限或损坏）',
+  no_public_key: '这个版本缺少验证授权所需的文件，请重新安装完整版本',
+  unreadable: '无法读取文件，请检查文件权限或重新获取授权文件',
 };
 
 /**
@@ -127,14 +128,14 @@ export function LicensePanel() {
 
       {error ? (
         <p data-testid="license-error" className="text-ui text-ink-2">
-          读取失败：{error}。这不等于没有授权。
+          读取失败：{authorErrorDetail(error)}。这不等于没有授权。
         </p>
       ) : null}
 
       <p className="text-meta text-ink-3">
-        授权文件：用户配置目录的 <span className="font-mono">storyide/license.json</span>（沿用历史配置目录名）
-        （macOS 为 <span className="font-mono">~/Library/Application Support/StoryIDE/</span>）；
-        不写进作品目录、备份或导出，换机时拷贝该文件即可。
+        授权文件保存在用户设置文件夹的 <span className="font-mono">storyide/license.json</span>
+        （macOS 为 <span className="font-mono">~/Library/Application Support/StoryIDE/</span>）。
+        作品、备份和导出文件都不含授权信息。换电脑时，请单独复制这份文件。
       </p>
     </section>
   );

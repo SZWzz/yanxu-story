@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
@@ -92,7 +93,7 @@ export function ProjectGroup({
       setWordCountStatus('failed');
       setWordCountError(result.kind === 'unauthorized'
         ? '需要登录才能读取字数。'
-        : `字数读取失败：${result.detail}`);
+        : `字数读取失败：${authorErrorDetail(result.detail)}`);
     });
     return () => { live = false; };
   }, [projectId]);
@@ -117,8 +118,8 @@ export function ProjectGroup({
     setTargetError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [discardToken]);
-  if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">读取项目中…</p>;
-  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">项目读不到：{state.message}</p>;
+  if (state.kind === 'loading') return <p role="status" className="text-ui text-ink-3">正在读取项目信息…</p>;
+  if (state.kind === 'failed') return <p role="alert" className="text-ui text-red">无法读取项目信息：{state.message}</p>;
   const value = state.value;
   const counts = value.counts;
   const blueprint = value.blueprint;
@@ -162,7 +163,7 @@ export function ProjectGroup({
             ? '需要登录才能保存写作模式。'
             : outcome.kind === 'refused'
               ? `保存失败：${outcome.message}`
-              : `保存失败：${outcome.detail}`,
+              : `保存失败：${authorErrorDetail(outcome.detail)}`,
         );
       })
       .catch(() => {
@@ -189,7 +190,7 @@ export function ProjectGroup({
     }
     setTargetError(result.kind === 'unauthorized'
       ? '需要登录才能保存字数目标。'
-      : `保存失败：${result.detail}`);
+      : `保存失败：${authorErrorDetail(result.detail)}`);
   };
   const clearTarget = async () => {
     setTargetSaving(true);
@@ -205,7 +206,7 @@ export function ProjectGroup({
     }
     setTargetError(result.kind === 'unauthorized'
       ? '需要登录才能清除字数目标。'
-      : `清除失败：${result.detail}`);
+      : `清除失败：${authorErrorDetail(result.detail)}`);
   };
   return (
     <GroupFrame
@@ -227,7 +228,7 @@ export function ProjectGroup({
         />
         <div className="grid gap-2 sm:grid-cols-2">
           <div className="flex gap-2 text-ui">
-            <span className="w-28 shrink-0 text-ink-3">项目 id</span>
+            <span className="w-28 shrink-0 text-ink-3">项目编号</span>
             <span className="break-all">{value.id}{value.isImplicit ? '（还没命名）' : ''}</span>
           </div>
           <div className="flex gap-2 text-ui">
@@ -281,7 +282,7 @@ export function ProjectGroup({
           <p role="alert" data-testid="cadence-save-error" className="text-meta text-red">{cadenceError}</p>
         ) : null}
         <p className="text-meta text-ink-3">
-          连续草稿模式下，章节保存/定稿后仅自动标记待结算，不弹阻断式语义审稿确认；观察项汇总在蓝图工作流栏随时查看。
+          连续写草稿时，保存或定稿后可以直接写下一章。待做的章末回顾和需要留意的问题，随时可以在蓝图中查看。
         </p>
       </section>
 
@@ -293,7 +294,7 @@ export function ProjectGroup({
               ['章节', counts.chapters],
               ['文稿', counts.documents],
               ['对话', counts.conversations],
-              ['人物 / 实体', counts.entities],
+              ['人物与其他设定', counts.entities],
               ['关系', counts.relationships],
               ['事实', counts.facts],
               ['故事线', counts.threads],
@@ -364,7 +365,7 @@ export function ProjectGroup({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-ui font-semibold text-red">危险操作</h3>
-            <p className="text-meta text-ink-3">删除项目会移除该项目的数据记录；请先确认已创建备份。</p>
+            <p className="text-meta text-ink-3">删除后将无法从项目列表打开这部作品。请先备份当前项目。</p>
           </div>
           {!deleteOpen ? (
             <Button
@@ -452,7 +453,7 @@ export function AppearanceGroup() {
   return (
     <GroupFrame
       title="外观与排版"
-      description="主题、工作区导航与编辑器阅读排版偏好均为全局生效，与文稿页内「阅读偏好」实时同步。"
+      description="这些设置适用于所有项目。排版修改也会同步到文稿里的「阅读偏好」。"
       notice={null}
     >
       <div className="space-y-4">
@@ -488,7 +489,7 @@ export function AppearanceGroup() {
           <ProjectNumberField
             label="文稿栏宽度"
             suffix="px"
-            description="260–900 px；也可以直接拖动文稿分隔条。"
+            description="可设为 260–900 像素，也可以拖动文稿分隔条调整。"
             minValue={260}
             maxValue={900}
             value={dockWidthPx}

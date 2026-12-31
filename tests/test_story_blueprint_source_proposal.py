@@ -177,6 +177,8 @@ def test_a_source_from_another_chapter_or_a_failed_run_is_unavailable(tmp_path):
                 operation_id=f"op_unavailable_{run_id}",
             )
         assert "unavailable" in caught.value.code
+        if run_id == "run_failed":
+            assert "方向或提纲" in caught.value.message
 
     assert _draft_ids(service, scope_key) == seeded
 
@@ -289,7 +291,7 @@ def test_plain_prose_that_is_not_blueprint_content_is_refused_with_a_copy_hint(t
         )
 
     assert caught.value.code == "blueprint_source_not_convertible"
-    assert "手工" in caught.value.message
+    assert "手动复制" in caught.value.message
     assert _draft_ids(service, scope_key) == seeded
 
 
@@ -321,7 +323,7 @@ def test_a_structured_artifact_of_the_same_scope_converts_into_a_whole_proposal(
 def test_an_unknown_artifact_is_not_found_instead_of_invented(tmp_path):
     store, service, scope_key, _chapter = _env(tmp_path)
 
-    with pytest.raises(BlueprintNotFound):
+    with pytest.raises(BlueprintNotFound, match="助手"):
         BlueprintService(store, artifact_reader=lambda _id: None).proposal_from_source(
             target_ref=_target(service, scope_key),
             source_kind="artifact",

@@ -71,6 +71,69 @@ beforeEach(() => {
 });
 
 describe('SharedProviderPool', () => {
+  it('explains a failed connection before offering the original diagnostic', async () => {
+    vi.mocked(testProviderPoolEntry).mockResolvedValueOnce({
+      kind: 'ok', value: { status: 'failed', code: 'provider_unavailable', message: 'provider connection failed' },
+    });
+    render(<SharedProviderPool projectId="alpha" providers={providers} />);
+    fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
+    const verdict = await screen.findByTestId('connection-verdict');
+    await waitFor(() => expect(verdict.textContent).toContain('请检查'));
+    expect(screen.getByText(/provider_unavailable/).closest('details')?.open).toBe(false);
+  });
+
+  it('refreshes untouched fields without replacing drafts or carrying a key to another provider', () => {
+    const { rerender } = render(<SharedProviderPool projectId="alpha" providers={providers} />);
+    const model = screen.getByLabelText('服务默认模型') as HTMLInputElement;
+    const key = screen.getByLabelText('模型服务 API 密钥') as HTMLInputElement;
+    fireEvent.change(model, { target: { value: 'my-model' } });
+    fireEvent.change(key, { target: { value: 'draft-key' } });
+    const updated = [{ ...providers[0], base_url: 'http://localhost/v1' }, providers[1]];
+    rerender(<SharedProviderPool projectId="alpha" providers={updated} />);
+    expect((screen.getByLabelText('模型服务地址（Base URL）') as HTMLInputElement).value).toBe('http://localhost/v1');
+    expect(model.value).toBe('my-model');
+    expect(key.value).toBe('draft-key');
+    rerender(<SharedProviderPool projectId="alpha" providers={[providers[1]]} />);
+    expect(key.value).toBe('');
+    expect(model.value).toBe('deepseek-chat');
+  });
+
+  it('tracks reasoning and window drafts and discards them against the latest settings', () => {
+    const onDirtyChange = vi.fn();
+    const props = { projectId: 'alpha', providers, onDirtyChange };
+    const { rerender } = render(<SharedProviderPool {...props} discardToken={0} />);
+    const effort = screen.getByLabelText('推理强度') as HTMLSelectElement;
+    const windowSize = screen.getByLabelText('上下文长度上限') as HTMLInputElement;
+    fireEvent.change(effort, { target: { value: 'high' } });
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    fireEvent.change(windowSize, { target: { value: '8192' } });
+    rerender(<SharedProviderPool {...props} discardToken={1} />);
+    expect(effort.value).toBe('none');
+    expect(windowSize.value).toBe('');
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('stops automatically promoting a provider when a default appears during editing', () => {
+    const { rerender } = render(<SharedProviderPool projectId="alpha" providers={providers} />);
+    const withDefault = [providers[0], { ...providers[1], is_global_default: true }];
+    rerender(<SharedProviderPool projectId="alpha" providers={withDefault} />);
+    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('keeps the unsaved window override if saving the global default fails', async () => {
+    const saveSpy = vi.spyOn(useSettingsStore.getState(), 'save').mockResolvedValue('failed');
+    try {
+      render(<SharedProviderPool projectId="alpha" providers={providers} />);
+      const windowSize = screen.getByLabelText('上下文长度上限') as HTMLInputElement;
+      fireEvent.change(windowSize, { target: { value: '8192' } });
+      fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+      await screen.findByText(/设为默认失败/);
+      expect(windowSize.value).toBe('8192');
+    } finally {
+      saveSpy.mockRestore();
+    }
+  });
+
   it('warns honestly when no global default provider is set instead of showing an offline form', async () => {
     render(<SharedProviderPool projectId="alpha" allowSetGlobalDefault />);
 
@@ -83,7 +146,7 @@ describe('SharedProviderPool', () => {
     render(<SharedProviderPool projectId="alpha" allowSetGlobalDefault />);
 
     fireEvent.click(await screen.findByRole('button', { name: /DeepSeek/ }));
-    fireEvent.click(await screen.findByRole('button', { name: '设为全局默认' }));
+    fireEvent.click(await screen.findByRole('button', { name: '设为默认' }));
 
     await waitFor(() => expect(saveSpy).toHaveBeenCalledWith(expect.objectContaining({
       provider: 'deepseek',
@@ -99,7 +162,7 @@ describe('SharedProviderPool', () => {
       <SharedProviderPool projectId="alpha" allowSetGlobalDefault onDirtyChange={onDirtyChange} discardToken={0} />,
     );
 
-    const keyInput = await screen.findByLabelText('供应商 API 密钥') as HTMLInputElement;
+    const keyInput = await screen.findByLabelText('模型服务 API 密钥') as HTMLInputElement;
     fireEvent.change(keyInput, { target: { value: 'sk-draft' } });
     await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(true));
 
@@ -139,6 +202,6 @@ describe('SharedProviderPool', () => {
     expect(await screen.findByText('本地服务（未检测）')).toBeTruthy();
     expect(screen.getByRole('button', { name: /OpenAI/ })).toBeTruthy();
     expect(screen.getByLabelText('推理强度')).toBeTruthy();
-    expect(screen.getByLabelText('上下文长度覆盖')).toBeTruthy();
+    expect(screen.getByLabelText('上下文长度上限')).toBeTruthy();
   });
 });

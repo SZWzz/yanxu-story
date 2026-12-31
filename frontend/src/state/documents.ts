@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { ChangeSet } from '@codemirror/state';
 
 import { textStats } from '../domain/markdown';
+import { useLayoutStore } from './layout';
 
 /**
  * The one owner of document editing state (main plan §3.2: 只保留一个编辑器状态所有者，
@@ -32,6 +33,8 @@ export interface EvidenceSelection {
 }
 
 export interface OpenPathRequest {
+  /** The same relative path can denote unrelated manuscripts in different projects. */
+  projectId?: string;
   path: string;
   token: number;
   selection?: EvidenceSelection;
@@ -199,7 +202,7 @@ interface DocumentsState {
    * "open the document that holds this setting"). Only the dock consumes it — opening a
    * document has one owner, so a request cannot grow a second load/recovery path.
    */
-  requestOpenPath: (path: string, target?: EvidenceSelection | { line: number }) => void;
+  requestOpenPath: (path: string, target?: EvidenceSelection | { line: number }, projectId?: string) => void;
   clearOpenRequest: (token: number) => void;
   requestEditorSelection: (documentId: string, range: { start: number; end: number; line?: number }, token: number) => void;
   clearEditorSelectionRequest: (documentId: string, token: number) => void;
@@ -358,7 +361,8 @@ const base = create<DocumentsState>()((set, get) => ({
       syncHolds: {},
     }),
 
-  requestOpenPath: (path, target) =>
+  // Older search/quote links don't pass a project. Capture it before a lazy dock can mount elsewhere.
+  requestOpenPath: (path, target, projectId = useLayoutStore.getState().activeProjectId ?? undefined) =>
     set((state) => {
       const token = state.openRequestSequence + 1;
       const line = target && 'line' in target ? target.line : undefined;
@@ -368,6 +372,7 @@ const base = create<DocumentsState>()((set, get) => ({
         openRequest: {
           path,
           token,
+          ...(projectId !== undefined ? { projectId } : {}),
           ...(selection ? { selection } : {}),
           ...(line !== undefined ? { line } : {}),
         },

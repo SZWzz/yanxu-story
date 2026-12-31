@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { EditorView } from '@codemirror/view';
+import { forgetEditorState } from '../components/editor/editorStateCache';
 import { ProjectShell } from './ProjectShell';
 import { createSession, fetchTimeline, sendMessage, streamAgentEvents } from '../services/agent';
 import { useLayoutStore } from '../state/layout';
@@ -9,10 +10,17 @@ import { LAYOUT } from '../domain/layout';
 import { useDocumentsStore } from '../state/documents';
 import { readWorkspaceLocation } from '../state/workspaceLocation';
 import { useAgentStore } from '../state/agent';
+import { usePlotNavigation } from '../features/plotNavigation';
+import { useChildInspectorStore } from '../state/childInspector';
+import { useDraftReviewStore } from '../state/draftReview';
 import { useDeliveryStore } from '../state/delivery';
 import { useBlueprintStore } from '../features/blueprint/state';
+import {
+  acknowledgeDirty, closeSection, isSectionDirty, openSection, setLeavePrompt,
+} from '../features/story/material-editing/materialEditCoordinator';
 import { useTreeStore } from '../state/tree';
 import { readDocument } from '../services/documents';
+import { recoveryStore } from '../services/recovery';
 import type { AppConfig } from '../services/config';
 import { fetchReadiness } from '../features/onboarding/service';
 import { fetchPendingCanonProposals, fetchPendingProposals } from '../services/version';
@@ -24,6 +32,11 @@ import {
 } from '../services/notifications';
 
 vi.mock('../features/onboarding/service', () => ({ fetchReadiness: vi.fn() }));
+
+// An uncontrolled revision makes a remount observable, independent of draft API calls.
+vi.mock('../features/agent/DraftReviewPanel', () => ({
+  DraftReviewPanel: () => <textarea aria-label="正文修订" />,
+}));
 
 // Real group-room REST calls are limited to mocked responses here; the browser
 // gate covers the real backend. Empty defaults also keep unrelated shell tests offline.
@@ -49,6 +62,7 @@ vi.mock('../services/notifications', () => ({
 vi.mock('../services/agent', async () => ({
   ...(await vi.importActual<typeof import('../services/agent')>('../services/agent')),
   fetchSessionPage: vi.fn(async () => ({ kind: 'ok', sessions: [], nextCursor: null, hasMore: false })),
+  fetchChildTranscript: vi.fn(async () => ({ child_run_id: 'child', complete: true, steps: [], entry_count: 0 })),
   fetchTimeline: vi.fn(async () => ({
     kind: 'ok',
     timeline: { session: { id: 's1' }, turns: [], events: [], last_sequence: 0, has_more: false },
@@ -213,6 +227,9 @@ vi.mock('../features/blueprint/services', () => ({
       diagnostics: [],
     },
   })),
+  fetchBlueprintOutline: vi.fn(async () => ({
+    kind: 'ok', value: { items: [], next_cursor: null, has_more: false },
+  })),
   fetchBlueprintChapters: vi.fn(async () => ({
     kind: 'ok', value: { items: [], next_cursor: null, has_more: false },
   })),
@@ -304,11 +321,14 @@ async function chooseProject(name: string) {
   fireEvent.click(within(switcher).getByRole('button', { name: '切换项目' }));
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
   vi.mocked(fetchReadiness).mockImplementation(async id => ({ project_id: id, scope: `shell:${id}`, exists: true, is_implicit: false, name: id, eligible: false, saved_chapter_path: null }));
   localStorage.clear();
   sessionStorage.clear();
+  // Recovery records survive both Web Storage and the document store reset.
+  await recoveryStore.remove('alpha', 'review-d1');
+  forgetEditorState('review-d1');
   useLayoutStore.getState().reset();
   useDocumentsStore.getState().reset();
   useAgentStore.getState().reset();
@@ -320,6 +340,93 @@ beforeEach(() => {
 });
 
 describe('ProjectShell', () => {
+  it('旧版服务返回技术说明时也要先提醒作者保存文稿', async () => {
+    renderShell({ config: { ...config, codeStale: true, codeStaleDetail: '后端源码在进程启动之后改过。' } });
+    const notice = await screen.findByTestId('code-stale-notice');
+    expect(notice.textContent).toBe('有更新尚未生效。请先保存文稿，再重启写作服务。');
+  });
+
+  function clickDocumentsBeforeReadiness() {
+    const readiness = deferred<Awaited<ReturnType<typeof fetchReadiness>>>();
+    vi.mocked(fetchReadiness).mockReturnValueOnce(readiness.promise);
+    const props = {
+      config, projectId: 'alpha', projectConfigured: false, hasConfiguredProjects: true,
+      tasks: [], selectedTaskId: null, searchValue: '', onSearchChange: vi.fn(), onAuthorNavigate: vi.fn(),
+      onNewTask: vi.fn(), onSelectTask: vi.fn(),
+    };
+    const view = renderShell(props);
+    fireEvent.click(within(screen.getByTestId('app-nav-rail')).getByRole('button', { name: '文稿' }));
+    const resolve = async (exists: boolean) => {
+      await act(async () => readiness.resolve({
+        project_id: 'alpha', scope: 'shell:alpha', exists, is_implicit: !exists,
+        name: exists ? '甲' : '', eligible: !exists, saved_chapter_path: null,
+      }));
+    };
+    return { props, view, resolve, readiness };
+  }
+
+  it('opens an early documents request once when the existing project becomes ready', async () => {
+    const { props, resolve } = clickDocumentsBeforeReadiness();
+    expect(useLayoutStore.getState().dockOpen).toBe(false);
+    await resolve(true);
+    expect(useLayoutStore.getState().mode).toBe('maximized');
+    expect(await screen.findByRole('region', { name: '文稿工作区' }, { timeout: 5000 })).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: '初始化砚叙' })).toBeNull();
+    expect(props.onAuthorNavigate).toHaveBeenCalledTimes(1);
+    expect(createSession).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('uses the loaded catalog for early documents without replaying when onboarding also resolves', async () => {
+    const { props, view, resolve } = clickDocumentsBeforeReadiness();
+    view.rerender(<ProjectShell {...props} projectConfigured />);
+    expect(useLayoutStore.getState().mode).toBe('maximized');
+    await resolve(true);
+    expect(props.onAuthorNavigate).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog', { name: '初始化砚叙' })).toBeNull();
+  });
+
+  it('does not let early documents replace a newer navigation', async () => {
+    const { resolve } = clickDocumentsBeforeReadiness();
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    await resolve(true);
+    expect(await screen.findByTestId('settings-page', {}, { timeout: 5000 })).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: '初始化砚叙' })).toBeNull();
+    expect(useLayoutStore.getState().dockOpen).toBe(false);
+  });
+
+  it('keeps the start page when the author opens it after an early documents request', async () => {
+    const { resolve } = clickDocumentsBeforeReadiness();
+    const conversation = screen.getByRole('region', { name: '当前任务对话' });
+    fireEvent.click(within(conversation).getByRole('button', { name: '打开文稿' }));
+    const start = await screen.findByTestId('document-start-guide', {}, { timeout: 5000 });
+    await resolve(true);
+    expect(useLayoutStore.getState().mode).toBe('split');
+    expect(screen.getByTestId('document-start-guide')).toBe(start);
+  });
+
+  it('drops early documents on a project switch', async () => {
+    const { props, view, resolve } = clickDocumentsBeforeReadiness();
+    view.rerender(<ProjectShell {...props} projectId="beta" projectConfigured />);
+    await resolve(true);
+    expect(useLayoutStore.getState().dockOpen).toBe(false);
+    expect(screen.queryByRole('dialog', { name: '初始化砚叙' })).toBeNull();
+  });
+
+  it('guides early documents to setup when no project exists', async () => {
+    const { resolve } = clickDocumentsBeforeReadiness();
+    await resolve(false);
+    expect(await screen.findByRole('dialog', { name: '初始化砚叙' })).toBeTruthy();
+    expect(useLayoutStore.getState().dockOpen).toBe(false);
+  });
+
+  it('offers retry for early documents if neither catalog nor onboarding confirms the project', async () => {
+    const { readiness } = clickDocumentsBeforeReadiness();
+    await act(async () => readiness.reject(new Error('作品状态暂不可用')));
+    expect(await screen.findByRole('button', { name: '重新读取作品状态' })).toBeTruthy();
+    expect(useLayoutStore.getState().dockOpen).toBe(false);
+  });
+
   it('moves first-use initialization into a modal and restores the original homepage after dismissing it', async () => {
     vi.mocked(fetchReadiness).mockResolvedValueOnce({ project_id: 'alpha', scope: 'shell:new', exists: false, is_implicit: true, name: '', eligible: true, saved_chapter_path: null });
     renderShell({ projectConfigured: false });
@@ -333,7 +440,7 @@ describe('ProjectShell', () => {
   it('首页起步卡片点一下会建对话并交给工作面，而不是把提示词留在输入区', async () => {
     const onSelectTask = vi.fn();
     renderShell({ onSelectTask });
-    const card = await screen.findByRole('button', { name: '启动工作流：按蓝图写章节' });
+    const card = await screen.findByRole('button', { name: '开始写作任务：按蓝图写章节' });
     fireEvent.click(card);
 
     await waitFor(() => expect(createSession).toHaveBeenCalledWith('alpha', expect.objectContaining({ title: '按蓝图写章节' })));
@@ -469,6 +576,37 @@ describe('ProjectShell', () => {
     }
   });
 
+  it('does not apply a late discard choice to the new project’s active material', async () => {
+    const oldSection = { projectId: 'alpha', entityId: 'ent', sectionId: 'profile' };
+    const newSection = { ...oldSection, projectId: 'beta' };
+    const pending = deferred<'discard'>();
+    const ask = vi.fn(() => pending.promise);
+    const change = vi.fn();
+    const shell = (projectId: string) => <ProjectShell config={config} projectId={projectId}
+      tasks={[]} selectedTaskId={null} searchValue="" onSearchChange={vi.fn()}
+      onSelectTask={vi.fn()} onNewTask={vi.fn()} onSwitchProject={change} />;
+    const view = render(shell('alpha'));
+    setLeavePrompt(ask);
+    try {
+      openSection(oldSection);
+      acknowledgeDirty(oldSection, true);
+      fireEvent.click(screen.getByRole('button', { name: '切换项目' }));
+      await chooseProject('Beta 计划');
+      expect(ask).toHaveBeenCalledWith('switch-project');
+      closeSection(oldSection);
+      view.rerender(shell('beta'));
+      openSection(newSection);
+      acknowledgeDirty(newSection, true);
+      await act(async () => { pending.resolve('discard'); });
+      expect(change).not.toHaveBeenCalled();
+      expect(isSectionDirty(newSection)).toBe(true);
+    } finally {
+      closeSection(oldSection);
+      closeSection(newSection);
+      setLeavePrompt(null);
+    }
+  });
+
   it('首次没有位置提示时，单独切换作品也记录新作品与当前工作面', async () => {
     function SwitchingShell() {
       const [projectId, setProjectId] = useState('alpha');
@@ -542,8 +680,109 @@ describe('ProjectShell', () => {
     }
   });
 
+  function reviewRecovery() {
+    return {
+      kind: 'document' as const, projectId: 'alpha', documentId: 'review-d1', path: '章节/第一章.md',
+      draft: '先前遗留的本机草稿', baseFingerprint: 'body-v1', savedAt: new Date().toISOString(),
+    };
+  }
+
+  async function openReviewFromTree() {
+    const path = '章节/第一章.md';
+    vi.mocked(readDocument).mockResolvedValue({
+      kind: 'ok', path, content: '旧章节内容', fingerprint: 'body-v1', truncated: false,
+    });
+    useLayoutStore.getState().openDock();
+    renderShell();
+    await act(async () => { await useTreeStore.getState().load('alpha'); });
+    await act(async () => { useDocumentsStore.getState().requestOpenPath(path); });
+  }
+
+  it('restores a matching local draft on first open', async () => {
+    const local = reviewRecovery();
+    // The editor cache may still hold a different version from a previous mount.
+    useDocumentsStore.getState().openDocument({
+      documentId: local.documentId, path: local.path, content: '之前的编辑器正文', fingerprint: 'body-v0',
+    });
+    useLayoutStore.getState().openDock();
+    const previous = renderShell();
+    await screen.findByLabelText('文档正文', {}, { timeout: 5000 });
+    previous.unmount();
+    useDocumentsStore.getState().reset();
+    await recoveryStore.save(local);
+    await openReviewFromTree();
+    await waitFor(() => expect(useDocumentsStore.getDraft(local.documentId)).toMatchObject({
+      draft: local.draft, baseContent: '旧章节内容', baseFingerprint: 'body-v1', dirty: true,
+    }));
+    expect(useDocumentsStore.getState().recoveryPrompt).toBeNull();
+  });
+
+  it('keeps a newer path selection when a read from the previous mount returns late', async () => {
+    const local = reviewRecovery();
+    const pending = deferred<Awaited<ReturnType<typeof readDocument>>>();
+    vi.mocked(readDocument).mockReturnValueOnce(pending.promise);
+    useLayoutStore.getState().openDock();
+    const first = renderShell();
+    await act(async () => { await useTreeStore.getState().load('alpha'); });
+    await act(async () => { useDocumentsStore.getState().requestOpenPath(local.path); });
+    await waitFor(() => expect(readDocument).toHaveBeenCalledWith('alpha', local.documentId));
+    first.unmount();
+    useDocumentsStore.getState().requestOpenPath('第二章.md', undefined, 'alpha');
+    renderShell();
+    await act(async () => pending.resolve({
+      kind: 'ok', path: local.path, content: '已离开的章节', fingerprint: 'v1', truncated: false,
+    }));
+    expect(useDocumentsStore.getState().activeDocumentId).not.toBe(local.documentId);
+  });
+
+  it.each(['alpha', 'beta'])('keeps an outstanding document read scoped to its project after remount in %s', async (projectId) => {
+    const local = reviewRecovery();
+    const pending = deferred<Awaited<ReturnType<typeof readDocument>>>();
+    vi.mocked(readDocument).mockReturnValueOnce(pending.promise);
+    useLayoutStore.getState().openDock();
+    const view = renderShell();
+    await act(async () => { await useTreeStore.getState().load('alpha'); });
+    await act(async () => { useDocumentsStore.getState().requestOpenPath(local.path); });
+    await waitFor(() => expect(readDocument).toHaveBeenCalledWith('alpha', local.documentId));
+    view.unmount();
+    useLayoutStore.getState().setProject(projectId);
+    useLayoutStore.getState().openDock();
+    renderShell({ projectId });
+    await act(async () => pending.resolve({
+      kind: 'ok', path: local.path, content: '甲项目的章节', fingerprint: 'body-v1', truncated: false,
+    }));
+    if (projectId === 'alpha') {
+      expect(useDocumentsStore.getDraft(local.documentId)).toMatchObject({ projectId, draft: '甲项目的章节' });
+    } else {
+      expect(useDocumentsStore.getState().openDocuments).toEqual([]);
+      expect(useDocumentsStore.getState().activeDocumentId).toBeNull();
+    }
+  });
+
+  it.each(['edit', 'save'])('ignores a delayed local recovery after an author %s', async (action) => {
+    const local = reviewRecovery();
+    const pending = deferred<typeof local>();
+    const load = vi.spyOn(recoveryStore, 'load').mockReturnValueOnce(pending.promise);
+    try {
+      await openReviewFromTree();
+      await waitFor(() => expect(load).toHaveBeenCalledWith('alpha', local.documentId));
+      act(() => {
+        useDocumentsStore.getState().updateDraft(local.documentId, '作者刚修改的内容');
+        if (action === 'save') useDocumentsStore.getState().markSaved(local.documentId, 'body-v2');
+      });
+      await act(async () => pending.resolve(local));
+      expect(useDocumentsStore.getDraft(local.documentId)).toMatchObject({
+        draft: '作者刚修改的内容', dirty: action === 'edit', baseFingerprint: action === 'edit' ? 'body-v1' : 'body-v2',
+      });
+      expect(useDocumentsStore.getState().recoveryPrompt).toBeNull();
+    } finally {
+      load.mockRestore();
+    }
+  });
+
   it('preserves a dirty open draft and refuses to locate fresh evidence in it', async () => {
     const path = '章节/第一章.md';
+    await recoveryStore.save(reviewRecovery());
     vi.mocked(readDocument).mockResolvedValue({
       kind: 'ok', path, content: '开篇，密信内容在这里。', fingerprint: 'body-v2', truncated: false,
     });
@@ -569,6 +808,7 @@ describe('ProjectShell', () => {
       });
       expect(screen.getByText('审稿证据对应的章节版本已变化，已打开当前文稿但未定位。')).toBeTruthy();
     });
+    expect(useDocumentsStore.getState().recoveryPrompt).toBeNull();
     expect(useDocumentsStore.getState().editorSelectionRequest).toBeNull();
   });
 
@@ -576,6 +816,7 @@ describe('ProjectShell', () => {
     const restoreRangeMeasurements = stubRangeMeasurements();
     try {
       const path = '章节/第一章.md';
+      await recoveryStore.save(reviewRecovery());
       let resolveRead: (value: Awaited<ReturnType<typeof readDocument>>) => void = () => undefined;
       vi.mocked(readDocument).mockReturnValue(new Promise((resolve) => { resolveRead = resolve; }));
       useDocumentsStore.getState().openDocument({
@@ -803,6 +1044,16 @@ describe('ProjectShell', () => {
     expect(screen.getByTestId('story-workspace-content')).toBeTruthy();
   });
 
+  it('keeps a maximized comparison wide while opening another tab from inside the dock', async () => {
+    useLayoutStore.getState().openDock();
+    useLayoutStore.getState().toggleDockMaximized();
+    renderShell();
+    fireEvent.click(await screen.findByRole('button', { name: '打开新标签' }, { timeout: 5000 }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '本章' }));
+    expect(await screen.findByTestId('docked-context')).toBeTruthy();
+    expect(useLayoutStore.getState().mode).toBe('maximized');
+  });
+
   it('从全屏文稿查故事资料时保留正文并排、草稿和原文稿宽度', async () => {
     useDocumentsStore.getState().openDocument({
       documentId: 'd1',
@@ -815,6 +1066,7 @@ describe('ProjectShell', () => {
     useLayoutStore.getState().toggleDockMaximized();
     renderShell();
 
+    await screen.findByLabelText('文档正文', {}, { timeout: 5000 });
     const view = mountedEditor();
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: '未保存正文' },
@@ -923,7 +1175,7 @@ describe('ProjectShell', () => {
     fireEvent.click(screen.getByRole('button', { name: '放大' }));
     const locked = await screen.findByRole('button', { name: '文稿栏停靠方向' }) as HTMLButtonElement;
     expect(locked.disabled).toBe(true);
-    expect(locked.parentElement?.title).toContain('停靠方向等返回任务后再改');
+    expect(locked.parentElement?.title).toContain('返回任务后可调整文稿栏的位置');
     expect(screen.queryByTestId('dock-side-locked')).toBeNull();
   });
 
@@ -1199,9 +1451,9 @@ describe('controlled inline app links', () => {
     expect(within(rail).getByRole('button', { name: '对话' }).getAttribute('aria-pressed')).toBe('true');
     expect(within(rail).getByRole('button', { name: '蓝图' }).getAttribute('aria-pressed')).toBe('true');
     expect(useBlueprintStore.getState().scopeKey).toBe('chapter:ch-1');
-    expect(
-      (await screen.findByRole('tab', { name: '工作流与审稿' })).getAttribute('aria-selected'),
-    ).toBe('true');
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(await screen.findByTestId('chapter-workflow-workspace')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '返回蓝图' })).toBeTruthy();
   });
 
   it('opens a delivery issue in the right dock and keeps the conversation', async () => {
@@ -1248,6 +1500,8 @@ describe('controlled inline app links', () => {
     fireEvent.click(links[0]);
 
     await waitFor(() => expect(screen.getByTestId('docked-version')).toBeTruthy());
+    // The dock mounts before its lazy version workspace can load the proposals.
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(screen.getByLabelText('创作要求')).toBeTruthy();
     const rail = screen.getByTestId('app-nav-rail');
     expect(within(rail).getByRole('button', { name: '对话' }).getAttribute('aria-pressed')).toBe('true');
@@ -1579,19 +1833,19 @@ describe('B06：蓝图入口与工作位置提示', () => {
   it('opens the blueprint face from settings instead of leaving settings covering it', async () => {
     renderShell();
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
-    expect(screen.getByTestId('settings-page')).toBeTruthy();
+    expect(await screen.findByTestId('settings-page')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '蓝图' }));
 
     // 设置只是被收起来了（实例留着），蓝图面真的显示出来。
     expect(screen.getByTestId('settings-pane').hasAttribute('hidden')).toBe(true);
-    expect(await screen.findByRole('heading', { name: '全书蓝图' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: '全书大纲' })).toBeTruthy();
   });
 
   it('records the location hint as ids only, and leaves the document pane arrangement alone', async () => {
     renderShell();
     fireEvent.click(screen.getByRole('button', { name: '蓝图' }));
-    await screen.findByRole('heading', { name: '全书蓝图' });
+    await screen.findByRole('heading', { name: '全书大纲' });
 
     const hint = readWorkspaceLocation();
     expect(hint).toMatchObject({
@@ -1608,7 +1862,7 @@ describe('B06：蓝图入口与工作位置提示', () => {
   it('restores the blueprint section from a valid hint when the shell mounts', async () => {
     renderShell({ initialSection: 'blueprint' });
 
-    expect(await screen.findByRole('heading', { name: '全书蓝图' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: '全书大纲' })).toBeTruthy();
   });
 
   it('never lets a late hint override the section the author just picked', async () => {
@@ -1630,9 +1884,16 @@ describe('B06：蓝图入口与工作位置提示', () => {
     view.rerender(<ProjectShell {...props} initialSection="blueprint" />);
 
     expect(await screen.findByTestId('delivery-workspace-content')).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: '全书蓝图' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: '全书大纲' })).toBeNull();
   });
-  it('turns a manuscript-side action into a composer prefill instead of sending it', async () => {
+  function manuscriptTask(id: string, chapter: string) {
+    return {
+      id, project_id: 'alpha', title: '已有对话', chapter_id: chapter, agent_id: 'story', context: {},
+      authorization_mode: 'ask' as const, archived: false, created_at: '', updated_at: '',
+    };
+  }
+
+  function renderManuscriptTask(selected: string | null) {
     useDocumentsStore.getState().openDocument({
       documentId: 'd1',
       path: '章节/1.md',
@@ -1640,16 +1901,110 @@ describe('B06：蓝图入口与工作位置提示', () => {
       fingerprint: 'f1',
     });
     useLayoutStore.getState().openDock();
-    renderShell();
+    function Shell() {
+      const [current, select] = useState(selected);
+      const sessions = useAgentStore(state => state.sessions);
+      return <ProjectShell config={config} projectId="alpha" selectedTaskId={current}
+        tasks={sessions.map(row => ({ id: row.id, title: row.title, updatedAtLabel: '刚刚' }))}
+        searchValue="" onSearchChange={vi.fn()} onSelectTask={select} onNewTask={vi.fn()} />;
+    }
+    return render(<Shell />);
+  }
+
+  it('讨论本章会新建绑定本章的任务，保留首页文字，只预填不发送', async () => {
+    vi.mocked(createSession).mockResolvedValueOnce({ kind: 'ok', session: manuscriptTask('new-chat', 'ch-1') });
+    useAgentStore.setState({ projectId: 'alpha', status: 'ready', homeDrafts: { alpha: '另一件事' } });
+    renderManuscriptTask(null);
 
     fireEvent.click(await screen.findByRole('button', { name: '讨论本章' }));
 
-    const box = (await screen.findByRole('textbox', { name: '创作要求' })) as HTMLTextAreaElement;
+    await waitFor(() => expect(createSession).toHaveBeenCalledWith('alpha', expect.objectContaining({ chapterId: 'ch-1' })));
+    expect((await screen.findByRole('status', { name: '成果目标' })).textContent).toContain('第一章');
+    const box = screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement;
     expect(box.value).toContain('讨论《第一章》');
-    expect(box.value).toContain('章 ch-1');
+    expect(box.value).not.toContain('ch-1');
+    expect(useAgentStore.getState().drafts['new-chat']).toBe(box.value);
+    expect(useAgentStore.getState().homeDrafts.alpha).toBe('另一件事');
     expect(useAgentStore.getState().composerRequest).toBeNull();
     // 预填不是发送：待发快照还是空的，作者自己决定按不按发送。
     expect(useAgentStore.getState().pending).toEqual({});
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+  it('首页从点子起步保留原句，自动带到全书任务，能回到起点', async () => {
+    vi.mocked(createSession).mockResolvedValueOnce({ kind: 'ok', session: { ...manuscriptTask('book', ''), chapter_id: null } });
+    useAgentStore.setState({ projectId: 'alpha', status: 'ready', homeDrafts: { alpha: '船底有半枚印信' } });
+    renderManuscriptTask(null);
+    fireEvent.click(await screen.findByRole('button', { name: '从这个点子开始' }));
+    expect((screen.getByLabelText('灵感原句') as HTMLTextAreaElement).value).toBe('船底有半枚印信');
+    fireEvent.click(screen.getByRole('button', { name: '带到起步对话' }));
+    await waitFor(() => expect(useAgentStore.getState().drafts.book).toContain('「船底有半枚印信」'));
+    expect(useAgentStore.getState().drafts.book).toContain('带我逐步梳理全书蓝图');
+    expect(useAgentStore.getState().homeDrafts.alpha).toBe('船底有半枚印信');
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: '返回首页' })).toBeTruthy();
+  });
+
+  it('文稿审阅切到已有本章任务，旧任务草稿与剧情图引用保留，确认后只读发送本章', async () => {
+    useAgentStore.setState({ projectId: 'alpha', status: 'ready',
+      sessions: [manuscriptTask('s1', 'ch-2'), manuscriptTask('target', 'ch-1')],
+      drafts: { s1: '第二章没写完', target: '第一章我的打算' } });
+    const prior = { projectId: 'alpha', sessionId: 's1', chapterId: 'ch-2', chapterTitle: '第二章' };
+    usePlotNavigation.getState().attach(prior);
+    try {
+      renderManuscriptTask('s1');
+      fireEvent.click(await screen.findByRole('button', { name: /审阅已保存正文/ }));
+      await screen.findByRole('region', { name: '保留已有创作要求' });
+      expect(useAgentStore.getState().drafts).toEqual({ s1: '第二章没写完', target: '第一章我的打算' });
+      expect(createSession).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: '保留原内容' }));
+      expect(useAgentStore.getState().drafts.target).toBe('第一章我的打算');
+      fireEvent.click(screen.getByRole('button', { name: /审阅已保存正文/ }));
+      fireEvent.click(await screen.findByRole('button', { name: '替换输入内容' }));
+      expect(screen.getByRole('status', { name: '成果目标' }).textContent).toContain('第一章');
+      const text = useAgentStore.getState().drafts.target;
+      expect(text).toContain('《第一章》');
+      expect(text).toContain('rev-ch-1');
+      expect(text).not.toContain('章 ch-1');
+      fireEvent.click(screen.getByRole('button', { name: '发送' }));
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledWith('alpha', expect.objectContaining({
+        sessionId: 'target', targetSelection: { kind: 'chapter', id: 'ch-1' }, context: expect.objectContaining({
+          chapter_id: 'ch-1', work_scope: 'chapter', target_selection: { kind: 'chapter', id: 'ch-1' }, write_policy: 'no_write',
+        }),
+      })));
+      expect(usePlotNavigation.getState().attachment).toBe(prior);
+      expect(useAgentStore.getState().drafts.s1).toBe('第二章没写完');
+    } finally {
+      usePlotNavigation.getState().attach(null);
+    }
+  });
+
+  it('讨论本章绕过已有蓝图引用的任务，建任务失败时仍保留原稿和来源', async () => {
+    useAgentStore.setState({ projectId: 'alpha', status: 'ready', sessions: [manuscriptTask('s1', 'ch-1')], drafts: { s1: '原要求' } });
+    const source = { kind: 'blueprint_draft', chapter_id: 'ch-2', blueprint_revision_id: 'r2' };
+    useAgentStore.getState().setAuthorWorkflowSource(source, 'alpha', 's1');
+    vi.mocked(createSession).mockResolvedValueOnce({ kind: 'failed', detail: '创建失败' });
+    renderManuscriptTask('s1');
+    fireEvent.click(await screen.findByRole('button', { name: '讨论本章' }));
+    expect(await screen.findByText(/未能打开《第一章》的任务/)).toBeTruthy();
+    expect(useAgentStore.getState().drafts).toEqual({ s1: '原要求' });
+    expect(Object.values(useAgentStore.getState().authorWorkflowSources)).toContainEqual(source);
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('作者已离开时，迟到的本章任务不能拉回对话或预填正文', async () => {
+    const creating = deferred<Awaited<ReturnType<typeof createSession>>>();
+    vi.mocked(createSession).mockReturnValueOnce(creating.promise);
+    useAgentStore.setState({ projectId: 'alpha', status: 'ready', homeDrafts: { alpha: '保留首页' } });
+    renderManuscriptTask(null);
+    fireEvent.click(await screen.findByRole('button', { name: '讨论本章' }));
+    expect(createSession).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '交付' }));
+    await act(async () => creating.resolve({ kind: 'ok', session: manuscriptTask('late', 'ch-1') }));
+    expect(await screen.findByTestId('delivery-workspace-content')).toBeTruthy();
+    expect(useAgentStore.getState().homeDrafts.alpha).toBe('保留首页');
+    expect(useAgentStore.getState().drafts.late).toBeUndefined();
+    expect(useAgentStore.getState().composerRequest).toBeNull();
   });
 });
 
@@ -1668,8 +2023,8 @@ describe('B06 步骤 3：设置藏起来但实例留着，脏设置切项目要�
     expect(pane.hasAttribute('hidden')).toBe(true);
     // inert：藏起来的面板不许再吃 Tab 与快捷键。
     expect(pane.hasAttribute('inert')).toBe(true);
-    // 与此同时真正被选中的那个工作面要露出来。
-    expect(screen.getByTestId('story-workspace-content')).toBeTruthy();
+    // 首次加载的工作面按需挂载，独立运行该用例时也应等它就绪。
+    expect(await screen.findByTestId('story-workspace-content')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
     expect(pane.hasAttribute('hidden')).toBe(false);
@@ -1798,6 +2153,28 @@ describe('ProjectShell · 标签页标题', () => {
 
 
 describe('ProjectShell unified group chat tabs', () => {
+  it('never loads or stores the previously selected group tab in the next project', async () => {
+    const room = {
+      project_id: 'alpha', group_id: 'old-room', room_mode: 'group_chat',
+      title: '甲项目讨论', cast: [], updated_at: 1_795_000_000, status: 'active',
+    };
+    vi.mocked(fetchSimulationRooms).mockResolvedValueOnce({
+      kind: 'ok', value: { project_id: 'alpha', rooms: [room] },
+    } as never);
+    const props = {
+      config, tasks: [], selectedTaskId: null, searchValue: '',
+      onSearchChange: vi.fn(), onSelectTask: vi.fn(), onNewTask: vi.fn(),
+    };
+    const view = render(<ProjectShell {...props} projectId="alpha" />);
+    fireEvent.click(await screen.findByRole('button', { name: /甲项目讨论/ }));
+    await waitFor(() => expect(fetchSimulationRoom).toHaveBeenCalledWith('alpha', 'old-room'));
+    sessionStorage.setItem('storyide.openTabs.beta', JSON.stringify(['beta-task']));
+    view.rerender(<ProjectShell {...props} projectId="beta" />);
+    expect(fetchSimulationRoom).not.toHaveBeenCalledWith('beta', 'old-room');
+    expect(fetchSimulationEvents).not.toHaveBeenCalledWith('beta', 'old-room');
+    expect(sessionStorage.getItem('storyide.openTabs.beta')).toBe(JSON.stringify(['beta-task']));
+  });
+
   it('opens group rooms inside the existing task conversation alongside normal sessions and keeps group ids off Agent requests', async () => {
     const onSelectTask = vi.fn();
     const room = {
@@ -2140,6 +2517,144 @@ describe('ProjectShell right workspace control', () => {
 
 
 describe('ProjectShell inspector and document dock exclusivity', () => {
+  const draftTarget = { projectId: 'alpha', sessionId: 's1', turnId: 't', artifactId: 'a1' };
+  const task = { id: 's1', title: '起草第一章', updatedAtLabel: '刚刚' };
+  const childTarget = { projectId: 'alpha', sessionId: 's1', turnId: 't', childRunId: 'child' };
+
+  it('正文对照和协作助手共用右栏，切换标签保留修订，关闭后逐层返回', async () => {
+    renderShell({ tasks: [task], selectedTaskId: task.id });
+    act(() => useDraftReviewStore.getState().openDraft(draftTarget));
+    const tabs = within(await screen.findByRole('tablist', { name: '已打开文档' }, { timeout: 5000 }));
+    const review = tabs.getByRole('tab', { name: '正文对照' });
+    expect(review.getAttribute('aria-selected')).toBe('true');
+    expect(screen.queryByRole('button', { name: '在中栏全屏打开正文对照' })).toBeNull();
+    const revision = within(screen.getByTestId('docked-draft')).getByRole('textbox');
+    fireEvent.change(revision, { target: { value: '门外有雪。' } });
+    act(() => useChildInspectorStore.getState().openChild(childTarget));
+    const child = tabs.getByRole('tab', { name: '协作助手' });
+    expect(child.getAttribute('aria-selected')).toBe('true');
+    expect(screen.queryByRole('textbox', { name: '正文修订' })).toBeNull();
+    expect(useDraftReviewStore.getState().active).toBe(false);
+    fireEvent.click(review);
+    expect(screen.getByDisplayValue('门外有雪。')).toBe(revision);
+    expect(useChildInspectorStore.getState().active).toBe(false);
+    fireEvent.click(tabs.getByRole('button', { name: '关闭正文对照' }));
+    expect(screen.queryByTestId('docked-draft')).toBeNull();
+    expect(child.getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(tabs.getByRole('button', { name: '关闭协作助手' }));
+    expect(useLayoutStore.getState().dockOpen).toBe(false);
+  });
+
+  it('关闭后台协作助手不打断正文对照，收起对照后恢复已打开的文稿', async () => {
+    useLayoutStore.getState().openDock();
+    renderShell({ tasks: [task], selectedTaskId: task.id });
+    const tabs = within(await screen.findByRole('tablist', { name: '已打开文档' }, { timeout: 5000 }));
+    act(() => useChildInspectorStore.getState().openChild(childTarget));
+    act(() => useDraftReviewStore.getState().openDraft(draftTarget));
+    fireEvent.click(tabs.getByRole('button', { name: '关闭协作助手' }));
+    expect(tabs.getByRole('tab', { name: '正文对照' }).getAttribute('aria-selected')).toBe('true');
+    act(() => useDraftReviewStore.getState().closeDraft());
+    expect(tabs.getByRole('tab', { name: '文稿' }).getAttribute('aria-selected')).toBe('true');
+    expect(useLayoutStore.getState().dockOpen).toBe(true);
+  });
+
+  it('窄屏正文对照可切回对话再继续修改，关闭后回到对话', async () => {
+    renderShell({ tasks: [task], selectedTaskId: task.id });
+    act(() => {
+      useDraftReviewStore.getState().openDraft(draftTarget);
+      useLayoutStore.getState().setViewport(390, 844);
+    });
+    const nav = within(screen.getByRole('navigation', { name: '工作面切换' }));
+    const review = nav.getByRole('tab', { name: '正文对照' });
+    expect(review.getAttribute('aria-selected')).toBe('true');
+    expect(screen.queryByRole('region', { name: '当前任务对话' })).toBeNull();
+    fireEvent.change(await screen.findByRole('textbox', { name: '正文修订' }), { target: { value: '夜雪' } });
+    fireEvent.click(nav.getByRole('tab', { name: '对话' }));
+    expect(useDraftReviewStore.getState().active).toBe(false);
+    expect(screen.getByRole('region', { name: '当前任务对话' })).toBeTruthy();
+    fireEvent.click(review);
+    expect(screen.getByDisplayValue('夜雪')).toBeTruthy();
+    expect(useDraftReviewStore.getState().active).toBe(true);
+    act(() => useDraftReviewStore.getState().closeDraft());
+    expect(screen.getByRole('region', { name: '当前任务对话' })).toBeTruthy();
+  });
+
+  it('正文对照只接收当前项目会话的请求，切换会话后清理选择', () => {
+    const props = {
+      config, projectId: 'alpha', tasks: [task, { ...task, id: 's2' }], selectedTaskId: task.id,
+      searchValue: '', onSearchChange: vi.fn(), onSelectTask: vi.fn(), onNewTask: vi.fn(),
+    };
+    const shell = renderShell(props);
+    act(() => useDraftReviewStore.getState().openDraft({ ...draftTarget, projectId: 'beta' }));
+    act(() => useDraftReviewStore.getState().openDraft({ ...draftTarget, sessionId: 's2' }));
+    expect(useLayoutStore.getState().dockOpen).toBe(false);
+    act(() => useDraftReviewStore.getState().openDraft(draftTarget));
+    expect(screen.getByTestId('docked-draft')).toBeTruthy();
+    shell.rerender(<ProjectShell {...props} selectedTaskId="s2" />);
+    expect(screen.queryByTestId('docked-draft')).toBeNull();
+    expect(useDraftReviewStore.getState().selected).toBeNull();
+  });
+
+  it('点击调用时若窗口刚变窄，布局更新后仍直接进入协作助手', () => {
+    renderShell({ tasks: [{ id: 's1', title: '检查线索', updatedAtLabel: '刚刚' }], selectedTaskId: 's1' });
+    act(() => {
+      useChildInspectorStore.getState().openChild({
+        projectId: 'alpha', sessionId: 's1', turnId: 't', childRunId: 'child',
+      });
+      useLayoutStore.getState().setViewport(390, 844);
+    });
+    const nav = within(screen.getByRole('navigation', { name: '工作面切换' }));
+    expect(nav.getByRole('tab', { name: '协作助手' }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(nav.getByRole('tab', { name: '对话' }));
+    expect(screen.getByRole('region', { name: '当前任务对话' })).toBeTruthy();
+    expect(useChildInspectorStore.getState().active).toBe(false);
+  });
+
+  it('子代理在窄屏使用可用宽度，收起后回到原对话', async () => {
+    useLayoutStore.getState().setDockWidth(700);
+    useLayoutStore.getState().setViewport(390, 800);
+    renderShell({ tasks: [{ id: 's1', title: '核对时间', updatedAtLabel: '刚刚' }], selectedTaskId: 's1' });
+    act(() => useChildInspectorStore.getState().openChild({
+      projectId: 'alpha', sessionId: 's1', turnId: 't', childRunId: 'child',
+    }));
+    const header = await screen.findByRole('region', { name: '文稿工作区' }, { timeout: 5000 });
+    expect(header.parentElement?.style.width).toBe('100%');
+    expect(screen.queryByRole('region', { name: '当前任务对话' })).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByRole('region', { name: '当前任务对话' })).toBeTruthy();
+  });
+
+  it('子代理与未保存文稿共用右栏，切换标签和放大后保留两份草稿', async () => {
+    useDocumentsStore.getState().openDocument({
+      documentId: 'd1', path: '章节/第一章.md', content: '原文', fingerprint: 'f1',
+    });
+    useLayoutStore.getState().openDock();
+    renderShell({ tasks: [{ id: 's1', title: '续写第八章', updatedAtLabel: '刚刚' }], selectedTaskId: 's1' });
+    await screen.findByLabelText('文档正文', {}, { timeout: 5000 });
+    const editor = mountedEditor();
+    editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: '未保存的正文' } });
+    act(() => useChildInspectorStore.getState().openChild(
+      { projectId: 'alpha', sessionId: 's1', turnId: 't', childRunId: 'child' },
+      [{ child_run_id: 'child', profile: 'readonly-analysis', status: 'succeeded', instruction: '核对日期',
+        tools: [], material_refs: [], budget_unit: 'model_requests', budget_reserved: 0, budget_used: 1 }],
+    ));
+    const tabs = within(await screen.findByRole('tablist', { name: '已打开文档' }));
+    expect(tabs.getByRole('tab', { name: '文稿' })).toBeTruthy();
+    const child = tabs.getByRole('tab', { name: '协作助手' });
+    expect(child.getAttribute('aria-selected')).toBe('true');
+    expect(screen.queryByTestId('agent-inspector-rail')).toBeNull();
+    fireEvent.change(await screen.findByRole('textbox', { name: '追问协作助手' }), { target: { value: '日期有误吗' } });
+    fireEvent.click(tabs.getByRole('tab', { name: /第一章/ }));
+    expect(mountedEditor().state.doc.toString()).toBe('未保存的正文');
+    fireEvent.click(child);
+    fireEvent.click(screen.getByRole('button', { name: '放大' }));
+    expect(await screen.findByDisplayValue('日期有误吗')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '返回任务' }));
+    fireEvent.click(tabs.getByRole('button', { name: '关闭协作助手' }));
+    expect(screen.queryByTestId('child-run-inspector')).toBeNull();
+    expect(mountedEditor().state.doc.toString()).toBe('未保存的正文');
+  });
+
   it('keeps inspectors only in More, swaps the real dock instead of stacking right columns, and preserves inspector draft when leaving', async () => {
     renderShell({ tasks: [], selectedTaskId: null });
     fireEvent.click(screen.getByRole('button', { name: '更多' }));
@@ -2178,10 +2693,46 @@ describe('ProjectShell inspector and document dock exclusivity', () => {
 });
 
 describe('ProjectShell notification inbox', () => {
+  it('shows an empty inbox after dismissing the last item while the opening refresh is pending', async () => {
+    const list = {
+      kind: 'ok' as const, unreadCount: 1, nextCursor: null, hasMore: false,
+      notifications: [{
+        id: 'ntf-dismiss', project_id: 'alpha', kind: 'proposal_pending', title: '待审提案',
+        body: '', tone: 'info' as const, target: { section: 'version', tab: 'proposals' },
+        created_at: new Date().toISOString(), read_at: null, read: false,
+      }],
+    };
+    const pending = deferred<typeof list>();
+    vi.mocked(fetchNotifications).mockResolvedValueOnce(list).mockReturnValueOnce(pending.promise);
+    renderShell();
+    fireEvent.click(await screen.findByRole('button', { name: '通知：1 条未读' }));
+    const inbox = within(screen.getByRole('dialog', { name: '通知' }));
+    fireEvent.click(inbox.getByRole('button', { name: '全部标为已读' }));
+    fireEvent.click(inbox.getByRole('button', { name: /移除通知/ }));
+    await act(async () => { pending.resolve(list); });
+    expect(inbox.queryByText('待审提案')).toBeNull();
+    expect(inbox.queryByRole('status', { name: '正在读取通知' })).toBeNull();
+    expect(inbox.getByText('还没有通知')).toBeTruthy();
+  });
+
+  it('finishes a visible inbox refresh when a newer background read supersedes it', async () => {
+    const empty = { kind: 'ok' as const, notifications: [], unreadCount: 0, nextCursor: null, hasMore: false };
+    const pending = deferred<typeof empty>();
+    vi.mocked(fetchNotifications).mockResolvedValueOnce(empty).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(empty);
+    renderShell();
+    fireEvent.click(await screen.findByRole('button', { name: '通知' }));
+    const inbox = within(screen.getByRole('dialog', { name: '通知' }));
+    expect(inbox.getByRole('status', { name: '正在读取通知' })).toBeTruthy();
+    await act(async () => { fireEvent(window, new Event('focus')); });
+    expect(inbox.queryByRole('status', { name: '正在读取通知' })).toBeNull();
+    expect(inbox.getByText('还没有通知')).toBeTruthy();
+    await act(async () => { pending.resolve(empty); });
+  });
+
   it('opens the real inbox from the bell, marks a notification read, and routes proposal notifications', async () => {
     const notification = {
       id: 'ntf-1', project_id: 'alpha', kind: 'proposal_pending',
-      title: '正典提案等待审阅', body: '有一份「fact」提案等待你确认。', tone: 'info' as const,
+      title: '设定提案等待审阅', body: '查看「故事事实」提案，再决定是否采用。', tone: 'info' as const,
       target: { section: 'version', tab: 'proposals', proposalId: 'proposal-1' },
       created_at: new Date().toISOString(), read_at: null, read: false,
     };
@@ -2192,8 +2743,8 @@ describe('ProjectShell notification inbox', () => {
     const bell = await screen.findByRole('button', { name: '通知：1 条未读' });
     fireEvent.click(bell);
     const dialog = await screen.findByRole('dialog', { name: '通知' });
-    expect(within(dialog).getByText('正典提案等待审阅')).toBeTruthy();
-    fireEvent.click(within(dialog).getByText('正典提案等待审阅').closest('button')!);
+    expect(within(dialog).getByText('设定提案等待审阅')).toBeTruthy();
+    fireEvent.click(within(dialog).getByText('设定提案等待审阅').closest('button')!);
     await waitFor(() => expect(markNotificationRead).toHaveBeenCalledWith('alpha', 'ntf-1'));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '通知' })).toBeNull());
     await waitFor(() => expect(screen.getByTestId('version-pane')).toBeTruthy());

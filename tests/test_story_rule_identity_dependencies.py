@@ -6,7 +6,7 @@
 
 from backend.story_knowledge import sync_story_rule_documents
 
-from story_identity_fixtures import ids_by_name, identity_vault, people_doc, write_doc  # noqa: F401
+from story_identity_fixtures import ids_by_name, identity_vault as identity_vault, write_doc
 
 
 def relations_doc(*pairs: tuple[str, str], facts: tuple[tuple[str, str, str], ...] = ()) -> str:
@@ -57,6 +57,29 @@ def test_reordering_relations_keeps_their_ids_and_endpoints(identity_vault):
     assert people["甲"] != people["乙"]
 
 
+def test_reordering_and_reversing_symmetric_relations_keeps_their_ids(identity_vault):
+    store, notes, write_people = identity_vault
+    write_people(["甲", "乙", "丙"])
+    write_doc(notes, "关系.md", relations_doc(("甲", "乙"), ("乙", "丙")))
+    sync_story_rule_documents(notes, store)
+    before = {
+        frozenset((row["source_entity_id"], row["target_entity_id"])): row["id"]
+        for row in store.list_relationships()
+    }
+    assert len(before) == 2
+
+    write_doc(notes, "关系.md", relations_doc(("丙", "乙"), ("乙", "甲")))
+    result = sync_story_rule_documents(notes, store)
+
+    assert result["needs_decision"] == []
+    assert result["errors"] == []
+    assert result["tombstoned"]["relationships"] == 0
+    assert {
+        frozenset((row["source_entity_id"], row["target_entity_id"])): row["id"]
+        for row in store.list_relationships()
+    } == before
+
+
 def test_renaming_an_entity_and_its_references_keeps_the_relation_and_fact_ids(identity_vault):
     store, notes, write_people = identity_vault
     write_people(["甲", "乙"])
@@ -102,6 +125,40 @@ def test_a_text_object_fact_is_a_different_identity_from_an_entity_object_fact(i
     assert keys == {("来自", None, "雾港"), ("认识", ids_by_name(store)["乙"], None) or True}
     assert any(row["object_value"] == "雾港" and row["object_entity_id"] is None for row in facts)
     assert any(row["object_entity_id"] == ids_by_name(store)["乙"] for row in facts)
+
+
+def test_removing_linked_records_and_their_member_together_preserves_all_tombstones(identity_vault):
+    from backend.story_knowledge import sync_story_record
+
+    store, notes, write_people = identity_vault
+    person = store.create_entity(kind="character", name="甲")
+    other = store.create_entity(kind="character", name="乙")
+    thread = store.create_thread(title="守塔人", entity_ids=[person["id"]])
+    relationship = store.create_relationship(
+        source_entity_id=person["id"], target_entity_id=other["id"], relation_type="friend",
+    )
+    fact = store.create_fact(subject_entity_id=person["id"], predicate="喜欢", object_value="灯塔")
+    for kind, row in (("entity", person), ("thread", thread), ("relationship", relationship), ("fact", fact)):
+        sync_story_record(notes, store, kind, row)
+    originals = {
+        name: (notes / name).read_text(encoding="utf-8") for name in ("人物.md", "故事线.md", "关系.md")
+    }
+    write_people([])
+    write_doc(notes, "故事线.md", threads_doc())
+    write_doc(notes, "关系.md", "# 关系与事实\n\n## 关系\n\n## 事实\n")
+    result = sync_story_rule_documents(notes, store)
+
+    assert result["errors"] == []
+    assert result["tombstoned"] == {"entities": 1, "threads": 1, "relationships": 1, "facts": 1}
+    assert store.list_threads() == []
+    for name, content in originals.items():
+        write_doc(notes, name, content)
+    revived = sync_story_rule_documents(notes, store)
+    assert revived["errors"] == []
+    assert revived["needs_decision"] == []
+    assert store.get_thread(thread["id"])["entity_ids"] == [person["id"]]
+    assert store.get_relationship(relationship["id"])["source_entity_id"] == person["id"]
+    assert store.get_fact(fact["id"])["subject_entity_id"] == person["id"]
 
 
 def test_reordering_threads_keeps_their_ids(identity_vault):

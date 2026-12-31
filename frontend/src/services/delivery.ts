@@ -8,8 +8,9 @@
  * never claims one exists until the row comes back.
  */
 
-export type Failure = { kind: 'failed'; detail: string };
-export type Unauthorized = { kind: 'unauthorized' };
+import { isTransportFailure as isTransport, sendJson as send, type Failure, type Unauthorized } from './httpClient';
+
+export type { Failure, Unauthorized };
 export type Refused = { kind: 'refused'; message: string };
 export type NotFound = { kind: 'not-found' };
 
@@ -17,6 +18,14 @@ export interface DeliveryIssue {
   code: string;
   count?: number;
   chapter_id?: string;
+  chapter_ids?: string[];
+  chapter_title?: string;
+  audit_id?: string;
+  finding_id?: string;
+  run_id?: string;
+  candidate_id?: string;
+  scope?: 'book' | 'chapter' | 'unknown';
+  outside_selection?: boolean;
   note_path?: string;
   status?: string;
   message?: string;
@@ -94,34 +103,6 @@ const BASE = '/api/story/deliveries';
  */
 const WORD_COUNT_BASE = '/api/story/word-count';
 
-async function send(method: string, url: string, body?: unknown): Promise<
-  { response: Response; payload: unknown } | Failure | Unauthorized
-> {
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      method,
-      credentials: 'same-origin',
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch (error) {
-    if ((error as Error)?.name === 'AbortError') throw error;
-    return { kind: 'failed', detail: 'network' };
-  }
-  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
-  const payload: unknown = await response.json().catch(() => null);
-  return { response, payload };
-}
-
-function isTransport(value: unknown): value is Failure | Unauthorized {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    ((value as Failure).kind === 'failed' || (value as Unauthorized).kind === 'unauthorized')
-  );
-}
-
 function reason(payload: unknown): string {
   const detail = (payload as { detail?: unknown } | null)?.detail;
   if (typeof detail === 'string') return detail;
@@ -134,6 +115,26 @@ const projectParam = (projectId: string, extra = '') =>
 
 function recordOf(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+export async function fetchDeliveryAudit(projectId: string, auditId: string, findingId: string) {
+  const response = await send('GET', '/api/story/audits/' + encodeURIComponent(auditId) + '?' + projectParam(projectId));
+  const body = !isTransport(response) && response.response.ok ? recordOf(response.payload) : null;
+  if (!body || body.project_id !== projectId || body.id !== auditId || !Array.isArray(body.findings)) {
+    return { kind: 'failed' } as const;
+  }
+  const findings = body.findings.flatMap(item => {
+    const row = recordOf(item);
+    if (!row || typeof row.id !== 'string' || typeof row.message !== 'string') return [];
+    const source = recordOf(row.source);
+    return [{ id: row.id, message: row.message, suggestion: typeof source?.suggestion === 'string' ? source.suggestion : '' }];
+  });
+  if (!findings.some(item => item.id === findingId)) return { kind: 'failed' } as const;
+  const manual = recordOf(recordOf(body.report)?.manual_report);
+  return {
+    kind: 'ok' as const, findings, fresh: recordOf(body.freshness)?.state === 'fresh',
+    summary: typeof manual?.summary === 'string' ? manual.summary : '',
+  };
 }
 
 const CHINESE_DIGITS: Record<string, number> = {

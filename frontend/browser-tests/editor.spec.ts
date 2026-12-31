@@ -332,22 +332,40 @@ test('十万字文档：打开、输入与滚动实测', async ({ page, request 
   expect(previewMs).toBeLessThanOrEqual(3_000);
 });
 
+// Only the editor is offline for writes. The separate API client can still
+// commit a competing version after the local recovery record is durable.
+async function refuseEditorWrites(page: import('@playwright/test').Page) {
+  await page.route(/\/api\/documents\/[^/]+\/content\?/, (route) =>
+    route.request().method() === 'PUT' ? route.abort() : route.continue());
+}
+
+async function waitForLocalDraft(page: import('@playwright/test').Page, name: string, text: string) {
+  // Poll the resolved IndexedDB result. waitForFunction treats a pending Promise as truthy.
+  await expect.poll(() => page.evaluate(({ projectId, path, text }) => new Promise<boolean>((resolve, reject) => {
+    const open = indexedDB.open('storyide-recovery');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const read = db.transaction('drafts').objectStore('drafts').index('by-project').getAll(projectId);
+      read.onerror = () => reject(read.error);
+      read.onsuccess = () => resolve(read.result.some((row) =>
+        row.kind === 'document' && row.path === path && row.draft.includes(text)));
+      db.close();
+    };
+  }), { projectId: project, path: `${name}.md`, text }), {
+    message: `本机草稿尚未写入 IndexedDB · ${name}`,
+  }).toBe(true);
+}
+
 test('刷新后本机草稿回来，服务端文件没有被偷偷写入', async ({ page, request }) => {
-  // T12 added autosave, so "unsaved" now needs a real failure behind it: every write
-  // attempt is refused. That also pins the property the task claims — the draft lives
-  // on because it was never written, not because a timer happened not to have fired.
-  await page.route(/\/api\/documents\/[^/]+\/content\?/, async (route) => {
-    if (route.request().method() === 'PUT') await route.abort();
-    await route.continue();
-  });
-  const { name, editor } = await seedAndOpen(page, request, '服务器版本\n', '刷新');
+  await refuseEditorWrites(page);
+  const { name, editor } = await seedAndOpen(page, request, '已保存版本\n', '刷新');
   await editor.click();
   await page.keyboard.press(chord('ArrowDown'));
   await page.keyboard.type('未保存的一段');
 
   await expect(page.getByRole('status').filter({ hasText: '未保存' })).toBeVisible();
-  // The recovery write is debounced; wait past it before reloading.
-  await page.waitForTimeout(900);
+  await waitForLocalDraft(page, name, '未保存的一段');
 
   await page.reload();
   await openWorkspace(page);
@@ -355,14 +373,16 @@ test('刷新后本机草稿回来，服务端文件没有被偷偷写入', async
   await expect(page.getByRole('textbox', { name: '文档正文' })).toHaveText(/未保存的一段/);
   await expect(page.getByRole("status").filter({ hasText: "未保存" })).toBeVisible();
 
-  expect(await serverContent(request, name)).toBe('服务器版本\n');
+  expect(await serverContent(request, name)).toBe('已保存版本\n');
 });
 
 test('服务端已有新版本时，本机草稿先问一句再决定', async ({ page, request }) => {
+  await refuseEditorWrites(page);
   const { name, editor } = await seedAndOpen(page, request, '原始内容\n', '冲突');
   await editor.click();
   await page.keyboard.type('本机草稿');
-  await page.waitForTimeout(900);
+  await waitForLocalDraft(page, name, '本机草稿');
+  expect(await serverContent(request, name)).toBe('原始内容\n');
 
   // Someone else (another tab, an Agent, another machine) writes the file.
   const listing = await (await request.get(`/api/documents?project_id=${project}`)).json();

@@ -35,7 +35,7 @@ describe('WebSearchSettingsPanel HeroUI fields', () => {
     const descriptionId = field.getAttribute('aria-describedby');
 
     expect(descriptionId).toBeTruthy();
-    expect(document.getElementById(descriptionId ?? '')?.textContent).toContain('远程实例需使用 HTTPS');
+    expect(document.getElementById(descriptionId ?? '')?.textContent).toContain('远程服务需使用 HTTPS');
   });
 
   it('keeps saved API keys write-only and associates their status text', async () => {
@@ -51,7 +51,7 @@ describe('WebSearchSettingsPanel HeroUI fields', () => {
     const descriptionId = field.getAttribute('aria-describedby');
     expect(descriptionId).toBeTruthy();
     expect(document.getElementById(descriptionId ?? '')?.textContent)
-      .toContain('已加密保存在本机，不会回显');
+      .toContain('密钥已加密保存在本机，不再显示');
   });
 
   it('shows priority status strip when auto-select is active and highlights the active hit', async () => {
@@ -76,8 +76,8 @@ describe('WebSearchSettingsPanel HeroUI fields', () => {
     expect(strip.textContent).toContain('SearXNG');
     expect(strip.textContent).toContain('DuckDuckGo');
     expect(strip.textContent).toContain('本机已存');
-    expect(strip.textContent).toContain('环境变量');
-    expect(strip.textContent).toContain('当前实际命中');
+    expect(strip.textContent).toContain('系统设置');
+    expect(strip.textContent).toContain('当前使用');
   });
 
   it('reports dirty state and clears drafts on discardToken increment', async () => {

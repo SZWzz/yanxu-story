@@ -57,7 +57,7 @@ function sameProjectPath(source: string, chapterPath: string): boolean {
 function failureText(result: { kind: string; detail?: string; message?: string }): string {
   if (result.kind === 'unauthorized') return '登录状态已失效，未跳转。';
   if (result.kind === 'not-found') return '来源章节已不存在，未跳转。';
-  if (result.kind === 'refused') return `${result.message ?? '服务端拒绝读取来源'}，未跳转。`;
+  if (result.kind === 'refused') return `${result.message ?? '无法查看这条来源'}，未跳转。`;
   if (result.kind === 'failed') return `${result.detail ?? '来源读取失败'}，未跳转。`;
   return '来源当前不可读取，未跳转。';
 }

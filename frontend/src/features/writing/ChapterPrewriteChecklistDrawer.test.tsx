@@ -71,13 +71,15 @@ describe('P2 创作流畅度组件', () => {
       />,
     );
 
-    const summary = screen.getByText(/本章写前速览/);
+    const summary = screen.getByText(/写前提醒（伏笔与人物视角）/);
     fireEvent.click(summary);
     const details = screen.getByTestId('chapter-prewrite-checklist') as HTMLDetailsElement;
     details.open = true;
     fireEvent(details, new Event('toggle'));
 
     expect(await screen.findByText(/银钥匙下落/)).toBeTruthy();
+    expect(screen.getByText(/需要留意的伏笔/)).toBeTruthy();
+    expect(screen.getByText(/同场人物各自知道什么/)).toBeTruthy();
     expect(screen.getByText(/失踪名单/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '前往伏笔与故事线' }));
     expect(onOpenStoryTarget).toHaveBeenCalledWith('threads');

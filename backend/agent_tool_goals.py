@@ -7,9 +7,9 @@ import concurrent.futures
 import uuid
 from typing import Any
 
-from yanxu_harness.goals import GoalRefused
+from yanxu_harness.goals import GoalRefused, GoalService
 
-from .agent_goals import goal_payload, goal_service_for_runtime, snapshot_payload
+from .agent_goals import goal_payload, goal_service_for_store, snapshot_payload
 from .agent_tool_contracts import AgentToolContext
 from .agent_tool_outcomes import ToolRejected
 from .agent_tool_schemas import CreateGoalArgs, GetGoalArgs, UpdateGoalArgs
@@ -24,30 +24,34 @@ def _request_id(context: AgentToolContext, action: str) -> str:
 
 
 async def create_goal(context: AgentToolContext, args: CreateGoalArgs) -> dict[str, Any]:
-    service = goal_service_for_runtime()
     try:
-        record = await service.create_goal(
-            namespace=context.project_id,
-            session_id=context.session_id,
-            objective=args.objective,
-            principal=_principal(context),
-            request_id=_request_id(context, "create"),
-            max_rounds=args.max_rounds,
-            origin="model",
-        )
+        with goal_service_for_store(getattr(context, "store", None)) as service:
+            record = await service.create_goal(
+                namespace=context.project_id,
+                session_id=context.session_id,
+                objective=args.objective,
+                principal=_principal(context),
+                request_id=_request_id(context, "create"),
+                max_rounds=args.max_rounds,
+                origin="model",
+            )
     except GoalRefused as exc:
         raise ToolRejected(f"goal_{exc.reason_code}: {exc}") from exc
     return {"goal": goal_payload(record)}
 
 
 async def get_goal(context: AgentToolContext, args: GetGoalArgs) -> dict[str, Any]:
-    service = goal_service_for_runtime()
-    snapshot = await service.read_goal(context.project_id, context.session_id)
+    with goal_service_for_store(getattr(context, "store", None)) as service:
+        snapshot = await service.read_goal(context.project_id, context.session_id)
     return {"goal": snapshot_payload(snapshot)}
 
 
 async def update_goal(context: AgentToolContext, args: UpdateGoalArgs) -> dict[str, Any]:
-    service = goal_service_for_runtime()
+    with goal_service_for_store(getattr(context, "store", None)) as service:
+        return await _update_goal(service, context, args)
+
+
+async def _update_goal(service: GoalService, context: AgentToolContext, args: UpdateGoalArgs) -> dict[str, Any]:
     live = await service.read_live_goal(context.project_id, context.session_id)
     if live is None:
         raise ToolRejected("goal_not_found: no live goal for this session")
@@ -103,9 +107,8 @@ def preview_create_goal(ctx: AgentToolContext, args: CreateGoalArgs) -> dict[str
     }
 
 
-def _read_live_goal_sync(project_id: str, session_id: str) -> Any | None:
+def _read_live_goal_sync(service: GoalService, project_id: str, session_id: str) -> Any | None:
     """Read the live goal synchronously for tool preview CAS baselining."""
-    service = goal_service_for_runtime()
     coro = service.read_live_goal(project_id, session_id)
     try:
         asyncio.get_running_loop()
@@ -122,7 +125,8 @@ def preview_update_goal(ctx: AgentToolContext, args: UpdateGoalArgs) -> dict[str
     if requested_version is not None:
         frozen_version = int(requested_version)
     else:
-        live = _read_live_goal_sync(ctx.project_id, ctx.session_id)
+        with goal_service_for_store(getattr(ctx, "store", None)) as service:
+            live = _read_live_goal_sync(service, ctx.project_id, ctx.session_id)
         frozen_version = int(live.control_version) if live is not None else 0
     baseline: dict[str, Any] = {
         "target_id": f"agent.goal:{ctx.project_id}:{ctx.session_id}",

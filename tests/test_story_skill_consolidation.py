@@ -13,9 +13,13 @@ from backend.agent_skills import SkillRuntime
 
 REPO = Path(__file__).resolve().parents[1]
 EXPECTED = {
+    "expert-structure", "expert-character", "expert-plot", "expert-continuity",
+    "expert-suspense", "expert-style", "expert-reader", "expert-world",
+    "expert-deai", "expert-style-consistency",
     "story",
     "story-brainstorm",
     "story-plan",
+    "story-plot",
     "story-write",
     "story-review",
     "story-analyze",
@@ -108,11 +112,129 @@ def test_story_plan_and_write_keep_the_blueprint_vs_draft_boundary() -> None:
     assert "anti-ai-patterns-zh.md" in write
     assert "write_chapter" in write
     assert "ask_story_direction" in write
+    assert "read_chapter({})" in write
+    assert "章节标题" in write and "chapter_id" in write
     # The former long+short structure/reference files follow the new stage boundary.
     assert runtime.view_skill("story-plan", "references/planning.md")["content"]
     assert runtime.view_skill("story-plan", "references/craft.md")["content"]
     assert runtime.view_skill("story-write", "references/chapter.md")["content"]
     assert "short" in write.lower() or "短篇" in write
+
+
+def test_story_plan_distinguishes_author_requests_from_exploratory_chat() -> None:
+    runtime = _runtime()
+    plan = next(skill for skill in runtime.list_skills()["skills"] if skill["name"] == "story-plan")
+    assert "待审提案" in plan["description"]
+    assert any("大纲" in cue for cue in plan["when_to_use"])
+    main = runtime.view_skill("story-plan")["content"]
+    assert "请生成全书大纲" in main and "帮我起草章节蓝图" in main
+    assert "绑定章节" in main and "未绑定" in main
+    assert "本章" in main and "先问" in main
+    guide = runtime.view_skill("story-plan", "references/planning.md")["content"]
+    for text in (main, guide):
+        assert all(cue in text for cue in ("讨论", "试写", "只在对话", "不暂存", "待审提案"))
+        assert all(cue in text for cue in ("全书大纲", "本章大纲", "`structure`", "`outline`", "保留其他字段"))
+        assert all(cue in text for cue in ("原句", "留白", "冲突", "钩子", "可选"))
+        assert "story-plot" in text and "story-write" in text
+
+
+def test_story_plan_never_treats_a_missing_chapter_as_authorization_to_create_one() -> None:
+    runtime = _runtime()
+    for path in (None, "references/planning.md", "references/storyide-tools.md"):
+        text = runtime.view_skill("story-plan", path)["content"]
+        assert "不自动建章" in text
+        assert "manage_chapter" in text and "明确要求建章" in text
+        assert "不存在时用 `manage_chapter` 创建" not in text
+        assert "不存在章节时先建" not in text
+
+
+def test_story_plan_outline_examples_keep_a_free_passage_in_the_live_blueprint_fields() -> None:
+    import re
+
+    from backend.story_blueprint_rules import assert_proposal_budget, normalize_content, parse_scope_key
+
+    guide = _runtime().view_skill("story-plan", "references/planning.md")["content"]
+    book, chapter = [json.loads(block) for block in re.findall(r"```json\n(.*?)\n```", guide, re.S)]
+    assert set(book) == {"kind", "structure"} and book["kind"] == "book"
+    assert all(mark in book["structure"] for mark in ("卷", "章", "场景", "\n\n"))
+    assert set(chapter) == {"kind", "outline"} and chapter["kind"] == "chapter"
+    assert chapter["outline"] and all(set(item) == {"id", "text"} for item in chapter["outline"])
+    for scope, content, field in (("book", book, "structure"), ("chapter:dinner", chapter, "outline")):
+        parsed = normalize_content(content, parse_scope_key(scope))
+        assert_proposal_budget(parsed)
+        assert parsed[field] == content[field]
+    assert "predecessor_handoff" in guide and "continuity_status" in guide
+
+
+def test_plot_skill_owns_the_review_between_blueprint_and_prose() -> None:
+    runtime = _runtime()
+    main = runtime.view_skill("story-plot")["content"]
+    assert all(cue in main for cue in ("predecessor_handoff", "intentional_jump", "待审稿", "首场", "上章结算"))
+    assert all(cue in main for cue in ("review_requested", "ask", "auto", "full", "只读子代理", "两轮"))
+    assert all(name in main for name in ("read_plot_graph", "stage_plot_graph", "propose_plot_patch",
+                                         "request_plot_confirmation", "确认走向并起草"))
+    for page, cue in (("scene-causality", "倒叙"), ("local-replan", "锁定"), ("branching", "汇合")):
+        assert cue in runtime.view_skill("story-plot", f"references/{page}.md")["content"]
+    for entry in ("story-plan", "story-write", "story-review"):
+        assert "story-plot" in runtime.view_skill(entry)["content"]
+    assert "确认走向并起草" in runtime.view_skill("story-write", "references/chapter.md")["content"]
+
+
+def test_plot_skill_teaches_one_readable_scene_for_all_three_views() -> None:
+    import re
+
+    from backend.agent_tool_schemas import StagePlotGraphArgs
+
+    runtime = _runtime()
+    main = runtime.view_skill("story-plot")["content"]
+    assert all(cue in main for cue in ("顺读", "全章", "关系图", "同一份", "短句", "单独读懂", "不重复"))
+    local = runtime.view_skill("story-plot", "references/local-replan.md")["content"]
+    assert all(key in local for key in ("action", "outcome", "reason", "锁定"))
+    example = StagePlotGraphArgs.model_validate_json(re.search(r"```json\n(.*?)\n```", main, re.S)[1])
+    first, second = example.scenes
+    assert "小禾" in first["action"] and "小禾" in second["outcome"]
+    assert first["action"] != first["outcome"] and "签" in second["reason"]
+    assert "reason" not in first
+
+
+def test_plot_skill_example_batches_match_the_live_tool(tmp_path) -> None:
+    import re
+
+    from backend.agent_tool_schemas import StagePlotGraphArgs
+    from backend.story_plot_rules import validate
+    from test_agent_plot_scenes import plan
+    from test_agent_plot_tools import invoke
+
+    runtime = _runtime()
+    main = runtime.view_skill("story-plot")["content"]
+    assert "references/plot-graph-schema.md" in main
+    assert all(cue in main for cue in ("scenes", "actors", "search_story_context", "scene_count", "expected_revision"))
+    reference = runtime.view_skill("story-plot", "references/plot-graph-schema.md")["content"]
+    first, continuation, full = [
+        StagePlotGraphArgs.model_validate_json(block)
+        for block in re.findall(r"```json\n(.*?)\n```", reference, re.S)
+    ]
+    assert first.scenes and not first.graph_id
+    assert continuation.scenes and continuation.graph_id and continuation.expected_revision is not None
+    assert validate(None, full.content)["routes"]
+    ctx, plots, binding = plan(tmp_path)
+    ctx.store.create_entity(kind="character", name="小禾")
+    initial = first.model_dump(exclude_unset=True)
+    initial.update(binding, chapter_id=ctx.context_snapshot["chapter_id"])
+    saved = invoke("stage_plot_graph", ctx, initial)
+    following = continuation.model_dump(exclude_unset=True)
+    following.update(graph_id=saved["graph_id"], expected_revision=saved["revision"])
+    result = invoke("stage_plot_graph", ctx, following, "second-batch")
+    assert saved["scene_count"] == 2 and result["scene_count"] == 3
+    graph = plots.get(result["graph_id"])
+    assert [edge["kind"] for edge in graph["edges"]] == ["cause", "echo"]
+    scenes = first.scenes + continuation.scenes
+    assert [e["reason"] for e in graph["edges"]] == [s["reason"] for s in scenes[1:]]
+    for scene, node in zip(scenes, graph["nodes"], strict=True):
+        assert all(node[k] == scene[k] for k in ("title", "action", "outcome"))
+    for scene in scenes + full.content["nodes"]:
+        assert scene["action"].endswith("。") and scene["outcome"].endswith("。")
+        assert len(scene["outcome"]) <= 20 and scene["action"] != scene["outcome"]
 
 
 def test_prose_skill_absorbs_explicit_diagnosis_without_rewriting_by_default() -> None:
@@ -141,14 +263,14 @@ def test_analyze_and_research_each_keep_both_long_and_short_guidance() -> None:
 def test_story_navigation_absorbs_first_use_preparation() -> None:
     body = _runtime().view_skill("story")["content"]
     assert "写作准备" in body or "准备好了吗" in body
-    for name in ("story-brainstorm", "story-plan", "story-write", "story-review",
+    for name in ("story-brainstorm", "story-plan", "story-plot", "story-write", "story-review",
                  "story-analyze", "story-research", "story-import", "story-cover",
                  "webnovel-corpus", "humanized-chinese-prose"):
         assert name in body
 
 
 @pytest.mark.parametrize("skill_name", [
-    "story-brainstorm", "story-plan", "story-write", "story-review",
+    "story-brainstorm", "story-plan", "story-plot", "story-write", "story-review",
     "story-research", "humanized-chinese-prose",
 ])
 def test_new_and_merged_routed_skills_have_current_fingerprint_bound_sidecars(skill_name: str) -> None:
@@ -183,9 +305,18 @@ ALLOWED_TOOLS_BY_SKILL = {
         "search_story_context", "manage_chapter", "stage_blueprint_proposal",
         "ask_user_question",
     ),
+    "story-plot": (
+        "get_current_context", "view_skill", "read_chapter", "read_blueprint",
+        "read_chapter_settlement", "search_story_context", "read_plot_graph", "read_plot_node",
+        "get_plot_changes", "stage_plot_graph", "propose_plot_patch",
+        "validate_plot_graph", "request_plot_confirmation", "ask_user_question",
+    ),
     "story-write": (
         "get_current_context", "list_skills", "view_skill", "list_story_chapters",
-        "read_chapter", "read_blueprint", "search_story", "search_story_context",
+        "read_chapter", "read_blueprint", "read_chapter_settlement",
+        "run_chapter_settlement", "propose_canon_from_settlement",
+        "run_chapter_seam_review", "run_blind_reader_review",
+        "search_story", "search_story_context",
         "write_chapter", "manage_chapter", "ask_story_direction",
     ),
     "story-review": (
@@ -225,6 +356,7 @@ ALLOWED_TOOLS_BY_SKILL = {
 
 
 def test_every_builtin_skill_declares_category_and_allowed_tools() -> None:
+    from backend.agent_experts import EXPERTS
     from backend.agent_skill_routing import SKILL_CATEGORY_DEFINITIONS
 
     runtime = _runtime()
@@ -232,7 +364,10 @@ def test_every_builtin_skill_declares_category_and_allowed_tools() -> None:
     by_name = {item["name"]: item for item in catalog["skills"]}
     assert set(by_name) == EXPECTED
 
-    for name, expected_tools in ALLOWED_TOOLS_BY_SKILL.items():
+    methods = {role.replace("_", "-"): entry["tools"] for role, entry in EXPERTS.items()}
+    expected = {**ALLOWED_TOOLS_BY_SKILL, **methods}
+    assert set(expected) == EXPECTED
+    for name, expected_tools in expected.items():
         item = by_name[name]
         assert item["category"] != "unclassified", name
         assert item["category"] in SKILL_CATEGORY_DEFINITIONS, name
@@ -253,8 +388,8 @@ def test_every_builtin_skill_declares_category_and_allowed_tools() -> None:
 
     registry = build_story_tool_registry()
     known = {definition.name for definition in registry.definitions()}
-    for name in ALLOWED_TOOLS_BY_SKILL:
-        assert set(ALLOWED_TOOLS_BY_SKILL[name]) <= known, name
+    for name in expected:
+        assert set(expected[name]) <= known, name
 
 
 

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
 import { recoveryStore } from '../../services/recovery';
+import { notifyChapterWorkflow } from '../../state/chapterWorkflowChanges';
 import type { BlueprintContent } from './types';
 
 /**
@@ -33,6 +34,8 @@ export interface EditorDraftBuffer {
   baseContent: BlueprintContent;
   baseContentHash: string;
   baseAdoptedRevisionId: string | null;
+  baseBookRevisionId?: string | null;
+  reviewRequired?: boolean;
   serverDraftId: string | null;
   serverRevision: number | null;
   serverContentHash: string | null;
@@ -51,9 +54,12 @@ export interface EditorDraftSeed {
   baseContent?: BlueprintContent;
   baseContentHash: string;
   baseAdoptedRevisionId: string | null;
+  baseBookRevisionId?: string | null;
+  reviewRequired?: boolean;
   serverDraftId?: string | null;
   serverRevision?: number | null;
   serverContentHash?: string | null;
+  pendingOperationId?: string | null;
 }
 
 export function editorDraftKey(identity: EditorDraftIdentity): string {
@@ -73,38 +79,121 @@ export function editorRecoveryDocumentId(identity: EditorDraftIdentity): string 
   return `blueprint:${identity.scopeKey}:${identity.draftId ?? 'new'}`;
 }
 
-/** 把一份脏工作副本镜像到本地恢复存储（防抖由调用方负责）。 */
+// The editor can unmount while an earlier IndexedDB write is still pending.
+// Keep writes and clears ordered for that one draft, without blocking other scopes.
+const pendingRecovery = new Map<string, Promise<void>>();
+
+function writeRecovery(identity: EditorDraftIdentity, write: () => Promise<void>): Promise<void> {
+  const key = editorDraftKey(identity);
+  const previous = pendingRecovery.get(key);
+  const next = previous ? previous.then(write, write) : write();
+  pendingRecovery.set(key, next);
+  const release = () => { if (pendingRecovery.get(key) === next) pendingRecovery.delete(key); };
+  void next.then(release, release);
+  return next;
+}
+
+interface PendingOperation {
+  operationId: string;
+  draftId: string | null;
+  revision: number | null;
+  contentHash: string | null;
+  adopting: boolean;
+}
+
+/** A pending adoption is already saved, but its receipt still needs checking after reload. */
+export function needsEditorRecovery(buffer: EditorDraftBuffer): boolean {
+  return buffer.dirty || buffer.unknown || buffer.inFlight;
+}
+
+/** 本机只保留未保存的文字和待核对的操作。 */
 export async function persistEditorDraft(
   identity: EditorDraftIdentity,
   buffer: EditorDraftBuffer,
 ): Promise<void> {
-  if (!editorDraftDirty(buffer)) {
+  if (!needsEditorRecovery(buffer)) {
     await removeEditorDraft(identity);
     return;
   }
-  await recoveryStore.save({
+  const pending: PendingOperation | undefined = (buffer.inFlight || buffer.unknown) && buffer.pendingOperationId
+    ? {
+      operationId: buffer.pendingOperationId,
+      draftId: buffer.serverDraftId,
+      revision: buffer.serverRevision,
+      contentHash: buffer.serverContentHash,
+      adopting: !buffer.dirty,
+    }
+    : undefined;
+  await writeRecovery(identity, () => recoveryStore.save({
     kind: 'blueprint',
     projectId: identity.projectId,
     documentId: editorRecoveryDocumentId(identity),
     path: '',
-    draft: JSON.stringify(buffer.content),
+    draft: JSON.stringify({
+      ...buffer.content,
+      __basis: {
+        baseAdoptedRevisionId: buffer.baseAdoptedRevisionId,
+        baseBookRevisionId: buffer.baseBookRevisionId,
+        reviewRequired: buffer.reviewRequired,
+        // The active hand-written copy can differ from the adopted baseline.
+        // Preserve its original guard so that the next save cannot patch a newer edit.
+        manual: buffer.serverDraftId ? {
+          id: buffer.serverDraftId, revision: buffer.serverRevision, hash: buffer.serverContentHash,
+          base: buffer.baseContent,
+        } : undefined,
+        pending,
+      },
+    }),
     baseFingerprint: buffer.baseContentHash,
     savedAt: new Date().toISOString(),
-  });
+  }));
 }
 
 export async function removeEditorDraft(identity: EditorDraftIdentity): Promise<void> {
-  await recoveryStore.remove(identity.projectId, editorRecoveryDocumentId(identity));
+  await writeRecovery(identity, () => recoveryStore.remove(identity.projectId, editorRecoveryDocumentId(identity)));
 }
 
 /** 读取本地未保存的蓝图工作副本；读不出来（损坏/不是 blueprint）就是没有。 */
 export async function loadEditorDraft(
   identity: EditorDraftIdentity,
-): Promise<{ content: BlueprintContent; baseFingerprint: string | null } | null> {
+): Promise<{
+  content: BlueprintContent;
+  baseFingerprint: string | null;
+  baseAdoptedRevisionId?: string | null;
+  baseBookRevisionId?: string | null;
+  reviewRequired?: boolean;
+  pending?: PendingOperation;
+  baseContent?: BlueprintContent;
+  serverDraftId?: string;
+  serverRevision?: number;
+  serverContentHash?: string;
+} | null> {
+  const pending = pendingRecovery.get(editorDraftKey(identity));
+  if (pending) await pending;
   const row = await recoveryStore.load(identity.projectId, editorRecoveryDocumentId(identity));
-  if (!row || row.kind !== 'blueprint') return null;
+  if (!row || row.kind !== 'blueprint' || row.projectId !== identity.projectId
+    || row.documentId !== editorRecoveryDocumentId(identity)) return null;
   try {
-    return { content: JSON.parse(row.draft) as BlueprintContent, baseFingerprint: row.baseFingerprint };
+    // Older records stored only the content. Never forward recovery metadata
+    // to the server, or treat a recovered edit as a saved draft to adopt.
+    const { __basis, ...content } = JSON.parse(row.draft);
+    if (content.kind !== (identity.scopeKey === 'book' ? 'book' : 'chapter')) return null;
+    const manual = __basis?.manual;
+    const validManual = manual?.base?.kind === content.kind && typeof manual.id === 'string'
+      && Number.isSafeInteger(manual.revision) && manual.revision > 0 && typeof manual.hash === 'string';
+    return {
+      ...(validManual ? {
+        baseContent: manual.base, serverDraftId: manual.id,
+        serverRevision: manual.revision, serverContentHash: manual.hash,
+      } : {}),
+      content: content as BlueprintContent,
+      baseFingerprint: row.baseFingerprint,
+      baseAdoptedRevisionId: __basis?.baseAdoptedRevisionId,
+      baseBookRevisionId: __basis?.baseBookRevisionId,
+      reviewRequired: __basis?.reviewRequired,
+      pending: typeof __basis?.pending?.operationId === 'string' && __basis.pending.operationId
+        ? __basis.pending : undefined,
+    };
   } catch {
     return null;
   }
@@ -153,14 +242,16 @@ function seeded(identity: EditorDraftIdentity, seed: EditorDraftSeed): EditorDra
     baseContent: seed.baseContent ?? seed.content,
     baseContentHash: seed.baseContentHash,
     baseAdoptedRevisionId: seed.baseAdoptedRevisionId,
+    baseBookRevisionId: seed.baseBookRevisionId,
+    reviewRequired: seed.reviewRequired,
     serverDraftId: seed.serverDraftId ?? null,
     serverRevision: seed.serverRevision ?? null,
     serverContentHash: seed.serverContentHash ?? null,
     generation: 0,
-    dirty: false,
+    dirty: seed.baseContent !== undefined && contentChanged(seed.content, seed.baseContent),
     inFlight: false,
-    pendingOperationId: null,
-    unknown: false,
+    pendingOperationId: seed.pendingOperationId ?? null,
+    unknown: Boolean(seed.pendingOperationId),
   };
 }
 
@@ -224,14 +315,14 @@ export const useEditorDrafts = create<EditorDraftsState>()((set, get) => ({
     const key = editorDraftKey(identity);
     const existing = get().buffers[key];
     if (!existing) return;
-    set({ buffers: { ...get().buffers, [key]: { ...existing, unknown: false } } });
+    set({ buffers: { ...get().buffers, [key]: { ...existing, unknown: false, pendingOperationId: null } } });
   },
 
   clearInFlight: (identity) => {
     const key = editorDraftKey(identity);
     const existing = get().buffers[key];
     if (!existing) return;
-    set({ buffers: { ...get().buffers, [key]: { ...existing, inFlight: false } } });
+    set({ buffers: { ...get().buffers, [key]: { ...existing, inFlight: false, pendingOperationId: null } } });
   },
 
   ack: (identity, sentGeneration, ack) => {
@@ -251,6 +342,7 @@ export const useEditorDrafts = create<EditorDraftsState>()((set, get) => ({
           baseAdoptedRevisionId: ack.adoptedRevisionId ?? existing.baseAdoptedRevisionId,
           inFlight: false,
           unknown: false,
+          pendingOperationId: null,
           dirty: false,
         },
       },
@@ -267,9 +359,11 @@ export const useEditorDrafts = create<EditorDraftsState>()((set, get) => ({
         ...get().buffers,
         [key]: {
           ...existing,
-          serverDraftId: ack.draftId,
-          serverRevision: ack.revision,
-          serverContentHash: ack.contentHash,
+          // A draft is immutable once adopted. The next save must create a new one.
+          serverDraftId: null,
+          serverRevision: null,
+          serverContentHash: null,
+          pendingOperationId: null,
           baseContent: existing.content,
           baseContentHash: ack.baseContentHash ?? ack.contentHash,
           baseAdoptedRevisionId: ack.adoptedRevisionId ?? existing.baseAdoptedRevisionId,
@@ -279,6 +373,7 @@ export const useEditorDrafts = create<EditorDraftsState>()((set, get) => ({
         },
       },
     });
+    notifyChapterWorkflow(identity.projectId, 'adoption');
   },
 
   discard: (identity) => {

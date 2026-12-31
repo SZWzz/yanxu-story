@@ -24,7 +24,7 @@ it('lists shipped notices with readable metadata and opens plaintext in a format
   const list = await screen.findByTestId('third-party-list');
   const buttons = list.querySelectorAll('button');
   expect(buttons).toHaveLength(2);
-  expect(buttons[0].textContent).toContain('前端第三方依赖许可清单');
+  expect(buttons[0].textContent).toContain('界面组件许可清单');
   expect(buttons[0].textContent).toContain('2.0 KB');
   expect(buttons[1].textContent).toContain('beautiful-ui 许可声明');
   expect(buttons[1].textContent).toContain('MIT');
@@ -44,7 +44,7 @@ it('renders markdown notices using formatted preview rather than raw markdown', 
   vi.mocked(fetchLicenseText).mockResolvedValue('# 标题\n\n| 包 | 许可 |\n| --- | --- |\n| react | MIT |');
   render(<ThirdPartyNotices />);
 
-  fireEvent.click(await screen.findByRole('button', { name: /前端第三方依赖许可清单/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /界面组件许可清单/ }));
   const modal = await screen.findByTestId('license-notice-modal');
   await waitFor(() => expect(modal.querySelector('h1')?.textContent).toBe('标题'));
   expect(modal.querySelector('table')?.textContent).toContain('react');

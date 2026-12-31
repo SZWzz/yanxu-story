@@ -32,6 +32,46 @@ TERMINAL_TASK_STATUSES = frozenset({"succeeded", "failed", "outcome_unknown", "c
 NOTIFICATION_TONES = frozenset({"info", "success", "warning", "error"})
 MAX_NOTIFICATION_LIMIT = 100
 
+# Proposal kinds are stored as identifiers, including custom values from extensions.
+# Keep those identifiers out of the inbox without changing navigation targets.
+_PROPOSAL_LABELS = {
+    "entity": "故事设定",
+    "relationship": "关系设定",
+    "fact": "故事事实",
+    "thread": "故事线",
+    "entity_create": "新增设定",
+    "entity_update": "修改设定",
+    "entity_delete": "删除设定",
+    "relationship_create": "新增关系",
+    "relationship_update": "修改关系",
+    "relationship_delete": "删除关系",
+    "fact_create": "新增事实",
+    "fact_update": "修改事实",
+    "fact_delete": "删除事实",
+    "thread_create": "新增故事线",
+    "thread_update": "修改故事线",
+    "thread_delete": "删除故事线",
+    "material_change": "修改故事资料",
+    "material_update": "修改故事资料",
+    "chapter_create": "新建章节",
+    "chapter_update": "修改章节信息",
+    "semantic_refactor": "统一修改文中引用",
+    "story_changeset": "批量修改故事资料",
+    "story_change": "修改设定",
+    "story_time_model_update": "调整故事时间规则",
+    "story_position_create": "新增故事时点",
+    "story_position_precedence_create": "调整事件先后顺序",
+}
+
+_TASK_FAILURE_HINTS = {
+    "provider_timeout": "模型连接超时，请检查网络后再试。",
+    "provider_unavailable": "模型服务暂不可用，请检查连接和模型设置。",
+    "provider_auth_failed": "模型服务验证失败，请检查密钥和模型访问权限。",
+    "provider_rate_limited": "模型服务收到的请求过多，请稍后再试。",
+    "invalid_model_output": "模型的回复格式不符合要求，请在对话中查看详情。",
+    "approval_stale": "原文或资料已变化，请重新核对修改建议。",
+}
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
@@ -122,7 +162,7 @@ class NotificationService:
             rows = connection.execute(
                     """
                     SELECT t.id AS turn_id, t.session_id, t.status, t.updated_at,
-                           t.error_code, t.error_message, s.title, s.archived, s.id AS session_record_id
+                           t.error_code, s.title, s.archived, s.id AS session_record_id
                     FROM agent_v2_turns AS t
                     JOIN agent_v2_sessions AS s
                       ON s.id = t.session_id AND s.project_id = t.project_id
@@ -272,7 +312,7 @@ class NotificationService:
                     dedupe_key=dedupe_key,
                     kind="task_completed",
                     title="任务已完成",
-                    body=f"「{title}」已完成，可以查看结果。",
+                    body=f"打开「{title}」查看结果。",
                     tone="success",
                     target={"section": "task", "taskId": session_id, "turnId": turn_id},
                     created_at=now,
@@ -283,17 +323,17 @@ class NotificationService:
                 continue
             dedupe_key = f"task:{session_id}:{turn_id}:{status}"
             if status == "waiting_user":
-                title_text = "任务等待你的确认"
-                body = f"「{title}」需要你确认后继续。"
+                title_text = "助手在等你回复"
+                body = f"打开「{title}」，回答问题或确认下一步操作。"
                 tone = "warning"
             elif status == "outcome_unknown":
                 title_text = "任务结果待核对"
-                body = f"「{title}」的结果未知，请先核对再决定是否重试。"
+                body = f"「{title}」的结果还不确定。请先核对对话和作品，再决定是否重试。"
                 tone = "error"
             else:
-                title_text = "任务失败，需要重试"
-                detail = str(row.get("error_message") or row.get("error_code") or "未知原因")
-                body = f"「{title}」没有完成：{detail}"
+                title_text = "任务未能完成"
+                hint = _TASK_FAILURE_HINTS.get(row.get("error_code"))
+                body = f"「{title}」中断了。{hint}" if hint else f"打开「{title}」查看失败原因和已完成的步骤。"
                 tone = "error"
             self._upsert(
                 connection,
@@ -348,7 +388,7 @@ class NotificationService:
                 scope_label = "全书蓝图"
             else:
                 chapter_id = scope_key.split(":", 1)[1] if ":" in scope_key else scope_key
-                scope_label = chapters.get(chapter_id) or chapter_id or "章节蓝图"
+                scope_label = chapters.get(chapter_id) or "章节蓝图"
             dedupe_key = f"proposal:blueprint:{draft_id}"
             active_keys.add(dedupe_key)
             self._upsert(
@@ -356,7 +396,7 @@ class NotificationService:
                 dedupe_key=dedupe_key,
                 kind="proposal_pending",
                 title="蓝图提案等待审阅",
-                body=f"「{scope_label}」有一份新的蓝图提案，等待你采用或驳回。",
+                body=f"查看「{scope_label}」的新提案，再决定采用或驳回。",
                 tone="info",
                 target={
                     "section": "version",
@@ -375,15 +415,16 @@ class NotificationService:
         ).fetchall()
         for row in canon_rows:
             proposal_id = str(row["id"])
-            kind = str(row["kind"] or "正典")
+            label = _PROPOSAL_LABELS.get(row["kind"])
+            proposal = f"「{label}」提案" if label else "这份设定提案"
             dedupe_key = f"proposal:canon:{proposal_id}"
             active_keys.add(dedupe_key)
             self._upsert(
                 connection,
                 dedupe_key=dedupe_key,
                 kind="proposal_pending",
-                title="正典提案等待审阅",
-                body=f"有一份「{kind}」提案等待你确认。",
+                title="设定提案等待审阅",
+                body=f"查看{proposal}，再决定是否采用。",
                 tone="info",
                 target={
                     "section": "version",

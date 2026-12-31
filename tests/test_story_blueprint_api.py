@@ -52,6 +52,30 @@ def _current(client, scope_key: str, project_id: str = "alpha") -> dict:
     return response.json()
 
 
+def test_pending_proposals_http_filters_project_scope_and_exact_target(client, tmp_path):
+    _project(client)
+    _project(client, "beta")
+    store, chapter = _chapter(tmp_path)
+    service = store.blueprint_service()
+    drafts = []
+    for key, content in (("book", {"structure": "全书手稿"}), (f"chapter:{chapter['id']}", {"direction": "章节原句"})):
+        drafts.append(service.stage_proposal(
+            target_snapshot=service.current(key)["target_ref"], content=content,
+            source={"kind": "agent_tool_call", "id": key, "hash": "source"}, operation_id=f"stage-{key}",
+        )["proposal"]["id"])
+    def ids(**params):
+        reply = client.get("/api/story/blueprints/proposals", params={"project_id": "alpha", **params})
+        assert reply.status_code == 200, reply.text
+        return [row["id"] for row in reply.json()["items"]]
+
+    assert set(ids()) == set(drafts)
+    assert ids(scope_key="book") == [drafts[0]]
+    assert ids(scope_key="book", draft_id=drafts[1]) == []
+    assert ids(draft_id=drafts[1]) == [drafts[1]]
+    assert ids(project_id="beta", draft_id=drafts[0]) == []
+    assert client.get("/api/story/blueprints/proposals?project_id=alpha&scope_key=bad").status_code == 400
+
+
 def test_book_current_over_http_is_empty_and_writes_nothing(client, tmp_path):
     _project(client)
 

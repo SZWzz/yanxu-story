@@ -18,7 +18,7 @@
 
 ## 根因与最小修改
 
-backend/agent_store.py#AgentStore.list_transcript_entries 已计算 has_more，但返回值只包含 next_after_sequence。backend/agent_store.py#AgentStore.load_checkpoint_record 用 page.get("has_more") 判断是否继续，导致超过 MAX_TRANSCRIPT_PAGE_SIZE=500 的快照都只读第一页。新增返回 has_more，与已有游标保持一致，仍逐页限制读取，不取消完整性校验。
+backend/agent_store_transcript.py#list_transcript_entries 已计算 has_more，但返回值只包含 next_after_sequence。backend/agent_store.py#AgentStore.load_checkpoint_record 用 page.get("has_more") 判断是否继续，导致超过 MAX_TRANSCRIPT_PAGE_SIZE=500 的快照都只读第一页。新增返回 has_more，与已有游标保持一致，仍逐页限制读取，不取消完整性校验。
 
 backend/agent_service.py#AgentService._run_turn 的准备阶段原先遇到任意 AgentConflict 直接 return。现在先判断当前 worker 是否仍持有有效租约：失去租约时继续静默退出，避免覆盖新 owner；持有租约时明确 finalize failed，错误码 agent_preparation_conflict，保留脱敏具体原因，retryable=false，不追加 Provider / HTTP 诊断。不再把确定的本地准备失败遗留为 running 等待过期回收。
 

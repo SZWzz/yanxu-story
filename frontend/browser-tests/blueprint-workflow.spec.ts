@@ -7,11 +7,12 @@ import { join } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
 import { ensureExistingStoryWorkspace } from './existing-story-workspace';
+import { fillSidebarSearch } from './sidebar';
 
 /**
  * 蓝图工作区：无模型也能手工走完的那条链（B14）。
  *
- * 这一支**不假装有模型**：全程只有作者打字、保存工作副本、采用版本，没有任何 Provider 调用。
+ * 这一支**不假装有模型**：全程只有作者打字、保存草稿、采用版本，没有任何 Provider 调用。
  * 断言分两层：界面上的真实状态，和服务端上的真实事实（正文/正典一个字节都没动）。
  */
 
@@ -99,11 +100,7 @@ async function selectAgentSession(page: Page, title: string) {
   }
   const expand = page.getByRole('button', { name: '展开任务侧栏', exact: true });
   if (await expand.isVisible().catch(() => false)) await expand.click();
-  const search = sidebar.getByRole('searchbox');
-  if (!await search.isVisible().catch(() => false)) {
-    await sidebar.getByRole('button', { name: '搜索对话', exact: true }).click();
-  }
-  await search.fill(title);
+  await fillSidebarSearch(page, title);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();
@@ -171,23 +168,42 @@ test('无模型：全书蓝图手工编辑→保存→采用，正文与正典�
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await openBlueprintSection(page);
 
-  // 空态用真实填写计数与字段占位表达，不补造规划内容。
-  await expect(page.getByRole('heading', { name: '全书蓝图', exact: true })).toBeVisible();
-  await expect(page.getByText('0 / 6 已填写', { exact: true })).toBeVisible();
-  // 2026-12-11：版本事实从底部的折叠条挪到了标题旁的状态胶囊。
+  // 空态允许直接创作，不计填写进度。
+  await expect(page.getByRole('heading', { name: '全书大纲', exact: true })).toBeVisible();
+  await expect(page.getByText(/\d+ \/ 6 已填写/)).toHaveCount(0);
+  // 编辑前不提供采用操作。
   const contentCard = page.getByTestId('blueprint-content-card');
-  await expect(contentCard.getByText('尚未开始', { exact: true }).first()).toBeVisible();
+  await expect(contentCard.getByRole('button', { name: '采用这版', exact: true })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('blueprint-book-empty-1280.png'), fullPage: true });
 
-  await page.getByRole('button', { name: '编辑蓝图' }).click();
+  await page.getByRole('button', { name: '全书设定' }).click();
   await page.getByRole('textbox', { name: '创作前提' }).fill(`她在灯塔里等一个人回来。-${suffix}`);
-  await page.getByRole('button', { name: '保存工作副本' }).click();
+  await page.getByRole('button', { name: '保存草稿' }).click();
   await expect(
-    page.getByText('工作副本已保存；采用版本尚未改变，需要点「采用此版本」。'),
+    page.getByText('草稿已保存'),
   ).toBeVisible();
 
-  await page.getByRole('button', { name: '采用此版本' }).click();
-  await expect(page.getByText('已采用。当前蓝图版本已更新；正文与章节状态未被改动。')).toBeVisible();
+  // 只保存了草稿。刷新后在原位找回首句，作者明确打开后才允许采用。
+  await page.reload();
+  await expect(page.getByTestId('workspace-status')).toBeVisible();
+  await openBlueprintSection(page);
+  const drafts = contentCard.getByRole('region', { name: '蓝图草稿' });
+  await expect(drafts.getByText(`她在灯塔里等一个人回来。-${suffix}`)).toBeVisible();
+  await expect(contentCard.getByRole('button', { name: '采用这版' })).toHaveCount(0);
+  await drafts.getByRole('button', { name: '继续写', exact: true }).click();
+  await page.getByRole('button', { name: '全书设定' }).click();
+  await expect(page.getByRole('textbox', { name: '创作前提' })).toHaveValue(`她在灯塔里等一个人回来。-${suffix}`);
+  const rewrite = `她在灯塔里等一个人回来，直到窗外的灯也灭了。-${suffix}`;
+  await page.getByRole('textbox', { name: '创作前提' }).fill(rewrite);
+  const edited = page.waitForResponse(response =>
+    new URL(response.url()).pathname.startsWith('/api/story/blueprints/drafts/') && response.request().method() === 'PATCH',
+  );
+  await page.getByRole('button', { name: '保存草稿' }).click();
+  expect((await edited).status()).toBe(200);
+  await expect(page.getByText('草稿已保存', { exact: true })).toBeVisible();
+  await page.getByTestId('blueprint-workspace').getByRole('button', { name: '核对并采用' }).click();
+  await page.getByRole('button', { name: '采用这版', exact: true }).click();
+  await expect(page.getByText('已采用新版蓝图。正文和章节状态保持不变。')).toBeVisible();
   await expect(contentCard.getByText('尚未开始', { exact: true })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('blueprint-book-adopted-1280.png'), fullPage: true });
 
@@ -196,7 +212,7 @@ test('无模型：全书蓝图手工编辑→保存→采用，正文与正典�
     await request.get(`/api/story/blueprints/current?scope_key=book&project_id=${project}`)
   ).json()) as Record<string, unknown>;
   expect(typeof blueprint.adopted_revision_id).toBe('string');
-  expect(String((blueprint.content as { premise?: string }).premise ?? '')).toContain(suffix);
+  expect((blueprint.content as { premise?: string }).premise).toBe(rewrite);
   // ……而正文、章状态与正典一个字节没动。
   expect(manuscriptSnapshot(await readChapter())).toEqual(before);
   expect(await (await request.get(`/api/story/entities?project_id=${project}`)).json()).toEqual(entitiesBefore);
@@ -212,9 +228,9 @@ test('无模型：全书蓝图手工编辑→保存→采用，正文与正典�
     await page.screenshot({ path: test.info().outputPath(`blueprint-book-${width}.png`), fullPage: true });
   }
   await page.setViewportSize({ width: 1280, height: 720 });
-  const saveButton = page.getByRole('button', { name: '保存工作副本' });
-  await saveButton.focus();
-  expect(await saveButton.evaluate((node) => node === document.activeElement)).toBe(true);
+  const editButton = page.getByTestId('blueprint-workspace').getByRole('button', { name: '更多', exact: true });
+  await editButton.focus();
+  expect(await editButton.evaluate((node) => node === document.activeElement)).toBe(true);
 });
 
 test('本章蓝图：从真实目录建章→编辑→保存→采用，正文 revision/status 不变', async ({ page, request }) => {
@@ -227,9 +243,10 @@ test('本章蓝图：从真实目录建章→编辑→保存→采用，正文 r
   await openBlueprintSection(page);
 
   // 建章走蓝图里的真实目录入口（不是拿文件名/标题猜一章出来）。
+  await page.getByTestId('blueprint-workspace').getByRole('button', { name: '新建章节', exact: true }).click();
   await page.getByRole('textbox', { name: '新建章节标题' }).fill(title);
   await page.getByRole('button', { name: '新建章节并打开蓝图' }).click();
-  await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
   // 新章在真实目录里有一行（点它就能切到那一章的作用域）。
   await expect(page.getByRole('button', { name: title, exact: true })).toBeVisible();
 
@@ -247,14 +264,15 @@ test('本章蓝图：从真实目录建章→编辑→保存→采用，正文 r
     >;
   const before = manuscriptBodySnapshot(await readChapter());
 
-  await page.getByRole('button', { name: '编辑蓝图' }).click();
+  await page.getByText('展开章纲', { exact: true }).click();
   await page.getByRole('textbox', { name: '本章目的' }).fill(`把关口挪到灯塔顶层。-${suffix}`);
-  await page.getByRole('button', { name: '保存工作副本' }).click();
+  await page.getByRole('button', { name: '保存草稿' }).click();
   await expect(
-    page.getByText('工作副本已保存；采用版本尚未改变，需要点「采用此版本」。'),
+    page.getByText('草稿已保存'),
   ).toBeVisible();
-  await page.getByRole('button', { name: '采用此版本' }).click();
-  await expect(page.getByText('已采用。当前蓝图版本已更新；正文与章节状态未被改动。')).toBeVisible();
+  await page.getByTestId('blueprint-workspace').getByRole('button', { name: '核对并采用' }).click();
+  await page.getByRole('button', { name: '采用这版', exact: true }).click();
+  await expect(page.getByText('已采用新版蓝图。正文和章节状态保持不变。')).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('blueprint-chapter-1280.png'), fullPage: true });
 
   const blueprint = (await (
@@ -349,29 +367,30 @@ test('深色键盘路径：进目录、编辑采用、打开引用并返回；�
   await expect(settingsButton).toBeFocused();
 
   await keyboardActivate(page, page.getByRole('button', { name: '蓝图', exact: true }));
-  // `name` 默认按子串匹配，而 `全书蓝图工作副本`（BlueprintEditor 里的 h3）也含这四个字，
+  // `name` 默认按子串匹配，而 `全书蓝图草稿`（BlueprintEditor 里的 h3）也含这四个字，
   // 于是这句命中两个标题、strict 模式直接报错。意图是工作区那个 h2，所以收紧成 exact。
-  await expect(page.getByRole('heading', { name: '全书蓝图', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '全书大纲', exact: true })).toBeVisible();
   const chapterRow = page.getByTestId('blueprint-workspace').getByRole('button', { name: title, exact: true });
   await expect(chapterRow).toBeVisible();
   await keyboardActivate(page, chapterRow);
-  await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
 
-  const editButton = page.getByRole('button', { name: '编辑蓝图', exact: true });
+  const editButton = page.getByText('展开章纲', { exact: true });
   await expect(editButton).toBeVisible();
   await keyboardActivate(page, editButton);
   const purpose = page.getByRole('textbox', { name: '本章目的' });
   await tabTo(page, purpose);
   const typedPurpose = `键盘录入并确认采用-${suffix}`;
   await page.keyboard.insertText(typedPurpose);
-  const saveButton = page.getByRole('button', { name: '保存工作副本', exact: true });
+  const saveButton = page.getByRole('button', { name: '保存草稿', exact: true });
   await tabTo(page, saveButton);
   await page.keyboard.press('Enter');
-  await expect(page.getByText('工作副本已保存；采用版本尚未改变，需要点「采用此版本」。')).toBeVisible();
-  const adoptButton = page.getByRole('button', { name: '采用此版本', exact: true });
+  await expect(page.getByText('草稿已保存')).toBeVisible();
+  await keyboardActivate(page, page.getByRole('button', { name: '核对并采用', exact: true }));
+  const adoptButton = page.getByRole('button', { name: '采用这版', exact: true });
   await tabTo(page, adoptButton);
   await page.keyboard.press('Enter');
-  await expect(page.getByText('已采用。当前蓝图版本已更新；正文与章节状态未被改动。')).toBeVisible();
+  await expect(page.getByText('已采用新版蓝图。正文和章节状态保持不变。')).toBeVisible();
   await expect(page.locator('html')).toHaveClass(/dark/);
   await page.screenshot({ path: test.info().outputPath('blueprint-keyboard-dark-1280x720.png') });
 
@@ -381,7 +400,7 @@ test('深色键盘路径：进目录、编辑采用、打开引用并返回；�
   await expect(page.getByTestId('story-panel')).toBeVisible();
   await keyboardActivate(page, page.getByRole('button', { name: '蓝图', exact: true }));
   await expect(page.getByTestId('blueprint-workspace')).toBeVisible();
-  await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
   await expect(page.getByText(entityName)).toBeVisible();
 
   const assertAndCapture = async (width: number, height: number, filename: string) => {
@@ -406,14 +425,19 @@ test('深色键盘路径：进目录、编辑采用、打开引用并返回；�
   await assertAndCapture(390, 844, 'blueprint-keyboard-dark-390x844.png');
 });
 
-type AiProposalScope = 'book' | 'chapter';
+type AiProposalScope = 'book' | 'chapter' | 'outline' | 'typed-outline' | 'chapter-outline';
 
 async function exerciseAiProposalFlow(
   browser: import('@playwright/test').Browser,
-  scope: AiProposalScope,
+  mode: AiProposalScope,
   testInfo: import('@playwright/test').TestInfo,
   changeBookAfterProposal = false,
 ) {
+  const typed = mode === 'typed-outline';
+  const typedRequest = '请生成全书大纲';
+  const outline = mode === 'outline' || typed;
+  const chapterOutline = mode === 'chapter-outline';
+  const scope = mode === 'chapter' || chapterOutline ? 'chapter' : 'book';
   const backendPort = await freePort();
   const stubPort = await freePort();
   const repoRoot = join(process.cwd(), '..');
@@ -481,6 +505,11 @@ async function exerciseAiProposalFlow(
       expect(scope).toBe('chapter');
       await adoptBookVersion(`全书 V1-${suffix}`, 'v1');
     }
+    const outlinePremise = `灯塔守夜人每晚写一封寄不出的信。-${suffix}`;
+    const outlineMaterial = `她收到一封贴着明天邮戳的回信。-${suffix}`;
+    const outlineSuggestion = outlineMaterial + '\n\n第二天，送信的小船没有来。';
+    const outlinePrompt = '请阅读当前全书蓝图，只拟定全书大纲，作为全书蓝图提案暂存供我审阅。只更新整体结构，保留其他内容和原句，不要直接采用。';
+    if (outline) await adoptBookVersion(outlinePremise, 'outline');
     const currentUrl = `/api/story/blueprints/current?scope_key=${encodeURIComponent(scopeKey)}&project_id=${projectId}`;
 
     const currentResponse = await backend.api.get(
@@ -488,6 +517,7 @@ async function exerciseAiProposalFlow(
     );
     expect(currentResponse.status()).toBe(200);
     const current = (await currentResponse.json()) as {
+      content: Record<string, unknown>;
       target_ref: {
         current_content_hash: string;
         adopted_revision_id: string | null;
@@ -536,7 +566,8 @@ async function exerciseAiProposalFlow(
               expected_current_hash: current.target_ref.current_content_hash,
               expected_adopted_revision_id: current.target_ref.adopted_revision_id,
               expected_book_revision_id: current.target_ref.book_revision_id,
-              content: proposal,
+              // The model may overreach. Only the requested outline should enter these proposals.
+              content: outline ? { ...proposal, structure: outlineSuggestion } : proposal,
             },
           },
         }],
@@ -579,14 +610,37 @@ async function exerciseAiProposalFlow(
     const workspace = page.getByTestId('blueprint-workspace');
     if (scope === 'chapter') {
       await workspace.getByRole('button', { name: title, exact: true }).click();
-      await expect(workspace.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
+      await expect(workspace.getByRole('heading', { name: title, exact: true })).toBeVisible();
     }
-    await workspace.getByRole('button', {
-      name: scope === 'book' ? '拟定全书蓝图提案' : '拟定章节蓝图提案',
-    }).click();
+    if (!typed) await workspace.getByRole('button', { name: '帮我构思' }).click();
+    if (chapterOutline) {
+      await workspace.getByRole('textbox', { name: '这一章会发生什么' }).fill(outlineMaterial);
+      await workspace.getByRole('button', { name: '拟定本章大纲' }).click();
+    } else if (outline) {
+      await workspace.getByRole('button', { name: '全书大纲', exact: true }).click();
+      await workspace.getByRole('textbox', { name: '大纲原文' }).fill(outlineMaterial);
+      if (!typed) await workspace.getByRole('button', { name: '拟定全书大纲', exact: true }).click();
+    } else {
+      await workspace.getByRole('button', {
+        name: scope === 'book' ? '拟定全书蓝图提案' : '拟定章节蓝图提案',
+      }).click();
+    }
     await selectAgentSession(page, sessionTitle);
     const composer = page.getByRole('textbox', { name: '创作要求' });
-    await expect(composer).toHaveValue(scope === 'book' ? /请阅读当前全书蓝图/ : /请阅读当前章节蓝图/);
+    if (typed) {
+      await expect(composer).toHaveValue('');
+      await composer.fill(typedRequest);
+    } else {
+      await expect(composer).toHaveValue(scope === 'book' ? /请阅读当前全书蓝图/ : /请阅读当前章节蓝图/);
+    }
+    if (!typed && (outline || chapterOutline)) {
+      const draft = await composer.inputValue();
+      expect(draft).toContain(chapterOutline ? '只拟定本章大纲' : outlinePrompt);
+      expect(draft).toContain(outlineMaterial);
+      const beforeSend = await backend.api.get(`http://127.0.0.1:${stubPort}/v1/__test__/requests`);
+      expect(beforeSend.status()).toBe(200);
+      expect((await beforeSend.json()).requests).toHaveLength(0);
+    }
 
     await page.getByRole('button', { name: '发送', exact: true }).click();
     await expect(page.getByTestId('answer-body').getByText(`${scopeLabel}提案已暂存，等待作者审阅。`))
@@ -600,17 +654,34 @@ async function exerciseAiProposalFlow(
         messages?: {
           role?: string;
           content?: string;
-          tool_calls?: { function?: { name?: string } }[];
+          tool_calls?: { function?: { name?: string; arguments?: string } }[];
         }[];
       }[];
     };
     expect(providerCapture.requests.length).toBeGreaterThanOrEqual(3);
+    if (typed) {
+      const firstPrompt = providerTextValues(providerCapture.requests[0].messages).join('\n');
+      expect(firstPrompt).toContain(typedRequest);
+      expect(firstPrompt).not.toContain(outlineMaterial);
+    } else if (outline || chapterOutline) {
+      const firstPrompt = providerTextValues(providerCapture.requests[0].messages).join('\n');
+      expect(firstPrompt).toContain(chapterOutline ? '只拟定本章大纲' : outlinePrompt);
+      expect(firstPrompt).toContain(outlineMaterial);
+    }
     expect(JSON.stringify(providerCapture.requests[0].messages)).toContain(
-      scope === 'book' ? '请阅读当前全书蓝图' : '请阅读当前章节蓝图',
+      typed ? typedRequest : scope === 'book' ? '请阅读当前全书蓝图' : '请阅读当前章节蓝图',
     );
+    // History uses the provider's tool family plus the precise operation in compact mode.
     const capturedTools = providerCapture.requests.flatMap((request) =>
       (request.messages ?? []).flatMap((message) =>
-        (message.tool_calls ?? []).map((call) => call.function?.name ?? ''),
+        (message.tool_calls ?? []).map(({ function: fn }) => {
+          if (fn?.name === 'yx_blueprint_read' || fn?.name === 'yx_chapter_stage') {
+            const { op } = JSON.parse(fn.arguments ?? '{}') as { op?: string };
+            if (fn.name === 'yx_blueprint_read' && op === 'read_blueprint') return op;
+            if (fn.name === 'yx_chapter_stage' && op === 'stage_blueprint_proposal') return op;
+          }
+          return fn?.name ?? '';
+        }),
       ),
     );
     expect(capturedTools).toContain('read_blueprint');
@@ -640,11 +711,56 @@ async function exerciseAiProposalFlow(
       await expect(row).toContainText('已过期');
     }
     await row.click();
+    if (chapterOutline) {
+      const diff = inbox.getByTestId('version-proposal-diff');
+      await expect(diff).toContainText('守夜人发现信号间隔被人为改变。');
+      const proposalId = await row.getAttribute('data-proposal-id');
+      const staged = await backend.api.get(`/api/story/blueprints/drafts/${proposalId}?project_id=${projectId}`);
+      expect(staged.status()).toBe(200);
+      expect(await staged.json()).toMatchObject({
+        origin: 'ai', status: 'proposed', scope_key: scopeKey, content: { ...current.content, outline: proposal.outline },
+      });
+      expect(await (await backend.api.get(currentUrl)).json()).toMatchObject({
+        adopted_revision_id: current.adopted_revision_id, content: current.content,
+      });
+      expect(await readChapter()).toEqual(chapterBefore);
+      await page.screenshot({ path: testInfo.outputPath('blueprint-chapter-outline-review.png') });
+      return;
+    }
+    if (outline) {
+      const diff = inbox.getByTestId('version-proposal-diff');
+      await expect(diff.getByRole('heading')).toHaveText(['全书大纲']);
+      await expect(diff).toContainText(outlineMaterial);
+      await expect(diff).toContainText('第二天，送信的小船没有来。');
+      const proposalId = await row.getAttribute('data-proposal-id');
+      expect(proposalId).toBeTruthy();
+      const proposalUrl = `/api/story/blueprints/drafts/${proposalId}?project_id=${projectId}`;
+      const staged = await backend.api.get(proposalUrl);
+      expect(staged.status()).toBe(200);
+      expect(await staged.json()).toMatchObject({
+        origin: 'ai', status: 'proposed', scope_key: 'book',
+        content: { ...current.content, premise: outlinePremise, structure: outlineSuggestion },
+      });
+      await page.screenshot({ path: testInfo.outputPath('blueprint-outline-proposal-review.png') });
+
+      // The unsaved outline is still the author's. A copy request cannot overwrite it.
+      await inbox.getByRole('button', { name: '以此提案编辑' }).click();
+      await expect(workspace.getByText(/未复制提案/)).toBeVisible();
+      await workspace.getByRole('button', { name: '全书大纲', exact: true }).click();
+      await expect(workspace.getByRole('textbox', { name: '大纲原文' })).toHaveValue(outlineMaterial);
+      expect(await (await backend.api.get(proposalUrl)).json()).toMatchObject({ status: 'proposed' });
+      expect(await (await backend.api.get(currentUrl)).json()).toMatchObject({
+        adopted_revision_id: current.adopted_revision_id, content: current.content,
+      });
+      expect(await readChapter()).toEqual(chapterBefore);
+      expect(await (await backend.api.get(`/api/story/entities?project_id=${projectId}`)).json()).toEqual(entitiesBefore);
+      return;
+    }
     await inbox.getByRole('button', { name: '以此提案编辑' }).click();
     // 复制成工作副本并跳到蓝图工作区，作者接着改。
     const reviewWorkspace = page.getByTestId('blueprint-workspace');
     await expect(reviewWorkspace).toBeVisible();
-    await reviewWorkspace.getByRole('button', { name: '编辑蓝图' }).click();
+    await reviewWorkspace.getByText(scope === 'book' ? '全书设定' : '展开章纲', {exact:true}).click();
     const editedField = scope === 'book' ? '创作前提' : '本章目的';
     const sourceText = scope === 'book' ? proposal.premise : proposal.purpose;
     const manualText = scope === 'book'
@@ -653,11 +769,18 @@ async function exerciseAiProposalFlow(
     const editorField = reviewWorkspace.getByRole('textbox', { name: editedField });
     expect(sourceText).toBeDefined();
     await expect(editorField).toHaveValue(sourceText ?? '');
+    if (changeBookAfterProposal) {
+      await expect(reviewWorkspace.getByRole('button', { name: '保存草稿' })).toHaveCount(0);
+      await reviewWorkspace.getByRole('button', { name: '比较当前版本' }).click();
+      await reviewWorkspace.getByRole('button', { name: '基于当前版本另存副本' }).click();
+      await expect(editorField).toHaveValue(sourceText ?? '');
+    }
     await editorField.fill(manualText);
-    await page.getByRole('button', { name: '保存工作副本' }).click();
-    await expect(page.getByText('工作副本已保存；采用版本尚未改变，需要点「采用此版本」。')).toBeVisible();
-    await page.getByRole('button', { name: '采用此版本' }).click();
-    await expect(page.getByText('已采用。当前蓝图版本已更新；正文与章节状态未被改动。')).toBeVisible();
+    await page.getByRole('button', { name: '保存草稿' }).click();
+    await expect(page.getByText('草稿已保存')).toBeVisible();
+    await page.getByTestId('blueprint-workspace').getByRole('button', { name: '核对并采用' }).click();
+  await page.getByRole('button', { name: '采用这版', exact: true }).click();
+    await expect(page.getByText('已采用新版蓝图。正文和章节状态保持不变。')).toBeVisible();
     await page.screenshot({
       path: testInfo.outputPath(`blueprint-${scope}-proposal-adopted-1600.png`),
       fullPage: true,
@@ -687,6 +810,19 @@ async function exerciseAiProposalFlow(
 test('AI 全书提案：浏览器发送→提案可比较→手工修改保存并采用，正文与正典不动', async ({ browser }) => {
   test.setTimeout(180_000);
   await exerciseAiProposalFlow(browser, 'book', test.info());
+});
+
+test('AI 全书大纲使用原句预填，作者发送后只暂存结构提案，保留本机草稿与正文', async ({ browser }) => {
+  test.setTimeout(180_000);
+  await exerciseAiProposalFlow(browser, 'outline', test.info());
+});
+
+test('AI 本章大纲只暂存提纲，保留其他字段和正文', async ({ browser }) => {
+  await exerciseAiProposalFlow(browser, 'chapter-outline', test.info());
+});
+
+test('对话手打「请生成全书大纲」只提交结构提案，未发送的本机原文不随请求离开', async ({ browser }) => {
+  await exerciseAiProposalFlow(browser, 'typed-outline', test.info());
 });
 
 test('AI 本章提案：浏览器发送→提案可比较→手工修改保存并采用，正文与正典不动', async ({ browser }) => {
@@ -865,122 +1001,134 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     const runList = async () => (await (await backend!.api.get(
       `/api/story/narrative-runs?project_id=${projectId}&limit=50`,
     )).json()).runs as { id: string; kind: string; chapter_id: string }[];
-    const runForSource = async (beforeIds: Set<string>, sourceKind: string) => {
-      let selected: { id: string; kind: string; chapter_id: string } | undefined;
-      await expect(async () => {
-        selected = (await runList()).find((run) => run.kind === 'draft' && run.chapter_id === chapter.id && !beforeIds.has(run.id));
-        expect(selected, `没有创建新的 ${sourceKind} 来源草稿运行`).toBeTruthy();
-      }).toPass({ timeout: 20_000 });
-      const detailResponse = await backend!.api.get(`/api/story/narrative-runs/${selected!.id}?project_id=${projectId}`);
-      expect(detailResponse.status()).toBe(200);
-      const detail = (await detailResponse.json()) as {
-        input: { workflow_source?: { source_kind?: string; source_outline?: string; source_blueprint?: Record<string, unknown> } };
-      };
-      expect(detail.input.workflow_source?.source_kind).toBe(sourceKind);
-      return { id: selected!.id, detail };
+    const { listen, localWriter } = await import('./plotWriter');
+    const selectSourceChapter = async (workspace: Locator) => {
+      // An open plot dock narrows the blueprint and collapses its table of contents.
+      const directory = workspace.getByRole('button', { name: '章节目录', exact: true });
+      if (await directory.isVisible()) await directory.click();
+      await workspace.getByRole('button', { name: title, exact: true }).click();
     };
     const executeSource = async (
       sessionTitle: string,
+      sessionId: string,
       sourceKind: 'blueprint_draft' | 'outline_draft',
-      providerReply: string,
+      draft: string,
     ) => {
-      const port = await freePort();
-      const planFile = join(planDir, `${sourceKind}.json`);
-      writeFileSync(planFile, JSON.stringify([[
-        {
-          id: `create-${sourceKind}`,
-          function: {
-            name: 'create_story_narrative_run',
-            arguments: { chapter_id: chapter.id, kind: 'draft', author_instruction: providerReply },
+      const writer = localWriter(chapter.id, '作者已确认第 3 版剧情', draft);
+      try {
+        await configureModel(await listen(writer.server));
+        const sourceId = sourceKind === 'blueprint_draft' ? adopted.adopted_revision_id : outlineRun.id;
+        const listArtifacts = async () => (await (await backend!.api.get(
+          `/api/agent/sessions/${sessionId}/artifacts?project_id=${projectId}`,
+        )).json()).artifacts;
+        const beforeIds = new Set((await runList()).map((run) => run.id));
+
+        await selectAgentSession(page, sessionTitle);
+        await openBlueprintSection(page);
+        const workspace = page.getByTestId('blueprint-workspace');
+        await selectSourceChapter(workspace);
+        await workspace.getByRole('button', { name: '更多', exact: true }).click();
+        await page.getByTestId('blueprint-workspace').getByRole('button', { name: '起草与审稿', exact: true }).click();
+        const selection = workspace.getByRole('region', { name: '起草来源' });
+        if (sourceKind === 'blueprint_draft') {
+          await selection.getByRole('button', { name: '按采用蓝图起草', exact: true }).click();
+        } else {
+          const outlineChoice = selection.getByRole('button', { name: /^按这份提纲起草/ });
+          await expect(outlineChoice).toBeVisible();
+          await outlineChoice.click();
+        }
+
+        // Returning to the selected task renders Composer; selecting the source only prefills.
+        await selectAgentSession(page, sessionTitle);
+        const composer = page.getByRole('textbox', { name: '创作要求' });
+        await expect(composer).toHaveValue(sourceKind === 'blueprint_draft' ? /采用的本章蓝图/ : /选定的这份提纲/);
+        await page.getByRole('button', { name: '发送', exact: true }).click();
+        const review = page.getByTestId('plot-review-card');
+        await expect(review).toContainText('待你确认', { timeout: 60_000 });
+        await expect(page.getByTestId('answer-body').first()).toContainText('剧情图第 3 版已生成');
+        const work = page.getByTestId('docked-plot').getByTestId('plot-workspace');
+        const confirm = work.getByRole('button', { name: '确认 V3 并起草' });
+        await expect(confirm).toBeEnabled();
+        expect(await listArtifacts()).toEqual([]);
+        expect((await runList()).filter(run => !beforeIds.has(run.id))).toEqual([]);
+        const planned = writer.prompts.length;
+        const planText = writer.prompts.join('\n');
+        expect(planText).toContain('workflow_source');
+        expect(planText).toContain('plan_layers');
+        expect(planText).toContain(sourceId);
+        if (sourceKind === 'blueprint_draft') {
+          expect(planText).toContain(`V1 目标-${suffix}`);
+          expect(planText).toContain(`V1 情节点-${suffix}`);
+        } else {
+          expect(planText).toContain(`O1 指定提纲-${suffix}`);
+        }
+
+        await confirm.click();
+        const trigger = page.getByTestId('draft-review-trigger');
+        await expect(trigger).toBeVisible({ timeout: 60_000 });
+        expect(writer.prompts).toHaveLength(planned + 1);
+        expect(writer.prompts[planned]).toContain('寻找失踪的姐妹');
+        const artifacts = await listArtifacts();
+        expect(artifacts).toHaveLength(1);
+        const artifact = artifacts[0];
+        expect(artifact).toMatchObject({
+          status: 'staged', target_chapter_id: chapter.id, session_id: sessionId,
+          source_manifest: {
+            plot_graph_id: expect.any(String), plot_revision: 3, plot_confirmation_id: expect.any(String),
+            plot_workflow_source: { kind: sourceKind, id: sourceId, hash: expect.any(String) },
           },
-        },
-      ]]), 'utf8');
-      stub = startStubProvider(repoRoot, port, '来源草稿运行已排队。', 0, planFile);
-      await waitForStub(port);
-      await configureModel(port);
-      const beforeIds = new Set((await runList()).map((run) => run.id));
-
-      await selectAgentSession(page, sessionTitle);
-      await openBlueprintSection(page);
-      const workspace = page.getByTestId('blueprint-workspace');
-      await workspace.getByRole('button', { name: title, exact: true }).click();
-      await workspace.getByRole('tab', { name: '工作流与审稿', exact: true }).click();
-      const selection = workspace.getByRole('region', { name: '起草来源' });
-      if (sourceKind === 'blueprint_draft') {
-        await selection.getByRole('button', { name: '按采用蓝图起草', exact: true }).click();
-      } else {
-        const outlineChoice = selection.getByRole('button', { name: /^按这份提纲起草/ });
-        await expect(outlineChoice).toBeVisible();
-        await outlineChoice.click();
-      }
-
-      // Returning to the selected task renders Composer; selecting the source only prefills.
-      await selectAgentSession(page, sessionTitle);
-      const composer = page.getByRole('textbox', { name: '创作要求' });
-      await expect(composer).toHaveValue(sourceKind === 'blueprint_draft' ? /采用的本章蓝图/ : /选定的这份提纲/);
-      await page.getByRole('button', { name: '发送', exact: true }).click();
-      await expect(page.locator('ol[aria-label="任务记录"]').getByText('来源草稿运行已排队。').first()).toBeVisible({
-        timeout: 60_000,
-      });
-
-      const createdRun = await runForSource(beforeIds, sourceKind);
-      const execution = await backend!.api.post(
-        `/api/story/narrative-runs/${createdRun.id}/run?project_id=${projectId}`,
-        { data: {} },
-      );
-      expect(execution.status()).toBe(200);
-      // `/run` returns the current run state; the job worker may still be draining it.
-      // The contract that matters is that it reaches succeeded, not that it is already.
-      await expect
-        .poll(
-          async () => {
-            const detail = await backend!.api.get(
-              `/api/story/narrative-runs/${createdRun.id}?project_id=${projectId}`,
-            );
-            return ((await detail.json()) as { status: string }).status;
-          },
-          { timeout: 180_000, intervals: [500, 1000, 2000] },
-        )
-        .toBe('succeeded');
-
-      const captured = await backend!.api.get(`http://127.0.0.1:${port}/v1/__test__/requests`);
-      expect(captured.status()).toBe(200);
-      const requestBodies = (await captured.json()).requests as Record<string, unknown>[];
-      const requestText = JSON.stringify(requestBodies);
-      expect(requestText).toContain('workflow_source');
-      expect(requestText).toContain('plan_layers');
-      if (sourceKind === 'blueprint_draft') {
-        expect(createdRun.detail.input.workflow_source?.source_blueprint).toMatchObject({
-          purpose: `V1 采用目的-${suffix}`,
-          goals: [{ id: 'goal-v1', text: `V1 目标-${suffix}` }],
         });
-        expect(requestText).toContain(`V1 目标-${suffix}`);
-        expect(requestText).toContain(`V1 情节点-${suffix}`);
-      } else {
-        expect(createdRun.detail.input.workflow_source?.source_outline).toBe(`O1 指定提纲-${suffix}`);
-        expect(requestText).toContain(`O1 指定提纲-${suffix}`);
+        await trigger.click();
+        const card = page.getByTestId('docked-draft').locator('[data-artifact]');
+        await expect(card).toHaveAttribute('data-artifact', artifact.artifact_id);
+        await expect(card.getByTestId('artifact-diff')).toContainText(draft.split('\n')[0]);
+        const path = `/api/agent/sessions/${sessionId}/artifacts/${artifact.artifact_id}/stage-draft`;
+        const stage = page.waitForResponse(response => new URL(response.url()).pathname === path);
+        await card.getByRole('button', { name: '存为修稿候选' }).click();
+        const response = await stage;
+        expect(response.status(), await response.text()).toBe(200);
+        expect(response.request().postDataJSON()).toEqual({ artifact_version: artifact.artifact_version });
+        const candidate = await response.json();
+        expect(candidate).toMatchObject({
+          chapter_id: chapter.id, status: 'staged', freshness: { state: 'fresh' },
+          content: `# ${title}\n\n灯塔在雾里亮起。\n\n${draft}`,
+        });
+        expect(writer.prompts).toHaveLength(planned + 1);
+        const record = await backend!.api.get(
+          `/api/story/narrative-runs/${candidate.narrative_run_id}?project_id=${projectId}`,
+        );
+        expect(record.status()).toBe(200);
+        const detail = await record.json();
+        expect(detail).toMatchObject({
+          kind: 'artifact_draft', status: 'imported', job_id: null,
+          input: {
+            workflow_source: { source_kind: sourceKind, source_id: sourceId },
+            plot_artifact: { artifact_id: artifact.artifact_id, plot_confirmation_id: artifact.source_manifest.plot_confirmation_id },
+          },
+        });
+        if (sourceKind === 'blueprint_draft') {
+          expect(detail.input.workflow_source.source_blueprint).toMatchObject({
+            purpose: `V1 采用目的-${suffix}`,
+            goals: [{ id: 'goal-v1', text: `V1 目标-${suffix}` }],
+          });
+        } else {
+          expect(detail.input.workflow_source.source_outline).toBe(`O1 指定提纲-${suffix}`);
+        }
+        return { ...candidate, graphId: artifact.source_manifest.plot_graph_id };
+      } finally {
+        writer.server.closeAllConnections();
+        writer.server.close();
       }
-      stub.kill('SIGTERM');
-      stub = undefined;
-      return createdRun.id;
     };
 
-    const v1DraftRunId = await executeSource(v1SessionTitle, 'blueprint_draft', '按 V1 写一版可审阅的草稿。');
-    const o1DraftRunId = await executeSource(o1SessionTitle, 'outline_draft', '按 O1 写一版可审阅的草稿。');
-
-    // A draft from V1 becomes visible as a chapter candidate to a different session.
-    const candidateTitle = `V1 工作候选-${suffix}`;
-    const candidateBody = `# ${title}\n\n灯塔的信号被改写。\n她认出了木栏上的旧名字。\n`;
-    const stagedCandidateResponse = await backend.api.post(
-      `/api/story/narrative-runs/${v1DraftRunId}/stage-draft?project_id=${projectId}`,
-      { data: { title: candidateTitle, content: candidateBody } },
+    const stagedCandidate = await executeSource(
+      v1SessionTitle, sessionIds[0], 'blueprint_draft', '灯塔的信号被改写。\n她认出了木栏上的旧名字。',
     );
-    expect(stagedCandidateResponse.status()).toBe(200);
-    const stagedCandidate = await stagedCandidateResponse.json() as {
-      id: string;
-      content_hash: string;
-      base_revision_id: string;
-    };
+    const o1Candidate = await executeSource(
+      o1SessionTitle, sessionIds[1], 'outline_draft', '按指定提纲起草，信号变成三次短闪。',
+    );
+    const candidateTitle = stagedCandidate.title;
+    const candidateBody = stagedCandidate.content;
     const chapterBeforeCandidateReview = await (await backend.api.get(
       `/api/story/chapters/${chapter.id}?project_id=${projectId}`,
     )).json() as Record<string, unknown>;
@@ -1027,8 +1175,9 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     await selectAgentSession(page, candidateReviewSessionTitle);
     await openBlueprintSection(page);
     const candidateWorkspace = page.getByTestId('blueprint-workspace');
-    await candidateWorkspace.getByRole('button', { name: title, exact: true }).click();
-    await candidateWorkspace.getByRole('tab', { name: '工作流与审稿', exact: true }).click();
+    await selectSourceChapter(candidateWorkspace);
+    await candidateWorkspace.getByRole('button', { name: '更多', exact: true }).click();
+    await page.getByTestId('blueprint-workspace').getByRole('button', { name: '起草与审稿', exact: true }).click();
     const candidateSourcePicker = candidateWorkspace.getByRole('region', { name: '起草来源' });
     const reviewCandidateButton = candidateSourcePicker.getByRole('button', {
       name: `审阅这个候选：${candidateTitle}`,
@@ -1098,12 +1247,17 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     await candidateReviewReport.getByRole('button', { name: '查看原文', exact: true }).click();
     const evidenceCandidate = candidateReviewReport.getByRole('region', { name: '修稿候选审阅' });
     await expect(evidenceCandidate).toBeVisible();
+    await evidenceCandidate.getByRole('tab', { name: '逐段审阅' }).click();
+    const evidenceChoice = evidenceCandidate.getByTestId('candidate-diff-row')
+      .filter({ hasText: candidateQuote }).getByRole('checkbox', { name: /接受修稿/ });
+    await expect(evidenceChoice).not.toBeChecked();
+    await evidenceChoice.check();
     await evidenceCandidate.getByRole('tab', { name: '合并后全文预览与微调' }).click();
     const sourceCandidateEditor = evidenceCandidate.getByRole('textbox', { name: '混合修订正文' });
     await expect(sourceCandidateEditor).toBeVisible();
     await expect.poll(async () => sourceCandidateEditor.inputValue()).toContain(candidateQuote);
 
-    // 作者先在候选审阅里保存工作副本，再从另一会话按新 hash 发起审稿。
+    // 作者先在候选审阅里保存草稿，再从另一会话按新 hash 发起审稿。
     const authorWorkingCopy = candidateBody.replace(
       candidateQuote,
       `${candidateQuote}\n她把钥匙交给值班人。`,
@@ -1154,8 +1308,9 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     await selectAgentSession(page, confirmedSessionTitle);
     await openBlueprintSection(page);
     const confirmedWorkspace = page.getByTestId('blueprint-workspace');
-    await confirmedWorkspace.getByRole('button', { name: title, exact: true }).click();
-    await confirmedWorkspace.getByRole('tab', { name: '工作流与审稿', exact: true }).click();
+    await selectSourceChapter(confirmedWorkspace);
+    await confirmedWorkspace.getByRole('button', { name: '更多', exact: true }).click();
+    await page.getByTestId('blueprint-workspace').getByRole('button', { name: '起草与审稿', exact: true }).click();
     const confirmedSourcePicker = confirmedWorkspace.getByRole('region', { name: '起草来源' });
     await confirmedSourcePicker.getByRole('button', {
       name: `审阅这个候选：${candidateTitle}`,
@@ -1321,6 +1476,10 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
     )).json() as Record<string, unknown>;
     expect(appliedChapter.content).toBe(revisionBody);
     expect(appliedChapter.current_revision_id).not.toBe(chapterBeforeCandidateReview.current_revision_id);
+    const appliedPlot = await backend.api.get(
+      `/api/story/plot-graphs/${stagedCandidate.graphId}?project_id=${projectId}`,
+    );
+    expect(await appliedPlot.json()).toMatchObject({ status: 'applied' });
 
     await page.getByRole('button', { name: '交付', exact: true }).click();
     await expect(page.getByTestId('delivery-panel')).toBeVisible();
@@ -1331,7 +1490,7 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
       .locator('..');
     await incompleteChapterIssue.getByRole('button', { name: `打开问题章蓝图 ${title}`, exact: true }).click();
     const returnedBlueprint = page.getByTestId('blueprint-workspace');
-    await expect(returnedBlueprint.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
+    await expect(returnedBlueprint.getByRole('heading', { name: title, exact: true })).toBeVisible();
     await expect(returnedBlueprint).toContainText(title);
     await page.screenshot({
       path: test.info().outputPath('blueprint-source-full-chain-1280x720-light.png'),
@@ -1340,7 +1499,7 @@ test('来源工作流：按采用 V1 与指定 O1 起草，跨会话核对实际
 
     stub.kill('SIGTERM');
     stub = undefined;
-    expect(v1DraftRunId).not.toBe(o1DraftRunId);
+    expect(stagedCandidate.narrative_run_id).not.toBe(o1Candidate.narrative_run_id);
     expect(sessionIds).toHaveLength(2);
   } finally {
     await context?.close();

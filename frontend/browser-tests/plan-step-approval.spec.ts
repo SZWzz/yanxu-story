@@ -143,8 +143,13 @@ test('计划步骤的具体写入在批准前不落盘，批准后恢复并完�
   // 具体审批复用现有 Timeline 卡（planstep 回合就是这一步的产品投影）。
   const approveButton = page.getByRole('button', { name: '批准', exact: true });
   await expect(approveButton).toBeVisible({ timeout: 120_000 });
-  await expect(page.getByText('允许 Agent 写入文件').first()).toBeVisible();
-  await expect(card).toContainText('suspended');
+  await expect(page.getByRole('group', {name: '待确认：写入文件'}).getByRole('heading', {name: /允许.*写入文件「plan-approved\.md」/})).toBeVisible();
+  await expect(card.getByRole('list', { name: '计划步骤' })).toContainText('等待作者批准');
+  const pendingSteps = await backend.api.get(`/api/projects/${project}/agent/plans/${planId}/steps`);
+  expect(pendingSteps.ok()).toBe(true);
+  expect((await pendingSteps.json()).steps).toMatchObject([
+    { step_id: 'draft', state: 'claimed', run_status: 'suspended' },
+  ]);
   const target = join(backend.vault, RELATIVE);
   expect(existsSync(target)).toBe(false);
   await page.screenshot({ path: join(EVIDENCE, 'plan-step-approval-1600.png') });

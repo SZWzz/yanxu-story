@@ -9,30 +9,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
-from fastapi.testclient import TestClient
-
 import backend.story_rag as story_rag
-from backend import main
 from backend.story_jobs import DurableJobService
 from backend.story_rag_index_jobs import RagIndexOutcomeUnknown, RAG_INDEX_REFRESH_TASK
 from backend.story_rag_index_schema import INDEX_TABLES
 from backend.story_state import StoryStateStore
-
-
-@pytest.fixture()
-def api_client(monkeypatch, tmp_path):
-    from backend.project_context import ProjectContextRegistry
-
-    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
-    monkeypatch.setitem(main.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
-    monkeypatch.setattr(
-        main,
-        "_project_contexts",
-        ProjectContextRegistry(default_project_id=main._story_project_id),
-    )
-    with TestClient(main.app) as test_client:
-        yield test_client
 
 
 def _project(client, tmp_path, project_id="alpha") -> Path:

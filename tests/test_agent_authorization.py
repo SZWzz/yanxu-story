@@ -398,6 +398,52 @@ def _core_service(tmp_path, *, registry: AgentToolRegistry) -> AgentService:
     )
 
 
+@pytest.mark.parametrize("selected", [False, True])
+def test_agent_preparation_never_borrows_another_vaults_team_or_custom_agent(tmp_path, monkeypatch, selected):
+    from types import SimpleNamespace
+    from backend import agent_simulations
+
+    other = tmp_path / "other"
+    foreign = agent_simulations.SimulationStore(other / ".storyide" / "simulations.sqlite3")
+    foreign.create_agent(project_id="alpha", agent_id="editor", name="其他作品的编辑")
+    ambient = SimpleNamespace(config={"storage": {"notes_dir": str(other)}}, simulation_store=foreign)
+    monkeypatch.setattr(agent_simulations, "current_runtime", lambda: ambient)
+    monkeypatch.setattr("backend.licensing_gate.capability_denied", lambda *_a, **_kw: False)
+    calls = []
+    local = tmp_path / "local"
+    service = _core_service(local, registry=_approved_mutation_registry(calls))
+    session = service.create_session("alpha", context={"custom_agent_id": "editor"} if selected else {})
+    observed = []
+    prepare = service._prepare_claimed_run
+
+    def capture(**kwargs):
+        prepared = prepare(**kwargs)
+        observed.extend(prepared[3].context_snapshot.get("_available_custom_agents") or [])
+        return prepared
+
+    monkeypatch.setattr(service, "_prepare_claimed_run", capture)
+
+    async def exercise():
+        try:
+            submitted = await service.submit_message("alpha", session["id"], request_id="local", content="执行变更")
+            await asyncio.wait_for(service._tasks["alpha", submitted.turn["id"]], timeout=5)
+            return service._store("alpha").get_turn(submitted.turn["id"])
+        finally:
+            await service.shutdown()
+
+    try:
+        turn = _run(exercise())
+        if selected:
+            assert turn["status"] == "failed" and turn["error_code"] == "custom_agent_unavailable"
+            assert not calls
+        else:
+            assert turn["status"] == "succeeded"
+        assert not observed
+        assert not (local / ".storyide" / "simulations.sqlite3").exists()
+    finally:
+        foreign.close()
+
+
 def test_auto_mode_does_not_create_a_waiting_review_interaction(tmp_path):
     calls: list[str] = []
     service = _core_service(tmp_path, registry=_approved_mutation_registry(calls))

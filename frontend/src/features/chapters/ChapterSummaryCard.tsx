@@ -91,7 +91,7 @@ export function ChapterSummaryCard({
     >
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-ui font-semibold text-ink-2">章节摘要</span>
-        <span className="text-meta text-ink-3">供后续章节长篇上下文使用</span>
+        <span className="text-meta text-ink-3">续写后面的章节时，助手会参考这份摘要</span>
         <span
           className={`ml-auto text-meta tabular-nums ${overLimit ? 'text-red' : 'text-ink-3'}`}
           data-testid="chapter-summary-count"
@@ -137,7 +137,7 @@ export function ChapterSummaryCard({
           data-testid="chapter-summary-staged"
         >
           <p className="text-meta font-medium text-ink-2">
-            待审摘要草案{staged.model ? `（${staged.model}）` : ''} — 确认填入并保存后才会写入章节契约
+            待审摘要草案{staged.model ? `（${staged.model}）` : ''} 确认填入并保存后，才会更新章节信息
           </p>
           <p className="mt-1 whitespace-pre-wrap text-ui leading-6 text-ink">{staged.text}</p>
           <div className="mt-2 flex gap-2">

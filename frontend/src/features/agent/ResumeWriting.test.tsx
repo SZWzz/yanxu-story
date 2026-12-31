@@ -9,6 +9,17 @@ vi.mock('../../services/story', () => ({ fetchChapters: vi.fn() }));
 const chapter = (id: string, at: string) => ({ id, project_id: 'a', note_path: `章节/${id}.md`, title: id, updated_at: at });
 beforeEach(() => { vi.clearAllMocks(); useDocumentsStore.getState().reset(); useAgentStore.setState({ projectId: null, sessions: [] }); });
 describe('ResumeWriting', () => {
+  it('恢复写作时把排队的任务与已开工、已完成区分开', async () => {
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [] });
+    useAgentStore.setState({ projectId: 'a', sessions: [
+      { id: 'done', project_id: 'a', title: '第二章', attention: null, archived: false, updated_at: '2026-02-02' },
+      { id: 'queue', project_id: 'a', title: '第三章', attention: 'queued', archived: false, updated_at: '2026-02-01' },
+    ] as AgentSessionRow[] });
+    render(<ResumeWriting projectId="a" onOpenDocument={vi.fn()} onOpenBlueprint={vi.fn()} onSelectTask={vi.fn()} />);
+    await waitFor(() => expect(fetchChapters).toHaveBeenCalledWith('a'));
+    expect(screen.getByText(/任务排队中/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '返回任务：第三章' })).toBeTruthy();
+  });
   it('never offers another project buffer even when the file path is identical', async () => {
     vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [] });
     useDocumentsStore.getState().openDocument({ projectId: 'a', documentId: 'a-document', path: '同名手记.md', content: '原文', fingerprint: 'f' });

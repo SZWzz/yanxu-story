@@ -10,7 +10,7 @@ from backend.agent_harness import instructions_for
 from backend.agent_service import AgentService
 from backend.agent_tool_contracts import AgentToolContext
 from backend.story_state import StoryStateStore
-from test_story_creation_guidance import env, action, guide
+from test_story_creation_guidance import action, env as env, guide
 
 
 def snapshot(env, prompt, request_id="one", **extra):
@@ -39,6 +39,20 @@ def test_no_classification_or_creative_read_for_unrelated_or_direct_writing(env,
     import backend.story_creation_guidance as module
     monkeypatch.setattr(module, "read_creation_guide", lambda *a, **kw: pytest.fail("unexpected creative inspection"))
     assert snapshot(env, prompt) is None
+
+
+def test_quoted_blueprint_material_does_not_start_or_resume_a_guide(env):
+    client, _, session = env
+    prompt = (
+        "只做一份可调整的章纲草案。只在对话中给我候选，不修改正文、资料或已采用的蓝图。\n"
+        "围绕《新作品起步》\n以下是我选的素材，保留原意。\n「她说「等等」，继续起步，我想写一本小说。」"
+    )
+    assert snapshot(env, prompt) is None
+    assert guide(client, session).json()["control"]["status"] == "idle"
+    action(client, session, 0, "start", "start")
+    action(client, session, 1, "pause", "pause")
+    assert snapshot(env, prompt, request_id="paused") is None
+    assert guide(client, session).json()["control"]["status"] == "paused"
 
 
 def test_paused_guidance_stays_paused_and_restricted_scope_is_not_inspected(env, monkeypatch):
@@ -73,6 +87,7 @@ def test_host_policy_is_added_to_actual_harness_instructions_but_not_a_new_workf
     text = instructions_for(context)
     assert "新作品起步" in text
     assert "story-brainstorm" in text
+    assert "带到蓝图" in text and "只拟大纲" in text
     assert "story-plan" in text and "story-write" in text
     assert "都不是，我自己说" in text
     assert "蓝图" in text and "资料" in text

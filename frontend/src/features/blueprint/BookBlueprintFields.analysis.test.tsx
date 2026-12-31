@@ -58,6 +58,8 @@ describe('BookBlueprintFields analysis import & reference isolation', () => {
       />,
     );
 
+    const styleDisclosure = screen.getByTestId('book-style-isolation-disclosure') as HTMLDetailsElement;
+    fireEvent.click(styleDisclosure.querySelector('summary')!);
     fireEvent.click(screen.getByRole('button', { name: '从拆书导入' }));
     fireEvent.change(screen.getByLabelText('项目内拆书笔记路径'), { target: { value: 'notes/ref.md' } });
     fireEvent.click(screen.getByRole('button', { name: '提取结构与隔离专名' }));

@@ -163,9 +163,13 @@ TOOLS: list[dict[str, Any]] = [
                 "path": {
                     "type": "string",
                     "description": "Path to the document to delete"
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "description": "Must be true to authorize moving the document into the project trash.",
                 }
             },
-            "required": ["path"]
+            "required": ["path", "confirm"]
         }
     },
     {
@@ -317,35 +321,6 @@ TOOLS: list[dict[str, Any]] = [
             "required": []
         }
     },
-]
-
-
-# Every document or Story operation must identify the project it is allowed
-# to read or mutate. Health and server metadata are intentionally global.
-PROJECT_SCOPED_TOOLS = {
-    "search_notes",
-    "list_notes",
-    "get_note",
-    "list_tags",
-    "get_notes_by_tag",
-    "get_graph",
-    "get_backlinks",
-    "create_note",
-    "delete_note",
-    "create_folder",
-    "append_to_note",
-    "move_note",
-    "get_recent_notes",
-    "create_note_from_template",
-    "list_templates",
-    "get_template",
-    "search_story",
-    "get_unified_graph",
-    "preview_story_context",
-}
-
-
-TOOLS.extend([
     {
         "name": "search_story",
         "description": "Search confirmed Yanxu Story story objects in one project. This is read-only and returns stable entity, chapter, fact, or thread references.",
@@ -394,8 +369,11 @@ TOOLS.extend([
             "required": ["project_id", "scene"],
         },
     },
-])
+]
 
+
+# New tools are project-scoped unless explicitly listed as server metadata.
+PROJECT_SCOPED_TOOLS = {tool["name"] for tool in TOOLS} - {"health_check", "get_config"}
 
 for _tool in TOOLS:
     _name = _tool.get("name")
@@ -411,14 +389,6 @@ for _tool in TOOLS:
         _required = _tool["inputSchema"].setdefault("required", [])
         if "project_id" not in _required:
             _required.append("project_id")
-
-if (delete_tool := next((item for item in TOOLS if item.get("name") == "delete_note"), None)):
-    delete_tool["inputSchema"].setdefault("properties", {})["confirm"] = {
-        "type": "boolean",
-        "description": "Must be true to authorize moving the document into the project trash.",
-    }
-    if "confirm" not in delete_tool["inputSchema"].setdefault("required", []):
-        delete_tool["inputSchema"]["required"].append("confirm")
 
 
 def get_tool_names() -> list[str]:

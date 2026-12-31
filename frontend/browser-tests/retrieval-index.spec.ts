@@ -34,7 +34,7 @@ async function openIndexPanel(page: Page) {
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await expect(page.getByTestId('settings-panel')).toBeVisible();
-  await page.getByRole('button', { name: '知识检索与路由', exact: true }).click();
+  await page.getByRole('button', { name: '知识检索与工具选择', exact: true }).click();
   await expect(page.getByTestId('retrieval-index-status')).toBeVisible();
 }
 
@@ -73,7 +73,7 @@ test('回执丢失不宣告成功：先按原任务核对', async ({ page }) => 
 
   await page.getByRole('button', { name: '刷新索引' }).click();
 
-  await expect(page.getByRole('alert')).toContainText('network');
+  await expect(page.getByRole('alert')).toContainText(/连接|网络|服务/);
   // 屏幕上留的是可核对的入口，不是「索引就绪」。
   const check = page.getByRole('button', { name: '核对' });
   await expect(check).toBeVisible();

@@ -176,3 +176,4 @@ def test_payoff_window_surfaces_in_context_review_and_http_routes(monkeypatch, t
     overdue_findings = [f for f in audit["findings"] if f["rule_id"] == "thread.payoff_overdue"]
     assert overdue_findings
     assert overdue_findings[0]["severity"] == "warning"
+    assert "渡口旧账" in overdue_findings[0]["message"] and "回收" in overdue_findings[0]["message"]

@@ -113,8 +113,8 @@ test('slash 拟定 → 编辑版本 → 批准 → 真实执行、产物可读�
   await dialog.getByRole('button', { name: '再加一步' }).click();
   await dialog.getByLabel('第 2 步标题').fill('生成待审提纲');
   await dialog.getByLabel('第 2 步说明').fill('基于上一步结果，给三行待审提纲。');
-  await dialog.getByLabel('第 2 步的依赖').selectOption({ index: 0 });
-  await dialog.getByRole('button', { name: '提交候选' }).click();
+  await dialog.getByLabel('第 2 步开始前要完成的步骤').selectOption({ index: 0 });
+  await dialog.getByRole('button', { name: '提交计划草案' }).click();
 
   const card = page.getByRole('article', { name: '执行计划：读资料 → 提纲' });
   await expect(card).toBeVisible({ timeout: 30_000 });
@@ -183,13 +183,13 @@ test('slash 拟定 → 编辑版本 → 批准 → 真实执行、产物可读�
   expect(stepRows.every((step) => step.artifact_id)).toBe(true);
 
   // 作者能读到完整产物，而不是只有一个摘要。
-  await revisedCard.getByRole('button', { name: '查看待审产物' }).first().click();
+  await revisedCard.getByRole('button', { name: '查看待审成果' }).first().click();
   await expect(revisedCard.locator('pre').first()).toContainText('旧站台');
 
   // 预算与批准绑定是服务端事实，不是界面估算。
-  await revisedCard.getByText('预算与验收').click();
+  await revisedCard.getByText('用量与完成标准').click();
   await expect(revisedCard).toContainText('模型请求次数');
-  await expect(revisedCard).toContainText('批准绑定');
+  await expect(revisedCard).toContainText('批准记录');
 
   // 刷新后仍从会话时间线重开同一张卡（不是只活在内存里）。
   await page.reload();
@@ -218,7 +218,7 @@ test('暂停与取消是真实控制事实；别的会话看不到这张计划',
   await dialog.getByLabel('计划目标').fill('检查暂停/取消。');
   await dialog.getByLabel('第 1 步标题').fill('读取资料');
   await dialog.getByLabel('第 1 步说明').fill('只读。');
-  await dialog.getByRole('button', { name: '提交候选' }).click();
+  await dialog.getByRole('button', { name: '提交计划草案' }).click();
 
   const card = page.getByRole('article', { name: '执行计划：控制路径' });
   await expect(card).toBeVisible();
@@ -279,7 +279,7 @@ test('390px：拟定对话框与计划卡都不越过窄屏', async ({ page }) =
   await dialog.getByLabel('计划目标').fill('确认窄屏可编辑。');
   await dialog.getByLabel('第 1 步标题').fill('读资料');
   await dialog.getByLabel('第 1 步说明').fill('只读。');
-  await dialog.getByRole('button', { name: '提交候选' }).click();
+  await dialog.getByRole('button', { name: '提交计划草案' }).click();
   const card = page.getByRole('article', { name: '执行计划：窄屏计划' });
   await expect(card).toBeVisible();
   const cardBox = (await card.boundingBox())!;
@@ -329,7 +329,7 @@ test('让模型拟定候选：只填候选、不自动提交或执行', async ({
     await page.getByRole('option').filter({ hasText: '拟定执行计划' }).first().click();
     const dialog = page.getByRole('dialog', { name: '拟定执行计划' });
     await dialog.getByLabel('计划目标').fill('先读选定资料，再给待审提纲。');
-    await dialog.getByRole('button', { name: '让模型拟定' }).click();
+    await dialog.getByRole('button', { name: '让助手拟定' }).click();
 
     // 候选只填进对话框；批准/提交仍由作者决定。
     await expect(dialog.getByLabel('计划标题')).toHaveValue('模型拟稿', { timeout: 60_000 });
@@ -340,7 +340,7 @@ test('让模型拟定候选：只填候选、不自动提交或执行', async ({
     );
     expect((await listBefore.json()).plans).toEqual([]);
 
-    await dialog.getByRole('button', { name: '提交候选' }).click();
+    await dialog.getByRole('button', { name: '提交计划草案' }).click();
     const card = page.getByRole('article', { name: '执行计划：模型拟稿' });
     await expect(card).toBeVisible();
     await expect(card).toContainText('待你确认');
@@ -387,8 +387,8 @@ test('暂停后取消：控制事实可见，取消最终收敛为已取消', as
     await dialog.getByLabel('第 1 步说明').fill('读得慢一点。');
     await expect(dialog.getByLabel('计划标题')).toHaveValue('暂停取消路径');
     await expect(dialog.getByLabel('第 1 步标题')).toHaveValue('慢速读资料');
-    await expect(dialog.getByRole('button', { name: '提交候选' })).toBeEnabled({ timeout: 30_000 });
-    await dialog.getByRole('button', { name: '提交候选' }).click();
+    await expect(dialog.getByRole('button', { name: '提交计划草案' })).toBeEnabled({ timeout: 30_000 });
+    await dialog.getByRole('button', { name: '提交计划草案' }).click();
 
     const card = page.getByRole('article', { name: '执行计划：暂停取消路径' });
     await expect(card).toBeVisible();
@@ -474,7 +474,7 @@ test('暂停 → 重新规划 → 拟定新版本：旧批准失效，需要重�
   await card.getByRole('button', { name: '暂停' }).click();
   await expect(card).toContainText('已暂停', { timeout: 5_000 });
   await card.getByRole('button', { name: '重新规划' }).click();
-  await expect(card).toContainText('重规划中', { timeout: 5_000 });
+  await expect(card).toContainText('正在重新规划', { timeout: 5_000 });
 
   await card.getByRole('button', { name: '拟定新版本' }).click();
   const dialog = page.getByRole('dialog', { name: '编辑执行计划' });
@@ -490,7 +490,7 @@ test('暂停 → 重新规划 → 拟定新版本：旧批准失效，需要重�
   await expect(card).toContainText('待你确认');
   await expect(card.getByRole('button', { name: '批准并执行此版本' })).toBeVisible();
   // 旧批准没有被新版本继承。
-  await card.getByText('预算与验收').click();
+  await card.getByText('用量与完成标准').click();
   await expect(card).toContainText('当前没有有效批准');
 });
 

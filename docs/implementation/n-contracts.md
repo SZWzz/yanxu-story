@@ -25,7 +25,7 @@ flowchart LR
   L --> S
 ```
 
-**现状**从 `backend/agent_store.py#AgentStore._initialize`、`#create_session`、`#create_turn`、`#claim_attempt`、`#create_operation`、`#_stage_artifact_connection`、`#append_event` 和 `backend/agent_service.py#_schedule_queued_attempts` 得到：会话、回合、attempt、操作、checkpoint、history envelope、artifact 与事件已有耐久记录；Agent 表行都带 `project_id`。`request_id` 在 session 内唯一；attempt 使用 turn 与 attempt 编号、run ID、lease token；operation 使用 operation ID、tool call 和参数 hash；artifact 保留版本、base fingerprint 与源 manifest。
+**现状**从 `backend/agent_store.py#AgentStore._initialize`、`#create_session`、`#create_turn`、`#claim_attempt`、`#create_operation`、`#_stage_artifact_connection`、`#append_event` 和 `backend/agent_service_lifecycle.py#_schedule_queued_attempts` 得到：会话、回合、attempt、操作、checkpoint、history envelope、artifact 与事件已有耐久记录；Agent 表行都带 `project_id`。`request_id` 在 session 内唯一；attempt 使用 turn 与 attempt 编号、run ID、lease token；operation 使用 operation ID、tool call 和参数 hash；artifact 保留版本、base fingerprint 与源 manifest。
 
 N02-A/B 已增加 task、task item 和显式 task↔session 关联；N02-C 已增加可审阅摘要与作者决定；N02-D 已在现有对话内接入任务选择、目标/会话关系和摘要/决定审阅。N03-A 新增有序 batch/item 账本，在既有消息创建 turn 和 attempt 的事务内记录 turn_id、attempt_id、run_id；批次计数从 attempt/turn 持久状态派生。N03-B 新增耐久 pause 控制账本；N03-C 已证明安全暂停边界、按 ordinal 串行 claim、重启阻塞与显式 CAS resume，并在继续前复核未完成目标版本、会话授权、attempt 预算形状和 operation/lease 状态。N03-D 在现有对话面板创建 batch、展示 completed/total 与各状态计数、把显式选中的 item 绑定到既有消息入口，并从服务端恢复刷新后的批次状态；不自动派发下一项。N04 为每 attempt 保存 usage 和 retry source，批次累计从 durable attempt 聚合且忽略重复事件；费用须有价格版本，否则为未知。N04 也补上跨 task 同项目 artifact parent、版本审计和应用结果。容量 cap 仍归 N05；事件快照/保留归 N07。章节 ID 与文稿 ID 在当前 turn/artifact 上出现，不等于多目标任务的稳定绑定。不能以 `context_json` 数组、会话标题或 `story_jobs` 代替这些实体。
 

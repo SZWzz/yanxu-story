@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../lib/authorLabels';
 import type { GuideBlueprintTarget } from '../features/creation-guidance/service';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AppNavRail } from '../components/ui/AppNavRail';
@@ -17,18 +18,21 @@ import type { AccountView } from '../components/ui/AccountMenu';
 import type { SidebarSessionActionResult } from '../components/ui/ConversationActions';
 import { Button } from '../components/ui/Button';
 import { SIMULATIONS_CHANGED_EVENT, fetchWorkspaceSummary } from '../services/simulations';
+import { useChildInspectorStore } from '../state/childInspector';
+import { useDraftReviewStore } from '../state/draftReview';
+import { DockComparison } from './DockComparison';
+import { DockSeparator } from './DockSeparator';
+import { useDockPages } from './useDockPages';
+import { useChildDock } from './useChildDock';
 import { AgentWorkspace } from './AgentWorkspace';
 import { SegmentedControl } from '../components/ui/SegmentedControl';
 import { useAgentStream } from '../features/agent/useAgentStream';
-import {
-  SIMULATIONS_CHANGED_EVENT as GROUP_ROOMS_CHANGED,
-  fetchSimulationRoom,
-  fetchSimulationEvents,
-  type SimulationRoom,
-  type SimulationStageEvent,
-} from '../services/simulations';
-import { groupChatTabId, groupChatRoomIdFromTab } from '../domain/groupChat';
+import { useOpenChapterTask } from '../features/agent/chapterTask';
+import { usePlotNavigation } from '../features/plotNavigation';
+import { groupChatTabId } from '../domain/groupChat';
+import { useProjectSessionTabs } from './useProjectSessionTabs';
 import { useLayoutStore } from '../state/layout';
+import { ChapterActions } from '../features/chapters/ChapterActions';
 import { useDocumentsStore } from '../state/documents';
 import { useAgentStore } from '../state/agent';
 import { useThemeStore } from '../state/theme';
@@ -42,13 +46,8 @@ import type { ArchiveFilter } from '../services/agent';
 import type { AppConfig } from '../services/config';
 import { AppLinkNotice, useAppLinkNavigation, useVersionNavigation } from './useAppLinkNavigation';
 import { LazyFeatureLoading, LazyFeatureRegion } from './LazyFeatureRegion';
-import { DockedSectionPanel, dockSectionLabel, isDockable, type DockSection, type DockView } from './DockedSectionPanel';
-import {
-  applyLeaveChoice,
-  hasDirtyActiveSection,
-  requestLeave,
-  type MaterialLeaveReason,
-} from '../features/story/material-editing/materialEditCoordinator';
+import { DockedSectionPanel, dockSectionLabel, isConversationPanel, isDockable, type DockSection, type DockView } from './DockedSectionPanel';
+import { useProjectNavigationGuard } from './useProjectNavigationGuard';
 
 import { useProjectSetup } from '../features/onboarding/useProjectSetup';
 
@@ -203,53 +202,22 @@ export function ProjectShell({
    * 不吃焦点、不吃快捷键。
    */
   const [settingsMountedFor, setSettingsMountedFor] = useState<string | null>(null);
-  /** 设置里还有没有未保存的改动 —— 有的话切项目先问作者，不静默丢。 */
-  const [settingsDirty, setSettingsDirty] = useState(false);
-  /** 递增即「放弃本地改动」：设置页各组把输入还原到服务端那一版。 */
-  const [settingsDiscardToken, setSettingsDiscardToken] = useState(0);
-  /** 被拦下来的那个目标项目；非空时界面上就在问作者。 */
-  const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
   const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('task');
   const [selectedStageGroupId, setSelectedStageGroupId] = useState<string | null>(null);
-  /** 右侧坞里已停靠的页面（与「文稿」共用一条标签栏）与当前可见的那一页。 */
-  const [dockPanels, setDockPanels] = useState<DockSection[]>([]);
-  const [dockView, setDockView] = useState<DockView>('documents');
-  /** 右侧顶部按钮打开的是「开始」页；左侧导航/文稿入口打开的是原本文稿工作区。 */
-  const [dockStartPage, setDockStartPage] = useState(false);
-  /** 开始标签是否已打开：右侧顶部按钮打开开始页后为 true。 */
-  const [dockStartOpen, setDockStartOpen] = useState(false);
-  /**
-   * 文稿标签是否已打开：从开始页的文稿入口、左侧导航或打开文稿后为 true；
-   * 作者点「关闭文稿」后为 false；null 表示还没显式决定，按文稿工作区是否可见推导。
-   */
-  const [dockDocumentsOpen, setDockDocumentsOpen] = useState<boolean | null>(null);
-  useEffect(() => {
-    setDockPanels([]);
-    setDockView('documents');
-    setDockStartPage(false);
-    setDockStartOpen(false);
-    setDockDocumentsOpen(null);
-  }, [projectId]);
-  /** Local room selection lives beside the single-agent id owned by App. */
-  const [selectedGroupTabId, setSelectedGroupTabId] = useState<string | null>(null);
-  const activeTabId = selectedGroupTabId ?? selectedTaskId;
-  const selectedGroupRoomId = groupChatRoomIdFromTab(activeTabId ?? '');
-  // A room id must never become a single-Agent session id in the store or on the wire.
-  const selectedSessionId = selectedGroupRoomId ? null : selectedTaskId;
   const [groupChatCreateRequest, setGroupChatCreateRequest] = useState(false);
-  const [groupChats, setGroupChats] = useState<Record<string, SimulationRoom>>({});
-  const [groupChatEvents, setGroupChatEvents] = useState<Record<string, SimulationStageEvent[]>>({});
-  const [groupChatReadState, setGroupChatReadState] = useState<Record<string, 'loading' | 'ready' | 'failed'>>({});
-  const [openTabIds, setOpenTabIds] = useState<string[]>(() => {
-    try {
-      const raw = window.sessionStorage.getItem(`storyide.openTabs.${projectId}`);
-      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-      return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string' && id.length > 0) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [tabTitleCache, setTabTitleCache] = useState<Record<string, string>>({});
+  const {
+    dockPanels, setDockPanels, dockView, setDockView, dockStartPage, setDockStartPage,
+    dockStartOpen, setDockStartOpen, dockDocumentsOpen, setDockDocumentsOpen,
+  } = useDockPages(config.workspaceRoot, projectId);
+  useEffect(() => {
+    setSelectedStageGroupId(null);
+    setGroupChatCreateRequest(false);
+  }, [projectId]);
+  const {
+    activeTabId, selectedSessionId, selectedGroupRoomId, openTabs, activeTitle, selectSessionTab,
+    setGroupTabId, closeSessionTab, handleDeleteTask, selectedGroupRoom, groupChatEvents,
+    groupChatReadState, refreshSelectedGroupChat, onGroupChatRoomChange, onGroupChatDeleted,
+  } = useProjectSessionTabs({ projectId, tasks, selectedTaskId, onSelectTask, onHome, onDeleteTask });
   const [pendingProposalsCount, setPendingProposalsCount] = useState(0);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [notificationUnreadCount, setNotificationUnreadCount] = useState(0);
@@ -258,7 +226,6 @@ export function ProjectShell({
   const [notificationsError, setNotificationsError] = useState<string | null>(null);
   const [notificationFilter, setNotificationFilter] = useState<NotificationFilter>('all');
   const notificationRequestSeq = useRef(0);
-  const groupChatRequestSeq = useRef<Record<string, number>>({});
   const [pluginPages, setPluginPages] = useState<{ section: WorkspaceSection; title: string }[]>([]);
   const [pluginPagesLoaded, setPluginPagesLoaded] = useState(false);
 
@@ -339,8 +306,6 @@ export function ProjectShell({
   const viewportWidth = useLayoutStore((state) => state.viewportWidth);
   const resolvedTheme = useThemeStore((state) => state.resolved);
   const setViewport = useLayoutStore((state) => state.setViewport);
-  const setDockWidth = useLayoutStore((state) => state.setDockWidth);
-  const resizeDockBy = useLayoutStore((state) => state.resizeDockBy);
   const setSidebarCollapsed = useLayoutStore((state) => state.setSidebarCollapsed);
   const openDock = useLayoutStore((state) => state.openDock);
   const closeDock = useLayoutStore((state) => state.closeDock);
@@ -408,11 +373,12 @@ export function ProjectShell({
   }
 
   const setup = useProjectSetup(projectId, config.workspaceRoot, !hasConfiguredProjects);
+  const { facts: setupFacts, open: openSetup } = setup;
   const requireProject = useCallback(() => {
-    if (projectConfigured || (setup.facts?.exists && !setup.facts.is_implicit)) return true;
-    setup.open();
+    if (projectConfigured || (setupFacts?.exists && !setupFacts.is_implicit)) return true;
+    openSetup();
     return false;
-  }, [projectConfigured, setup.facts, setup.open]);
+  }, [projectConfigured, setupFacts, openSetup]);
 
   /** 版本页的「以此提案编辑」：关掉版本页，切到蓝图工作区并落到那一章。 */
   function openBlueprintAt(scopeKey: string) {
@@ -429,11 +395,11 @@ export function ProjectShell({
 
   const restoreSettingsFocusPending = useRef(false);
 
-  function closeSettings() {
+  const closeSettings = useCallback(() => {
     setCenterSurface((current) => (current === 'settings' ? 'task' : current));
     restoreSidebarAfterFullscreen();
     restoreSettingsFocusPending.current = true;
-  }
+  }, [restoreSidebarAfterFullscreen]);
 
   useEffect(() => {
     if (settingsOpen || !restoreSettingsFocusPending.current) return;
@@ -468,14 +434,12 @@ export function ProjectShell({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [settingsOpen]);
+  }, [settingsOpen, closeSettings]);
 
   // 换项目就是换一份工作区：旧项目的脏标记与挂载点不能跟过去。
   useEffect(() => {
     setFocusProject(null);
-    setSettingsDirty(false);
     setSettingsMountedFor(null);
-    setPendingSwitch(null);
     setCenterSurface('task');
     settingsOpener.current = null;
   }, [projectId]);
@@ -519,76 +483,17 @@ export function ProjectShell({
   }, [projectId, quickOpenFor, openQuickOpen, closeQuickOpen]);
   useEffect(() => { navigationEpoch.current += 1; setQuickOpenFor(null); setReturnWriting(null); setQuickNavigationError(null); }, [projectId]);
 
-  /**
-   * 离开资料面这件事**只在这里问一次**（UI-01/HUP-01）。
-   *
-   * 资料面的编辑区都挂在 `materialEditCoordinator` 上，所以导航不必知道具体字段：
-   * 有未保存输入就弹同一张四选一对话框；没有就同步放行，保持点一下就切的手感。
-   * 连点只会产生一次询问；等待期间项目已经换了，这次导航作废（迟到保存不能把人带走）。
-   */
   const liveProjectId = useRef(projectId);
   liveProjectId.current = projectId;
-  const leaveInFlight = useRef<Promise<boolean> | null>(null);
-
-  const leaveMaterials = useCallback(
-    (reason: MaterialLeaveReason): Promise<boolean> => {
-      if (!hasDirtyActiveSection()) return Promise.resolve(true);
-      if (leaveInFlight.current !== null) return Promise.resolve(false);
-      const expected = projectId;
-      const pending = (async () => {
-        const choice = await requestLeave(reason);
-        const left = await applyLeaveChoice(choice);
-        return left && liveProjectId.current === expected;
-      })();
-      leaveInFlight.current = pending;
-      void pending.finally(() => {
-        if (leaveInFlight.current === pending) leaveInFlight.current = null;
-      });
-      return pending;
-    },
-    [projectId],
-  );
-
-  /**
-   * 切项目的唯一入口。资料面与设置里的未保存改动都不静默丢：先问资料，再问设置。
-   */
-  const requestProjectSwitch = useCallback(
-    (next: string) => {
-      if (next === projectId) return;
-      const perform = () => {
-        if (settingsDirty) {
-          setPendingSwitch(next);
-          return;
-        }
-        // 明确换作品也属于作者导航；首次无位置提示时从这里开始保存位置。
-        initialSectionApplied.current = true;
-        onSwitchProject?.(next);
-      };
-      // 干净路径保持同步：没有脏编辑区时不多等一个微任务。
-      if (!hasDirtyActiveSection()) {
-        perform();
-        return;
-      }
-      void (async () => {
-        if (await leaveMaterials('switch-project')) perform();
-      })();
-    },
-    [leaveMaterials, onSwitchProject, projectId, settingsDirty],
-  );
-
-  /** 有未保存输入才变成异步（先问）；干净的常见路径仍然同步换面。 */
-  const withMaterialGuard = useCallback(
-    (reason: MaterialLeaveReason, action: () => void) => {
-      if (!hasDirtyActiveSection()) {
-        action();
-        return;
-      }
-      void (async () => {
-        if (await leaveMaterials(reason)) action();
-      })();
-    },
-    [leaveMaterials],
-  );
+  const switchProject = useCallback((next: string) => {
+    // 明确换作品也属于作者导航；首次无位置提示时从这里开始保存位置。
+    initialSectionApplied.current = true;
+    onSwitchProject?.(next);
+  }, [onSwitchProject]);
+  const {
+    withMaterialGuard, requestProjectSwitch, pendingSwitch, settingsDiscardToken,
+    setSettingsDirty, discardSettingsAndSwitch, cancelSwitch,
+  } = useProjectNavigationGuard(projectId, switchProject);
 
   /** 换面时保留写作上下文；查资料只取消文稿最大化。 */
   const enterWorkspace = useCallback(
@@ -613,61 +518,97 @@ export function ProjectShell({
       // 选中的工作区需要可见：从窄屏抽屉进入资料/交付后收起遮挡正文的抽屉。
       if (layout.sidebarIsDrawer) setSidebarCollapsed(true);
     },
-    [closeDock, onAuthorNavigate, setSidebarCollapsed, showTaskPane, toggleDockMaximized],
+    [closeDock, onAuthorNavigate, restoreSidebarAfterFullscreen, setSidebarCollapsed, showTaskPane, toggleDockMaximized],
   );
 
-  /** 导航默认把页面停靠到右侧坞；对话留在中栏，不被打断。 */
+  // The rail can be clicked before either project read finishes. Remember
+  // only a navigation target, never a task creation or a submission.
+  const pendingDock = useRef<{ view: DockView; projectId: string; root: string; epoch: number; inDock?: boolean } | null>(null);
+  const awaitingProject = !projectConfigured && setupFacts === null && setup.error === null;
   const openInDock = useCallback(
-    (section: DockSection) => {
-      if (!requireProject()) return;
-      onAuthorNavigate?.();
-      navigationEpoch.current += 1;
-      initialSectionApplied.current = true;
-      setFocusProject(null);
-      setDockPanels((current) => (current.includes(section) ? current : [...current, section]));
-      setDockView(section);
-      openDock();
-      const layout = useLayoutStore.getState();
-      if (layout.dockMaximized) toggleDockMaximized();
-      if (useLayoutStore.getState().mode === 'single-pane') showDocumentPane();
-      if (layout.sidebarIsDrawer) setSidebarCollapsed(true);
-    },
-    [onAuthorNavigate, openDock, requireProject, setSidebarCollapsed, showDocumentPane, toggleDockMaximized],
-  );
-
-  /** 「开始」页入口：资料面先切到对应的面（人物/故事线），再停靠进右侧坞。 */
-  const openDockFromStart = useCallback(
-    (section: DockSection, face?: 'threads' | 'entities') => {
-      if (section !== 'story' || !face) {
-        openInDock(section);
+    (view: DockView, { resumed, inDock }: { resumed?: boolean; inDock?: boolean } = {}) => {
+      if (awaitingProject) {
+        // Cancel automatic location restoration as soon as the author chooses a destination.
+        onAuthorNavigate?.();
+        pendingDock.current = { view, inDock, projectId, root: config.workspaceRoot, epoch: ++navigationEpoch.current };
         return;
       }
+      if (!requireProject()) return;
+      const open = () => {
+        if (!resumed) onAuthorNavigate?.();
+        navigationEpoch.current += 1;
+        initialSectionApplied.current = true;
+        // The rail's manuscript button opens the full workspace. Other pages
+        // stay docked next to the conversation.
+        if (view === 'documents') {
+          setCenterSurface('task');
+          setDockDocumentsOpen(true);
+          setDockStartPage(false);
+        } else {
+          setFocusProject(null);
+          setDockPanels(current => current.includes(view) ? current : [...current, view]);
+        }
+        setDockView(view);
+        openDock();
+        const layout = useLayoutStore.getState();
+        if (!inDock && layout.dockMaximized !== (view === 'documents')) toggleDockMaximized();
+        if (view !== 'documents') showDocumentPane();
+        if (layout.sidebarIsDrawer) setSidebarCollapsed(true);
+      };
+      if (view === 'documents') withMaterialGuard('switch-workspace', open);
+      else open();
+    },
+    [setDockDocumentsOpen, setDockPanels, setDockStartPage, setDockView, awaitingProject, config.workspaceRoot, onAuthorNavigate, openDock, projectId, requireProject,
+      setSidebarCollapsed, showDocumentPane, toggleDockMaximized, withMaterialGuard],
+  );
+  useEffect(() => {
+    const pending = pendingDock.current;
+    if (!pending || awaitingProject) return;
+    pendingDock.current = null;
+    if (pending.projectId !== projectId || pending.root !== config.workspaceRoot ||
+        pending.epoch !== navigationEpoch.current || setup.visible) return;
+    openInDock(pending.view, { resumed: true, inDock: pending.inDock });
+  }, [awaitingProject, config.workspaceRoot, openInDock, projectId, setup.visible]);
+
+  /** 从标签栏或开始页切换页面时保留作者选择的大小和对照布局。 */
+  const openDockPage = useCallback(
+    (section: DockSection, face?: 'threads' | 'entities') => {
+      const open = () => openInDock(section, { inDock: true });
+      if (section !== 'story' || !face) return open();
+      const epoch = ++navigationEpoch.current;
+      const current = () => liveProjectId.current === projectId && navigationEpoch.current === epoch;
       void import('../state/story').then(
         ({ useStoryStore }) => {
+          if (!current()) return;
           useStoryStore.getState().setFace(face);
-          openInDock('story');
+          open();
         },
-        () => openInDock('story'),
+        () => { if (current()) open(); },
       );
     },
-    [openInDock],
+    [openInDock, projectId],
   );
 
   /** 右侧顶部按钮：打开右侧坞的「开始」页。 */
   const openStartPage = useCallback(() => {
+    navigationEpoch.current += 1;
     setDockStartOpen(true);
     setDockView('documents');
     setDockStartPage(true);
     openDock();
-  }, [openDock]);
+    showDocumentPane();
+  }, [setDockStartOpen, setDockStartPage, setDockView, openDock, showDocumentPane]);
 
   /** 原本文稿工作区：左侧导航、开始页的「文稿」入口、坞内页面打开文稿都走这里。 */
   const openDocumentsDock = useCallback(() => {
+    navigationEpoch.current += 1;
     setDockDocumentsOpen(true);
     setDockView('documents');
     setDockStartPage(false);
     openDock();
-  }, [openDock]);
+    // Keep the author's choice when the window becomes single-pane just after this click.
+    showDocumentPane();
+  }, [setDockDocumentsOpen, setDockStartPage, setDockView, openDock, showDocumentPane]);
 
   /** 关闭顶层「文稿」标签：只移除标签，不收起右侧 Dock；当前正停在文稿页时回到开始页。 */
   const closeDocumentsTab = useCallback(() => {
@@ -677,10 +618,18 @@ export function ProjectShell({
     if (!documentsTabActive) return;
     setDockStartOpen(true);
     setDockStartPage(true);
-  }, [dockView, dockStartPage]);
+  }, [setDockDocumentsOpen, setDockStartOpen, setDockStartPage, dockView, dockStartPage]);
 
   const closeDockPanel = useCallback(
     (section: DockSection) => {
+      if (section === 'child') {
+        useChildInspectorStore.getState().closeChild();
+        return;
+      }
+      if (section === 'draft') {
+        useDraftReviewStore.getState().closeDraft();
+        return;
+      }
       withMaterialGuard('switch-workspace', () => {
         setDockPanels((current) => current.filter((item) => item !== section));
         setDockView((current) => (current === section ? 'documents' : current));
@@ -691,7 +640,7 @@ export function ProjectShell({
         }
       });
     },
-    [withMaterialGuard, dockView, dockDocumentsOpen, dockStartPage],
+    [setDockPanels, setDockStartOpen, setDockStartPage, setDockView, withMaterialGuard, dockView, dockDocumentsOpen, dockStartPage],
   );
 
   const activateWorkspace = useCallback(
@@ -709,7 +658,7 @@ export function ProjectShell({
         enterWorkspace(section);
       });
     },
-    [enterWorkspace, withMaterialGuard, dockView, dockDocumentsOpen, dockStartPage],
+    [setDockPanels, setDockStartOpen, setDockStartPage, setDockView, enterWorkspace, withMaterialGuard, dockView, dockDocumentsOpen, dockStartPage],
   );
 
   const {
@@ -720,22 +669,7 @@ export function ProjectShell({
     versionOpen, navigationEpoch, dockView, dockDocumentsOpen, dockStartPage, setDockPanels, setDockView, setDockStartOpen, setDockStartPage, setCenterSurface, onAuthorNavigate, closeDock, showTaskPane, toggleDockMaximized, collapseSidebarForFullscreen, restoreSidebarAfterFullscreen, activateWorkspace,
   });
 
-  const openDocumentsFullscreen = useCallback(() => {
-    if (!requireProject()) return;
-    withMaterialGuard('switch-workspace', () => {
-      navigationEpoch.current += 1;
-      onAuthorNavigate?.();
-      // 「项目内容 → 文稿」是一个完整工作面；会话/蓝图里的就近入口仍用 openDock 保留并排阅读。
-      initialSectionApplied.current = true;
-      setCenterSurface('task');
-      setDockDocumentsOpen(true);
-      setDockView('documents');
-      setDockStartPage(false);
-      openDock();
-      if (!useLayoutStore.getState().dockMaximized) toggleDockMaximized();
-      if (useLayoutStore.getState().sidebarIsDrawer) setSidebarCollapsed(true);
-    });
-  }, [onAuthorNavigate, openDock, setSidebarCollapsed, toggleDockMaximized, withMaterialGuard, requireProject]);
+  const openDocumentsFullscreen = useCallback(() => openInDock('documents'), [openInDock]);
   const chooseQuickOpen = useCallback((target: QuickOpenTarget) => {
     closeQuickOpen(false);
     withMaterialGuard('switch-workspace', () => {
@@ -753,7 +687,7 @@ export function ProjectShell({
           if (liveProjectId.current === projectId && navigationEpoch.current === epoch) setQuickNavigationError('资料界面暂时无法加载，请重新打开搜索后再试。');
         });
       } else {
-        documents.requestOpenPath(target.path);
+        documents.requestOpenPath(target.path, undefined, projectId);
         openDocumentsFullscreen();
       }
     });
@@ -777,20 +711,17 @@ export function ProjectShell({
       setReturnWriting(null);
       requestAnimationFrame(() => regionRef.current?.querySelector<HTMLElement>('.cm-content')?.focus());
     });
-  }, [returnWriting, projectId, withMaterialGuard, openDock, toggleDockMaximized, showDocumentPane]);
+  }, [setDockDocumentsOpen, setDockStartPage, setDockView, returnWriting, projectId, withMaterialGuard, openDock, toggleDockMaximized, showDocumentPane]);
 
   const openGuideBlueprint = useCallback((target: GuideBlueprintTarget) => {
     withMaterialGuard('switch-workspace', () => {
-      // 起步提示有两条入口：**看草案**是审阅一份待确认提案（版本管理页的收件箱），
-      // **看蓝图**是回到蓝图工作区。混成一条会把"我想看这一章现在怎么规划的"也送进收件箱。
-      if (target.draftId) {
-        openVersion('proposals');
-        return;
-      }
-      void useBlueprintStore.getState().loadCurrent(projectId, target.scopeKey);
+      const store = useBlueprintStore.getState();
+      store.requestNavigation(projectId, target.scopeKey);
+      void store.loadCurrent(projectId, target.scopeKey);
+      if (target.draftId) store.requestReview(projectId, target.scopeKey, target.draftId);
       enterWorkspace('blueprint');
     });
-  }, [projectId, withMaterialGuard, enterWorkspace, openVersion]);
+  }, [projectId, withMaterialGuard, enterWorkspace]);
 
   const openChapterBlueprint = useCallback(
     (chapterId: string) => {
@@ -835,81 +766,66 @@ export function ProjectShell({
     [openBookBlueprint, openStoryTarget],
   );
 
-  /**
-   * 文稿侧的就近动作（B13）：只**预填**一句话，然后把人送到 agent 那一面。
-   * 预填不等于发送：要不要发、要不要改，由作者按发送键决定。
-   */
-  const discussChapter = useCallback(
-    (chapterId: string, title: string) => {
-      useAgentStore.getState().prefillComposer(`讨论《${title}》（章 ${chapterId}）：`);
-      activateWorkspace('task');
-    },
-    [activateWorkspace],
-  );
-
-  const reviewChapter = useCallback(
-    (chapterId: string, savedRevisionId: string | null) => {
-      useAgentStore
-        .getState()
-        .prefillComposer(
-          `审阅本章已保存正文：章 ${chapterId}${savedRevisionId ? `，保存版本 ${savedRevisionId}` : ''}。` +
-            '只审服务器上已保存的那一版，不要改动正文，也不要采用任何候选。',
-        );
-      activateWorkspace('task');
-    },
-    [activateWorkspace],
-  );
+  const { openChapterTask, openBookTask, continueChapter, chapterTaskNotice, dismissChapterTaskNotice } = useOpenChapterTask({
+    projectId, activeTabId, navigationEpoch, requireProject, withMaterialGuard, selectSessionTab, enterWorkspace, openInDock,
+  });
+  const discussChapter = (chapterId: string, title: string) =>
+    openChapterTask({ chapterId, title, text: `讨论《${title}》：`, readOnly: true });
+  const reviewChapter = (chapterId: string, savedRevisionId: string | null, title: string) =>
+    openChapterTask({ chapterId, title, readOnly: true,
+      text: `请审阅《${title}》已保存的正文${savedRevisionId ? `（保存版本 ${savedRevisionId}）` : ''}。` +
+        '只看这个版本，不含未保存的修改。请给出建议，不改正文，也不采用任何候选。',
+    });
 
   const selectTask = useCallback(
-    (taskId: string) => {
+    (taskId: string, onSelected?: () => void) => {
       // 先收起窄屏抽屉，再走材质保护：保护若弹出确认/异步等待，收起仍然立即生效，
       // 390px 下正文不会等确认期间被 240px 栏挤到 126px。
       if (typeof window !== 'undefined' && window.innerWidth < 1280) {
         setSidebarCollapsed(true);
       }
       withMaterialGuard('switch-workspace', () => {
-        if (groupChatRoomIdFromTab(taskId)) {
-          // A room tab stays in the same existing 对话 workspace. Clear the
-          // single-agent selection so no ordinary session stream is subscribed.
-          setSelectedGroupTabId(taskId);
-          if (selectedTaskId !== null) onSelectTask(null);
-          enterWorkspace('task');
-          return;
-        }
-        setSelectedGroupTabId(null);
-        onSelectTask(taskId);
+        selectSessionTab(taskId);
         enterWorkspace('task');
+        if (typeof onSelected === 'function') onSelected();
       });
     },
-    [enterWorkspace, onSelectTask, selectedTaskId, setSidebarCollapsed, withMaterialGuard],
+    [enterWorkspace, selectSessionTab, setSidebarCollapsed, withMaterialGuard],
   );
 
   const { openVersionDocked, openBlueprintDockedScope, handleOpenAppLink, appLinkNotice, dismissAppLinkNotice } = useAppLinkNavigation({
-    projectId, tasks, workspaceSection, openInDock, setCenterSurface, setWorkspaceSection, requireProject, withMaterialGuard, selectTask, setVersionTab, setVersionProposalsView, setVersionTargetProposalId, setVersionNavToken,
+    projectId, navigationEpoch, sessionId: selectedSessionId, tasks, workspaceSection, openInDock, setCenterSurface, setWorkspaceSection, requireProject, withMaterialGuard, selectTask, setVersionTab, setVersionProposalsView, setVersionTargetProposalId, setVersionNavToken,
   });
 
   const createTask = useCallback((targetAgent?: { agentId: string; name: string; roleKind?: string } | null) => {
     if (!requireProject()) return;
     withMaterialGuard('switch-workspace', () => {
-      setSelectedGroupTabId(null);
+      setGroupTabId(null);
       setGroupChatCreateRequest(false);
       enterWorkspace('task');
       onNewTask(targetAgent);
     });
-  }, [enterWorkspace, onNewTask, withMaterialGuard, requireProject]);
+  }, [enterWorkspace, onNewTask, withMaterialGuard, requireProject, setGroupTabId]);
 
   const goHome = useCallback(() => {
     withMaterialGuard('switch-workspace', () => {
-      setSelectedGroupTabId(null);
+      setGroupTabId(null);
       enterWorkspace('task');
       onHome?.();
     });
-  }, [enterWorkspace, onHome, withMaterialGuard]);
+  }, [enterWorkspace, onHome, withMaterialGuard, setGroupTabId]);
 
   // The connection is owned here rather than inside the conversation pane: maximising
   // the document workspace unmounts that pane, and an author who is reading a file
   // mid-turn must not lose the stream they are waiting on.
-  useAgentStream(projectId, selectedGroupRoomId ? null : selectedTaskId);
+  useAgentStream(projectId, selectedSessionId);
+  const plotRequest = usePlotNavigation(s => s.request);
+  useEffect(() => {
+    if (!plotRequest) return;
+    usePlotNavigation.getState().consume();
+    if (plotRequest.projectId !== projectId || plotRequest.sessionId !== selectedTaskId || selectedGroupRoomId) return;
+    handleOpenAppLink({ kind: 'plot', chapterId: plotRequest.chapterId, graphId: plotRequest.graphId });
+  }, [plotRequest, projectId, selectedTaskId, selectedGroupRoomId, handleOpenAppLink]);
 
   useEffect(() => {
     const node = regionRef.current;
@@ -927,10 +843,6 @@ export function ProjectShell({
     return () => observer.disconnect();
   }, [setViewport]);
 
-  useEffect(() => {
-    setSelectedGroupTabId(null);
-  }, [projectId]);
-
   // One decision table, so the render below cannot drift out of sync with the mode.
   // A single-pane layout must show exactly one face: rendering both let the dock's
   // fixed width push the conversation off screen.
@@ -941,6 +853,7 @@ export function ProjectShell({
     (mode === 'split' ||
       mode === 'maximized' ||
       (mode === 'single-pane' && pane === 'document'));
+  const panels = useChildDock(projectId, selectedSessionId, showDock, dockView, dockPanels, setDockView);
   const showTask = !focused && (
     mode === 'single-pane'
       ? pane === 'task'
@@ -962,156 +875,6 @@ export function ProjectShell({
     (settingsOpen && viewportWidth < 1800) ||
     (showTask && workspaceSection === 'delivery') ||
     (showTask && workspaceSection === 'graph' && !darkGraphUsesV2Canvas);
-
-  const saveOpenTabs = useCallback((nextProjectId: string, ids: string[]) => {
-    try {
-      if (ids.length > 0) window.sessionStorage.setItem(`storyide.openTabs.${nextProjectId}`, JSON.stringify(ids));
-      else window.sessionStorage.removeItem(`storyide.openTabs.${nextProjectId}`);
-    } catch {
-      // ignore restricted storage contexts
-    }
-  }, []);
-
-  // A room tab uses the same reading column as an ordinary Agent session.
-  // Fetch it only when selected, and quietly refresh while visible. Merely
-  // opening a room never starts or advances a model run.
-  const refreshSelectedGroupChat = useCallback(async () => {
-    const roomId = groupChatRoomIdFromTab(selectedGroupTabId ?? '');
-    if (!roomId) return;
-    const seq = (groupChatRequestSeq.current[roomId] ?? 0) + 1;
-    groupChatRequestSeq.current[roomId] = seq;
-    const requestProjectId = projectId;
-    const alive = () => liveProjectId.current === requestProjectId
-      && groupChatRequestSeq.current[roomId] === seq;
-    setGroupChatReadState(previous => ({ ...previous, [roomId]: previous[roomId] ?? 'loading' }));
-    const [detail, transcript] = await Promise.all([
-      fetchSimulationRoom(requestProjectId, roomId),
-      fetchSimulationEvents(requestProjectId, roomId),
-    ]);
-    if (!alive()) return;
-    if (detail.kind !== 'ok') {
-      setGroupChatReadState(previous => ({ ...previous, [roomId]: 'failed' }));
-      return;
-    }
-    if (detail.value.room_mode !== 'group_chat' && detail.value.room_mode !== 'collaboration') {
-      setGroupChatReadState(previous => ({ ...previous, [roomId]: 'failed' }));
-      return;
-    }
-    setGroupChats(previous => ({ ...previous, [roomId]: detail.value }));
-    if (transcript.kind === 'ok') {
-      setGroupChatEvents(previous => ({ ...previous, [roomId]: transcript.value.events }));
-      setGroupChatReadState(previous => ({ ...previous, [roomId]: 'ready' }));
-    } else {
-      setGroupChatReadState(previous => ({ ...previous, [roomId]: 'failed' }));
-    }
-  }, [projectId, selectedGroupTabId]);
-
-  useEffect(() => {
-    setSelectedGroupTabId(null);
-    setGroupChatCreateRequest(false);
-    // Room caches belong to one project only. Clear them on a project switch
-    // (including the one render before the active-room reset takes effect).
-    for (const roomId of Object.keys(groupChatRequestSeq.current)) {
-      groupChatRequestSeq.current[roomId] = (groupChatRequestSeq.current[roomId] ?? 0) + 1;
-    }
-    setGroupChats({});
-    setGroupChatEvents({});
-    setGroupChatReadState({});
-    setSelectedStageGroupId(null);
-    try {
-      const raw = window.sessionStorage.getItem(`storyide.openTabs.${projectId}`);
-      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-      setOpenTabIds(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string' && id.length > 0) : []);
-    } catch {
-      setOpenTabIds([]);
-    }
-    setTabTitleCache({});
-  }, [projectId]);
-
-  useEffect(() => {
-    if (!activeTabId) return;
-    setOpenTabIds((prev) => {
-      if (prev.includes(activeTabId)) return prev;
-      const next = [...prev, activeTabId];
-      saveOpenTabs(projectId, next);
-      return next;
-    });
-  }, [activeTabId, projectId, saveOpenTabs]);
-
-  const groupChatIsActive = Boolean(selectedGroupRoomId && groupChats[selectedGroupRoomId]?.live_progress);
-  useEffect(() => {
-    if (!selectedGroupRoomId) return;
-    let live = true;
-    const refresh = () => {
-      if (live && document.visibilityState !== 'hidden') void refreshSelectedGroupChat();
-    };
-    void refreshSelectedGroupChat();
-    // Poll briskly while a member is actively thinking/streaming; stay quiet when idle.
-    const intervalMs = groupChatIsActive ? 1200 : 20000;
-    const timer = window.setInterval(refresh, intervalMs);
-    window.addEventListener(GROUP_ROOMS_CHANGED, refresh);
-    return () => {
-      live = false;
-      window.clearInterval(timer);
-      window.removeEventListener(GROUP_ROOMS_CHANGED, refresh);
-    };
-  }, [groupChatIsActive, projectId, refreshSelectedGroupChat, selectedGroupRoomId]);
-
-  useEffect(() => {
-    if (tasks.length === 0) return;
-    setTabTitleCache((prev) => {
-      let changed = false;
-      const next = { ...prev };
-      for (const task of tasks) {
-        if (next[task.id] !== task.title) {
-          next[task.id] = task.title;
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [tasks]);
-
-  const closeSessionTab = useCallback((tabId: string) => {
-    const index = openTabIds.indexOf(tabId);
-    if (index === -1) return;
-    const next = openTabIds.filter((id) => id !== tabId);
-    setOpenTabIds(next);
-    saveOpenTabs(projectId, next);
-    if (tabId === activeTabId) {
-      if (next.length > 0) {
-        const fallbackId = next[Math.min(index, next.length - 1)];
-        if (groupChatRoomIdFromTab(fallbackId)) {
-          setSelectedGroupTabId(fallbackId);
-          onSelectTask(null);
-        } else {
-          setSelectedGroupTabId(null);
-          onSelectTask(fallbackId);
-        }
-      } else {
-        setSelectedGroupTabId(null);
-        onHome?.();
-      }
-    }
-  }, [activeTabId, onHome, onSelectTask, openTabIds, projectId, saveOpenTabs]);
-
-  const handleDeleteTask = useCallback(async (taskId: string): Promise<SidebarSessionActionResult> => {
-    if (!onDeleteTask) return 'failed';
-    const result = await onDeleteTask(taskId);
-    if (result === 'ok') closeSessionTab(taskId);
-    return result;
-  }, [closeSessionTab, onDeleteTask]);
-
-  const openTabs = openTabIds.map((id) => ({
-    id,
-    title: groupChatRoomIdFromTab(id)
-      ? groupChats[groupChatRoomIdFromTab(id)!]?.title ?? tabTitleCache[id] ?? '群聊'
-      : tasks.find((task) => task.id === id)?.title ?? tabTitleCache[id] ?? '未命名任务',
-  }));
-
-  const selectedGroupRoom = selectedGroupRoomId ? groupChats[selectedGroupRoomId] ?? null : null;
-  const selected = tasks.find((task) => task.id === selectedTaskId) ?? null;
-  const activeTitle = selectedGroupRoom?.title ?? selected?.title ?? null;
 
   /**
    * 标签页标题跟着当前工作面走（2026-11-22 审计 P2-9）。
@@ -1158,162 +921,117 @@ export function ProjectShell({
   // 只显示一栏时停靠方向不可用：按钮置灰，理由放在 title 提示中，不占页头空间。
   const dockSideLockedReason =
     mode === 'maximized'
-      ? '这一屏只显示文稿（放大态），停靠方向等返回任务后再改。'
+      ? '文稿已放大。返回任务后可调整文稿栏的位置。'
       : mode === 'single-pane'
         ? '这一屏只显示一栏（窗口太窄），停靠方向等窗口放宽后再改。'
         : null;
 
-  // 分隔条按写作区在哪一边量宽：“右边那根”与“左边那根”拉的方向是反的，
-  // 数值本身是同一个（从正文那一侧量到屏边）。
-  const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    const node = event.currentTarget;
-    node.setPointerCapture(event.pointerId);
-    setDragging(true);
-
-    const move = (moveEvent: PointerEvent) => {
-      const bounds = regionRef.current?.getBoundingClientRect();
-      if (!bounds) return;
-      setDockWidth(
-        dockSide === 'left' ? moveEvent.clientX - bounds.left : bounds.right - moveEvent.clientX,
-      );
-    };
-    const stop = () => {
-      node.removeEventListener('pointermove', move);
-      node.removeEventListener('pointerup', stop);
-      node.removeEventListener('pointercancel', stop);
-      if (node.hasPointerCapture(event.pointerId)) node.releasePointerCapture(event.pointerId);
-      setDragging(false);
-    };
-    node.addEventListener('pointermove', move);
-    node.addEventListener('pointerup', stop);
-    node.addEventListener('pointercancel', stop);
-  };
-
   const separatorNode = showSeparator ? (
-    <div
-      role="separator"
-      aria-orientation="vertical"
-      aria-label="调整文稿工作区宽度"
-      aria-valuenow={dockWidthPx}
-      aria-valuemin={LAYOUT.dockMinPx}
-      aria-valuemax={maxDock}
-      tabIndex={0}
-      onPointerDown={startDrag}
-      onKeyDown={(event) => {
-        // 方向键跟着分隔条的几何走：靠右时向左拉是变宽，靠左时正好相反。
-        // Home / End 不跟几何走，它们量的是「最窄 / 最宽」。
-        if (event.key === 'ArrowLeft') {
-          event.preventDefault();
-          resizeDockBy(dockSide === 'left' ? -LAYOUT.resizeStepPx : LAYOUT.resizeStepPx);
-        } else if (event.key === 'ArrowRight') {
-          event.preventDefault();
-          resizeDockBy(dockSide === 'left' ? LAYOUT.resizeStepPx : -LAYOUT.resizeStepPx);
-        } else if (event.key === 'Home') {
-          event.preventDefault();
-          setDockWidth(LAYOUT.dockMinPx);
-        } else if (event.key === 'End') {
-          event.preventDefault();
-          setDockWidth(maxDock);
-        }
-      }}
-      className="w-2 shrink-0 cursor-col-resize touch-none rounded-full bg-line hover:bg-line-strong"
-    />
+    <DockSeparator regionRef={regionRef} maxDock={maxDock} setDragging={setDragging} />
   ) : null;
 
   const keepWritingMounted = returnWriting?.projectId === projectId && dockOpen;
-  const dockNode = showDock || keepWritingMounted ? (
+  // Keep pending draft revisions when the author switches tabs or returns to chat on narrow screens.
+  const dockNode = showDock || keepWritingMounted || panels.includes('draft') ? (
     <div
+      key="document-dock"
       hidden={!showDock}
       inert={!showDock}
       className={showDock ? 'flex min-w-0 shrink-0 flex-col' : 'hidden'}
-      style={{ width: focused || mode === 'maximized' ? '100%' : dockWidthPx }}
+      style={{ width: !focused && mode === 'split' ? dockWidthPx : '100%' }}
     >
-      <LazyFeatureRegion area="文稿" onReturn={closeDock}>
-        <Suspense fallback={<LazyFeatureLoading area="文稿" onReturn={closeDock} />}>
-          <InitialDocumentDock
-            projectId={projectId}
-            focused={focused}
-            onToggleFocus={() => setFocusProject(current => current === projectId ? null : projectId)}
-            onReturnWriting={returnWriting?.projectId === projectId && !showTask ? returnToWriting : undefined}
-            onQuickOpen={openQuickOpen}
-            autosaveDelayMs={config.autosaveDelayMs}
-            maximized={mode === 'maximized'}
-            onToggleMaximize={toggleDockMaximized}
-            onOpenBlueprint={openChapterBlueprint}
-            onOpenStoryTarget={openStoryTarget}
-            onOpenDockSection={openDockFromStart}
-            showStartPage={dockStartPage}
-            startTabOpen={dockStartOpen || dockStartPage}
-            documentsTabOpen={dockDocumentsOpen ?? (!dockStartPage && dockView === 'documents')}
-            onOpenDocumentsWorkspace={openDocumentsDock}
-            dockPanels={dockPanels}
-            dockView={dockView}
-            onSelectDockView={(view) => {
-              setDockView(view);
-              // 坞顶的「文稿」标签是原本文稿工作区；开始页只由右侧顶部按钮进入。
-              if (view === 'documents') {
-                setDockStartPage(false);
-              }
-            }}
-            onSelectDocumentsTab={() => {
-              setDockView('documents');
-              setDockStartPage(false);
-              setDockDocumentsOpen(true);
-            }}
-            onShowStartPage={() => {
-              setDockStartOpen(true);
-              setDockView('documents');
-              setDockStartPage(true);
-            }}
-            onCloseDocumentsTab={closeDocumentsTab}
-            onCloseDockPanel={closeDockPanel}
-            onPopOutDockPanel={popOutDockPanel}
-            dockSectionLabelOf={(section) => dockSectionLabel(section, pluginPages)}
-            showDocumentsContent={dockView === 'documents'}
-            onDiscussChapter={discussChapter}
-            onReviewChapter={reviewChapter}
-            onClose={() => { setFocusProject(null); closeDock(); }}
-            treeWidthPx={dockTreeWidth(dockWidthPx || 0)}
-            dockSide={dockSide}
-            onToggleDockSide={toggleDockSide}
-            dockSideLockedReason={dockSideLockedReason}
-          />
-        </Suspense>
-      </LazyFeatureRegion>
-      {dockPanels.map((section) => (
-        <div key={section} className={dockView === section ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} hidden={dockView !== section} inert={dockView !== section}>
-          <DockedSectionPanel
-            section={section}
-            projectId={projectId}
-            projectName={projectName ?? config.name}
-            sessionId={selectedSessionId}
-            stageGroupId={selectedStageGroupId}
-            onSelectSection={openInDock}
-            onOpenChat={() => activateWorkspace('task')}
-            onOpenDocument={openDocumentsDock}
-            onOpenSettings={openSettings}
-            onOpenVersion={openVersionDocked}
-            onOpenBlueprint={openChapterBlueprint}
-            onOpenBlueprintBook={openBookBlueprint}
-            versionInitialTab={versionTab}
-            versionInitialProposalsView={versionProposalsView}
-            versionTargetProposalId={versionTargetProposalId}
-            versionNavToken={versionNavToken}
-            onOpenBlueprintScope={openBlueprintDockedScope}
-            onSelectTask={selectTask}
-            onContinueWorkflow={(prompt) => {
-              useAgentStore.getState().prefillComposer(prompt);
-              setCenterSurface('task');
-              setWorkspaceSection('task');
-            }}
-            onChatWithAgent={(target) => {
-              if (onChatWithAgent) onChatWithAgent(target);
-              else createTask(target);
-            }}
-          />
-        </div>
-      ))}
+      <DockComparison key={JSON.stringify([config.workspaceRoot, projectId])} workspaceRoot={config.workspaceRoot} projectId={projectId} focused={focused}>
+        <LazyFeatureRegion area="文稿" onReturn={closeDock}>
+          <Suspense fallback={isConversationPanel(dockView)
+            ? <div aria-hidden className="h-10 shrink-0 border-b border-line-soft bg-surface" />
+            : <LazyFeatureLoading area="文稿" onReturn={closeDock} />}>
+            <InitialDocumentDock
+              projectId={projectId}
+              focused={focused}
+              onToggleFocus={() => setFocusProject(current => current === projectId ? null : projectId)}
+              onReturnWriting={returnWriting?.projectId === projectId && !showTask ? returnToWriting : undefined}
+              onQuickOpen={openQuickOpen}
+              autosaveDelayMs={config.autosaveDelayMs}
+              maximized={mode === 'maximized'}
+              onToggleMaximize={toggleDockMaximized}
+              onOpenBlueprint={openChapterBlueprint}
+              onOpenChapterWorkflow={chapterId => handleOpenAppLink({ kind: 'blueprint-chapter', chapterId, tab: 'workflow' })}
+              onOpenChapterPlot={chapterId => handleOpenAppLink({ kind: 'plot', chapterId })}
+              onOpenStoryTarget={openStoryTarget}
+              workspaceRoot={config.workspaceRoot}
+              onOpenAppLink={handleOpenAppLink}
+              onOpenSection={openDockPage}
+              onOpenDockSection={openDockPage}
+              showStartPage={dockStartPage}
+              startTabOpen={dockStartOpen || dockStartPage}
+              documentsTabOpen={dockDocumentsOpen ?? (!dockStartPage && (dockView === 'documents' || isConversationPanel(dockView)))}
+              onOpenDocumentsWorkspace={openDocumentsDock}
+              dockPanels={panels}
+              dockView={dockView}
+              onSelectDockView={(view) => {
+                navigationEpoch.current += 1;
+                showDocumentPane();
+                setDockView(view);
+                // 坞顶的「文稿」标签是原本文稿工作区；开始页只由右侧顶部按钮进入。
+                if (view === 'documents') {
+                  setDockStartPage(false);
+                }
+              }}
+              onSelectDocumentsTab={openDocumentsDock}
+              onShowStartPage={openStartPage}
+              onCloseDocumentsTab={closeDocumentsTab}
+              onCloseDockPanel={closeDockPanel}
+              onPopOutDockPanel={isConversationPanel(dockView) || dockView === 'context' ? undefined : popOutDockPanel}
+              dockSectionLabelOf={(section) => dockSectionLabel(section, pluginPages)}
+              showDocumentsContent={dockView === 'documents'}
+              onDiscussChapter={discussChapter}
+              onReviewChapter={reviewChapter}
+              onClose={() => { setFocusProject(null); closeDock(); }}
+              treeWidthPx={dockTreeWidth(dockWidthPx || 0)}
+              dockSide={dockSide}
+              onToggleDockSide={toggleDockSide}
+              dockSideLockedReason={dockSideLockedReason}
+            />
+          </Suspense>
+        </LazyFeatureRegion>
+        {panels.map((section) => section === 'child' && (!showDock || dockView !== section) ? null : (
+          <div key={section} className={dockView === section ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} hidden={dockView !== section} inert={dockView !== section}>
+            <DockedSectionPanel
+              section={section}
+              visible={showDock && dockView === section}
+              projectId={projectId}
+              projectName={projectName ?? config.name}
+              sessionId={selectedSessionId}
+              groupChatActive={Boolean(selectedGroupRoomId)}
+              stageGroupId={selectedStageGroupId}
+              onOpenAppLink={handleOpenAppLink}
+              onSelectSection={openDockPage}
+              onOpenChat={() => activateWorkspace('task')}
+              onOpenDocument={openDocumentsDock}
+              onOpenDocuments={openDocumentsDock}
+              onOpenSettings={openSettings}
+              onOpenVersion={openVersionDocked}
+              onOpenBlueprint={openChapterBlueprint}
+              onOpenBlueprintBook={openBookBlueprint}
+              versionInitialTab={versionTab}
+              versionInitialProposalsView={versionProposalsView}
+              versionTargetProposalId={versionTargetProposalId}
+              versionNavToken={versionNavToken}
+              onOpenBlueprintScope={openBlueprintDockedScope}
+              onSelectTask={selectTask}
+              onContinueWorkflow={(prompt) => {
+                useAgentStore.getState().prefillComposer(prompt);
+                setCenterSurface('task');
+                setWorkspaceSection('task');
+              }}
+              onChatWithAgent={(target) => {
+                if (onChatWithAgent) onChatWithAgent(target);
+                else createTask(target);
+              }}
+            />
+          </div>
+        ))}
+      </DockComparison>
     </div>
   ) : null;
 
@@ -1352,9 +1070,10 @@ export function ProjectShell({
     } else if (result.kind === 'unauthorized') {
       setNotificationsError('需要登录后才能读取通知。');
     } else {
-      setNotificationsError(result.detail);
+      setNotificationsError(authorErrorDetail(result.detail));
     }
-    if (!silent) setNotificationsLoading(false);
+    // A background refresh can supersede the foreground read that set loading.
+    setNotificationsLoading(false);
   }, [notificationFilter, projectId]);
 
   useEffect(() => {
@@ -1388,12 +1107,18 @@ export function ProjectShell({
     void refreshNotifications(false);
   }, [refreshNotifications]);
 
+  const invalidateNotificationList = useCallback(() => {
+    // An older GET must neither reinstall the pre-mutation list nor leave
+    // its loading indicator behind when the last visible item is removed.
+    notificationRequestSeq.current += 1;
+    setNotificationsLoading(false);
+  }, []);
+
   const markOneNotificationRead = useCallback(async (notificationId: string) => {
     const target = notifications.find(item => item.id === notificationId);
     if (!target || target.read) return;
     const requestProjectId = projectId;
-    // A GET started before this mutation must not reinstall its pre-mutation list.
-    notificationRequestSeq.current += 1;
+    invalidateNotificationList();
     setNotifications(previous => previous.map(item => item.id === notificationId
       ? { ...item, read: true, read_at: item.read_at ?? new Date().toISOString() }
       : item));
@@ -1401,14 +1126,14 @@ export function ProjectShell({
     const result = await markNotificationRead(requestProjectId, notificationId);
     if (liveProjectId.current !== requestProjectId) return;
     if (result.kind !== 'ok') {
-      setNotificationsError(result.kind === 'failed' ? result.detail : '需要登录后才能更新通知。');
+      setNotificationsError(result.kind === 'failed' ? authorErrorDetail(result.detail) : '需要登录后才能更新通知。');
       void refreshNotifications(true);
     }
-  }, [notifications, projectId, refreshNotifications]);
+  }, [notifications, projectId, refreshNotifications, invalidateNotificationList]);
 
   const markAllNotificationsReadAction = useCallback(async () => {
     const requestProjectId = projectId;
-    notificationRequestSeq.current += 1;
+    invalidateNotificationList();
     setNotifications(previous => previous.map(item => item.read
       ? item
       : { ...item, read: true, read_at: item.read_at ?? new Date().toISOString() }));
@@ -1416,24 +1141,24 @@ export function ProjectShell({
     const result = await markAllNotificationsRead(requestProjectId);
     if (liveProjectId.current !== requestProjectId) return;
     if (result.kind !== 'ok') {
-      setNotificationsError(result.kind === 'failed' ? result.detail : '需要登录后才能更新通知。');
+      setNotificationsError(result.kind === 'failed' ? authorErrorDetail(result.detail) : '需要登录后才能更新通知。');
       void refreshNotifications(true);
     }
-  }, [projectId, refreshNotifications]);
+  }, [projectId, refreshNotifications, invalidateNotificationList]);
 
   const dismissOneNotification = useCallback(async (notificationId: string) => {
     const requestProjectId = projectId;
     const target = notifications.find(item => item.id === notificationId);
-    notificationRequestSeq.current += 1;
+    invalidateNotificationList();
     setNotifications(previous => previous.filter(item => item.id !== notificationId));
     if (target && !target.read) setNotificationUnreadCount(previous => Math.max(0, previous - 1));
     const result = await dismissNotification(requestProjectId, notificationId);
     if (liveProjectId.current !== requestProjectId) return;
     if (result.kind !== 'ok') {
-      setNotificationsError(result.kind === 'failed' ? result.detail : '需要登录后才能更新通知。');
+      setNotificationsError(result.kind === 'failed' ? authorErrorDetail(result.detail) : '需要登录后才能更新通知。');
       void refreshNotifications(true);
     }
-  }, [notifications, projectId, refreshNotifications]);
+  }, [notifications, projectId, refreshNotifications, invalidateNotificationList]);
 
   const openNotification = (item: NotificationItem) => {
     if (!item.read) void markOneNotificationRead(item.id);
@@ -1499,6 +1224,16 @@ export function ProjectShell({
         : WORKSPACE_SECTION_LABELS[workspaceSection] ?? '创作';
 
   return (
+    <ChapterActions.Provider value={{
+      projectId, sessionId: selectedSessionId, task: openChapterTask, openBookTask, continueChapter, home: goHome,
+      open: handleOpenAppLink,
+      workflow: (chapterId, stage) => handleOpenAppLink({ kind: 'blueprint-chapter', chapterId, tab: 'workflow', stage }),
+      document: path => withMaterialGuard('switch-workspace', () => {
+        if (liveProjectId.current !== projectId) return;
+        useDocumentsStore.getState().requestOpenPath(path, undefined, projectId);
+        openDocumentsFullscreen();
+      }),
+    }}>
     <div
       ref={regionRef}
       data-resizing={dragging ? 'true' : 'false'}
@@ -1514,6 +1249,7 @@ export function ProjectShell({
         跳到正文
       </a>
       <AppLinkNotice notice={appLinkNotice} onClose={dismissAppLinkNotice} />
+      <AppLinkNotice notice={chapterTaskNotice} onClose={dismissChapterTaskNotice} />
       {/* 窄窗口里展开对话列表是一层浮起来的抽屉；点遮罩收起。 */}
       {sidebarIsDrawer && showConversationColumn ? (
         <button
@@ -1547,7 +1283,7 @@ export function ProjectShell({
           account={account}
           accountLoading={accountLoading}
           onWorkspaceSelect={activateWorkspace}
-          dockedSections={showDock && dockView !== 'documents' && dockView !== 'version' ? [dockView] : []}
+          dockedSections={showDock && dockView !== 'documents' && dockView !== 'version' && dockView !== 'context' && !isConversationPanel(dockView) ? [dockView] : []}
           onHome={goHome}
           onOpenDocuments={openDocumentsFullscreen}
           onOpenVersion={() => openVersion()}
@@ -1686,34 +1422,11 @@ export function ProjectShell({
               taskTitle={activeTitle}
               workspaceSection={workspaceSection}
               groupChatRoom={selectedGroupRoom}
-              groupChatEvents={selectedGroupRoomId ? groupChatEvents[selectedGroupRoomId] ?? [] : []}
-              groupChatReadState={selectedGroupRoomId ? groupChatReadState[selectedGroupRoomId] ?? 'loading' : 'ready'}
+              groupChatEvents={groupChatEvents}
+              groupChatReadState={groupChatReadState}
               onRefreshGroupChat={() => { void refreshSelectedGroupChat(); }}
-              onGroupChatRoomChange={(room) => {
-                setGroupChats(previous => ({ ...previous, [room.group_id]: room }));
-                setTabTitleCache(previous => {
-                  const key = groupChatTabId(room.group_id);
-                  return previous[key] === room.title ? previous : { ...previous, [key]: room.title };
-                });
-              }}
-              onGroupChatDeleted={(roomId) => {
-                const tabId = groupChatTabId(roomId);
-                setOpenTabIds(previous => {
-                  const next = previous.filter(id => id !== tabId);
-                  saveOpenTabs(projectId, next);
-                  return next;
-                });
-                if (activeTabId === tabId) {
-                  setSelectedGroupTabId(null);
-                  if (selectedTaskId !== null) onSelectTask(null);
-                  onHome?.();
-                }
-                setGroupChats(previous => {
-                  const next = { ...previous };
-                  delete next[roomId];
-                  return next;
-                });
-              }}
+              onGroupChatRoomChange={onGroupChatRoomChange}
+              onGroupChatDeleted={onGroupChatDeleted}
               onDismissGroupChatCreate={() => setGroupChatCreateRequest(false)}
               onGroupChatCreated={(roomId) => {
                 setGroupChatCreateRequest(false);
@@ -1764,7 +1477,7 @@ export function ProjectShell({
           <SegmentedControl
             ariaLabel="工作面"
             options={['task', 'document'] as const}
-            labels={{ task: '对话', document: '文稿' }}
+            labels={{ task: '对话', document: isConversationPanel(dockView) ? dockSectionLabel(dockView) : '文稿' }}
             value={pane}
             onChange={(next) => (next === 'task' ? showTaskPane() : showDocumentPane())}
           />
@@ -1793,7 +1506,7 @@ export function ProjectShell({
             size="xs"
             variant="quiet"
             onClick={() => {
-              setPendingSwitch(null);
+              cancelSwitch();
               // 「留在设置」= 把设置面重新显示出来，作者才有地方保存。
               openSettings();
             }}
@@ -1803,14 +1516,7 @@ export function ProjectShell({
           <Button
             size="xs"
             variant="accent"
-            onClick={() => {
-              const next = pendingSwitch;
-              setSettingsDiscardToken((token) => token + 1);
-              setSettingsDirty(false);
-              setPendingSwitch(null);
-              initialSectionApplied.current = true;
-              onSwitchProject?.(next);
-            }}
+            onClick={discardSettingsAndSwitch}
           >
             放弃改动并切换
           </Button>
@@ -1862,5 +1568,6 @@ export function ProjectShell({
         />
       ) : null}
     </div>
+    </ChapterActions.Provider>
   );
 }

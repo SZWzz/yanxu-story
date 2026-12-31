@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 import { selectAndSwitchProject } from './project-switcher';
 
 /**
@@ -12,6 +13,7 @@ import { selectAndSwitchProject } from './project-switcher';
 let project = '';
 
 test.beforeEach(async ({ request }) => {
+  await ensureExistingStoryWorkspace(request);
   project = (await (await request.get('/api/config')).json()).story.projectId;
 });
 
@@ -52,17 +54,18 @@ test('刷新后未保存的蓝图文字还在，且服务端没有任何写入',
 
   const before = await currentBlueprint(request, 'book');
 
-  await page.getByRole('button', { name: '编辑蓝图' }).click();
+  await page.getByRole('button', { name: '全书设定', exact: true }).click();
   const typed = `刷新前写了一半的全书蓝图-${suffix}`;
   await page.getByRole('textbox', { name: '创作前提' }).fill(typed);
   // 本地镜像有 600ms 防抖：等它落盘再刷新，否则测的是「手比防抖快」。
-  await page.waitForTimeout(1_200);
+  await expect(page.getByText('本机已记下', { exact:true })).toBeVisible();
 
   await page.reload();
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await openBlueprintSection(page);
 
-  await expect(page.getByText('已恢复你上次未保存的蓝图工作副本。')).toBeVisible();
+  await expect(page.getByText('已恢复你上次未保存的蓝图草稿。')).toBeVisible();
+  await page.getByRole('button', { name: '全书设定', exact: true }).click();
   await expect(page.getByRole('textbox', { name: '创作前提' })).toHaveValue(typed);
 
   // 恢复是本地行为：服务端规划版本与采用版本都没变。
@@ -80,9 +83,9 @@ test('关闭页面后重新打开仍恢复未保存的蓝图文字', async ({ pa
 
   const before = await currentBlueprint(request, 'book');
   const typed = `关页前留下的全书蓝图-${suffix}`;
-  await page.getByRole('button', { name: '编辑蓝图' }).click();
+  await page.getByRole('button', { name: '全书设定', exact: true }).click();
   await page.getByRole('textbox', { name: '创作前提' }).fill(typed);
-  await page.waitForTimeout(1_200);
+  await expect(page.getByText('本机已记下', { exact:true })).toBeVisible();
 
   const context = page.context();
   await page.close();
@@ -92,7 +95,8 @@ test('关闭页面后重新打开仍恢复未保存的蓝图文字', async ({ pa
   await expect(reopened.getByTestId('workspace-status')).toBeVisible();
   await openBlueprintSection(reopened);
 
-  await expect(reopened.getByText('已恢复你上次未保存的蓝图工作副本。')).toBeVisible();
+  await expect(reopened.getByText('已恢复你上次未保存的蓝图草稿。')).toBeVisible();
+  await reopened.getByRole('button', { name: '全书设定', exact: true }).click();
   await expect(reopened.getByRole('textbox', { name: '创作前提' })).toHaveValue(typed);
   const after = await currentBlueprint(request, 'book');
   expect(after.content_hash).toBe(before.content_hash);
@@ -116,24 +120,21 @@ test('切到另一章再切回来，本章未保存稿仍在，且不串到别�
   await openBlueprintSection(page);
 
   // 甲章：写一半，不保存。
-  await page.getByRole('button', { name: first, exact: true }).click();
+  await page.getByRole('region',{ name:'章节目录' }).getByRole('button', { name: first, exact: true }).click();
   await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
-  await page.getByRole('button', { name: '编辑蓝图' }).click();
   const typed = `甲章未保存的走向-${suffix}`;
-  await page.getByRole('textbox', { name: '走向说明' }).fill(typed);
-  await page.waitForTimeout(1_200);
+  await page.getByRole('textbox', { name: '这一章会发生什么' }).fill(typed);
+  await expect(page.getByText('本机已记下', { exact:true })).toBeVisible();
 
   // 乙章：自己那一格是干净的，甲的字不许串进来。
-  await page.getByRole('button', { name: second, exact: true }).click();
+  await page.getByRole('region',{ name:'章节目录' }).getByRole('button', { name: second, exact: true }).click();
   await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
-  await page.getByRole('button', { name: '编辑蓝图' }).click();
-  await expect(page.getByRole('textbox', { name: '走向说明' })).toHaveValue('');
+  await expect(page.getByRole('textbox', { name: '这一章会发生什么' })).toHaveValue('');
 
-  // 回甲章：文字还在（本地工作副本按作用域各自保管）。
-  await page.getByRole('button', { name: first, exact: true }).click();
+  // 回甲章：文字还在（本地草稿按作用域各自保管）。
+  await page.getByRole('region',{ name:'章节目录' }).getByRole('button', { name: first, exact: true }).click();
   await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
-  await page.getByRole('button', { name: '编辑蓝图' }).click();
-  await expect(page.getByRole('textbox', { name: '走向说明' })).toHaveValue(typed);
+  await expect(page.getByRole('textbox', { name: '这一章会发生什么' })).toHaveValue(typed);
 });
 
 test('切项目时蓝图未保存字仍留在原项目，另一项目保持独立', async ({ page, request }) => {
@@ -161,12 +162,12 @@ test('切项目时蓝图未保存字仍留在原项目，另一项目保持独�
   await selectAndSwitchProject(page, originalName);
   await expect(page.getByTestId('workspace-status')).toContainText(originalProjectId);
   await openBlueprintSection(page);
-  await page.getByRole('button', { name: '编辑蓝图' }).click();
+  await page.getByRole('button', { name: '全书设定', exact: true }).click();
 
   const typed = `切项目之前写下的全书蓝图-${suffix}`;
   await page.getByRole('textbox', { name: '创作前提' }).fill(typed);
   // 等本地恢复镜像落下，切项目验证的是保存路径，不是碰巧还在内存中的输入事件。
-  await page.waitForTimeout(1_200);
+  await expect(page.getByText('本机已记下', { exact:true })).toBeVisible();
 
   await page.getByRole('button', { name: '切换项目' }).click();
   const switcher = page.getByTestId('project-switcher');
@@ -174,7 +175,7 @@ test('切项目时蓝图未保存字仍留在原项目，另一项目保持独�
   await selectAndSwitchProject(page, otherName);
   await expect(page.getByTestId('workspace-status')).toContainText(otherProjectId);
   await openBlueprintSection(page);
-  await page.getByRole('button', { name: '编辑蓝图' }).click();
+  await page.getByRole('button', { name: '全书设定', exact: true }).click();
   await expect(page.getByRole('textbox', { name: '创作前提' })).toHaveValue('');
 
   await page.getByRole('button', { name: '切换项目' }).click();
@@ -183,7 +184,7 @@ test('切项目时蓝图未保存字仍留在原项目，另一项目保持独�
   await selectAndSwitchProject(page, originalName);
   await expect(page.getByTestId('workspace-status')).toContainText(originalProjectId);
   await openBlueprintSection(page);
-  await page.getByRole('button', { name: '编辑蓝图' }).click();
+  await page.getByRole('button', { name: '全书设定', exact: true }).click();
   await expect(page.getByRole('textbox', { name: '创作前提' })).toHaveValue(typed);
 
   // 清掉本用例创建的具名项目；测试过程始终只使用 Playwright 的临时 vault。
@@ -226,9 +227,9 @@ test('服务端先采用新蓝图时拒收旧基线保存，但本地作者稿�
     await selectAndSwitchProject(page, conflictProjectName);
     await expect(page.getByTestId('workspace-status')).toContainText(conflictProjectId);
     await openBlueprintSection(page);
-    await page.getByRole('button', { name: '编辑蓝图' }).click();
+    await page.getByRole('button', { name: '全书设定', exact: true }).click();
     await page.getByRole('textbox', { name: '创作前提' }).fill(localText);
-    await page.waitForTimeout(1_200);
+    await expect(page.getByText('本机已记下', { exact:true })).toBeVisible();
 
     const competing = await request.post(`/api/story/blueprints/drafts?project_id=${conflictProjectId}`, {
       data: {
@@ -253,8 +254,8 @@ test('服务端先采用新蓝图时拒收旧基线保存，但本地作者稿�
     });
     expect(adopted.status()).toBe(200);
 
-    await page.getByRole('button', { name: '保存工作副本' }).click();
-    await expect(page.getByRole('status').filter({ hasText: '保存被拒绝' })).toBeVisible();
+    await page.getByRole('button', { name: '保存草稿' }).click();
+    await expect(page.getByRole('status').filter({ hasText: /未能保存.*蓝图已更新.*你的修改还在本机/ })).toBeVisible();
     await expect(page.getByRole('textbox', { name: '创作前提' })).toHaveValue(localText);
 
     await page.reload();
@@ -266,6 +267,7 @@ test('服务端先采用新蓝图时拒收旧基线保存，但本地作者稿�
     }
     await openBlueprintSection(page);
     await expect(page.getByTestId('blueprint-base-moved')).toBeVisible();
+    await page.getByRole('button', { name: '全书设定', exact: true }).click();
     await expect(page.getByRole('textbox', { name: '创作前提' })).toHaveValue(localText);
     await page.getByRole('button', { name: '比较当前版本' }).click();
     await expect(page.getByTestId('blueprint-base-compare')).toContainText(serverText);
@@ -312,16 +314,16 @@ test('旧 API 更新章节目标后拒收旧蓝图基线，并保留本地文字
       await expect(page.getByTestId('workspace-status')).toContainText(projectId);
     }
     await openBlueprintSection(page);
-    const chapterButton = page.getByTestId('blueprint-workspace').getByRole('button', { name: title, exact: true });
+    const chapterButton = page.getByRole('region',{ name:'章节目录' }).getByRole('button', { name: title, exact: true });
     await expect(chapterButton).toBeVisible();
     await chapterButton.click();
     await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
-    await page.getByRole('button', { name: '编辑蓝图' }).click();
+    await page.getByText('展开章纲', { exact: true }).click();
 
     const localText = `旧目标更新期间留下的作者稿-${suffix}`;
     const serverText = `旧 API 已更新的章节目标-${suffix}`;
     await page.getByRole('textbox', { name: '本章目的' }).fill(localText);
-    await page.waitForTimeout(1_200);
+    await expect(page.getByText('本机已记下', { exact:true })).toBeVisible();
 
     // 走旧章节 API 更新 chapter.contract；蓝图页持有的目标 hash 仍是更新前快照。
     const changedTarget = await request.patch(`/api/story/chapters/${chapter.id}?project_id=${projectId}`, {
@@ -341,8 +343,8 @@ test('旧 API 更新章节目标后拒收旧蓝图基线，并保留本地文字
     expect(moved.content_hash).not.toBe(initialHash);
     expect((moved.content as Record<string, unknown>).purpose).toBe(serverText);
 
-    await page.getByRole('button', { name: '保存工作副本' }).click();
-    await expect(page.getByRole('status').filter({ hasText: '保存被拒绝' })).toBeVisible();
+    await page.getByRole('button', { name: '保存草稿' }).click();
+    await expect(page.getByRole('status').filter({ hasText: /未能保存.*蓝图已更新.*你的修改还在本机/ })).toBeVisible();
     await expect(page.getByRole('textbox', { name: '本章目的' })).toHaveValue(localText);
 
     await page.reload();
@@ -353,8 +355,9 @@ test('旧 API 更新章节目标后拒收旧蓝图基线，并保留本地文字
       await expect(page.getByTestId('workspace-status')).toContainText(projectId);
     }
     await openBlueprintSection(page);
-    await page.getByTestId('blueprint-workspace').getByRole('button', { name: title, exact: true }).click();
+    await page.getByRole('region',{ name:'章节目录' }).getByRole('button', { name: title, exact: true }).click();
     await expect(page.getByTestId('blueprint-base-moved')).toBeVisible();
+    await page.getByText('展开章纲', { exact: true }).click();
     await expect(page.getByRole('textbox', { name: '本章目的' })).toHaveValue(localText);
     await page.getByRole('button', { name: '比较当前版本' }).click();
     await expect(page.getByTestId('blueprint-base-compare')).toContainText(serverText);
@@ -382,15 +385,14 @@ test('本章保存回执迟到时，另一章的未保存文字仍按作用域�
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await openBlueprintSection(page);
-  await expect(page.getByRole('button', { name: first, exact: true })).toBeVisible();
-  await page.getByRole('button', { name: first, exact: true }).click();
+  await expect(page.getByRole('region',{ name:'章节目录' }).getByRole('button', { name: first, exact: true })).toBeVisible();
+  await page.getByRole('region',{ name:'章节目录' }).getByRole('button', { name: first, exact: true }).click();
   await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
-  await page.getByRole('button', { name: '编辑蓝图' }).click();
 
   const firstText = `甲章已送存的文字-${suffix}`;
   const secondText = `乙章正在写的文字-${suffix}`;
-  await page.getByRole('textbox', { name: '走向说明' }).fill(firstText);
-  await page.waitForTimeout(1_200);
+  await page.getByRole('textbox', { name: '这一章会发生什么' }).fill(firstText);
+  await expect(page.getByText('本机已记下', { exact:true })).toBeVisible();
 
   let markServerWrite!: () => void;
   let releaseAck!: () => void;
@@ -410,24 +412,22 @@ test('本章保存回执迟到时，另一章的未保存文字仍按作用域�
   });
 
   try {
-    await page.getByRole('button', { name: '保存工作副本' }).click();
+    await page.getByRole('button', { name: '保存草稿' }).click();
     await serverWrite;
 
     // 第一章的输入在保存中禁用；作者离开该范围，继续写另一章。
-    await page.getByRole('button', { name: second, exact: true }).click();
+    await page.getByRole('region',{ name:'章节目录' }).getByRole('button', { name: second, exact: true }).click();
     await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
-    await page.getByRole('button', { name: '编辑蓝图' }).click();
-    await page.getByRole('textbox', { name: '走向说明' }).fill(secondText);
-    await page.waitForTimeout(1_200);
+    await page.getByRole('textbox', { name: '这一章会发生什么' }).fill(secondText);
+    await expect(page.getByText('本机已记下', { exact:true })).toBeVisible();
 
     releaseAck();
-    await expect(page.getByRole('textbox', { name: '走向说明' })).toHaveValue(secondText);
+    await expect(page.getByRole('textbox', { name: '这一章会发生什么' })).toHaveValue(secondText);
     expect(postCount).toBe(1);
 
-    await page.getByRole('button', { name: first, exact: true }).click();
+    await page.getByRole('region',{ name:'章节目录' }).getByRole('button', { name: first, exact: true }).click();
     await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
-    await page.getByRole('button', { name: '编辑蓝图' }).click();
-    await expect(page.getByRole('textbox', { name: '走向说明' })).toHaveValue(firstText);
+    await expect(page.getByRole('textbox', { name: '这一章会发生什么' })).toHaveValue(firstText);
   } finally {
     releaseAck();
   }
@@ -457,10 +457,11 @@ test('建章 POST 已落地但回执丢失时只读核对原 operation，不盲�
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await openBlueprintSection(page);
+  await page.getByTestId('blueprint-workspace').getByRole('button', { name: '新建章节', exact: true }).click();
   await page.getByRole('textbox', { name: '新建章节标题' }).fill(title);
   await page.getByRole('button', { name: '新建章节并打开蓝图' }).click();
 
-  await expect(page.getByRole('status').filter({ hasText: '新建回执显示已经建好' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: '已确认章节创建成功' })).toBeVisible();
   await expect(page.getByRole('heading', { name: '章节蓝图' })).toBeVisible();
   expect(chapterPosts).toBe(1);
   expect(operationReads).toBe(1);
@@ -539,21 +540,21 @@ test('移除已删除资料引用先改本地副本，保存后仍需作者明�
     await expect(page.getByTestId('workspace-status')).toContainText(projectId);
     await openBlueprintSection(page);
     const missingReference = `已删除（缺失）：${entity.id}`;
+    await page.getByRole('button', { name: '全书设定', exact: true }).click();
     await expect(page.getByText(missingReference)).toBeVisible();
-    await page.getByRole('button', { name: '编辑蓝图' }).click();
     const removeMissingReference = page.getByRole('button', { name: '移除缺失引用' });
     await expect(removeMissingReference).toBeVisible({ timeout: 4_000 });
     await removeMissingReference.click();
     await expect(page.getByText(missingReference)).toHaveCount(0);
-    await expect(page.getByText(/有未保存修改/)).toBeVisible();
+    await expect(page.getByTestId('blueprint-editor').getByText(/未保存修改|本机已记下/)).toBeVisible();
 
     // 移除按钮只更新工作副本；尚未保存时服务端当前版本逐字不变。
     const afterLocalRemoval = await currentBlueprint(request, 'book', projectId);
     expect(afterLocalRemoval.content_hash).toBe(before.content_hash);
     expect(afterLocalRemoval.adopted_revision_id).toBe(adoptedReceipt.revision_id);
 
-    await page.getByRole('button', { name: '保存工作副本' }).click();
-    await expect(page.getByRole('status').filter({ hasText: '工作副本已保存' })).toBeVisible();
+    await page.getByRole('button', { name: '保存草稿' }).click();
+    await expect(page.getByText('草稿已保存', { exact: true })).toBeVisible();
     const afterSave = await currentBlueprint(request, 'book', projectId) as {
       content: { references: { kind: string; id: string }[] };
       content_hash: string;
@@ -561,7 +562,8 @@ test('移除已删除资料引用先改本地副本，保存后仍需作者明�
     expect(afterSave.content_hash).toBe(before.content_hash);
     expect(afterSave.content.references).toEqual([{ kind: 'entity', id: entity.id }]);
 
-    await page.getByRole('button', { name: '采用此版本' }).click();
+    await page.getByRole('button', { name: '核对并采用' }).click();
+    await page.getByRole('button', { name: '采用这版' }).click();
     await expect(page.getByRole('status').filter({ hasText: '已采用' })).toBeVisible();
     const afterAdoption = await currentBlueprint(request, 'book', projectId) as {
       content: { references: { kind: string; id: string }[] };

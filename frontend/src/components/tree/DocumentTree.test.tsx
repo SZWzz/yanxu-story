@@ -622,7 +622,7 @@ describe('tree refresh', () => {
 
     await waitFor(() => expect(service.fetchDocumentTree).toHaveBeenCalledTimes(2));
     expect(screen.getByRole('treeitem', { name: /甲/ })).toBeTruthy();
-    expect(screen.getByText(/文件列表读取失败：network/)).toBeTruthy();
+    expect(screen.getByText(/文件列表读取失败：连接中断/)).toBeTruthy();
   });
 
   it('creates a new document and puts the caret in its name right away', async () => {

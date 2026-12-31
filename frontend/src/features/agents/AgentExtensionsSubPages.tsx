@@ -1,3 +1,5 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
+import { builtinExpertTitle, skillTitle } from '../../lib/expertSkillLabels';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Trash, Upload } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
@@ -27,6 +29,10 @@ function scopeBadge(plugin: AgentExtensionPluginItem): { label: string; tone: st
   return { label: '仅全局', tone: 'bg-inset text-ink-2' };
 }
 
+function skillSearchKey(text: string) {
+  return text.toLowerCase().replace(/\s+/g, '');
+}
+
 export function AgentSkillsSubPage({
   projectId,
   agentId,
@@ -51,36 +57,45 @@ export function AgentSkillsSubPage({
   const [editingSkill, setEditingSkill] = useState<AgentPrivateSkill | null>(null);
   const [busy, setBusy] = useState(false);
   const archiveInputRef = useRef<HTMLInputElement>(null);
+  const scope = useRef(0);
 
   const load = useCallback(async () => {
+    const generation = scope.current;
     const res = await fetchAgentExtensions(projectId, agentId);
+    if (scope.current !== generation) return;
     setLoading(false);
     if (res.kind === 'ok') {
       setData(res.value);
       onExtensionsChanged?.(res.value);
     } else {
-      onNotice(`读取技能配置失败：${res.detail}`);
+      onNotice(`读取技能配置失败：${authorErrorDetail(res.detail)}`);
     }
   }, [agentId, onExtensionsChanged, onNotice, projectId]);
 
   useEffect(() => {
+    setBusy(false);
+    setData(null);
+    setPreviewSkill(null);
     setLoading(true);
     void load();
+    return () => { scope.current += 1; };
   }, [load]);
 
   const applyPolicy = async (
     patch: Parameters<typeof saveAgentExtensions>[2],
     message: string,
   ) => {
+    const generation = scope.current;
     setBusy(true);
     const res = await saveAgentExtensions(projectId, agentId, patch);
+    if (scope.current !== generation) return;
     setBusy(false);
     if (res.kind === 'ok') {
       setData(res.value);
       onExtensionsChanged?.(res.value);
       onNotice(message);
     } else {
-      onNotice(`保存失败：${res.detail}`);
+      onNotice(`保存失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
@@ -123,7 +138,7 @@ export function AgentSkillsSubPage({
       onNotice(`已将「${skillName}」安装到「${agentLabel}」私有目录，可独立修改。`);
       await load();
     } else {
-      onNotice(`安装失败：${res.detail}`);
+      onNotice(`安装失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
@@ -136,7 +151,7 @@ export function AgentSkillsSubPage({
       await load();
       setTab('private');
     } else {
-      onNotice(`安装失败：${res.detail}`);
+      onNotice(`安装失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
@@ -151,9 +166,9 @@ export function AgentSkillsSubPage({
       setNewContent('');
       setEditingSkill(null);
       await load();
-      onNotice(`已保存私有技能「${name}」。`);
+      onNotice(`已保存专属技能「${name}」。`);
     } else {
-      onNotice(`保存失败：${res.detail}`);
+      onNotice(`保存失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
@@ -161,7 +176,7 @@ export function AgentSkillsSubPage({
     const res = await deleteAgentPrivateSkill(projectId, agentId, name);
     if (res.kind === 'ok') {
       await load();
-      onNotice(`已删除私有技能「${name}」。`);
+      onNotice(`已删除专属技能「${name}」。`);
     }
   };
 
@@ -170,8 +185,10 @@ export function AgentSkillsSubPage({
       setPreviewSkill(null);
       return;
     }
+    const generation = scope.current;
     setPreviewLoading(true);
     const res = await viewSettingsSkill(projectId, name);
+    if (scope.current !== generation) return;
     setPreviewLoading(false);
     if (res.kind === 'ok') {
       setPreviewSkill({ name, content: res.skill.content });
@@ -182,12 +199,14 @@ export function AgentSkillsSubPage({
 
   const sharedSkills = data?.skills ?? [];
   const privateSkills = data?.private_skills ?? [];
+  const hasExperts = sharedSkills.some((skill) => builtinExpertTitle(skill));
+  const canPin = data?.is_default === false && Array.isArray(data.expert_skills);
+  const pinnedMethods = data?.expert_skills ?? [];
   const enabledCount = sharedSkills.filter((s) => s.enabled).length;
-  const needle = query.trim().toLowerCase();
+  const needle = skillSearchKey(query);
   const filteredShared = needle
-    ? sharedSkills.filter(
-        (s) => s.name.toLowerCase().includes(needle) || s.description.toLowerCase().includes(needle),
-      )
+    ? sharedSkills.filter((skill) => [skill.name, skillTitle(skill), skill.description]
+      .some((text) => skillSearchKey(text).includes(needle)))
     : sharedSkills;
 
   return (
@@ -195,7 +214,7 @@ export function AgentSkillsSubPage({
       <div role="tablist" aria-label="技能管理视图" className="inline-flex w-fit flex-wrap items-center gap-1 rounded-control border border-line-soft bg-inset p-1">
         {([
           ['assigned', `本智能体开关（${enabledCount}/${sharedSkills.length}）`],
-          ['private', `私有 / 独立安装（${privateSkills.length}）`],
+          ['private', `专属技能（${privateSkills.length}）`],
           ['library', '公共技能库'],
         ] as const).map(([id, label]) => (
           <button
@@ -220,9 +239,13 @@ export function AgentSkillsSubPage({
         <div className="rounded-card border border-line bg-surface p-4">
           <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 className="text-ui font-semibold text-ink">内置与公共技能（独立开关）</h2>
+              <h2 className="text-ui font-semibold text-ink">内置与公共技能</h2>
               <p className="text-meta text-ink-3">
-                开关仅影响「{agentLabel}」自身。点「安装到私有」可将副本复制到本智能体目录独立改写。
+                {hasExperts && canPin
+                  ? `「${agentLabel}」最多固定两种专家方法，主笔和受邀协作时都会使用。`
+                  : hasExperts && data?.is_default
+                    ? '关闭专家技能后，主执笔将不再邀请对应的内置专家。'
+                    : `开关仅影响「${agentLabel}」。另存为专属技能后可以独立修改。`}
               </p>
             </div>
             <input
@@ -292,51 +315,78 @@ export function AgentSkillsSubPage({
 
           {filteredShared.length === 0 ? (
             <p className="text-meta text-ink-3">
-              {sharedSkills.length === 0 ? '暂无内置或公共技能，可切换到「私有 / 独立安装」或「公共技能库」添加。' : '没有匹配的技能。'}
+              {sharedSkills.length === 0 ? '暂无内置或公共技能，可切换到「专属技能」或「公共技能库」添加。' : '没有匹配的技能。'}
             </p>
           ) : (
             <div className="flex flex-col gap-2">
               {filteredShared.map((skill) => {
                 const open = previewSkill?.name === skill.name;
+                const title = skillTitle(skill);
+                const supportsPin = canPin && builtinExpertTitle(skill) && !skill.installed_private;
+                const pinned = pinnedMethods.includes(skill.name);
+                const copy = (
+                  <Button
+                    size="xs"
+                    variant="quiet"
+                    disabled={busy || pinned}
+                    onClick={() => void handleInstallPrivateCopy(skill.name)}
+                  >
+                    {skill.installed_private ? '更新专属副本' : '另存为专属技能'}
+                  </Button>
+                );
                 return (
-                  <div key={skill.name} className="rounded-control border border-line bg-page">
+                  <div key={skill.name} className="min-w-0 rounded-control border border-line bg-page">
                     <div className="flex flex-wrap items-center gap-3 px-3 py-2">
                       <input
                         type="checkbox"
-                        aria-label={`启用技能 ${skill.name}`}
+                        aria-label={`启用技能 ${title}`}
                         disabled={busy}
                         checked={skill.enabled}
                         onChange={() => handleToggleSkill(skill.name, skill.enabled)}
                       />
                       <button
                         type="button"
+                        aria-expanded={open}
                         onClick={() => void handlePreview(skill.name)}
-                        className="min-w-0 flex-1 text-left"
+                        className="min-w-0 grow basis-44 text-left break-words"
                       >
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-ui font-medium text-ink">{skill.name}</span>
+                          <span className="text-ui font-medium text-ink">{title}</span>
                           <span className="rounded-chip bg-inset px-1.5 text-meta text-ink-2">
                             {skill.source === 'builtin' ? '内置' : '项目'}
                           </span>
                           {skill.installed_private ? (
                             <span className="rounded-chip bg-green-tint px-1.5 text-meta text-green">
-                              已安装私有副本
+                              已安装专属副本
                             </span>
                           ) : null}
                         </div>
                         {skill.description ? <div className="text-meta text-ink-3">{skill.description}</div> : null}
+                        {supportsPin && skill.name === 'expert-reader' ? (
+                          <div className="text-meta text-ink-2">此处仅复用读感方法，盲读请邀请内置读者体验专家。</div>
+                        ) : null}
                       </button>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <Button
-                          size="xs"
-                          variant="quiet"
-                          disabled={busy}
-                          onClick={() => void handleInstallPrivateCopy(skill.name)}
-                        >
-                          {skill.installed_private ? '更新私有副本' : '安装到私有'}
-                        </Button>
+                      <div className="ml-auto flex flex-wrap items-center gap-2">
+                        {supportsPin ? (
+                          <Button
+                            size="xs"
+                            variant="quiet"
+                            aria-label={`${pinned ? '取消固定' : '固定'} ${title}`}
+                            aria-pressed={pinned}
+                            className={pinned ? 'bg-accent-tint text-accent-ink' : 'text-ink-2'}
+                            disabled={busy || (!pinned && (!skill.enabled || pinnedMethods.length >= 2))}
+                            onClick={() => void applyPolicy({
+                              expert_skills: pinned
+                                ? pinnedMethods.filter((name) => name !== skill.name)
+                                : [...pinnedMethods, skill.name],
+                            }, `已为「${agentLabel}」${pinned ? '取消固定' : '固定'}「${title}」的方法。`)}
+                          >
+                            {pinned ? '取消固定' : '固定'}
+                          </Button>
+                        ) : copy}
                         <button
                           type="button"
+                          aria-expanded={open}
                           onClick={() => void handlePreview(skill.name)}
                           className="text-meta font-medium text-accent-ink hover:underline"
                         >
@@ -345,9 +395,16 @@ export function AgentSkillsSubPage({
                       </div>
                     </div>
                     {open ? (
-                      <pre className="max-h-72 overflow-auto border-t border-line-soft bg-inset p-3 font-mono text-meta whitespace-pre-wrap text-ink-2">
-                        {previewLoading ? '正在加载…' : previewSkill.content}
-                      </pre>
+                      <>
+                        {supportsPin ? (
+                          <div className="flex flex-wrap items-center justify-end gap-2 px-3 pb-2 text-meta text-ink-3">
+                            {pinned ? '取消固定后可另存专属副本。' : copy}
+                          </div>
+                        ) : null}
+                        <pre className="max-h-72 overflow-auto border-t border-line-soft bg-inset p-3 font-mono text-meta whitespace-pre-wrap text-ink-2">
+                          {previewLoading ? '正在加载…' : previewSkill.content}
+                        </pre>
+                      </>
                     ) : null}
                   </div>
                 );
@@ -359,7 +416,7 @@ export function AgentSkillsSubPage({
         <div className="rounded-card border border-line bg-surface p-4">
           <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h2 className="text-ui font-semibold text-ink">私有 / 独立安装技能（{privateSkills.length}）</h2>
+              <h2 className="text-ui font-semibold text-ink">专属技能（{privateSkills.length}）</h2>
               <p className="text-meta text-ink-3">
                 存放在「{agentLabel}」独立目录下的 skills/，修改或卸载不会影响其他智能体。
               </p>
@@ -370,7 +427,7 @@ export function AgentSkillsSubPage({
                 type="file"
                 accept=".zip,application/zip"
                 className="hidden"
-                aria-label="上传私有技能压缩包"
+                aria-label="上传专属技能压缩包"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (file) void handleUploadArchive(file);
@@ -392,7 +449,7 @@ export function AgentSkillsSubPage({
 
           <div className="mb-3 flex flex-col gap-2 rounded-control border border-line bg-page p-3">
             <input
-              aria-label="私有技能名称"
+              aria-label="专属技能名称"
               disabled={Boolean(editingSkill)}
               value={editingSkill ? editingSkill.name : newName}
               onChange={(e) => setNewName(e.target.value)}
@@ -414,13 +471,13 @@ export function AgentSkillsSubPage({
                 </Button>
               ) : null}
               <Button size="xs" variant="accent" disabled={busy} onClick={() => void handleSavePrivate()}>
-                {editingSkill ? '更新私有技能' : '创建私有技能'}
+                {editingSkill ? '更新专属技能' : '创建专属技能'}
               </Button>
             </div>
           </div>
 
           {privateSkills.length === 0 ? (
-            <p className="text-meta text-ink-3">尚未安装私有技能。可直接创建、上传 .zip，或从「本智能体开关」将内置技能安装为私有副本。</p>
+            <p className="text-meta text-ink-3">尚未安装专属技能。可直接创建、上传 .zip，或从「本智能体开关」将内置技能安装为专属副本。</p>
           ) : (
             <ul className="divide-y divide-line-soft rounded-control border border-line">
               {privateSkills.map((skill) => (
@@ -438,7 +495,7 @@ export function AgentSkillsSubPage({
                   </button>
                   <button
                     type="button"
-                    aria-label={`删除私有技能 ${skill.name}`}
+                    aria-label={`删除专属技能 ${skill.name}`}
                     onClick={() => void handleDeletePrivate(skill.name)}
                     className="grid size-7 shrink-0 place-items-center rounded-control text-ink-3 hover:bg-red-tint hover:text-red"
                   >
@@ -452,7 +509,7 @@ export function AgentSkillsSubPage({
       ) : (
         <div className="flex flex-col gap-3">
           <p className="rounded-control border border-line-soft bg-inset px-3 py-2 text-meta text-ink-2">
-            此处管理的是项目级共享技能库。修改公共技能后，各智能体仍可在「本智能体开关」里独立启停或复制为私有技能。
+            这个项目里的智能体共用这些技能。你可以在「本智能体开关」里单独启用、停用或复制为专属技能。
           </p>
           <div className="rounded-card border border-line bg-surface p-4">
             <SkillsSettingsPanel projectId={projectId} />
@@ -488,7 +545,7 @@ export function AgentPluginsSubPage({
       setData(res.value);
       onExtensionsChanged?.(res.value);
     } else {
-      onNotice(`读取插件配置失败：${res.detail}`);
+      onNotice(`读取插件配置失败：${authorErrorDetail(res.detail)}`);
     }
   }, [agentId, onExtensionsChanged, onNotice, projectId]);
 
@@ -515,7 +572,7 @@ export function AgentPluginsSubPage({
       onExtensionsChanged?.(res.value);
       onNotice(message);
     } else {
-      onNotice(`保存失败：${res.detail}`);
+      onNotice(`保存失败：${authorErrorDetail(res.detail)}`);
     }
   };
 
@@ -585,9 +642,9 @@ export function AgentPluginsSubPage({
           <div className="rounded-card border border-line bg-surface p-4">
             <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
               <div>
-                <h2 className="text-ui font-semibold text-ink">智能体工具插件（按智能体独立）</h2>
+                <h2 className="text-ui font-semibold text-ink">为这个智能体选择工具插件</h2>
                 <p className="text-meta text-ink-3">
-                  提供 <code className="font-mono text-meta">agent:tools</code> 的插件需「全局已启用」且「本智能体已开启」才会暴露给「{agentLabel}」。
+                  先在「全局插件库」启用插件，再在这里为「{agentLabel}」开启。这里的开关只影响这个智能体。
                 </p>
               </div>
               {agentPlugins.length > 0 ? (
@@ -669,7 +726,7 @@ export function AgentPluginsSubPage({
               <div>
                 <h2 className="text-ui font-semibold text-ink">全局插件（全应用生效）</h2>
                 <p className="text-meta text-ink-3">
-                  以下插件仅作用于宿主界面、文档钩子或搜索扩展，不按智能体拆分；请在「全局插件库」统一启停。
+                  以下插件用于界面、文稿或搜索，对所有智能体生效。请在「全局插件库」统一管理。
                 </p>
               </div>
               <Button size="xs" variant="quiet" onClick={() => setTab('global')}>

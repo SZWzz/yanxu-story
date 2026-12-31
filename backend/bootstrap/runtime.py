@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, MutableMapping
 from contextvars import ContextVar, Token
 from pathlib import Path
+from threading import RLock
 from typing import Any
 
 from .config import ConfigSnapshot
@@ -27,6 +28,9 @@ class AppRuntime:
         self.plugin_manager: Any | None = None
         self.agent_service: Any | None = None
         self.agent_service_root: str = ""
+        # A switched-away vault may still own live turns and budget handles.
+        self.inactive_agent_services: dict[str, Any] = {}
+        self.agent_service_lock = RLock()
         self.local_rag_model_manager: Any | None = None
         #: YMC02：本 app 唯一的 MCP 连接 owner（惰性创建，随 lifespan 关闭）。
         self.mcp_runtime: Any | None = None

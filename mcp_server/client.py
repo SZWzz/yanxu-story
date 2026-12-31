@@ -5,6 +5,7 @@ Provides a clean interface to all StoryIDE API endpoints
 with proper error handling, retries, and timeout management.
 """
 
+import http.client
 import json
 import time
 import urllib.request
@@ -23,6 +24,7 @@ class APIResponse:
     data: Any
     error: Optional[str] = None
     status_code: int = 200
+    outcome_unknown: bool = False
 
 
 class StoryIDEClient:
@@ -95,15 +97,27 @@ class StoryIDEClient:
             method=method,
         )
         
-        # Execute with retries and exponential backoff
+        # The preview is the only read sent as POST. A lost response from a
+        # mutation may mean it already committed, especially on PATCH append.
+        read_only = method == "GET" or (method == "POST" and endpoint == "/api/story/context/preview")
+
+        def lost_response(detail: str, status: int = 0) -> APIResponse:
+            if not read_only:
+                detail = f"outcome_unknown: {detail}. Check project state before retrying."
+            return APIResponse(False, None, error=detail, status_code=status, outcome_unknown=not read_only)
+
         last_error = None
         for attempt in range(self.config.max_retries):
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                    response_data = response.read().decode("utf-8")
+                    try:
+                        response_data = response.read().decode("utf-8")
+                        payload = json.loads(response_data) if response_data else None
+                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                        return lost_response(f"Invalid JSON response: {exc}", response.status)
                     return APIResponse(
                         success=True,
-                        data=json.loads(response_data) if response_data else None,
+                        data=payload,
                         status_code=response.status,
                     )
             except urllib.error.HTTPError as e:
@@ -121,30 +135,24 @@ class StoryIDEClient:
                     error=f"HTTP {e.code}: {error_detail}",
                     status_code=e.code,
                 )
-            except urllib.error.URLError as e:
-                # Network error - retry with backoff
-                last_error = f"Connection error: {e.reason}"
-                if attempt < self.config.max_retries - 1:
-                    time.sleep(2 ** attempt * 0.1)  # 0.1s, 0.2s, 0.4s...
-                continue
-            except TimeoutError:
-                # Timeout - retry with backoff
-                last_error = f"Request timed out after {self.timeout}s"
-                if attempt < self.config.max_retries - 1:
-                    time.sleep(2 ** attempt * 0.1)  # 0.1s, 0.2s, 0.4s...
-                continue
-            except json.JSONDecodeError as e:
-                return APIResponse(
-                    success=False,
-                    data=None,
-                    error=f"Invalid JSON response: {e}",
+            except (OSError, http.client.HTTPException) as exc:
+                reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+                last_error = (
+                    f"Request timed out after {self.timeout}s"
+                    if isinstance(reason, TimeoutError)
+                    else f"Connection error: {reason}"
                 )
+                if not read_only:
+                    return lost_response(last_error)
+                if attempt < self.config.max_retries - 1:
+                    time.sleep(2 ** attempt * 0.1)  # 0.1s, 0.2s, 0.4s...
         
         # All retries exhausted
         return APIResponse(
             success=False,
             data=None,
             error=last_error or "Unknown error after retries",
+            status_code=0,
         )
     
     # =========================================================================

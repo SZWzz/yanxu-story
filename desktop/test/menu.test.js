@@ -60,7 +60,7 @@ test('macOS packaged menu provides Chinese labels, workspace actions, editing ro
   assert.equal(findLabel('切换工作区…').accelerator, 'CmdOrCtrl+Shift+O');
   findLabel('切换工作区…').click();
   findLabel('在访达中显示工作区').click();
-  findLabel('重启本地引擎').click();
+  findLabel('重启本地服务').click();
   findLabel('项目主页').click();
   findLabel('反馈问题与建议').click();
 

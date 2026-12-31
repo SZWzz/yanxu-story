@@ -12,6 +12,7 @@ from .story_blueprint_schema import initialize_blueprint_schema
 from .story_continuity_schema import initialize_continuity_schema
 from .story_creation_guidance import initialize_creation_guide_schema
 from .story_material_preferences_schema import MATERIAL_PREFERENCES_SCHEMA
+from .story_plot_schema import PLOT_SCHEMA
 from .story_material_schema import (
     MATERIAL_FIELD_SCHEMA,
     MATERIAL_OPERATION_SCHEMA,
@@ -501,6 +502,7 @@ def initialize_extension_schema(connection: Any) -> None:
     connection.executescript(OBJECT_PROFILE_SCHEMA)
     connection.executescript(ENTRY_TOMBSTONE_SCHEMA)
     connection.executescript(BRANCH_SANDBOX_SCHEMA)
+    connection.executescript(PLOT_SCHEMA)
     connection.executescript(NOTIFICATION_SCHEMA)
     # AM04：重点/标签/列表字段偏好。三张表都由本初始 owner 建立，服务构造与读取都不建表。
     connection.executescript(MATERIAL_PREFERENCES_SCHEMA)

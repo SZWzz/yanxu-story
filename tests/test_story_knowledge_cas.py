@@ -287,11 +287,7 @@ _UPDATERS = {
 def _rule_docs(tmp_path):
     """造五条记录 → 写进作者的规则文档（正向那一半）→ 取"正向同步之前"的旧快照。
 
-    事实那一块要手工挪进 `## 事实` 小节：正向写文档时它被放进 `## 关系`
-    （`_append_story_rule_block` 的 `section_title` 参数被 `_STORY_RULE_SECTIONS["relations"]`
-    盖掉，而那组名字里没有"事实"），于是反向同步把这条事实当**关系**解析、
-    报一句 `unsupported relation type: 守护` 就跳过 —— `process_fact` 那一支根本走不到。
-    那是另一条缺陷（放置 vs 解析按小节分类），本轮只登记不顺手改（见 DEV-20260927-020 / OPEN-025）。
+    正向生成的事实必须可直接反向同步，夹具不应替产品手工移动 Markdown 块。
     """
 
     from backend.story_knowledge import _persist_story_record_source, sync_story_record
@@ -328,11 +324,7 @@ def _rule_docs(tmp_path):
     path = notes / "关系.md"
     content = path.read_text(encoding="utf-8")
     marker = f"<!-- storyide:fact:{rows['fact']['id']} -->"
-    head, _, fact_block = content.partition(marker)
-    block, _, tail = fact_block.partition("## 事实")
-    moved = f"{head}## 事实\n\n{marker}{block.rstrip()}\n{tail}"
-    assert marker in moved and moved.index("## 事实") < moved.index(marker), "挪块失败，夹具就是错的"
-    path.write_text(moved, encoding="utf-8")
+    assert content.index("## 事实") < content.index(marker)
     return store, notes, rows, stale
 
 
@@ -383,11 +375,8 @@ def test_a_rule_document_sync_must_not_erase_a_concurrent_metadata_key(tmp_path,
     sync_story_rule_documents(notes, store)
     assert state["calls"] >= 1, "同步那一读没被演出来，这条判据在空转"
     if kind == "thread":
-        # 这一格今天不红，原因不是有守卫，而是那一支在循环里**又读了一次现值**（第二次读到的是新行）：
-        # 把这条实测钉在这里，免得下一位把"绿"读成"这一支已经有牙"。真正的守卫在下面照旧要带。
-        assert state["calls"] >= 2, (
-            f"故事线那一支的第二次现值读没了（calls={state['calls']}）：这一格的红法要重新判"
-        )
+        # 清场也只能使用分配时的快照。冲突重试通过 get_thread 单独读取有冲突的行。
+        assert state["calls"] == 1
 
     metadata = (getattr(store, get_name)(stale["id"]) or {}).get("metadata") or {}
     assert metadata.get("作者的键") == "作者的值", (
@@ -397,6 +386,110 @@ def test_a_rule_document_sync_must_not_erase_a_concurrent_metadata_key(tmp_path,
         f"{kind}：同步自己那一格没落地 —— 挡覆盖不许写成「这一支干脆不写」，且这说明同步没走到 upsert。"
         f"当前 metadata={metadata}"
     )
+
+
+@pytest.mark.parametrize("section", ["事实", "关系事实", "Facts", ""])
+def test_generated_fact_uses_existing_fact_section_or_creates_one(tmp_path, section):
+    from backend.story_knowledge import sync_story_record, sync_story_rule_documents
+
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    path = notes / "关系.md"
+    intro = "# 关系与事实\n\n## 关系\n\n作者的注释\n"
+    path.write_text(intro + (f"\n## {section}\n" if section else ""), encoding="utf-8")
+    person = store.create_entity(kind="character", name="甲")
+    fact = store.create_fact(subject_entity_id=person["id"], predicate="守护", object_value="灯塔")
+    sync_story_record(notes, store, "fact", fact)
+
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith(intro)
+    assert text.count("\n## ") == 2
+    assert text.index(f"## {section or '事实'}") < text.index(f"<!-- storyide:fact:{fact['id']} -->")
+    result = sync_story_rule_documents(notes, store)
+    assert result["errors"] == result["needs_decision"] == []
+    assert [item.record_id for item in result["applied_entries"]["facts"]] == [fact["id"]]
+    assert result["applied_entries"]["relationships"] == []
+
+
+@pytest.mark.parametrize("kind", ["relationship", "fact", "thread"])
+def test_empty_cleanup_snapshot_must_not_remove_a_concurrent_insert(tmp_path, monkeypatch, kind):
+    from backend.story_knowledge import sync_story_record, sync_story_rule_documents
+
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "关系.md").write_text("# 关系与事实\n\n## 关系\n\n## 事实\n", encoding="utf-8")
+    (notes / "故事线.md").write_text("# 故事线\n\n## 故事线\n", encoding="utf-8")
+    first = store.create_entity(kind="character", name="甲")
+    second = store.create_entity(kind="character", name="乙")
+    _, list_name, get_name = _UPDATERS[kind]
+    original = getattr(store, list_name)
+    inserted = []
+
+    def read_then_insert(*args, **kwargs):
+        before = original(*args, **kwargs)
+        if not inserted:
+            assert before == []
+            if kind == "relationship":
+                row = store.create_relationship(
+                    source_entity_id=first["id"], target_entity_id=second["id"], relation_type="rival",
+                )
+            elif kind == "fact":
+                row = store.create_fact(subject_entity_id=first["id"], predicate="守护", object_value="灯塔")
+            else:
+                row = store.create_thread(title="灯塔的秘密")
+            inserted.append(row["id"])
+            sync_story_record(notes, store, kind, row)
+        return before
+
+    monkeypatch.setattr(store, list_name, read_then_insert)
+    result = sync_story_rule_documents(notes, store)
+    assert len(inserted) == 1
+    assert getattr(store, get_name)(inserted[0]) is not None
+    assert sum(result["tombstoned"].values()) == 0
+
+
+def test_failed_relationship_delete_must_not_be_bypassed_by_entity_cascade(tmp_path, monkeypatch):
+    from backend.story_knowledge import sync_story_record, sync_story_rule_documents
+
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    first = store.create_entity(kind="character", name="甲")
+    second = store.create_entity(kind="character", name="乙")
+    relation = store.create_relationship(
+        source_entity_id=first["id"], target_entity_id=second["id"], relation_type="friend",
+    )
+    sync_story_record(notes, store, "entity", first)
+    sync_story_record(notes, store, "relationship", relation)
+    (notes / "人物.md").write_text("# 人物设定\n\n## 人物\n", encoding="utf-8")
+    (notes / "关系.md").write_text("# 关系与事实\n\n## 关系\n", encoding="utf-8")
+    stale = store.get_relationship(relation["id"])
+    edit = _current_update(store, "relationship", relation["id"], notes="作者并发更新")
+    _stale_first_list(monkeypatch, "list_relationships", relation["id"], stale)
+
+    result = sync_story_rule_documents(notes, store)
+    assert result["skipped"]["relationships"] == 1
+    assert store.get_relationship(relation["id"]) == edit
+    assert store.get_entity(first["id"]) is not None
+
+
+def test_created_thread_receipt_identifies_the_insert_even_when_an_unlinked_title_matches(tmp_path):
+    from backend.story_knowledge import sync_story_rule_documents
+
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    original = store.create_thread(title="灯塔的秘密", summary="未绑定正文")
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "故事线.md").write_text(
+        "# 故事线\n\n## 故事线\n\n### 灯塔的秘密\n- 状态：进行中\n", encoding="utf-8",
+    )
+    result = sync_story_rule_documents(notes, store)
+    created, = (row for row in store.list_threads() if row["id"] != original["id"])
+    receipt, = result["applied_entries"]["threads"]
+    assert (receipt.action, receipt.record_id) == ("created", created["id"])
+    assert store.get_thread(original["id"]) == original
 
 
 

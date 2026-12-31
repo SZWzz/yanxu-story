@@ -23,7 +23,7 @@ function formatMb(bytes: number): string {
 function updateMessage(result: AppUpdateResult): string {
   if (result.kind === 'failed') return result.message;
   const label = result.channel === 'prerelease' ? '内测预览版本' : '正式版本';
-  if (result.kind === 'not-found') return `未找到可公开查询的${label}，可前往发布页查看。`;
+  if (result.kind === 'not-found') return `暂时找不到可用的${label}，可前往发布页查看。`;
   if (result.kind === 'available') return `发现新版本 ${result.latestVersion}`;
   if (result.kind === 'current') return `当前已是最新${label}。`;
   if (result.kind === 'ahead') return `当前版本高于最新${label} ${result.latestVersion}。`;
@@ -143,7 +143,7 @@ export function AboutPanel() {
         <img src="/static/logo.svg" alt="" width={48} height={48} className="size-12 shrink-0" />
         <div className="min-w-0">
           <h2 className="text-title font-semibold text-ink">关于 Yanxu Story</h2>
-          <p className="mt-1 text-ui text-ink-2">本地优先的长篇创作工作区</p>
+          <p className="mt-1 text-ui text-ink-2">在本机写长篇、整理故事资料</p>
         </div>
       </header>
 
@@ -158,7 +158,7 @@ export function AboutPanel() {
           </dd>
         </div>
         <div className="contents">
-          <dt className="text-ink-2">引擎内核版本</dt>
+          <dt className="text-ink-2">AI 助手版本</dt>
           <dd data-testid="about-harness-version" className="min-w-0 break-all font-mono text-ink">
             {version.kind === 'loading' ? '正在读取…' : version.kind === 'ready' && version.harnessVersion ? `v${version.harnessVersion.replace(/^[vV]/, '')}` : '暂时无法读取'}
           </dd>
@@ -203,7 +203,7 @@ export function AboutPanel() {
                 checked={desktopUpdate?.autoCheck ?? true}
                 onChange={(event) => handleAutoCheckChange(event.target.checked)}
               />
-              <span>启动时静默检查更新</span>
+              <span>启动时自动检查更新</span>
             </label>
           ) : null}
         </div>
@@ -249,11 +249,11 @@ export function AboutPanel() {
           <p role="status" aria-live="polite" aria-atomic="true" className="text-ui text-ink-2">
             {isDesktopChecking ? '正在查询最新版本…' : installNotice || desktopUpdate?.message || ''}
             {desktopUpdate?.phase === 'available' && desktopUpdate.assetName && !desktopUpdate.hasChecksum
-              ? '（该发布缺少 SHA-256 校验值，已禁用应用内自动下载，请前往发布页核对下载。）'
+              ? '（无法验证安装包的完整性，已暂停自动下载。请前往发布页核对文件。）'
               : ''}
             {desktopUpdate?.phase === 'downloaded'
               ? desktopUpdate.platform === 'win32'
-                ? ' 将先安全停止本地引擎，再启动安装程序（不会删除作品数据）。'
+                ? ' 请先保存文稿。安装时会关闭本地服务，作品数据会保留。'
                 : desktopUpdate.platform === 'darwin'
                   ? ' 打开后请先退出 Yanxu Story，再将新版本拖入「应用程序」覆盖。'
                   : ' 请解压后替换现有程序目录。'

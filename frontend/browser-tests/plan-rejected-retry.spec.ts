@@ -126,7 +126,7 @@ test('rejected 步骤显示重试入口，点击后真的新建一次执行', as
   const card = page.getByRole('article', { name: `执行计划：${planTitle}` });
   await expect(card).toBeVisible({ timeout: 30_000 });
   await expect(card).toContainText('被拒绝', { timeout: 120_000 });
-  const retry = card.getByRole('button', { name: '按允许重试这一步' });
+  const retry = card.getByRole('button', { name: '重试这一步' });
   await expect(retry).toBeVisible();
   await page.screenshot({ path: join(EVIDENCE, 'plan-rejected-retry-1600.png') });
 
@@ -140,7 +140,7 @@ test('rejected 步骤显示重试入口，点击后真的新建一次执行', as
 
   await retry.click();
   await expect(page.getByTestId('plan-panel').getByRole('status')).toContainText(
-    '已为这一步新建一次执行',
+    '这一步已重新开始。已用额度和截止时间不变。',
   );
   await expect
     .poll(async () => (await steps()).binding_id, { timeout: 60_000, intervals: [500, 1000, 2000] })
@@ -149,5 +149,5 @@ test('rejected 步骤显示重试入口，点击后真的新建一次执行', as
   await expect
     .poll(async () => (await steps()).state, { timeout: 120_000, intervals: [500, 1000, 2000] })
     .toBe('rejected');
-  await expect(card.getByRole('button', { name: '按允许重试这一步' })).toBeVisible();
+  await expect(card.getByRole('button', { name: '重试这一步' })).toBeVisible();
 });

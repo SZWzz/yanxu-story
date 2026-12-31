@@ -92,7 +92,7 @@ describe('memory store', () => {
 
     expect(await useMemoryStore.getState().activate('c1')).toBe('refused');
     const state = useMemoryStore.getState();
-    expect(state.notice).toContain('版本不匹配');
+    expect(state.notice).toContain('记忆已有改动');
     // 被拒的采用不得把行"顺手"挪到已采用那一堆。
     expect(state.active).toEqual([]);
     expect(state.candidates.map((item) => item.id)).toEqual(['c1']);

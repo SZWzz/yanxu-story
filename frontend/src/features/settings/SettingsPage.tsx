@@ -29,8 +29,8 @@ const GROUPS: { id: SettingsGroup; label: string; scope: 'project' | 'global' }[
   { id: 'project', label: '项目与工作区', scope: 'project' },
   { id: 'agent', label: '对话与默认智能体', scope: 'project' },
   { id: 'skills', label: '技能库', scope: 'project' },
-  { id: 'connection', label: '模型供应商', scope: 'global' },
-  { id: 'knowledge', label: '知识检索与路由', scope: 'global' },
+  { id: 'connection', label: '模型服务', scope: 'global' },
+  { id: 'knowledge', label: '知识检索与工具选择', scope: 'global' },
   { id: 'integrations', label: '网页搜索与外部工具', scope: 'global' },
   { id: 'appearance', label: '外观与排版', scope: 'global' },
   { id: 'plugins', label: '插件', scope: 'global' },
@@ -212,7 +212,7 @@ export function SettingsPage({
           data-testid="knowledge-scope-note"
           className="rounded-control border border-line-soft bg-inset/40 px-3 py-2 text-meta text-ink-2"
         >
-          作用域说明：检索策略、模型与语义路由为<strong>全局生效</strong>；索引状态与检索试跑针对<strong>当前项目</strong>。
+          检索方式、模型和工具选择适用于<strong>所有项目</strong>。查看索引和试搜时只使用<strong>当前项目</strong>的内容。
         </p>
         <RetrievalGroup projectId={projectId} />
         <Disclosure
@@ -233,7 +233,7 @@ export function SettingsPage({
             </Disclosure.Trigger>
           </Disclosure.Heading>
           <p id={advancedRetrievalDescriptionId} className="sr-only">
-            向量模型、重排模型、Agentic 检索与语义路由
+            按意思查找、结果排序、AI 检索与工具选择
           </p>
           <Disclosure.Content>
             {advancedRetrievalMounted ? (

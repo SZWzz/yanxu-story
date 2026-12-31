@@ -3,20 +3,14 @@
 </p>
 
 <h1 align="center">砚叙故事台 · Yanxu Story</h1>
-<p align="center"><strong>本地优先的长篇故事创作工作台</strong></p>
-<p align="center">把正文、人物设定、伏笔大纲、成品导出和 AI 助手收进同一个本地工作区——故事方向由你定，每次改稿由你点头，每份文稿都在你手里。</p>
-<p align="center"><sub>A local-first narrative writing workspace for long-form authors.</sub></p>
+<p align="center"><strong>写长篇、理设定、查前文，稿子保存在自己的电脑上。</strong></p>
+<p align="center"><sub>A writing workspace for long-form fiction.</sub></p>
 
 <p align="center">简体中文 | <a href="README.en.md">English</a></p>
 
 <p align="center">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-17556b?style=flat-square" alt="AGPL-3.0-or-later" /></a>
-  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
-  <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 19" />
-  <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
-  <a href="https://github.com/SZWzz/yanxu-harness"><img src="https://img.shields.io/badge/Agent%20Harness-yanxu--harness-7C3AED?style=flat-square" alt="Yanxu Harness" /></a>
   <a href="docs/guide/plugins.md"><img src="https://img.shields.io/badge/Plugins-.yxplugin-0EA5E9?style=flat-square" alt="Plugins" /></a>
-  <img src="https://img.shields.io/badge/SQLite-local-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite" />
   <img src="https://img.shields.io/badge/Local--first-no%20telemetry-17556b?style=flat-square" alt="Local-first" />
 </p>
 
@@ -32,149 +26,107 @@
 
 ---
 
-写长篇最累的，往往不是文笔，而是写到几十万字以后：人物设定记混、前文埋的伏笔忘了收、换了大纲却忘了同步旧稿，或者让 AI 帮忙却被它擅自改得面目全非。
+第十七章写到追兵封城，你忽然想起一件事。小禾在第三章退掉的那张船票，到底有没有留下她的真名？
 
-**砚叙故事台**就是为长篇作者准备的本地写作工作台。你的章节始终是打开就能读的普通 Markdown 文件，人物、地点、世界规则、关系、时间线与伏笔则整理成随时可查、可核对的故事档案。AI 助手可以帮你翻设定、推演剧情、起草章节、检查前后矛盾，但所有生成内容都先停在对话或「待审提案」里——**不经你确认，绝不写入正文和设定。**
+在**砚叙故事台**，你可以搜到那段原文，沿着人物关系和故事线查出谁看过退票簿，再回到这一章接着写。想试试另一种走向，就把场景排成两条路线，比较之后再动笔。
 
-- **免注册、零上报、全本地**：装好就能写，不需要登录账号，也没有使用统计或云端同步强制绑定；不接 AI 模型也能完整写作、整理资料和排版导出。
-- **开箱即用**：可直接从 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases) 下载 macOS / Windows / Linux 桌面客户端（最新稳定版 **`0.6.3`**），也支持源码或 Docker 运行。当前仓库开发版本为 **`0.6.4a3`**，最新进展见 [更新记录](CHANGELOG.md)。
+**写作、整理设定和导出成稿都可以离线完成。** 不需要注册账号。章节以普通 Markdown 文件保存在本机。想听听第二种意见时，再连接 AI 助手，请它找前文、试写或审稿。
+
+[下载正式版 0.6.3](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3) · [试用预发布版 0.6.4a4](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.4a4) · [第一次写作](docs/guide/README.md) · [导入已有稿件](docs/guide/manuscripts.md)
+
+**0.6.4a4 新增**　你可以从对话里选一句话[带到蓝图](docs/guide/blueprints.md)，在[剧情图](docs/guide/chapter-plot.md)里试几种走向，再请助手起草。确认路线只会生成候选稿。你可以在右栏逐段对照，决定哪些文字写入正文。[跟着示例写完一章 →](docs/guide/chapter-workflow.md)
 
 ## 功能预览
 
-> 以下截图使用示例作品数据，实际界面会随版本迭代微调。
+> 下图使用示例作品。不同版本的按钮和位置可能略有变化。
 
 | 首页与创作入口 | 专注的文稿写作 |
 | --- | --- |
-| ![首页：创作入口与章节活动](docs/images/readme/home-light.png) | ![文稿：Markdown 编辑与章节标签](docs/images/readme/manuscript-light.png) |
-| 一眼看到当前进度，快速进入写作、设定、大纲或交付。 | 流畅的 Markdown 编辑、分屏预览、自动保存与章节切换。 |
+| ![首页的创作入口与章节活动](docs/images/readme/home-light.png) | ![文稿编辑与章节标签](docs/images/readme/manuscript-light.png) |
+| 看看上次写到哪一章，打开文稿继续写。 | 切换章节、分屏预览，查看保存状态。 |
 
 | 故事资料库 | 关系图谱 |
 | --- | --- |
-| ![故事资料：人物、地点、组织与物件](docs/images/readme/materials-dark.png) | ![图谱：资料与章节关系](docs/images/readme/graph-dark.png) |
-| 集中管理人物、地点、组织、物件等设定，随时回溯正文出处。 | 把人物、章节与复杂关系画在一张可交互图谱里。 |
+| ![人物、地点、组织与物件](docs/images/readme/materials-dark.png) | ![资料与章节关系](docs/images/readme/graph-dark.png) |
+| 把设定和原文放在一起，随时核对出处。 | 沿人物关系找到相关章节。 |
 
-| 全书与章节蓝图 | 一键预检与交付 |
+| 全书与章节蓝图 | 导出与交付 |
 | --- | --- |
-| ![蓝图：全书与章节规划](docs/images/readme/blueprint-light.png) | ![交付：预检与交付历史](docs/images/readme/delivery-light.png) |
-| 先理顺大纲、节拍与分支推演，再对照蓝图稳步写稿。 | 导出前自动体检，定位缺章或设定冲突，保留每次成稿记录。 |
+| ![全书与章节规划](docs/images/readme/blueprint-light.png) | ![导出前检查与交付历史](docs/images/readme/delivery-light.png) |
+| 比较几种章纲，选好走向再写。 | 核对章序和完成情况，下载这一次或之前的成稿。 |
+
+| 剧情图里的不同走向 | 右栏的正文对照 |
+| --- | --- |
+| ![从同一场戏出发，对比主线和两种备选走向](docs/images/creative-planning/plot-alternatives-1440.png) | ![对照原句和助手建议的改写](docs/images/creative-planning/draft-review.png) |
+| 把信压在碗底，还是只替她添饭？看看两种写法如何接回下一场。 | 看清哪一句被删掉、换成了什么，再决定是否采用。 |
 
 ## 能做什么
 
 | 写作场景 | 砚叙故事台怎么帮你 | 详细指南 |
 | --- | --- | --- |
-| **写正文、改章节** | Markdown 编辑、分屏预览、准确中文字数统计、多标签与自动保存；支持直接导入现有 `.txt` / `.md` / `.docx` 存稿自动拆章 | [文稿与章节](docs/guide/manuscripts.md) |
-| **记人物、管设定** | 统一整理人物（含生死状态）、地点、组织、物件、世界规则、关系、时间线与资源账本；追踪伏笔回收窗口，设定与原文相互跳转 | [故事资料](docs/guide/story-materials.md) |
-| **做大纲、防前后打架** | 全书与章节蓝图、节拍拆解、跨章承接与正文结算、接缝审稿；支持在「分支沙盒」里先推演几种走向，满意再采纳 | [蓝图与规划](docs/guide/blueprints.md) |
-| **导出与分享成稿** | 一键导出 Markdown、HTML、TXT、带封面与目录的出版级 EPUB / DOCX；支持导出前体检、打印排版与本机/局域网分享 | [成稿交付](docs/guide/delivery.md) |
-| **和 AI 搭档协作** | 陪你查前文、聊构思、写草稿、做审稿、批量生成章节摘要；所有修改建议先成提案，在侧栏对照确认，不打断写作思路 | [Agent 与授权](docs/guide/agent.md) |
-| **把住 AI 的手** | 三档授权模式随你选，敏感操作单独二次确认，每次设定变更都有版本记录可回滚 | [作者始终掌控](#作者始终掌控) |
-| **秒翻几十万字前文** | 内置本地检索与语义重排，无需外传稿件即可搜设定、找旧章节；也支持按需启用更强的本地高级模型或远程检索 | [检索与本地模型](docs/guide/retrieval.md) |
-| **按题材自定义工作台** | 通过 **设置 → Agent 技能** 安装 ZIP 写作技能包或编写自己的 `SKILL.md`（可随时编辑或卸载），并支持安装签名 `.yxplugin` 插件扩展工具与界面 | [插件与技能](docs/guide/plugins.md) |
-| **在电脑上沉浸写作** | 提供 macOS、Windows 与 Linux 桌面端，自带工作区选择、应用内更新检查与本地引擎管理，装好就能用 | [桌面端指南](docs/guide/desktop.md) |
-| **安心备份与无损升级** | 支持单项目 ZIP 导出与跨项目恢复；版本升级时自动保留原文件夹副本，绝不原地覆盖你的老稿子 | [备份、升级与恢复](docs/guide/backup-upgrade.md) |
-| **自研 Agent 底座** | 底层由独立开源的 MIT 项目 Yanxu Harness 驱动，提供断线可恢复、审批可追溯、长任务可控的稳定执行能力 | [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) |
+| **把已有稿件接着写** | 导入 `.txt`、`.md` 或 `.docx`，按标题拆章。打开多个章节对照，查看字数和修订记录。 | [文稿与章节](docs/guide/manuscripts.md) |
+| **核对谁知道了秘密** | 分开记录发生过的事、人物的认知和读者看到的原文。按人物关系、事件和伏笔找回出处。 | [故事资料](docs/guide/story-materials.md) |
+| **理顺全书和章纲** | 比较大纲版本，用分支推演尝试不同发展。写完再做章末回顾，看看下一章能否接得上。 | [蓝图与规划](docs/guide/blueprints.md) |
+| **先看剧情再动笔** | 在画布增删场景、调整路线、锁定细节或请助手重想其中几场。确认路线后起草，读完再决定是否应用。 | [剧情图](docs/guide/chapter-plot.md) |
+| **请 AI 读稿** | 请主执笔按需邀请专家，或自己点名。让一位核对前文，另一位检查人物口吻，再分别追问。 | [本轮协作](docs/guide/agent.md#本轮协作) · [授权](docs/guide/agent.md) |
+| **想不起原句时找前文** | 按人名、原词、相近意思和故事关系查找。默认在本机搜索。 | [检索与本地模型](docs/guide/retrieval.md) |
+| **把审稿习惯留给下一章** | 把常用要求存成写作技能，按题材安装资料包或工具。 | [插件与技能](docs/guide/plugins.md) |
+| **寄给编辑或试读者** | 导出几章或整本书。可选 Markdown、HTML、TXT、EPUB 和 DOCX，并保留历次导出记录。 | [导出与交付](docs/guide/delivery.md) |
+| **换一台电脑写作** | 下载适合 macOS、Windows 或 Linux 的版本，选择存放作品的文件夹。 | [桌面端指南](docs/guide/desktop.md) |
+| **找回旧稿** | 下载单本书的 ZIP 备份，以后可以恢复成新项目，保留当前稿件。 | [备份、升级与恢复](docs/guide/backup-upgrade.md) |
 
 ## 作者始终掌控
 
-> AI 可以当你的资料员、策划和初稿助手，但拍板和执笔权永远归你。
+在输入框旁点 **授权**，决定这次对话能改什么。
 
-- **三档权限，松紧随你**：`请求批准`（每次写入都先问你）、`帮我批准`（常规整理放行，关键改动再确认）、`完全访问权限`（高效批处理，但删除等高风险动作依然要你点头）。
-- **先看提案，再入正文**：AI 写的草稿、大纲建议、改稿意见和设定更新都会先放进对话或「待审提案」，只有你点下确认后才会真正写入正文或设定库。
-- **每次修改都有账可查**：正典设定的改动都会记成一条清晰的版本记录，随时能看改了哪里、谁改的、怎么改回去。
-- **绝不静默改稿，也不报假平安**：不会在后台偷偷动你的文稿；遇到保存冲突、模型断线或结果不明，都会直接如实告诉你，绝不假装成功。
-- **审稿证据不糊弄**：每条审稿提醒和资料引用都会标清原文出处；一旦正文已经改过，旧推演和旧线索会自动标出「已过期」，不会拿老信息误导你。
+- **请求批准**适合逐项审阅。助手可以先查资料，保存修改前会问你。
+- **帮我批准**是新任务的默认选项。你要求的普通资料修改可以直接保存。改正文、删除资料或执行命令等操作仍会先请你确认。
+- **完全访问权限**允许助手直接使用可用工具，可能无需逐次确认就改稿或删除内容。建议先备份，并只在信任这项任务时使用。
+
+只想听意见时，把这条消息设为 **只读**。想留一份改写供比较时，选 **只给候选**。助手按剧情图起草时，确认路线和应用正文分两步。遇到断线或结果不明，请先检查最新稿件和修改记录，再决定是否重试。
 
 ## 快速开始
 
-### 方式一：下载桌面客户端（推荐）
+1. 从 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases) 下载桌面版。日常写作建议用正式版。试用预发布版前，请先[备份工作区](docs/guide/backup-upgrade.md)并查看[更新记录](CHANGELOG.md)。Mac 选择匹配芯片的 `.dmg`，Windows x64 选择 `Setup.exe`，Linux x64 选择便携 ZIP。
+2. 核对发布页上的 SHA-256 校验值。部分安装包缺少系统认可的签名或公证，遇到开发者未经验证的提示，请先看[桌面端指南](docs/guide/desktop.md)。
+3. 打开应用，选择存放作品的文件夹。已有工作区时，选择原来的文件夹即可。新建项目后，在 **文稿** 目录上方点 **＋**，新建或导入文稿。
+4. 写好第一段，等保存完成。到 **设置 → 项目与工作区** 点 **立即备份当前项目**，再下载一份 ZIP 到其他位置。
+5. 需要 AI 时，在 **设置 → 模型服务** 连接自己的云端服务，或先启动 Ollama、LM Studio 等本机模型服务，再选 **本地模型（OpenAI 兼容）** 并测试连接。
 
-最省心的方式是直接下载安装包，不需要配置任何开发环境：
-
-1. 前往 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases) 下载对应系统的 **`0.6.3`** 正式版（或最新预发布版）：
-   - **macOS**：`.dmg` 安装包（区分 Apple Silicon `arm64` 与 Intel `x64`）
-   - **Windows**：`Setup.exe` 安装向导（或便携 `.zip`）
-   - **Linux**：便携 `.zip`
-2. 首次打开时，选择一个用来存放作品的文件夹（默认在 `文档/Yanxu Story`），确认后即可开始创作。选择已有工作区文件夹会直接原样打开，随时可以切换而不搬动你的旧文件。
-
-> **系统安全提示**：目前桌面安装包尚未购买商业代码签名与公证，首次打开时 macOS / Windows 可能会弹出「未验证开发者」提示，属于正常现象；请仅从本仓库 Releases 下载并核对 SHA-256。详细放行方法见 [桌面端指南](docs/guide/desktop.md)。
-
-### 方式二：连接 AI 模型（可选）
-
-不配置任何模型，你依然可以完整使用编辑器、设定库、蓝图与导出功能。需要 AI 协助时，在 **设置 → 模型与连接** 中选择以下任意一种：
-
-- **云端模型**：填入你自己的 OpenAI 兼容、Anthropic 等服务商 API Key。
-- **本机免费模型**：直接选用内置的 **本地模型（OpenAI 兼容）** 预设，即可连接本机运行的 Ollama（默认 `http://127.0.0.1:11434/v1`）、LM Studio 或 `llama.cpp`，无需 API Key。
-
-### 方式三：从源码或 Docker 运行
-
-适合熟悉命令行、想体验最新开发版（`0.6.4a3`）或在局域网自托管的用户。
-
-**从源码运行**（需要 Python 3.11+ 与 Node.js 22+，无需单独装数据库）：
-
-```bash
-python -m venv .venv
-.venv/bin/python -m pip install -e '.[dev]'
-npm --prefix frontend ci
-npm --prefix frontend run build
-.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
-```
-
-启动后浏览器打开 <http://127.0.0.1:8000/> 即可使用（也可直接运行 `run.py`；如需离线打印预览与分享页资源，可先运行 `python scripts/vendor_assets.py`）。
-
-**使用 Docker Compose**：
-
-```bash
-docker compose up --build
-```
-
-默认打开 `127.0.0.1:8765`（可通过 `STORYIDE_PORT` 调整端口），作品数据持久化在 `/data`。如需局域网或公网访问，请先参照 [安装与启动指南](docs/guide/installation.md) 开启登录认证与 HTTPS 反向代理。
+想用浏览器写作，可按[安装与启动](docs/guide/installation.md)从源码或 Docker 运行。源码版默认地址为 <http://127.0.0.1:8000/>，Docker Compose 默认使用 `http://127.0.0.1:8765/`。
 
 ## 数据与隐私
 
-- **你的稿子永远属于你**：所有正文都以纯文本 Markdown 保存在你选定的本地文件夹里，哪怕哪天不用这个软件，也能用任意编辑器直接打开阅读和备份。
-- **没有账号绑架，没有后台埋点**：默认只在本机运行，不要求注册，也没有任何遥测、统计或错误自动上报。只有在你主动调用外部 AI、远程检索或联网插件时，相关内容才会按你的指令发出。
-- **API 密钥与作品彻底隔离**：模型密钥存放在系统用户配置目录，绝不会混进作品数据库、项目备份包或导出的成稿里，放心把项目备份分享给合作者。
-- **升级留后路**：提供项目级 ZIP 备份与还原；版本升级工具会生成全新副本与升级前快照，绝不破坏你的原始工作区。
+- 正文以 Markdown 纯文本保存在工作区，其他编辑器也能直接阅读。要保留设定、蓝图和对话，请做项目备份，或在退出应用后复制整个工作区。
+- 默认在本机使用，无需账号，不收集使用统计。桌面版可在启动时联网查询新版本。使用云端模型、远程检索、网页搜索、外部工具或联网插件时，相关内容可能发给相应服务。请先核对发送的材料和权限。
+- 模型密钥和登录凭据单独保存在电脑上，不随项目备份或成稿导出。备份仍可能包含未公开的稿件和笔记，请妥善保管。
+- 在其他设备上访问之前，请先设置登录验证、允许访问的地址和 HTTPS。详见[跨设备访问](docs/guide/troubleshooting.md#其他设备无法登录)。
 
 ## 插件与扩展能力
 
-如果你想把自己的写作套路、题材设定库或外部工具带进工作台，砚叙故事台提供两层扩展方式：
+**保存常用写法**　打开 **设置 → 技能库**，新建自己的写作或审稿要求，或安装包含 `SKILL.md` 的 ZIP 技能包。确认前可以先读预览。内置技能只读，你可以编辑和卸载自己安装的技能。技能说明不能替你放宽对助手的授权。
 
-### Agent 技能（零门槛定制 AI 写作风格）
+**增加工具和页面**　在 **设置 → 插件** 安装签名的 `.yxplugin` 文件。安装前先核对发布者、指纹和权限。Windows 目前支持只提供内容、不运行代码且不申请权限的插件。详见[插件与技能](docs/guide/plugins.md)和[插件索引](https://github.com/SZWzz/yanxu-story-plugins)。
 
-软件内置了中文写作去套话技能。在 **设置 → Agent 技能** 中，你可以用卡片式界面浏览内置与当前项目的技能，直接查看或编辑 `SKILL.md` 说明，也可以上传包含 `SKILL.md` 的 ZIP 技能包，在预览适用场景与提示后一键安装；不再需要时可以直接在卡片内确认卸载（会安全移入回收站，便于找回）。项目里的同名技能会自动覆盖内置技能，且技能文案无法越权授予 AI 额外写入权限。
+<details>
+<summary>安装时的权限分别允许插件做什么？</summary>
 
-### 签名插件（`.yxplugin`）
+| 权限 | 实际影响 |
+| --- | --- |
+| `notes:read` / `notes:write` | 读取或修改文稿。修改还需同时拥有读取权限。 |
+| `story:read` / `story:propose` | 查看故事资料，或提交等你采用的修改建议。 |
+| `provider:read` | 读取指定模型服务的完整 API 密钥，请谨慎授权。 |
+| `network` / `storage` / `log` | 联网、在本机单独保存数据或记录运行情况。 |
+| `agent:tools` / `ui:pages` | 为助手添加只读工具，或在工作区添加页面和设置项。 |
 
-面向进阶用户与开发者，可以通过签名 `.yxplugin` 插件为工作台增加新工具、独立面板或自动化流程。所有插件都运行在独立子进程沙箱中，并在安装时明确列出所需权限：
-
-| 可以扩展的能力 | 能做什么 | 对应权限与边界 |
-| --- | --- | --- |
-| **给 AI 增加新工具** | 注册只读检索或分析工具，统一受审批与超时保护 | `agent:tools`（仅限只读低风险） |
-| **新增专属页面与设置** | 渲染自定义界面、数据看板或插件设置项，支持接入输入框下方读数和设置区块 | `ui:pages`（隔离渲染，无法窃取主界面数据） |
-| **读取设定与提交提案** | 读取人物、章节、关系等档案，并向作者提交待审提案，不能跳过确认直接改设定 | `story:read` / `story:propose` |
-| **读写文稿与响应事件** | 挂载文稿保存等生命周期钩子，或使用独立私有存储与联网能力 | `notes:read` / `notes:write` / `network` / `storage` / `log` |
-| **受控调用模型凭据** | 仅允许在安装时明确告知的前提下读取白名单模型的 API Key | `provider:read`（仅内部安全通道传递，不落日志） |
-
-- **安全底线**：只接受带数字签名的 `.yxplugin` 包，首次安装会展示发布者与公钥指纹，未知权限直接拒绝；插件无法直接篡改数据库或绕过作者确认。可在 **设置 → 插件** 手动安装（示例见 `plugins/contrib/`，详细开发说明见 [docs/PLUGINS.md](docs/PLUGINS.md)）。
-- **当前平台限制**：macOS 与 Linux 已启用系统级子进程沙箱；Windows 的系统沙箱适配尚未完成，因此目前 Windows 端暂不允许运行 Python 代码插件（零权限、无进程的纯声明式插件可全平台即装即用）。
+</details>
 
 ## 文档导航
 
-想系统了解每个功能怎么用，请先看 **[使用指南](docs/guide/README.md)**（完整文档索引见 [docs/README.md](docs/README.md)）。
+[写作指南](docs/guide/README.md) · [常见问题](docs/guide/faq.md) · [故障排查](docs/guide/troubleshooting.md) · [全部文档](docs/README.md)
 
-### 写作者指南
-
-| 你想了解什么 | 直达入口 |
-| --- | --- |
-| 全功能上手导览 | [使用指南](docs/guide/README.md) |
-| 下载、安装与模型配置 | [安装与启动](docs/guide/installation.md) |
-| 常见疑问解答 | [常见问题](docs/guide/faq.md) |
-| 遇到报错怎么办 | [故障排查](docs/guide/troubleshooting.md) |
-| 近期每个版本改了什么 | [更新记录](CHANGELOG.md) |
-| 开源许可与第三方组件 | [LICENSE](LICENSE) · [第三方许可索引](docs/licenses/README.md) · [Harness 许可声明](vendor/harness/THIRD_PARTY_NOTICES.md) |
-
-### 开发者参考
+<details>
+<summary>源码、贡献指南和开发资料</summary>
 
 | 你想了解什么 | 直达入口 |
 | --- | --- |
@@ -184,107 +136,17 @@ docker compose up --build
 | 插件、技能与桌面打包 | [插件开发文档](docs/PLUGINS.md) · [Agent 技能说明](docs/agent-skills.md) · [桌面端打包进度](docs/implementation/electron-desktop-progress.md) |
 | 实现记录与检索研究 | [重建进度](docs/implementation/rebuild-progress.md) · [本地高级检索模型](docs/implementation/local-rag-models.md) |
 
-## 面向开发者
+- [Yanxu Harness](https://github.com/SZWzz/yanxu-harness) 是驱动 AI 助手的独立开源项目。
+- 需要自行运行、测试或打包时，请看[安装说明](docs/guide/installation.md)、[贡献指南](CONTRIBUTING.md)和[项目命令](AGENTS.md)。
 
-### 架构一览
-
-浏览器版、Docker 版与桌面版共用同一套 React 前端与 FastAPI + SQLite 本地引擎；Electron 仅作为桌面壳管理窗口、工作区与本地进程，不维护第二套前后端代码。
-
-```mermaid
-flowchart LR
-    subgraph Client[浏览器 / 桌面客户端]
-        UI[React + Vite 写作界面]
-    end
-
-    subgraph Engine[本机引擎]
-        API[FastAPI 应用入口]
-        AGENT[Agent 运行时]
-        RAG[本地检索与索引]
-        PLUGIN[插件沙箱子进程]
-    end
-
-    subgraph Vault[本地作品目录]
-        MD[Markdown 章节文稿]
-        DB[(故事 / 会话 / 检索 SQLite)]
-        OUT[导出成稿与备份包]
-    end
-
-    UI -->|同源 HTTP / SSE| API
-    API --> AGENT
-    API --> RAG
-    API --> PLUGIN
-    API --> MD
-    API --> DB
-    API --> OUT
-```
-
-### 自研 Agent Harness
-
-本项目的 Agent 执行层并非封闭黑盒，而是由独立的 MIT 开源项目 **[Yanxu Harness](https://github.com/SZWzz/yanxu-harness)** 承担（本仓库通过 `vendor/harness/` 固定发行版并在 `packages/agent-harness/` 保留参考源码与 MIT 许可）。砚叙故事台负责写作业务、权限与版本边界，Harness 负责持久执行状态机、工具审批绑定、上下文预算、技能与 MCP 编排以及断线恢复。
-
-> 希望把这套 Agent 运行时直接嵌入你自己的 Python 项目，可前往：<https://github.com/SZWzz/yanxu-harness>
-
-### 常用开发、打包与测试命令
-
-<details>
-<summary>展开查看可选检索加速、桌面打包与本地测试命令</summary>
-
-**可选原生向量检索加速**（不装也能用内置 Python 检索）：
-```bash
-.venv/bin/python -m pip install -e '.[dev,retrieval-native]'
-```
-
-**常用回归测试**：
-```bash
-# Python 聚焦与全量测试
-.venv/bin/python -m pytest -q tests/test_story_state.py tests/test_story_api.py
-.venv/bin/python -m pytest -q
-
-# 前端类型检查、构建与测试
-npm --prefix frontend run typecheck
-npm --prefix frontend run build
-npm --prefix frontend test
-npm --prefix frontend run test:browser   # 需先 build
-
-# 文档锚点与桌面壳测试
-.venv/bin/python scripts/docs_anchor_check.py
-npm --prefix desktop test
-```
-
-**本地打包桌面安装包**：
-```bash
-npm --prefix desktop install
-python scripts/vendor_assets.py && npm --prefix frontend run build
-python -m pip install -r desktop/requirements-sidecar.txt
-python desktop/scripts/build-sidecar.py --clean
-python desktop/scripts/smoke-sidecar.py
-npm --prefix desktop run make
-```
-
-更多测试门禁与环境说明见 [AGENTS.md](AGENTS.md) 与 [开发档案](docs/DEVELOPMENT.md)。
 </details>
-
-## 相关项目
-
-- [Yanxu Harness](https://github.com/SZWzz/yanxu-harness)：本项目使用的独立 MIT 开源 Agent 运行时，零第三方基础依赖，支持持久执行、审批追溯、受管上下文、技能与 MCP 扩展。
-- [Yanxu Story 插件索引](https://github.com/SZWzz/yanxu-story-plugins)：官方第一方插件目录；每个插件（含男频系统流 / 悬疑反转与商业短篇题材包）维护在独立仓库，拥有独立测试、CI 与 GitHub Release。
 
 ## 参与项目
 
-欢迎在 [Issues](https://github.com/SZWzz/yanxu-story/issues) 提建议、报 Bug，或直接提交 Pull Request。反馈问题时请附上版本号、使用方式（桌面端 / 源码 / Docker）及复现步骤，注意**不要粘贴你的 API 密钥或未公开稿件原文**。
+欢迎[反馈问题或提建议](https://github.com/SZWzz/yanxu-story/issues)。请附上版本号、使用方式和遇到问题前的操作步骤。**请勿在截图或报告中公开密钥和未发表的稿件。**
 
-- 贡献流程与本地检查：[CONTRIBUTING.md](CONTRIBUTING.md)
-- 安全问题私密反馈：[SECURITY.md](SECURITY.md)
-- 社区行为准则：[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+[参与开发](CONTRIBUTING.md) · [私下反馈安全问题](SECURITY.md) · [社区行为准则](CODE_OF_CONDUCT.md)
 
 ## 许可证
 
-砚叙故事台采用 **AGPL-3.0-or-later** 开源许可，详见 [LICENSE](LICENSE)。第三方组件保留各自许可（见 [docs/licenses/](docs/licenses/)）；底层 Agent 运行时 [Yanxu Harness](https://github.com/SZWzz/yanxu-harness)（`packages/agent-harness/` 与 `vendor/harness/`）保持独立 **MIT** 许可不变。
-
-## 使用注意与已知限制
-
-- **仍在持续迭代**：当前仓库处于 pre-1.0 阶段（`0.6.4a3`），界面与数据结构仍可能演进，升级前请先备份工作区。
-- **桌面包尚未商业签名**：macOS 与 Windows 首次启动会有未验证开发者提示，属正常现象。
-- **平台差异**：Windows 端暂不支持运行插件；Linux 端目前仅提供便携 `.zip` 包。
-- **AI 效果取决于所选模型**：未配置模型时可正常写作、管设定与导出；AI 生成质量受你配置的模型能力影响。
-- **面向个人本地创作设计**：默认只在本机单用户运行；如需多端远程访问或团队部署，请显式开启认证与安全配置。
+砚叙故事台采用 **AGPL-3.0-or-later** 开源许可，详见 [LICENSE](LICENSE)。[第三方组件](docs/licenses/README.md)保留各自许可。[Yanxu Harness](https://github.com/SZWzz/yanxu-harness)（`packages/agent-harness/` 与 `vendor/harness/`）采用独立的 **MIT** 许可，另见[第三方许可声明](vendor/harness/THIRD_PARTY_NOTICES.md)。

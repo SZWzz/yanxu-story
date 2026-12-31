@@ -276,6 +276,233 @@ def test_http_disconnect_reconnect_and_cancel_queue_race_report_durable_state(
     asyncio.run(exercise())
 
 
+def _submission_service(tmp_path):
+    story = StoryStateStore(tmp_path, project_id="alpha")
+    service = AgentService(lambda _project_id: story, lambda _project_id: tmp_path)
+    service._schedule_turn = lambda *_args, **_kwargs: None
+    session_id = service.create_session("alpha")["id"]
+    return service, service._store("alpha"), session_id
+
+
+def test_http_conflicting_replay_does_not_fail_the_original_preparation(tmp_path, monkeypatch):
+    service, store, session_id = _submission_service(tmp_path)
+    app = FastAPI()
+    app.include_router(agent_router.api_router, prefix="/api")
+    monkeypatch.setattr(agent_router, "get_story_agent_service", lambda: service)
+    path = f"/api/agent/sessions/{session_id}/messages"
+
+    async def exercise():
+        async def post(content):
+            return await _asgi_request(
+                app, method="POST", path=path, body={"request_id": "replay", "content": content}
+            )
+
+        status, original = await post("原始消息")
+        assert status == 202 and original["created"]
+        task = service._submission_tasks[("alpha", session_id, "replay")]
+        conflict, _ = await post("另一条消息")
+        assert conflict == 409
+        await task
+        assert store.get_submission(session_id, "replay")["status"] == "queued"
+        assert [t["prompt"] for t in store.list_turns(session_id)] == ["原始消息"]
+
+    asyncio.run(exercise())
+
+
+def test_immediate_preparation_retry_does_not_wait_for_canceled_task_cleanup(tmp_path):
+    service, store, session_id = _submission_service(tmp_path)
+    key = ("alpha", session_id, "immediate")
+
+    async def exercise():
+        await service.start_message_submission("alpha", session_id, request_id=key[2], content="继续")
+        original = service._submission_tasks[key]
+        await service.cancel_message_submission(*key)
+        retry = await service.retry_message_submission(*key)
+        assert retry.created and retry.preparation["preparation_attempt"] == 2
+        replacement = service._submission_tasks[key]
+        assert replacement is not original
+        with pytest.raises(asyncio.CancelledError):
+            await original
+        await replacement
+        assert store.get_submission(session_id, key[2])["status"] == "queued"
+        assert len(store.list_turns(session_id)) == 1
+        assert key not in service._submission_tasks
+
+    asyncio.run(exercise())
+
+
+def test_late_background_failure_cannot_settle_another_workers_retry(tmp_path):
+    service, store, session_id = _submission_service(tmp_path)
+    key = ("alpha", session_id, "late")
+
+    async def exercise():
+        await service.start_message_submission("alpha", session_id, request_id=key[2], content="继续")
+        original = service._submission_tasks[key]
+        # A second process can cancel and re-claim the row without canceling this asyncio task.
+        other = _store(tmp_path)
+        other.cancel_submission(session_id, key[2])
+        new_claim, created = other.retry_submission(session_id, key[2], worker_id="other")
+        assert created
+        await original
+        current = store.get_submission_private(session_id, key[2])
+        assert current["status"] == "preparing"
+        assert current["lease_token"] == new_claim["lease_token"]
+        assert store.list_turns(session_id) == []
+
+    asyncio.run(exercise())
+
+
+def test_background_preparation_uses_the_accepted_payload_even_if_caller_mutates_it(tmp_path):
+    service, store, session_id = _submission_service(tmp_path)
+
+    async def exercise():
+        context = {"context_version": 2, "source_ids": []}
+        await service.start_message_submission(
+            "alpha", session_id, request_id="frozen", content="继续", context=context
+        )
+        context["source_ids"].append("fact:unreviewed")
+        await service._submission_tasks[("alpha", session_id, "frozen")]
+        assert store.get_submission(session_id, "frozen")["status"] == "queued"
+        assert store.find_turn_by_request(session_id, "frozen")["context"]["source_ids"] == []
+
+    asyncio.run(exercise())
+
+
+def test_author_context_cannot_seed_tool_authority_or_a_custom_agents_memory_directory(tmp_path):
+    service, store, _ = _submission_service(tmp_path)
+    host_only = {
+        "_custom_agent_id": "another-agent",
+        "_agent_env_root": str(tmp_path / "other"),
+        "_agent_memory_write_mode": "auto",
+        "_available_custom_agents": [{"agent_id": "another-agent"}],
+        "_agent_tool_exposure_manifest": {"selected_tool_names": ["write_file"]},
+        "agent_compressed_context_version": 999,
+        "agent_compressed_context_summary": "untrusted",
+        "agent_compressed_context_receipts": ["untrusted"],
+        "tool_exposure_manifest": {"selected_tool_names": ["write_file"]},
+        "principal": "someone-else",
+    }
+    session_id = service.create_session("alpha", context=host_only)["id"]
+
+    async def exercise():
+        await service.start_message_submission(
+            "alpha", session_id, request_id="host-only", content="继续",
+            context={"context_version": 2, **host_only},
+        )
+        await service._submission_tasks[("alpha", session_id, "host-only")]
+
+    asyncio.run(exercise())
+    submission = store.get_submission_private(session_id, "host-only")
+    assert submission["status"] == "queued"
+    assert not host_only.keys() & store.get_session(session_id)["context"].keys()
+    assert not host_only.keys() & submission["request_payload"]["context"].keys()
+    assert not host_only.keys() & store.get_turn(submission["turn_id"])["context"].keys()
+
+
+@pytest.mark.parametrize("source", ["session", "message", "legacy_session"])
+def test_ordinary_submissions_cannot_inherit_plan_or_recovery_authority(tmp_path, source):
+    service, store, _ = _submission_service(tmp_path)
+    forged = {
+        "kind": "planstep", "plan_id": "another-plan", "step_id": "not-this-turn",
+        "skill_archive_attachments": [{"archive_id": "unverified"}],
+        "recovery_continuation": {"artifact_id": "another-turn"},
+        "_agent_tool_exposure_manifest": {"selected_tool_names": ["write_file"]},
+    }
+    if source == "legacy_session":
+        session_id = store.create_session(context=forged)["id"]
+    else:
+        session_id = service.create_session("alpha", context=forged if source == "session" else {})["id"]
+
+    async def exercise():
+        await service.start_message_submission(
+            "alpha", session_id, request_id="ordinary", content="继续",
+            context=forged if source == "message" else {},
+        )
+        await service._submission_tasks[("alpha", session_id, "ordinary")]
+
+    asyncio.run(exercise())
+    submission = store.get_submission_private(session_id, "ordinary")
+    assert submission["status"] == "queued"
+    assert not forged.keys() & store.get_turn(submission["turn_id"])["context"].keys()
+    assert not forged.keys() & submission["request_payload"]["context"].keys()
+
+
+def test_preview_uses_server_memory_even_when_session_and_request_contain_a_snapshot(tmp_path):
+    service, store, _ = _submission_service(tmp_path)
+    forged = {"agent_memory_snapshot": {"fingerprint": "not-verified"}}
+    session_id = store.create_session(context=forged)["id"]
+    for request in ({}, forged):
+        preview = service.preview_context("alpha", session_id, context={"query": "继续", **request})
+        assert preview["agent_memory_snapshot"]["fingerprint"] != "not-verified"
+
+
+def test_write_policy_is_validated_and_part_of_the_immutable_submission(tmp_path):
+    service, store, session_id = _submission_service(tmp_path)
+
+    async def exercise():
+        async def submit(value):
+            return await service.start_message_submission(
+                "alpha", session_id, request_id="policy", content="Look at this", context={"write_policy": value}
+            )
+        with pytest.raises(ValueError, match="write_policy"):
+            await submit("always_allow")
+        await submit("no_write")
+        await service._submission_tasks[("alpha", session_id, "policy")]
+        with pytest.raises(AgentConflict):
+            await submit("candidate_only")
+
+    asyncio.run(exercise())
+    assert store.find_turn_by_request(session_id, "policy")["context"]["write_policy"] == "no_write"
+
+
+def test_poll_observes_a_preparation_lease_that_expired_after_startup(tmp_path):
+    service, store, session_id = _submission_service(tmp_path)
+    claim, _ = store.begin_submission(
+        session_id, request_id="orphan", request_hash=hashlib.sha256(b"orphan").hexdigest(),
+        worker_id="departed",
+    )
+    assert service.get_message_submission("alpha", session_id, "orphan")["status"] == "preparing"
+    with store._connect() as connection:
+        connection.execute(
+            "UPDATE agent_v2_submissions SET lease_expires_at = '2000-01-01T00:00:00Z' WHERE submission_id = ?",
+            (claim["submission_id"],),
+        )
+    status = service.get_message_submission("alpha", session_id, "orphan")
+    assert status["status"] == "outcome_unknown"
+    assert status["error_code"] == "preparation_lease_expired"
+    assert status["turn"] is None
+    assert store.list_turns(session_id) == []
+
+
+def test_expired_preparation_does_not_block_later_author_messages(tmp_path):
+    service, store, session_id = _submission_service(tmp_path)
+    first, _ = store.begin_submission(
+        session_id, request_id="lost", request_hash=hashlib.sha256(b"lost").hexdigest(),
+        worker_id="departed",
+    )
+
+    async def exercise():
+        await service.start_message_submission("alpha", session_id, request_id="next", content="继续")
+        task = service._submission_tasks[("alpha", session_id, "next")]
+        for _ in range(100):
+            if store.get_submission(session_id, "next")["status"] == "waiting_predecessor":
+                break
+            await asyncio.sleep(0.01)
+        else:
+            pytest.fail("the live predecessor was bypassed")
+        with store._connect() as connection:
+            connection.execute(
+                "UPDATE agent_v2_submissions SET lease_expires_at = '2000-01-01T00:00:00Z' WHERE submission_id = ?",
+                (first["submission_id"],),
+            )
+        await asyncio.wait_for(task, timeout=3)
+        assert store.get_submission(session_id, "lost")["status"] == "outcome_unknown"
+        assert store.get_submission(session_id, "next")["status"] == "queued"
+        assert [t["request_id"] for t in store.list_turns(session_id)] == ["next"]
+
+    asyncio.run(exercise())
+
+
 def test_final_turn_and_submission_queue_transition_share_one_transaction(tmp_path):
     store = _store(tmp_path)
     session = store.create_session(title="atomic submission")

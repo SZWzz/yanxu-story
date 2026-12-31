@@ -82,7 +82,7 @@ describe('ProjectSwitcher', () => {
     await screen.findByText('雨夜的三封信');
     fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
 
-    const field = screen.getByLabelText('项目 ID');
+    const field = screen.getByLabelText('项目编号');
     const descriptionId = field.getAttribute('aria-describedby');
     expect(descriptionId).toBeTruthy();
     expect(document.getElementById(descriptionId ?? '')?.textContent).toContain('最多 64 个字符');
@@ -133,14 +133,14 @@ describe('ProjectSwitcher', () => {
     await screen.findByText('雨夜的三封信');
     fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
 
-    const idInput = screen.getByLabelText('项目 ID');
+    const idInput = screen.getByLabelText('项目编号');
     fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: '第三本' } });
 
     fireEvent.change(idInput, { target: { value: 'not ok!' } });
-    expect(screen.getByTestId('project-id-state').textContent).toContain('不合规');
+    expect(screen.getByTestId('project-id-state').textContent).toContain('请以英文字母或数字开头');
 
     fireEvent.change(idInput, { target: { value: 'rainy-letters' } });
-    expect(screen.getByTestId('project-id-state').textContent).toContain('已被占用');
+    expect(screen.getByTestId('project-id-state').textContent).toContain('已有项目使用编号');
     expect((screen.getByRole('button', { name: '创建项目' }) as HTMLButtonElement).disabled).toBe(true);
 
     fireEvent.change(idInput, { target: { value: 'legacy' } });

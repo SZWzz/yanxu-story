@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
@@ -59,7 +60,7 @@ export function PluginSettingsForm({ pluginId, pluginName, schema, onClose, auto
         setError('登录状态已失效，请重新登录。');
         return;
       }
-      setError(result.detail);
+      setError(authorErrorDetail(result.detail));
     });
     return () => {
       live = false;
@@ -90,7 +91,7 @@ export function PluginSettingsForm({ pluginId, pluginName, schema, onClose, auto
       setError('登录状态已失效，请重新登录。');
       return;
     }
-    setError(result.detail);
+    setError(authorErrorDetail(result.detail));
   };
   const save = () => void persist(values);
   const showSave = !autoSave || names.some((name) => properties[name].type !== 'boolean');

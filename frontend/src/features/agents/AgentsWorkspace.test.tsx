@@ -12,6 +12,38 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 describe('AgentsWorkspace L1/L2/L3 drill-down', () => {
+  it('lets an existing project expert opt out of automatic invitations while keeping their specialties', async () => {
+    let agent = { agent_id: 'team', name: '顾问', role_kind: 'analyst' };
+    const patches: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/simulations/agents')) return jsonResponse({ project_id: 'p', agents: [agent] });
+      if (url.endsWith('/simulations/agents/team') && init?.method === 'PATCH') {
+        const patch = JSON.parse(String(init.body));
+        patches.push(patch);
+        agent = { ...agent, ...patch };
+        return jsonResponse(agent);
+      }
+      if (url.endsWith('/simulations/capabilities')) {
+        return jsonResponse({ tools: [], styles: [], approval_modes: [], avatar_colors: [] });
+      }
+      if (url.endsWith('/simulations/providers')) return jsonResponse({ providers: [] });
+      if (url.includes('/entities')) return jsonResponse({ entities: [] });
+      return jsonResponse({});
+    }));
+    render(<AgentsWorkspace projectId="p" projectName="灯塔" onChatWithAgent={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: /顾问/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /角色定位/ }));
+    const auto = screen.getByRole('checkbox', { name: '允许自动参与' }) as HTMLInputElement;
+    expect(auto.checked).toBe(true);
+    fireEvent.click(auto);
+    fireEvent.change(screen.getByRole('textbox', { name: '擅长领域' }), { target: { value: '人物， 悬疑、人物' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存协作偏好' }));
+    await waitFor(() => expect(patches).toEqual([{ specialties: ['人物', '悬疑'], auto_participate: false }]));
+    expect((screen.getByRole('checkbox', { name: '允许自动参与' }) as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText(/仍可点名/)).toBeTruthy();
+  });
+
   it('drills L1 -> L2 -> L3 for model provider selection, isolated memory, skills, environment, and chat', async () => {
     const onChatWithAgent = vi.fn();
     const onOpenSettings = vi.fn();
@@ -141,7 +173,7 @@ describe('AgentsWorkspace L1/L2/L3 drill-down', () => {
     );
 
     // L1 -> L2
-    expect(await screen.findByText('主执笔 Agent')).toBeTruthy();
+    expect(await screen.findByText('主执笔')).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: /连续性审校员/ }));
     expect(await screen.findByRole('heading', { name: '连续性审校员' })).toBeTruthy();
     expect(screen.getByText('运行环境')).toBeTruthy();
@@ -153,7 +185,7 @@ describe('AgentsWorkspace L1/L2/L3 drill-down', () => {
     expect(onOpenSettings).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: /OpenAI/ }));
     fireEvent.click(screen.getByRole('button', { name: '保存模型设置' }));
-    await waitFor(() => expect(screen.getByText('已更新模型供应商与模型。')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('已更新模型服务和所用模型。')).toBeTruthy());
 
     // Back to L2 -> L3 智能体私人笔记
     fireEvent.click(screen.getByRole('button', { name: '连续性审校员' }));
@@ -306,13 +338,13 @@ describe('AgentsWorkspace L1/L2/L3 drill-down', () => {
     expect(screen.getByText('内置')).toBeTruthy();
     fireEvent.click(screen.getByLabelText('启用技能 story-review'));
     await waitFor(() => expect((screen.getByLabelText('启用技能 story-review') as HTMLInputElement).checked).toBe(false));
-    fireEvent.click(screen.getByRole('button', { name: '安装到私有' }));
-    await waitFor(() => expect(screen.getByText('已安装私有副本')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '另存为专属技能' }));
+    await waitFor(() => expect(screen.getByText('已安装专属副本')).toBeTruthy());
 
     // L3 Plugins: agent tool plugin vs global-only plugin clearly separated
     fireEvent.click(screen.getByRole('button', { name: '连续性审校员' }));
     fireEvent.click(screen.getByRole('button', { name: /插件/ }));
-    expect(await screen.findByText('智能体工具插件（按智能体独立）')).toBeTruthy();
+    expect(await screen.findByText('为这个智能体选择工具插件')).toBeTruthy();
     expect(screen.getByText('全局插件（全应用生效）')).toBeTruthy();
     expect(screen.getByText('剧情助手工具')).toBeTruthy();
     expect(screen.getByText('编辑器增强')).toBeTruthy();
@@ -325,7 +357,7 @@ describe('AgentsWorkspace L1/L2/L3 drill-down', () => {
     let defaultAgent = {
       agent_id: 'default',
       is_default: true,
-      name: '主执笔 Agent',
+      name: '主执笔',
       role_kind: 'director',
       avatar_color: 'accent',
       response_style: 'default',
@@ -376,10 +408,10 @@ describe('AgentsWorkspace L1/L2/L3 drill-down', () => {
                 id: 'writer',
                 label: '长篇主执笔',
                 description: '默认模板',
-                sections: { mission: '写好长篇正文', constraints: '尊重正典', tone: '克制', output_format: '直出', examples: '' },
+                sections: { mission: '写好长篇正文', constraints: '尊重设定', tone: '克制', output_format: '直出', examples: '' },
               },
             ],
-            verifiers: [{ id: 'non_empty', label: '非空回复校验', description: '非空' }],
+            verifiers: [{ id: 'non_empty', label: '检查空白回复', description: '非空' }],
           });
         }
         if (url.includes('/entities')) return jsonResponse({ entities: [] });
@@ -391,7 +423,7 @@ describe('AgentsWorkspace L1/L2/L3 drill-down', () => {
     );
 
     render(<AgentsWorkspace projectId="proj-1" projectName="长安夜雪" onChatWithAgent={vi.fn()} />);
-    fireEvent.click(await screen.findByRole('button', { name: /主执笔 Agent/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /主执笔/ }));
 
     // Rename default agent
     fireEvent.click(screen.getByRole('button', { name: /名称和颜色/ }));
@@ -402,14 +434,14 @@ describe('AgentsWorkspace L1/L2/L3 drill-down', () => {
 
     // Edit SOUL.md via form template + switch to Markdown mode to verify sync
     fireEvent.click(screen.getByRole('button', { name: '陆执笔' }));
-    fireEvent.click(screen.getByRole('button', { name: /指令（SOUL\.md）/ }));
+    fireEvent.click(screen.getByRole('button', { name: /写作指令/ }));
     fireEvent.click(await screen.findByRole('button', { name: '长篇主执笔' }));
     fireEvent.click(screen.getByRole('tab', { name: 'Markdown 源码' }));
-    const mdBox = screen.getByLabelText('SOUL.md Markdown 内容') as HTMLTextAreaElement;
+    const mdBox = screen.getByLabelText('写作指令（Markdown）') as HTMLTextAreaElement;
     expect(mdBox.value).toContain('## 职责目标');
     expect(mdBox.value).toContain('写好长篇正文');
-    fireEvent.click(screen.getByRole('button', { name: '保存 SOUL.md' }));
-    await waitFor(() => expect(screen.getByText('已保存指令并同步 SOUL.md。')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '保存写作指令' }));
+    await waitFor(() => expect(screen.getByText('已保存写作指令。')).toBeTruthy());
   });
 
   it('aligns approval mode labels and copy with AuthorizationModeControl and states narrowing ceiling', async () => {
@@ -461,11 +493,11 @@ describe('AgentsWorkspace L1/L2/L3 drill-down', () => {
     expect(screen.getAllByText('请求批准').length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('button', { name: /行动前询问|授权模式/ }));
 
-    expect(await screen.findByText('智能体授权只收窄、不突破当前会话上限。')).toBeTruthy();
-    expect(screen.getByText('普通写入前先请求你批准；高风险操作始终单独确认。')).toBeTruthy();
+    expect(await screen.findByText('智能体的权限不能超过当前对话允许的范围。')).toBeTruthy();
+    expect(screen.getByText('修改前先问你。涉及删除等高风险操作时，会单独请你确认。')).toBeTruthy();
     expect(screen.getByText('帮我批准')).toBeTruthy();
-    expect(screen.getByText('新任务默认使用此模式：普通故事资料修改直接写入，高风险操作仍会请求批准。')).toBeTruthy();
+    expect(screen.getByText('新任务默认使用。可直接修改普通故事资料，改正文或进行高风险操作前仍会请你确认。')).toBeTruthy();
     expect(screen.getByText('完全访问权限')).toBeTruthy();
-    expect(screen.getByText('允许直接使用全部已注册工具，仍受 Yanxu Story 安全边界约束。')).toBeTruthy();
+    expect(screen.getByText('助手可以直接使用所有可用工具，包括改稿和删除内容。Yanxu Story 的安全限制仍然有效。')).toBeTruthy();
   });
 });

@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useCallback, useEffect, useState } from 'react';
 import { Page } from 'iconoir-react';
 
@@ -35,7 +36,7 @@ export function ProseTab({ projectId }: { projectId: string }) {
   const loadChapters = useCallback(async () => {
     const result = await fetchChapters(projectId);
     if (result.kind !== 'ok') {
-      setDetail(result.kind === 'failed' ? result.detail : '章节读取失败');
+      setDetail(result.kind === 'failed' ? authorErrorDetail(result.detail) : '章节读取失败');
       return;
     }
     setChapters(result.chapters);
@@ -50,7 +51,7 @@ export function ProseTab({ projectId }: { projectId: string }) {
     void fetchChapters(projectId).then((result) => {
       if (!live) return;
       if (result.kind !== 'ok') {
-        setDetail(result.kind === 'failed' ? result.detail : '章节读取失败');
+        setDetail(result.kind === 'failed' ? authorErrorDetail(result.detail) : '章节读取失败');
         return;
       }
       setChapters(result.chapters);
@@ -65,7 +66,7 @@ export function ProseTab({ projectId }: { projectId: string }) {
     async (chapterId: string) => {
       const result = await fetchChapterRevisions(projectId, chapterId);
       if (result.kind !== 'ok') {
-        setDetail(result.kind === 'failed' ? result.detail : '修订读取失败');
+        setDetail(result.kind === 'failed' ? authorErrorDetail(result.detail) : '修订读取失败');
         return;
       }
       setRevisions(result.revisions);
@@ -84,7 +85,7 @@ export function ProseTab({ projectId }: { projectId: string }) {
     void fetchChapterRevisions(projectId, selectedChapter).then((result) => {
       if (!live) return;
       if (result.kind !== 'ok') {
-        setDetail(result.kind === 'failed' ? result.detail : '修订读取失败');
+        setDetail(result.kind === 'failed' ? authorErrorDetail(result.detail) : '修订读取失败');
         return;
       }
       setRevisions(result.revisions);
@@ -102,7 +103,7 @@ export function ProseTab({ projectId }: { projectId: string }) {
     void fetchChapterRevision(projectId, selectedChapter, selectedRevision).then((result) => {
       if (!live) return;
       if (result.kind !== 'ok') {
-        setDetail(result.kind === 'failed' ? result.detail : '这一版读不出来');
+        setDetail(result.kind === 'failed' ? authorErrorDetail(result.detail) : '这一版读不出来');
         return;
       }
       setPreview(result.revision);
@@ -159,7 +160,7 @@ export function ProseTab({ projectId }: { projectId: string }) {
     if (tree.kind !== 'ok') {
       setRestoring(false);
       setConfirmOpen(false);
-      setNotice(tree.kind === 'failed' ? tree.detail : '读不到文稿目录');
+      setNotice(tree.kind === 'failed' ? authorErrorDetail(tree.detail) : '读不到文稿目录');
       return;
     }
     const document = tree.documents.find((row) => row.path === chapter.note_path);
@@ -173,7 +174,7 @@ export function ProseTab({ projectId }: { projectId: string }) {
     if (current.kind !== 'ok') {
       setRestoring(false);
       setConfirmOpen(false);
-      setNotice(current.kind === 'failed' ? current.detail : '读不到当前正文');
+      setNotice(current.kind === 'failed' ? authorErrorDetail(current.detail) : '读不到当前正文');
       return;
     }
     const saved = await saveDocument(projectId, {
@@ -185,7 +186,7 @@ export function ProseTab({ projectId }: { projectId: string }) {
     setRestoring(false);
     setConfirmOpen(false);
     if (saved.kind !== 'ok') {
-      setNotice(saved.kind === 'failed' ? saved.detail : '写回没有完成');
+      setNotice(saved.kind === 'failed' ? authorErrorDetail(saved.detail) : '恢复没有完成');
       return;
     }
     const docsStore = useDocumentsStore.getState();
@@ -197,7 +198,7 @@ export function ProseTab({ projectId }: { projectId: string }) {
     }
     invalidateChapterRead(projectId, chapter.id);
     invalidateChapterReadByPath(projectId, chapter.note_path);
-    setNotice('已写回这一版正文，并产生一条新修订。');
+    setNotice('已恢复这一版正文，并新增一条修订记录。');
     await Promise.all([loadChapters(), loadRevisions(chapter.id)]);
   }, [chapter, preview, projectId, loadChapters, loadRevisions]);
 
@@ -322,10 +323,10 @@ export function ProseTab({ projectId }: { projectId: string }) {
                 disabled={restoring || !preview || selectedRevision === currentRevisionId}
                 onClick={requestRestoreProse}
               >
-                {restoring ? '正在写回…' : '恢复这段正文'}
+                {restoring ? '正在恢复…' : '恢复整章正文'}
               </Button>
               <span className="text-meta text-ink-3">
-                会写回文件并产生一条新修订；当前这一版不会丢。
+                恢复后会新增一条修订记录，当前这一版仍会保留。
               </span>
             </div>
             <ConfirmRestoreDialog
@@ -336,7 +337,7 @@ export function ProseTab({ projectId }: { projectId: string }) {
                   ? `${chapter.title} · ${localDateTime(preview.created_at)}（${preview.id.slice(-8)}）`
                   : chapter.title
               }
-              impact="将用所选历史修订覆盖当前磁盘正文文件，并新增一条修订记录；当前版本仍保留在修订历史中。"
+              impact="将用所选版本替换本章全部正文，并记录这次恢复。现在的正文仍可在修订历史中找到。"
               confirmLabel="确认恢复正文"
               busy={restoring}
               onCancel={() => setConfirmOpen(false)}

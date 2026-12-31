@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../../lib/authorLabels';
 import { useEffect, useRef, useState } from 'react';
 import { focusMaterialEditor, useMaterialEditAction } from '../material-editing/materialEditActions';
 
@@ -49,11 +50,11 @@ function storableCharacterDraft(stored: MaterialDraft): CharacterProfileDraft {
 }
 
 function resultMessage(result: { kind: string; message?: string; detail?: string }): string {
-  if (result.kind === 'refused') return result.message ?? '服务器拒绝了这项修改。';
+  if (result.kind === 'refused') return result.message ?? '无法保存这次修改，请检查内容和权限。';
   if (result.kind === 'not-found') return '人物资料已不存在，请重新读取。';
   if (result.kind === 'unauthorized') return '当前没有修改人物设定的权限。';
-  if (result.kind === 'unknown-outcome') return '保存结果暂时无法确认，正在读取服务器最新版本…';
-  return result.detail ?? '人物设定读取或保存失败。';
+  if (result.kind === 'unknown-outcome') return '保存结果暂时无法确认，正在读取最新保存的版本…';
+  return authorErrorDetail(result.detail ?? '人物设定读取或保存失败。');
 }
 
 export function CharacterProfileEditor({
@@ -126,7 +127,7 @@ export function CharacterProfileEditor({
       const reconciled = await fetchCharacterProfile(projectId, entity.id);
       if (reconciled.kind === 'ok') {
         setLoaded({ kind: 'ready', value: reconciled.profile });
-        setNotice('已读取服务器最新版本；你的草稿仍保留，请核对后再保存。');
+        setNotice('已读取最新保存的版本；你的草稿仍保留，请核对后再保存。');
       }
       return 'unknown';
     }
@@ -276,7 +277,7 @@ export function CharacterProfileEditor({
       {loaded.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取人物设定…</p> : null}
       {loaded.kind === 'failed' ? (
         <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-ui text-red">人物设定读取失败：{loaded.detail}</p>
+          <p role="alert" className="text-ui text-red">人物设定读取失败：{authorErrorDetail(loaded.detail)}</p>
           <Button size="xs" variant="quiet" onClick={() => setReloadToken((value) => value + 1)}>重新读取</Button>
         </div>
       ) : null}

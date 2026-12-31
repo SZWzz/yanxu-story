@@ -9,6 +9,8 @@ loop driver.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import re
 import time
 from collections.abc import Mapping, Sequence
@@ -16,27 +18,35 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from ..agent_authorization import authorization_mode_guidance, decide_tool_authorization, live_authorization_mode
+from ..agent_capability_status import normalize_status_record
 from ..agent_core.messages import get_current_tools, to_tool_declaration
-from ..agent_core.types import AssistantMessage, StopReason, SystemMessage, TextContent, ToolCall, ToolResultMessage
+from ..agent_core.types import StopReason, SystemMessage, TextContent, ToolResultMessage
 from ..agent_harness import HarnessEvent, tool_protocol_notes_for
+from ..agent_plot_flow import DRAFT_PHASES, DRAFT_READ_TOOLS, plot_tool_rejection
 from ..agent_store import AgentConflict
 from ..agent_tool_contracts import AgentToolContext
 from ..agent_tool_routing import (
     ALWAYS_ON_TOOL_NAMES,
     ROUTING_CAPABILITIES,
     ROUTING_PROFILES,
+    ToolCapability,
     analyze_agent_tool_routing,
     bound_author_intent_text,
-    discoverable_capability_ids,
+    discoverable_capability_members,
     route_agent_tools,
 )
 from ..agent_tools import AgentToolRegistry
+from ..agent_tool_schemas import ExternalDiscoveryArgs
+from .declaration_plan import DeclarationPlan
 from .extensions import tool_names_for
 from .tool_exposure import (
+    DISCOVERY_POLICY_VERSION,
+    PROJECTED_SCHEMA_POLICIES,
+    SessionToolCache,
     ToolExposureManifest,
     build_tool_exposure_manifest,
     declaration_budget_tokens,
-    declaration_token_cost,
+    stable_tool_order,
     tool_exposure_fingerprints,
 )
 from .tools import core_tools
@@ -49,6 +59,8 @@ __all__ = [
     "resolve_confirmation_route_signal",
 ]
 
+
+_COMPACT_DECLARATION_BUDGET = declaration_budget_tokens(8_192)
 
 _SHORT_PROPOSAL_CONFIRMATION = re.compile(
     r"(?:可以(?:的)?|好(?:的)?|行|没问题|同意)"
@@ -310,13 +322,13 @@ def resolve_confirmation_route_signal(
         is_explicit_retry_fn = _is_explicit_retry_prompt
     clean_prompt = bound_author_intent_text(author_prompt if author_prompt is not None else prompt).strip()
     carries_prior_approval = (
-        _has_prior_material_write_approval(history, is_explicit_retry_fn=is_explicit_retry_fn)
-        and (
+        (
             is_explicit_retry_fn(clean_prompt)
             or _MATERIALS_APPROVAL_ASSERTION.search(clean_prompt) is not None
         )
         and _MATERIALS_CHANGE_REQUEST.search(clean_prompt) is None
         and not any(cue in clean_prompt for cue in _MATERIALS_NO_WRITE_CUES)
+        and _has_prior_material_write_approval(history, is_explicit_retry_fn=is_explicit_retry_fn)
     )
     write_approval = (
         _SHORT_MATERIALS_WRITE_CONFIRMATION.fullmatch(clean_prompt) is not None
@@ -388,6 +400,36 @@ def resolve_confirmation_route_signal(
     )
 
 
+def _required_declarations(context: AgentToolContext, group: str, selected: set[str]) -> frozenset[str]:
+    """Recheck everything promised by this request, including aggregate readers."""
+    if context.declaration_plan is not None:
+        expansion = context.declaration_plan.resolve(group, selected)
+        return expansion.names if expansion is not None else frozenset()
+    members = context.context_snapshot.get("_tool_routing_capability_tools")
+    if not isinstance(members, Mapping):
+        return frozenset()
+    return frozenset(name for name in members.get(group, ()) if isinstance(name, str) and name)
+
+
+def _external_group(definition: Any) -> ToolCapability:
+    """One frozen binding per group, so a lookup never loads sibling schemas."""
+    plugin = definition.category == "plugin"
+    kind = "plugin" if plugin else "mcp"
+    source = definition.binding_metadata.get("plugin_id" if plugin else "server_id")
+    owner = re.sub(r"[^a-zA-Z0-9_-]", "_", str(source or "external"))[:32]
+    action = definition.access if definition.access in {"read", "propose"} else "write"
+    identity = json.dumps(
+        [definition.name, definition.binding_metadata, getattr(definition.raw_arguments, "version", "")],
+        sort_keys=True, ensure_ascii=True, default=str,
+    )
+    revision = hashlib.sha256(identity.encode("ascii")).hexdigest()[:16]
+    return ToolCapability(
+        id=f"external.{kind}.{owner}.{action}.{revision}",
+        title=owner, description=definition.name, tool_names=(definition.name,),
+        phases=("apply" if action == "write" else action,), effect_tags=definition.side_effects,
+    )
+
+
 class ToolExposureController:
     """Owns the full per-turn tool exposure lifecycle outside the core agent loop."""
 
@@ -405,12 +447,13 @@ class ToolExposureController:
         fingerprints_fn: Callable[..., tuple[str, str, int, int]] = tool_exposure_fingerprints,
         trace_record_fn: Callable[..., dict[str, Any]] | None = None,
         has_author_confirmation_fn: Callable[[Any, str], bool] | None = None,
-        record_author_confirmation_fn: Callable[[Any, Any], None] | None = None,
         inherited_readonly_fn: Callable[..., tuple[str, ...]] | None = None,
         should_retain_readonly_fn: Callable[..., bool] | None = None,
         is_continuation_fn: Callable[[str], bool] | None = None,
+        session_tool_cache: SessionToolCache | None = None,
     ) -> None:
         self.registry = registry
+        self._session_tool_cache = session_tool_cache if session_tool_cache is not None else SessionToolCache()
         self.enabled_extensions = enabled_extensions
         self.routing_mode = routing_mode
         self.routing_strategy = routing_strategy
@@ -421,7 +464,6 @@ class ToolExposureController:
         self._fingerprints = fingerprints_fn
         self._trace_record_fn = trace_record_fn
         self._has_author_confirmation_fn = has_author_confirmation_fn
-        self._record_author_confirmation_fn = record_author_confirmation_fn
         self._inherited_readonly_fn = inherited_readonly_fn
         self._should_retain_readonly_fn = should_retain_readonly_fn
         self._is_continuation_fn = is_continuation_fn
@@ -446,7 +488,6 @@ class ToolExposureController:
 
         trace_record_fn = self._trace_record_fn or runner_mod._routing_trace_record
         has_confirm_fn = self._has_author_confirmation_fn or runner_mod._has_author_confirmation
-        record_confirm_fn = self._record_author_confirmation_fn or runner_mod._record_author_adoption_confirmation
         inherited_fn = self._inherited_readonly_fn or runner_mod._inherited_readonly_capability_groups
         should_retain_fn = self._should_retain_readonly_fn or runner_mod._should_retain_previous_turn_readonly
         is_continuation_fn = self._is_continuation_fn or runner_mod._is_continuation_or_retry_prompt
@@ -461,8 +502,19 @@ class ToolExposureController:
                 for definition in visible_definitions
                 if definition.name in enabled_names
             ]
+        # Skill compatibility uses the deployment. Both initial and discovered
+        # declarations must also respect the confirmed route's narrower read set.
+        context = replace(context, deployable_tool_names=frozenset(d.name for d in candidate_definitions))
+        if context.context_snapshot.get("_plot_phase") in DRAFT_PHASES:
+            candidate_definitions = [
+                d for d in candidate_definitions
+                if d.access == "read" and not d.bound_external and d.name in DRAFT_READ_TOOLS
+            ]
+        elif context.context_snapshot.get("_plot_phase") == "edit":
+            candidate_definitions = [
+                d for d in candidate_definitions if not plot_tool_rejection(context.context_snapshot, d)
+            ]
         candidate_names = {definition.name for definition in candidate_definitions}
-        context = replace(context, deployable_tool_names=frozenset(candidate_names))
         context = replace(
             context,
             context_snapshot={
@@ -474,6 +526,7 @@ class ToolExposureController:
         )
         persisted = context.context_snapshot.get("_agent_tool_exposure_manifest")
         previous: ToolExposureManifest | None = None
+        previous_order: tuple[str, ...] = ()
         routing_trace: dict[str, Any] | None = None
         capacity_limited_groups: set[str] = set()
         semantic_cancelled = False
@@ -512,150 +565,110 @@ class ToolExposureController:
                 if confirmation_signal is not None and confirmation_signal.profile_ids
                 else history_evidence
             )
+            write_policy = context.context_snapshot.get("write_policy")
+            workflow = str(context.context_snapshot.get("workflow") or "")
+            plot_phase = context.context_snapshot.get("_plot_phase")
+            if plot_phase in ("plan", "edit"):
+                workflow = f"plot_{plot_phase}"
             rule_analysis = analyze_agent_tool_routing(
                 effective_prompt,
+                workflow_hint=workflow,
+                author_constraints=(write_policy,) if isinstance(write_policy, str) else (),
                 skill_archive_attached=isinstance(skill_archive_attachments, (list, tuple))
                 and bool(skill_archive_attachments),
                 confirmed_profile_ids=confirmed_profile_ids,
             )
-            if self.routing_mode != "off":
+            # Decide whether a classifier is needed from the author analysis
+            # alone. Build the actual tool closure and budget only once.
+            semantic_status = "not_configured"
+            semantic_profile_ids: Sequence[str] = ()
+            semantic_revision = ""
+            semantic_fallback = ""
+            if self.routing_mode == "off" or self.semantic_priority == "off":
+                semantic_dispatch_reason = "routing_off" if self.routing_mode == "off" else "strategy_disabled"
+                semantic_status = semantic_fallback = "routing_off"
+            elif self.semantic_priority == "rules_only":
+                semantic_dispatch_reason = "strategy_disabled"
+                semantic_status = "rules_only"
+                semantic_fallback = "semantic_rules_only"
+            elif self.routing_strategy != "hybrid":
                 semantic_dispatch_reason = "rules_strategy"
-                if self.routing_strategy == "hybrid":
-                    semantic_dispatch_reason = "router_unavailable"
+            elif self.semantic_router is None:
+                semantic_dispatch_reason = "router_unavailable"
+                semantic_fallback = "semantic_backend_not_configured"
+            else:
+                semantic_dispatch_reason = rule_analysis.semantic_dispatch_reason(self.semantic_priority)
+                if semantic_dispatch_reason == "rules_covered":
+                    semantic_status = "skipped"
+                    semantic_fallback = (
+                        "semantic_rules_matched"
+                        if self.semantic_priority == "rules_first" and rule_analysis.profile_ids
+                        else "semantic_rules_first_covered"
+                    )
+                else:
+                    semantic_called = True
+                    semantic_fallback = ""
+                    try:
+                        outcome = await self.semantic_router.route(
+                            bound_author_intent_text(effective_prompt),
+                            author_phase=rule_analysis.phase,
+                            cancellation_token=cancellation_token,
+                        )
+                        semantic_outcome = outcome
+                        semantic_status = str(outcome.status or "failed")
+                        semantic_profile_ids = tuple(outcome.profile_ids)
+                        semantic_revision = str(outcome.backend_revision or "")
+                        semantic_fallback = str(outcome.fallback_reason or "")
+                    except asyncio.CancelledError:
+                        semantic_status = "canceled"
+                        semantic_fallback = "semantic_cancelled"
+                        semantic_outcome = {
+                            "trace": {
+                                "result_source": "canceled_unknown",
+                                "request_sent": False,
+                                "request_status": "unknown",
+                            }
+                        }
+                        semantic_cancelled = True
+                    except Exception:
+                        semantic_status = "failed"
+                        semantic_fallback = "semantic_backend_failed"
             decision = route_agent_tools(
                 effective_prompt,
                 candidate_definitions,
                 authorization_mode=context.authorization_mode,
                 mode="off" if self.routing_mode == "off" else "routed",
+                semantic_profile_ids=semantic_profile_ids,
+                semantic_priority=(
+                    self.semantic_priority
+                    if getattr(self.semantic_router, "respects_semantic_priority", False)
+                    and self.semantic_priority in {"rules_first", "decision_first"}
+                    else "supplement"
+                ),
+                semantic_status=semantic_status,
+                semantic_backend_revision=semantic_revision,
+                semantic_fallback_reason=semantic_fallback,
                 rule_analysis=rule_analysis,
                 registered_definitions=self.registry.definitions(),
                 visible_tool_names=candidate_names,
                 confirmed_profile_ids=confirmed_profile_ids,
             )
-            if self.routing_mode != "off" and self.routing_strategy == "hybrid":
-                semantic_status = "not_configured"
-                semantic_profile_ids: Sequence[str] = ()
-                semantic_revision = ""
-                semantic_fallback = "semantic_backend_not_configured"
-                if self.semantic_router is not None:
-                    priority_aware = bool(getattr(self.semantic_router, "respects_semantic_priority", False))
-                    explicit_rule_profiles = {
-                        item.profile_id for item in decision.rule_match_evidence
-                        if item.evidence_level == "explicit" and not item.rejected_reason
-                    }
-                    unresolved_rule_evidence = any(
-                        item.evidence_level == "weak"
-                        and not item.rejected_reason
-                        and item.profile_id not in explicit_rule_profiles
-                        for item in decision.rule_match_evidence
+            # Natural-language creative questions often have no story profile.
+            # Keep just the read-only invitation available to the primary model,
+            # without exposing management, staging or follow-up capabilities.
+            snapshot = context.context_snapshot
+            if (context.child_delegator and snapshot.get("_team_collaboration_licensed")
+                    and not snapshot.get("_plot_phase") and not snapshot.get("child_run_id")
+                    and (snapshot.get("_creative_consultation") or (
+                        not decision.profile_ids and decision.phase == "read" and not snapshot.get("workflow")
+                    ))):
+                from ..agent_child_policy import READONLY_DELEGATION_TOOL
+
+                if READONLY_DELEGATION_TOOL in candidate_names and READONLY_DELEGATION_TOOL not in decision.tool_names:
+                    decision = replace(
+                        decision,
+                        tool_names=tuple(sorted((*decision.tool_names, READONLY_DELEGATION_TOOL))),
                     )
-                    should_route = self.semantic_priority not in {"off", "rules_only"} and (
-                        (priority_aware and self.semantic_priority == "decision_first")
-                        or (
-                            priority_aware
-                            and self.semantic_priority == "rules_first"
-                            and (
-                                not decision.profile_ids
-                                or unresolved_rule_evidence
-                                or rule_analysis.has_uncovered_action
-                            )
-                        )
-                        or (
-                            not priority_aware
-                            and (
-                                self.semantic_priority == "decision_first"
-                                or unresolved_rule_evidence
-                                or not decision.profile_ids
-                                or rule_analysis.has_uncovered_action
-                            )
-                        )
-                    )
-                    if should_route:
-                        if self.semantic_priority == "decision_first":
-                            semantic_dispatch_reason = "decision_first"
-                        elif not decision.profile_ids:
-                            semantic_dispatch_reason = "no_rule_match"
-                        elif unresolved_rule_evidence:
-                            semantic_dispatch_reason = "weak_rule_match"
-                        elif rule_analysis.has_uncovered_action:
-                            semantic_dispatch_reason = "uncovered_action"
-                        else:
-                            semantic_dispatch_reason = "semantic_requested"
-                        semantic_called = True
-                        semantic_fallback = ""
-                        try:
-                            outcome = await self.semantic_router.route(
-                                bound_author_intent_text(effective_prompt),
-                                author_phase=decision.phase,
-                                cancellation_token=cancellation_token,
-                            )
-                            semantic_outcome = outcome
-                            semantic_status = str(outcome.status or "failed")
-                            semantic_profile_ids = tuple(outcome.profile_ids)
-                            semantic_revision = str(outcome.backend_revision or "")
-                            semantic_fallback = str(outcome.fallback_reason or "")
-                        except asyncio.CancelledError:
-                            semantic_status = "canceled"
-                            semantic_fallback = "semantic_cancelled"
-                            semantic_outcome = {
-                                "trace": {
-                                    "result_source": "canceled_unknown",
-                                    "request_sent": False,
-                                    "request_status": "unknown",
-                                }
-                            }
-                            semantic_cancelled = True
-                        except Exception:
-                            semantic_status = "failed"
-                            semantic_fallback = "semantic_backend_failed"
-                    else:
-                        semantic_status = "skipped"
-                        if self.semantic_priority in {"off", "rules_only"}:
-                            semantic_fallback = "semantic_rules_only"
-                            semantic_dispatch_reason = "strategy_disabled"
-                        else:
-                            semantic_fallback = (
-                                "semantic_rules_matched"
-                                if self.semantic_priority == "rules_first" and decision.profile_ids
-                                else "semantic_rules_first_covered"
-                            )
-                            semantic_dispatch_reason = "rules_covered"
-                decision = route_agent_tools(
-                    effective_prompt,
-                    candidate_definitions,
-                    authorization_mode=context.authorization_mode,
-                    mode="off" if self.routing_mode == "off" else "routed",
-                    semantic_profile_ids=semantic_profile_ids,
-                    semantic_priority=(
-                        self.semantic_priority
-                        if (
-                            bool(getattr(self.semantic_router, "respects_semantic_priority", False))
-                            and self.semantic_priority in {"rules_first", "decision_first"}
-                        )
-                        else "supplement"
-                    ),
-                    semantic_status=semantic_status,
-                    semantic_backend_revision=semantic_revision,
-                    semantic_fallback_reason=semantic_fallback,
-                    rule_analysis=rule_analysis,
-                    registered_definitions=self.registry.definitions(),
-                    visible_tool_names=candidate_names,
-                    confirmed_profile_ids=confirmed_profile_ids,
-                )
-            if self.routing_mode == "off" or self.semantic_priority == "off":
-                semantic_dispatch_reason = "routing_off" if self.routing_mode == "off" else "strategy_disabled"
-                decision = replace(
-                    decision,
-                    semantic_status="routing_off",
-                    semantic_fallback_reason="routing_off",
-                )
-            elif self.semantic_priority == "rules_only":
-                semantic_dispatch_reason = "strategy_disabled"
-                decision = replace(
-                    decision,
-                    semantic_status="rules_only",
-                    semantic_fallback_reason="semantic_rules_only",
-                )
             proposed_names = candidate_names & set(decision.tool_names)
             inherited_readonly_groups: tuple[str, ...] = ()
             effective_author_prompt = effective_prompt if author_prompt is None else author_prompt
@@ -675,42 +688,32 @@ class ToolExposureController:
                     context_reader_slot=decision.context_reader_slot,
                     include_previous_user_turn=retain_long_context,
                 )
-                if inherited_readonly_groups:
-                    capability_by_id = {item.id: item for item in ROUTING_CAPABILITIES}
-                    inherited_tools = {
-                        name
-                        for cap_id in inherited_readonly_groups
-                        for name in capability_by_id[cap_id].tool_names
-                        if not (
-                            cap_id == "story.context"
-                            and decision.context_reader_slot == "preview"
-                            and name == "get_current_context"
-                        )
-                    } & candidate_names
-                    proposed_names |= inherited_tools
-                    decision = replace(
-                        decision,
-                        capability_ids=tuple(sorted(set(decision.capability_ids) | set(inherited_readonly_groups))),
-                        tool_names=tuple(sorted(set(decision.tool_names) | inherited_tools)),
-                    )
             selected_names = proposed_names if self.routing_mode == "routed" else candidate_names
-            preferred_read_capabilities = tuple(dict.fromkeys((
-                *(
-                    self.required_read_capability_order(decision.profile_ids)
-                    if self.routing_mode == "routed" and decision.phase == "read"
-                    else ()
-                ),
-                *inherited_readonly_groups,
-            )))
+            preferred_read_capabilities = (
+                self.required_read_capability_order(decision.profile_ids)
+                if self.routing_mode == "routed" and decision.phase == "read"
+                else ()
+            )
             selected_names, capacity_limited_groups = self.fit_declarations_to_window(
                 selected_names,
                 candidate_definitions,
                 preferred_capability_ids=preferred_read_capabilities,
             )
-            if not selected_names <= candidate_names or (candidate_names and not selected_names):
-                raise AgentConflict("tool exposure contains tools that are no longer visible")
-            if not semantic_cancelled:
-                record_confirm_fn(context, decision)
+            if self.routing_mode == "routed" and message_history and (decision.profile_ids or is_continuation):
+                previous_order = self._session_tool_cache.previous(context)
+            if (previous_order or inherited_readonly_groups) and not capacity_limited_groups:
+                retained, retained_ids = self._retained_reads(
+                    previous_order, inherited_readonly_groups, selected_names,
+                    candidate_definitions, decision.context_reader_slot,
+                )
+                if retained:
+                    proposed_names = proposed_names | retained
+                    selected_names = selected_names | retained
+                    decision = replace(
+                        decision,
+                        capability_ids=tuple(sorted(set(decision.capability_ids) | retained_ids)),
+                        tool_names=tuple(sorted(set(decision.tool_names) | retained)),
+                    )
             routing_mode = self.routing_mode
             exposure_version = 0
             request_sequence = 0
@@ -760,7 +763,9 @@ class ToolExposureController:
                 semantic_dispatch_reason=semantic_dispatch_reason,
                 authorization_requirements=authorization_requirements,
             )
-        if not selected_names <= candidate_names or (candidate_names and not selected_names):
+        # Preloading may select nothing, even when the host has tools. Both fresh
+        # and restored declarations must stay within the current visibility boundary.
+        if not selected_names <= candidate_names:
             raise AgentConflict("tool exposure contains tools that are no longer visible")
         exposed_context = replace(
             context,
@@ -780,6 +785,7 @@ class ToolExposureController:
                 definitions=selected_definitions,
                 tool_specs=None,
                 selected_tool_names=sorted(selected_names),
+                discovery_policy_version=previous.discovery_policy_version,
             )
             legacy_contract_unavailable = (
                 previous.schema_version == 1 and not previous.execution_contract_fingerprint
@@ -809,6 +815,11 @@ class ToolExposureController:
                 author_constraints=decision.author_constraints,
                 routing_trace=routing_trace,
             )
+            if routing_mode == "routed":
+                manifest = replace(
+                    manifest,
+                    declaration_order=stable_tool_order(previous_order, [item.name for item in selected_definitions]),
+                )
             if capacity_limited_groups:
                 manifest = replace(
                     manifest,
@@ -873,16 +884,37 @@ class ToolExposureController:
             if not definition.legacy
         }
         registered_names = set(definitions)
+        discovery = definitions.get("request_tool_capabilities")
+        external = ()
+        if discovery is not None and discovery.args_model is ExternalDiscoveryArgs and discovery.name in candidate_names:
+            external = tuple(
+                _external_group(item) for item in definitions.values()
+                if item.name in candidate_names and item.bound_external
+            )
+        capabilities = (*ROUTING_CAPABILITIES, *external)
+        projected = manifest.discovery_policy_version in PROJECTED_SCHEMA_POLICIES
+        # The reader slot controls prefetch only. Explicit discovery can correct
+        # a missed preview, while a resumed v1 turn keeps its original catalog.
+        discovery_slot = "compare" if projected else manifest.context_reader_slot
+        grants = discoverable_capability_members(
+            registered_names=registered_names,
+            candidate_names=candidate_names,
+            context_reader_slot=discovery_slot,
+            scoped_reads=manifest.discovery_policy_version == DISCOVERY_POLICY_VERSION,
+        )
+        # For denied groups retain the original names so the request handler
+        # can distinguish a missing registration from a hidden deployment.
         capability_tools = {
             item.id: [
                 name
-                for name in item.tool_names
+                for name in grants.get(item.id, item.tool_names)
                 if not (
                     (item.id == "story.context" and manifest.context_reader_slot == "preview" and name == "get_current_context")
-                    or (item.id == "story.context.preview" and manifest.context_reader_slot == "current")
+                    or (item.id == "story.context.preview" and discovery_slot == "current")
+                    or (name == "tool_search" and (not projected or name not in candidate_names))
                 )
             ]
-            for item in ROUTING_CAPABILITIES
+            for item in capabilities
         }
         capability_policy = {
             item.id: {
@@ -894,31 +926,28 @@ class ToolExposureController:
                     if any(
                         definition is not None
                         and decide_tool_authorization(definition, mode).requires_user_approval
-                        for name in item.tool_names
+                        for name in capability_tools[item.id]
                         if (definition := definitions.get(name)) is not None
                     )
                 ],
             }
-            for item in ROUTING_CAPABILITIES
+            for item in capabilities
         }
-        available_groups = {
-            item.id
-            for item in ROUTING_CAPABILITIES
-            if item.tool_names and set(item.tool_names) <= candidate_names
+        eligible_groups = set(grants)
+        if "request_tool_capabilities" in candidate_names:
+            eligible_groups.add("routing.discovery")
+        external_ids = {item.id for item in external}
+        bound_ids = {
+            group for group in (*manifest.capability_ids, *manifest.pending_capability_requests)
+            if group.startswith("external.")
         }
-        eligible_groups = set(
-            discoverable_capability_ids(
-                registered_names=registered_names,
-                candidate_names=candidate_names,
-                context_reader_slot=manifest.context_reader_slot,
-            )
-        ) & available_groups
-        declaration_tokens = {
-            item.id: sum(
-                declaration_token_cost(definitions[name]) for name in item.tool_names if name in definitions
-            )
-            for item in ROUTING_CAPABILITIES
-        }
+        if not bound_ids <= external_ids:
+            raise AgentConflict("persisted external tool binding or execution contract changed")
+        eligible_groups.update(external_ids)
+        plan = DeclarationPlan(
+            (definitions[name] for name in candidate_names if name in definitions),
+            members=capability_tools, eligible=eligible_groups, policy_version=manifest.discovery_policy_version,
+        )
         instruction_names = context.context_snapshot.get("_tool_routing_instruction_names")
         if not isinstance(instruction_names, (list, tuple, set, frozenset)):
             instruction_names = manifest.initial_tool_names or context.available_tool_names
@@ -926,6 +955,7 @@ class ToolExposureController:
             instruction_names = manifest.selected_tool_names
         return replace(
             context,
+            declaration_plan=plan,
             context_snapshot={
                 **dict(context.context_snapshot),
                 "_tool_routing_instruction_names": sorted(
@@ -939,7 +969,7 @@ class ToolExposureController:
                     "max_schema_estimated_tokens": declaration_budget,
                 },
                 "_tool_routing_capacity_limited_groups": sorted(capacity_limited_groups),
-                "_tool_routing_declaration_tokens": declaration_tokens,
+                "_tool_routing_compact_catalog": projected and declaration_budget <= _COMPACT_DECLARATION_BUDGET,
                 "_tool_routing_candidate_names": sorted(candidate_names),
                 "_tool_routing_registered_names": sorted(registered_names),
                 "_tool_routing_selected_names": list(manifest.selected_tool_names),
@@ -962,25 +992,20 @@ class ToolExposureController:
             return None
         pending = runtime_state.get("pending_capability_requests")
         pending = pending if isinstance(pending, dict) else {}
-        results = {
-            result.tool_call_id: result
-            for result in completed.tool_results
-            if isinstance(result, ToolResultMessage)
+        # Expand once per group, but acknowledge every call that requested it.
+        statuses = self.capability_status_rows(completed.tool_results, pending, context)
+        failed = {
+            result.tool_call_id for result in completed.tool_results
+            if isinstance(result, ToolResultMessage) and result.is_error
+            and result.tool_name == "request_tool_capabilities"
         }
-        groups: set[str] = set()
-        statuses: dict[str, dict[str, Any]] = {}
-        for call_id, requested in pending.items():
-            result = results.get(str(call_id))
-            if result is None or result.is_error or result.tool_name != "request_tool_capabilities":
-                continue
-            if isinstance(requested, (list, tuple)):
-                returned = self.capability_status_rows((result,), set(str(group) for group in requested))
-                for row in returned:
-                    if row.get("declaration_state") == "queued":
-                        group = str(row.get("capability") or "")
-                        if group:
-                            groups.add(group)
-                            statuses[group] = row
+        expected = {
+            (call_id, group) for call_id, requested in pending.items() if call_id not in failed
+            for group in requested
+        }
+        if expected != {(row["source_tool_call_id"], row["capability"]) for row in statuses}:
+            raise AgentConflict("missing or mismatched tool discovery receipt")
+        groups = {row["capability"] for row in statuses}
         runtime_state["pending_capability_requests"] = {}
         if not groups:
             exposure_state["tool_context"] = context
@@ -989,7 +1014,7 @@ class ToolExposureController:
         next_context, next_tools, next_manifest, added_names, outcomes = self.expand_exposure(
             context, manifest, groups
         )
-        rows = self.settle_capability_rows(list(statuses.values()), outcomes, next_manifest)
+        rows = self.settle_capability_rows(statuses, outcomes, next_manifest)
         exposure_state["tool_context"] = next_context
         exposure_state["manifest"] = next_manifest
         exposure_state["capability_status_rows"] = rows
@@ -1015,93 +1040,38 @@ class ToolExposureController:
         capability_tools = snapshot.get("_tool_routing_capability_tools")
         capability_tools = capability_tools if isinstance(capability_tools, Mapping) else {}
         selected_names = set(manifest.selected_tool_names)
-        capabilities = {item.id: item for item in ROUTING_CAPABILITIES}
+        # Rebuild against the current authorized registry. A pending external
+        # binding must still have the exact server-issued identity on resume.
+        visible = {
+            d.name: d for d in self.registry.visible_definitions(context)
+            if d.name in candidate_names and not d.legacy
+        }
+        external_bindings = {
+            _external_group(d).id: d.name for d in visible.values() if d.bound_external
+        }
+        eligible.intersection_update(
+            {item.id for item in ROUTING_CAPABILITIES}
+            | {key for key, name in external_bindings.items() if list(capability_tools.get(key, ())) == [name]}
+        )
+        plan = DeclarationPlan(
+            visible.values(), members=capability_tools, eligible=eligible,
+            policy_version=manifest.discovery_policy_version,
+        )
+        budget = declaration_budget_tokens(self._window())
+        capacity = snapshot.get("_tool_routing_capacity")
+        if isinstance(capacity, Mapping) and isinstance(capacity.get("max_schema_estimated_tokens"), int):
+            budget = min(budget, capacity["max_schema_estimated_tokens"])
         expanded_capabilities: set[str] = set()
         outcomes: dict[str, bool] = {}
-
-        def group_names_for(capability_id: str) -> set[str]:
-            return {
-                str(name) for name in capability_tools.get(capability_id, ())
-                if isinstance(name, str) and name
-            }
-
-        def closure(capability_id: str, visiting: set[str] | None = None) -> set[str] | None:
-            if capability_id in expanded_capabilities:
-                return set()
-            visiting = set() if visiting is None else visiting
-            if capability_id in visiting:
-                return None
-            capability = capabilities.get(capability_id)
-            if capability is None:
-                return None
-            names = group_names_for(capability_id)
-            if not names or not names <= candidate_names:
-                return None
-            if not names <= selected_names and capability_id not in eligible:
-                return None
-            nested = set(visiting)
-            nested.add(capability_id)
-            closure_names: set[str] = set(names)
-            closure_capabilities: set[str] = {capability_id}
-            for dependency in capability.requires:
-                dependency_names = group_names_for(dependency)
-                if dependency_names and dependency_names <= selected_names:
-                    continue
-                dependency_closure = closure(dependency, nested)
-                if dependency_closure is None:
-                    return None
-                closure_names.update(dependency_closure)
-                closure_capabilities.add(dependency)
-            expanded_capabilities.update(closure_capabilities)
-            return closure_names
-
-        requested = sorted(set(str(item) for item in requested_groups))
-        compatibility_expansions = {
-            "materials.read": (
-                "materials.read.entities",
-                "materials.read.relationships",
-                "materials.read.timeline",
-                "materials.read.plot",
-            ),
-        }
-        optional_compatibility_expansions = {
-            "materials.read": ("materials.read.resources",),
-        }
-        accepted_names: set[str] = set()
-        for group in requested:
-            previous_expansions = set(expanded_capabilities)
-            targets = (group, *compatibility_expansions.get(group, ()))
-            candidate_closure: set[str] = set()
-            for target in targets:
-                target_closure = closure(target)
-                if target_closure is None:
-                    candidate_closure = set()
-                    expanded_capabilities.difference_update(
-                        expanded_capabilities - previous_expansions
-                    )
-                    break
-                candidate_closure.update(target_closure)
-            if not candidate_closure:
+        added_names: set[str] = set()
+        for group in sorted(set(requested_groups)):
+            expansion = plan.resolve(group, selected_names | added_names) if group in eligible else None
+            if expansion is None or not plan.fits(selected_names | added_names | expansion.names, budget):
                 outcomes[group] = False
                 continue
-            for optional_target in optional_compatibility_expansions.get(group, ()):
-                before_optional = set(expanded_capabilities)
-                optional_closure = closure(optional_target)
-                if optional_closure is None:
-                    expanded_capabilities.difference_update(
-                        expanded_capabilities - before_optional
-                    )
-                    continue
-                candidate_closure.update(optional_closure)
+            expanded_capabilities.update(expansion.groups)
+            added_names.update(expansion.names - selected_names)
             outcomes[group] = True
-            accepted_names.update(candidate_closure)
-        new_names = {
-            name
-            for capability_id in expanded_capabilities
-            for name in capability_tools.get(capability_id, ())
-            if isinstance(name, str)
-        }
-        added_names = (new_names | accepted_names) - selected_names
         runtime_state = snapshot.get("_tool_routing_runtime_state")
         runtime_state = runtime_state if isinstance(runtime_state, dict) else {}
         pending_groups = sorted(
@@ -1117,6 +1087,7 @@ class ToolExposureController:
         next_context = replace(
             context,
             available_tool_names=frozenset(next_selected),
+            declaration_plan=plan,
             context_snapshot={
                 **dict(snapshot),
                 "_tool_routing_runtime_state": runtime_state,
@@ -1131,12 +1102,17 @@ class ToolExposureController:
             definitions=definitions,
             tool_specs=None,
             selected_tool_names=sorted(next_selected),
+            discovery_policy_version=manifest.discovery_policy_version,
         )
         expansion_count = manifest.expansion_count + (1 if added_names else 0)
         next_manifest = replace(
             manifest,
             exposure_version=manifest.exposure_version + (1 if added_names else 0),
             selected_tool_names=tuple(sorted(next_selected)),
+            declaration_order=stable_tool_order(
+                manifest.declaration_order or tuple(d.name for d in definitions if d.name in selected_names),
+                [d.name for d in definitions],
+            ),
             capability_ids=tuple(sorted(set(manifest.capability_ids) | expanded_capabilities)),
             declarations_fingerprint=declaration_fp,
             execution_contract_fingerprint=contract_fp,
@@ -1185,10 +1161,12 @@ class ToolExposureController:
             definitions=definitions,
             tool_specs=None,
             selected_tool_names=sorted(selected),
+            discovery_policy_version=manifest.discovery_policy_version,
         )
         narrowed = replace(
             manifest,
             selected_tool_names=tuple(sorted(selected)),
+            declaration_order=tuple(name for name in manifest.declaration_order if name in selected),
             declarations_fingerprint=declaration_fp,
             execution_contract_fingerprint=contract_fp,
             schema_bytes=schema_bytes,
@@ -1255,25 +1233,15 @@ class ToolExposureController:
                     narrowed_names = set(narrowed_manifest.selected_tool_names)
                     pending_rows = exposure_state.get("capability_status_rows")
                     if isinstance(pending_rows, list) and pending_rows:
-                        capability_tools = narrowed_context.context_snapshot.get(
-                            "_tool_routing_capability_tools"
-                        )
-                        capability_tools = capability_tools if isinstance(capability_tools, Mapping) else {}
                         adjusted_rows: list[dict[str, Any]] = []
                         for row in pending_rows:
                             if not isinstance(row, Mapping):
                                 continue
                             updated_row = dict(row)
                             capability = str(updated_row.get("capability") or "")
-                            required_names = {
-                                str(name)
-                                for name in capability_tools.get(capability, ())
-                                if isinstance(name, str) and name
-                            }
-                            if (
-                                updated_row.get("declaration_state") == "active"
-                                and required_names
-                                and not (required_names <= narrowed_names)
+                            required_names = _required_declarations(narrowed_context, capability, narrowed_names)
+                            if updated_row.get("declaration_state") == "active" and (
+                                not required_names or not required_names <= narrowed_names
                             ):
                                 updated_row.update(
                                     declaration_state="blocked",
@@ -1363,6 +1331,7 @@ class ToolExposureController:
             tool_specs=declared,
             selected_tool_names=sorted_declared_names,
             cached_contract_fingerprint=cached_contract_fp,
+            discovery_policy_version=manifest.discovery_policy_version,
         )
         if cached_contract_fp is None:
             contract_fp_cache[cache_key] = contract_fp
@@ -1376,22 +1345,25 @@ class ToolExposureController:
             or schema_tokens != manifest.schema_estimated_tokens
         ):
             raise RuntimeError("tool_exposure_conflict: declared tool schema or contract changed")
-        next_manifest = replace(manifest, request_sequence=manifest.request_sequence + 1)
+        # A restored SystemMessage can supply a different insertion order for
+        # the same verified declarations. Continue from the actual transcript.
+        verified_order = tuple(tool.name for tool in declared)
+        next_manifest = replace(
+            manifest, request_sequence=manifest.request_sequence + 1,
+            declaration_order=verified_order if manifest.declaration_order else (),
+        )
         pending_rows = exposure_state.get("capability_status_rows")
         pending_rows = pending_rows if isinstance(pending_rows, list) else []
         settlement_rows: list[dict[str, Any]] = []
-        capability_tools = active_context.context_snapshot.get("_tool_routing_capability_tools")
-        capability_tools = capability_tools if isinstance(capability_tools, Mapping) else {}
+        activated_tools: set[str] = set()
         for source in pending_rows:
             if not isinstance(source, Mapping):
                 continue
             row = dict(source)
             capability = str(row.get("capability") or "")
-            required_names = {
-                str(name) for name in capability_tools.get(capability, ())
-                if isinstance(name, str) and name
-            }
+            required_names = _required_declarations(active_context, capability, declared_names)
             if row.get("declaration_state") == "active" and required_names and required_names <= declared_names:
+                activated_tools.update(required_names)
                 row.update(
                     declaration_state="active",
                     reason_code="declarations_activated",
@@ -1408,14 +1380,6 @@ class ToolExposureController:
             settlement_rows.append(row)
         settlement_message = exposure_state.get("capability_status_message")
         if isinstance(settlement_message, SystemMessage):
-            activated_tools: set[str] = set()
-            for row in settlement_rows:
-                if row.get("declaration_state") != "active":
-                    continue
-                capability = str(row.get("capability") or "")
-                for name in capability_tools.get(capability, ()):
-                    if isinstance(name, str) and name in declared_names:
-                        activated_tools.add(name)
             workflow = str(active_context.context_snapshot.get("workflow") or "").strip()
             protocol_notes = tool_protocol_notes_for(
                 activated_tools,
@@ -1428,9 +1392,12 @@ class ToolExposureController:
                 settlement_rows,
                 protocol_notes=protocol_notes,
             )
-            for message in getattr(transcript, "messages", ()):
-                if isinstance(message, SystemMessage) and str(message.content).startswith("能力声明结算："):
+            # The harness may copy the declaration. Only replace this batch's
+            # pending message, never a protocol note from a previous batch.
+            for message in reversed(getattr(transcript, "messages", ())):
+                if isinstance(message, SystemMessage) and message.content == settlement_message.content:
                     message.content = summary
+                    break
             settlement_message.content = summary
         if settlement_rows:
             await on_event(
@@ -1445,8 +1412,11 @@ class ToolExposureController:
             )
         else:
             self.persist_exposure_manifest(active_context, next_manifest)
+        if manifest.routing_mode == "routed":
+            self._session_tool_cache.remember(active_context, verified_order)
         exposure_state["manifest"] = next_manifest
         exposure_state["capability_status_rows"] = []
+        exposure_state["capability_status_message"] = None
 
     @staticmethod
     def required_read_capability_order(profile_ids: Sequence[str]) -> tuple[str, ...]:
@@ -1474,6 +1444,51 @@ class ToolExposureController:
                 include(capability_id)
         return tuple(ordered)
 
+    def _retained_reads(
+        self,
+        previous_order: tuple[str, ...],
+        inherited_groups: tuple[str, ...],
+        selected_names: set[str],
+        candidate_definitions: Sequence[Any],
+        reader_slot: str,
+    ) -> tuple[set[str], set[str]]:
+        """Spend only spare capacity on complete, still-visible built-in read groups."""
+        definitions = {item.name: item for item in candidate_definitions}
+        previous = set(previous_order)
+        if previous <= selected_names and not inherited_groups:
+            return set(), set()
+        budget = declaration_budget_tokens(self._window())
+        plan = DeclarationPlan(candidate_definitions)
+        retained: set[str] = set()
+        accepted: set[str] = set()
+        retained_ids: set[str] = set()
+        # Dependencies precede dependents in the built-in catalog. Missing or
+        # hidden dependencies simply skip the warm group, never fail this turn.
+        for capability in ROUTING_CAPABILITIES:
+            if set(capability.effect_tags) - {"read_only"} or not set(capability.requires) <= accepted:
+                continue
+            if capability.id == "story.context.preview" and reader_slot == "current":
+                continue
+            names = set(capability.tool_names)
+            if reader_slot == "preview":
+                names.discard("get_current_context")
+            if capability.id not in inherited_groups and not names <= (previous | selected_names):
+                continue
+            if any(
+                (definition := definitions.get(name)) is None
+                or definition.legacy or definition.access != "read" or definition.requires_approval
+                or definition.side_effects or definition.category in {"mcp.external", "plugin"}
+                for name in names
+            ):
+                continue
+            additions = names - selected_names - retained
+            if not additions or plan.fits(selected_names | retained | additions, budget):
+                retained.update(additions)
+                accepted.add(capability.id)
+                if additions:
+                    retained_ids.add(capability.id)
+        return retained, retained_ids
+
     def fit_declarations_to_window(
         self,
         selected_names: set[str],
@@ -1481,11 +1496,24 @@ class ToolExposureController:
         *,
         preferred_capability_ids: Sequence[str] = (),
     ) -> tuple[set[str], set[str]]:
-        definition_by_name = {item.name: item for item in candidate_definitions if not item.legacy}
+        plan = DeclarationPlan(candidate_definitions)
         budget = declaration_budget_tokens(self._window())
-        cost = {name: declaration_token_cost(definition) for name, definition in definition_by_name.items()}
-        if sum(cost.get(name, 0) for name in selected_names) <= budget:
-            return selected_names, set()
+        dropped: set[str] = set()
+        # Combined chapter and structured reads also need room for instructions
+        # and evidence. Even compact schemas alone can fit while the request
+        # cannot. Defer optional delegation as one discoverable group.
+        if (
+            budget <= _COMPACT_DECLARATION_BUDGET
+            and "chapter.read" in preferred_capability_ids
+            and any(key.startswith("materials.read") for key in preferred_capability_ids)
+            and "agent.delegation" not in preferred_capability_ids
+        ):
+            delegation = next(group for group in ROUTING_CAPABILITIES if group.id == "agent.delegation")
+            if not selected_names.isdisjoint(delegation.tool_names):
+                selected_names = selected_names.difference(delegation.tool_names)
+                dropped.add(delegation.id)
+        if plan.fits(selected_names, budget):
+            return selected_names, dropped
 
         capability_by_id = {item.id: item for item in ROUTING_CAPABILITIES}
         preferred = [
@@ -1507,59 +1535,65 @@ class ToolExposureController:
             for name in ALWAYS_ON_TOOL_NAMES
             if name in selected_names and name not in deferred_always_on
         }
-        used = sum(cost.get(name, 0) for name in keep)
-        dropped: set[str] = set()
+        # Full catalogs have no separate discovery step. Reserve room for
+        # this project's already-selected bindings before optional groups
+        # fill the manifest. Routed batches keep their explicit selection.
+        if self.routing_mode != "routed" and len(selected_names) > plan.MAX_NAMES:
+            bindings = {
+                item.name for item in candidate_definitions
+                if item.name in selected_names and item.bound_external
+            }
+            if bindings and plan.fits(keep | bindings, budget):
+                keep.update(bindings)
+        grouped: set[str] = set()
         for capability in capability_order:
-            names = {name for name in capability.tool_names if name in selected_names}
-            if not names:
-                continue
-            if not names <= keep and not names <= set(definition_by_name):
-                continue
-            group_cost = sum(cost.get(name, 0) for name in names)
+            names = set(capability.tool_names) & selected_names
+            grouped.update(names)
             if names <= keep:
                 continue
-            if used + group_cost > budget:
+            if dropped.intersection(capability.requires) or not plan.fits(keep | names, budget):
                 dropped.add(capability.id)
                 continue
             keep.update(names)
-            used += group_cost
-        for name in sorted(selected_names - keep):
-            if cost.get(name, 0) + used <= budget:
+        # Only singletons outside the catalog may fill gaps. A rejected group
+        # must never leak some of its operations via a second, per-name pass.
+        for name in sorted(selected_names - grouped - keep):
+            if plan.fits(keep | {name}, budget):
                 keep.add(name)
-                used += cost.get(name, 0)
-            elif name in deferred_always_on:
-                dropped.add("context.artifact")
         return keep, dropped
 
     @staticmethod
-    def capability_status_rows(results: Sequence[Any], requested: set[str]) -> list[dict[str, Any]]:
-        rows: list[dict[str, Any]] = []
-        seen: set[str] = set()
+    def capability_status_rows(
+        results: Sequence[Any], requested_by_call: Mapping[str, Any], context: AgentToolContext,
+    ) -> list[dict[str, Any]]:
+        """Bind each live or replayed receipt to its own call in this turn."""
+        rows: dict[str, dict[str, Any]] = {}
         for result in results:
-            if not isinstance(result, ToolResultMessage) or result.tool_name != "request_tool_capabilities":
+            if (
+                not isinstance(result, ToolResultMessage) or result.is_error
+                or result.tool_name != "request_tool_capabilities"
+            ):
+                continue
+            requested = requested_by_call.get(result.tool_call_id)
+            if not isinstance(requested, (list, tuple)):
                 continue
             details = result.details if isinstance(result.details, Mapping) else {}
             groups = details.get("capability_statuses", details.get("groups"))
             if not isinstance(groups, (list, tuple)):
                 continue
-            for value in groups:
-                if not isinstance(value, Mapping):
-                    continue
-                capability = str(value.get("capability") or "")
-                request_id = str(value.get("request_id") or "")
+            for value in groups[:3]:
+                row = normalize_status_record(
+                    value, project_id=context.project_id, session_id=context.session_id,
+                    turn_id=context.turn_id,
+                )
                 if (
-                    capability not in requested
-                    or value.get("status_schema_version") != 1
-                    or value.get("declaration_state") != "queued"
-                    or not request_id
-                    or request_id in seen
+                    row is not None and row["source_tool_call_id"] == result.tool_call_id
+                    and row["capability"] in requested
+                    and row["declaration_state"] == "queued"
+                    and row["reason_code"] == "awaiting_batch_boundary"
                 ):
-                    continue
-                row = dict(value)
-                row.setdefault("source_tool_call_id", result.tool_call_id)
-                rows.append(row)
-                seen.add(request_id)
-        return rows
+                    rows[row["request_id"]] = row
+        return list(rows.values())
 
     @staticmethod
     def settle_capability_rows(
@@ -1588,8 +1622,12 @@ class ToolExposureController:
         if not rows:
             return ""
         lines = ["能力声明结算："]
+        summarized: set[str] = set()
         for row in rows:
             capability = str(row.get("capability") or "能力")
+            if capability in summarized:
+                continue
+            summarized.add(capability)
             if row.get("declaration_state") == "active":
                 lines.append(f"- {capability}：已开放；实际工具仍受当前授权网关约束。")
             elif row.get("reason_code") == "policy_narrowed":
@@ -1601,43 +1639,6 @@ class ToolExposureController:
             for note in protocol_notes:
                 lines.append(f"- {note}")
         return "\n".join(lines)
-
-    @staticmethod
-    def settled_discovery_groups(
-        transcript: Sequence[Any],
-        settled_results: Sequence[Any],
-        pending_groups: Sequence[str],
-    ) -> set[str]:
-        requested = set(pending_groups)
-        if not requested:
-            return set()
-        calls = {
-            call.id: call
-            for message in transcript
-            if isinstance(message, AssistantMessage)
-            for call in message.content or ()
-            if isinstance(call, ToolCall) and call.name == "request_tool_capabilities"
-        }
-        settled = {
-            result.tool_call_id
-            for result in settled_results
-            if isinstance(result, ToolResultMessage)
-            and result.tool_name == "request_tool_capabilities"
-            and not result.is_error
-        }
-        settled.update(
-            result.tool_call_id
-            for result in transcript
-            if isinstance(result, ToolResultMessage)
-            and result.tool_name == "request_tool_capabilities"
-            and not result.is_error
-        )
-        groups: set[str] = set()
-        for call_id in calls.keys() & settled:
-            raw_groups = calls[call_id].arguments.get("groups")
-            if isinstance(raw_groups, (list, tuple)):
-                groups.update(str(group) for group in raw_groups if str(group) in requested)
-        return groups
 
     def sync_exposure_runtime_state(self, exposure_state: ToolExposureState | dict[str, Any]) -> None:
         manifest = exposure_state.get("manifest")
@@ -1727,10 +1728,12 @@ class ToolExposureController:
         }
         capability_tools = snapshot.get("_tool_routing_capability_tools")
         capability_tools = capability_tools if isinstance(capability_tools, Mapping) else {}
-        if tool_name in candidate_names:
+        if tool_name in candidate_names and "request_tool_capabilities" in active_set:
             for group_id in sorted(eligible_groups):
                 group_tools = capability_tools.get(group_id)
                 if isinstance(group_tools, (list, tuple)) and tool_name in group_tools:
+                    if tool_context.declaration_plan and tool_context.declaration_plan.resolve(group_id, active_set) is None:
+                        continue
                     return (
                         f"Tool '{tool_name}' not found in active tools for this turn; "
                         f"it belongs to capability group '{group_id}' — "

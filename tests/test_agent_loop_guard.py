@@ -338,3 +338,113 @@ def test_a_runaway_loop_is_stopped_by_the_turn_cap(tmp_path):
     assert outcome.status == "failed", outcome.status
     assert outcome.output is None, "被砍断的一跑没有正文"
     assert outcome.detail["code"] == "usage_limit_exceeded", outcome.detail
+
+
+def test_parallel_not_found_calls_in_single_batch_count_once_before_model_sees_error():
+    guard = ToolLoopGuard()
+    not_found_msg = (
+        "Tool 'delegate_readonly_analysis' not found in active tools for this turn; "
+        "it belongs to capability group 'agent.delegation' — call "
+        "request_tool_capabilities(groups=['agent.delegation']) first."
+    )
+
+    def _batch(round_idx: int) -> tuple[dict, list[dict]]:
+        calls = [
+            {
+                "type": "toolCall",
+                "id": f"call-r{round_idx}-{i}",
+                "name": "delegate_readonly_analysis",
+                "arguments": {"instruction": f"r{round_idx}-batch {i}"},
+            }
+            for i in range(4)
+        ]
+        results = [
+            {
+                "tool_call_id": f"call-r{round_idx}-{i}",
+                "tool_name": "delegate_readonly_analysis",
+                "is_error": True,
+                "content": not_found_msg,
+            }
+            for i in range(4)
+        ]
+        return {"content": calls}, results
+
+    # Round 1: 4 parallel calls in a single turn must NOT trip the circuit before the model sees feedback.
+    msg1, res1 = _batch(1)
+    guard.observe_batch(msg1, res1)
+
+    # Round 2: model still ignores feedback -> 2nd consecutive round, still below default threshold 3.
+    msg2, res2 = _batch(2)
+    guard.observe_batch(msg2, res2)
+
+    # Round 3: 3rd consecutive round ignoring feedback -> circuit opens cleanly.
+    msg3, res3 = _batch(3)
+    with pytest.raises(AgentLoopCircuitOpen, match="不存在的工具"):
+        guard.observe_batch(msg3, res3)
+
+
+def test_parallel_same_tool_errors_in_single_batch_do_not_open_circuit_on_first_turn():
+    guard = ToolLoopGuard()
+
+    def _batch(round_idx: int) -> tuple[dict, list[dict]]:
+        calls = [
+            {
+                "type": "toolCall",
+                "id": f"err-r{round_idx}-{i}",
+                "name": "run_chapter_settlement",
+                "arguments": {"chapter_id": f"ch-{round_idx}-{i}"},
+            }
+            for i in range(6)
+        ]
+        results = [
+            {
+                "tool_call_id": f"err-r{round_idx}-{i}",
+                "tool_name": "run_chapter_settlement",
+                "is_error": True,
+                "content": f"settlement failed for ch-{round_idx}-{i}",
+            }
+            for i in range(6)
+        ]
+        return {"content": calls}, results
+
+    # Round 1: 6 parallel errors in a single batch must NOT trip before model sees feedback.
+    msg1, res1 = _batch(1)
+    guard.observe_batch(msg1, res1)
+    # Round 2: model ignores feedback and fails again -> circuit opens cleanly on R3/R1.
+    msg2, res2 = _batch(2)
+    with pytest.raises(AgentLoopCircuitOpen, match="连续失败|全失败"):
+        guard.observe_batch(msg2, res2)
+
+
+def test_transient_provider_failure_allows_one_retry_then_guards_third_call():
+    guard = ToolLoopGuard()
+    args = {"chapter_id": "ch-5"}
+    transient_err = {
+        "status": "failed",
+        "error_code": "provider_failed",
+        "error_message": "模型服务返回 HTTP 503",
+    }
+
+    # Attempt 1 fails with a transient upstream 503.
+    guard.before_call("run_chapter_settlement", args)
+    guard.observe_result(transient_err, tool_name="run_chapter_settlement", read_only=False, raw_args=args)
+
+    # Attempt 2 (exact same tool+args) MUST be permitted as a single retry.
+    guard.before_call("run_chapter_settlement", args)
+    guard.observe_result(transient_err, tool_name="run_chapter_settlement", read_only=False, raw_args=args)
+
+    # Attempt 3 (exact same tool+args again after retry also failed) MUST still open circuit.
+    with pytest.raises(AgentLoopCircuitOpen, match="重复"):
+        guard.before_call("run_chapter_settlement", args)
+
+    # Deterministic (non-transient) failures still block immediate identical retries.
+    guard2 = ToolLoopGuard()
+    guard2.before_call("run_chapter_settlement", args)
+    guard2.observe_result(
+        {"status": "failed", "error_code": "chapter_not_found", "error_message": "章节不存在"},
+        tool_name="run_chapter_settlement",
+        read_only=False,
+        raw_args=args,
+    )
+    with pytest.raises(AgentLoopCircuitOpen, match="重复"):
+        guard2.before_call("run_chapter_settlement", args)

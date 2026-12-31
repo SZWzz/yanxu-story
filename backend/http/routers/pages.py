@@ -94,8 +94,8 @@ def ui_not_built_response() -> JSONResponse:
         status_code=503,
         content={
             "code": UI_NOT_BUILT,
-            "message": "The browser workspace has not been built for this installation.",
-            "hint": "Build the frontend (npm --prefix frontend run build); the API is serving normally.",
+            "message": "缺少写作界面文件，暂时无法打开工作区。",
+            "hint": "请重新安装完整的 Yanxu Story。若从源码运行，请先执行 npm --prefix frontend run build。",
         },
     )
 

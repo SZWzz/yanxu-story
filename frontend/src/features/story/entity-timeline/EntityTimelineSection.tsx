@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../../lib/authorLabels';
 import { useEffect, useRef, useState } from 'react';
 import { Disclosure } from '@heroui/react';
 
@@ -22,8 +23,8 @@ type LoadState<T> =
 function resultMessage(result: { kind: string; detail?: string; message?: string }): string {
   if (result.kind === 'unauthorized') return '登录状态已失效，暂时无法读取。';
   if (result.kind === 'not-found') return '资料或故事位置已不存在，请刷新后重试。';
-  if (result.kind === 'refused') return result.message ?? '服务端暂时无法生成时点视图。';
-  if (result.kind === 'failed') return result.detail ?? '读取失败。';
+  if (result.kind === 'refused') return result.message ?? '暂时无法查看这个时间点的资料。';
+  if (result.kind === 'failed') return authorErrorDetail(result.detail ?? '读取失败。');
   return '读取失败。';
 }
 
@@ -41,7 +42,7 @@ function relationshipStatusLabel(status: string): string {
 }
 
 function positionReasonLabel(reason: string): string {
-  if (reason === 'position has no story order') return '该位置没有显式故事顺序';
+  if (reason === 'position has no story order') return '还没有为这个时间点指定顺序';
   if (reason === 'no episode covers this position') return '没有阶段覆盖此位置';
   if (reason === 'several episodes cover this position with different statuses') return '多个阶段覆盖此位置，状态不同';
   return reason;
@@ -187,7 +188,7 @@ export function EntityTimelineSection({
       </div>
 
       {positions.kind === 'loading' ? <p role="status" className="mt-2 text-ui text-ink-3">正在读取故事位置…</p> : null}
-      {positions.kind === 'failed' ? <p role="alert" className="mt-2 text-ui text-red">故事位置读不到：{positions.detail}</p> : null}
+      {positions.kind === 'failed' ? <p role="alert" className="mt-2 text-ui text-red">故事位置读不到：{authorErrorDetail(positions.detail)}</p> : null}
       {positions.kind === 'ready' && positionOptions.length === 0 ? (
         <p className="mt-2 text-ui text-ink-3">还没有故事位置；登记位置后可查看资料在不同阶段的状态。</p>
       ) : null}
@@ -198,7 +199,7 @@ export function EntityTimelineSection({
       ) : null}
       {positionsPageError ? <p role="alert" className="mt-1 text-meta text-red">后续故事位置读不到：{positionsPageError}</p> : null}
       {selectedPositionId && timeline.kind === 'loading' ? <p role="status" className="mt-2 text-ui text-ink-3">正在组合此时点的关系、事件和依据…</p> : null}
-      {selectedPositionId && timeline.kind === 'failed' ? <p role="alert" className="mt-2 text-ui text-red">时点资料读不到：{timeline.detail}</p> : null}
+      {selectedPositionId && timeline.kind === 'failed' ? <p role="alert" className="mt-2 text-ui text-red">时点资料读不到：{authorErrorDetail(timeline.detail)}</p> : null}
       {positions.kind === 'ready' && positionOptions.length > 0 && !selectedPositionId ? (
         <p className="mt-2 text-ui text-ink-3">选择故事位置查看此时点的关系、事件与依据；不按章节顺序推断。</p>
       ) : null}
@@ -209,7 +210,7 @@ export function EntityTimelineSection({
             {selected.position.chapter
               ? `对应章节：${selected.position.chapter.title} · ${selected.position.label}`
               : `故事位置：${selected.position.label}`}
-            {selected.position.ordinal === null ? ' · 故事顺序尚未登记' : ` · 显式顺序 ${selected.position.ordinal}`}
+            {selected.position.ordinal === null ? ' · 故事顺序尚未登记' : ` · 指定顺序 ${selected.position.ordinal}`}
           </p>
 
           <section aria-label="此时点的人物与设定状态" className="min-w-0 rounded-chip border border-line bg-surface p-2 2xl:col-span-2">

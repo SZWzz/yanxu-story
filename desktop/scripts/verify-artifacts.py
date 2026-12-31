@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MAKE_ROOT = ROOT / "desktop" / "out" / "make"
-WINDOWS_SETUP_PATTERN = re.compile(r"^Yanxu-Story-.+-win32-(?:x64|arm64)-Setup\.exe$")
+WINDOWS_SETUP_PATTERN = re.compile(r"^Yanxu-Story-.+-win32-(?P<arch>x64|arm64)-Setup\.exe$")
 # NSIS writes the installer plus a differential blockmap next to it. The blockmap
 # is not a distributable on its own, so it must not be mistaken for the installer.
 WINDOWS_BLOCKMAP_SUFFIX = ".blockmap"
@@ -36,6 +36,15 @@ def _files(*suffixes: str) -> list[Path]:
         for path in sorted(MAKE_ROOT.rglob("*"))
         if path.is_file() and any(path.name.endswith(suffix) for suffix in suffixes)
     ]
+
+
+def _matches_zip(path: Path, platform: str, arch: str) -> bool:
+    # Forge emits zip/<platform>/<arch>/<app>-<platform>-<arch>-<version>.zip.
+    # Also accept flattened archives, but never match the checkout's own path.
+    parts = path.relative_to(MAKE_ROOT).parts
+    if len(parts) >= 4 and parts[0] == "zip":
+        return parts[1:3] == (platform, arch)
+    return re.search(rf"(?:^|[-_. ]){platform}-{arch}(?:[-_. ]|$)", path.name) is not None
 
 
 def _is_nsis_installer(path: Path) -> bool:
@@ -59,41 +68,30 @@ def main() -> int:
         return 1
 
     problems: list[str] = []
-    found: dict[str, list[Path]] = {}
+    zips = [path for path in _files(".zip") if _matches_zip(path, args.platform, args.arch)]
+    found = {"zip": zips}
+    if not zips:
+        problems.append(f"no .zip for {args.platform}/{args.arch}")
 
     if args.platform == "darwin":
-        dmgs = [path for path in _files(".dmg") if args.arch in path.as_posix()]
-        zips = [
+        dmgs = [
             path
-            for path in _files(".zip")
-            if args.arch in path.as_posix()
-            or f"darwin-{args.arch}" in path.name
+            for path in _files(".dmg")
+            if args.arch in path.relative_to(MAKE_ROOT).parts
+            or args.arch in re.split(r"[-_. ]", path.stem)
         ]
-        found = {"dmg": dmgs, "zip": zips}
+        found["dmg"] = dmgs
         if not dmgs:
             problems.append(f"no .dmg for darwin/{args.arch}")
-        if not zips:
-            problems.append(f"no .zip for darwin/{args.arch}")
-    elif args.platform == "linux":
-        zips = [path for path in _files(".zip")
-                if f"linux/{args.arch}/" in path.as_posix()
-                or f"linux-{args.arch}" in path.name]
-        found = {"zip": zips}
-        if not zips:
-            problems.append(f"no portable .zip for linux/{args.arch}")
-    else:
-        arch_pattern = re.compile(rf"^Yanxu-Story-.+-win32-{re.escape(args.arch)}-Setup\.exe$")
+    elif args.platform == "win32":
         setups = [
             path
             for path in _files(".exe")
-            if arch_pattern.match(path.name) and WINDOWS_SETUP_PATTERN.match(path.name)
+            if (match := WINDOWS_SETUP_PATTERN.fullmatch(path.name)) and match["arch"] == args.arch
         ]
-        zips = [path for path in _files(".zip") if "win32" in path.as_posix()]
-        found = {"setup": setups, "zip": zips}
+        found["setup"] = setups
         if not setups:
             problems.append(f"no Yanxu-Story-*-win32-{args.arch}-Setup.exe produced by the NSIS maker")
-        if not zips:
-            problems.append("no .zip for win32/x64")
         # A wizard installer is not a portable exe: the unpacked app directory is
         # an intermediate, and shipping it as "the Windows build" is the defect
         # this gate exists to catch.

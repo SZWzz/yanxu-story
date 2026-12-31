@@ -29,6 +29,7 @@ GUIDE_DOCS = (
     "docs/guide/manuscripts.md",
     "docs/guide/story-materials.md",
     "docs/guide/blueprints.md",
+    "docs/guide/chapter-plot.md",
     "docs/guide/delivery.md",
     "docs/guide/agent.md",
     "docs/guide/retrieval.md",
@@ -90,6 +91,22 @@ def test_readme_language_switch_and_current_version():
     assert version in english
 
 
+def test_author_guides_use_the_workspace_vocabulary():
+    jargon = (
+        "project_id", "Story Commit", "Python sidecar", "backend.main:app",
+        "数据形状", "服务端权威", "执行 payload", "设置 → Agent 技能",
+    )
+    for relative in GUIDE_DOCS:
+        text = (ROOT / relative).read_text(encoding="utf-8")
+        prose = re.sub(r"```.*?```", "", text, flags=re.S)
+        for term in jargon:
+            assert term not in prose, f"{relative}: {term}"
+
+    guide = (ROOT / "docs/guide/agent.md").read_text(encoding="utf-8")
+    for option in ("帮我批准", "这条消息允许的修改", "只读", "只给候选", "不建候选"):
+        assert option in guide
+
+
 def test_readme_does_not_reintroduce_retired_brand_or_version():
     for relative in ("README.md", "README.en.md"):
         text = (ROOT / relative).read_text(encoding="utf-8")
@@ -115,6 +132,7 @@ def test_readme_capability_table_links_to_user_guide():
         "docs/guide/manuscripts.md",
         "docs/guide/story-materials.md",
         "docs/guide/blueprints.md",
+        "docs/guide/chapter-plot.md",
         "docs/guide/delivery.md",
         "docs/guide/agent.md",
         "docs/guide/retrieval.md",
@@ -145,8 +163,8 @@ def test_readme_highlights_plugin_extensions():
 
 def test_readme_mentions_agent_skills_settings():
     cases = (
-        ("README.md", "设置 → Agent 技能"),
-        ("README.en.md", "Settings → Agent skills"),
+        ("README.md", "设置 → 技能库"),
+        ("README.en.md", "Settings → Skill library"),
     )
     for relative, token in cases:
         text = (ROOT / relative).read_text(encoding="utf-8")

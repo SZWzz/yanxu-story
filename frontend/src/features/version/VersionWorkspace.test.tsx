@@ -1,13 +1,16 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { useChapterWorkflowChanges } from '../../state/chapterWorkflowChanges';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createCommit, fetchCommitDiff, fetchCommitPage, restoreCommit } from '../../services/history';
 import {
+  adoptBlueprintDraft,
   fetchBlueprintChapters,
   fetchBlueprintCurrent,
   fetchBlueprintDraft,
   fetchBlueprintHistory,
   fetchBlueprintRevision,
+  rejectBlueprintProposal,
   restoreBlueprintRevision,
 } from '../blueprint/services';
 import { useBlueprintStore } from '../blueprint/state';
@@ -19,6 +22,8 @@ import { fetchDocumentTree, readDocument, saveDocument } from '../../services/do
 import { useDocumentsStore } from '../../state/documents';
 import { useChapterReadVersions } from '../../state/chapterReadVersions';
 import { useStoryStore } from '../../state/story';
+import { recoveryStore } from '../../services/recovery';
+import { useEditorDrafts, blueprintEditorIdentity } from '../blueprint/editorDrafts';
 import { VersionWorkspace } from './VersionWorkspace';
 
 vi.mock('../../services/history', () => ({
@@ -118,9 +123,9 @@ describe('version workspace', () => {
       page: { commits: [], nextCursor: null, hasMore: false, tags: [] },
     } as never);
     render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
-    expect(await screen.findByRole('region', { name: '正典检查点空态' })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: '还没有正典检查点' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '创建第一个检查点' }));
+    expect(await screen.findByRole('region', { name: '设定版本说明' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '还没有保存过设定版本' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '保存第一个版本' }));
     expect(document.activeElement).toBe(screen.getByRole('textbox', { name: '本版说明' }));
   });
 
@@ -189,24 +194,167 @@ describe('controlled app link targeting', () => {
     updated_at: '2026-12-21T09:43:00+00:00',
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     useAgentStore.setState({ sessions: [] });
+    useBlueprintStore.getState().reset();
+    useEditorDrafts.getState().reset();
+    for (const row of await recoveryStore.list('alpha')) await recoveryStore.remove('alpha', row.documentId);
     vi.mocked(fetchPendingProposals).mockResolvedValue({
       kind: 'ok',
       proposals: [pending('bp-1', '第一版全书蓝图'), pending('bp-2', '第二版全书蓝图')],
     } as never);
-    vi.mocked(fetchBlueprintDraft).mockResolvedValue({
+    vi.mocked(fetchBlueprintDraft).mockImplementation(async (_project, id) => ({
       kind: 'ok',
-      value: { content: { kind: 'book', premise: '新前提' } },
-    } as never);
+      value: {
+        ...pending(id, id), base_book_revision_id: null,
+        content: { kind: 'book', premise: id === 'bp-1' ? '新前提' : '另一种前提' },
+      },
+    } as never));
     vi.mocked(fetchBlueprintCurrent).mockResolvedValue({
       kind: 'ok',
       value: {
+        project_id: 'alpha', scope: { kind: 'book' }, target_ref: { scope_key: 'book', book_revision_id: null },
         content: { kind: 'book', premise: '旧前提' },
         content_hash: 'h0',
         adopted_revision_id: null,
       },
     } as never);
+  });
+
+  it('blocks proposal adoption from version management while this scope has unsaved author text', async () => {
+    const identity = blueprintEditorIdentity('alpha', 'book');
+    useEditorDrafts.getState().seed(identity, {
+      content: { kind:'book', premise:'手写稿' } as never, baseContent:{kind:'book',premise:''} as never,
+      baseAdoptedRevisionId:null, baseContentHash:'h0',
+    });
+    vi.mocked(adoptBlueprintDraft).mockResolvedValue({kind:'unknown',detail:'network'});
+    render(<VersionWorkspace projectId="alpha" initialTab="proposals" onClose={vi.fn()} />);
+    await screen.findByTestId('version-proposal-diff');
+    fireEvent.click(screen.getByRole('button', { name: '采用这一版' }));
+    expect(await screen.findByText(/先保存.*手稿/)).toBeTruthy();
+    expect(adoptBlueprintDraft).not.toHaveBeenCalled();
+  });
+
+  it('never copies or decides on the previous proposal while the next detail is loading', async () => {
+    const open = vi.fn();
+    render(<VersionWorkspace projectId="alpha" initialTab="proposals" onOpenBlueprint={open} onClose={vi.fn()} />);
+    expect((await screen.findByTestId('version-proposal-diff')).textContent).toContain('新前提');
+    let finish!: () => void;
+    vi.mocked(fetchBlueprintDraft).mockImplementationOnce(async () => new Promise(resolve => {
+      finish = () => resolve({ kind: 'ok', value: {
+        ...pending('bp-2', '第二版'), base_book_revision_id: null,
+        content: { kind: 'book', premise: '另一种前提' },
+      } } as never);
+    }));
+    fireEvent.click(screen.getAllByTestId('version-proposal-row')[1]);
+    expect(screen.queryByTestId('version-proposal-diff')).toBeNull();
+    for (const name of ['以此提案编辑', '采用这一版', '驳回']) {
+      const button = screen.getByRole('button', { name }) as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      fireEvent.click(button);
+    }
+    expect(open).not.toHaveBeenCalled();
+    expect(adoptBlueprintDraft).not.toHaveBeenCalled();
+    expect(rejectBlueprintProposal).not.toHaveBeenCalled();
+    await act(async () => finish());
+    expect((await screen.findByTestId('version-proposal-diff')).textContent).toContain('另一种前提');
+    fireEvent.click(screen.getByRole('button', { name: '以此提案编辑' }));
+    expect(useBlueprintStore.getState().copyRequest).toMatchObject({
+      projectId: 'alpha', scopeKey: 'book', content: { premise: '另一种前提' },
+      basis: { baseContentHash: 'h0', baseAdoptedRevisionId: null, baseBookRevisionId: null },
+    });
+  });
+
+  it('提案收到正确的采用回执才让剧情图重读承接', async () => {
+    const { result } = renderHook(() => useChapterWorkflowChanges('alpha', 'plot'));
+    vi.mocked(adoptBlueprintDraft).mockImplementationOnce(async (project_id, { operation_id, draft_id }) => ({
+      kind: 'ok', value: {
+        project_id, operation_id, scope_key: 'book', revision_id: 'next', content_hash: 'h1',
+        adopted_from_draft_id: draft_id,
+      },
+    }));
+    render(<VersionWorkspace projectId="alpha" initialTab="proposals" onClose={vi.fn()} />);
+    await screen.findByTestId('version-proposal-diff');
+    fireEvent.click(screen.getByRole('button', { name: '采用这一版' }));
+    await screen.findByText(/已采用这一版蓝图/);
+    await waitFor(() => expect(result.current[0]).toBe(1));
+  });
+
+  it('does not report success for a receipt that refers to a different proposal', async () => {
+    const { result } = renderHook(() => useChapterWorkflowChanges('alpha', 'plot'));
+    vi.mocked(adoptBlueprintDraft).mockImplementationOnce(async (project_id, { operation_id }) => ({
+      kind: 'ok', value: {
+        project_id, operation_id, scope_key: 'book', revision_id: 'next', content_hash: 'h1',
+        adopted_from_draft_id: 'bp-2',
+      },
+    }));
+    render(<VersionWorkspace projectId="alpha" initialTab="proposals" onClose={vi.fn()} />);
+    await screen.findByTestId('version-proposal-diff');
+    fireEvent.click(screen.getByRole('button', { name: '采用这一版' }));
+    expect(await screen.findByText(/结果待核对/)).toBeTruthy();
+    expect(screen.queryByText(/已采用这一版蓝图/)).toBeNull();
+    expect(result.current[0]).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: '采用这一版' }));
+    expect(adoptBlueprintDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates a late list and a mismatched proposal detail on project switch', async () => {
+    let finish!: () => void;
+    vi.mocked(fetchPendingProposals).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ kind: 'ok', proposals: [pending('bp-1', '旧作品')] });
+    }));
+    const open = vi.fn();
+    const view = render(<VersionWorkspace projectId="old" initialTab="proposals" onOpenBlueprint={open} onClose={vi.fn()} />);
+    vi.mocked(fetchBlueprintDraft).mockResolvedValueOnce({ kind: 'ok', value: {
+      ...pending('wrong', '另一篇'), content: { kind: 'book', premise: '不应显示' },
+    } } as never);
+    view.rerender(<VersionWorkspace projectId="alpha" initialTab="proposals" onOpenBlueprint={open} onClose={vi.fn()} />);
+    await screen.findByText(/提案已变化|无法核对这份提案/);
+    await act(async () => finish());
+    expect(screen.queryByText('旧作品')).toBeNull();
+    expect(screen.queryByTestId('version-proposal-diff')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '以此提案编辑' }));
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('will not use a current version returned for another project even with the same proposal id', async () => {
+    vi.mocked(fetchBlueprintCurrent).mockResolvedValueOnce({ kind: 'ok', value: {
+      project_id: 'foreign', scope: { kind: 'book' }, target_ref: { scope_key: 'book', book_revision_id: null },
+      content: { kind: 'book', premise: '其他项目' }, content_hash: 'h0', adopted_revision_id: null,
+    } } as never);
+    render(<VersionWorkspace projectId="alpha" initialTab="proposals" onOpenBlueprint={vi.fn()} onClose={vi.fn()} />);
+    await screen.findByText(/提案已变化|无法核对这份提案/);
+    expect(screen.queryByTestId('version-proposal-diff')).toBeNull();
+    expect((screen.getByRole('button', { name: '采用这一版' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('adopts against the exact baseline the author compared, never a newer unread version', async () => {
+    render(<VersionWorkspace projectId="alpha" initialTab="proposals" onClose={vi.fn()} />);
+    await screen.findByTestId('version-proposal-diff');
+    vi.mocked(fetchBlueprintCurrent).mockResolvedValue({ kind: 'ok', value: {
+      project_id: 'alpha', content_hash: 'unread', adopted_revision_id: 'new',
+    } } as never);
+    vi.mocked(adoptBlueprintDraft).mockResolvedValueOnce({ kind: 'conflict', code: 'blueprint_stale', message: '请核对新版。' });
+    fireEvent.click(screen.getByRole('button', { name: '采用这一版' }));
+    await screen.findByText('请核对新版。');
+    expect(adoptBlueprintDraft).toHaveBeenCalledWith('alpha', expect.objectContaining({
+      draft_id: 'bp-1', expected_draft_revision: 1, expected_current_hash: 'h0', expected_adopted_revision_id: null,
+    }));
+  });
+
+  it('can copy a stale proposal for review but cannot adopt it directly', async () => {
+    vi.mocked(fetchBlueprintDraft).mockResolvedValueOnce({ kind: 'ok', value: {
+      ...pending('bp-1', '第一版'), base_book_revision_id: null, freshness: { state: 'stale' },
+      content: { kind: 'book', premise: '旧方案' },
+    } } as never);
+    const open = vi.fn();
+    render(<VersionWorkspace projectId="alpha" initialTab="proposals" onOpenBlueprint={open} onClose={vi.fn()} />);
+    await screen.findByTestId('version-proposal-diff');
+    expect((screen.getByRole('button', { name: '采用这一版' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '以此提案编辑' }));
+    expect(open).toHaveBeenCalledWith('book');
+    expect(useBlueprintStore.getState().copyRequest?.basis?.reviewRequired).toBe(true);
+    expect(adoptBlueprintDraft).not.toHaveBeenCalled();
   });
 
   it('selects the requested proposal and switches tabs when navigationToken changes', async () => {
@@ -304,7 +452,7 @@ describe('controlled app link targeting', () => {
         onClose={() => {}}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: '资料盘点工作流' }));
+    fireEvent.click(screen.getByRole('button', { name: '核对资料' }));
     expect(screen.queryByTestId('version-proposals')).toBeNull();
 
     rerender(
@@ -352,6 +500,27 @@ describe('controlled app link targeting', () => {
   it('hides the full-screen return button while docked', () => {
     render(<VersionWorkspace projectId="alpha" docked onClose={() => {}} />);
     expect(screen.queryByRole('button', { name: '返回工作区' })).toBeNull();
+  });
+
+  it('右栏保留读屏标题，四个版本标签单行排列且键盘焦点随选择移动', () => {
+    render(<VersionWorkspace projectId="alpha" docked onClose={() => {}} />);
+    expect(screen.getByRole('heading', { name: '版本管理' }).classList.contains('sr-only')).toBe(true);
+    const list = screen.getByRole('tablist', { name: '版本管理视图' });
+    expect(list.classList.contains('w-full')).toBe(true);
+    const tabs = within(list).getAllByRole('tab');
+    expect(tabs.map(tab => tab.textContent)).toEqual(['设定版本', '正文版本', '蓝图版本', '提案与盘点']);
+    for (const tab of tabs) {
+      expect(tab.classList.contains('whitespace-nowrap')).toBe(true);
+      expect(tab.classList.contains('focus-visible:inset-ring-2')).toBe(true);
+      expect(tab.querySelector('svg')?.classList.contains('hidden')).toBe(true);
+    }
+    tabs[0].focus();
+    fireEvent.keyDown(tabs[0], { key: 'ArrowLeft' });
+    expect(document.activeElement).toBe(tabs[3]);
+    expect(tabs[3].getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(tabs[3], { key: 'Home' });
+    expect(document.activeElement).toBe(tabs[0]);
+    expect(tabs.map(tab => tab.tabIndex)).toEqual([0, -1, -1, -1]);
   });
 });
 
@@ -445,7 +614,7 @@ describe('proposals tab', () => {
     } as never);
     vi.mocked(fetchBlueprintDraft).mockResolvedValue({
       kind: 'ok',
-      value: { content: after },
+      value: { id: 'draft_chapter', scope_key: 'chapter:c1', revision: 1, status: 'proposed', content_hash: 'h2', content: after },
     } as never);
 
     render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
@@ -455,7 +624,7 @@ describe('proposals tab', () => {
 
     expect(block.textContent).toContain('本章目的');
     expect(block.textContent).toContain('本章目标');
-    expect(block.textContent).toContain('分场提纲');
+    expect(block.textContent).toContain('本章大纲');
     expect(block.textContent).toContain('冲突与情绪要求');
     expect(block.textContent).toContain('作者备注');
     expect(block.textContent).toContain('视角人物');
@@ -546,7 +715,8 @@ describe('copy proposal to edit', () => {
     } as never);
     vi.mocked(fetchBlueprintDraft).mockResolvedValue({
       kind: 'ok',
-      value: { content: { kind: 'book', premise: '提案前提' } },
+      value: { id: 'draft_book', scope_key: 'book', revision: 1, status: 'proposed', content_hash: 'h1',
+        content: { kind: 'book', premise: '提案前提' } },
     } as never);
     vi.mocked(fetchPendingProposals).mockResolvedValue({
       kind: 'ok',
@@ -697,6 +867,7 @@ describe('canon diff words', () => {
 
     await waitFor(() => expect(screen.getByTestId('version-collection-job_events')).toBeTruthy());
     const block = screen.getByTestId('version-collection-job_events');
+    expect(block.textContent).toContain('任务进度');
     expect(block.textContent).toContain('排队');
     expect(block.textContent).not.toContain('job_4b0c4e201e954421ac8b87e7cf73f984');
   });
@@ -867,71 +1038,61 @@ describe('canon diff deep changes', () => {
     render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
     fireEvent.click(screen.getByTestId('version-tab-prose'));
     await waitFor(() =>
-      expect((screen.getByRole('button', { name: '恢复这段正文' }) as HTMLButtonElement).disabled).toBe(false),
+      expect((screen.getByRole('button', { name: '恢复整章正文' }) as HTMLButtonElement).disabled).toBe(false),
     );
-    fireEvent.click(screen.getByRole('button', { name: '恢复这段正文' }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复整章正文' }));
 
     await waitFor(() => expect(screen.getByText(/未保存的修改/)).toBeTruthy());
     expect(saveDocument).not.toHaveBeenCalled();
     useDocumentsStore.setState({ openDocuments: [] });
   });
 
-  it('reloads blueprint history after restoring a revision and surfaces conflict details', async () => {
+  it('copies only the selected, verified history revision for comparison without applying it', async () => {
+    useBlueprintStore.getState().reset();
+    const open = vi.fn();
     vi.mocked(fetchBlueprintChapters).mockResolvedValue({
-      kind: 'ok',
-      value: { items: [], next_cursor: null, has_more: false },
+      kind: 'ok', value: { items: [], next_cursor: null, has_more: false },
     });
+    const revisions = ['bp_rev_1', 'bp_rev_2'].map(id => ({
+      id, scope_key:'book',content_hash:'hash-' + id, adopted_at:'2026-12-11T09:00:00Z',
+    }));
     vi.mocked(fetchBlueprintHistory).mockResolvedValue({
-      kind: 'ok',
-      value: {
-        project_id: 'alpha',
-        scope_key: 'book',
-        items: [{ id: 'bp_rev_1', adopted_at: '2026-12-11T09:00:00+00:00', reason: '旧版' } as never],
-        next_cursor: null,
-        has_more: false,
-      },
-    });
-    vi.mocked(fetchBlueprintRevision).mockResolvedValue({
-      kind: 'ok',
-      value: { id: 'bp_rev_1', scope_key: 'book', adopted_at: '2026-12-11T09:00:00+00:00', content: { premise: '设定' } } as never,
-    });
+      kind:'ok',value:{project_id:'alpha',scope_key:'book',items:revisions,next_cursor:null,has_more:false},
+    } as never);
+    vi.mocked(fetchBlueprintRevision).mockResolvedValueOnce({
+      kind:'ok',value:{...revisions[0],content:{kind:'book',premise:'最早的想法'}},
+    } as never);
     vi.mocked(fetchBlueprintCurrent).mockResolvedValue({
-      kind: 'ok',
-      value: { content_hash: 'h_now', adopted_revision_id: 'bp_rev_2' } as never,
-    });
-    vi.mocked(restoreBlueprintRevision)
-      .mockResolvedValueOnce({ kind: 'conflict', code: 'stale', message: '服务端已有新版本，请刷新' } as never)
-      .mockResolvedValueOnce({ kind: 'ok', value: {} } as never);
+      kind:'ok',value:{project_id:'alpha',scope:{kind:'book'},content_hash:'now',adopted_revision_id:'latest',
+        target_ref:{scope_key:'book',book_revision_id:'latest'},content:{kind:'book',premise:'当前想法'}},
+    } as never);
 
-    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
-    fireEvent.click(screen.getByTestId('version-tab-blueprint'));
-    await waitFor(() =>
-      expect((screen.getByRole('button', { name: '恢复这一版' }) as HTMLButtonElement).disabled).toBe(false),
-    );
-
-    const callsBeforeSuccess = vi.mocked(fetchBlueprintHistory).mock.calls.length;
-    fireEvent.click(screen.getByRole('button', { name: '恢复这一版' }));
+    render(<VersionWorkspace projectId="alpha" initialTab="blueprint" onOpenBlueprint={open} onClose={vi.fn()} />);
+    await screen.findByText('最早的想法');
+    fireEvent.click(screen.getByRole('button', { name:'从这版另起草稿' }));
     await screen.findByRole('dialog');
     expect(document.activeElement?.textContent).toBe('取消');
-    // Cancelling must not call restoreBlueprintRevision
-    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.click(screen.getByRole('button',{name:'取消'}));
+    expect(open).not.toHaveBeenCalled();
+    expect(useBlueprintStore.getState().copyRequest).toBeNull();
+
+    let finish!: () => void;
+    vi.mocked(fetchBlueprintRevision).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({kind:'ok', value:{...revisions[1],content:{kind:'book',premise:'想留的原句'}}} as never);
+    }));
+    fireEvent.click(within(screen.getByTestId('version-blueprint-revisions')).getAllByRole('option')[1]);
+    expect(screen.queryByText('最早的想法')).toBeNull();
+    expect((screen.getByRole('button',{name:'从这版另起草稿'}) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => finish());
+    fireEvent.click(screen.getByRole('button',{name:'从这版另起草稿'}));
+    fireEvent.click(await screen.findByRole('button',{name:'复制到手稿'}));
+    expect(open).toHaveBeenCalledWith('book');
+    expect(useBlueprintStore.getState().copyRequest).toMatchObject({
+      projectId:'alpha',scopeKey:'book',content:{kind:'book',premise:'想留的原句'},
+      basis:{baseContentHash:'now',baseAdoptedRevisionId:'latest',source:'history'},
+    });
     expect(restoreBlueprintRevision).not.toHaveBeenCalled();
-
-    // First confirmed attempt surfaces conflict
-    fireEvent.click(screen.getByRole('button', { name: '恢复这一版' }));
-    await screen.findByRole('dialog');
-    fireEvent.click(screen.getByRole('button', { name: '确认恢复蓝图' }));
-    await waitFor(() => expect(screen.getByText('服务端已有新版本，请刷新')).toBeTruthy());
-
-    // Second confirmed attempt succeeds and refreshes both history & blueprint store
-    const loadCurrentSpy = vi.spyOn(useBlueprintStore.getState(), 'loadCurrent').mockResolvedValue();
-    fireEvent.click(screen.getByRole('button', { name: '恢复这一版' }));
-    await screen.findByRole('dialog');
-    fireEvent.click(screen.getByRole('button', { name: '确认恢复蓝图' }));
-    await waitFor(() => expect(screen.getByText('已按这一版新增一个采用版本。')).toBeTruthy());
-    expect(vi.mocked(fetchBlueprintHistory).mock.calls.length).toBeGreaterThan(callsBeforeSuccess);
-    expect(loadCurrentSpy).toHaveBeenCalledWith('alpha', 'book');
-    loadCurrentSpy.mockRestore();
+    expect(adoptBlueprintDraft).not.toHaveBeenCalled();
   });
 
   it('requires confirmation before canon rollback, cancels cleanly, and refreshes stores + event on confirm', async () => {
@@ -949,17 +1110,19 @@ describe('canon diff deep changes', () => {
 
     try {
       render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
-      await waitFor(() => expect(screen.getByRole('button', { name: '确认回退正典' })).toBeTruthy());
+      await waitFor(() => expect(screen.getByRole('button', { name: '确认恢复设定' })).toBeTruthy());
 
-      fireEvent.click(screen.getByRole('button', { name: '确认回退正典' }));
+      fireEvent.click(screen.getByRole('button', { name: '确认恢复设定' }));
       await screen.findByRole('dialog');
+      expect(screen.getByRole('dialog').textContent).toContain('章节标题、状态、视角和出场人物');
+      expect(screen.getByRole('dialog').textContent).toContain('正文不会改变');
       expect(document.activeElement?.textContent).toBe('取消');
       fireEvent.click(screen.getByRole('button', { name: '取消' }));
       expect(restoreCommit).not.toHaveBeenCalled();
 
-      fireEvent.click(screen.getByRole('button', { name: '确认回退正典' }));
+      fireEvent.click(screen.getByRole('button', { name: '确认恢复设定' }));
       await screen.findByRole('dialog');
-      fireEvent.click(screen.getByRole('button', { name: '确认回退' }));
+      fireEvent.click(screen.getByRole('button', { name: '确认恢复' }));
       await waitFor(() => expect(restoreCommit).toHaveBeenCalledWith('alpha', commit.id));
       await waitFor(() => expect(storyLoadSpy).toHaveBeenCalledWith('alpha'));
       expect(bpLoadChaptersSpy).toHaveBeenCalledWith('alpha', null);
@@ -1031,19 +1194,19 @@ describe('canon diff deep changes', () => {
       render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
       fireEvent.click(screen.getByTestId('version-tab-prose'));
       await waitFor(() =>
-        expect((screen.getByRole('button', { name: '恢复这段正文' }) as HTMLButtonElement).disabled).toBe(false),
+        expect((screen.getByRole('button', { name: '恢复整章正文' }) as HTMLButtonElement).disabled).toBe(false),
       );
 
-      fireEvent.click(screen.getByRole('button', { name: '恢复这段正文' }));
+      fireEvent.click(screen.getByRole('button', { name: '恢复整章正文' }));
       await screen.findByRole('dialog');
       expect(document.activeElement?.textContent).toBe('取消');
       fireEvent.click(screen.getByRole('button', { name: '取消' }));
       expect(saveDocument).not.toHaveBeenCalled();
 
-      fireEvent.click(screen.getByRole('button', { name: '恢复这段正文' }));
+      fireEvent.click(screen.getByRole('button', { name: '恢复整章正文' }));
       await screen.findByRole('dialog');
       fireEvent.click(screen.getByRole('button', { name: '确认恢复正文' }));
-      await waitFor(() => expect(screen.getByText('已写回这一版正文，并产生一条新修订。')).toBeTruthy());
+      await waitFor(() => expect(screen.getByText('已恢复这一版正文，并新增一条修订记录。')).toBeTruthy());
 
       const reloaded = useDocumentsStore.getState().openDocuments.find((row) => row.documentId === 'doc_1');
       expect(reloaded?.content).toBe('旧版正文');
@@ -1089,10 +1252,10 @@ describe('canon diff deep changes', () => {
   it('exposes material inventory workflows inside ProposalsTab', async () => {
     render(<VersionWorkspace projectId="alpha" initialTab="proposals" onClose={() => {}} />);
 
-    const workflowToggle = await screen.findByRole('button', { name: '资料盘点工作流' });
+    const workflowToggle = await screen.findByRole('button', { name: '核对资料' });
     fireEvent.click(workflowToggle);
 
-    expect(await screen.findByRole('region', { name: '资料维护工作流' })).toBeTruthy();
+    expect(await screen.findByRole('region', { name: '资料核对与同步' })).toBeTruthy();
   });
 
   it('filters displayed canon commits when searching commit messages (W2C-T4)', async () => {
@@ -1113,7 +1276,7 @@ describe('canon diff deep changes', () => {
     await screen.findAllByText('玉佩线进度同步至第十章');
     expect(screen.getAllByTestId('version-commit-row')).toHaveLength(2);
 
-    fireEvent.change(screen.getByLabelText('搜索提交消息'), { target: { value: '北海' } });
+    fireEvent.change(screen.getByLabelText('搜索修改说明'), { target: { value: '北海' } });
     expect(screen.getAllByTestId('version-commit-row')).toHaveLength(1);
     expect(screen.getByTestId('version-commit-row').textContent).toContain('北海风波定稿');
   });
@@ -1206,7 +1369,7 @@ describe('canon diff deep changes', () => {
       value: {
         project_id: 'alpha',
         scope_key: 'book',
-        items: [{ id: 'bp_rev_1', created_at: '2026-12-20T00:00:00Z', adopted_at: '2026-12-20T00:00:00Z', source: { kind: 'manual' } }],
+        items: [{ id: 'bp_rev_1', scope_key:'book', content_hash:'rev_hash', created_at: '2026-12-20T00:00:00Z', adopted_at: '2026-12-20T00:00:00Z', source: { kind: 'manual' } }],
         next_cursor: null,
         has_more: false,
       } as never,
@@ -1214,7 +1377,7 @@ describe('canon diff deep changes', () => {
     vi.mocked(fetchBlueprintRevision).mockResolvedValue({
       kind: 'ok',
       value: {
-        id: 'bp_rev_1',
+        id: 'bp_rev_1', scope_key:'book', content_hash:'rev_hash',
         created_at: '2026-12-20T00:00:00Z',
         adopted_at: '2026-12-20T00:00:00Z',
         content: {

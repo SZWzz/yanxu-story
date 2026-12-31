@@ -18,6 +18,7 @@ P01 宿主审计点名的两个「挡 P08」缺陷，这里都先立 RED 再修�
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -41,7 +42,7 @@ from backend.agent_tools import (
 )
 from backend.story_state import StoryStateStore
 
-STORE_SOURCE = Path(store_module.__file__).read_text(encoding="utf-8")
+STORE_SOURCE = "\n".join(inspect.getsource(base) for base in AgentStore.__mro__ if base is not object)
 # Step 4 (DEV-20261002-016) moved the DDL/migration code out of ``agent_store.py``,
 # so the partial-index literal now lives in the schema owner module.
 SCHEMA_SOURCE = Path(schema_module.__file__).read_text(encoding="utf-8")
@@ -132,12 +133,9 @@ def test_the_python_active_set_matches_the_partial_index():
 
 def test_the_transition_table_is_consulted_not_decoration():
     """死表比没表更糟：它读起来像权威。要么参与判定，要么删掉。"""
-    mentions = [line for line in STORE_SOURCE.splitlines() if "assert_attempt_transition(" in line]
-    call_sites = [line for line in mentions if not line.strip().startswith("def ")]
-    # 三个写路径都要查：交接 resolved、落笔 succeeded、取消。这条是**计数**守卫，
-    # 只能挡「摘掉一处调用」（S5 可杀），挡不住「把三处都换成别的写法」——
-    # 真正让表参与判定的是下面 `test_the_table_decides_whether_a_run_may_finalize`。
-    assert len(call_sites) >= 3, f"写路径没全查表：{[line.strip() for line in call_sites]}"
+    # 三条写路径分属不同的 mixin，逐个检查实际被调用的方法，避免一处分支重复调用掩盖另一处漏查。
+    for writer in (AgentStore._create_resume_attempt_connection, AgentStore.finalize_success, AgentStore.cancel_attempt):
+        assert "assert_attempt_transition(" in inspect.getsource(writer), writer.__qualname__
 
     store_module.assert_attempt_transition("running", "waiting_user")
     store_module.assert_attempt_transition("waiting_user", "resolved")

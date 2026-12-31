@@ -43,9 +43,9 @@ describe('approval preview text', () => {
 
     expect(text).toContain('分类：story-review');
     expect(text).toContain('什么时候使用：核对时间线');
-    expect(text).toContain('允许工具声明：read_chapter、write_file');
-    expect(text).toContain('依赖工具声明：read_chapter');
-    expect(text).toContain('高风险工具声明：write_file');
+    expect(text).toContain('技能列出的可用工具：读取章节正文（read_chapter）、写入文件（write_file）');
+    expect(text).toContain('技能需要的工具：读取章节正文（read_chapter）');
+    expect(text).toContain('技能列出的高风险工具：写入文件（write_file）');
   });
 
   it('renders an explicit install skill title instead of a generic action label', () => {
@@ -68,7 +68,7 @@ describe('approval preview text', () => {
       />,
     );
 
-    expect(screen.getByRole('heading', { name: '允许 Agent 安装 Agent 技能「demo-skill」吗？' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '允许 AI 助手安装技能包「demo-skill」吗？' })).toBeTruthy();
   });
 
   it('ticks expiration countdown every second and disables approve/reject once expired', () => {
@@ -107,7 +107,7 @@ describe('approval preview text', () => {
     act(() => {
       vi.advanceTimersByTime(1_000);
     });
-    expect(screen.getByText('此审批已过期')).toBeTruthy();
+    expect(screen.getByText('确认请求已过期')).toBeTruthy();
     expect((screen.getByRole('button', { name: '批准' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: '拒绝' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '批准' }));

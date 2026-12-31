@@ -1,19 +1,19 @@
-import { useCallback, useEffect, useState } from 'react';
+import { authorErrorDetail } from '../../lib/authorLabels';
+import { useEffect, useState } from 'react';
 import { BookStack, Page } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
-import { newOperationId } from '../../lib/operationId';
 import { localDateTime } from '../../lib/time';
 import {
   fetchBlueprintChapters,
   fetchBlueprintCurrent,
   fetchBlueprintHistory,
   fetchBlueprintRevision,
-  restoreBlueprintRevision,
 } from '../blueprint/services';
 import { useBlueprintStore } from '../blueprint/state';
 import type {
   BlueprintChapterSummary,
+  BlueprintCurrent,
   BlueprintContent,
   BlueprintRevisionDetail,
   BlueprintRevisionSummary,
@@ -22,19 +22,25 @@ import { BlueprintProposalDiff } from './BlueprintProposalDiff';
 import { ConfirmRestoreDialog } from './ConfirmRestoreDialog';
 import { fieldLabel } from './diffLabels';
 import { formatStructuredValue } from './VersionDiffView';
-import { SPLIT_LAYOUT, SPLIT_LIST, blueprintWriteErrorText } from './versionShared';
+import { SPLIT_LAYOUT, SPLIT_LIST } from './versionShared';
 
-export function BlueprintTab({ projectId }: { projectId: string }) {
+export function BlueprintTab({ projectId, onOpenBlueprint }: {
+  projectId: string;
+  onOpenBlueprint?: (scopeKey: string) => void;
+}) {
   const [scopes, setScopes] = useState<BlueprintChapterSummary[]>([]);
-  const [selectedScope, setSelectedScope] = useState<string>('book');
+  const [selectedScope, setSelectedScope] = useState(() => {
+    const workspace = useBlueprintStore.getState();
+    return workspace.projectId === projectId ? workspace.scopeKey : 'book';
+  });
   const [revisions, setRevisions] = useState<BlueprintRevisionSummary[]>([]);
   const [selectedRevision, setSelectedRevision] = useState<string | null>(null);
-  const [preview, setPreview] = useState<BlueprintRevisionDetail | null>(null);
-  const [currentContent, setCurrentContent] = useState<BlueprintContent | null>(null);
+  const [loaded, setPreview] = useState<BlueprintRevisionDetail | null>(null);
+  const [current, setCurrent] = useState<BlueprintCurrent | null>(null);
+  const currentContent = current?.content;
+  const preview = loaded?.id === selectedRevision && loaded.scope_key === selectedScope ? loaded : null;
   const [previewMode, setPreviewMode] = useState<'diff' | 'summary'>('diff');
   const [detail, setDetail] = useState('');
-  const [notice, setNotice] = useState<string | null>(null);
-  const [restoring, setRestoring] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
 
   useEffect(() => {
@@ -51,7 +57,7 @@ export function BlueprintTab({ projectId }: { projectId: string }) {
             result.kind === 'refused'
               ? result.message
               : result.kind === 'failed'
-                ? result.detail
+                ? authorErrorDetail(result.detail)
                 : '蓝图范围读取失败',
           );
           return;
@@ -68,42 +74,38 @@ export function BlueprintTab({ projectId }: { projectId: string }) {
     };
   }, [projectId]);
 
-  const loadHistory = useCallback(async () => {
-    const result = await fetchBlueprintHistory(projectId, selectedScope, { limit: 50 });
-    if (result.kind !== 'ok') {
-      setDetail(
-        result.kind === 'refused'
-          ? result.message
-          : result.kind === 'failed'
-            ? result.detail
-            : '蓝图版本读取失败',
-      );
-      return;
-    }
-    setRevisions(result.value.items);
-    if (result.value.items.length > 0) setSelectedRevision(result.value.items[0].id);
-  }, [projectId, selectedScope]);
-
   useEffect(() => {
     let live = true;
     setRevisions([]);
     setSelectedRevision(null);
     setPreview(null);
-    setCurrentContent(null);
+    setCurrent(null);
+    setDetail('');
+    setConfirmOpen(false);
     void Promise.all([
       fetchBlueprintHistory(projectId, selectedScope, { limit: 50 }),
       fetchBlueprintCurrent(projectId, selectedScope),
     ]).then(([historyResult, currentResult]) => {
       if (!live) return;
-      if (currentResult.kind === 'ok') setCurrentContent(currentResult.value.content);
+      if (currentResult.kind === 'ok' && currentResult.value.project_id === projectId
+        && currentResult.value.target_ref?.scope_key === selectedScope && currentResult.value.content_hash) {
+        setCurrent(currentResult.value);
+      } else {
+        setDetail('无法核对当前蓝图。可以阅读历史内容，暂不能复制。');
+      }
       if (historyResult.kind !== 'ok') {
         setDetail(
           historyResult.kind === 'refused'
             ? historyResult.message
             : historyResult.kind === 'failed'
-              ? historyResult.detail
+              ? authorErrorDetail(historyResult.detail)
               : '蓝图版本读取失败',
         );
+        return;
+      }
+      if (historyResult.value.project_id !== projectId || historyResult.value.scope_key !== selectedScope
+        || historyResult.value.items.some(item => item.scope_key !== selectedScope)) {
+        setDetail('无法核对蓝图历史，请重新打开。');
         return;
       }
       setRevisions(historyResult.value.items);
@@ -115,52 +117,43 @@ export function BlueprintTab({ projectId }: { projectId: string }) {
   }, [projectId, selectedScope]);
 
   useEffect(() => {
-    if (!selectedRevision) return;
+    setPreview(null);
+    setConfirmOpen(false);
+    const selected = revisions.find(item => item.id === selectedRevision && selectedScope === item.scope_key);
+    if (!selected || !selectedRevision) return;
     let live = true;
     void fetchBlueprintRevision(projectId, selectedRevision).then((result) => {
       if (!live) return;
       if (result.kind !== 'ok') {
-        setDetail(result.kind === 'failed' ? result.detail : '这一版读不出来');
+        setDetail(result.kind === 'failed' ? authorErrorDetail(result.detail) : '这一版读不出来');
         return;
       }
-      setPreview(result.value);
+      const value = result.value;
+      if (value.id !== selectedRevision || value.scope_key !== selectedScope || !value.content_hash
+        || value.content_hash !== selected.content_hash || ('project_id' in value && value.project_id !== projectId)
+        || value.content?.kind !== (selectedScope === 'book' ? 'book' : 'chapter')) {
+        setDetail('这一版与选中的记录不一致，请重新读取。');
+        return;
+      }
+      setPreview(value);
     });
     return () => {
       live = false;
     };
-  }, [projectId, selectedRevision]);
+  }, [projectId, selectedRevision, selectedScope, revisions]);
 
-  const restore = useCallback(async () => {
-    if (!preview) return;
-    setRestoring(true);
-    setNotice(null);
-    const current = await fetchBlueprintCurrent(projectId, selectedScope);
-    if (current.kind !== 'ok') {
-      setRestoring(false);
-      setConfirmOpen(false);
-      setNotice(current.kind === 'failed' ? current.detail : '读不到当前蓝图');
-      return;
-    }
-    const result = await restoreBlueprintRevision(projectId, {
-      revision_id: preview.id,
-      expected_current_hash: current.value.content_hash,
-      expected_adopted_revision_id: current.value.adopted_revision_id,
-      operation_id: newOperationId(),
-    });
-    setRestoring(false);
+  function copyRevision() {
     setConfirmOpen(false);
-    if (result.kind !== 'ok') {
-      setNotice(blueprintWriteErrorText(result, '恢复没有完成'));
-      return;
-    }
-    setNotice('已按这一版新增一个采用版本。');
-    await loadHistory();
-    const bpState = useBlueprintStore.getState();
-    void bpState.loadCurrent(projectId, selectedScope);
-    if (bpState.projectId === projectId) {
-      void bpState.loadChapters(projectId, null);
-    }
-  }, [preview, projectId, selectedScope, loadHistory]);
+    if (!preview || !current || !onOpenBlueprint || current.content.kind !== preview.content.kind
+      || current.target_ref.scope_key !== selectedScope) return;
+    // Bind the copy to the version displayed here. The editor first checks
+    // recovery and will require another comparison if the baseline has moved.
+    useBlueprintStore.getState().requestCopyToEdit(projectId, selectedScope, preview.content, {
+      baseContentHash: current.content_hash, baseAdoptedRevisionId: current.adopted_revision_id,
+      baseBookRevisionId: current.target_ref.book_revision_id, source: 'history',
+    });
+    onOpenBlueprint(selectedScope);
+  }
 
   const scopeLabel = (scopeKey: string) => {
     if (scopeKey === 'book') return '全书蓝图';
@@ -211,11 +204,6 @@ export function BlueprintTab({ projectId }: { projectId: string }) {
         </div>
       </div>
       <div className="min-h-0 min-w-0 overflow-auto px-5 py-4">
-        {notice ? (
-          <p role="status" className="mb-3 text-ui text-ink-2">
-            {notice}
-          </p>
-        ) : null}
         <h2 className="text-body font-semibold text-ink">{scopeLabel(selectedScope)}</h2>
         <div role="listbox" aria-label="蓝图历史版本" className="mt-3 flex flex-col gap-1" data-testid="version-blueprint-revisions">
           {revisions.map((row) => {
@@ -282,30 +270,28 @@ export function BlueprintTab({ projectId }: { projectId: string }) {
           <Button
             size="sm"
             variant="secondary"
-            disabled={restoring || !preview}
+            disabled={!onOpenBlueprint || !preview || !current || current.content.kind !== preview.content.kind}
             onClick={() => setConfirmOpen(true)}
           >
-            {restoring ? '正在恢复…' : '恢复这一版'}
+            从这版另起草稿
           </Button>
           <span className="text-meta text-ink-3">
-            按这一版内容新增一个采用版本；当前这一版不会丢。
+            先把旧版复制到本机手稿。当前蓝图和正文保持不变。
           </span>
         </div>
         <ConfirmRestoreDialog
           open={confirmOpen}
-          title="确认恢复蓝图版本"
+          title="从这版另起草稿？"
           targetLabel={
             preview
               ? `${scopeLabel(selectedScope)} · ${localDateTime(preview.adopted_at || preview.created_at)}（${preview.id.slice(-8)}）`
               : scopeLabel(selectedScope)
           }
-          impact="将基于所选历史版本内容新增一个当前采用版本，覆盖当前蓝图工作面显示的已采用内容；旧采用版本仍保留在历史中。"
-          confirmLabel="确认恢复蓝图"
-          busy={restoring}
+          impact="保存并采用前，当前蓝图和正文不会改变。已有未保存的手稿会优先保留。"
+          confirmLabel="复制到手稿"
+          busy={false}
           onCancel={() => setConfirmOpen(false)}
-          onConfirm={() => {
-            void restore();
-          }}
+          onConfirm={copyRevision}
         />
       </div>
     </div>

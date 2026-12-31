@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { notifyChapterWorkflow } from './chapterWorkflowChanges';
 
 /**
  * 章节读取失效 epoch（B01，Plan F03 归并项）。
@@ -49,14 +50,20 @@ export const useChapterReadVersions = create<ChapterReadVersionsState>()((set, g
   epochs: {},
   paths: {},
 
-  invalidate: (identity) =>
+  invalidate: (identity) => {
     set((state) => ({
       epochs: { ...state.epochs, [chapterKey(identity)]: (state.epochs[chapterKey(identity)] ?? 0) + 1 },
-    })),
+    }));
+    notifyChapterWorkflow(identity.projectId, 'prose', identity.chapterId);
+  },
 
   registerChapterPaths: (projectId, entries) => {
     if (!entries.length) return;
     const paths = { ...get().paths };
+    const incoming = new Set(entries.filter(row => row.chapterId && row.path).map(row => row.chapterId));
+    for (const [key, id] of Object.entries(paths)) {
+      if (key.startsWith(projectId + '\u0000') && incoming.has(id)) delete paths[key];
+    }
     for (const entry of entries) {
       if (entry.chapterId && entry.path) paths[pathKey(projectId, entry.path)] = entry.chapterId;
     }

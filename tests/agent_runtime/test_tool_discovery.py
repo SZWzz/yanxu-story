@@ -303,11 +303,12 @@ def test_repeated_refusal_is_terminal_after_the_second_identical_rejection():
     }
 
 
-def test_context_discovery_tracks_the_requested_reader_and_only_compares_in_compare_profile():
-    current = set(_deployment("chapter_read",))
+def test_discovery_includes_both_readers_by_default_and_preserves_legacy_slot_filters():
+    current = set(_deployment("chapter_read", context_reader_slot="current"))
     preview = set(_deployment("chapter_read", context_reader_slot="preview"))
     comparison = set(_deployment("context_compare", context_reader_slot="compare"))
 
+    assert comparison == set(_deployment("chapter_read"))
     assert "story.context.preview" not in current
     assert "story.context.preview" in preview
     assert {"story.context", "story.context.preview"} <= comparison

@@ -5,8 +5,12 @@ import type { Page } from '@playwright/test';
  * 触发按钮和输入框（strict mode），且输入框在收起时不可见。这个 helper 是唯一入口，
  * 保持旧断言（搜索框填值、服务端过滤）不变，只修定位/展开协议。
  */
+function conversationSearch(page: Page) {
+  return page.getByRole('searchbox', { name: '搜索对话', exact: true });
+}
+
 export async function openSidebarSearch(page: Page): Promise<void> {
-  if (await page.getByRole('searchbox').isVisible().catch(() => false)) return;
+  if (await conversationSearch(page).isVisible()) return;
   const expand = page.getByRole('button', { name: '展开对话列表' });
   if ((await expand.count()) > 0 && (await expand.first().isVisible())) {
     await expand.first().click();
@@ -19,5 +23,5 @@ export async function openSidebarSearch(page: Page): Promise<void> {
 
 export async function fillSidebarSearch(page: Page, text: string): Promise<void> {
   await openSidebarSearch(page);
-  await page.getByRole('searchbox').fill(text);
+  await conversationSearch(page).fill(text);
 }

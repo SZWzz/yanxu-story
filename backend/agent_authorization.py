@@ -92,6 +92,10 @@ def authorization_mode_guidance(definitions: Iterable[object], mode: str | None)
         "- A skill or capability-discovery result is guidance/declaration only: it does not grant execution permission. "
         "Only tools in the current batch may be called; the server rechecks every call. Do not add a second review after a completed action."
     )
+    lines.append(
+        "- If an operation is unavailable or denied, continue independent work within the author's permissions "
+        "and report what did not run. Ask for missing input when needed. Never bypass a denial or assume success."
+    )
     return "\n".join(lines)
 
 

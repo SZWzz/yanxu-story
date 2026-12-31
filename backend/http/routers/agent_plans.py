@@ -20,8 +20,10 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
+from pydantic import ValidationError
 
 from ..dependencies import require_auth  # noqa: F401  (挂在 api_router 时由上层注入)
+from ...agent_contracts import AgentPlanStepInteractionRequest
 from ...agent_control_store import AgentControlStore, ControlStoreDisabled
 from ...agent_budget_projection import plan_acceptances, plan_budget_summary
 from ...agent_plan_projection import plan_steps_projection
@@ -568,14 +570,18 @@ async def resolve_plan_step_interaction(
 
     resolved = _project_id(project_id)
     try:
+        request = AgentPlanStepInteractionRequest.model_validate(data)
+    except ValidationError as exc:
+        raise _error(ValueError("请提供明确的审批决定和对应的工具调用。")) from exc
+    try:
         result = await get_story_agent_service().resolve_plan_step_interaction(
             resolved,
             plan_id,
             step_id,
-            approved=bool(data.get("approved")),
-            interaction_id=str(data.get("interaction_id") or "") or None,
-            tool_call_id=str(data.get("tool_call_id") or "") or None,
-            reason=str(data.get("reason") or ""),
+            approved=request.approved,
+            interaction_id=request.interaction_id or None,
+            tool_call_id=request.tool_call_id or None,
+            reason=request.reason,
         )
     except Exception as exc:  # noqa: BLE001
         raise _error(exc) from exc

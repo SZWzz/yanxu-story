@@ -7,11 +7,14 @@ existing author approval, project-scope, and operation-journal checks.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, replace
-from typing import Iterable, Mapping, Sequence
+from typing import Iterable, Sequence
 
-from .agent_tool_contracts import ToolDefinition
+from .agent_blueprint_intent import direct_blueprint_request, without_blueprint_material
+from .agent_limits import MAX_AGENT_PROMPT_CHARS
+from .agent_tool_contracts import EXTERNAL_PREFETCH_LIMIT, ToolDefinition
 
 __all__ = [
     "ROUTING_CAPABILITIES",
@@ -26,6 +29,7 @@ __all__ = [
     "build_tool_capability_index",
     "capability_catalog_text",
     "discoverable_capability_ids",
+    "discoverable_capability_members",
     "route_agent_tools",
     "validate_routing_catalog",
 ]
@@ -33,6 +37,7 @@ __all__ = [
 ALWAYS_ON_TOOL_NAMES = (
     "ask_user_question",
     "request_tool_capabilities",
+    "tool_search",
     "web_search",
     "web_fetch",
     "calculate",
@@ -60,6 +65,12 @@ class ToolCapability:
     forbidden_substitutes: tuple[str, ...] = ()
     available: bool | None = None
     absence_reason: str = ""
+
+    def visible_members(self, registered: set[str], visible: set[str]) -> tuple[str, ...]:
+        """A deployment must register the group. A session can restrict its members."""
+        if not registered.issuperset(self.tool_names):
+            return ()
+        return tuple(name for name in self.tool_names if name in visible)
 
 
 @dataclass(frozen=True)
@@ -99,6 +110,7 @@ class RoutingRuleEvidence:
     operation: str
     evidence_level: str
     rejected_reason: str = ""
+    source: str = "deterministic_rule"
 
 
 @dataclass(frozen=True)
@@ -145,6 +157,7 @@ class RoutingRuleAnalysis:
     """One normalized, reusable rule pass for scheduling and route assembly."""
 
     text: str
+    prompt_digest: bytes
     context_reader_slot: str
     profile_ids: tuple[str, ...]
     matched_rules: tuple[_RoutingRule, ...]
@@ -155,83 +168,49 @@ class RoutingRuleAnalysis:
     # execution gateway as server-owned facts so an already-discovered tool
     # still cannot cross them; they are never an approval by themselves.
     author_constraints: tuple[str, ...] = ()
+    workflow_hint: str = ""
 
+    @property
+    def phase(self) -> str:
+        return _routing_phase(self.profile_ids)
+
+    def semantic_dispatch_reason(self, priority: str) -> str:
+        """Use the same dispatch policy for local and remote classifiers."""
+        if priority in {"off", "rules_only"}:
+            return "strategy_disabled"
+        if priority == "decision_first":
+            return "decision_first"
+        if self.workflow_hint:
+            return "rules_covered"
+        if not self.profile_ids:
+            return "no_rule_match"
+        explicit = {
+            row.profile_id for row in self.rule_match_evidence
+            if row.evidence_level == "explicit" and not row.rejected_reason
+        }
+        if any(
+            row.evidence_level == "weak" and not row.rejected_reason and row.profile_id not in explicit
+            for row in self.rule_match_evidence
+        ):
+            return "weak_rule_match"
+        return "uncovered_action" if self.has_uncovered_action else "rules_covered"
+
+
+_BLUEPRINT_FOR_REVIEW = r"(?:作为|暂存为|保存为)(?:全书|章节)蓝图提案(?:暂存)?供我审阅"
 
 _ROUTING_RULES: tuple[_RoutingRule, ...] = (
     _RoutingRule("project.orientation.v1", "project_orientation",
                  ("项目概览", "项目情况", "当前项目", "故事进展", "当前上下文", "先看一下项目")),
-    _RoutingRule("chapter.read.v1", "chapter_read",
-                 ("读取章节", "看一下第", "比较这一章", "对照", "章节正文"),
-                 patterns=(r"(?:读|读取|看|查看|看一下)\s*第\s*(?:[0-9]+|[一二三四五六七八九十百]+)\s*章",)),
-    _RoutingRule("chapter.generate.v1", "chapter_generate",
-                 ("续写", "扩写", "扩成一个章节", "起草", "写一段", "生成正文", "补写正文", "改写成",
-                  "润色这一章", "润色本章", "润色正文"),
-                 patterns=(r"润色\s*第\s*(?:[0-9]+|[一二三四五六七八九十百]+)\s*章",)),
-    _RoutingRule("chapter.apply.v1", "chapter_apply",
-                 ("写入", "写进正文", "写回章节", "替换正文", "更新到正文", "按这个修改直接更新", "应用到正文", "保存到正文"),
-                 patterns=(r"更新\s*第\s*(?:[0-9]+|[一二三四五六七八九十百]+)\s*章",)),
     _RoutingRule("context.compare.v1", "context_compare",
                  ("比较当前与预览上下文", "对比当前和预览上下文", "比较当前上下文与预览", "对比两个上下文")),
     _RoutingRule("story.direction.v1", "story_direction",
                  ("后续方向", "故事走向", "怎么发展", "接下来该怎么做", "下一步怎么走")),
-    _RoutingRule("materials.read.v1", "materials_read",
-                 ("人物资料", "人物档案", "世界档案", "世界设定", "角色设定", "人物关系", "是什么身份", "是什么关系", "关系是什么", "故事线", "查一下设定", "正典资料",
-                  "扩展属性", "扩展字段", "自定义属性", "资料字段值", "查询自定义字段", "读取扩展字段",
-                  "全局时间", "故事时间设定", "故事历法", "时间约定", "故事位置", "时间线", "时点状态", "当时的修为", "某个时点",
-                  "资源账本", "道具账本", "道具清单", "资源清单", "随身物品",
-                  "查询故事引擎状态", "核验故事证据", "追溯故事证据", "分析资料影响", "分析变更影响")),
-    _RoutingRule("materials.propose.v1", "materials_propose",
-                 ("提出资料变更", "提出人物资料提案", "提出世界设定候选", "形成地点设定候选",
-                  "暂存人物档案", "整理成可审阅的资料候选", "先做一份待审提案",
-                  "驳回后重新提出故事线", "驳回后重提故事线", "重新提出故事线提案", "重提故事线提案",
-                  "暂存故事变更集", "整理成一份故事变更候选", "形成聚合资料候选")),
-    _RoutingRule("materials.write.v1", "materials_write",
-                 ("新增人物", "新增人物档案", "新建人物", "新建人物档案", "创建人物并设定",
-                  "设定全局时间", "更新故事时间约定", "登记故事位置", "新建故事位置", "新增故事位置", "建立位置先后", "登记时间先后", "记录在该时点生效", "记录修为变化", "记录状态变化",
-                  "建立关系", "挂关系", "把关系挂上", "新增设定", "把设定记下来", "人物设定记下来", "创建人物资料",
-                  "新建关系类型", "创建关系类型", "新增关系类型", "定义关系类型", "自定义关系类型",
-                  "新建扩展属性", "创建扩展属性", "定义扩展属性", "新增扩展字段", "创建资料字段", "新建自定义属性",
-                  "创建自定义字段", "增加一个字段", "给人物增加属性", "为人物添加属性", "新建资料属性",
-                  "更新扩展属性", "修改扩展属性", "写入扩展属性", "补充扩展属性", "记录扩展字段",
-                  "更新自定义字段值", "修改自定义字段值", "写入自定义属性值",
-                  "新建世界档案", "创建世界档案", "新增地点档案", "新建地点档案",
-                  "更新人物档案", "修改人物档案", "补充人物档案", "完善人物设定", "补充人物设定",
-                  *(f"{verb}{particle}{target}"
-                    for verb in ("完善", "补充")
-                    for particle in ("下", "一下")
-                    for target in ("人物设定", "人物的设定")),
-                  "改一下人物的设定", "修改人物的设定", "补充人物的设定", "更新人物的设定", "写入人物的设定",
-                  "更新人物资料", "修改人物资料", "补充人物资料", "写入人物档案", "把人物档案写进去",
-                  "记录人物性格与目标", "补充这个人物的性格和目标",
-                  "更新世界档案", "修改世界档案", "补充世界档案", "完善世界档案", "完善世界设定", "补充世界设定",
-                  "把世界档案写进去", "写入世界档案", "更新世界观", "补充世界观设定",
-                  "更新地点档案", "补充地点设定", "更新故事资料", "修改故事资料", "补充故事资料",
-                  "把人物设定写进资料", "把世界设定写进资料", "为人物补充经历",
-                  "完善本书的世界设定", "完善世界设定以及地点设定", "直接进库", "直接入库",
-                  "写入正典资料", "把设定写入正典", "提交到正典"),
-                 patterns=(
-                     r"(?:新增|新建|创建)[^，,。；;！？!?\n]{1,12}的(?:童年经历|经历|背景|设定|性格|档案|资料|关系)",
-                     r"(?:新增|新建|创建)[^，,。；;！？!?\n]{1,16}(?:的)?关系",
-                 )),
-    _RoutingRule("materials.apply.v1", "materials_apply",
-                 ("全部采用", "全部采纳", "全部进库", "全部入库", "采用刚才的提案", "采纳刚才的提案",
-                  "采用这些资料", "采纳这些资料", "采用这些提案", "采纳这些提案", "确认采用", "确认采纳",
-                  "批准这些提案", "批准刚才的提案", "通过这些提案", "通过刚才的提案",
-                  "采用上面的提案", "采纳上面的提案", "采用吧", "采纳吧", "进库吧", "入库吧",
-                  "应用当前提案", "应用这份提案", "批准并入库", "按批准结果进库")),
-    _RoutingRule("materials.reject.v1", "materials_reject",
-                 ("驳回故事线提案", "驳回两条故事线提案", "驳回这条故事线", "驳回这两条故事线",
-                  "驳回这几条故事线", "驳回几个故事线", "驳回几条故事线", "驳回这些故事线",
-                  "把这些故事线驳回", "拒绝故事线提案", "拒绝这条故事线", "拒绝这两条故事线",
-                  "拒绝这些故事线", "丢弃故事线提案", "丢弃几个故事线", "丢弃几条故事线",
-                  "丢弃这几条故事线", "丢弃这些故事线", "驳回这些待审提案", "驳回这几项提案",
-                  "拒绝这些提案", "丢弃这些提案", "清理待审故事线", "驳回吧", "拒绝吧", "丢弃吧")),
     _RoutingRule("semantics.v1", "semantics",
                  ("人物引用", "实体引用", "语义分析", "语义问题", "所有称呼", "别名引用", "称呼与别名问题")),
     _RoutingRule("semantics.apply.v1", "semantics_apply",
                  ("替换章节中的旧称呼", "旧称呼替换成", "改正人物引用", "把旧称呼改成", "应用语义重构")),
     _RoutingRule("review.v1", "review",
-                 ("连续性问题", "做一次审阅", "审阅一下", "审阅报告", "做一次审计", "全书审计", "进行审计", "检查全书", "审阅我选定的这份修稿候选")),
+                 ("连续性问题", "做一次审阅", "审阅一下", "审阅报告", "做一次审计", "全书审计", "进行审计", "检查全书", "审阅我选定的这份修稿候选", "盲读", "盲读审稿", "盲读检查", "接缝审稿", "接缝检查", "章界接缝")),
     _RoutingRule("history.v1", "history",
                  ("提交记录", "最近的创作提交", "story commit", "版本差异", "比较这两个版本", "提交差异", "创作历史")),
     _RoutingRule("diagnostics.v1", "diagnostics",
@@ -247,11 +226,19 @@ _ROUTING_RULES: tuple[_RoutingRule, ...] = (
                  ("生成一个城市设定", "生成宗门设定", "生成设定候选", "设定工作流补全")),
     _RoutingRule("delivery.v1", "delivery",
                  ("交付", "导出预检", "预检导出", "准备导出")),
+    _RoutingRule("plot.read.v1", "plot_read",
+                 ("查看剧情图", "读取剧情图", "检查剧情图", "看看剧情图", "剧情图改动", "查看剧情走向图")),
+    _RoutingRule("plot.propose.v1", "plot_propose",
+                 ("生成剧情图", "编排剧情", "生成剧情走向图", "重推局部剧情", "重新推演局部剧情", "修改剧情图")),
     _RoutingRule("blueprint.read.v1", "blueprint",
-                 ("看看蓝图", "本章蓝图", "这一章的蓝图", "查看蓝图", "读取蓝图", "蓝图是什么", "章节蓝图", "全书蓝图"),
+                 ("看看蓝图", "本章蓝图", "这一章的蓝图", "查看蓝图", "读取蓝图", "参考当前蓝图", "蓝图是什么", "章节蓝图", "全书蓝图"),
                  patterns=(r"(?:读取|查看|看看)\s*第\s*(?:[0-9]+|[一二三四五六七八九十百]+)\s*章(?:的)?蓝图",)),
     _RoutingRule("blueprint.propose.v1", "blueprint_propose",
-                 ("规划本章", "提出章节目标", "提出章节蓝图候选", "章节蓝图调整提案", "蓝图调整提案", "提出一个目标", "新的目标与冲突候选", "可审阅的调整提案", "建立章节蓝图", "新建蓝图", "拟定一份完整的全书蓝图提案", "拟定一份完整的章节蓝图提案")),
+                 ("规划本章", "提出章节目标", "提出章节蓝图候选", "章节蓝图调整提案", "蓝图调整提案", "提出一个目标", "新的目标与冲突候选", "可审阅的调整提案", "建立章节蓝图", "新建蓝图", "拟定一份完整的全书蓝图提案", "拟定一份完整的章节蓝图提案", "章节结算", "正文结算", "补结算", "结算章节", "核对正典", "同步正典", "正典同步"),
+                 patterns=(
+                     _BLUEPRINT_FOR_REVIEW,
+                     r"(?:帮我|请)?(?:把|为|对)?[^，,。；;！？!?\n]{0,16}(?:结算|核对正典|正典同步)",
+                 )),
     _RoutingRule("style.read.v1", "style_analysis",
                  ("检查文风", "检查 ai 腔", "检查ai腔", "文风检查", "文风检测", "文风节奏", "分析文风", "分析样本", "编译文风", "查看文风", "句长", "对话占比"),
                  patterns=(
@@ -338,17 +325,6 @@ _PAST_REPORTED_ACTION = re.compile(
     r"讨论过|问过|看过|查过|读过|审阅过|回顾过)"
 )
 _APPLY_EFFECTS = frozenset({"canon_write", "document_write", "workspace_write", "external_process", "workspace_mutation"})
-_STORY_APPLY_CUES = (
-    "写进正文", "替换正文", "更新到正文", "应用到正文", "保存到正文"
-)
-_MATERIALS_APPLY_CUES = (
-    "全部采用", "全部采纳", "全部进库", "全部入库", "采用刚才的提案", "采纳刚才的提案",
-    "采用这些资料", "采纳这些资料", "采用这些提案", "采纳这些提案", "确认采用", "确认采纳",
-    "批准这些提案", "批准刚才的提案", "通过这些提案", "通过刚才的提案",
-    "采用上面的提案", "采纳上面的提案", "采用吧", "采纳吧", "进库吧", "入库吧",
-    "直接进库", "直接入库", "提交到正典", "写入正典", "应用当前提案", "应用这份提案",
-    "批准并入库", "按批准结果进库",
-)
 _DIRECT_MATERIAL_INSERT_CUES = ("直接进库", "直接入库", "写入", "写进", "保存到资料库", "提交到正典")
 # An approval phrase in the same clause as an insert cue is an *adoption*
 # instruction, not a new direct write ("批准后把这些故事资料写入正典").
@@ -375,10 +351,6 @@ _EXPLICIT_STORY_APPLY_TARGET = re.compile(
 _WORKSPACE_APPLY_CUES = (
     "修改代码", "修复代码", "修改页面", "修复函数", "修改文件", "应用补丁", "改一下代码"
 )
-_STORY_OBJECT_CUES = (
-    "正文", "章节", "本章", "这一章", "这章", "这一段", "段落", "第1章", "第2章", "第3章",
-    "第一章", "第二章", "第三章", "第四章", "第五章", "第六章", "第七章", "第八章", "第九章", "第十章",
-)
 _PREVIEW_CONTEXT_CUES = ("预览另一个", "预览上下文", "试算另一个", "试算上下文", "不同的上下文", "另一个 pov", "different context")
 _COMPARE_CONTEXT_CUES = ("比较当前与预览上下文", "对比当前和预览上下文", "比较当前上下文与预览", "对比两个上下文")
 _CANDIDATE_FORBID_CUES = (
@@ -389,9 +361,10 @@ _CANDIDATE_FORBID_CUES = (
 _CANON_WRITE_FORBID_CUES = (
     "不要动正典", "不要修改正典", "不要动正文", "不要修改正文", "不要写入正文", "不改正文",
     "不要动设定本体", "不要修改设定本体", "不动设定本体", "不要写入设定本体",
+    "不要写入正典", "不要写进正典", "不写入正典", "不写进正典", "先别写入正典",
     # 「不入库」一族：作者要求先审阅，而不是写正典。
     "不要入库", "不要进库", "不要落库", "不要写入资料库", "不要直接入库",
-    "不直接入库", "不入库", "不进库", "不落库",
+    "不直接入库", "不入库", "不进库", "不落库", "先别入库", "先别进库", "先别落库",
 )
 _CHAPTER_GENERATE_CUES = ("续写", "扩写", "扩成", "起草", "写一段", "生成", "补写", "改写", "润色")
 _FICTION_GENERATE_CUE = re.compile(
@@ -410,9 +383,40 @@ _META_QUOTE_CUES = (
 _ALL_WRITE_FORBID_CUES = (
     "禁止任何写入", "不要进行任何写入", "禁止写入", "不要写入任何东西", "不允许任何写入",
     # 「不要写入任何资料/任何内容」：整句禁写，不是只禁正文。
-    "不要写入任何", "不要写任何", "不要写入资料", "不要添加任何资料",
+    "不要写入任何", "不要写任何", "不要添加任何资料",
 )
-_OUTPUT_CAP_KEYS = frozenset({"max_tokens", "max_completion_tokens", "max_output_tokens"})
+# Only match complete instructions. "只读第三章" selects an object, and
+# "只要提案通过" states a condition, neither is a turn-wide write boundary.
+_CANDIDATE_ONLY_INSTRUCTION = re.compile(
+    r"(?:只|仅)(?:需|要|限|给我?|提供|生成|创建|保存|暂存|做|出)?"
+    r"(?:[一二三四五六七八九十几\d]+[条份个项])?(?:可审阅的?|待审的?)?"
+    r"(?:候选(?:稿|方案)?|提案|待审变更)(?:即可|就好|就行)?\s*$"
+    r"|提案只(?:会)?作为待选版本保存\s*$"
+    rf"|{_BLUEPRINT_FOR_REVIEW}\s*$"
+)
+_NO_WRITE_INSTRUCTION = re.compile(
+    r"(?:只读(?:模式|分析|检查)?|(?:不要|先别|别|暂不|先不)写入?)(?=\s*(?:[：:]|$))"
+    r"|不要写入资料(?!库)"
+    r"|(?:只|仅)在对话(?:中|里)(?:给我看|给我候选(?:稿|方案)?|讨论|回复|展示)(?:即可|就好)?\s*$"
+)
+_PLANNING_CHAT_ONLY = re.compile(
+    r"\s*(?:请)?(?:(?:先|暂时)?(?:别|不|不要|不用)(?:保存|提交|暂存|存)(?:为)?(?:蓝图)?(?:提案|草稿)?"
+    r"|(?:只|仅)在对话(?:中|里)(?:看|聊聊)|(?:先|只)讨论)\s*"
+)
+_AUTHOR_LIMITS = ("candidate_only", "no_candidate", "no_write")
+# Standalone mode labels and commands only. A target like "read only chapter 3"
+# is a request to read that chapter, not a boundary for the entire task.
+_LIMIT_COMMAND = re.compile(
+    r"(?:please\s+)?(?:"
+    r"(?P<candidate_only>(?:only (?:create|stage|prepare|give me) (?:a )?(?:proposal|candidate|draft)"
+    r"|(?:proposals?|candidates?|drafts?) only|(?:do not|don't|never) (?:write to|modify|update) (?:the )?canon))"
+    r"|(?P<no_candidate>no (?:proposals?|candidates?|drafts?)|(?:do not|don't|never) "
+    r"(?:stage(?: any changes)?|(?:create|save|generate) (?:any |a )?(?:proposals?|candidates?|drafts?)))"
+    r"|(?P<no_write>read[ -]only(?: mode)?|no (?:writes?|changes|edits)|"
+    r"(?:do not|don't|never) (?:write|edit|change|modify|save)(?: anything| any files?| the text)?"
+    r"|nur lesen|solo lectura|lecture seule|csak olvasás|sola lettura|読み取り専用|tylko do odczytu|только чтение|samo za branje)"
+    r")"
+)
 
 
 # Keep this table explicit. A new visible tool must be reviewed and assigned a
@@ -525,12 +529,22 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
                    phases=("read", "generate"), context_priority=45,
                    effect_tags=("review_report", "reviewable_artifact"),
                    requires=("chapter.read", "story.review")),
+    ToolCapability("story.plot", "剧情图阅读", "核对场景、走向、作者改动和结构。",
+                   ("read_plot_graph", "read_plot_node", "get_plot_changes", "validate_plot_graph"),
+                   context_priority=28, requires=("story.context",)),
+    ToolCapability("story.plot.propose", "剧情编排", "分批建图、提交待审图或局部修改建议。",
+                   ("stage_plot_graph", "propose_plot_patch", "request_plot_confirmation"),
+                   phases=("propose",), context_priority=29,
+                   effect_tags=("reviewable_candidate", "candidate_write"),
+                   requires=("story.plot", "story.blueprint", "chapter.read"),
+                   mutation_domains=("story.plot.proposals",),
+                   forbidden_substitutes=("workspace.command", "workspace.write")),
     ToolCapability("story.blueprint", "蓝图阅读", "读取章节蓝图与连续性结算。",
                    ("read_blueprint", "read_chapter_settlement"),
                    context_priority=28, requires=("story.context",)),
     ToolCapability("story.blueprint.propose", "蓝图提案", "创建待作者审阅的蓝图提案或生成连续性结算观察。",
                    ("stage_blueprint_proposal", "run_chapter_settlement", "propose_canon_from_settlement"), phases=("propose",), context_priority=29,
-                   effect_tags=("reviewable_candidate", "candidate_write"), requires=("story.blueprint",),
+                   effect_tags=("reviewable_candidate", "candidate_write"), requires=("story.blueprint", "chapter.read"),
                    mutation_domains=("story.blueprint.proposals",),
                    forbidden_substitutes=("workspace.command", "workspace.write")),
     ToolCapability("story.style", "文风编译与检测", "按场景编译文风规则，检测稿件 AI 腔、专名泄漏与节奏指标，并分析样本节奏。",
@@ -595,7 +609,7 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
                    ("ask_user_question",), phases=("read", "generate"), context_priority=2,
                    effect_tags=("author_question",)),
     ToolCapability("routing.discovery", "工具能力发现", "按当前任务申请额外工具声明，不执行工具或授予权限。",
-                   ("request_tool_capabilities",), phases=("read", "propose", "generate", "apply"),
+                   ("request_tool_capabilities", "tool_search"), phases=("read", "propose", "generate", "apply"),
                    context_priority=1, effect_tags=("declaration_only",)),
     ToolCapability("agent.delegation", "只读子任务",
                    "在当前任务范围内委派一次只读分析、定义会话级可复用子代理角色、向子代理发送补充指令、管理会话子代理，或受控续跑一条已终态子任务；子任务不能写正典、改权限、执行命令或再委派。",
@@ -639,7 +653,8 @@ ROUTING_PROFILES: tuple[WorkflowProfile, ...] = (
         "chapter_apply", "应用正文修改", "只有作者明确要求写入或替换目标正文时才走应用阶段。",
         ("把刚才的版本写入第三章", "按这个修改直接更新这一段"),
         ("写一段开场", "你觉得哪里需要改", "我想先看看方案"), "apply",
-        ("chapter.edit", "chapter.draft"), optional_capabilities=("chapter.read", "story.context"),
+        ("chapter.edit", "chapter.draft"),
+        optional_capabilities=("chapter.read", "story.context", "story.blueprint", "story.blueprint.propose"),
         memory_subjects=("chapter", "author_preference"), source_pipeline=("chapter_read", "author_decision", "document_write"),
         context_priority=20, effect_tags=("explicit_author_apply", "document_write"),
     ),
@@ -804,6 +819,20 @@ ROUTING_PROFILES: tuple[WorkflowProfile, ...] = (
         context_priority=45, effect_tags=("reviewable_artifact",),
     ),
     WorkflowProfile(
+        "plot_read", "读取剧情图", "查看已保存的场景、路线、锁和变动。",
+        ("查看剧情图", "检查剧情图"), ("生成剧情图", "重推局部剧情"), "read", ("story.plot",),
+        optional_capabilities=("chapter.read", "story.blueprint"),
+        memory_subjects=("chapter", "plot"), source_pipeline=("plot_read",), context_priority=28,
+    ),
+    WorkflowProfile(
+        "plot_propose", "编排剧情图", "根据本章蓝图建图交审或提出局部修改建议。",
+        ("生成剧情走向图", "重推局部剧情"), ("查看剧情图", "看看蓝图"),
+        "propose", ("story.plot.propose",),
+        optional_capabilities=("story.plot", "chapter.read", "story.blueprint", "story.context"),
+        memory_subjects=("chapter", "plot"), source_pipeline=("plot_read", "plot_proposal"),
+        context_priority=29, effect_tags=("reviewable_candidate",),
+    ),
+    WorkflowProfile(
         "blueprint", "读取章节蓝图", "读取章节蓝图和目标。",
         ("看看这一章的蓝图", "读取第二章蓝图"),
         ("为第二章提出一个目标和冲突", "把蓝图直接同步进正文"), "read", ("story.blueprint",),
@@ -960,6 +989,8 @@ _PROFILE_OBJECT_DOMAINS: dict[str, tuple[str, ...]] = {
     "setting_catalog": ("story.setting",),
     "setting_run": ("story.setting",),
     "delivery": ("story.delivery",),
+    "plot_read": ("story.plot",),
+    "plot_propose": ("story.plot",),
     "blueprint": ("story.blueprint",),
     "blueprint_propose": ("story.blueprint",),
     "style_analysis": ("story.style",),
@@ -1035,8 +1066,11 @@ def capability_catalog_text(
     *,
     discoverable_ids: Iterable[str],
     declared_tool_names: Iterable[str],
+    declared_capability_ids: set[str] | None = None,
     capacity_limited_ids: Iterable[str] = (),
     limit_chars: int = 6_000,
+    legacy_resume: bool = False,
+    compact: bool = False,
 ) -> str:
     """Render the compact deployment catalog the model may ask for.
 
@@ -1050,6 +1084,7 @@ def capability_catalog_text(
     discoverable = {str(item) for item in discoverable_ids}
     declared = {str(name) for name in declared_tool_names}
     capacity_limited = {str(item) for item in capacity_limited_ids}
+    searchable = "tool_search" in declared and not legacy_resume
     rows: list[str] = []
     for capability in sorted(ROUTING_CAPABILITIES, key=lambda item: item.id):
         if capability.id not in discoverable:
@@ -1063,26 +1098,43 @@ def capability_catalog_text(
             kind = "candidate"
         else:
             kind = "action"
-        state = (
-            "capacity_limited"
-            if capability.id in capacity_limited
-            else "declared"
-            if set(capability.tool_names) <= declared
-            else "available"
-        )
-        boundaries = "; ".join(item for item in capability.mutation_domains) or "-"
-        rows.append(
-            f"- {capability.id} [{kind}, {state}] {capability.description} "
-            f"(touches: {boundaries})"
-        )
+        if declared_capability_ids is not None:
+            active = capability.id in declared_capability_ids
+        else:
+            # Keep the historical catalog byte-for-byte for paused approvals.
+            active = set(capability.tool_names) <= declared or (
+                capability.id == "routing.discovery" and "request_tool_capabilities" in declared
+            )
+        state = "declared" if active else "available"
+        if capability.id in capacity_limited:
+            state = "capacity_limited"
+        if compact and searchable and state == "available":
+            continue
+        summary = capability.title
+        if legacy_resume:
+            boundaries = "; ".join(capability.mutation_domains) or "-"
+            summary = f"{capability.description} (touches: {boundaries})"
+        rows.append(f"- {capability.id} [{kind}, {state}] {summary}")
 
     header = (
-        "Deployable tool capabilities (server catalog; ask for a group with request_tool_capabilities). "
-        "`declared` means those tools are already in this request; `available` means they are declared from "
-        "the next batch; `capacity_limited` means this model's window could not hold them this turn, and a "
-        "request for them will report the same capacity limit. The catalog grants no permission: every write "
-        "still follows the current authorization mode, and asking for a group never approves an operation."
+        "Deployable tool capabilities (request_tool_capabilities). declared=now, available=next batch, "
+        "capacity_limited=window capacity limit. Discovery grants no approval. "
+        "For yx_ tools set op to the named operation and supply its fields directly."
     )
+    if searchable:
+        header += " Find deferred operations by task or name with tool_search, then request their group IDs."
+    if legacy_resume:
+        # Reproduce the old text solely to verify an existing paused checkpoint.
+        header = (
+            "Deployable tool capabilities (server catalog; ask for a group with request_tool_capabilities). "
+            "`declared` means those tools are already in this request; `available` means they are declared from "
+            "the next batch; `capacity_limited` means this model's window could not hold them this turn, and a "
+            "request for them will report the same capacity limit. The catalog grants no permission: every write "
+            "still follows the current authorization mode, and asking for a group never approves an operation."
+        )
+    elif any(name.startswith("external.") for name in discoverable):
+        header += (" For MCP/plugins use request_tool_capabilities(groups=['external.find'], query='...')"
+                   " then request the returned group ID.")
 
     def render(items: list[str], omitted: int) -> str:
         note = f"\n({omitted} further groups omitted from this prompt; ask for the ids you need.)" if omitted else ""
@@ -1096,76 +1148,55 @@ def capability_catalog_text(
     return rendered
 
 
+def discoverable_capability_members(
+    *,
+    registered_names: Iterable[str],
+    candidate_names: Iterable[str],
+    context_reader_slot: str = "compare",
+    scoped_reads: bool = True,
+) -> dict[str, tuple[str, ...]]:
+    """Project direct grants independently of profile matching.
+
+    A partial read grant can be requested by itself. A write group must be
+    complete. DeclarationPlan separately verifies every required dependency.
+    """
+    if context_reader_slot not in {"current", "preview", "compare"}:
+        raise ValueError("context reader slot must be current, preview, or compare")
+    registered = set(registered_names)
+    visible = set(candidate_names)
+    members = {}
+    for capability in ROUTING_CAPABILITIES:
+        if capability.id == "story.context.preview" and context_reader_slot == "current":
+            continue
+        names = capability.visible_members(registered, visible)
+        if not names:
+            continue
+        if names != capability.tool_names and not (scoped_reads and capability.effect_tags == ("read_only",)):
+            continue
+        members[capability.id] = names
+    return members
+
+
 def discoverable_capability_ids(
     *,
     registered_names: Iterable[str],
     candidate_names: Iterable[str],
-    context_reader_slot: str = "current",
+    context_reader_slot: str = "compare",
 ) -> tuple[str, ...]:
-    """Return every group this deployment may declare to this session.
-
-    TA02: eligibility is a **deployment** fact, not a classification fact. It
-    comes from what is registered and from what the configuration/host exposes
-    to this session - never from the matched author profiles, their phases, a
-    keyword hit, or a mutation domain. Callers that used to pass profiles get
-    the same set regardless of what the natural-language router decided.
-
-    A group is discoverable when every one of its tools exists in the registry
-    and is exposed by the current configuration; its declared dependencies are
-    included when they are likewise deployable. Unknown/unregistered requests
-    stay refused, but that refusal comes from the registry, not from a profile.
-    """
-
-    if context_reader_slot not in {"current", "preview", "compare"}:
-        raise ValueError("context reader slot must be current, preview, or compare")
-    registered = {str(name) for name in registered_names}
-    exposed = {str(name) for name in candidate_names}
-    by_id = {item.id: item for item in ROUTING_CAPABILITIES}
-
-    def deployable(capability_id: str) -> bool:
-        capability = by_id.get(capability_id)
-        if capability is None or not capability.tool_names:
-            return False
-        return set(capability.tool_names) <= registered and set(capability.tool_names) <= exposed
-
-    discoverable: set[str] = set()
-
-    def include(capability_id: str, *, dependency: bool = False) -> bool:
-        if not deployable(capability_id):
-            return False
-        capability = by_id[capability_id]
-        # Read-only dependencies travel with the group they support; effectful
-        # dependencies must be independently deployable on their own.
-        if dependency and set(capability.effect_tags) - {"read_only", "declaration_only", "author_question"}:
-            return False
-        if capability_id in discoverable:
-            return True
-        discoverable.add(capability_id)
-        for required in capability.requires:
-            include(required, dependency=True)
-        return True
-
-    for capability in ROUTING_CAPABILITIES:
-        if not deployable(capability.id):
-            # A group whose tools are only partly registered/exposed cannot be
-            # declared as a unit; the request path reports that precisely.
-            continue
-        discoverable.add(capability.id)
-        if capability.id == "story.context" and context_reader_slot == "preview":
-            # The current-context reader is projected out by the runner's slot;
-            # the group itself stays declarable so its search tool remains.
-            continue
-        if capability.id == "story.context.preview" and context_reader_slot == "current":
-            discoverable.discard(capability.id)
-    if context_reader_slot == "preview":
-        include("story.context.preview", dependency=True)
-    return tuple(sorted(discoverable))
+    """Ordered IDs of the deployment's direct grants."""
+    return tuple(sorted(discoverable_capability_members(
+        registered_names=registered_names, candidate_names=candidate_names,
+        context_reader_slot=context_reader_slot,
+    )))
 
 
 _OBJECT_DOMAIN_CUES: dict[str, tuple[str, ...]] = {
     "story.project": ("项目", "故事进展", "全书", "当前故事"),
     "story.chapter.canon": ("章节", "本章", "这一章", "这章", "正文", "这一段", "这段", "下一段", "段落", "一段", "对白", "小说"),
-    "story.plot": ("后续方向", "故事走向", "怎么发展", "下一步怎么走", "接下来该怎么做", "接下来怎么"),
+    "story.plot": (
+        "后续方向", "故事走向", "怎么发展", "下一步怎么走", "接下来该怎么做", "接下来怎么",
+        "剧情图", "剧情走向图", "剧情编排", "局部剧情",
+    ),
     "story.material": (
         "资料", "关系", "事实", "设定", "故事线", "主角", "身份", "档案", "可审阅候选",
         "世界观", "魔法规则", "地点", "档案清单", "新增人物", "新建人物", "创建人物", "童年经历", "性格", "背景", "动机",
@@ -1225,46 +1256,14 @@ def _contains_explicit_story_apply_target(text: str) -> bool:
     return False
 
 
-def _contains_explicit_materials_apply(text: str) -> bool:
-    """Only route direct story-material writes for a clear, current adoption instruction."""
-
-    clauses = re.split(r"[，,。；;！？!?\n]", text)
-    for clause in clauses:
-        current = clause.strip()
-        if not current or any(cue in current for cue in _MATERIALS_APPLY_QUESTION_CUES):
-            continue
-        if current.endswith(("吗", "么", "呢")):
-            continue
-        if _contains_any(current, _MATERIALS_APPLY_CUES) or _EXPLICIT_MATERIALS_APPLY_COUNT.search(current):
-            return True
-    return False
-
-
-_RELATIONSHIP_REQUEST_PREFIX = r"(?:(?:请|麻烦|你来|你|帮我|帮忙|来|先|再|给我)\s*)*"
-_RELATIONSHIP_CHANGE_VERB = r"(?:补充|补上|补全|补|新增|新建|创建|建立|添加|增加|修改|更新|调整|完善)"
-_RELATIONSHIP_REQUESTS = (
-    re.compile(_RELATIONSHIP_REQUEST_PREFIX + _RELATIONSHIP_CHANGE_VERB + r"(?:一下|下)?[^，,。；;！？!?\n]{0,120}?关系"),
-    re.compile(_RELATIONSHIP_REQUEST_PREFIX + r"把[^，,。；;！？!?\n]{1,120}?关系(?:补充|补上|补全|修改|更新|调整|完善)"),
-)
-
-
-def _relationship_proposal_phrase(text: str) -> str:
-    """Recognize current relationship-change commands with names between verb and object."""
-    for clause in re.split(r"[，,。；;\n]", text):
-        current = clause.strip()
-        if (
-            not current
-            or current.endswith(("吗", "么", "呢", "?", "？"))
-            or any(cue in current for cue in ("要不要", "能不能", "可不可以", "是否", "如果", "假如", "怎么", "说明", "解释", "分析", "讨论", "查询", "查看", "描述"))
-        ):
-            continue
-        for pattern in _RELATIONSHIP_REQUESTS:
-            match = pattern.match(current)
-            if match:
-                return match.group(0)
-    return ""
-
-
+_WORKFLOW_PROFILES = {
+    "plot_plan": ("plot_propose", "blueprint_propose"),
+    "plot_edit": ("plot_propose",),
+    "continue_chapter": ("chapter_generate", "blueprint"),
+    "rewrite_selection": ("chapter_generate",),
+    "continuity_check": ("review", "chapter_read", "blueprint"),
+    "canon_completion": ("materials_read", "materials_propose"),
+}
 _MANAGED_INTENT_PROFILES = frozenset({
     "chapter_read", "chapter_generate", "chapter_apply", "materials_read", "materials_propose", "materials_write",
     "materials_apply", "materials_reject", "materials_read_relationships", "materials_read_timeline",
@@ -1324,7 +1323,7 @@ _MATERIAL_READ_CUES = (
 )
 _CHAPTER_READ_CUES = (
     "读取", "阅读", "读", "查看", "查一下", "查询", "查", "看看", "看一下", "看", "打开",
-    "比较", "对照", "对比", "检查", "核对", "总结",
+    "比较", "对照", "对比", "检查", "核对", "总结", "分析已有正文",
 )
 _MATERIAL_QUESTION_CUES = (
     *_MATERIALS_APPLY_QUESTION_CUES, "如果", "假如", "如何", "怎么", "会怎样", "有什么影响", "有什么关系", "区别",
@@ -1339,7 +1338,7 @@ _INTENT_ACTION_LOOKAHEAD = "|".join(
     )
 )
 _INTENT_CLAUSE_SEPARATOR = re.compile(
-    r"[，,。；;！\n]+|(?<=[？!?])|(?:然后|随后|接着|之后|同时)|"
+    r"[，,。；;！\n]+|(?<=[？!?])|\.(?=\s|$)|(?:然后|随后|接着|之后|同时)|"
     rf"(?:并|再)(?=(?:{_INTENT_ACTION_LOOKAHEAD}))"
 )
 _HISTORICAL_INTENT_CUE = re.compile(r"昨天|前天|之前|上次|上回|以前|曾经|当时|早先")
@@ -1347,14 +1346,11 @@ _CURRENT_INTENT_CUE = re.compile(r"今天|现在|本次|这次|当前")
 
 
 def _find_intent_cue(clause: str, cues: Iterable[str]) -> tuple[str, int]:
-    matches = [
-        (match.start(), -len(cue), cue)
-        for cue in cues
-        for match in re.finditer(re.escape(cue), clause)
-    ]
-    if not matches:
-        return "", -1
-    start, _length, cue = min(matches)
+    # Only the first occurrence of a literal can win. Prefer a longer cue on a tie.
+    start, _, cue = min(
+        ((pos, -len(cue), cue) for cue in cues if (pos := clause.find(cue)) >= 0),
+        default=(-1, 0, ""),
+    )
     return cue, start
 
 
@@ -1377,8 +1373,11 @@ def _rule_match_spans(text: str, rule: _RoutingRule) -> Iterable[tuple[int, int]
     """Yield bounded match spans from literal phrases and optional patterns."""
 
     for phrase in rule.phrases:
-        for match in re.finditer(re.escape(phrase.casefold()), text):
-            yield match.start(), match.end()
+        literal = phrase.casefold()
+        offset = 0
+        while literal and (start := text.find(literal, offset)) != -1:
+            offset = start + len(literal)
+            yield start, offset
     for pattern in rule.patterns:
         for match in re.finditer(pattern, text, flags=re.IGNORECASE):
             if match.end() > match.start():
@@ -1444,21 +1443,108 @@ def _is_material_question(clause: str) -> bool:
 
 
 def _intent_rule(profile_id: str, operation: str) -> _RoutingRule:
-    existing = next((rule for rule in _ROUTING_RULES if rule.profile_id == profile_id), None)
-    return existing or _RoutingRule(f"{profile_id}.{operation}.v1", profile_id, (operation,))
+    # These profiles already have operation/object evidence. Keep stable trace
+    # identifiers without maintaining a second, unused list of example sentences.
+    if profile_id in _MANAGED_INTENT_PROFILES and not profile_id.startswith("materials_read_"):
+        return _RoutingRule(profile_id.replace("_", ".") + ".v1", profile_id, ())
+    return _RoutingRule(f"{profile_id}.{operation}.v1", profile_id, (operation,))
+
+
+def _author_write_constraints(text: str, explicit: Sequence[str] = ()) -> tuple[str, ...]:
+    """Use the same explicit limits for initial routing and later tool execution."""
+
+    clauses = re.split(r"[，,。；;！!\n]|[.:](?=\s|$)", text.casefold().replace("’", "'"))
+
+    def current_instruction(pattern: re.Pattern[str]) -> bool:
+        return any(
+            not _intent_action_rejection(clause, match.start())
+            for clause in clauses
+            for match in pattern.finditer(clause)
+        )
+
+    constraints = set(explicit)
+    direct_plan = direct_blueprint_request(text)
+    for clause in clauses:
+        command = _LIMIT_COMMAND.fullmatch(" ".join(clause.split()))
+        if command:
+            constraints.add(command.lastgroup)
+        if direct_plan and _PLANNING_CHAT_ONLY.fullmatch(clause):
+            constraints.add("no_write")
+    if (
+        direct_plan or _contains_any(text, _CANON_WRITE_FORBID_CUES)
+        or current_instruction(_CANDIDATE_ONLY_INSTRUCTION)
+    ):
+        constraints.add("candidate_only")
+    if _contains_any(text, _CANDIDATE_FORBID_CUES):
+        constraints.add("no_candidate")
+    if _contains_any(text, _ALL_WRITE_FORBID_CUES) or current_instruction(_NO_WRITE_INSTRUCTION):
+        constraints.add("no_write")
+    return tuple(item for item in _AUTHOR_LIMITS if item in constraints)
+
+
+def _profile_blocked(profile: WorkflowProfile, limits: Sequence[str]) -> bool:
+    """Avoid prefetching disallowed operations, regardless of which router suggested them."""
+    candidate = "reviewable_candidate" in profile.effect_tags
+    if "no_write" in limits and (profile.phase in {"propose", "apply"} or candidate):
+        return True
+    if "no_candidate" in limits and profile.id != "materials_reject" and (
+        profile.phase == "propose" or candidate
+    ):
+        return True
+    return "candidate_only" in limits and (profile.phase == "apply" or profile.id == "materials_reject")
+
+
+def _routing_phase(profile_ids: Sequence[str]) -> str:
+    phases = {_PROFILE_BY_ID[item].phase for item in profile_ids}
+    return next((phase for phase in ("apply", "generate", "propose") if phase in phases), "read")
+
+
+# Keep fallback commands to unambiguous reads and drafting. All language
+# variants can use the structured workflow without adding verb × noun lists.
+_EN_COMMAND = re.compile(
+    r"^(?:please\s+)?(?P<verb>read|open|show|list|summarize|check|review|continue|draft|rewrite|revise)"
+    r"\s+(?:(?:the|this|my|next|current|last|previous|a)\s+){0,2}"
+    r"(?P<target>chapters?|passage|scene|(?:character )?relationships?|characters?|timeline|blueprint|continuity)\b"
+)
+_EN_READ_PROFILES = {
+    "character": "materials_read",
+    "relationship": "materials_read_relationships",
+    "timeline": "materials_read_timeline",
+    "blueprint": "blueprint",
+    "continuity": "review",
+}
+
+
+def _english_prefetch(clause: str) -> str:
+    command = _EN_COMMAND.match(clause)
+    if not command:
+        return ""
+    target = command["target"].split()[-1].removesuffix("s")
+    if command["verb"] in {"continue", "draft", "rewrite", "revise"}:
+        return "chapter_generate" if target in {"chapter", "passage", "scene"} else ""
+    if command["verb"] == "review" or "continuity" in clause:
+        return "review"
+    return _EN_READ_PROFILES.get(target, "chapter_read")
+
+
+@dataclass(frozen=True)
+class _AuthorInstruction:
+    text: str
+    constraints: tuple[str, ...]
 
 
 def _analyze_author_intents(
-    text: str,
+    instruction: _AuthorInstruction,
 ) -> tuple[tuple[str, ...], tuple[_RoutingRule, ...], tuple[RoutingRuleEvidence, ...], dict[str, str]]:
     """Pair current operations with nearby story objects, retaining bounded evidence only."""
+    text, constraints = instruction.text, instruction.constraints
     accepted: set[str] = set()
     rules: dict[str, _RoutingRule] = {}
     evidence: list[RoutingRuleEvidence] = []
     object_domains = _present_object_domains(text)
-    candidate_forbidden = any(cue in text for cue in _CANDIDATE_FORBID_CUES)
-    all_writes_forbidden = any(cue in text for cue in _ALL_WRITE_FORBID_CUES)
-    canon_write_forbidden = any(cue in text for cue in _CANON_WRITE_FORBID_CUES)
+    candidate_forbidden = "no_candidate" in constraints
+    all_writes_forbidden = "no_write" in constraints
+    canon_write_forbidden = "candidate_only" in constraints
     # 「提案/候选/待审/暂存」出现在句子的另一小句里（「补充X，先存成待审变更」）时，
     # 整句的意图仍是先暂存，所以作为整句级证据参与判定。
     message_proposal_reference = any(
@@ -1475,17 +1561,21 @@ def _analyze_author_intents(
             accepted.add(profile_id)
             rules[rule.id] = rule
 
-    action_cues = (
-        *_MATERIAL_READ_CUES,
-        *_MATERIAL_CHANGE_CUES,
-        *_MATERIAL_ADOPTION_CUES,
-        *_MATERIAL_REJECT_CUES,
-        *_CHAPTER_READ_CUES,
-    )
     for clause_index, raw_clause in enumerate(_INTENT_CLAUSE_SEPARATOR.split(text)):
         clause = raw_clause.strip()
         if not clause:
             continue
+        if clause_index == 0 and direct_blueprint_request(text):
+            object_domains.setdefault("story.blueprint", "蓝图")
+            for profile_id in ("blueprint", "blueprint_propose"):
+                record(profile_id, clause_index, "story.blueprint", "plan", "explicit")
+            continue
+        english = _english_prefetch(clause)
+        if english:
+            profile = _PROFILE_BY_ID[english]
+            domain = profile.object_domains[0]
+            object_domains.setdefault(domain, "command")
+            record(english, clause_index, domain, "command", "explicit")
         domains = _present_object_domains(clause)
         has_chapter = "story.chapter.canon" in domains
         question = _is_material_question(clause)
@@ -1500,9 +1590,7 @@ def _analyze_author_intents(
         ]
         selected_outline_draft = bool(selected_outline_starts) and not _intent_action_rejection(
             clause, min(selected_outline_starts), question=question
-        ) and _rule_matches_current_instruction(
-            clause, _intent_rule("chapter_generate", "draft_from_outline")
-        )
+        ) and not re.match(r"^(?:请)?(?:解释|说明|总结|讨论)", clause)
         has_material = (
             "story.material" in domains
             or _MATERIAL_TOPIC.search(clause) is not None
@@ -1532,10 +1620,6 @@ def _analyze_author_intents(
             or inherited_material_object
             or bool(proposal_adoption_reference)
         )
-        inherited_material_read = (
-            inherited_material_object
-            and bool(material_read)
-        )
         change_rejection = _intent_action_rejection(clause, change_start, question=question or analysis_only)
         apply_rejection = _intent_action_rejection(clause, apply_start, question=question)
         accepted_proposal = False
@@ -1562,7 +1646,6 @@ def _analyze_author_intents(
                 bool(candidate_request)
                 or material_change in {"提出", "重新提出", "重提"}
                 or message_proposal_reference
-                or any(cue in clause for cue in ("提案", "候选", "待审", "暂存", "可审阅"))
             )
             deletion = material_change in {"删除", "移除"}
             rejection = change_rejection
@@ -1644,12 +1727,10 @@ def _analyze_author_intents(
             accepted_apply = not rejection
 
         if has_chapter and _contains_explicit_story_apply_target(clause):
-            chapter_write = _find_intent_cue(clause, ("写入", "写进", "写回", "更新", "应用", "保存", "替换", "换成", "换为"))[0]
-            rejection = _intent_action_rejection(
-                clause,
-                _find_intent_cue(clause, ("写入", "写进", "写回", "更新", "应用", "保存", "替换", "换成", "换为"))[1],
-                question=question,
+            chapter_write, write_start = _find_intent_cue(
+                clause, ("写入", "写进", "写回", "更新", "应用", "保存", "替换", "换成", "换为")
             )
+            rejection = _intent_action_rejection(clause, write_start, question=question)
             if not rejection and local_canon_forbid:
                 rejection = "canon_write_forbidden"
             if not rejection and all_writes_forbidden:
@@ -1678,7 +1759,7 @@ def _analyze_author_intents(
                 )
 
         if (
-            (material_target_present or inherited_material_read)
+            material_target_present
             and not accepted_proposal
             and not accepted_write
             and not accepted_apply
@@ -1748,11 +1829,17 @@ _ATTACHMENT_INSTALL_NEGATIONS = (
 _ATTACHMENT_RULE = next(rule for rule in _ROUTING_RULES if rule.id == "skills.maintenance.attachment.v1")
 
 
+def _prompt_digest(prompt: str) -> bytes:
+    return hashlib.sha256(str(prompt or "").encode("utf-8", errors="surrogatepass")).digest()
+
+
 def analyze_agent_tool_routing(
     prompt: str,
     *,
     skill_archive_attached: bool = False,
     confirmed_profile_ids: Sequence[str] = (),
+    workflow_hint: str = "",
+    author_constraints: Sequence[str] = (),
 ) -> RoutingRuleAnalysis:
     """Normalize and analyze current author intent once for route scheduling/merge.
 
@@ -1763,8 +1850,18 @@ def analyze_agent_tool_routing(
     the write tools closed.
     """
 
-    text = _author_intent_text(prompt)
-    intent_profile_ids, intent_rules, rule_match_evidence, object_domains = _analyze_author_intents(text)
+    instruction = without_blueprint_material(str(prompt or ""))
+    text = _author_intent_text(instruction)
+    # Tool selection has a head/tail budget. Write limits apply to the entire
+    # validated message, including instructions outside those two windows.
+    workflow_profiles = _WORKFLOW_PROFILES.get(workflow_hint, ())
+    explicit = (*author_constraints, "candidate_only") if workflow_hint == "canon_completion" else author_constraints
+    constraints = _author_write_constraints(
+        _without_quoted_instructions(instruction[:MAX_AGENT_PROMPT_CHARS]), explicit,
+    )
+    intent_profile_ids, intent_rules, rule_match_evidence, object_domains = _analyze_author_intents(
+        _AuthorInstruction(text, constraints)
+    )
     context_reader_slot = "compare" if _contains_any(text, _COMPARE_CONTEXT_CUES) else (
         "preview" if _contains_any(text, _PREVIEW_CONTEXT_CUES) else "current"
     )
@@ -1788,64 +1885,28 @@ def analyze_agent_tool_routing(
                 evidence_level="explicit",
             ),
         )
-    confirmation_evidence: list[RoutingRuleEvidence] = []
-    confirmation_profile_ids: set[str] = set()
-    for raw_pid in confirmed_profile_ids or ():
-        pid = str(raw_pid or "").strip()
-        if pid in {"materials_propose", "materials_apply"} and pid in _PROFILE_BY_ID:
-            confirmation_profile_ids.add(pid)
-            confirmation_evidence.append(
-                RoutingRuleEvidence(
-                    rule_id=f"confirmation.{pid}.v1",
-                    profile_id=pid,
-                    clause_index=0,
-                    object_domain="story.material",
-                    operation=pid,
-                    evidence_level="explicit",
-                )
-            )
+    # Workflow and confirmation are structured hints, never authorizations.
+    confirmed = set(confirmed_profile_ids or ()) & {"materials_propose", "materials_apply"}
+    structured = tuple(
+        RoutingRuleEvidence(
+            rule_id=f"{source}.{pid}.v1", profile_id=pid, clause_index=0,
+            object_domain=_PROFILE_BY_ID[pid].object_domains[0],
+            operation=pid, evidence_level="explicit", source=source,
+        )
+        for source, profiles in (("workflow", workflow_profiles), ("confirmation", sorted(confirmed)))
+        for pid in profiles
+        if not _profile_blocked(_PROFILE_BY_ID[pid], constraints)
+    )
     matched_rules = text_rules + intent_rules + attachment_rules
-    rule_match_evidence = (*rule_match_evidence, *attachment_evidence, *confirmation_evidence)
-    profile_by_id = _PROFILE_BY_ID
+    rule_match_evidence = (*rule_match_evidence, *attachment_evidence, *structured)
+    requested = set(intent_profile_ids) | confirmed | set(workflow_profiles)
+    requested.update(rule.profile_id for rule in matched_rules)
     profile_ids = tuple(
         profile.id
         for profile in sorted(ROUTING_PROFILES, key=lambda row: (row.context_priority, row.id))
-        if (
-            profile.id in intent_profile_ids
-            or profile.id in confirmation_profile_ids
-            or any(rule.profile_id == profile.id for rule in matched_rules)
-        )
+        if profile.id in requested and not _profile_blocked(profile, constraints)
     )
-
-    if _contains_any(text, _CANDIDATE_FORBID_CUES):
-        profile_ids = tuple(
-            item for item in profile_ids
-            if item in _MANAGED_INTENT_PROFILES or not (
-                (profile_by_id[item].phase == "propose" and item != "materials_reject")
-                or ("reviewable_candidate" in profile_by_id[item].effect_tags and profile_by_id[item].phase == "generate")
-            )
-        )
-        kept_profiles = set(profile_ids)
-        matched_rules = tuple(rule for rule in matched_rules if rule.profile_id in kept_profiles)
-    if _contains_any(text, _CANON_WRITE_FORBID_CUES):
-        profile_ids = tuple(
-            item for item in profile_ids
-            if item in _MANAGED_INTENT_PROFILES or not (
-                profile_by_id[item].phase == "apply"
-                and set(profile_by_id[item].object_domains)
-                & {"story.chapter.canon", "story.material", "story.setting"}
-            )
-        )
-        kept_profiles = set(profile_ids)
-        matched_rules = tuple(rule for rule in matched_rules if rule.profile_id in kept_profiles)
-    if _contains_any(text, _ALL_WRITE_FORBID_CUES):
-        profile_ids = tuple(
-            item for item in profile_ids
-            if profile_by_id[item].phase not in {"propose", "apply"}
-            and "reviewable_candidate" not in profile_by_id[item].effect_tags
-        )
-        kept_profiles = set(profile_ids)
-        matched_rules = tuple(rule for rule in matched_rules if rule.profile_id in kept_profiles)
+    matched_rules = tuple(rule for rule in matched_rules if rule.profile_id in profile_ids)
 
     evidence_by_clause: dict[int, list[RoutingRuleEvidence]] = {}
     for item in rule_match_evidence:
@@ -1867,25 +1928,17 @@ def analyze_agent_tool_routing(
             has_uncovered_action = True
             break
 
-    constraints: list[str] = []
-    if _contains_any(text, _CANDIDATE_FORBID_CUES):
-        # 「不要存候选/不要生成提案」：不得暂存，只允许直写（或什么都不做）。
-        constraints.append("no_candidate")
-    if _contains_any(text, _CANON_WRITE_FORBID_CUES):
-        # 「不要入库/不要写入正典」：不得写正典，只允许可审阅候选。
-        constraints.append("candidate_only")
-    if _contains_any(text, _ALL_WRITE_FORBID_CUES):
-        constraints.append("no_write")
-
     return RoutingRuleAnalysis(
         text=text,
+        prompt_digest=_prompt_digest(prompt),
         context_reader_slot=context_reader_slot,
         profile_ids=profile_ids,
         matched_rules=matched_rules,
         rule_match_evidence=rule_match_evidence,
         object_domains=tuple(sorted(object_domains.items())),
         has_uncovered_action=has_uncovered_action,
-        author_constraints=tuple(sorted(set(constraints))),
+        author_constraints=constraints,
+        workflow_hint=workflow_hint if workflow_profiles else "",
     )
 
 
@@ -1905,6 +1958,8 @@ def route_agent_tools(
     visible_tool_names: Iterable[str] | None = None,
     skill_archive_attached: bool = False,
     confirmed_profile_ids: Sequence[str] = (),
+    workflow_hint: str = "",
+    author_constraints: Sequence[str] = (),
 ) -> RoutingDecision:
     """Select workflow capabilities from author text, never from model output.
 
@@ -1924,8 +1979,14 @@ def route_agent_tools(
         prompt,
         skill_archive_attached=skill_archive_attached,
         confirmed_profile_ids=confirmed_profile_ids,
+        workflow_hint=workflow_hint,
+        author_constraints=author_constraints,
     )
-    if analysis.text != _author_intent_text(prompt):
+    if rule_analysis is not None and (
+        analysis.prompt_digest != _prompt_digest(prompt)
+        or (workflow_hint and analysis.workflow_hint != workflow_hint)
+        or not set(author_constraints).issubset(analysis.author_constraints)
+    ):
         raise ValueError("routing rule analysis does not match the author prompt")
     text = analysis.text
     context_reader_slot = analysis.context_reader_slot
@@ -1934,18 +1995,6 @@ def route_agent_tools(
     object_domains = dict(analysis.object_domains)
     profile_ids = analysis.profile_ids
     profile_by_id = _PROFILE_BY_ID
-
-    story_apply_present = "chapter_apply" in profile_ids
-    explicit_apply_profile = any(profile_by_id[item].phase == "apply" for item in profile_ids)
-    if "chapter_apply" in profile_ids and not story_apply_present:
-        profile_ids = tuple(item for item in profile_ids if item != "chapter_apply")
-        matched_rules = tuple(rule for rule in matched_rules if rule.profile_id != "chapter_apply")
-
-    phase = "apply" if story_apply_present or explicit_apply_profile else "read"
-    if phase != "apply" and any(profile_by_id[item].phase == "generate" for item in profile_ids):
-        phase = "generate"
-    elif phase != "apply" and any(profile_by_id[item].phase == "propose" for item in profile_ids):
-        phase = "propose"
 
     # Semantic selection can fill any catalog phase under the priority policies;
     # authorization remains enforced by the tool registry.
@@ -1979,7 +2028,6 @@ def route_agent_tools(
         if len(accepted_semantic_profiles) >= MAX_SEMANTIC_PROFILE_CANDIDATES:
             break
         candidate = profile_by_id[candidate_id]
-        candidate_domains = set(candidate.object_domains) & set(object_domains)
         matching_weak = {
             profile_id
             for profile_id, domains in weak_profile_domains.items()
@@ -1988,6 +2036,8 @@ def route_agent_tools(
         rejection = ""
         if semantic_status not in {"ready", "partial"}:
             rejection = "semantic_status_not_selectable"
+        elif _profile_blocked(candidate, analysis.author_constraints):
+            rejection = "author_constraint"
         elif candidate_id in rejected_rule_profiles and candidate_id not in rule_profile_ids:
             rejection = "explicit_rule_rejected"
         elif candidate_id in rule_profile_ids and semantic_priority == "supplement":
@@ -2019,14 +2069,7 @@ def route_agent_tools(
             if rule.profile_id not in replaced_weak_profiles
         )
     profile_ids = tuple(dict.fromkeys((*profile_ids, *accepted_semantic_profiles)))
-    if any(profile_by_id[item].phase == "apply" for item in profile_ids):
-        phase = "apply"
-    elif any(profile_by_id[item].phase == "generate" for item in profile_ids):
-        phase = "generate"
-    elif any(profile_by_id[item].phase == "propose" for item in profile_ids):
-        phase = "propose"
-    else:
-        phase = "read"
+    phase = _routing_phase(profile_ids)
 
     required: set[str] = set()
     optional: set[str] = set()
@@ -2071,6 +2114,11 @@ def route_agent_tools(
         profile = profile_by_id[profile_id]
         if "skills.store" in profile.optional_capabilities:
             include("skills.store", profile.phase)
+        if profile.id == "chapter_apply":
+            if "story.blueprint" in profile.optional_capabilities:
+                include("story.blueprint", "read")
+            if "story.blueprint.propose" in profile.optional_capabilities:
+                include("story.blueprint.propose", "propose")
     direct_capabilities = required | optional
     blocked_capabilities = _blocked_capability_substitutes(closure, direct_capabilities)
     closure.difference_update(blocked_capabilities)
@@ -2136,18 +2184,20 @@ def route_agent_tools(
             hidden_names = set(capability.tool_names) - visible_names
             if missing_names:
                 capability_states.append(replace(capability, available=False, absence_reason="not_registered"))
-            elif hidden_names:
+            elif not capability.visible_members(registered_names, visible_names):
                 reason = "authorization_hidden" if authorization != "full" and hidden_names <= {"run_bash"} else "not_visible"
                 capability_states.append(replace(capability, available=False, absence_reason=reason))
             else:
                 capability_states.append(replace(capability, available=True, absence_reason=""))
     availability_by_id = {item.id: item for item in capability_states}
-    unavailable_required = tuple(
+    # These groups describe gaps in the proposed preload, including optional
+    # capabilities. They are diagnostic only, never a condition for starting a turn.
+    unregistered_groups = tuple(
         item.id for item in capability_states if item.absence_reason == "not_registered"
-    ) if mode == "routed" else ()
-    hidden_required = tuple(
-        item.id for item in capability_states if item.absence_reason in {"authorization_hidden", "not_visible"}
-    ) if mode == "routed" else ()
+    )
+    has_hidden_groups = any(
+        item.absence_reason in {"authorization_hidden", "not_visible"} for item in capability_states
+    )
     selected_names: list[str] = []
     if mode != "routed":
         selected_names = [name for name in rows_by_name]
@@ -2161,11 +2211,6 @@ def route_agent_tools(
                 continue
             state = availability_by_id.get(capability_id)
             if state is not None and not state.available:
-                continue
-            if capability_id == "story.context" and (
-                (context_reader_slot == "preview" and definition.name == "get_current_context")
-                or (context_reader_slot == "current" and definition.name == "preview_story_context")
-            ):
                 continue
             if definition.name == "preview_story_context" and context_reader_slot == "current":
                 continue
@@ -2190,29 +2235,28 @@ def route_agent_tools(
                 selected_names.append(definition.name)
 
     if mode == "routed":
-        # 外部工具（MCP，YMC16）与已启用插件工具（category="plugin"）的可见性由
-        # **部署/项目授权**决定，不由提示词规则决定：它们没有本地 capability id，
-        # 而 `routed` 只选 `_TOOL_CAPABILITY_ID` 里的名字，于是生产默认配置下作者已
-        # 授权的工具永远进不了首批声明。这里把它们按冻结绑定补进选中的集合。
-        #
-        # 三条边界仍然成立：声明 ≠ 授权（写工具每次仍需具体预览批准，外部/插件工具
-        # 仍要过 `tool_not_declared`）；只补 `rows_by_name` 中真实可用（已经过自定义
-        # 智能体 allowed_tools 与插件开关过滤）的定义；名字与效果全部来自冻结绑定，
-        # 远端 hints/描述不参与。
-        for definition in definition_rows:
-            if getattr(definition, "category", "") not in {"mcp.external", "plugin"}:
-                continue
-            if not getattr(definition, "binding_metadata", None):
-                continue
-            if definition.name not in rows_by_name:
-                continue
-            if definition.name not in selected_names:
-                selected_names.append(definition.name)
+        # Defer large external catalogs as a unit. Keep small grants and
+        # custom agents that explicitly exclude discovery directly usable.
+        external = [row.name for row in rows_by_name.values() if getattr(row, "bound_external", False)]
+        if len(external) <= EXTERNAL_PREFETCH_LIMIT or "request_tool_capabilities" not in selected_names:
+            selected_names.extend(name for name in external if name not in selected_names)
+        if not selected_names or (not profile_ids and "request_tool_capabilities" not in selected_names):
+            # Custom agents may have a question/skills surface but no way to
+            # load deferred tools. Preserve their direct, side-effect-free reads.
+            selected_names.extend(
+                row.name for row in rows_by_name.values()
+                if row.name not in selected_names
+                and row.access == "read" and not row.requires_approval and not row.side_effects
+                and row.category not in {"mcp.external", "plugin", "agent.delegation"}
+                and row.name != "run_bash"
+                and not (row.name == "preview_story_context" and context_reader_slot == "current")
+                and not (row.name == "get_current_context" and context_reader_slot == "preview")
+            )
 
     reason = (
         "task_capability_unavailable"
-        if unavailable_required
-        else ("authorization_hidden_capability" if hidden_required else ("" if profile_ids else "no_rule_match"))
+        if unregistered_groups
+        else ("authorization_hidden_capability" if has_hidden_groups else ("" if profile_ids else "no_rule_match"))
     )
     # Specialized profiles narrow the actual capability closure, but retain
     # the long-standing read intent label in the public decision for existing
@@ -2280,7 +2324,7 @@ def route_agent_tools(
         semantic_backend_revision=str(semantic_backend_revision or "")[:240],
         semantic_fallback_reason=str(semantic_fallback_reason or "")[:240],
         context_reader_slot=context_reader_slot,
-        unavailable_capability_ids=unavailable_required,
+        unavailable_capability_ids=unregistered_groups,
         capability_states=tuple(capability_states),
         object_evidence=tuple(reported_object_evidence),
         explicit_profile_ids=tuple(
@@ -2330,14 +2374,19 @@ def _author_intent_text(value: str) -> str:
 def bound_author_intent_text(value: str) -> str:
     """Return a bounded author-only route copy with quotes and code removed."""
 
-    text = str(value or "")
+    text = without_blueprint_material(str(value or ""))
     if len(text) > MAX_ROUTING_TEXT_CHARS:
         pieces = (text[:4_096], text[-4_096:])
         text = "\n".join(piece for index, piece in enumerate(pieces) if piece and piece not in pieces[:index])
+    return _without_quoted_instructions(text)
+
+
+def _without_quoted_instructions(text: str) -> str:
     text = re.sub(r"```[\s\S]*?```", " ", text)
     text = re.sub(r"`[^`]*`", " ", text)
     text = re.sub(r"(?m)^\s*>.*$", " ", text)
-    for opening, closing in (("“", "”"), ("「", "」"), ("『", "』"), ('"', '"'), ("'", "'")):
+    text = re.sub(r"(?<=[a-zA-Z])'(?=[a-zA-Z])", "’", text)
+    for opening, closing in (("“", "”"), ("‘", "’"), ("「", "」"), ("『", "』"), ('"', '"'), ("'", "'")):
         text = re.sub(re.escape(opening) + r"[^" + re.escape(closing) + r"]*" + re.escape(closing), " ", text)
     return text
 

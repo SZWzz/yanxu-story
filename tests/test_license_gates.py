@@ -17,7 +17,6 @@ from pathlib import Path
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from fastapi.testclient import TestClient
 
 from backend import licensing, main
 from backend.agent_plan_capability import plan_capability_config_enabled
@@ -77,21 +76,6 @@ def enforced(monkeypatch):
     monkeypatch.setitem(main.config["licensing"], "enforce", True)
 
 
-@pytest.fixture()
-def client(monkeypatch, tmp_path):
-    from backend.project_context import ProjectContextRegistry
-
-    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
-    monkeypatch.setitem(main.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
-    monkeypatch.setattr(
-        main,
-        "_project_contexts",
-        ProjectContextRegistry(default_project_id=main._story_project_id),
-    )
-    with TestClient(main.app) as test_client:
-        yield test_client
-
-
 CAPABILITY_PATHS = {
     "agent.plans": "/api/projects/alpha/agent/plans",
     "agent.child_runs": "/api/agent/sessions/s/turns/t/child-runs/c/result",
@@ -143,9 +127,9 @@ def test_enforced_with_a_license_unlocks_only_listed_features(monkeypatch, env) 
 # --- HTTP 面 --------------------------------------------------------------
 
 
-def test_enforcement_is_off_by_default(client) -> None:
+def test_enforcement_is_off_by_default(api_client) -> None:
     for feature, path in CAPABILITY_PATHS.items():
-        response = client.get(path)
+        response = api_client.get(path)
         assert response.status_code != 403 or response.json().get("detail", {}).get("code") != "license_required", (
             feature,
             path,
@@ -153,25 +137,25 @@ def test_enforcement_is_off_by_default(client) -> None:
         )
 
 
-def test_every_capability_route_is_403_with_code_when_enforced(client, enforced) -> None:
+def test_every_capability_route_is_403_with_code_when_enforced(api_client, enforced) -> None:
     for feature, path in CAPABILITY_PATHS.items():
-        response = client.get(path)
+        response = api_client.get(path)
         assert response.status_code == 403, (feature, path, response.text)
         detail = response.json()["detail"]
         assert detail["code"] == "license_required", detail
         assert detail["capability"] == feature, detail
 
 
-def test_data_surfaces_stay_available_when_enforced(client, enforced) -> None:
-    response = client.get("/api/config")
+def test_data_surfaces_stay_available_when_enforced(api_client, enforced) -> None:
+    response = api_client.get("/api/config")
     assert response.status_code == 200, response.text
     assert response.json()["licenseState"] == "none"
 
 
-def test_an_active_license_opens_only_its_features(client, enforced, env) -> None:
+def test_an_active_license_opens_only_its_features(api_client, enforced, env) -> None:
     env(["agent.memory"])
-    assert client.get("/api/agent/memory/long-term").status_code != 403
-    blocked = client.get("/api/mcp/servers")
+    assert api_client.get("/api/agent/memory/long-term").status_code != 403
+    blocked = api_client.get("/api/mcp/servers")
     assert blocked.status_code == 403
     assert blocked.json()["detail"]["capability"] == "tools.mcp"
 
@@ -250,14 +234,14 @@ def test_the_same_tool_is_not_blocked_when_enforcement_is_off(monkeypatch, tmp_p
         assert "license_required" not in str(exc)
 
 
-def test_a_full_license_opens_every_gated_surface(client, enforced, env) -> None:
+def test_a_full_license_opens_every_gated_surface(api_client, enforced, env) -> None:
     """P1 退出条件：买断态下逐个能力都能通过 HTTP 闸门（知识库只有工具面）。"""
 
     env(["all"])
 
-    assert client.get("/api/config").json()["licenseState"] == "active"
+    assert api_client.get("/api/config").json()["licenseState"] == "active"
     for feature, path in CAPABILITY_PATHS.items():
-        response = client.get(path)
+        response = api_client.get(path)
         blocked = (
             response.status_code == 403
             and response.json().get("detail", {}).get("code") == "license_required"

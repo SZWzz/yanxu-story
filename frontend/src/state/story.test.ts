@@ -148,7 +148,7 @@ describe('story store', () => {
   it('says which face it could not read, instead of calling it empty', async () => {
     vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'failed', detail: 'network' });
     await useStoryStore.getState().load('alpha');
-    expect(useStoryStore.getState().detail).toBe('network');
+    expect(useStoryStore.getState().detail).toBe('连接中断，请检查网络或写作服务是否已启动');
     expect(useStoryStore.getState().entities).toEqual([]);
   });
 

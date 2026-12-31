@@ -20,7 +20,7 @@ vi.mock('../../services/agent', async (importOriginal) => {
   };
 });
 
-import { TeamCollaborationPanel } from './TeamCollaborationPanel';
+import { TeamCollaborationButton, TeamCollaborationPanel } from './TeamCollaborationPanel';
 import { useAgentStore } from '../../state/agent';
 import { useChildInspectorStore } from '../../state/childInspector';
 import type { TeamCollaborationSnapshot } from '../../services/agent';
@@ -77,6 +77,32 @@ describe('TeamCollaborationPanel', () => {
     agentApi.cancelTurnChildRuns.mockReset().mockResolvedValue({ kind: 'ok', cancelled: 1 });
   });
 
+  it('审查任务只说明在检查什么，不显示要求返回 JSON 的程序指令', async () => {
+    agentApi.fetchTeamCollaboration.mockResolvedValue({ kind: 'ok', collaboration: makeSnapshot({
+      child_runs: [{ child_run_id: 'child_plot_review_task', status: 'succeeded', profile: 'readonly-analysis',
+        instruction: '按要求只返回 JSON', role: '阅读体验审查员', tools: [], material_refs: [],
+        budget_unit: 'model_requests', budget_reserved: 0, budget_used: 1 }],
+    }) });
+    render(<TeamCollaborationPanel projectId="alpha" sessionId="s1" onClose={vi.fn()} />);
+    const button = await screen.findByRole('button', { name: /打开.*阅读体验审查员/ });
+    expect(button.textContent).toContain('剧情');
+    expect(button.outerHTML).not.toContain('JSON');
+  });
+
+  it('进入子代理对话后，右上角的运行计数随原任务结束而清除', () => {
+    const store = useAgentStore.getState();
+    store.setStreamStatus('s1', 'live');
+    store.ingestEvent('s1', { sequence: 1, type: 'run_started', turn_id: 't1', payload: {} });
+    store.ingestEvent('s1', { sequence: 0, type: 'child_progress', turn_id: 't1',
+      payload: { child_run_id: 'c1', status: 'running', instruction: '核对时间', charged: 1, granted: 8 } });
+    const snapshot = { sessionId: 's1', enabled: true, source: 'agent' as const, activeIds: ['c1'] };
+    render(<TeamCollaborationButton sessionId="s1" override={snapshot} open={false} onToggle={vi.fn()} />);
+    expect(screen.getByTestId('team-collab-header-badge').textContent).toBe('1');
+    act(() => store.ingestEvent('s1', { sequence: 2, type: 'child_result', turn_id: 't1',
+      payload: { child_run_id: 'c1', status: 'succeeded' } }));
+    expect(screen.queryByTestId('team-collab-header-badge')).toBeNull();
+  });
+
   it('shows compact standby dialog by default and lets the author toggle collaboration on', async () => {
     const onSnapshot = vi.fn();
     render(
@@ -91,12 +117,12 @@ describe('TeamCollaborationPanel', () => {
     const dialog = await screen.findByRole('dialog', { name: '智能体团队协作' });
     expect(dialog.getAttribute('data-testid')).toBe('team-collaboration-panel');
     expect((await screen.findByTestId('team-collaboration-badge')).textContent).toBe('按需');
-    expect(screen.getByText('对话中智能体也可按需开启子代理协作')).toBeTruthy();
+    expect(screen.getByText('智能体也可以根据对话需要邀请协作助手')).toBeTruthy();
     expect(screen.getByTestId('team-collab-concurrency').textContent).toBe('0/2');
     expect(screen.getByTestId('team-collab-quota').textContent).toBe('0/4');
     const budget = screen.getByTestId('team-collab-budget');
     expect(budget.textContent).toBe('4/64');
-    expect(budget.getAttribute('title')).toBe('子代理预留 0 · 实耗 0');
+    expect(budget.getAttribute('title')).toBe('协作助手预留 0 · 已用 0');
     expect(screen.queryByTestId('team-collab-child-list')).toBeNull();
     expect(screen.queryByRole('button', { name: '收起' })).toBeNull();
 
@@ -194,9 +220,9 @@ describe('TeamCollaborationPanel', () => {
     expect((await screen.findByTestId('team-collaboration-badge')).textContent).toBe('运行中 1');
     expect(screen.getByTestId('team-collab-child-list')).toBeTruthy();
     expect(screen.getByText('核查第一章人物动机与伏笔')).toBeTruthy();
-    expect(screen.getByTestId('team-collab-budget').getAttribute('title')).toBe('子代理预留 6 · 实耗 2');
+    expect(screen.getByTestId('team-collab-budget').getAttribute('title')).toBe('协作助手预留 6 · 已用 2');
 
-    fireEvent.click(screen.getByRole('button', { name: /取消子代理：核查第一章人物动机/ }));
+    fireEvent.click(screen.getByRole('button', { name: /取消协作助手：核查第一章人物动机/ }));
     await waitFor(() => {
       expect(agentApi.cancelChildRun).toHaveBeenCalledWith('alpha', 's1', 't1', 'child_1');
     });
@@ -205,6 +231,15 @@ describe('TeamCollaborationPanel', () => {
     await waitFor(() => {
       expect(agentApi.cancelTurnChildRuns).toHaveBeenCalledWith('alpha', 's1', 't1');
     });
+  });
+
+  it('does not label the team as on demand while its state is unavailable', async () => {
+    agentApi.fetchTeamCollaboration.mockResolvedValueOnce({ kind: 'unauthorized' });
+    render(<TeamCollaborationPanel projectId="alpha" sessionId="s1" onClose={vi.fn()} />);
+    expect(screen.getByText('正在读取…')).toBeTruthy();
+    expect(screen.queryByTestId('team-collaboration-badge')).toBeNull();
+    expect((await screen.findByRole('alert')).textContent).toContain('需要登录');
+    expect(screen.queryByTestId('team-collaboration-badge')).toBeNull();
   });
 
   it('shows agent self-activated label when enabled by agent with no active runs', async () => {
@@ -224,7 +259,7 @@ describe('TeamCollaborationPanel', () => {
       />,
     );
 
-    expect((await screen.findByTestId('team-collaboration-badge')).textContent).toBe('自启');
+    expect((await screen.findByTestId('team-collaboration-badge')).textContent).toBe('自动开启');
   });
 
   it('silently refreshes when child run status changes without showing loading text', async () => {
@@ -635,10 +670,10 @@ describe('TeamCollaborationPanel', () => {
     });
 
     expect(await screen.findByTestId('team-collab-child-progress')).toHaveProperty('textContent', '正在读取创作规则');
-    expect(screen.getByText('5/24')).toBeTruthy();
+    expect(screen.getByText('5/24 次请求')).toBeTruthy();
     expect(screen.getByTestId('team-collab-child-role').textContent).toBe('伏笔员');
     expect(screen.getByTestId('team-collab-child-model-tier').textContent).toBe('快速');
-    expect(screen.getByTestId('team-collab-child-continued').textContent).toBe('续跑');
+    expect(screen.getByTestId('team-collab-child-continued').textContent).toBe('接续');
 
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 40));
@@ -745,7 +780,7 @@ describe('TeamCollaborationPanel', () => {
     expect(await screen.findByText('后台核查全书时间线')).toBeTruthy();
     const tag = screen.getByTestId('team-collab-child-background');
     expect(tag.textContent).toBe('后台');
-    expect(tag.getAttribute('title')).toBe('后台异步运行，完成后自动唤醒主对话');
+    expect(tag.getAttribute('title')).toBe('在后台处理，完成后主对话会自动继续');
   });
 
   it('opens the selected child run in the right-side inspector and closes the popover', async () => {
@@ -795,7 +830,7 @@ describe('TeamCollaborationPanel', () => {
       />,
     );
 
-    const rowText = await screen.findByText('检查伏笔回收情况');
+    const rowText = await screen.findByRole('button', { name: /打开.*检查伏笔回收情况/ });
     fireEvent.click(rowText);
     expect(useChildInspectorStore.getState().selected).toEqual({
       projectId: 'alpha',
@@ -805,4 +840,24 @@ describe('TeamCollaborationPanel', () => {
     });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+});
+
+it('从协作快照打开同一子代理的最新对话，时间线分页未覆盖时也能查看前文', async () => {
+  useAgentStore.getState().reset();
+  useChildInspectorStore.getState().closeChild();
+  const original = {
+    child_run_id: 'first', status: 'succeeded', profile: 'readonly-analysis',
+    instruction: '核对钟声', role: '时间线核查', tools: [], material_refs: [], budget_unit: 'model_requests',
+    budget_reserved: 0, budget_used: 1, result: { findings: '相差一天', sources: [], truncated: false },
+  };
+  agentApi.fetchTeamCollaboration.mockResolvedValue({ kind: 'ok', collaboration: makeSnapshot({
+    child_runs: [original, { ...original, child_run_id: 'last', instruction: '再核对一遍',
+      continued_from_child_run_id: 'first', author_followup: true }],
+  }) });
+  render(<TeamCollaborationPanel projectId="alpha" sessionId="s1" onClose={vi.fn()} />);
+  const button = await screen.findByRole('button', { name: /打开.*核对钟声/ });
+  expect(screen.getByTestId('team-collab-child-list').querySelectorAll('li')).toHaveLength(1);
+  fireEvent.click(button);
+  expect(useChildInspectorStore.getState().selected?.childRunId).toBe('last');
+  expect(useChildInspectorStore.getState().snapshot.map(child => child.child_run_id)).toEqual(['first', 'last']);
 });

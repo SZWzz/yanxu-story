@@ -42,11 +42,15 @@ test('蓝图按 Figma 两栏分组，窄屏选择器切换保留作者稿，浅�
   const workspace = page.getByTestId('blueprint-workspace');
   const directory = workspace.getByRole('region', { name: '章节目录' });
   const card = page.getByTestId('blueprint-content-card');
-  await expect(workspace.getByText('5 / 6 已填写', { exact: true })).toBeVisible();
+  await expect(workspace.getByLabel('大纲原文')).toHaveValue('三卷六十章：行道、礁石、灯灭之后。每卷结尾落一次真实的断电。');
+  await expect(workspace.getByText(/\d+ \/ 6 已填写/)).toHaveCount(0);
   const navRect = (await directory.boundingBox())!;
   const cardRect = (await card.boundingBox())!;
   expect(navRect.width).toBe(280);
   expect(cardRect.x - navRect.x - navRect.width).toBe(16);
+  const more = workspace.getByRole('button', { name: '更多', exact: true });
+  await more.click();
+  await workspace.getByRole('button', { name: '返回阅读' }).click();
   const field = workspace.getByRole('region', { name: '立意' }).locator('dl > div').first();
   expect(await field.evaluate((node) => ({
     background: getComputedStyle(node).backgroundColor,
@@ -54,15 +58,15 @@ test('蓝图按 Figma 两栏分组，窄屏选择器切换保留作者稿，浅�
     paddingLeft: getComputedStyle(node).paddingLeft,
     radius: getComputedStyle(node).borderRadius,
   }))).toEqual({ background: 'rgba(0, 0, 0, 0)', borderBottom: '1px', paddingLeft: '0px', radius: '0px' });
-  await expect(page.getByRole('button', { name: '保存工作副本' })).not.toBeVisible();
-  // 2026-12-11：提案与版本历史搬去版本管理页，内容面最后一格是「让 AI 拟定提案」。
+  await expect(page.getByRole('button', { name: '保存草稿' })).not.toBeVisible();
+  await workspace.getByRole('button', { name: '继续写', exact: true }).click();
   await expect(workspace.getByRole('region', { name: '蓝图 AI 动作' })).toBeVisible();
   await page.screenshot({ path: info.outputPath('blueprint-desktop-light.png') });
   const search = directory.getByRole('searchbox', { name: '搜索章节' });
   await search.fill(title);
   await directory.getByRole('button', { name: title, exact: true }).click();
   await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
-  await expect(workspace.getByRole('region', { name: '本章目标' })).toBeVisible();
+  await expect(workspace.getByRole('region', { name: '核心走向' })).toBeVisible();
   await page.screenshot({ path: info.outputPath('blueprint-chapter-desktop.png') });
   await directory.getByRole('button', { name: `${title}的更多操作` }).click();
   const chapterMenu = page.getByRole('menu', { name: `${title}的更多操作` });
@@ -80,28 +84,24 @@ test('蓝图按 Figma 两栏分组，窄屏选择器切换保留作者稿，浅�
   await expect(directory.getByRole('button', { name: title, exact: true })).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const blueprintTabs = workspace.getByRole('tablist', { name: '蓝图视图' });
-  await expect(blueprintTabs).toHaveCSS('overflow-x', 'auto');
-  for (const tab of await blueprintTabs.getByRole('tab').all()) {
-    const box = await tab.boundingBox();
-    expect(box!.height).toBeLessThanOrEqual(32);
-  }
   const selector = workspace.getByRole('button', { name: '选择蓝图' });
   await expect(selector).toBeVisible();
   await expect(directory).not.toBeVisible();
   await selector.click();
-  await page.getByRole('option', { name: '全书蓝图', exact: true }).click();
-  await page.getByRole('button', { name: '编辑蓝图', exact: true }).click();
+  await page.getByRole('option', { name: '全书大纲', exact: true }).click();
+  await page.getByRole('button', { name: '全书设定', exact: true }).click();
   const local = '在窄屏切章前保留的作者文字';
   await page.getByRole('textbox', { name: '创作前提' }).fill(local);
   await selector.click();
   await page.getByRole('option', { name: title, exact: true }).click();
-  await expect(workspace.getByRole('region', { name: '本章目标' })).toBeVisible();
+  await expect(workspace.getByRole('region', { name: '核心走向' })).toBeVisible();
   await selector.click();
-  await page.getByRole('option', { name: '全书蓝图', exact: true }).click();
-  await page.getByRole('button', { name: '编辑蓝图', exact: true }).click();
+  await page.getByRole('option', { name: '全书大纲', exact: true }).click();
+  await page.getByRole('button', { name: '全书设定', exact: true }).click();
   await expect(page.getByRole('textbox', { name: '创作前提' })).toHaveValue(local);
-  await page.getByRole('button', { name: '放弃修改' }).click();
+  await more.click();
+  await workspace.getByRole('button', { name: '放弃这次修改' }).click();
+  await workspace.getByRole('button', { name: '确认放弃' }).click();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   await page.screenshot({ path: info.outputPath('blueprint-mobile-light.png') });
   await page.evaluate(() => localStorage.setItem('storyide.theme.v1', 'dark'));
@@ -111,7 +111,8 @@ test('蓝图按 Figma 两栏分组，窄屏选择器切换保留作者稿，浅�
   await selectAndSwitchProject(page, projectName);
   await expect(page.getByTestId('workspace-status')).toContainText(project);
   await page.getByRole('button', { name: '蓝图', exact: true }).first().click();
-  await expect(workspace.getByText('5 / 6 已填写', { exact: true })).toBeVisible();
+  await expect(workspace.getByLabel('大纲原文')).toHaveValue('三卷六十章：行道、礁石、灯灭之后。每卷结尾落一次真实的断电。');
+  await expect(workspace.getByText(/\d+ \/ 6 已填写/)).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   await page.screenshot({ path: info.outputPath('blueprint-mobile-dark.png') });
   await page.setViewportSize({ width: 1440, height: 900 });

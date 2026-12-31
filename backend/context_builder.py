@@ -1238,6 +1238,7 @@ def build_context(
     agent_memory_sources_override: list[dict[str, Any]] | None = None,
     provider_session_id: str = "",
     allow_agentic_rag: bool = True,
+    allow_blank_chapter: bool = False,
 ) -> dict[str, Any]:
     """Build a bounded, traceable and author-reviewable ContextBundle."""
 
@@ -1299,6 +1300,7 @@ def build_context(
         story_position_id=story_position_id,
         reader_position_id=reader_position_id,
         include_scene_window=True,
+        allow_blank_chapter=allow_blank_chapter,
         apply_viewer_filter=scope == "pov",
         include_agent_memory_candidates=include_agent_memory_sources,
         include_agent_working_memory_candidates=include_agent_working_memory_candidates,
@@ -1450,6 +1452,7 @@ def build_context(
         "scope": scope,
         "builder_version": CONTEXT_BUILDER_VERSION,
         "context_options": {
+            **({"allow_blank_chapter": True} if allow_blank_chapter else {}),
             "scene": scene,
             "chapter_id": chapter_id or None,
             "query": _text(query),

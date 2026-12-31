@@ -135,7 +135,9 @@ describe('plugins settings panel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '停用 Note Statistics' }));
 
-    expect(await screen.findByRole('status')).toHaveProperty('textContent', '没有切换成功（http_500）。');
+    const notice = await screen.findByRole('status');
+    expect(notice.textContent).toContain('请刷新列表');
+    expect(notice.textContent).not.toContain('http_500');
     expect(screen.getAllByTestId('plugin-row')[0].textContent).toContain('已启用');
   });
 
@@ -143,10 +145,9 @@ describe('plugins settings panel', () => {
     vi.mocked(fetchPlugins).mockResolvedValueOnce({ kind: 'failed', detail: 'http_503' });
     render(<PluginsSettingsPanel />);
 
-    expect(await screen.findByRole('alert')).toHaveProperty(
-      'textContent',
-      '插件列表读取失败（http_503）。',
-    );
+    const error = await screen.findByRole('alert');
+    expect(error.textContent).toContain('无法读取插件列表');
+    expect(error.textContent).not.toContain('http_503');
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(await screen.findByText('Note Statistics')).toBeTruthy();
   });
@@ -237,7 +238,7 @@ describe('plugins settings panel', () => {
 
     const review = await screen.findByTestId('plugin-install-review');
     expect(review.textContent).toContain('联网');
-    expect(review.textContent).toContain('读取模型供应商密钥');
+    expect(review.textContent).toContain('读取模型服务密钥');
   });
 
   it('installs a trusted publisher without asking to pin the key again', async () => {
@@ -370,7 +371,8 @@ describe('plugins settings panel', () => {
     });
     render(<PluginsSettingsPanel />);
     const banner = await screen.findByTestId('plugin-sandbox-unavailable-banner');
-    expect(banner.textContent).toContain('Windows');
+    expect(banner.textContent).toContain('无法安全运行 Python 插件');
+    expect(screen.getByText(/Windows 的 AppContainer/).closest('details')?.open).toBe(false);
     // File picker button stays enabled so authors can inspect declarative .yxplugin packages.
     expect((screen.getByRole('button', { name: '安装插件' }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole('button', { name: '启用 Py Plugin' }) as HTMLButtonElement).disabled).toBe(true);
@@ -396,7 +398,7 @@ describe('plugins settings panel', () => {
       target: { files: [new File(['zip'], 'decl.yxplugin', { type: 'application/zip' })] },
     });
     const declReview = await screen.findByTestId('plugin-install-review');
-    expect(declReview.textContent).toContain('纯声明式插件：不启动 Python 进程，所有平台即装即用');
+    expect(declReview.textContent).toContain('此插件无需运行 Python 代码，安装后即可使用');
     expect(within(declReview).queryByTestId('plugin-python-sandbox-block')).toBeNull();
     expect((within(declReview).getByRole('button', { name: '安装' }) as HTMLButtonElement).disabled).toBe(false);
 
@@ -419,7 +421,7 @@ describe('plugins settings panel', () => {
       target: { files: [new File(['zip'], 'py.yxplugin', { type: 'application/zip' })] },
     });
     const pyReview = await screen.findByTestId('plugin-install-review');
-    expect(within(pyReview).getByTestId('plugin-python-sandbox-block').textContent).toContain('操作系统隔离沙盒');
+    expect(within(pyReview).getByTestId('plugin-python-sandbox-block').textContent).toContain('系统的安全隔离功能');
     expect((within(pyReview).getByRole('button', { name: '安装' }) as HTMLButtonElement).disabled).toBe(true);
   });
 

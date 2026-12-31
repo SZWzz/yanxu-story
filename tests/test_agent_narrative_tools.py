@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
+from backend.agent_store import AgentStore
 from backend.agent_tools import (
     AgentToolContext,
     build_story_tool_registry,
@@ -42,18 +44,7 @@ def _make_context(tmp_path, tool_call_id: str = "tc_1"):
 
 def _invoke(registry, name: str, context: AgentToolContext, raw_args: dict, tool_call_id: str | None = None):
     if tool_call_id is not None:
-        context = AgentToolContext(
-            project_id=context.project_id,
-            session_id=context.session_id,
-            turn_id=context.turn_id,
-            run_id=context.run_id,
-            attempt_id=context.attempt_id,
-            notes_root=context.notes_root,
-            store=context.store,
-            context_snapshot=context.context_snapshot,
-            tool_call_id=tool_call_id,
-            authorization_mode=context.authorization_mode,
-        )
+        context = replace(context, tool_call_id=tool_call_id)
     tool = registry.get(name)
     assert tool is not None, f"missing tool {name}"
     parsed = tool.args_model(**raw_args)
@@ -65,6 +56,10 @@ def _invoke(registry, name: str, context: AgentToolContext, raw_args: dict, tool
 
 def test_agent_can_stage_book_style_isolation_and_chapter_scene_beats(tmp_path):
     store, _notes, entity, chapter, registry, context = _make_context(tmp_path)
+    agent = AgentStore(store)
+    session = agent.create_session(chapter_id=chapter["id"])
+    turn = agent.create_turn(session["id"], request_id="author", prompt="请暂存全书和章节蓝图提案。")
+    context = replace(context, session_id=session["id"], turn_id=turn["id"], agent_store=agent)
 
     book = _invoke(registry, "read_blueprint", context, {"scope_key": "book"})
     target = book["target"]

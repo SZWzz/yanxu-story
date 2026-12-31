@@ -85,7 +85,7 @@ for (const viewport of [{ width: 745, height: 836 }, { width: 1280, height: 900 
     const processGroup = row.getByTestId('execution-process-group');
     await expect(firstThought.getByRole('button')).toHaveAttribute('aria-expanded', 'false');
     await expect(processGroup.getByRole('button')).toHaveAttribute('aria-expanded', 'false');
-    await expect(processGroup.getByRole('button')).toContainText('正在思考 · 已调用 1 次工具');
+    await expect(processGroup.getByRole('button')).toContainText('正在思考 · 已使用 1 次工具');
     const firstThoughtPanelId = await firstThought.getByRole('button').getAttribute('aria-controls');
     expect(firstThoughtPanelId).toBeTruthy();
     await expect(page.locator(`#${firstThoughtPanelId}`)).toHaveCSS('display', 'none');
@@ -106,7 +106,7 @@ for (const viewport of [{ width: 745, height: 836 }, { width: 1280, height: 900 
     await expect(row.getByText('我先读取关系资料。', { exact: true })).toHaveCount(1);
     await expect(row.getByText('关系已经核对，接下来可以整理结论。', { exact: true })).toHaveCount(1);
     await expect(row.getByTestId('agent-activity')).toHaveCount(0);
-    await expect(processGroup.getByRole('button').first()).toContainText('执行过程 · 1 次工具调用');
+    await expect(processGroup.getByRole('button').first()).toContainText('执行过程 · 1 次工具操作');
     expect(await row.textContent()).not.toContain('思考中…');
 
     await page.reload();
@@ -116,7 +116,7 @@ for (const viewport of [{ width: 745, height: 836 }, { width: 1280, height: 900 
     await expect(row.getByTestId('execution-process-group')).toHaveCount(1);
     await expect(row.getByTestId('tool-call-chips')).toHaveCount(0);
     await expect(row.getByTestId('execution-process-group').getByRole('button')).toHaveAttribute('aria-expanded', 'false');
-    await expect(row.getByTestId('execution-process-group').getByRole('button')).toContainText('执行过程 · 1 次工具调用');
+    await expect(row.getByTestId('execution-process-group').getByRole('button')).toContainText('执行过程 · 1 次工具操作');
     expect(await row.textContent()).not.toContain('思考中…');
     await expect(row.getByText('关系已经核对，接下来可以整理结论。', { exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);

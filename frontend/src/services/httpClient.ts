@@ -1,4 +1,6 @@
-export type HttpTransportFailure = { kind: 'unauthorized' } | { kind: 'failed'; detail: string };
+export type Failure = { kind: 'failed'; detail: string };
+export type Unauthorized = { kind: 'unauthorized' };
+export type HttpTransportFailure = Failure | Unauthorized;
 export type HttpResponse = { response: Response; payload: unknown };
 export type HttpTransportResult = HttpResponse | HttpTransportFailure;
 
@@ -45,4 +47,15 @@ export function responseErrorDetail(payload: unknown, fallback = 'http error'): 
   if (typeof record.message === 'string' && record.message.trim()) return record.message;
   if (typeof record.error === 'string' && record.error.trim()) return record.error;
   return fallback;
+}
+
+export const numberOr = (value: unknown, fallback = 0) => (typeof value === 'number' ? value : fallback);
+export const stringOr = (value: unknown, fallback = '') => (typeof value === 'string' ? value : fallback);
+
+/** FastAPI detail may be a string or an object. Prefer it over a top-level message. */
+export function responseMessage(payload: unknown): string {
+  const detail = (payload as { detail?: unknown } | null)?.detail;
+  if (typeof detail === 'string') return detail;
+  const typed = (detail ?? payload ?? {}) as { message?: unknown };
+  return stringOr(typed.message, 'http error');
 }

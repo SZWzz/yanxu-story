@@ -73,6 +73,9 @@ describe('StoryMaterialWorkflowPanel', () => {
       fireEvent.click(await screen.findByRole('button', { name: new RegExp(label) }));
       fireEvent.click(await screen.findByRole('option', { name: option }));
     };
+    expect(screen.getByRole('heading', { name: '核对全书资料' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '开始核对' })).toBeTruthy();
+    expect(screen.getByText('还没有核对记录')).toBeTruthy();
     await choose('选择要同步的章节', '第二章');
     await choose('选择生效的故事位置', '暂不指定位置');
     fireEvent.click(screen.getByRole('button', { name: /启动章节同步/ }));
@@ -90,7 +93,7 @@ describe('StoryMaterialWorkflowPanel', () => {
       counts: { pending: 4, active: 1, awaiting_author: 0, completed: 0, skipped: 0, blocked: 0 },
     };
     const batch = {
-      id: 'b4', category: '章节同步', label: '按授权整理写入', status: 'active' as const,
+      id: 'b4', category: '章节同步', label: '暂存修改建议，等待确认', status: 'active' as const,
       note: '', item_count: 1, phase: 'stage', instructions: '把有证据的变化交给作者审阅。',
       items: [{ record_type: 'chapter', record_id: 'chapter_1', label: '第一章 · stage', revision: 'rev_1' }],
       candidate_proposal_ids: [],
@@ -110,18 +113,18 @@ describe('StoryMaterialWorkflowPanel', () => {
     const onContinue = vi.fn();
     render(<StoryMaterialWorkflowPanel projectId="alpha" onContinue={onContinue} />);
 
-    fireEvent.click(await screen.findByRole('button', { name: '继续到 Agent' }));
+    fireEvent.click(await screen.findByRole('button', { name: '交给助手继续' }));
 
     await waitFor(() => expect(onContinue).toHaveBeenCalledTimes(1));
     const prompt = onContinue.mock.calls[0][0];
-    expect(prompt).toContain('运行编号：run_chapter_1；批次：b4');
+    expect(prompt).toContain('本次核对编号 run_chapter_1，第 b4 批');
     expect(prompt).toContain('stage_story_changeset');
-    expect(prompt).toContain('workflow_run_id');
-    expect(prompt).toContain('workflow_batch_id');
+    expect(prompt).toContain('workflow_run_id: "run_chapter_1"');
+    expect(prompt).toContain('workflow_batch_id: "b4"');
     expect(prompt).toContain('启动时正文版本：rev_1');
   });
 
-  it('展示候选待作者采用数量', async () => {
+  it('展示候选待作者采用数量，切换项目后不沿用旧项目批次或候选', async () => {
     const summary = {
       id: 'run_chapter_2', project_id: 'alpha', kind: 'chapter_sync' as const, status: 'needs_attention' as const,
       title: '章节资料同步 · 第一章', scope: {}, revision: 4, created_at: '', updated_at: '',
@@ -129,17 +132,22 @@ describe('StoryMaterialWorkflowPanel', () => {
       counts: { pending: 3, active: 0, awaiting_author: 1, completed: 1, skipped: 0, blocked: 0 },
     };
     const batch = {
-      id: 'b4', category: '章节同步', label: '按授权整理写入', status: 'awaiting_author' as const,
+      id: 'b4', category: '章节同步', label: '暂存修改建议，等待确认', status: 'awaiting_author' as const,
       note: '已暂存 2 项章节候选，等待作者决定。', item_count: 1, phase: 'stage', instructions: '',
       items: [], candidate_proposal_ids: ['scp_1', 'scp_2'],
     };
     const run = { ...summary, batches: [batch], recent_notes: [] };
     vi.mocked(listStoryMaterialWorkflows).mockResolvedValue({ kind: 'ok', value: [summary] });
     vi.mocked(fetchStoryMaterialWorkflow).mockResolvedValue({ kind: 'ok', value: run });
-    vi.mocked(fetchStoryMaterialWorkflowBatch).mockResolvedValueOnce({ kind: 'ok', value: batch });
-    render(<StoryMaterialWorkflowPanel projectId="alpha" onContinue={vi.fn()} />);
+    vi.mocked(fetchStoryMaterialWorkflowBatch).mockResolvedValue({ kind: 'ok', value: batch });
+    const { rerender } = render(<StoryMaterialWorkflowPanel projectId="alpha" onContinue={vi.fn()} />);
 
     expect(await screen.findByText(/候选待作者采用 · 2 项/)).toBeTruthy();
+    vi.mocked(listStoryMaterialWorkflows).mockResolvedValue({ kind: 'ok', value: [] });
+    rerender(<StoryMaterialWorkflowPanel projectId="beta" onContinue={vi.fn()} />);
+    expect(fetchStoryMaterialWorkflowBatch).toHaveBeenCalledTimes(1);
+    expect(fetchStoryChangesetProposal).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/候选待作者采用 · 2 项/)).toBeNull();
   });
 
   it('展示服务端实际回读的变化与 Story Commit', async () => {
@@ -150,7 +158,7 @@ describe('StoryMaterialWorkflowPanel', () => {
       counts: { pending: 0, active: 0, awaiting_author: 0, completed: 5, skipped: 0, blocked: 0 },
     };
     const batch = {
-      id: 'b5', category: '章节同步', label: '回读与覆盖核验', status: 'completed' as const,
+      id: 'b5', category: '章节同步', label: '核对保存结果', status: 'completed' as const,
       note: '', item_count: 1, phase: 'verify', instructions: '', items: [], candidate_proposal_ids: [],
       readback: { status: 'verified', proposal_count: 1, action_count: 3, commit_ids: ['commit_1'] },
     };
@@ -160,7 +168,7 @@ describe('StoryMaterialWorkflowPanel', () => {
     vi.mocked(fetchStoryMaterialWorkflowBatch).mockResolvedValue({ kind: 'ok', value: batch });
     render(<StoryMaterialWorkflowPanel projectId="alpha" onContinue={vi.fn()} />);
 
-    expect(await screen.findByText(/服务端回读已通过 · 1 项候选 · 3 项变化 · Story Commit commit_1/)).toBeTruthy();
+    expect(await screen.findByText(/已核对保存结果 · 1 项候选 · 3 项变化 · 修改记录 commit_1/)).toBeTruthy();
   });
 
   it('作者明确确认没有变化时，通过专用标记完成候选阶段', async () => {
@@ -171,7 +179,7 @@ describe('StoryMaterialWorkflowPanel', () => {
       counts: { pending: 4, active: 1, awaiting_author: 0, completed: 0, skipped: 0, blocked: 0 },
     };
     const batch = {
-      id: 'b4', category: '章节同步', label: '按授权整理写入', status: 'active' as const,
+      id: 'b4', category: '章节同步', label: '暂存修改建议，等待确认', status: 'active' as const,
       note: '', item_count: 1, phase: 'stage', instructions: '', items: [], candidate_proposal_ids: [],
     };
     const run = { ...summary, batches: [batch], recent_notes: [] };
@@ -203,7 +211,7 @@ describe('StoryMaterialWorkflowPanel', () => {
       counts: { pending: 3, active: 0, awaiting_author: 1, completed: 1, skipped: 0, blocked: 0 },
     };
     const batch = {
-      id: 'b4', category: '章节同步', label: '按授权整理写入', status: 'awaiting_author' as const,
+      id: 'b4', category: '章节同步', label: '暂存修改建议，等待确认', status: 'awaiting_author' as const,
       note: '已暂存 1 项章节候选，等待作者决定。', item_count: 1, phase: 'stage', instructions: '',
       items: [], candidate_proposal_ids: ['candidate_1'],
     };
@@ -245,11 +253,13 @@ describe('StoryMaterialWorkflowPanel', () => {
     vi.mocked(resolveStoryChangesetProposal).mockResolvedValue({ kind: 'ok' });
     render(<StoryMaterialWorkflowPanel projectId="alpha" onContinue={vi.fn()} />);
 
-    expect(await screen.findByText(/来源：第一章 · 启动时冻结版本/)).toBeTruthy();
+    expect(await screen.findByText(/来源：第一章 · 本次同步开始时的版本/)).toBeTruthy();
     // The frozen source header loads before the independently fetched candidate evidence.
     expect(await screen.findByText('示例人物的左臂被划伤。')).toBeTruthy();
     expect(screen.getByText(/安然无恙/)).toBeTruthy();
     expect(screen.getAllByText(/左臂受伤/).length).toBeGreaterThan(1);
+    expect(document.body.textContent).toContain('基本资料：简介：安然无恙');
+    expect(document.body.textContent).not.toMatch(/"core"|"summary"|set_material_fields/);
     expect(document.body.textContent).not.toContain('internal-source-hash');
     expect(document.body.textContent).not.toContain('entity_private');
 
@@ -258,8 +268,8 @@ describe('StoryMaterialWorkflowPanel', () => {
     await waitFor(() => expect(resolveStoryChangesetProposal).toHaveBeenCalledWith(
       'alpha', 'candidate_1', 'accepted',
     ));
-    expect(await screen.findByText(/候选 1 · 已采用并提交/)).toBeTruthy();
-    await waitFor(() => expect(screen.getByRole('button', { name: '回读核验后标为完成' })).toHaveProperty('disabled', false));
+    expect(await screen.findByText(/候选 1 · 已采用并保存/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole('button', { name: '核对保存结果并完成' })).toHaveProperty('disabled', false));
   });
 
   it('作者拒绝候选后保存拒绝状态并允许真实零变化回读', async () => {
@@ -270,7 +280,7 @@ describe('StoryMaterialWorkflowPanel', () => {
       counts: { pending: 3, active: 0, awaiting_author: 1, completed: 1, skipped: 0, blocked: 0 },
     };
     const batch = {
-      id: 'b4', category: '章节同步', label: '按授权整理写入', status: 'awaiting_author' as const,
+      id: 'b4', category: '章节同步', label: '暂存修改建议，等待确认', status: 'awaiting_author' as const,
       note: '', item_count: 1, phase: 'stage', instructions: '', items: [], candidate_proposal_ids: ['candidate_reject'],
     };
     const run = { ...summary, scope: { chapter_title: '第一章' }, batches: [batch], recent_notes: [] };
@@ -297,7 +307,7 @@ describe('StoryMaterialWorkflowPanel', () => {
       'alpha', 'candidate_reject', 'rejected',
     ));
     expect(await screen.findByText(/候选 1 · 已由作者拒绝/)).toBeTruthy();
-    await waitFor(() => expect(screen.getByRole('button', { name: '回读核验后标为完成' })).toHaveProperty('disabled', false));
+    await waitFor(() => expect(screen.getByRole('button', { name: '核对保存结果并完成' })).toHaveProperty('disabled', false));
   });
 
   it('候选重验过期时明确阻止采用', async () => {
@@ -308,7 +318,7 @@ describe('StoryMaterialWorkflowPanel', () => {
       counts: { pending: 3, active: 0, awaiting_author: 1, completed: 1, skipped: 0, blocked: 0 },
     };
     const batch = {
-      id: 'b4', category: '章节同步', label: '按授权整理写入', status: 'awaiting_author' as const,
+      id: 'b4', category: '章节同步', label: '暂存修改建议，等待确认', status: 'awaiting_author' as const,
       note: '', item_count: 1, phase: 'stage', instructions: '', items: [], candidate_proposal_ids: ['candidate_expired'],
     };
     const run = { ...summary, scope: {}, batches: [batch], recent_notes: [] };

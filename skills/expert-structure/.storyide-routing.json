@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "skill_fingerprint": "5b27157c6bb243636edf5f811f7aedfd3273243053700f6a585616c8ed20ddbc",
+  "category": "story-planning",
+  "category_description": "章节蓝图、剧情结构、目标与推进计划",
+  "when_to_use": [
+    "主线、转折或中段失去动力"
+  ],
+  "avoid_when": [
+    "仅要章纲提案或文字修订"
+  ]
+}

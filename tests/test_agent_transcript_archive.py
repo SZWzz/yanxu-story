@@ -7,8 +7,6 @@ import sqlite3
 import pytest
 
 from backend.agent_store import AGENT_SCHEMA_VERSION, AgentConflict, AgentStore
-import hashlib
-import json
 
 from backend.agent_core.types import (
     AssistantMessage,
@@ -119,6 +117,29 @@ def test_transcript_archive_chunks_and_pages_immutable_history(tmp_path):
     assert reopened.list_transcript_entries(session["id"], limit=10)["committed_sequence"] == 1_003
 
 
+def test_legacy_migration_and_its_marker_commit_together(tmp_path):
+    store = _store(tmp_path)
+    session_id = store.create_session()["id"]
+    original = [{"role": "user", "content": "历史" * 20_000}]
+    store.update_session_history(session_id, original)
+    with store._connect() as connection:
+        connection.execute(
+            """CREATE TRIGGER fail_migration_marker
+            BEFORE UPDATE OF transcript_legacy_migrated ON agent_v2_sessions
+            BEGIN SELECT RAISE(ABORT, 'marker failure'); END"""
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="marker failure"):
+        store.migrate_legacy_transcript(session_id)
+    with store._connect() as connection:
+        connection.execute("DROP TRIGGER fail_migration_marker")
+        assert connection.execute("SELECT COUNT(*) FROM agent_v2_transcript_entries").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM agent_v2_transcript_chunks").fetchone()[0] == 0
+    assert store.get_session(session_id)["transcript_head_revision"] == 0
+    assert store.migrate_legacy_transcript(session_id)["migrated_count"] == 1
+    assert store.migrate_legacy_transcript(session_id)["migrated_count"] == 0
+    assert store.list_transcript_entries(session_id)["entries"][0]["message"] == original[0]
+
+
 def test_transcript_append_is_idempotent_and_cas_conflict_is_atomic(tmp_path):
     store = _store(tmp_path)
     session = store.create_session(title="CAS transcript")
@@ -133,6 +154,7 @@ def test_transcript_append_is_idempotent_and_cas_conflict_is_atomic(tmp_path):
     assert duplicate["appended_count"] == 0
     assert duplicate["head_revision"] == appended["head_revision"]
     assert duplicate["committed_sequence"] == 1
+    assert store.append_transcript_entries(session["id"], first, expected_head_revision=0) == duplicate
 
     with pytest.raises(AgentConflict, match="历史版本已变化"):
         store.append_transcript_entries(

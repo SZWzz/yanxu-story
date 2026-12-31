@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { useDocumentsStore, type OpenPathRequest } from '../state/documents';
 import { useTreeStore } from '../state/tree';
@@ -26,29 +26,44 @@ export function useOpenPathRequest({
 }) {
   const latest = useRef({ resolve, onOpen, onMissing });
   latest.current = { resolve, onOpen, onMissing };
-  const inFlight = useRef(false);
+  const [reading, setReading] = useState<{ projectId: string } | null>(null);
   const request = useDocumentsStore((state) => state.openRequest);
 
-  const run = useCallback(async (request: OpenPathRequest) => {
-    const { resolve: find, onOpen: open, onMissing: missing } = latest.current;
-    let entry = find(request.path);
-    if (!entry) {
-      await useTreeStore.getState().load(projectId);
-      entry = find(request.path);
-    }
-    if (entry) await open(entry, request);
-    else missing(request.path);
-  }, [projectId]);
-
   useEffect(() => {
-    if (!request || inFlight.current) return;
-    const token = request.token;
-    // Consume first: the author asking twice is one open, and a path we cannot find
-    // must not turn into a refresh loop.
-    useDocumentsStore.getState().clearOpenRequest(token);
-    inFlight.current = true;
-    void run(request).finally(() => {
-      inFlight.current = false;
+    if (!request || useDocumentsStore.getState().openRequest !== request) return;
+    const consume = () => useDocumentsStore.getState().clearOpenRequest(request.token);
+    if (request.projectId !== undefined && request.projectId !== projectId) {
+      consume();
+      return;
+    }
+    // Keep the latest intent in the store while the reader finishes opening and recovering a draft.
+    if (reading?.projectId === projectId) return;
+    let live = true;
+    const current = () => live && useDocumentsStore.getState().openRequest === request;
+    const find = () => {
+      const tree = useTreeStore.getState();
+      if (tree.projectId && (tree.projectId !== projectId || tree.status !== 'ready')) return null;
+      return latest.current.resolve(request.path);
+    };
+    // Until the listing resolves, a newer click or a remounted dock can take over.
+    void Promise.resolve().then(async () => {
+      if (!current()) return;
+      let entry = find();
+      if (!entry) {
+        await useTreeStore.getState().load(projectId);
+        if (!current()) return;
+        entry = find();
+      }
+      consume();
+      if (!entry) return latest.current.onMissing(request.path);
+      const owner = { projectId };
+      setReading(owner);
+      try {
+        await latest.current.onOpen(entry, request);
+      } finally {
+        setReading(active => active === owner ? null : active);
+      }
     });
-  }, [request, run]);
+    return () => { live = false; };
+  }, [projectId, request, reading]);
 }

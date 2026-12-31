@@ -77,7 +77,7 @@ async function main() {
         assert.match(await page.locator('[data-role="elapsed"]').textContent(), /10 秒/);
         if (evidence) await page.screenshot({ path: path.join(evidence, `waiting-${colorScheme}-${viewport.width}.png`) });
 
-        await page.evaluate(() => window.bootTest.render({ phase: 'error', workspaceRoot: '/tmp/' + '很长的工作区路径/'.repeat(15), error: { code: 'sidecar-exited', message: '本地引擎启动失败。', detail: '详细原因：' + 'recovery detail '.repeat(100) } }));
+        await page.evaluate(() => window.bootTest.render({ phase: 'error', workspaceRoot: '/tmp/' + '很长的工作区路径/'.repeat(15), error: { code: 'sidecar-exited', message: '本地服务启动失败。', detail: '详细原因：' + 'recovery detail '.repeat(100) } }));
         assert.equal(await logo.evaluate((img) => img.getAnimations().length), 0, 'errors must stop loading animation');
         assert.equal(await page.locator('[data-role="panel"]').getAttribute('aria-busy'), 'false');
         assert.equal(await page.locator('[data-role="path"]').isVisible(), true);
@@ -87,7 +87,7 @@ async function main() {
         if (evidence) await page.screenshot({ path: path.join(evidence, `error-collapsed-${colorScheme}-${viewport.width}.png`), fullPage: true });
         await page.getByText('查看技术详情', { exact: true }).click();
         assert.equal(await page.locator('[data-role="detail"]').isVisible(), true);
-        await page.getByRole('button', { name: '重启本地引擎', exact: true }).waitFor();
+        await page.getByRole('button', { name: '重启本地服务', exact: true }).waitFor();
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'long diagnostics must not overflow');
         if (evidence) await page.screenshot({ path: path.join(evidence, `error-${colorScheme}-${viewport.width}.png`), fullPage: true });
         await page.getByRole('button', { name: '重试', exact: true }).click();

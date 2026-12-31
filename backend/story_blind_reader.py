@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .agent_child_scope import ChildMaterialScope, build_scope_fact
+from .story_canonical import canonical_hash
+from .story_diagnostics_repository import waivers_by_finding_id as _waivers_by_finding_id
 from .story_model_call import ModelCallError, call_configured_model_text
 from .story_review import ReviewService
 
@@ -294,24 +296,8 @@ def _findings_from_channels(
     return findings
 
 
-def run_blind_reader_review(
-    store: Any,
-    notes_root: str | Path,
-    *,
-    chapter_id: str,
-    persona: str = "general_first_reader",
-    custom_persona_note: str | None = None,
-    window_chapters: int = 3,
-    context_budget_chars: int = DEFAULT_CONTEXT_CHARS,
-) -> dict[str, Any]:
-    """Run a 5-channel blind-reader review over strictly reader-scoped prose."""
-
-    window_size = _validate_window_chapters(window_chapters)
-    clean_persona, persona_label, clean_note = _validate_persona(persona, custom_persona_note)
-    chapter = store.get_chapter(chapter_id)
-    if chapter is None:
-        raise BlindReaderError("chapter_not_found", "章节不存在或不可见。", http_status=404)
-
+def _reader_window(store, notes_root, chapter_id, window_size, context_budget_chars):
+    """Bind the audit to the reader-visible text and order used for this request."""
     reader_position_id = _reader_position_id(store, chapter_id)
     if not reader_position_id:
         raise BlindReaderError(
@@ -335,6 +321,7 @@ def run_blind_reader_review(
         store, build_scope_fact({"scope": "reader", "reader_position_id": reader_position_id})
     )
     window_texts: list[tuple[str, str]] = []
+    revisions = []
     remaining = max(500, int(context_budget_chars or DEFAULT_CONTEXT_CHARS))
     for cid in reversed(window_ids):
         text = scope.reader_chapter_text(cid, notes_root=notes_root)
@@ -345,12 +332,48 @@ def run_blind_reader_review(
         row = store.get_chapter(cid) or {}
         title = str(row.get("title") or "")
         window_texts.append((title, truncated))
+        revisions.append((cid, row.get("current_revision_id")))
         if remaining <= 0:
             break
     window_texts.reverse()
     if not window_texts:
         raise BlindReaderError("chapter_content_empty", "正文为空，无法执行盲读审稿。", http_status=400)
 
+    return window_ids, window_texts, canonical_hash([window_ids, revisions, window_texts])
+
+
+def reader_window_matches(store, notes_root, chapter_id: str, source: Mapping[str, Any]) -> bool:
+    try:
+        _, _, current = _reader_window(
+            store, notes_root, chapter_id, source["window_chapters"], source["budget"],
+        )
+    except (BlindReaderError, KeyError, TypeError, ValueError):
+        return False
+    return current == source.get("fingerprint")
+
+
+def run_blind_reader_review(
+    store: Any,
+    notes_root: str | Path,
+    *,
+    chapter_id: str,
+    persona: str = "general_first_reader",
+    custom_persona_note: str | None = None,
+    window_chapters: int = 3,
+    context_budget_chars: int = DEFAULT_CONTEXT_CHARS,
+) -> dict[str, Any]:
+    """Run a 5-channel blind-reader review over strictly reader-scoped prose."""
+
+    window_size = _validate_window_chapters(window_chapters)
+    clean_persona, persona_label, clean_note = _validate_persona(persona, custom_persona_note)
+    chapter = store.get_chapter(chapter_id)
+    if chapter is None:
+        raise BlindReaderError("chapter_not_found", "章节不存在或不可见。", http_status=404)
+
+    window_ids, window_texts, fingerprint = _reader_window(
+        store, notes_root, chapter_id, window_size, context_budget_chars,
+    )
+    source = {"window_chapters": window_size, "budget": context_budget_chars, "fingerprint": fingerprint}
     system_prompt, user_prompt = _blind_reader_prompts(
         persona_label=(
             persona_label
@@ -365,7 +388,7 @@ def run_blind_reader_review(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             temperature=0.4,
-            max_tokens=1800,
+            max_tokens=4096,
             json_mode=True,
         )
     except ModelCallError as exc:
@@ -385,70 +408,50 @@ def run_blind_reader_review(
 
     chapter_revision_id = str(chapter.get("current_revision_id") or "")
     review = ReviewService(store, notes_root=notes_root)
-    audit = review.create_audit(
-        chapter_id=chapter_id,
-        chapter_revision_id=chapter_revision_id,
-        run_rules=False,
-        report={
-            "kind": "blind_reader",
-            "chapter_revision_id": chapter_revision_id,
-            "persona": clean_persona,
-            "persona_label": persona_label,
-            "custom_persona_note": clean_note,
-            "window_chapter_ids": list(window_ids),
-            "model": model_name,
-            "provider": provider_name,
-            "summary": parsed["summary"],
-            "channels": parsed["channels"],
-        },
-    )
+    with store.transaction(immediate=True):
+        if not reader_window_matches(store, notes_root, chapter_id, source):
+            raise BlindReaderError("reader_window_changed", "盲读期间章节已变化，请重新盲读。", http_status=409)
+        audit = review.create_audit(
+            chapter_id=chapter_id,
+            chapter_revision_id=chapter_revision_id,
+            run_rules=False,
+            blind_reader_source=source,
+            report={
+                "kind": "blind_reader",
+                "chapter_revision_id": chapter_revision_id,
+                "persona": clean_persona,
+                "persona_label": persona_label,
+                "custom_persona_note": clean_note,
+                "window_chapter_ids": list(window_ids),
+                "window_chapters": window_size,
+                "model": model_name,
+                "provider": provider_name,
+                "summary": parsed["summary"],
+                "channels": parsed["channels"],
+            },
+        )
 
-    finding_specs = _findings_from_channels(
-        channels=parsed["channels"],
-        persona=clean_persona,
-        chapter_id=chapter_id,
-        chapter_revision_id=chapter_revision_id,
-        window_chapter_ids=list(window_ids),
-        model=model_name,
-        provider=provider_name,
-    )
-    persisted_findings: list[dict[str, Any]] = []
-    for spec in finding_specs:
-        persisted_findings.append(
-            review.add_finding(
-                audit_id=audit["id"],
-                rule_id=spec["rule_id"],
-                severity=spec["severity"],
-                message=spec["message"],
-                source=spec["source"],
+        finding_specs = _findings_from_channels(
+            channels=parsed["channels"],
+            persona=clean_persona,
+            chapter_id=chapter_id,
+            chapter_revision_id=chapter_revision_id,
+            window_chapter_ids=list(window_ids),
+            model=model_name,
+            provider=provider_name,
+        )
+        persisted_findings: list[dict[str, Any]] = []
+        for spec in finding_specs:
+            persisted_findings.append(
+                review.add_finding(
+                    audit_id=audit["id"],
+                    rule_id=spec["rule_id"],
+                    severity=spec["severity"],
+                    message=spec["message"],
+                    source=spec["source"],
+                )
             )
-        )
     return _decorate_blind_reader(store, audit, persisted_findings)
-
-
-def _waivers_by_finding_id(store: Any, *, audit_id: str) -> dict[str, list[dict[str, Any]]]:
-    result: dict[str, list[dict[str, Any]]] = {}
-    with store._connect() as connection:
-        rows = connection.execute(
-            """
-            SELECT id, finding_id, reason, scope, created_at
-            FROM story_waivers
-            WHERE project_id = ? AND audit_id = ?
-            ORDER BY created_at DESC, id DESC
-            """,
-            (store.project_id, audit_id),
-        ).fetchall()
-    for row in rows:
-        fid = str(row["finding_id"])
-        result.setdefault(fid, []).append(
-            {
-                "id": str(row["id"]),
-                "reason": str(row["reason"] or ""),
-                "scope": str(row["scope"] or "chapter"),
-                "created_at": str(row["created_at"] or ""),
-            }
-        )
-    return result
 
 
 def _decorate_blind_reader(
@@ -475,6 +478,7 @@ def _decorate_blind_reader(
         ),
         "custom_persona_note": str(manual.get("custom_persona_note") or ""),
         "window_chapter_ids": list(manual.get("window_chapter_ids") or []),
+        "window_chapters": manual.get("window_chapters"),
         "model": str(manual.get("model") or ""),
         "provider": str(manual.get("provider") or ""),
         "summary": str(manual.get("summary") or ""),
@@ -494,9 +498,14 @@ def get_latest_blind_reader(
     """Return the newest persisted blind-reader audit for a chapter, with freshness."""
 
     review = ReviewService(store, notes_root=notes_root)
-    for audit in review.list_audits(chapter_id=chapter_id, limit=50):
-        manual = (audit.get("report") or {}).get("manual_report") or {}
-        if isinstance(manual, Mapping) and manual.get("kind") == "blind_reader":
-            findings = review.list_findings(audit_id=audit["id"])
-            return _decorate_blind_reader(store, audit, findings)
-    return None
+    with store._connect() as connection:
+        row = connection.execute(
+            """SELECT id FROM story_audits WHERE project_id=? AND chapter_id=?
+                 AND json_extract(report_json, '$.manual_report.kind')='blind_reader'
+               ORDER BY created_at DESC, rowid DESC LIMIT 1""",
+            (store.project_id, chapter_id),
+        ).fetchone()
+    audit = review.get_audit(row["id"]) if row else None
+    if not audit:
+        return None
+    return _decorate_blind_reader(store, audit, review.list_findings(audit_id=audit["id"]))

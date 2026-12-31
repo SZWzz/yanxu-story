@@ -12,14 +12,18 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from .story_blueprint_rules import CONTINUITY_TRANSITION_MODE_LABELS
+from .story_canonical import canonical_hash
 from .story_continuity_hints import (
     format_continuity_prompt,
     previous_chapter_in_sequence,
     resolve_predecessor_handoff,
 )
+from .story_continuity_service import ChapterSettlementService
+from .story_diagnostics_repository import waivers_by_finding_id as _waivers_by_finding_id
+from .story_documents import content_fingerprint
 from .story_model_call import ModelCallError, call_configured_model_text
 from .story_review import FINDING_SEVERITIES, ReviewService
 from .utils import get_note_content
@@ -79,7 +83,7 @@ def deterministic_seam_findings(store: Any, *, chapter_id: str) -> list[dict[str
                 "severity": "warning",
                 "message": str(
                     continuity_status.get("reason")
-                    or "上游章节蓝图或结算已更新，当前承接引用可能已过期。"
+                    or "上一章的蓝图或章末回顾有改动，请核对本章开头。"
                 ),
                 "source": {
                     "kind": "seam_deterministic",
@@ -221,6 +225,35 @@ def _seam_review_prompts(
     return system_prompt, "\n\n".join(sections)
 
 
+def seam_body(content: str, title: str) -> str:
+    """A Markdown chapter stub with only its title has no prose to check."""
+    body = content.strip()
+    if body.startswith("#") and (body.lstrip("#").strip() == title or re.fullmatch(r"#{1,6}[ \t]+[^\r\n]*", body)):
+        return ""
+    return body
+
+
+def _seam_inputs(
+    notes_root: str | Path, previous: Mapping[str, Any], current: Mapping[str, Any]
+) -> tuple[str, str, str]:
+    bodies, sources = [], []
+    for chapter in (previous, current):
+        text = get_note_content(str(notes_root), chapter["note_path"]) or ""
+        bodies.append(seam_body(text, chapter["title"]))
+        sources.append((chapter["id"], chapter["current_revision_id"], content_fingerprint(text)))
+    return bodies[0], bodies[1], canonical_hash(sources)
+
+
+def _source_matches(store, notes_root, prev_id, chapter_id, fingerprint) -> bool:
+    if not fingerprint or not prev_id:
+        return False
+    previous, current = store.get_chapter(prev_id), store.get_chapter(chapter_id)
+    if not previous or not current:
+        return False
+    before, after, actual = _seam_inputs(notes_root, previous, current)
+    return bool(before and after and actual == fingerprint)
+
+
 def _matching_waivers_for_revision(
     store: Any,
     *,
@@ -228,6 +261,7 @@ def _matching_waivers_for_revision(
     curr_revision_id: str,
     prev_chapter_id: str,
     prev_revision_id: str,
+    seam_fingerprint: str,
 ) -> dict[str, dict[str, str]]:
     """Map rule_id -> latest matching waiver for the exact (prev, curr) chapter revisions."""
 
@@ -240,9 +274,10 @@ def _matching_waivers_for_revision(
             JOIN story_findings f ON f.id = w.finding_id AND f.project_id = w.project_id
             JOIN story_audits a ON a.id = w.audit_id AND a.project_id = w.project_id
             WHERE w.project_id = ? AND a.chapter_id = ? AND a.chapter_revision_id = ?
+              AND json_extract(a.report_json, '$.seam_fingerprint') = ?
             ORDER BY w.created_at DESC, w.id DESC
             """,
-            (store.project_id, chapter_id, curr_revision_id),
+            (store.project_id, chapter_id, curr_revision_id, seam_fingerprint),
         ).fetchall()
     for row in rows:
         rule_id = str(row["rule_id"] or "")
@@ -265,31 +300,6 @@ def _matching_waivers_for_revision(
     return matched
 
 
-def _waivers_by_finding_id(store: Any, *, audit_id: str) -> dict[str, list[dict[str, Any]]]:
-    result: dict[str, list[dict[str, Any]]] = {}
-    with store._connect() as connection:
-        rows = connection.execute(
-            """
-            SELECT id, finding_id, reason, scope, created_at
-            FROM story_waivers
-            WHERE project_id = ? AND audit_id = ?
-            ORDER BY created_at DESC, id DESC
-            """,
-            (store.project_id, audit_id),
-        ).fetchall()
-    for row in rows:
-        fid = str(row["finding_id"])
-        result.setdefault(fid, []).append(
-            {
-                "id": str(row["id"]),
-                "reason": str(row["reason"] or ""),
-                "scope": str(row["scope"] or "chapter"),
-                "created_at": str(row["created_at"] or ""),
-            }
-        )
-    return result
-
-
 def _decorate_seam_review(
     store: Any,
     audit: Mapping[str, Any],
@@ -298,6 +308,7 @@ def _decorate_seam_review(
     manual_report = (audit.get("report") or {}).get("manual_report") or {}
     if not isinstance(manual_report, Mapping):
         manual_report = {}
+    suppressed = manual_report.get("suppressed_findings")
     waivers_map = _waivers_by_finding_id(store, audit_id=str(audit["id"]))
     annotated_findings = []
     for item in findings:
@@ -317,7 +328,7 @@ def _decorate_seam_review(
         "model": str(manual_report.get("model") or ""),
         "provider": str(manual_report.get("provider") or ""),
         "findings": annotated_findings,
-        "suppressed_findings": list(manual_report.get("suppressed_findings") or []),
+        "suppressed_findings": suppressed if isinstance(suppressed, list) else [],
         "freshness": audit.get("freshness"),
         "created_at": audit.get("created_at"),
     }
@@ -329,6 +340,7 @@ def run_seam_review(
     *,
     chapter_id: str,
     prev_chapter_id: str | None = None,
+    check_predecessor: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Run an LLM chapter seam review and persist findings inside story_audits/story_findings."""
 
@@ -378,13 +390,15 @@ def run_seam_review(
             http_status=400,
         )
 
-    notes_dir = str(notes_root)
-    prev_body = (get_note_content(notes_dir, prev_chapter["note_path"]) or "").strip()
-    curr_body = (get_note_content(notes_dir, curr_chapter["note_path"]) or "").strip()
+    # Check the exact chapter selected above, including blueprint inheritance and
+    # sequence fallback, before either body is read or sent to the provider.
+    if check_predecessor is not None:
+        check_predecessor(prev_chapter["id"])
+    prev_body, curr_body, fingerprint = _seam_inputs(notes_root, prev_chapter, curr_chapter)
     if not prev_body or not curr_body:
         raise SeamReviewError(
             "chapter_content_empty",
-            "上一章或当前章正文为空，无法执行章界接缝审稿。",
+            "上一章或本章缺少正文，请补齐后再检查衔接。",
             http_status=400,
         )
 
@@ -394,6 +408,7 @@ def run_seam_review(
         store,
         chapter_id,
         inherits_from={"chapter_id": prev_chapter["id"]},
+        settlement_lookup=ChapterSettlementService(store, notes_root).get_effective_settlement,
     )
     system_prompt, user_prompt = _seam_review_prompts(
         prev_chapter=prev_chapter,
@@ -401,7 +416,7 @@ def run_seam_review(
         prev_tail=prev_tail,
         curr_head=curr_head,
         bp_content=bp_content,
-        handoff=handoff,
+        handoff={} if handoff.get("settlement_stale") else handoff,
     )
 
     try:
@@ -410,7 +425,7 @@ def run_seam_review(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             temperature=0.1,
-            max_tokens=1400,
+            max_tokens=4096,
             json_mode=True,
         )
     except ModelCallError as exc:
@@ -423,7 +438,7 @@ def run_seam_review(
     except ValueError as exc:
         raise SeamReviewError(
             "seam_review_invalid_output",
-            f"模型返回的接缝审稿结果无效：{exc}",
+            "无法读取模型给出的衔接检查结果，请重新检查。",
             http_status=502,
         ) from exc
 
@@ -433,63 +448,70 @@ def run_seam_review(
     prev_title = str(prev_chapter.get("title") or "")
     transition_mode = str(continuity.get("transition_mode") or "direct").strip().lower() or "direct"
 
-    waiver_by_rule = _matching_waivers_for_revision(
-        store,
-        chapter_id=chapter_id,
-        curr_revision_id=curr_revision_id,
-        prev_chapter_id=prev_id,
-        prev_revision_id=prev_revision_id,
-    )
-    active_items: list[dict[str, str]] = []
-    suppressed_findings: list[dict[str, str]] = []
-    for item in parsed["findings"]:
-        waiver = waiver_by_rule.get(item["rule_id"])
-        if waiver is not None:
-            suppressed_findings.append({**item, **waiver})
-        else:
-            active_items.append(item)
+    # A failed finding insert must not leave a seemingly clean audit behind.
+    # Keep the model call outside the transaction and reject late results.
+    with store.transaction(immediate=True):
+        if not _source_matches(store, notes_root, prev_id, chapter_id, fingerprint):
+            raise SeamReviewError("seam_review_source_changed", "核对期间正文已变化，请重新核对。", http_status=409)
+        waiver_by_rule = _matching_waivers_for_revision(
+            store,
+            chapter_id=chapter_id,
+            curr_revision_id=curr_revision_id,
+            prev_chapter_id=prev_id,
+            prev_revision_id=prev_revision_id,
+            seam_fingerprint=fingerprint,
+        )
+        active_items: list[dict[str, str]] = []
+        suppressed_findings: list[dict[str, str]] = []
+        for item in parsed["findings"]:
+            waiver = waiver_by_rule.get(item["rule_id"])
+            if waiver is not None:
+                suppressed_findings.append({**item, **waiver})
+            else:
+                active_items.append(item)
 
-    review = ReviewService(store, notes_root=notes_root)
-    audit = review.create_audit(
-        chapter_id=chapter_id,
-        chapter_revision_id=curr_revision_id,
-        run_rules=False,
-        report={
-            "kind": "seam_review",
-            "prev_chapter_id": prev_id,
-            "prev_chapter_title": prev_title,
-            "prev_chapter_revision_id": prev_revision_id,
-            "curr_chapter_revision_id": curr_revision_id,
-            "transition_mode": transition_mode,
-            "summary": parsed["summary"],
-            "model": model_name,
-            "provider": provider_name,
-            "suppressed_findings": suppressed_findings,
-        },
-    )
-
-    persisted_findings: list[dict[str, Any]] = []
-    for item in active_items:
-        created = review.add_finding(
-            audit_id=audit["id"],
-            rule_id=item["rule_id"],
-            severity=item["severity"],
-            message=item["message"],
-            source={
+        review = ReviewService(store, notes_root=notes_root)
+        audit = review.create_audit(
+            chapter_id=chapter_id,
+            chapter_revision_id=curr_revision_id,
+            run_rules=False,
+            seam_fingerprint=fingerprint,
+            report={
                 "kind": "seam_review",
                 "prev_chapter_id": prev_id,
                 "prev_chapter_title": prev_title,
                 "prev_chapter_revision_id": prev_revision_id,
-                "curr_chapter_id": chapter_id,
                 "curr_chapter_revision_id": curr_revision_id,
-                "prev_quote": item["prev_quote"],
-                "curr_quote": item["curr_quote"],
-                "suggestion": item["suggestion"],
+                "transition_mode": transition_mode,
+                "summary": parsed["summary"],
+                "model": model_name,
+                "provider": provider_name,
+                "suppressed_findings": suppressed_findings,
             },
         )
-        persisted_findings.append(created)
 
-    return _decorate_seam_review(store, audit, persisted_findings)
+        persisted_findings: list[dict[str, Any]] = []
+        for item in active_items:
+            created = review.add_finding(
+                audit_id=audit["id"],
+                rule_id=item["rule_id"],
+                severity=item["severity"],
+                message=item["message"],
+                source={
+                    "kind": "seam_review",
+                    "prev_chapter_id": prev_id,
+                    "prev_chapter_title": prev_title,
+                    "prev_chapter_revision_id": prev_revision_id,
+                    "curr_chapter_id": chapter_id,
+                    "curr_chapter_revision_id": curr_revision_id,
+                    "prev_quote": item["prev_quote"],
+                    "curr_quote": item["curr_quote"],
+                    "suggestion": item["suggestion"],
+                },
+            )
+            persisted_findings.append(created)
+
+        return _decorate_seam_review(store, audit, persisted_findings)
 
 
 def get_latest_seam_review(
@@ -497,13 +519,32 @@ def get_latest_seam_review(
     notes_root: str | Path,
     *,
     chapter_id: str,
+    prev_chapter_id: str | None = None,
 ) -> dict[str, Any] | None:
-    """Return the newest persisted seam review for a chapter, annotated with active waivers."""
+    """Filter by pair before limiting, so unrelated audits never hide its last check."""
 
+    with store._connect() as connection:
+        row = connection.execute(
+            """
+            SELECT id FROM story_audits WHERE project_id = ? AND chapter_id = ?
+              AND json_extract(report_json, '$.manual_report.kind') = 'seam_review'
+              AND (? IS NULL OR json_extract(report_json, '$.manual_report.prev_chapter_id') = ?)
+            ORDER BY created_at DESC, rowid DESC LIMIT 1
+            """,
+            (store.project_id, chapter_id, prev_chapter_id, prev_chapter_id),
+        ).fetchone()
+    if row is None:
+        return None
     review = ReviewService(store, notes_root=notes_root)
-    for audit in review.list_audits(chapter_id=chapter_id, limit=30):
-        manual_report = (audit.get("report") or {}).get("manual_report") or {}
-        if isinstance(manual_report, Mapping) and manual_report.get("kind") == "seam_review":
-            findings = review.list_findings(audit_id=audit["id"])
-            return _decorate_seam_review(store, audit, findings)
-    return None
+    audit = review.get_audit(row["id"])
+    if not audit:
+        return None
+    report = audit["report"]
+    findings = review.list_findings(audit_id=audit["id"])
+    fingerprint = report.get("seam_fingerprint")
+    if not fingerprint:
+        audit["freshness"] = {"state": "stale", "reason": "seam_source_unverified"}
+    if audit["freshness"]["state"] == "stale":
+        for finding in findings:
+            finding["freshness"] = audit["freshness"]
+    return _decorate_seam_review(store, audit, findings)

@@ -6,3 +6,10 @@
 @import '@heroui/styles/components/menu.css' layer(components);
 @import '@heroui/styles/components/menu-item.css' layer(components);
 @import '@heroui/styles/components/search-field.css' layer(components);
+
+.blueprint-fold {
+  @apply min-w-0 border-t border-line-soft pt-3;
+}
+.blueprint-fold > summary {
+  @apply cursor-pointer rounded-control text-ui font-medium leading-6 text-ink-2 outline-none focus-visible:ring-2 focus-visible:ring-accent;
+}

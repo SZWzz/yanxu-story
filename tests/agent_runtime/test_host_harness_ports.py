@@ -342,10 +342,19 @@ def test_a_host_operation_status_maps_without_upgrading_unknown(tmp_path):
     unknown = receipt_from_operation({"operation_id": "o", "status": "outcome_unknown"})
     assert unknown.state is EffectState.UNKNOWN
     assert unknown.needs_reconciliation
-    # 只有宿主拿业务证据改写过才会出现 reconciled —— 那是成功，不是未知。
+    # 已核对的结果仍要区分已执行、未执行和缺少结论。
     assert receipt_from_operation(
-        {"operation_id": "o", "status": "reconciled", "result": {"via": "evidence"}}
+        {"operation_id": "o", "status": "reconciled", "result": {"reconciled_as": "applied"}}
     ).state is EffectState.SUCCEEDED
+
+
+@pytest.mark.parametrize("result", [None, {"via": "evidence"}, {"reconciled_as": "unrecognized"}])
+def test_reconciliation_without_a_verdict_stays_unknown(result):
+    from backend.agent_runtime.harness_ports import receipt_from_operation
+
+    receipt = receipt_from_operation({"operation_id": "o", "status": "reconciled", "result": result})
+    assert receipt.state is EffectState.UNKNOWN
+    assert receipt.needs_reconciliation
 
 
 def test_an_unknown_host_status_is_refused_not_guessed():
@@ -365,8 +374,6 @@ def _running_turn(store):
 
 
 def test_the_host_ledger_is_readable_in_the_harness_vocabulary(tmp_path):
-    from backend.agent_runtime.harness_ports import HostLedgerReader
-
     store = _store(tmp_path)
     turn = _running_turn(store)
     for operation_id, call_id, status in (
@@ -442,8 +449,6 @@ def test_an_interaction_decision_maps_to_an_approval_or_a_denial():
 
 def test_pending_interactions_survive_a_store_reopen(tmp_path):
     """AC39 的包侧一半：重启后待审不是「消失」，投影读得到。"""
-    from backend.agent_runtime.harness_ports import HostLedgerReader
-
     store = _store(tmp_path)
     turn = _running_turn(store)
     store.persist_deferred_interaction(

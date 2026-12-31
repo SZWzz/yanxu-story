@@ -1,3 +1,4 @@
+import { usePlotNavigation } from '../features/plotNavigation';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useAgentStore } from '../state/agent';
@@ -70,6 +71,32 @@ function projection(events: AgentEventPayload[]) {
   return state;
 }
 
+it('核对后台任务时，已经切回的会话和其他项目都不接收旧结果', async () => {
+  const store = useAgentStore.getState();
+  useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's3', sessions: [
+    session('s1', { attention: 'running' }), session('s2', { attention: 'queued' }), session('s3'),
+  ] });
+  vi.mocked(fetchSessionPage).mockImplementationOnce(async () => {
+    useAgentStore.setState({ activeSessionId: 's1' });
+    return page([session('s1', { attention: 'failed' }), session('s2', { project_id: 'beta', attention: null })]);
+  });
+  await store.refreshBackgroundAttention('alpha', new AbortController().signal);
+  expect(useAgentStore.getState().sessions.map(row => row.attention)).toEqual(['running', 'queued', undefined]);
+});
+
+it('当前章排队、开始和完成会同步侧栏标记，其他章不受影响', async () => {
+  const store = useAgentStore.getState();
+  await store.loadSessions('alpha');
+  await store.openSession('alpha', 's1');
+  const flags = () => useAgentStore.getState().sessions.map(row => row.attention ?? null);
+  store.ingestEvent('s1', { sequence: 1, type: 'run_queued', turn_id: 't1', status: 'queued' });
+  expect(flags()).toEqual(['queued', null]);
+  store.ingestEvent('s1', { sequence: 2, type: 'run_started', turn_id: 't1', status: 'running' });
+  expect(flags()).toEqual(['running', null]);
+  store.ingestEvent('s1', { sequence: 3, type: 'run_finished', turn_id: 't1', status: 'succeeded' });
+  expect(flags()).toEqual([null, null]);
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   useAgentStore.getState().reset();
@@ -81,6 +108,76 @@ beforeEach(() => {
 });
 
 describe('session list', () => {
+  it('跨项目同会话编号不能重发、轮询或取消携带原始来源快照的请求', async () => {
+    useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's1', sessions: [session('s1')] });
+    const store = useAgentStore.getState();
+    store.setAuthorWorkflowSource({ kind: 'outline_draft', chapter_id: 'ch_1', run_id: 'O1' });
+    store.setDraft('s1', '核对提纲');
+    vi.mocked(sendMessage).mockResolvedValue({ kind: 'failed', detail: 'network' });
+    await store.submit('alpha', 's1');
+    await store.loadSessions('beta');
+    expect(await store.submit('beta', 's1')).toBe('context-stale');
+    expect(await store.refreshPendingSubmission('beta', 's1')).toBe('no-draft');
+    expect(await store.cancelPendingSubmission('beta', 's1')).toBe('not-found');
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('预览以后重新选定来源即中止原请求，保留新来源和草稿', async () => {
+    useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's1', sessions: [session('s1')] });
+    const store = useAgentStore.getState();
+    store.setAuthorWorkflowSource({ kind: 'outline_draft', chapter_id: 'ch_1', run_id: 'O1' });
+    store.setDraft('s1', '先核对来源');
+    const preview = useAgentStore.getState().authorWorkflowSource;
+    const next = { kind: 'blueprint_draft', chapter_id: 'ch_1', blueprint_revision_id: 'V1' };
+    store.setAuthorWorkflowSource(next);
+    expect(await store.submit('alpha', 's1', null, {
+      scene: 'chapter_generation', authorWorkflowSource: preview,
+      sourceIds: [], excludedSourceIds: [], contextPreparationId: 'prev',
+    })).toBe('context-stale');
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(useAgentStore.getState()).toMatchObject({ drafts: { s1: '先核对来源' }, authorWorkflowSource: next });
+  });
+
+  it('同会话编号跨项目加载时清除活动来源，回到原项目仍可读取原选定来源', async () => {
+    useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's1', sessions: [session('s1')] });
+    const store = useAgentStore.getState();
+    const source = { kind: 'candidate_review', chapter_id: 'ch_1', candidate_id: 'C1' };
+    store.setAuthorWorkflowSource(source);
+    await store.loadSessions('beta');
+    expect(useAgentStore.getState().authorWorkflowSource).toBeNull();
+    await store.loadSessions('alpha');
+    expect(useAgentStore.getState().authorWorkflowSource).toEqual(source);
+    store.reset();
+    expect(useAgentStore.getState().authorWorkflowSources).toEqual({});
+  });
+
+  it('选定来源只随本项目和本会话的消息发送，不会被其他请求清掉', async () => {
+    useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's1', sessions: [session('s1'), session('s2')] });
+    const source = { kind: 'outline_draft', chapter_id: 'ch_1', run_id: 'O1', result_hash: 'h' };
+    const store = useAgentStore.getState();
+    store.setAuthorWorkflowSource(source);
+    store.setDraft('s2', '另一段对话');
+    vi.mocked(sendMessage).mockResolvedValueOnce({ kind: 'accepted', session: session('s2'), turn: { id: 't' } } as never);
+    expect(await store.submit('alpha', 's2')).toBe('accepted');
+    expect(vi.mocked(sendMessage).mock.calls[0][1].context).not.toHaveProperty('author_workflow_source');
+    expect(useAgentStore.getState().authorWorkflowSource).toEqual(source);
+  });
+
+  it('未知结果重试使用原始来源快照，接受旧请求不会抹去新选择', async () => {
+    useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's1', sessions: [session('s1')] });
+    const source = { kind: 'outline_draft', chapter_id: 'ch_1', run_id: 'O1', result_hash: 'h' };
+    const newer = { ...source, run_id: 'O2' };
+    const store = useAgentStore.getState();
+    store.setAuthorWorkflowSource(source);
+    store.setDraft('s1', '按原版编排');
+    vi.mocked(sendMessage).mockResolvedValueOnce({ kind: 'failed', detail: 'network' })
+      .mockResolvedValueOnce({ kind: 'accepted', session: session('s1'), turn: { id: 't1' } } as never);
+    expect(await store.submit('alpha', 's1')).toBe('outcome-unknown');
+    store.setAuthorWorkflowSource(newer);
+    expect(await store.submit('alpha', 's1')).toBe('accepted');
+    expect(vi.mocked(sendMessage).mock.calls[1][1].context).toHaveProperty('author_workflow_source', source);
+    expect(useAgentStore.getState().authorWorkflowSource).toEqual(newer);
+  });
   it('loads the first page in the named project', async () => {
     await useAgentStore.getState().loadSessions('alpha');
     const state = useAgentStore.getState();
@@ -159,6 +256,88 @@ describe('session detail and stream state', () => {
     expect(state.activeSessionId).toBe('s2');
     expect(state.streams.s1?.status).toBe('closed');
     expect(state.streams.s2?.status).toBe('connecting');
+  });
+
+  it('keeps the new session live if a regeneration response arrives after the switch', async () => {
+    const agent = useAgentStore.getState();
+    await agent.openSession('alpha', 's1');
+    let finish!: (value: unknown) => void;
+    vi.mocked(regenerateTurn).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }) as never);
+    const pending = agent.requestRegenerate('alpha', 's1', 't1');
+    await agent.openSession('alpha', 's2');
+    agent.setStreamStatus('s2', 'live');
+    useAgentStore.setState({ detail: '新会话仍在核对请求' });
+    finish({ kind: 'ok', turn: { id: 't1' } });
+    await pending;
+    expect(useAgentStore.getState().activeSessionId).toBe('s2');
+    expect(useAgentStore.getState().streams.s2.status).toBe('live');
+    expect(useAgentStore.getState().detail).toBe('新会话仍在核对请求');
+    expect(fetchTimeline).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not reopen a project from a late panel refresh even if session ids match', async () => {
+    const agent = useAgentStore.getState();
+    await agent.openSession('beta', 's1');
+    agent.setStreamStatus('s1', 'live');
+    await agent.refreshSession('alpha', 's1');
+    expect(useAgentStore.getState().projectId).toBe('beta');
+    expect(useAgentStore.getState().streams.s1.status).toBe('live');
+    expect(fetchTimeline).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a late approval, retry or cancel error out of the new conversation', async () => {
+    const agent = useAgentStore.getState();
+    await agent.openSession('alpha', 's1');
+    const failed = { kind: 'failed' as const, detail: '上一会话操作失败' };
+    vi.mocked(cancelTurn).mockResolvedValueOnce(failed);
+    vi.mocked(resolveInteraction).mockResolvedValueOnce(failed);
+    vi.mocked(retryTurn).mockResolvedValueOnce(failed);
+    const pending = [
+      agent.requestCancel('alpha', 's1', 't1'),
+      agent.requestInteraction('alpha', 's1', 't1', { decision: 'reject' }),
+      agent.requestRetry('alpha', 's1', 't1'),
+    ];
+    await agent.openSession('alpha', 's2');
+    expect(await Promise.all(pending)).toEqual(['failed', 'failed', 'failed']);
+    expect(useAgentStore.getState().detail).toBe('');
+  });
+
+  it('reports expired authentication consistently for cancellation and retry', async () => {
+    const agent = useAgentStore.getState();
+    await agent.openSession('alpha', 's1');
+    vi.mocked(cancelTurn).mockResolvedValueOnce({ kind: 'unauthorized' });
+    vi.mocked(retryTurn).mockResolvedValueOnce({ kind: 'unauthorized' });
+    expect(await agent.requestCancel('alpha', 's1', 't1')).toBe('unauthorized');
+    expect(await agent.requestRetry('alpha', 's1', 't1')).toBe('unauthorized');
+  });
+
+  it('keeps live deltas and the newer cursor when an in-flight refresh returns an older snapshot', async () => {
+    const agent = useAgentStore.getState();
+    const snapshot = {
+      turns: [{ id: 't1', status: 'running', prompt: '继续', assistant_text: '雨' }],
+      last_sequence: 2,
+      has_more: false,
+      event_epoch: 'epoch-1',
+      event_cursor: 'cursor-2',
+    };
+    vi.mocked(fetchTimeline).mockResolvedValue({ kind: 'ok', timeline: snapshot });
+    await agent.openSession('alpha', 's1');
+    agent.setStreamStatus('s1', 'live');
+    const refresh = agent.refreshSession('alpha', 's1');
+    agent.ingestEvent('s1', {
+      sequence: 3, cursor: 'cursor-3', type: 'assistant_message_delta', turn_id: 't1',
+      payload: { text_delta: '停了。' },
+    });
+    await refresh;
+    const stream = useAgentStore.getState().streams.s1;
+    expect(stream.projection.turns.t1.assistantText).toBe('雨停了。');
+    expect(stream.projection.eventCursor).toBe('cursor-3');
+    expect(stream.status).toBe('live');
+
+    // A snapshot behind the cursor at request start still signals a restore.
+    await agent.refreshSession('alpha', 's1');
+    expect(useAgentStore.getState().streams.s1.projection.turns.t1.assistantText).toBe('雨');
+    expect(useAgentStore.getState().streams.s1.projection.eventCursor).toBe('cursor-2');
   });
 
   it('hydrates the projection from the timeline before the stream speaks', async () => {
@@ -371,6 +550,51 @@ describe('session detail and stream state', () => {
 });
 
 describe('composer and turn actions', () => {
+  it.each(['direct', 'poll', 'retry'])('已生成的剧情草稿只定位原稿，不创建回合或保留重试（%s）', async route => {
+    useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's1', sessions: [session('s1')] });
+    const store = useAgentStore.getState();
+    store.setStreamStatus('s1', 'live');
+    store.setDraft('s1', '可以');
+    store.beginOptimisticMessage('s1', '可以');
+    const ref = { graph_id: 'g', revision: 2, node_ids: ['n'] };
+    const submission = (requestId: string) => ({
+      submission_id: 'sub-plot', session_id: 's1', request_id: requestId,
+      status: 'failed', turn_id: null, preparation_attempt: 1, error_code: 'plot_draft_ready',
+      error_message: '草稿已生成，请在草稿卡上确认写入。', created_at: 'now', updated_at: 'now',
+    });
+    vi.mocked(retryMessageSubmission).mockResolvedValue({ kind: 'failed', detail: '不应重试' });
+    vi.mocked(sendMessage).mockImplementationOnce(async (_, message) => route === 'direct'
+      ? { kind: 'submission-terminal', session: session('s1'), submission: submission(message.requestId) }
+      : { kind: 'preparing', session: session('s1'), created: true, submission: {
+        ...submission(message.requestId), status: 'preparing', error_code: '', error_message: '',
+      } });
+    let result = await store.submit('alpha', 's1', null, {
+      scene: 'chapter_generation', plotRef: ref, sourceIds: [], excludedSourceIds: [],
+    });
+    if (route !== 'direct') {
+      expect(result).toBe('preparing');
+      store.setDraft('s1', '准备期间输入的新内容');
+      vi.mocked(fetchMessageSubmission).mockImplementationOnce(async (_, __, id) => ({
+        kind: 'ok', submission: { ...submission(id), turn: null },
+      }));
+      result = route === 'poll'
+        ? await store.refreshPendingSubmission('alpha', 's1')
+        : await store.submit('alpha', 's1');
+    }
+    expect(result).toBe('plot-draft-ready');
+    const state = useAgentStore.getState();
+    expect(state.pending.s1).toBeUndefined();
+    expect(state.optimisticMessages.s1).toBeUndefined();
+    expect(state.submissions.s1).toBeUndefined();
+    expect(state).toMatchObject({
+      detail: '',
+      drafts: { s1: route === 'direct' ? '' : '准备期间输入的新内容' },
+      streams: { s1: { projection: { order: [] } } },
+    });
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(retryMessageSubmission).not.toHaveBeenCalled();
+  });
+
   it('sends with a stable request id and keeps the draft until the turn starts', async () => {
     vi.mocked(sendMessage).mockResolvedValueOnce({
       kind: 'accepted',
@@ -460,6 +684,42 @@ describe('composer and turn actions', () => {
     expect(await useAgentStore.getState().refreshPendingSubmission('alpha', 's1')).toBe('accepted');
     expect(fetchMessageSubmission).toHaveBeenCalledWith('alpha', 's1', requestId);
     expect(useAgentStore.getState().drafts.s1).toBe('准备期间新写的内容');
+    expect(useAgentStore.getState().pending.s1).toBeUndefined();
+  });
+
+  it.each([false, true])('后台受理编排后只收起本次的待编排卡和写作模式，新引用 %s', async changed => {
+    useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's1', sessions: [session('s1')], workflow: 'continue_chapter' });
+    const planned = {projectId:'alpha',sessionId:'s1',chapterId:'c3'};
+    usePlotNavigation.getState().attach(planned);
+    vi.mocked(sendMessage).mockResolvedValueOnce({
+      kind: 'preparing', created: true, session: session('s1'),
+      submission: {
+        submission_id: 'submission-2', session_id: 's1', request_id: 'request-2',
+        status: 'preparing', turn_id: null, preparation_attempt: 1,
+        error_code: '', error_message: '', created_at: 'now', updated_at: 'now',
+      },
+    });
+    useAgentStore.getState().setDraft('s1', '原始内容');
+    expect(await useAgentStore.getState().submit('alpha', 's1', null, {chapterId:'c3', scene:'chapter_generation', sourceIds:[], excludedSourceIds:[]})).toBe('preparing');
+    const requestId = useAgentStore.getState().pending.s1?.requestId;
+    expect(usePlotNavigation.getState().attachment).toBe(planned);
+    const newer = { ...planned, chapterTitle:'刚刚重新选择' };
+    if (changed) usePlotNavigation.getState().attach(newer);
+    vi.mocked(fetchMessageSubmission).mockResolvedValueOnce({
+      kind: 'ok',
+      submission: {
+        submission_id: 'submission-2', session_id: 's1', request_id: requestId!,
+        status: 'queued', turn_id: 'turn-2', preparation_attempt: 1,
+        error_code: '', error_message: '', created_at: 'now', updated_at: 'now',
+        turn: { id: 'turn-2', session_id: 's1', status: 'queued' },
+      },
+    } as never);
+
+    expect(await useAgentStore.getState().refreshPendingSubmission('alpha', 's1')).toBe('accepted');
+    expect(fetchMessageSubmission).toHaveBeenCalledWith('alpha', 's1', requestId);
+    expect(usePlotNavigation.getState().attachment).toBe(changed ? newer : null);
+    expect(useAgentStore.getState().workflow).toBe(changed ? 'continue_chapter' : '');
+    usePlotNavigation.getState().attach(null);
     expect(useAgentStore.getState().pending.s1).toBeUndefined();
   });
 

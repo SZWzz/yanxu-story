@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useRef, useState } from 'react';
 
 import { fetchPlugins, type PluginPageSummary } from '../../services/plugins';
@@ -96,7 +97,7 @@ export function PluginPageHost({ section, projectId }: Props) {
       }
       if (!live) return;
       if (!response.ok) {
-        setState({ kind: 'failed', detail: `页面数据读取失败（http_${response.status}）。` });
+        setState({ kind: 'failed', detail: `无法打开插件页面。${authorErrorDetail(`http_${response.status}`)}。` });
         return;
       }
       const data = (await response.json().catch(() => null)) as PageData | null;
@@ -141,7 +142,7 @@ export function PluginPageHost({ section, projectId }: Props) {
     );
   }
   if (state.kind === 'failed') {
-    return <p role="alert" className="p-6 text-ui text-red">{state.detail}</p>;
+    return <p role="alert" className="p-6 text-ui text-red">{authorErrorDetail(state.detail)}</p>;
   }
 
   const { page, pluginName, data } = state;

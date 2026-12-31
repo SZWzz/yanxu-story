@@ -527,17 +527,10 @@ def test_provider_length_output_is_not_a_complete_success(tmp_path):
     session = service.create_session("alpha", chapter_id=chapter["id"])
 
     async def submit_and_wait():
-        context = {"workflow": "continue_chapter", "chapter_id": chapter["id"]}
-        prepared_context = _prepare_context(service, "alpha", session["id"], "接着往下写", context)
-        submitted = await service.submit_message(
-            "alpha",
-            session["id"],
-            request_id="length-is-incomplete",
-            content="接着往下写",
-            context=prepared_context,
-        )
+        from plot_support import reviewed_chapter
+        graph = await reviewed_chapter(service, "alpha", session["id"], chapter["id"])
         return await _settle(
-            service, session["id"], submitted.turn["id"], {"succeeded", "failed", "canceled", "outcome_unknown"}
+            service, session["id"], graph["turn_id"], {"succeeded", "failed", "canceled", "outcome_unknown"}
         )
 
     turn = asyncio.run(submit_and_wait())

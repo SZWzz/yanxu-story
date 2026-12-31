@@ -46,11 +46,11 @@ const FIELD_LABELS: Record<string, string> = {
   participant_entity_ids: '出场人物',
   entity_ids: '涉及人物',
   confidence: '置信度',
-  contract: '章节契约',
+  contract: '章节信息',
   metadata: '附加信息',
   input: '输入',
   result: '结果',
-  payload: '载荷',
+  payload: '详细内容',
   evidence: '证据',
   dependency: '依赖',
   goals: '本章目标',
@@ -68,7 +68,7 @@ const FIELD_LABELS: Record<string, string> = {
   themes: '主题',
   synopsis: '故事梗概',
   structure: '整体结构',
-  schema_version: '架构版本',
+  schema_version: '格式版本',
   thread_id: '故事线',
   note: '说明',
   text: '内容',
@@ -79,8 +79,8 @@ const FIELD_LABELS: Record<string, string> = {
 
 const TASK_LABELS: Record<string, string> = {
   'story.rag_index.refresh': '重建检索索引',
-  'story.narrative.run': '正文创作运行',
-  'story.audit.run': '审阅运行',
+  'story.narrative.run': '起草正文',
+  'story.audit.run': '审阅文稿',
   'story.material.workflow': '资料核对',
 };
 

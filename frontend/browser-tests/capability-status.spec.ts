@@ -96,6 +96,36 @@ async function json(response: APIResponse): Promise<unknown> {
   return await response.json();
 }
 
+type ProviderRequest = {
+  tools?: Array<{
+    function: {
+      name: string;
+      parameters?: { required?: string[]; properties?: { op?: { enum?: string[] } } };
+    };
+  }>;
+};
+
+async function captureProviderRequests() {
+  const capture = await backend!.api.get(`http://127.0.0.1:${stubPort}/__test__/requests`);
+  expect(capture.status(), 'could not inspect isolated Provider wire requests').toBe(200);
+  return await capture.json() as { requests: ProviderRequest[] };
+}
+
+function expectDeclaredOperation(request: ProviderRequest | undefined, family: string, operation: string) {
+  const parameters = request?.tools?.find((tool) => tool.function.name === family)?.function.parameters;
+  expect(parameters?.required, `${family} 应要求指定 op`).toContain('op');
+  expect(parameters?.properties?.op?.enum, `${family} 未声明 ${operation}`).toContain(operation);
+}
+
+function expectHistoryActivation([before, after]: ProviderRequest[]) {
+  const declared = before?.tools?.flatMap(({ function: tool }) => [
+    tool.name, ...(tool.parameters?.properties?.op?.enum ?? []),
+  ]);
+  expect(declared).toContain('request_tool_capabilities');
+  expect(declared, '首批请求不应提前暴露历史读取工具').not.toContain('list_story_commits');
+  expectDeclaredOperation(after, 'yx_story_read', 'list_story_commits');
+}
+
 test.beforeEach(async ({}, info) => {
   const backendPort = await freePort();
   stubPort = await freePort();
@@ -143,15 +173,16 @@ test('可选能力排队生效后，真实审批才提交故事资料和 Story C
     [{
       id: 'call_list_story_commits_after_activation',
       function: {
-        name: 'list_story_commits',
-        arguments: { limit: 5 },
+        name: 'yx_story_read',
+        arguments: { op: 'list_story_commits', limit: 5 },
       },
     }],
     [{
       id: 'call_write_approved_material',
       function: {
-        name: 'write_material_change',
+        name: 'yx_materials_write',
         arguments: {
+          op: 'write_material_change',
           entity_id: entity.id,
           source_revision: entity.revision_id,
           changes: { summary: UPDATED_SUMMARY },
@@ -172,7 +203,7 @@ test('可选能力排队生效后，真实审批才提交故事资料和 Story C
   const sent = page.waitForRequest(
     (request) => request.method() === 'POST' && /\/api\/agent\/sessions\/[^/]+\/messages$/.test(new URL(request.url()).pathname),
   );
-  await page.getByLabel('创作要求').fill('先看一下项目和当前章节，总结本书进展，并更新已有地点档案“CS06 能力审批地点”的简介，直接写入正典。');
+  await page.getByLabel('创作要求').fill('先看一下项目和当前章节，总结本书进展，并更新已有地点档案“CS06 能力审批地点”的简介，直接写入设定。');
   await page.getByRole('button', { name: '发送', exact: true }).click();
   expect(new URL((await sent).url()).pathname.split('/')[4]).toBe(session.id);
 
@@ -217,18 +248,10 @@ test('可选能力排队生效后，真实审批才提交故事资料和 Story C
   expect(serializedBeforeApproval).toContain('approval_required');
   expect(serializedBeforeApproval).toContain('write_material_change');
 
-  const providerCapture = await backend!.api.get(`http://127.0.0.1:${stubPort}/__test__/requests`);
-  expect(providerCapture.status(), 'could not inspect isolated Provider wire requests').toBe(200);
-  const providerRequests = await providerCapture.json() as {
-    requests?: Array<{ tools?: Array<{ function?: { name?: string } }> }>;
-  };
-  const wireToolNames = (request: { tools?: Array<{ function?: { name?: string } }> } | undefined) => (request?.tools ?? [])
-    .map((tool) => tool.function?.name)
-    .filter((name): name is string => typeof name === 'string');
-  expect(providerRequests.requests?.length ?? 0, '未捕获发现、能力激活与审批工具的 Provider 请求').toBeGreaterThanOrEqual(3);
-  expect(wireToolNames(providerRequests.requests?.[0])).not.toContain('list_story_commits');
-  expect(wireToolNames(providerRequests.requests?.[1]), '生效后的请求仍未携带历史读取工具').toContain('list_story_commits');
-  expect(wireToolNames(providerRequests.requests?.[2]), '当前任务声明没有携带真实审批工具').toContain('write_material_change');
+  const { requests } = await captureProviderRequests();
+  expect(requests.length, '未捕获发现、能力激活与审批工具的 Provider 请求').toBeGreaterThanOrEqual(3);
+  expectHistoryActivation(requests);
+  expectDeclaredOperation(requests[2], 'yx_materials_write', 'write_material_change');
 
   await info.attach('approval-events-before-decision.json', {
     body: Buffer.from(JSON.stringify(durableBeforeApproval, null, 2)),
@@ -291,8 +314,9 @@ test('取消后保留已生效能力事实，旧 Provider 响应不能再触发�
     [{
       id: 'call_late_write',
       function: {
-        name: 'write_chapter',
+        name: 'yx_chapter_write',
         arguments: {
+          op: 'write_chapter',
           chapter_id: chapter.id,
           content: '# 第一章\n\n迟到的 Provider 响应不应写入。',
           expected_revision_id: chapter.current_revision_id,
@@ -501,11 +525,17 @@ test('依赖缺失时明确阻塞能力并保留实际原因', async ({ page }, 
 
   const response = await backend!.api.get(`/api/agent/sessions/${session.id}/events?after=0`);
   expect(response.status()).toBe(200);
-  const durableEvents = await response.json();
-  const serialized = JSON.stringify(durableEvents);
-  expect(serialized).toContain('capability_status_changed');
-  expect(serialized).toContain('dependency_unavailable');
-  expect(serialized).not.toContain('"capability":"story.semantics","declaration_state":"active"');
+  const durableEvents = await response.json() as {
+    events: Array<{ type: string; payload?: { capability?: string; declaration_state?: string; reason_code?: string } }>;
+  };
+  const statuses = durableEvents.events
+    .filter((event) => event.type === 'capability_status_changed' && event.payload?.capability === 'story.semantics')
+    .map((event) => event.payload);
+  expect(statuses).toContainEqual(expect.objectContaining({
+    declaration_state: 'blocked',
+    reason_code: 'dependency_unavailable',
+  }));
+  expect(statuses).not.toContainEqual(expect.objectContaining({ declaration_state: 'active' }));
   await info.attach('dependency-blocked-durable-events.json', {
     body: Buffer.from(JSON.stringify(durableEvents, null, 2)),
     contentType: 'application/json',
@@ -530,8 +560,8 @@ test('混合能力申请保留可用读取并阻塞未请求的资料采用', as
     [{
       id: 'call_read_chapter_after_mixed_request',
       function: {
-        name: 'read_chapter',
-        arguments: { chapter_id: chapter.id },
+        name: 'yx_chapter_read',
+        arguments: { op: 'read_chapter', chapter_id: chapter.id },
       },
     }],
   ], info);
@@ -596,6 +626,7 @@ test('模型同批申请并调用新工具时按批次边界拒绝提前执行',
     {
       id: 'call_history_read_before_batch_boundary',
       function: {
+        // Deliberately call an undeclared tool directly to exercise the runtime batch boundary.
         name: 'list_story_commits',
         arguments: {
           limit: 5,
@@ -621,9 +652,7 @@ test('模型同批申请并调用新工具时按批次边界拒绝提前执行',
   const eventsPayload = await eventsResponse.json() as {
     events?: Array<{ type?: string; sequence?: number; payload?: { tool_name?: string; outcome?: string } }>;
   };
-  const capture = await backend!.api.get(`http://127.0.0.1:${stubPort}/__test__/requests`);
-  expect(capture.status()).toBe(200);
-  const providerRequests = await capture.json() as { requests?: Array<{ tools?: Array<{ function?: { name?: string } }> }> };
+  const providerRequests = await captureProviderRequests();
   await info.attach('same-batch-events-and-provider-requests.json', {
     body: Buffer.from(JSON.stringify({ events: eventsPayload, providerRequests }, null, 2)),
     contentType: 'application/json',
@@ -636,12 +665,7 @@ test('模型同批申请并调用新工具时按批次边界拒绝提前执行',
     .toBe(false);
   expect(await page.locator('[data-outcome="waiting"]').count()).toBe(0);
 
-  const toolNames = (request: { tools?: Array<{ function?: { name?: string } }> } | undefined) => (request?.tools ?? [])
-    .map((tool) => tool.function?.name)
-    .filter((name): name is string => typeof name === 'string');
-  expect(toolNames(providerRequests.requests?.[0])).not.toContain('list_story_commits');
-  expect(toolNames(providerRequests.requests?.[1]), '下一批 Provider 请求应在真实安装后获得历史工具')
-    .toContain('list_story_commits');
+  expectHistoryActivation(providerRequests.requests);
   await info.attach('same-batch-capability-request-and-denied-tool.json', {
     body: Buffer.from(JSON.stringify({ events: eventsPayload, providerRequests }, null, 2)),
     contentType: 'application/json',
@@ -669,8 +693,9 @@ test('同回合正文写入完成时仍记录未开放申请，但 Agent 对话�
     [{
       id: 'call_write_chapter_while_material_apply_is_blocked',
       function: {
-        name: 'write_chapter',
+        name: 'yx_chapter_write',
         arguments: {
+          op: 'write_chapter',
           chapter_id: chapter.id,
           content: updatedContent,
           expected_revision_id: chapter.current_revision_id,
@@ -687,7 +712,7 @@ test('同回合正文写入完成时仍记录未开放申请，但 Agent 对话�
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();
   await expect(page.getByTestId('stream-status')).toContainText('已连接');
-  const prompt = '请将第一章正文替换为“正文写入已按作者批准完成。”并写入正典。';
+  const prompt = '请将第一章正文替换为“正文写入已按作者批准完成。”并写入设定。';
   await page.getByLabel('创作要求').fill(prompt);
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
@@ -743,8 +768,9 @@ test('部分采用后刷新重放仍保留已提交、失败与未尝试回执',
     ...['第一条候选简介。', '第二条冲突简介。', '第三条待处理简介。'].map((summary, index) => ({
       id: `call_stage_candidate_${index + 1}`,
       function: {
-        name: 'stage_material_change',
+        name: 'yx_materials_stage',
         arguments: {
+          op: 'stage_material_change',
           entity_id: entity.id,
           source_revision: entity.revision_id,
           changes: { summary },
@@ -790,7 +816,7 @@ test('部分采用后刷新重放仍保留已提交、失败与未尝试回执',
       && proposal.status === 'pending',
   );
   expect(stagedProposalIds, `三个提案工具调用必须都成功：${JSON.stringify(stagedEvents)}`).toHaveLength(3);
-  expect(proposals, '候选必须属于本对话且尚未写入正典').toHaveLength(3);
+  expect(proposals, '候选必须属于本对话且尚未写入设定').toHaveLength(3);
   const proposalIds = stagedProposalIds;
   const beforeApplyEntity = (await json(await backend!.api.get(
     `/api/story/entities/${entity.id}?project_id=${projectId}`,
@@ -813,7 +839,7 @@ test('部分采用后刷新重放仍保留已提交、失败与未尝试回执',
       function: { name: 'apply_story_proposals', arguments: { proposal_ids: proposalIds } },
     }],
   ], info);
-  await page.getByLabel('创作要求').fill('请采用刚才的资料提案并入库。');
+  await page.getByLabel('创作要求').fill('确认采用这三项资料提案。');
   await page.getByRole('button', { name: '发送', exact: true }).click();
   await expect(page.locator('[data-outcome="succeeded"]'), '部分采用后 Agent 回合没有正常结束').toHaveCount(2, { timeout: 60_000 });
   await expect(page.locator('[data-outcome="waiting"]'), '当前消息已明确批准采用，不应再出现第二张审批卡').toHaveCount(0);
@@ -837,15 +863,24 @@ test('部分采用后刷新重放仍保留已提交、失败与未尝试回执',
 
   const eventResponse = await backend!.api.get(`/api/agent/sessions/${session.id}/events?after=0`);
   expect(eventResponse.status()).toBe(200);
-  const durableEvents = await eventResponse.json();
-  const serializedEvents = JSON.stringify(durableEvents);
-  expect(serializedEvents).toContain('capability_status_changed');
-  expect(serializedEvents).toContain('materials.apply');
-  expect(serializedEvents).toContain('committed_count');
-  expect(serializedEvents).toContain('failed_count');
-  expect(serializedEvents).toContain('not_attempted_proposal_ids');
-  expect(serializedEvents).toContain(proposalIds[1]!);
-  expect(serializedEvents).toContain(proposalIds[2]!);
+  type SessionEvents = { events: Array<{ type: string; payload?: { tool_name?: string; result?: { business_result?: unknown } } }> };
+  const applyReceipt = (data: SessionEvents) => data.events.find((event) => event.type === 'tool_finished'
+    && event.payload?.tool_name === 'apply_story_proposals')?.payload?.result?.business_result;
+  const durableEvents = await eventResponse.json() as SessionEvents;
+  expect(durableEvents.events).toContainEqual(expect.objectContaining({
+    type: 'capability_status_changed',
+    payload: expect.objectContaining({ capability: 'materials.apply' }),
+  }));
+  const receipt = applyReceipt(durableEvents);
+  expect(receipt).toMatchObject({
+    state: 'partial',
+    requested_count: 3,
+    committed_count: 1,
+    failed_count: 1,
+    applied: [{ proposal_id: proposalIds[0], commit_id: afterCommits.commits[0]?.id }],
+    failed: [{ proposal_id: proposalIds[1] }],
+    not_attempted_proposal_ids: [proposalIds[2]],
+  });
   await info.attach('partial-apply-events-and-business-state.json', {
     body: Buffer.from(JSON.stringify({ events: durableEvents, proposals: appliedProposals, entity: afterEntity, commits: afterCommits }, null, 2)),
     contentType: 'application/json',
@@ -860,7 +895,8 @@ test('部分采用后刷新重放仍保留已提交、失败与未尝试回执',
   await row.getByTestId('sidebar-task-select').click();
   await expect(page.locator('[data-outcome="succeeded"]')).toHaveCount(2, { timeout: 30_000 });
   const afterRefreshEvents = await backend!.api.get(`/api/agent/sessions/${session.id}/events?after=0`);
-  expect(JSON.stringify(await afterRefreshEvents.json())).toContain('not_attempted_proposal_ids');
+  expect(afterRefreshEvents.status()).toBe(200);
+  expect(applyReceipt(await afterRefreshEvents.json())).toEqual(receipt);
   const afterRefreshCommits = (await json(await backend!.api.get(`/api/story/commits?project_id=${projectId}`))) as {
     commits: { id: string }[];
   };

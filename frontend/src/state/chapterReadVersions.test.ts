@@ -43,6 +43,17 @@ describe('chapter read version epochs', () => {
     expect(useChapterReadVersions.getState().epochFor(otherChapter)).toBe(0);
   });
 
+  it('章节移动后登记新路径，旧路径不再触发旧章重读，其他项目不受影响', () => {
+    const versions = useChapterReadVersions.getState();
+    const old = {chapterId:'chapter_1', path:'正文/旧路径.md'};
+    versions.registerChapterPaths('alpha', [old]);
+    versions.registerChapterPaths('beta', [old]);
+    versions.registerChapterPaths('alpha', [{...old, path:'新卷/新路径.md'}]);
+    expect(versions.invalidateByPath('alpha', old.path)).toBe(false);
+    expect(versions.invalidateByPath('alpha', '新卷/新路径.md')).toBe(true);
+    expect(versions.invalidateByPath('beta', old.path)).toBe(true);
+  });
+
   it('is an explicit no-op for an unregistered path or another project', () => {
     useChapterReadVersions.getState().registerChapterPaths('alpha', [
       { chapterId: 'chapter_1', path: '章节/1.md' },

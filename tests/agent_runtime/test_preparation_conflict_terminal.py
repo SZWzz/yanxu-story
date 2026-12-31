@@ -192,6 +192,8 @@ def test_book_style_profile_change_while_suspended_does_not_break_resume(tmp_pat
 
     # A brand-new turn picks up the updated book blueprint style profile.
     next_turn = _submit_and_wait(service, session["id"], "style-freeze-turn-2", "继续写第六章", {"succeeded", "failed"})
-    assert next_turn["status"] == "succeeded", next_turn
+    # A new chapter request is a planning turn. The fixture supplies prose
+    # without a graph, so the host must refuse it while using the new style.
+    assert next_turn["error_code"] == "plot_incomplete", next_turn
     next_system = str(script.calls[2][1].messages[0].content)
     assert "对话占比参考 0.25" in next_system

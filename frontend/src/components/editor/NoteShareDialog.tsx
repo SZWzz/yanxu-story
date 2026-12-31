@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../../lib/authorLabels';
 import { useEffect, useState } from 'react';
 import { Button } from '../ui/Button';
 
@@ -43,7 +44,7 @@ export function NoteShareDialog({
         if (!live) return;
         const payload = await res.json().catch(() => null);
         if (!res.ok) {
-          setError(`读取分享状态失败（HTTP ${res.status}）`);
+          setError(`读取分享状态失败（${authorErrorDetail(`http_${res.status}`)}）`);
         } else {
           setInfo((payload as ShareInfo) ?? { shared: false });
         }
@@ -70,7 +71,7 @@ export function NoteShareDialog({
       });
       const payload = await res.json().catch(() => null);
       if (!res.ok) {
-        setError(`创建分享链接失败（HTTP ${res.status}）`);
+        setError(`创建分享链接失败（${authorErrorDetail(`http_${res.status}`)}）`);
       } else {
         const body = payload as { token?: string; url?: string; theme?: string };
         setInfo({ shared: true, token: body.token, url: body.url, theme: body.theme });
@@ -90,7 +91,7 @@ export function NoteShareDialog({
     try {
       const res = await fetch(endpoint, { method: 'DELETE', credentials: 'same-origin' });
       if (!res.ok) {
-        setError(`撤销分享失败（HTTP ${res.status}）`);
+        setError(`撤销分享失败（${authorErrorDetail(`http_${res.status}`)}）`);
       } else {
         setInfo({ shared: false });
         setNotice('已撤销分享链接，原地址立即失效。');
@@ -128,7 +129,7 @@ export function NoteShareDialog({
         </header>
 
         <p className="rounded-control border border-orange/30 bg-orange-tint px-3 py-2 text-meta text-orange">
-          访问边界提示：默认仅在当前本机/局域网服务可达。若部署在公网服务器或已配置公开域名，任何持有此链接的人均可免登录阅读该文稿。
+          任何能打开链接的人都可以免登录阅读这篇文稿。通常只能在本机或局域网打开。若工作区已对外开放，请谨慎分享。
         </p>
 
         {loading ? <p role="status" className="text-meta text-ink-3">正在读取分享状态…</p> : null}

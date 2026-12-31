@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { authorErrorDetail } from '../../lib/authorLabels';
+import { SettingsDetails } from './SettingsDetails';
 
 export type SettingsGroup =
   | 'project'
@@ -22,7 +24,7 @@ export function useSettingsResource<T>(
   load: (projectId: string) => Promise<{ kind: 'ok'; settings: T } | { kind: 'unauthorized' } | { kind: 'failed'; detail: string }>,
 ) {
   const [state, setState] = useState<Load<T>>({ kind: 'loading' });
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<ReactNode>(null);
   const [saving, setSaving] = useState(false);
 
   const reload = useCallback(async () => {
@@ -30,7 +32,7 @@ export function useSettingsResource<T>(
     const result = await load(projectId);
     if (result.kind === 'ok') setState({ kind: 'ready', value: result.settings });
     else if (result.kind === 'unauthorized') setState({ kind: 'failed', message: '需要登录。' });
-    else setState({ kind: 'failed', message: result.detail });
+    else setState({ kind: 'failed', message: authorErrorDetail(result.detail) });
   }, [projectId, load]);
 
   useEffect(() => {
@@ -50,7 +52,7 @@ export type SaveOutcome<T> =
 export function settleSave<T>(
   outcome: SaveOutcome<T>,
   setState: (state: Load<T>) => void,
-  setNotice: (notice: string | null) => void,
+  setNotice: (notice: ReactNode) => void,
   savedNote: string,
 ) {
   if (outcome.kind === 'ok') {
@@ -59,10 +61,18 @@ export function settleSave<T>(
     return;
   }
   if (outcome.kind === 'refused') {
-    setNotice(`没有被收下（${outcome.code}）：${outcome.message}`);
+    const reason = outcome.code === 'rag_weights_rejected'
+      ? '请为每项检索偏好填写非负数，其中至少一项要大于 0。'
+      : authorErrorDetail(outcome.message || outcome.code);
+    setNotice(<>
+      没有保存。{reason}
+      <SettingsDetails title="查看错误详情">
+        {outcome.code}{outcome.message && reason !== outcome.message ? ` · ${outcome.message}` : ''}
+      </SettingsDetails>
+    </>);
     return;
   }
-  setNotice(outcome.kind === 'unauthorized' ? '需要登录。' : '没有送达。');
+  setNotice(outcome.kind === 'unauthorized' ? '需要登录。' : '无法确认是否已保存，请检查连接并重新打开设置查看。');
 }
 
 export function GroupFrame({
@@ -74,7 +84,7 @@ export function GroupFrame({
 }: {
   title: string;
   description?: string;
-  notice: string | null;
+  notice: ReactNode;
   footer?: ReactNode;
   children: ReactNode;
 }) {
@@ -82,7 +92,7 @@ export function GroupFrame({
     <section aria-label={title} className="w-full text-ui">
       <h2 className="text-title font-semibold">{title}</h2>
       {description ? <p className="mt-1 text-ui text-ink-2">{description}</p> : null}
-      {notice ? <p role="status" data-testid="settings-group-notice" className="mt-2 text-ui text-ink-2">{notice}</p> : null}
+      {notice ? <div role="status" data-testid="settings-group-notice" className="mt-2 text-ui text-ink-2">{notice}</div> : null}
       <div className="mt-3 space-y-3">{children}</div>
       {footer ? <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-3">{footer}</div> : null}
     </section>

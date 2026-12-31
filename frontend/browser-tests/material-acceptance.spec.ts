@@ -112,12 +112,16 @@ test('八类预设都能先读、能局部编辑，刷新之后值还在', async
   await characterDetail.getByRole('button', { name: '编辑资料' }).click();
   await characterDetail.getByRole('textbox', { name: '简介' }).fill(`改过的简介-${stamp}`);
   await characterDetail.getByRole('button', { name: '保存资料' }).click();
-  await expect(characterDetail.getByText(`改过的简介-${stamp}`)).toBeVisible();
+  // 编辑框里的草稿也能命中文本。等待保存成功后展示的阅读态，再重载页面。
+  const summary = characterDetail.getByTestId('entity-summary');
+  await expect(summary).toBeVisible();
+  await expect(summary).toHaveText(`改过的简介-${stamp}`);
 
   await page.reload();
   await openStoryPanel(page);
   await page.getByRole('treeitem', { name: characterName, exact: true }).click();
-  await expect(page.getByTestId('story-entity-detail').getByText(`改过的简介-${stamp}`)).toBeVisible();
+  await expect(summary).toBeVisible();
+  await expect(summary).toHaveText(`改过的简介-${stamp}`);
 
   await shot(page, 'eight-kinds-wide-light');
 });

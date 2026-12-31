@@ -1,3 +1,4 @@
+import { authorErrorDetail } from '../lib/authorLabels';
 /** Typed client for the one persisted Agent goal per session. */
 
 export type AgentGoalStatus = 'active' | 'paused' | 'blocked' | 'completed' | 'cancelled';
@@ -75,7 +76,7 @@ async function call(
   if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
   const payload: unknown = await response.json().catch(() => null);
   if (response.status === 404) return { kind: 'not-found' };
-  if (!response.ok) return { kind: 'failed', detail: detailOf(payload, `目标请求失败（http_${response.status}）。`) };
+  if (!response.ok) return { kind: 'failed', detail: detailOf(payload, `目标请求失败（${authorErrorDetail(`http_${response.status}`)}）。`) };
   const bodyValue = (payload ?? {}) as Record<string, unknown>;
   return { kind: 'ok', goal: (bodyValue.goal as AgentGoalSnapshot | null) ?? null };
 }
@@ -128,7 +129,7 @@ export async function driveAgentGoal(
   }
   if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
   const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) return { kind: 'failed', detail: detailOf(payload, `目标推进失败（http_${response.status}）。`) };
+  if (!response.ok) return { kind: 'failed', detail: detailOf(payload, `目标推进失败（${authorErrorDetail(`http_${response.status}`)}）。`) };
   return { kind: 'ok', result: payload as GoalDriveResult };
 }
 

@@ -14,6 +14,7 @@ interface KnowledgeScopePickerProps {
   mode: KnowledgeMode;
   compactLabel: string;
   fullLabel: string;
+  collaboration?: React.ReactNode;
   selectedViewer: AgentContextSuggestion | null;
   onSelect: (choice: KnowledgeScopeChoice) => void;
   storyPositionId?: string;
@@ -28,6 +29,7 @@ export function KnowledgeScopePicker({
   projectId,
   mode,
   compactLabel,
+  collaboration,
   fullLabel,
   selectedViewer,
   onSelect,
@@ -144,6 +146,7 @@ export function KnowledgeScopePicker({
       {open ? (
         <Suspense fallback={<span role="status" className="sr-only">正在打开知识范围菜单…</span>}>
           <LazyKnowledgeScopePopover
+            collaboration={collaboration}
             characters={characters}
             compactLabel={compactLabel}
             fullLabel={fullLabel}

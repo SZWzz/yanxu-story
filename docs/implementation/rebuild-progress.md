@@ -1,3 +1,275 @@
+## 2026-12-31 准备 0.6.4a4 预发布
+
+中英文 README 增加预发布下载入口、剧情走向和正文对照截图。[更新记录](../../CHANGELOG.md)补充协作、审稿、工作区备份与恢复说明。桌面版按 `v0.6.4a4` 预发布，稳定版保持 `v0.6.3`。
+
+- `npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`npm --prefix frontend run lint -- --max-warnings=0` 通过。构建仍提示 theme-boot.js 非模块及部分分包超过 500 kB。`npm --prefix frontend test -- --maxWorkers=4` 通过 295 个文件、3,372 项。`npm --prefix desktop test` 通过 134 项。
+- `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_readme_docs.py tests/test_author_copy.py tests/test_backend_bootstrap.py` 通过 45 项。新许可文件加入 Git 后，同一命令改测 `tests/test_release_paths.py tests/test_expert_skill_notices.py` 通过 33 项。两次均未触及真实工作区。
+- `.venv/bin/python -m ruff check backend`、`docker compose config --quiet` 和 `git diff --cached --check` 通过。`.venv/bin/python scripts/docs_anchor_check.py` 可核对 977 项，433 项无从判断，1,691 项上游不可核对。`.venv/bin/python scripts/p02_mutation_proof.py --check-anchors` 发现 U5、MX128 仍引用旧文案，同步两处后复验 301 项均能定位。仅做只读预检。
+
+## 2026-12-31 写作右栏与章节资料
+
+在当前工作区加入项目内的标签、历史和只读对照，串联开始页、本章资料与对话中的定位入口。标签只存地址，草稿仍由文稿区管理。详见[右栏验证记录](right-dock-progress.md)。
+
+## 2026-12-31 章节创作与审读复核
+
+保留按需和明确点名两种入口，修复拒绝邀请后被重新派遣、切章沿用邀请、续问丢失原选段、空白正文混入依据、超时与取消混淆等问题。只读比对第二、三章，真实正文及图审查状态未变。相关后端 1,328 项、前端全量 3,307 项和浏览器去重 24 项通过。见[工作流与复验记录](prose-workflow-check.md)、[邀请分配](prose-routing-audit.md)、[输入框](prose-picker-audit.md)和[协作超时](creative-timeout-audit.md)。
+
+## 2026-12-31 对话中的正文草稿改为右栏对照
+
+主对话每份正文草稿只留一个按钮。局部重写、整章草稿、输入框和剧情图的查看入口共用「正文对照」标签。源图、写入范围、修订、确认、章节操作和修改记录都在右栏。已应用的章节按回执追溯保存版本和前一版，核对所属项目、章节、版本、长度及正文校验码。缺少可靠版本时说明无法对照，不把当前正文当作当时的原稿。详见[操作与截图](../guide/agent.md#在右栏对照正文)。
+
+先用 `npm --prefix frontend test -- src/features/agent/Artifacts.test.tsx -t '主对话只保留正文对照按钮'` 复现旧回执显示 3 个按钮，另测得未点击就读取原稿。右栏、版本核对、修稿写入状态和重新打开后保留修改分别先复现再修复。首次尝试浏览器因源文件摘要已变化被拦截，构建后改用空闲端口 47932 通过 6 项。构建中修正章节测试重复的变量名，并在正文审读用例中补验新会话编号。首轮全量剩下的 3 条旧时间线断言改验入口归属、只读状态和跳转。历史对照按需加载，避免首屏打入版本服务。
+
+- `npm --prefix frontend test -- --maxWorkers=5` 通过 291 个文件、3,291 项。改动文件 ESLint 与 `git diff --check` 通过。
+- `npm --prefix frontend run test:browser -- artifacts.spec.ts novel-workflow.spec.ts agent-runtime.spec.ts chapter-plot.spec.ts plot-audit-retry.spec.ts blueprint-workflow.spec.ts creative-team.spec.ts automatic-experts.spec.ts -g '主对话只留草稿|建目录与文稿|Agent 还在跑|蓝图 → 自动|续写返回整章|只补审超时角色|来源工作流|指定两位正文审读专家|只说创作难点'` 通过 9 项。使用临时资料库、本地模拟模型服务和真实 HTTP，核对写入前后正文、刷新恢复、历史差异、默认收起修改记录及 390 像素宽度。
+
+- `npm --prefix frontend run build` 通过完整类型检查和构建，仍有既有的 `theme-boot.js` 非模块警告。补齐只读草稿和跳转提示后，最终构建复跑 `npm --prefix frontend run test:browser -- artifacts.spec.ts chapter-plot.spec.ts -g '主对话只留草稿|续写返回整章'`，2 项通过。
+- `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_readme_docs.py tests/test_backend_bootstrap.py` 通过 41 项，未访问真实资料库。
+
+## 2026-12-31 从本章对话邀请正文审读专家
+
+新增「去 AI 味专家」和「文风一致性检查专家」。作者可单独或同时邀请两人，引用编辑器选段，指定对照章节。主执笔也可按需邀请。已在第二章与第三章的隔离副本上用真实模型完成试读，未改正文。引文核对只比较本次材料，未匹配的短引在意见中提醒作者。见[作者操作](../guide/agent.md#审读本章或选段)和[实施与验收](prose-reviewers-progress.md)。
+
+## 2026-12-31 子智能体调用直接打开右栏
+
+主对话按委派位置显示助手名称和状态。点击或按 Enter 在右栏查看原始任务、执行过程、回复和来源，也可在这里追问或取消。作者的追问沿用原调用行，同名助手的编号与右栏一致。保留主助手思考、无对应任务或失败的工具记录、独立推演的对比入口。后台回报只提示主对话自动继续。详见[追问协作助手](../guide/agent.md#追问协作助手)。
+
+先在旧组件运行 `npm --prefix frontend test -- src/features/agent/ChildRuns.test.tsx -t '主对话只有调用行'`，仅找到「协作任务…展开」。时间线和协作结果另有 8 项预期失败。首轮浏览器 10 通过、1 失败，捕获窗口变窄和打开助手同时发生时仍显示主对话的问题。增加回归测试复现后，显式选择助手所在面板。分批委派同名编号和部分完成配色也先复现再修复。组件聚焦 5 个文件 180 项通过，工作区聚焦 3 项通过。
+
+浏览器阻塞首次加载的文稿分包，复现助手被「正在加载文稿」遮挡。把加载占位限制在页签栏后，任务和回复可立即阅读。另用 `npm --prefix frontend test -- src/shell/DocumentDock.test.tsx -t '查看协作助手时'` 复现隐藏的草稿树拦截 Esc。限制监听到文稿实际显示时，工作区两个文件 157 项通过，浏览器确认 Esc 回到原调用行。
+
+验证使用临时资料库和本地模拟模型服务。首次复跑遇到 `http://127.0.0.1:4173/health is already used`，临时用 47932 检查单项，端口空闲后用默认配置复跑。全量前端测试中途新增的技能搜索用例曾失败，单独重跑 7 项通过，随后 `npm --prefix frontend test -- --maxWorkers=5` 通过 289 个文件、3,254 项。改动文件 ESLint 通过。`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_readme_docs.py tests/test_backend_bootstrap.py` 通过 41 项，未访问真实资料库。
+
+复验单独取消助手时，两个助手分别完成、取消，主任务报告 `agent_state_conflict`（checkpoint 指令指纹变化）。同一时间工作区新增内置技能，停止等待这条已失败任务，保留原断言，改用固定副本复验。另一次工作区构建遇到并行开发中的 `Composer.test.tsx` 缺少 `proseReviewers`、`sessionId` 类型。相关实现到位后，工作区 `npm --prefix frontend run build` 通过完整类型检查及生产构建，保留已有 `theme-boot.js` 非模块警告。新增用例后的全量前端复跑通过 289 个文件、3,258 项。
+
+在固定副本运行 `npm --prefix frontend run test:browser -- automatic-experts.spec.ts child-runs.spec.ts child-conversation.spec.ts creative-team.spec.ts turn-transcript.spec.ts right-workspace.spec.ts`，17 项全部通过，包括单独取消后主任务正常结束。副本的编译检查临时排除了并行修改的 `Composer.test.tsx`，工作区检查未排除任何文件。两次构建的 775 个源文件摘要逐项相同。截图见[桌面](../images/creative-planning/child-call-desktop.png)、[窄屏主对话](../images/creative-planning/child-call-narrow.png)和[窄屏助手](../images/creative-planning/child-call-detail.png)。
+
+## 2026-12-31 第三章剧情图超时与补审
+
+定位到单个审查员的 300 秒执行期限。补审绑定原图、原回合和已有结论，候稿和已写入版本均可回看。见[排查与验证](plot-audit-retry-progress.md)和[使用说明](../guide/chapter-plot.md#审查超时或中途断网)。
+
+## 2026-12-31 第二章到第三章的实测与修复
+
+按作者操作顺序检查真实核对、回顾、设定提案、切章、剧情图和正文候选。普通续章同步对话与画布，已完成标记和其他待处理状态独立显示。见[验收记录](chapter-author-walkthrough.md)。
+
+## 2026-12-31 从章节进入智能体工作流
+
+文稿讨论、审阅、编排、写入回执、待办和设定采用都保留具体章节。修复跨章未发内容、旧回顾采用、完成连写占用和选区外交付阻断。开篇资料和卷纲提供人工核对，末章可以直接回顾或规划后续。见[作者指南](../guide/chapter-workflow.md)和[改造与验收](chapter-agent-workflow-progress.md)。
+
+## 2026-12-31 剧情图自动核对上下章
+
+同一张图的两端自动对照已保存的路线或正文。时间、地点差异和疑似重句可点开查看，两侧沿用已有的对话意见、正式检查与回顾。现有剧情审查在范围和权限允许时参考下章开头，另存来源指纹以判断结果是否过期。见[作者指南](../guide/chapter-plot.md)与[联调记录](chapter-plot-host-progress.md)。
+
+## 2026-12-31 对话核对与上下章承接
+
+从引用章节的答复打开对应剧情图。顺读、全章和关系图共用对话原答、衔接检查和章末回顾。上章回顾与本章回顾分别更新，正式检查核验两章正文，正文和审阅操作完成后同步已打开的面板。见[作者指南](../guide/chapter-plot.md)与[联调记录](chapter-plot-host-progress.md)。
+
+## 2026-12-31 对话中的资料引用与点名
+
+从输入框选中的章节、人物等资料保留原问题和来源编号。识别协作邀请时单独处理资料标签，避免把带空格的章名当成助手。只有作者明确重试，且旧错误没有成员、没有子任务、核对引用后无须协作时，才重新处理这次误判。见[助手使用说明](../guide/agent.md)和[回归记录](creative-team-p4-progress.md)。
+
+## 2026-12-31 章节草稿直接确认
+
+章节草稿卡自动展示服务端写入预览，作者可直接确认、对比原稿或修订。明确的模型前言与交付说明不再进入正文。原计划续写却交付整章时，须核对整章替换预览并专门确认，避免重复追加。带剧情引用的简短认可会定位待审稿。见[作者指南](../guide/chapter-plot.md)与[联调记录](chapter-plot-host-progress.md)。
+
+## 2026-12-31 P10 按故事顺序读剧情图
+
+打开剧情图默认顺读。全章可以扫读结果和调整场次，关系图可以理清连线、伏笔和分支。三种读法沿用同一份场景、承接、编辑历史和作者确认。生成与局部重推使用同一套写法，讲清人物做了什么、局面怎样变化、前后两场为什么接得上。见[作者指南](../guide/chapter-plot.md)、[生成技能记录](chapter-plot-skills-progress.md)和[联调记录](chapter-plot-host-progress.md)。
+
+## 2026-12-31 子代理对话与共享右栏
+
+从团队协作列表或时间线打开同一个子代理标签，和文稿共用分隔条、放大、收起及窄屏切换。提问、执行过程、回答和输入区共用主对话的组件，思考与工具记录按轮折叠。支持在原回合多次只读追问，保留主输入和文稿草稿。按实时可用余额分配请求，保留单次及总量上限。晚委派从登记时起算自己的时限。详见[实施与验证记录](subagent-readback-repair-progress.md#2026-12-31-共享右栏与子代理追问)。
+
+## 2026-12-31 剧情图编辑批注
+
+审查员从读者的疑问说起，给出能落到一句话或一个动作的修改建议。画布按场次排列，作者可展开对照后采纳。子代理任务和对话用文字展示审查意见，保留原始回包和追问能力。见[作者指南](../guide/chapter-plot.md)和[联调记录](chapter-plot-host-progress.md)。
+
+## 2026-12-31 剧情图审查结果保留
+
+修复可选字段的空白替换导致整轮建议被丢弃的问题。该条保留文字，移除整组改写。某位审查员的格式或范围无效时，画布展示其余通过校验的意见和完成进度，禁用采纳与自动修正。已按原快照核验并恢复一轮手工审查，未重新调用模型或改动图版。详见[联调记录](chapter-plot-host-progress.md)。
+
+## 2026-12-31 P9 剧情图分批编排与失败恢复
+
+沿用原编排工具，助手提交新场景，程序生成结构并核验引用。补充技能示例、字段错误提示和有限纠错。中断时保留已保存场次，可接管编辑。完整失败调用可经本地预览核验后恢复为原任务的待审图。恢复后可沿用原作用域和预算发起新的只读审查。对话卡的 × 可按版本关闭待确认提示。验证范围与恢复条件见[联调记录](chapter-plot-host-progress.md)。
+
+## 2026-12-31 对话框上方的剧情引用
+
+章节编排和局部重推复用对话框上方的剧情卡。同一张图的引用和审阅状态合并显示，点 × 只移除本次引用。已验证切章、返回画布和保留输入。详见[联调记录](chapter-plot-host-progress.md)。
+
+## 2026-12-30 P8 剧情图跨章承接
+
+将相邻章只读摘要、承接对照、首场重推和跳转收进剧情画布。编排、只读子代理和正文起草按同一前章来源核对，区分正式正文、蓝图与临时待审稿。应用正文后登记待结算，未触发额外模型调用。沿用版本 15 和原有逐章审批。详见[作者指南](../guide/chapter-plot.md)和[联调记录](chapter-plot-host-progress.md)。
+
+## 2026-12-30 发布检查、资料库隔离与前端告警
+
+发布复制清单复验通过。测试在收集前使用临时目录，资料库守卫按进程访问事件拦截。31 条 ESLint 警告已清零。文稿标签栏独立，旧请求不再恢复其他项目的草稿。按分组和补测去重，Python 7,599 项通过、17 项环境跳过，浏览器 391 项通过。前端单测 2,822 项、桌面 133 项通过。验证命令、暂存范围和环境限制见[专项记录](reviews/2026-12-30-release-vault-lint.md)。
+
+## 2026-12-30 P7 剧情图审查
+
+复用只读子代理执行按授权模式触发的剧情图审查。初次生成支持最多两轮自动修正和复审。手工编辑后只提建议，审查状态和节点修改收进画布。版本 15 增量保存审查请求，恢复时区分未派发与结果未知。实现范围及聚焦回归见[联调记录](chapter-plot-host-progress.md)。
+
+## 2026-12-30 独立剧情图与作者确认
+
+剧情图独立于蓝图工作区，支持全屏编排及对话右栏自动定位。助手分批建图，读回作者的语义修改，再按确认的版本与路线生成待审正文。P0 至 P6 的实施范围、验证命令、回退步骤和未验证项见[联调记录](chapter-plot-host-progress.md)和[使用指南](../guide/chapter-plot.md)。
+
+## 2026-12-30 全仓结构评审后续拆分
+
+8 组入口的文件变化、兼容检查和复测范围见[后续结构调整记录](reviews/2026-12-30-project-structure-followup.md)。按 22:54 快照连同新增模块统计，38 个生产文件共 31,473 → 31,295 行。保留 StoryState 外观层和现有导入方式。
+
+阶段一拆开模型请求派发、断流与超窗恢复、流计量。同步抛错、异步失败、派发事件写入失败及取消四例原先均未记入未知结果。合并派发入口后，适配器调用期间中断均保留预算，二次记账异常不覆盖原始错误。用 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard` 运行派发及流式聚焦 13 个文件，293 项通过。按前端实际拆分文件复查请求方法、路由、载荷与产物状态，原先漏读 APPLY_STATUSES 的断言恢复，32 项通过。
+
+阶段二拆开运行准备、审批续跑、流式持久化、结算、历史投影和执行租约。仓储提交、激活、交互、产物和终态分开管理。提交与子任务唤醒共用回合及首次执行插入，两个注入故障均验证事务回滚。仓储相关两组 111 和 21 项通过。导出与 Markdown 同步分离，修复并发误删、回执错配和事实错放，最后两组 368 和 108 项通过。定向测试有重叠。
+
+阶段三拆分输入框、工作区外壳和 Agent 客户端，保留公开导出。切换项目、异步补全、跨块 CRLF 的五项回归先失败再通过。前端 `npm --prefix frontend test -- --maxWorkers=5` 通过 265 个文件、2,742 项，typecheck 和 build 通过，lint 0 错误、32 条警告。另在独立临时源码副本中实跑 11 项变异，全部被拦截，快照恢复自检通过。
+
+阶段四复测修正工具清单达到 128 项时丢失已授权外部绑定的问题，保留数量、预算和审批限制。视角隔离测试继续核对绑定章节的实际模型输入，并补齐剧情图暂存的写入审计。按 22:59 收集的 7,472 个节点合并分组和补跑结果，7,454 项通过、17 项跳过、1 项原 Git 索引检查失败。该检查发现 Dockerfile 涉及 86 个未跟踪文件。临时独立索引下发布路径 23 项全过，实际索引未改。以上各批 vaultguard 均未报告变化。桌面 133 项、Compose 配置和 Ruff 通过。文档检查未发现失效引用，变异锚点 301 项有效。全树差异检查仅报告此前已有的设置测试文件末尾空行。
+
+阶段五核对并行新增用例。23:02 至 23:04 的 3 次追加补测中，vaultguard 共报告 4 次真实库主文件修改时间变化。含 27 项断言全过的那一批在内，三批均按隔离检查失败处理。停止原目录测试后，主文件修改时间仍继续变化。守卫无法识别访问进程，未据此判断数据是否发生改动。后续测试都在临时副本中执行，以 Python 审计钩子额外拦截原库路径的文件打开和 SQLite 连接，详见后续结构调整记录。
+
+阶段六在独立集成副本中跑 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard` 的剧情专项，114 项通过，补查候选稿 5 项通过。新收集到 7,478 项，按节点归并为 7,460 通过、17 跳过、1 项原索引发布检查失败。23:12 按 Dockerfile 的 COPY 规则核对，未跟踪文件已增至 88 个。干净的独立导出中 23 项发布路径检查通过。额外审计没有记录到访问原库的尝试。
+
+`npm --prefix frontend test -- --maxWorkers=4` 266 个文件、2,758 项通过，构建及类型检查通过，lint 0 错误、31 条警告。两轮浏览器回归分别通过 54 和 31 项。补查蓝图、剧情图及版本管理共 12 项，10 项直接通过，余下 2 项补齐操作步骤和修复搜索框选择后分别复跑通过。各轮用例有重叠。
+
+## 2026-12-30 全仓结构评审与修复
+
+阶段一完成工作树清点、函数与片段重复扫描及调用路径复核。范围、优先级及保留理由见[全仓结构评审](reviews/2026-12-30-project-structure.md)。修复前 `git diff --check` 已报告 `tests/test_agent_settings_v2.py` 文件末尾多余空行（`new blank line at EOF.`）。
+
+阶段二将手动摘要与运行时摘要的请求计数、调用和校验归入 `backend/agent_service_compression.py`。初始化失败原有两例 `UnboundLocalError`，修复后 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_context_compression.py tests/agent_runtime/test_{summary_deadline_budget,service_helper_consistency,context_microcompact_and_recovery,context_dedup_and_receipt_budget,agent_durability_provider_audit}.py` 通过 83 项，真实库无访问。
+
+阶段三合并原始历史归档、快照和旧记录迁移。注入迁移标记失败时原来有 1 条已提交记录，改为同一事务后不留残行。归档、摘要、历史、检查点、schema 和持久性聚焦共 153 passed。工具目录构造次数由 272 恢复到 136，按原顺序比较所有工具的 18 个字段均相同，工具与授权相关聚焦 418 passed。
+
+阶段四合并八类档案 PATCH、五套同步、两套审读豁免查询和十份 HTTP 测试夹具。档案与审读 524 passed。前端统一任务行与六个 JSON 服务，分离本地模型操作，移除退役面板。MCP 分离项目工具与协议层，修正写入重放与错误上报。桌面更新筛选和发布包验证同步修正。MCP、桌面验包等 Python 聚焦 89 passed，桌面 Node 测试 133 passed，前端 2,691 passed。
+
+阶段五复核摘要失败和取消竞争、根预算拒绝计数，3 个新用例先失败，修复后含核心会话的 151 项通过。修正目录、历史与摘要的文档引用，以及既有的 C1、X2、MX99 变异锚点。仅在独立临时源码副本运行这 3 项变异，3 项均被检测到，文件摘要复原自检通过。各阶段测试有重叠，[完整命令和验证边界](reviews/2026-12-30-project-structure.md)另列。
+
+最终验证按节点合并五组 Python 测试、复跑和补入的 3 项，共 7,273 项通过、17 项跳过、1 项失败。源码变化触发的 4 项过期检测已用新进程复验通过。各组 vaultguard 均未发现真实资料库访问。唯一剩余失败是 Docker 干净检出检查，涉及 9 个原有和 11 个本轮新增的未跟踪文件。独立临时索引下发布路径 23 项通过，未改动原索引。前端类型检查、构建和 12 个浏览器测试文件的 50 项用例通过，lint 仍有 35 条警告。
+
+## 2026-12-30 Agent 宿主层评审与修复
+
+[评审、代码入口及保留的约束](reviews/2026-12-30-agent-host-review.md)
+
+- **调度与生命周期**。回合、计划、令牌和子任务进度按项目隔离。修复重复唤醒、关停时未通知工作线程和取消准备后租约残留。最先复现调度问题 3 failed，聚焦复验 9 passed。资料库服务按根目录复用并一起关停。项目删除后不再沿缓存访问，后台恢复跳过已删除项目。切库、项目和工具上下文契约等 76 passed。补测删除后的重启与槽位释放，2 failed 转 2 passed。
+- **授权与子任务**。拒绝把旧审批转给下一项，只把明确的布尔审批作为决定。收紧授权时仍核验原工具集合与执行契约，再按当前权限续跑。冻结子任务视角，复核来源会话、资料授权和范围指纹。子任务补测中曾把成功执行的预算误判为应退回，已分别检查成功消耗和执行前拒绝时释放预留。
+- **账本与历史**。观察、执行和恢复复核调用身份。已核对未执行的操作不记成功，核对证据缺失继续阻止后续写入。账本首轮 12 failed，旧历史和核对结论分别复现 7、3 项失败，合并复验 194 passed。
+- **上下文重放**。五组回归后补测调用 ID 复用与核对结论相互矛盾，分别复现 5、2 项失败。检查点恢复逐条比对操作名和参数摘要，核对审批、历史结果的工具名及执行结论。批次和检查点聚焦复验 30 passed。
+
+**验证范围**。在临时源码副本中使用项目虚拟环境、空配置、临时项目、脚本模型和回环模拟服务。五组依次通过 333、421、339、354、300 项，合计 1,747 项。最后的重放修复后，复跑第二组全组和其余相关选集，依次通过 428、130、67、38 项，共 663 项，含新增 7 项，与前次有重叠。每组 vaultguard 均通过，审计记录中对原目录资料库的 SQLite 连接尝试均为 0。前端审批与交互身份筛选 12 passed。Ruff、py_compile、改动范围 git diff --check 和评审文档 12 个符号锚点检查通过。未跑全仓测试或真实供应商。以下是等价的测试选择和检查命令。
+
+```zsh
+suite_a=(tests/test_agent_{task_host,turn_order,interaction_host,event_stream,lease_recovery,durability,submissions,retry_effects,release_hardening,p08_checkpoint,p08_identity,authorization,approval_baseline,admission,interaction_expiry,context_binding,finish_contract,history_provenance,history_scope,event_recovery,store_compaction,database_isolation,database_windows,stream_recovery}.py tests/test_bootstrap_runtime.py tests/test_authorization_mode_live.py)
+suite_b=(tests/agent_runtime/test_{host_*,agent_durability_provider_audit,agent_security_sandbox_audit,history_codec,history_store,dual_execution_contract,external_discovery,tool_gateway,resume_batch_contract,preparation_conflict_terminal,interaction_wire_contract,goals_plans_child_audit,unavailable_tool_turn,author_adoption_boundary,legacy_tool_catalog_resume,tool_exposure,tool_discovery_settlement,run_deadline,summary_deadline_budget,request_budget,public_dto_leak}.py)
+suite_c=(tests/agent_runtime/test_{core_runner,core_service_flow,event_projection,extensions_and_flows,disconnect_retry,engine_selection,service_helper_consistency,provider_stream_diagnostics,fault_windows,h50_cancellation_boundaries}.py tests/test_agent_rebuild.py)
+suite_d=(tests/agent_runtime/test_child_*.py tests/test_agent_tool_scope.py tests/test_agent_tool_scope_owner.py tests/test_hup_planstep_approval.py)
+suite_e=(tests/test_experimental_project_boundaries.py tests/test_agent_tool_contracts.py tests/test_harness_startup_readiness.py tests/test_backend_bootstrap.py tests/test_backend_organization_boundaries.py tests/test_project_deletion_gates.py tests/test_agent_{contracts,artifacts,artifacts_apply,capability_integration,session_metadata,loop_guard,tool_registry}.py tests/test_project_service_owner.py tests/test_agent_tool_skills.py tests/test_{project_boundary,error_contract,story_state,story_api}.py)
+
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short "${suite_a[@]}"
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short "${suite_b[@]}"
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short "${suite_c[@]}"
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short "${suite_d[@]}"
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short "${suite_e[@]}"
+
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short tests/agent_runtime/test_resume_batch_contract.py tests/test_agent_p08_checkpoint.py
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short "${suite_b[@]}"
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short "${suite_a[@]}" -k 'approval or authoriz or checkpoint or p08 or resume or replay or suspend or interaction or reapprov or reconcili or deferred or pause'
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short "${suite_c[@]}" -k 'approval or authoriz or checkpoint or resume or replay or suspend or interaction or reapprov or reconcili or deferred or pause or ask_user or question'
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short "${suite_d[@]}" -k 'approval or checkpoint or resume or replay or suspend or interaction or deferred or pause or child_wait or child_run_driver or child_final_polish'
+
+npm --prefix frontend test -- src/services/agent.test.ts src/features/agent/useAgentStream.test.tsx src/features/agent/Timeline.test.tsx -t 'exact interaction identity|approval|多条审批队列|恢复时要求作者|证据不足被服务端拒绝'
+.venv/bin/ruff check --output-format=concise backend tests/test_{agent_task_host,experimental_project_boundaries,agent_tool_contracts,agent_rebuild,agent_durability,agent_release_hardening,agent_authorization,bootstrap_runtime,authorization_mode_live}.py tests/agent_runtime/test_{host_*,agent_durability_provider_audit,child_final_polish,child_step_b_lifecycle,core_service_flow,history_codec}.py tests/agent_runtime/test_resume_batch_contract.py
+.venv/bin/python -m py_compile backend/agent_{host,service,task_host,interaction_host,store,store_operations,store_util,child_policy,child_runner,service_children,tool_scope}.py backend/agent_runtime/{runner,checkpoint,harness_ports,history,plan_service_runtime}.py backend/bootstrap/{runtime,lifecycle}.py backend/story_{state_base,project_repository}.py backend/agent_runtime/resume_messages.py
+git diff --check -- backend tests/agent_runtime tests/test_{authorization_mode_live,agent_task_host,agent_authorization,agent_rebuild,agent_release_hardening,agent_durability,bootstrap_runtime,experimental_project_boundaries,agent_tool_contracts}.py docs/implementation/rebuild-progress.md
+.venv/bin/python scripts/docs_anchor_check.py docs/implementation/reviews/2026-12-30-agent-host-review.md
+```
+
+## 2026-12-30 工具预加载与调用授权分离
+
+- **回合启动**。规则和 Jev 的命中结果影响首批声明。移除 `task_blockers` 及启动时的整轮失败分支。缺失注册和权限隐藏仍分别记录为 `not_registered` 和 `authorization_hidden`。即使有已注册工具，也允许模型拿到空清单，重载时仍校验声明范围和指纹。
+- **执行与审批**。搜索、预取和加载均不授予执行权限。申请失败只返回该组的回执。模型可以继续完成独立工作，说明未执行的操作或请作者补充信息。作者在首批声明后从完全访问切回 ask 或 auto 时，网关在创建审批前拒绝旧菜单中的命令，同批读取继续。普通写入审批、插件绑定、作者确认和未知结果处理保持原有约束。
+- **恢复边界**。已挂起审批的回放仍校验身份、声明、执行契约和待执行工具。已保存的工具集合无法通过完整性检查时仍报告冲突，避免把原审批转给另一套工具。
+- **先复现后修复**。最初 6 failed、1 passed，覆盖命令隐藏、缺少章节工具、混合调用、空清单和伪造工具名。增加模型指引断言后 2 failed、6 passed。权限收回场景另复现 2 failed，两种模式均误入等待审批。修复后聚焦用例 10 passed，含一次申请中命令被拒、文件写入加载后仍须审批。独立路由评审用例 11 passed。
+
+**验证**。在临时源码副本使用项目虚拟环境、临时项目、脚本模型及回环模拟服务。路由与发现 708 passed，运行时、网关与审批等 420 passed。以下为等价的 pytest 命令，首组 10 例已包含在后两组中。三次运行均通过 vaultguard，审计记录中对原目录项目库的 SQLite 连接尝试均为 0。Ruff、py_compile 和 git diff --check 通过。未调用真实模型。
+
+```sh
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short tests/agent_runtime/test_{core_runner,core_service_flow,host_tool_routing_hardening,unavailable_tool_turn}.py -k 'preloaded_command_loses_access or blocked_preload or routed_hidden_command or routed_missing_read or routed_empty_first_batch or unregistered_capability_is_diagnostic or invalid_selection or inaccessible_operation'
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short tests/agent_runtime/test_{scoped_discovery,materials_group_resolution,declaration_planning,tool_discovery_settlement,agent_tool_router,tool_discovery,unified_discovery,tool_exposure,compact_tool_wire,first_batch_recommendation,host_tool_routing_hardening,host_tool_routing_phase2,host_tool_routing_phase3,decision_wiring,external_discovery,session_tool_prefix,legacy_tool_catalog_resume,prompt_caching_and_prefix,read_first_batch_readiness,structured_tool_intent,tool_routing_catalog,tool_semantic_router,decision_model_router}.py tests/test_tool_access*.py tests/test_tool_scope_inventory.py tests/test_skill_readiness_routing.py
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short tests/agent_runtime/test_{core_runner,core_service_flow,author_adoption_boundary,child_author_limits,tool_gateway,event_projection}.py tests/test_agent_authorization.py tests/test_agent_material_proposals.py tests/test_agent_loop_guard.py tests/agent_runtime/test_unavailable_tool_turn.py tests/test_authorization_mode_live.py tests/agent_runtime/test_dual_execution_contract.py tests/test_agent_p08_checkpoint.py tests/agent_runtime/test_agent_security_sandbox_audit.py tests/test_agent_bash_safety.py
+.venv/bin/ruff check backend tests/agent_runtime/test_{core_runner,core_service_flow,host_tool_routing_hardening,unavailable_tool_turn}.py
+.venv/bin/python -m py_compile backend/agent_{authorization,tools,tool_routing}.py backend/agent_runtime/{runner,tool_exposure,tool_exposure_controller}.py tests/agent_runtime/test_{core_runner,core_service_flow,host_tool_routing_hardening,unavailable_tool_turn}.py
+git diff --check -- backend tests/agent_runtime docs/guide/agent.md docs/implementation/rebuild-progress.md
+```
+
+## 2026-12-30 受限工具发现、资料读取与无决策模型回退
+
+- **权限一致性**。首批与按需发现共用当前会话的可见成员。直接申请只读组时，仅声明获准的读取工具。使用该组作为依赖仍要求依赖完整，部分写入组不能整体加载。没有注册与配置隐藏继续使用各自的拒绝原因。
+- **完整性**。目录、申请、批次扩容、策略收紧和最终回执都核对 `DeclarationPlan` 解析的工具集合。显式申请 `materials.read` 会补齐其扩展读取工具，可选资源受部署许可限制。只为时间线等工具加载依赖时仍只带上基础资料工具。发现策略更新到 `deployment-policy-v3`，v2 恢复沿用原目录及压缩声明口径，v1 沿用未压缩口径。
+- **规则未命中且无 Jev**。在临时项目中使用脚本模型发出工具调用，实测 `tool_search` 查找章节、`request_tool_capabilities` 申请 `chapter.read`、下一批 `read_chapter` 返回正文。没有发现权限的节奏编辑、章节规划模板在零命中时，按预算直接提供其已有的无副作用读取工具。不会新增权限。
+- **先复现后修复**。首次仅运行两个新增测试文件时 8 failed、3 passed，包含策略收紧后误报已开放。随后增加无 Jev 的四种情况，先复现两个模板缺失读取工具，另两种普通会话已通过。修复后与声明规划和路由回归一起执行，36 passed。独立评审用例复验 11 passed。没有调用真实模型。
+
+**最终验证**。以下命令在隔离的源码副本运行，沿用项目虚拟环境。第二、三组分别为 702 passed 和 360 passed，均通过 `vaultguard`。进程审计记录中对原目录 SQLite 的连接尝试均为 0。仅模拟服务使用本机回环端口。另用节奏编辑、章节规划模板各自读取临时章节，均返回正文，声明的写工具数为 0。`.venv/bin/ruff check backend tests/agent_runtime/test_scoped_discovery.py tests/agent_runtime/test_materials_group_resolution.py`、相关模块的 `py_compile` 与 `git diff --check` 通过。上轮发布检查指出的 9 个未跟踪源文件仍未暂存。
+
+```sh
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short tests/agent_runtime/test_{scoped_discovery,materials_group_resolution,host_tool_routing_phase3,declaration_planning}.py
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short tests/agent_runtime/test_{scoped_discovery,materials_group_resolution,declaration_planning,tool_discovery_settlement,agent_tool_router,tool_discovery,unified_discovery,tool_exposure,compact_tool_wire,first_batch_recommendation,host_tool_routing_hardening,host_tool_routing_phase2,host_tool_routing_phase3,decision_wiring,external_discovery,session_tool_prefix,legacy_tool_catalog_resume,prompt_caching_and_prefix,read_first_batch_readiness,structured_tool_intent,tool_routing_catalog,tool_semantic_router,decision_model_router}.py tests/test_tool_access*.py tests/test_tool_scope_inventory.py
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short tests/agent_runtime/test_{core_runner,core_service_flow,author_adoption_boundary,child_author_limits,tool_gateway,event_projection}.py tests/test_agent_authorization.py tests/test_agent_material_proposals.py tests/test_agent_loop_guard.py
+```
+
+## 2026-12-30 工具路由重构与作者确认边界
+
+1. **作者确认**。工具清单准备只读已有确认。运行新回合时单独核对作者原文、会话、当前尝试、写入限制与唯一待审批次。明确整批采用或数量、类型完全匹配时冻结提案版本。疑问、部分采用、数量不符和合成提示仍须审批。相同确认重放不重复写库，重试不能扩大已有范围。
+2. **子任务**。续跑时取原任务工具与当前许可的交集。父回合只读或不建候选时，子任务失去暂存权限。恢复旧任务时重查父回合限制。已有后台任务仍能暂存时拒绝从受限回合传入新指令。
+3. **首批和按需发现**。规则与语义推荐用于预取，缺少可选委派或隐藏同组其他工具不再阻断已获许可的操作。明确请求未授权的命令或缺失的必要能力仍返回原因。只读 `tool_search` 按中文动作、对象和工具名查找。搜索不读取外部工具说明，不扩权。按组申请继续通过 `request_tool_capabilities` 在下一批生效。
+4. **预算与协议**。`DeclarationPlan` 在首批、复用、申请及扩容时计量合并后的声明。按整组依赖去重并在批次边界复查可见性与外部绑定。新清单使用 `deployment-policy-v2`，恢复旧清单沿用原口径。原始工具契约仍独立计算指纹。小窗口只列已加载和受容量限制的组，其余可检索。资料写入操作通过 `anyOf` 按各自的必填字段约束，实际调用仍执行原参数校验。
+5. **回执**。结构化回执与有长度限制的展示文本分开。每个调用、每个组独立核对，重复请求只加载一份声明。恢复时只认挂起批次的有效回执。成功结果丢失回执时报冲突，避免无声丢弃。仅对超限的归档或计量组合键取摘要，保留原始调用 ID。
+
+**先复现再修复**。以下命令按文件分轮执行。首轮分别复现误批 6 例、子任务越权 4 例、声明规划 9 例、回执 5 例。后续补测单独准备清单、共享预算、旧清单恢复、缺失回执及三种协议对写入参数的约束。评审时独立复现集为 2 passed、9 failed，重构后 11 passed。
+
+```sh
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short tests/agent_runtime/test_{author_adoption_boundary,child_author_limits,declaration_planning,tool_discovery_settlement}.py
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short tests/agent_runtime/test_child*.py tests/test_multi_agent_overhaul.py
+PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short tests/agent_runtime --ignore-glob='tests/agent_runtime/test_child*.py' tests/test_tool_access*.py tests/test_tool_scope_inventory.py tests/test_agent_authorization.py tests/test_agent_loop_guard.py tests/test_agent_durability.py tests/test_agent_material_proposals.py
+```
+
+**回归结果**。子任务及多智能体 278 passed，其余运行时、工具授权、作用域、循环保护、持久化及资料提案 1,810 passed、1 skipped。两组隔离测试均通过 `vaultguard`，审计记录中对原工作区数据目录的 SQLite 连接尝试均为 0。跳过的是 `tests/agent_runtime/test_context_contract_parity.py` 中宿主未配置请求字节上限的对照项。另将小窗口测试扩为三种协议，`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short tests/agent_runtime/test_{read_first_batch_readiness,declaration_planning,tool_discovery_settlement}.py` 45 passed，与上述结果有重叠。运行 `.venv/bin/ruff check backend` 及本轮相关测试文件、`.venv/bin/python -m py_compile backend/agent*.py backend/agent_runtime/*.py` 和 `git diff --check` 均通过。
+
+**离线预算**。包含 122 个内置操作的目录压缩为 35 个声明。按紧凑 JSON 的 UTF-8 字节数除以 4 逐项向上取整，合计 11,370。按需路由的实际清单则对整批投影一次取整。以下为临时章节测试中含输出预留与安全余量的本地请求估算，未调用真实模型。
+
+| 窗口与任务 | 声明估算 | Chat Completions 整包 | Responses 整包 | Anthropic Messages 整包 |
+| --- | ---: | ---: | ---: | ---: |
+| 7,500 查第三章人物关系 | 1,597 | 7,325 | 7,333 | 7,282 |
+| 8,192 读取第三章 | 1,792 | 7,631 | 7,635 | 7,588 |
+| 16,384 补充人物设定 | 3,094 | 11,039 | 11,047 | 10,996 |
+
+**验证环境**。原目录长测期间 `vaultguard` 观察到真实库时间戳变化，未确定来源。扩大回归改用不含作者数据的临时副本、空配置、`vaultguard` 和拦截原目录 SQLite 连接的审计钩子。首轮副本遗漏已提交的历史样本，补入 `docs/implementation/fixtures-for-commit/p01-history` 后重跑。沙箱内本地 HTTP 夹具绑定端口报 `PermissionError: [Errno 1] Operation not permitted`，经审批在隔离副本中重跑。
+
+**打包**。根目录发布路径与架构选测 11 passed、1 failed。`tests/test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has` 发现 9 个尚未纳入 Git 的文件，包括本次新增的 `backend/agent_runtime/declaration_plan.py`、`backend/agent_tool_search.py`，以及已有的 `backend/agent_runtime/compact_tools.py` 与 6 个前端文件。保留原暂存区。在临时源码副本中用项目解释器运行 `-m pip wheel --no-build-isolation --no-deps --no-index` 和 `-m pip install --no-index --no-deps --target`，比对上述 3 个模块字节并从安装目录导入、注册搜索工具与计算声明预算，均通过。
+
+## 2026-12-30 Agent 工具声明、会话复用与单条消息授权
+
+- **工具声明**。在模型适配器合并同类内置操作，按本批次可见集合生成 `op` 枚举，调用结果还原为原操作再交给参数校验、工具网关与审批。保留原工具名和执行指纹，历史重放使用稳定名称。当前批次缺少的操作无法借同组调用执行。模型输出截断时保留调用 ID 和长度终态，交给引擎逐条报告未执行。外部工具的参数定义不变。没有发现入口的自定义工具集仍按原名发送。
+- **离线测量**。使用 `tests/agent_runtime/test_compact_tool_wire.py` 的内置集合，包括完全访问模式下的命令工具。每条声明取名称、说明和参数的紧凑 JSON，以 UTF-8 字节数除以 4 向上取整后求和。全量 121 条、31,148 降为 35 条、11,143，估算减少 64.2%。同一轮路由结果中，“读一下第三章”从 15 条、4,482 降到 7 条、1,681，“查询林默到海港的关系”从 28 条、6,397 降到 9 条、2,251。全目录从 4,697 字符降到 2,470。内部仍保留 50 个能力组、41 个工作流和按原声明计算的保守窗口上限。没有测量真实服务的账单、缓存命中率或首字延迟。
+- **会话复用**。在按需路由模式下，服务按项目、会话、智能体、授权、模型和有效压缩版本复用最近验证过的工具顺序，最多保留 128 个会话。仅在本轮剩余预算内保留可见、无需审批的完整内置只读组。切换权限、视角、任务、压缩或同组成员变化时允许调整。清单保存顺序，恢复时重验。先复现读章节、人物关系、时间线、故事线、蓝图与工作区读取切换时旧声明变化，再用完整的 Chat Completions 工具数组比对修复。覆盖旧审批升级场景，只有完整旧指令和指纹都匹配才能迁移目录。客户端不能伪造压缩版本、摘要与回执。
+- **作者控制**。输入区的“本次消息的写入范围”支持只读、只给候选和不建候选，重试保留原限制，下一条新消息恢复默认。限制在按需发现后仍由服务端执行。先复现“助手提议写入，作者只说好”会登记采纳许可，再修复为只预取工具。只有作者本条明确指令可以触发自动登记，仍需校验本会话唯一待审范围。普通消息不再扫描旧回复寻找许可。使用说明见 [Agent 与授权](../guide/agent.md)。
+- **意图与发现**。沿用已有的工作流字段作为结构化提示，规则表从 40 条、482 个短语、24 个正则缩至 32 条、255 个短语、19 个正则。支持常见英文任务及多语言只读短指令。复用一次规则分析，向量与远程分类共用输入上限和取消机制。规则优先且任务已明确时跳过额外分类。保留已配置的可选远程后端。按需路由下，超过两个可见外部绑定时通过 `request_tool_capabilities` 的 `external.find` 分页检索，按返回的组 ID 申请下一批。一个或两个绑定，以及明确排除发现工具的自定义 Agent，保留兼容行为。
+- **回归**。项目虚拟环境使用 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short`，隔离副本另加拦截原库 SQLite 连接的临时插件 `-p isolation_guard`。第一组 `tests/agent_runtime tests/test_tool_access*.py tests/test_tool_scope_inventory.py` 为 1,861 passed、1 skipped。第二组 `tests/test_agent*.py tests/test_submission_turn_contract.py tests/test_multi_agent_overhaul.py tests/test_authorization_mode_live.py tests/test_backend_bootstrap.py tests/test_story_api.py tests/test_story_state.py` 为 1,299 passed。两组均未连接原库。后续协议、前缀、外部发现和旧审批恢复测试与上述套件有重叠，分开记录。
+- **最终复验**。上述跳过项对应宿主未配置请求字节上限。最终在隔离副本复跑三种模型协议、会话前缀、旧审批、意图路由、工具权限、压缩、提交、插件及 MCP 测试，808 passed。新增真实章节处理器与本机 HTTP 模拟服务联动后，单跑 `tests/agent_runtime/test_compact_tool_wire.py` 为 18 passed，包含请求中分组名、回调参数、章节原文与结果 ID 的往返核对。上述两次运行均未连接原库。
+- **前端验证**。`npm --prefix frontend run build` 含类型检查通过。首次全量测试有一项异步技能选项等待超时，调整并发后两次通过，最终 `npm --prefix frontend test -- --testTimeout=15000 --maxWorkers=3` 为 255 个文件、2,674 passed。`npm --prefix frontend run lint` 为 0 error、35 warnings。临时工作区运行 `npm --prefix frontend run test:browser -- agent-runtime.spec.ts agent-workspace.spec.ts agent-author-mode.spec.ts plan-authoring.spec.ts plan-rejected-retry.spec.ts plan-step-approval.spec.ts plan-stream-recovery.spec.ts settings-memory.spec.ts simulation-theater-isolation.spec.ts`，两轮均为 29 passed。
+- **静态检查**。`.venv/bin/ruff check backend` 及本轮新增的测试、`.venv/bin/python -m py_compile backend/*.py backend/agent_runtime/*.py` 通过。`.venv/bin/python scripts/p02_mutation_proof.py --check-anchors` 301 条无异常，`.venv/bin/python scripts/docs_anchor_check.py` 退出码 0，971 条可核验，438 条无从判断，1,691 条上游不可核对。`git diff --check` 仍仅报告已有的 `tests/test_agent_settings_v2.py` 文件末尾多余空行（`new blank line at EOF.`），排除该文件及暂存区检查通过。
+- **发布检查**。原工作区运行 `tests/test_release_paths.py` 为 22 passed、1 failed，Docker COPY 检查指出 6 个先前未跟踪的前端文件和本轮新增的 `backend/agent_runtime/compact_tools.py` 未进入 Git 索引。原库在测试期间另有时间戳变化，原地检查不能据此判断写入来源。在独立的临时仓库中将全部待交付源码纳入临时索引后，23 项通过，未连接原库。保留作者工作区的暂存状态。未运行真实模型或变异实验。
+
+## 2026-12-30 Agent 提交、授权、工作区隔离与流式恢复
+
+- **提交与恢复**。先复现请求号冲突误伤原任务、立即重试与旧任务退出竞争、迟到失败覆盖新尝试、可变输入影响后台准备，以及服务启动后租约到期仍堵住后续消息。提交和重试统一使用已持久化的作者输入，失败只能结算本次租约。轮询和排队等待都检查过期准备，保留“结果未知”，不自动重发，后续作者消息可以继续。聚焦回归见 `tests/test_agent_submissions.py`。
+- **审批与工具**。先复现字符串布尔值、冲突决定、错配的交互与工具调用 ID 及子任务等待误接收作者决定。普通回合与计划步骤改为严格校验，重复决定必须对应原会话、回合与交互。新增真实工具调用测试，验证“只读”“只给候选”“不要写入正典”在发现更多工具后仍然生效。写入限制检查整条合法输入，工具路由仍按首尾窗口提取目标，复用分析时校验原文，避免遗漏中段指令或误认引文。受限视角不能借蓝图、前章交接或接缝审阅读到不可见章节。
+- **工作区隔离**。审计拦截到自定义智能体目录和目标工具尝试连接默认工作区。双工作区同名项目测试先复现串读、写错目标与切库后复用缓存。主任务、子任务、记忆与目标工具改用服务端绑定的工作区。旧任务在切换后才查项目、笔记目录或语义设置时，也使用该服务创建时的根目录。显式选中的智能体缺失或停用会返回 `custom_agent_unavailable`，避免降级丢失作者选择的权限约束。原工作区重跑 `tests/test_agent_authorization.py` 中 Auto/Full 两例及 `tests/test_tool_scope_inventory.py`，11 passed，vaultguard clean，SQLite 审计未发现原库连接。
+- **上下文来源**。新建会话、旧会话默认值、普通消息和记忆预览共用作者输入过滤，排除内部权限、记忆路径、计划步骤、恢复绑定、附件凭据与预生成的快照。正式计划执行与恢复继续使用服务端保存的记录。旧会话和新请求 4 项用例均先失败再通过。
+- **模型流与界面**。本机 HTTP 夹具复现取消后仍发请求、异常响应无终态与错误信息回显凭据。请求发送前复查取消，HTTP 及三类流式错误按当前凭据脱敏，异常端口、请求头、深层 JSON 等均明确结束。单行和单个 SSE 事件的数据行合计各限 16 MiB，超限保留此前文本并报错，每个完整事件后重置预算。前端先复现首屏快照失败、断线、切会话和审批刷新竞争，修复游标去重、手动重连、旧回调改写当前会话和后台刷新覆盖流式增量。
+- **前端验证**。`npm --prefix frontend test -- --testTimeout=15000` 255 个文件、2671 passed。`npm --prefix frontend run build`（含 typecheck）通过，`npm --prefix frontend run lint` 0 error、35 warnings。临时工作区先跑两轮 21 例，最后扩展到 `npm --prefix frontend run test:browser -- agent-runtime.spec.ts agent-workspace.spec.ts agent-author-mode.spec.ts plan-authoring.spec.ts plan-rejected-retry.spec.ts plan-step-approval.spec.ts plan-stream-recovery.spec.ts settings-memory.spec.ts simulation-theater-isolation.spec.ts`，29 passed，含计划审批前不落盘、审批后恢复、重启重连及推演隔离。
+- **分组回归**。项目虚拟环境下运行 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --tb=short`，隔离副本另加临时的 `-p isolation_guard`。各组有重叠，不合计。模型适配与流式恢复 194 passed，提交、上下文、正式计划、恢复、记忆、技能及故事 API 748 passed，项目隔离、启动、工具权限、路由、子任务和交互协议 787 passed。三组均未触及原工作区的数据库。
+- **扩大回归**。首轮 3107 passed、1 skipped、1 failed，定位到工具意图分析的调用参数不兼容。保留单次意图分析，新增消息中段限制、复用校验和引文场景，聚焦 11 passed。复验使用 `tests/agent_runtime`、`tests/test_agent*.py`、提交与工具访问、团队与推演、接缝与结算、启动与故事 API、项目边界及发布路径套件。载荷字节对照用例因宿主未配置该上限按既有条件跳过。
+- **验证环境**。原工作区有独立的 `story.sqlite3` 时间戳变化，长时间回归改用无作者数据的临时源码副本，启用 `-p vaultguard` 并用临时审计钩子拦截原工作区的 SQLite 连接。沙箱首次启动本地测试服务遇到 `[Errno 1] error while attempting to bind on address ('127.0.0.1', 4173): operation not permitted`，允许本机监听后复验。未调用真实模型，未重启作者服务。
+- **静态与发布检查**。`.venv/bin/python -m py_compile backend/*.py backend/agent_runtime/provider.py backend/http/routers/agent*.py`、`.venv/bin/ruff check backend` 及变更测试文件、`.venv/bin/python scripts/p02_mutation_proof.py --check-anchors`（301 条）通过。原工作区 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_release_paths.py` 22 passed、1 failed，Docker COPY 检查发现已有 5 个蓝图文件和 1 个推演文件未纳入 Git。`git diff --check` 仅报已有的 `tests/test_agent_settings_v2.py` 文件末尾多余空行（`new blank line at EOF.`），排除该文件后通过，暂存区检查通过。保留上述文件的原状态。
+
 ## 2026-12-28 受控内联跳转链接
 
 - 按外部 `inline-app-links-spec.md` 与 `inline-app-links-dock-addendum.md` 实施：后端新增 `backend/agent_links.py` 白名单构造器，蓝图/文风/审阅/交付/章节/待审提案/建章提交等工具返回受控 `link`/`blueprint_link`，System Prompt 与创作起步指令要求原样引用、禁止编造；前端新增 `domain/appLinks.ts` 严格解析器，`preview.ts` 增加默认关闭的 `allowAppLinks` 选项，`AnswerBody` 仅对合法 `yanxu://` 链接回调 `onOpenAppLink`，文档预览继续拦截；`ProjectShell` 将版本管理/蓝图/交付全部停靠右侧坞并保留中栏对话，支持提案、章节工作流、交付问题与对话的精准定位；同时修复 `prefillComposer` 空文本/跨会话幽灵重放、蓝图无会话假成功、正典提案 `operation_id` 归属解析与 `VersionWorkspace` 已挂载切 tab。
@@ -533,7 +805,7 @@ popover 在满负载下抢不到焦点），属环境抖动。
 1. **情节层不再按字面重合选**（`agent_service.py#_agent_memory_snapshot_for`）：回合快照原本走 `context_sources(query)` → `search(query)`，按字面重合筛。实测两条已激活的笔记，查询"把这段改紧一点"返回 0 条——作者正在改第三章的措辞、笔记说"那个反转先别写"，它不会进上下文。现在取全部 active，按"引用了当前章节"优先、其余按时间倒序，再交给 token 上限去截。
 2. **首次登录迁移本地偏好**（`vault_owner.py#_claim_local_memory`）：未登录时偏好写在 `local-<vault hash>/`，绑定账号后改指 `accounts/<user_id>/`，本地那份再也不会被读。现在绑定成功后搬一次，账号档案非空时不搬。
 3. **损坏的文件报错**（`agent_memory_layers.py#LayeredMemoryStore._read_unlocked`）：`_read_json` 把 `JSONDecodeError` 吞成 `None`，损坏读成空。现在区分"文件不存在"（空）与"读不出来/版本不认识"（抛错）；回合注入那条路仍吞掉异常，面板会显示"读不到记忆面"。
-4. **两层从上下文预算里扣掉**（`agent_service.py#_layered_memory_chars`）：实测空层 2853 tokens、两层写满 5453 tokens，这 2600 不在预算账上。现在三处入口都从 `char_budget` 里扣掉 `layered_chars`（下限 2000）。
+4. **两层从上下文预算里扣掉**（`agent_service_instructions.py#_layered_memory_chars`）：实测空层 2853 tokens、两层写满 5453 tokens，这 2600 不在预算账上。现在三处入口都从 `char_budget` 里扣掉 `layered_chars`（下限 2000）。
 5. **清掉 `story.sqlite3` 里的旧记忆表**（`story_state.py#StoryStateStore._initialize`）：记忆表搬到 `agent.sqlite3` 之后，`story.sqlite3` 还留着三张旧表（0/0/4 行）。现在带守卫地 DROP；备份对账清单不含这三张表，删除不影响恢复门。
 6. **时间线显示本轮被挡的记忆**（`eventProjection.ts#memoryScopeNotice` + `Timeline.tsx`）：`memory_scope` 事件写进了库但前端没有一处读。现在答案下方渲染「记忆：本轮 N 条被挡（原因）」，只在 N > 0 时出现。
 
@@ -1290,7 +1562,7 @@ Markdown 同步规则、夹具与基线 ⇒ 交付；"契约无关键空白"⇒ 
 
 - **第十二次重跑：为验收 3 的「旧数据恢复」新造一把跨树量具，第一趟就量出一格真退化（专项进度 §20）**。① 为什么再造一把：P09 那批迁移用例吃的库快照与端到端续跑全部走**我改过的测试文件**，而这一格要的是不依赖它们的证据。`scripts/p10_legacy_vault_proof.py` 的分工是 **旧树亲自 `--seed` 造库 → 两棵树各自 `--read` 同一份库的副本（原库只读，绝不被迁移写脏）→ `--compare`**。库里造两个会话：一个正常跑完、一个挂在审批卡上（`propose_agent_memory` + ask 模式）。② 量具自己被踩过两次坑才可用：第一版读侧把桩重新指到新的 `base_url`，被「Provider 配置快照不许漂」那条守卫**按设计**拒掉 —— 那是量具坏了不是产品坏了，改成把桩开回库里记的那条端口；第一版比对又写成「路径命中点名表就放行」，把 `event_types`/`frame_events` 的**任何**差异都吞掉（8 条报成 6 条，缺的正是最关键的事件序列），修成「只有集合差恰好等于 `assistant_message_delta` 才放行」，用同一对报告当场验证：修前 6 条、修后 8 条。③ 测出来的事实：**读回那一半逐格相同**（会话数、事件种类、审批卡还在、审批载荷键集），坏在「批准之后续跑」这一格 —— 旧树 `tool_requested → tool_finished → artifact_staged → run_finished`，现树 `execution_plan → run_failed`，`tool_finished` 0 次，失败码是通用的 `agent_failed`。机制追到 `AgentService._core_resume_ready`：它只看 checkpoint，遗留库没有 → 不走恢复 → 作者点过的那次批准被作废。**§11 的验收 3 因此从「成立」翻成「不成立」**，头部状态行同步改为「四条达成、两条没有」。④ 这一格不当小补丁处理：换错误名只是给症状改名，真修要在「迁移时重建 pending 批次」与「判据把挂起批次算作不可切换」之间做产品裁定 → 任务 **#33**。
 
-- **第十三次重跑：给那把量具装上「会看日志」，一条通用失败被拆成两个真缺陷（专项进度 §21）**。① 上一轮只留下症状：`run_failed` 的公开文案是脱敏过的，我把服务端日志连同临时目录一起删了，只能猜。读侧现在**先停服务再收日志**（日志是子进程往同一个 fd 写的，趁它活着读会漏尾巴），异常行 + 最后一段 traceback 进报告，比对里点名跳过（带路径行号，跨树不可比）。跑前照例 `cmp` 三份共享量具逐字节一致。② 日志给的是链条而不是猜测：`agent_service.py::_run_turn` → `runner.py:run` → `_as_core_messages` → `packages/agent-harness/src/yanxu_harness/core/types.py:message_from_json` → `ValueError: 未知 message role None`。于是 §20 那句「因为没 checkpoint」只算对一半，露出两个独立缺陷：**`_core_history_payload` 只给会话列那一支做了形状校验**，`attempt.result_history`/`turn.message_history` 原样交给 core codec（旧库的挂起回合恰恰把 wire JSON 写在这两列）；而**历史修成可读之后更糟** —— 没有执行事实的批准批次被当正常重跑，回合 `succeeded`、正文照发、作者批准的那一笔没执行也没记账。第二条不需要旧库就成立（摘掉 checkpoint 行即复现），所以它不是「旧数据边角」而是一格通用的伪造成功。③ 两处都按先红后绿修完：新增 `_readable_history`（两支来源走同一把尺子，envelope 缺席时显式 `legacy_history_not_migrated` 而不是静默换空历史）+ `_require_approved_batch_is_resumable`（判据「批了、且台账里没有落地写、且没 checkpoint」→ `approved_batch_without_checkpoint`；已落地不欠执行，所以这条拒绝本身不可能造成二次写）。旧数据那一格重测数字仍是 26 格 / 8 条意外 / 退出码 1，变的是内容：新树失败码从通用 `agent_failed` 换成说得出原因的那一个 —— **诚实的失败，但验收 3 依旧不成立**。④ **重构反过来被只读体检抓了两条锚点**：`--check-anchors` 立刻报 `U2`/`Z4` 的锚点文字已不在 `agent_service.py` —— 正是我刚搬走的那两段（把守卫搬进辅助函数最典型的失效：锚点还在文件里，但已不是那个判断）。改指新位置后 `U2 Z4 E7 H11 H12` 五条定向重跑全部 KILLED；新增 `H11`（摘掉拦阻调用 → 伪成功回来）、`H12`（跳过形状校验 → 无名 ValueError 回来），电池升到 **239 条**。⑤ **一把会写生产文件的尺子没有拒绝不认识调用 —— 这次踩的是电池自己**：我看它 CLI 时敲了 `--help`，它把不认识的字当成「没点名的编号」开始全量改写 26 个生产文件；两分钟后我杀掉它，`finally` 的还原没执行，树里留下一处 `E7` 的 `if True:` 把 4 条挂起用例判成产品坏了（我先怀疑的是自己的改动）。两处都补上并反证：不认识/多余的参数一律 RC=2 打用法（`--check-anchors` 仍只读），`SIGTERM`/`SIGINT` 装还原 handler；反证后那两个生产文件 shasum 一字未动。
+- **第十三次重跑：给那把量具装上「会看日志」，一条通用失败被拆成两个真缺陷（专项进度 §21）**。① 上一轮只留下症状：`run_failed` 的公开文案是脱敏过的，我把服务端日志连同临时目录一起删了，只能猜。读侧现在**先停服务再收日志**（日志是子进程往同一个 fd 写的，趁它活着读会漏尾巴），异常行 + 最后一段 traceback 进报告，比对里点名跳过（带路径行号，跨树不可比）。跑前照例 `cmp` 三份共享量具逐字节一致。② 日志给的是链条而不是猜测：`agent_service_lifecycle.py::_run_turn` → `runner.py:run` → `_as_core_messages` → `packages/agent-harness/src/yanxu_harness/core/types.py:message_from_json` → `ValueError: 未知 message role None`。于是 §20 那句「因为没 checkpoint」只算对一半，露出两个独立缺陷：**`_core_history_payload` 只给会话列那一支做了形状校验**，`attempt.result_history`/`turn.message_history` 原样交给 core codec（旧库的挂起回合恰恰把 wire JSON 写在这两列）；而**历史修成可读之后更糟** —— 没有执行事实的批准批次被当正常重跑，回合 `succeeded`、正文照发、作者批准的那一笔没执行也没记账。第二条不需要旧库就成立（摘掉 checkpoint 行即复现），所以它不是「旧数据边角」而是一格通用的伪造成功。③ 两处都按先红后绿修完：新增 `_readable_history`（两支来源走同一把尺子，envelope 缺席时显式 `legacy_history_not_migrated` 而不是静默换空历史）+ `_require_approved_batch_is_resumable`（判据「批了、且台账里没有落地写、且没 checkpoint」→ `approved_batch_without_checkpoint`；已落地不欠执行，所以这条拒绝本身不可能造成二次写）。旧数据那一格重测数字仍是 26 格 / 8 条意外 / 退出码 1，变的是内容：新树失败码从通用 `agent_failed` 换成说得出原因的那一个 —— **诚实的失败，但验收 3 依旧不成立**。④ **重构反过来被只读体检抓了两条锚点**：`--check-anchors` 立刻报 `U2`/`Z4` 的锚点文字已不在 `agent_service.py` —— 正是我刚搬走的那两段（把守卫搬进辅助函数最典型的失效：锚点还在文件里，但已不是那个判断）。改指新位置后 `U2 Z4 E7 H11 H12` 五条定向重跑全部 KILLED；新增 `H11`（摘掉拦阻调用 → 伪成功回来）、`H12`（跳过形状校验 → 无名 ValueError 回来），电池升到 **239 条**。⑤ **一把会写生产文件的尺子没有拒绝不认识调用 —— 这次踩的是电池自己**：我看它 CLI 时敲了 `--help`，它把不认识的字当成「没点名的编号」开始全量改写 26 个生产文件；两分钟后我杀掉它，`finally` 的还原没执行，树里留下一处 `E7` 的 `if True:` 把 4 条挂起用例判成产品坏了（我先怀疑的是自己的改动）。两处都补上并反证：不认识/多余的参数一律 RC=2 打用法（`--check-anchors` 仍只读），`SIGTERM`/`SIGINT` 装还原 handler；反证后那两个生产文件 shasum 一字未动。
 
 - **第十四次重跑：把验收 3 最后一格「unknown 终态」从单测夹具升级成跨树实测（专项进度 §22）**。① 之前测不到的原因很具体：桩只有「响应之前等一下」和工具计划两个旋钮，没法让一条已经在发的 SSE 流半路死；而「响应之前失败」是显式失败不是 unknown —— unknown 的定义是「请求发出过、副作用可能已发生、结局没记账」。② 新旋钮 `tests/stub_openai_server.py::abort_after_bytes`：headers 里 `content-length` 按完整流报出，正文按**整帧**边界截断后关连接。先验量具自己再谈它测到什么 —— 直连一次 `stream=true` 拿到 `IncompleteRead(210 bytes read, 1962 more expected)`。③ 新场景 `unknown` 除事件序列/载荷键集/终态之外特意带两格判据：`claims_success`（有没有出现 `assistant_message_completed`/`artifact_staged`/`run_finished` 这类「完成」形状）与 `assistant_text_len`（残缺正文有没有被当完整回答留下）。④ 两棵树对同一份桩：序列、终态 `failed`、台账 0 条、`claims_success` 空、正文 0 长 —— **全部逐格相同**，唯一差别是新树把通用 `agent_failed` 换成 `provider_failed` 并带上 `partial_text/retryable/degraded`，方向是「更具体」。⑤ 允许规则这次直接按值写（同一个坑在 §19/§20 踩过两次）：只有 5 个点名格、且必须两侧都满足「终态 failed ∧ 没声称成功 ∧ 台账为空」才生效，码那一格还要求新侧不是 `agent_failed`、键集只许加不许减。反证：把新树报告改成 `succeeded` + `claims_success=["run_finished"]` → **5 条意外 / 退出码 1**，其中三条写着「安全前提没成立，不许按『报得更具体』放行」；原始两份未动、伪造样本用完即删。差分 **230 格 / 0 意外 / 退出码 0**（197 → 230 涨的都是这一格），桩与探针两份 `cmp` 逐字节一致；全量重跑 **1045 passed / 1 xfailed**（`StubProvider(` 有 10 处调用方分布在 13 个文件），`git diff --check` 干净。⑥ **#31 结清**：验收 3 剩的唯一不成立面收拢成一格 —— 切换之前挂起的审批，批准之后要真执行 → #33。
 
@@ -1467,7 +1739,7 @@ MX48 恰好要打的就是第一处，但「恰好」不是守卫。`--check-anc
 - 新增 `backend/agent_runtime/event_projection.py`（投影产出 `agent_harness.HarnessEvent`，载荷键名照 `640cfb4:backend/agent_harness.py:776-901` 抄死）+ `tests/agent_runtime/test_event_projection.py` **16 条**，变异 E 系列 10 条，整套 **147/147 全杀**。现网 `_record_harness_event` → 落库 → SSE 那条管线一行未改，1,024 合并与 `bounded_value` 上限继续自动成立。
 - **引用必须断开**：`ToolExecutionStart.args` / `ToolExecutionEnd.result` 是 core 的活对象，而 `bounded_value` 未超限时原样返回 —— 「过了 sanitizer」不等于「拷了一份」。`_public()` 先 JSON 往返再限界（E1 可杀），这是 P04 §5 点名那笔欠账的落地。
 - **E2 第一轮存活改写了用例**：摘掉「只认 `type == text_delta`」这个判据后测试照绿，因为喂的 thinking 帧恰好没有 `text_delta` 键 —— 守卫没承载任何东西。补了「同一帧同时带 thinking 与 text_delta」的形状，类型判据才真的挡住内部推理外发。**判据是帧类型，不是某个键恰好没值。**
-- 终态不许粉饰：core 把失败编码成 `stop_reason=error|aborted` 消息，投影必须变成 `run_failed`/`run_canceled`（E4）；`retryable` 沿用服务那条既有规则，中文可读消息仍由 `backend/agent_service.py#_run_turn`（原引的是一段行号区间；K06 之后按符号认，行号会随插入移动） 那个分类器独家产出。usage 有任何一次没报就是 `None`（E3），`requests`/`tool_calls`（`backend/agent_service.py#_core_checkpoint`）是宿主事实。
+- 终态不许粉饰：core 把失败编码成 `stop_reason=error|aborted` 消息，投影必须变成 `run_failed`/`run_canceled`（E4）；`retryable` 沿用服务那条既有规则，中文可读消息仍由 `backend/agent_service_lifecycle.py#_run_turn`（原引的是一段行号区间；K06 之后按符号认，行号会随插入移动） 那个分类器独家产出。usage 有任何一次没报就是 `None`（E3），`requests`/`tool_calls`（`backend/agent_service_resume.py#_core_checkpoint`）是宿主事实。
 - 职责边界：`run_started`/`model_started`/`assistant_message_completed`/`artifact_*` 归服务与 finalize，投影重复发即第二个 `run_started`（E10）；`ToolExecutionUpdate` 没有对应产品事件类型 → 显式丢弃而不是新造；不认识的 core 事件直接 `ValueError`（E5）。
 - 门禁：全量 **882 passed / 1 xfailed**、`tests/agent_runtime` 88、vaultguard clean、`git diff --check` clean、未提交。投影尚未接任何运行路径（P09 切换时才有端到端 SSE 重放证据），`duration_ms` 时钟口径待与服务的 `started_at` 对齐。
 
@@ -7052,3 +7324,82 @@ RED→GREEN：新增 4 项测试覆盖默认参考激活、内置 prose guidance
 - 测试更新：`ChapterActivityHeatmap` / `DeliveryPanel` / `StoryGraphWorkspace` / `PromptBar` / `BlueprintWorkspace` / `delivery-face` 断言。
 
 验证：`npm --prefix frontend test -- --testTimeout=15000` **237 files / 2369 tests passed**；`npm --prefix frontend run typecheck`、`npm --prefix frontend run lint`（0 error / 36 warnings）、`npm --prefix frontend run build`（含 map 检查与 dist digest）、`git diff --check` 通过；浏览器 `right-workspace`、`workspace-polish`、`blueprint-layout`、`graph-face`、`writing-experience`、`delivery-face`、`answer-typography` 共 **29 passed**。本轮未改后端，Python 聚焦沿用上一轮 134 passed；全量浏览器与全量 Python 未运行。Web 构建已更新，8000 服务 health 正常且 `stale=false`。
+
+## 2026-12-31 面向写作者的产品文案 · 梳理与首轮改写
+
+按作者从新建项目、写稿、核对设定到导出的使用顺序检查可见文案，同时检查桌面启动、设置、模型服务、角色目录和指南。保留接口标识、权限判断及开发者资料。第一轮优先解决作者最难判断的三件事：正文是否已保存、建议是否已经采用、遇到异常如何核对结果。章节结算称为「章末回顾」，正典检查点称为「设定版本」，Story Commit 称为「修改记录」。
+
+- RED：前端 workspace、authorLabels、StorySyncNotice、ChapterWorkflowWorkspace、VersionWorkspace、SimulationStageWorkspace 六个测试文件 13 failed / 46 passed；错误展示和资料预览单测分别新增 1 个预期失败。后端 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_author_copy.py tests/test_settlement_resync_proposals.py` 3 failed / 13 passed。文档、设置与对话场景分别验证旧文案不满足新断言。
+- 首轮回归：`npm --prefix frontend test -- --testTimeout=15000` 2860 passed / 29 failed，主要为旧文案断言及先前失败影响后续模拟结果。后端聚焦初次命令使用了不存在的文件模式（`zsh: no matches found: tests/test_model_settings*.py`），改为实际文件后 104 passed / 2 failed，均为旧「重新生成结算」断言，vaultguard clean。继续同步文案及读屏标签并复测。
+
+### 第二轮 · 保存、权限和失败时的下一步
+
+梳理作者能看到的界面文字、默认角色说明、通知、安装与更新提示、公开语言包、中英文首页、使用指南及更新记录。保留作者自写的名称、章节、运行标识、模型工具参数和高级设置需要的格式名。系统自带的修改记录标题在版本页翻译，原始字符串仍供查询与重试核对。
+
+- 蓝图用「保存蓝图草稿」区分「采用此版本」。设定恢复明确会改章节标题、状态、视角与出场人物，并说明正文保持不变。读不到资料、候选待采用、结果尚待核对均有独立提示。插件、模型服务、协作助手提示说明操作和权限范围。
+- 第二轮针对保存、权限、错误状态和标签分别做了失败测试。前端全量从 14 failed / 2881 passed 到 2895 passed，再增加插件市场及修改记录断言至 2897 passed。桌面端 `npm --prefix desktop test` 134 passed，`node desktop/scripts/smoke-boot-ui.js` 通过。三份公开语言包核对了键与占位符，未改存储格式。
+- 浏览器首轮在临时项目中运行 94 项，91 passed / 3 failed。限定「你的草稿」查询范围，更新步骤重试与记忆采用的旧断言，并核实记忆确实进入已采用列表。继续复测蓝图、通知与其他流程。
+- `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard` 相关测试初次 215 passed，扩大后 275 passed / 1 failed。并行更新后端源码时，`/health/ready` 返回 503，重新独立运行 `tests/test_backend_bootstrap.py` 30 passed。继续在后端文件稳定时复测。所有上述运行的真实工作区保护均通过。
+
+### 收尾 · 跨页面核对与验证
+
+从截图发现，旧服务返回的更新说明会覆盖界面中「先保存文稿」的提醒。前后端分别加失败测试并修正。全书资料清单用「人物 · 示例人物」等可读名称，章节同步说明哪些修改暂存待审、哪些已保存，协作助手的部分结论列出还需要核对的内容。重复提交已采用的建议时，依据原有状态说明结果，不再次催促审阅。
+
+- 后端聚焦首次 527 passed / 2 failed。一个断言仍在查「结算」，另一个在清单名称改写前读取了旧格式。单独重跑这两项后通过，扩大回归最终 **529 passed**，vaultguard clean。命令如下。
+
+  ```sh
+  PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_author_copy.py tests/test_agent_environment.py tests/test_agent_settings_v2.py tests/test_simulation*.py tests/test_settlement_resync_proposals.py tests/test_story_chapter_settlements.py tests/*seam*py tests/test_branch_sandbox.py tests/*model*py tests/test_story_state.py tests/test_story_api.py tests/test_backend_bootstrap.py tests/test_032_branding.py tests/test_021_branding.py tests/test_product_copy_gates.py tests/test_readme_docs.py tests/test_account_settings.py tests/test_story_material_chapter_sync.py tests/test_story_material_sync.py tests/test_agent_contracts.py tests/test_story_blueprint_*.py tests/test_blueprint_source_binding.py tests/test_agent_blueprint_tools.py tests/test_story_continuity_rules.py tests/test_notifications.py tests/test_ai_providers.py tests/test_plugin_system.py tests/test_plugin_agent_tools.py tests/test_story_material_candidate*.py tests/test_agent_material_proposals.py
+  ```
+
+- 协作助手 14 个测试文件 **168 passed**，资料核对与提案 103 passed，蓝图与衔接 116 passed。各组有重叠，计数不累加。最后更新提醒及启动回归 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_code_freshness.py tests/test_code_staleness_surface.py tests/test_backend_bootstrap.py` **42 passed**。真实项目保护通过。
+- 加上 `tests/test_release_paths.py` 后 64 passed / 1 failed，失败项为 `test_dockerfile_only_copies_files_a_clean_checkout_has`。工作区有 11 个 Docker 打包范围内的前端文件未受 Git 跟踪，含本轮新增 `frontend/src/lib/authorLabels.test.ts` 及已有的 10 个文件。仅用临时索引和临时对象目录纳入上述文件并复测该项，1 passed。原索引字节未变，实际工作区的打包跟踪检查仍会报错。未改忽略规则或放宽测试。
+- `.venv/bin/python scripts/docs_anchor_check.py` 退出 0，977 个锚点可核对，433 个无从判断，1691 个上游不可核对。后两类没有计作通过。
+- `npm --prefix frontend test -- --testTimeout=15000` 最终 **272 个文件，2898 passed**。`npm --prefix frontend run lint`、`npm --prefix frontend run build`（含类型检查、生产文件检查和源码摘要）与 `git diff --check` 通过。
+- `npm --prefix frontend run test:browser -- <指定场景>` 使用临时项目。四轮分组分别为 91/94、62/64、21/22、1/1，按测试文件及用例名去重，以各项最后一次结果计，**31 个文件、137 项均通过**。第二轮把蓝图冲突断言更新为同时检查保存失败、蓝图变动、本机修改保留。第三轮协作助手额度用完后返回「仍有内容待核对」，第四轮按完整提示复测，并确认刷新不重复请求。检查了浅色和深色窄屏截图。
+- 未运行全量 Python 或全量浏览器套件。未调用真实模型，未重打桌面安装包。没有改写作者的项目数据或历史记录。
+
+## 2026-12-31 剧情图确认后收到解码错误文本
+
+按作者要求只读核对最新一轮对话、相应成果和剧情图。模型服务返回正常结束的流，但最后一条消息全部为解码错误文本。此前最后一步只检查是否为空，把这类错误当作可审阅草稿。另有读章时把标题当成编号，以及确认路线后仍向模型提供不可用的全书查询。没有修改历史对话、确认记录或章节，也没有重新发起真实模型请求。
+
+- 临时项目按正常流结束复现，`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_plot_dispatch.py -k 'error_text or diagnostic_quoted'` 初次 2 failed / 1 passed。修复后 3 passed。只对整段内容符合本次断流解码错误、可带损坏前缀的返回判定无效，保留正文里引用的报错。错误以 `provider_invalid_output` 结束，无正文、成果、残稿或成功事件。确认后的续写和重写回到待审阅，需要重新确认路线，避免对失效的确认直接重试。补充续写和重写的断言先 2 failed，随后转绿。
+- 声明给模型的工具和动态查询均按现有资料范围过滤，未放开读写权限。已确认路线后，使用已绑定的章节读取正文。技能说明和阶段指令同步更新。范围测试先 9 failed 后 9 passed。生成、续写和候选应用相关首轮 191 passed，真实项目保护通过。
+- 已确认路线的续写、重写遇到本次错误后，保留原图并退回待确认。失败记录明确要求作者重新确认，不允许直接重试。补充确认流程断言时先 2 failed，修复后连同正常引文 3 passed。后端回归 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_plot_dispatch.py tests/test_agent_plot_dispatch_recovery.py tests/test_agent_plot_continuity.py tests/test_agent_artifacts.py tests/test_agent_artifacts_apply.py tests/test_agent_author_workflow_diagnostics.py tests/test_plot_draft_candidate.py tests/test_plot_recovery.py tests/test_plot_argument_repair.py tests/test_story_plot_lifecycle.py tests/test_agent_plot_tools.py tests/test_story_skill_consolidation.py tests/test_skill_routing_metadata.py tests/agent_runtime/test_scoped_discovery.py tests/agent_runtime/test_tool_exposure.py tests/agent_runtime/test_unified_discovery.py tests/agent_runtime/test_tool_discovery.py tests/test_backend_bootstrap.py tests/test_agent_core_boundaries.py`，393 passed，vaultguard 未发现真实项目读写。涉及本次修改的 Python 文件通过 Ruff 检查。
+- 前端收到明确无可用片段的失败通知后，清除本次的错误预览，保留先前尝试和可用的未完成正文。收到结束通知前，流中的错误片段仍可能短暂显示。浏览器模拟第一轮 2 passed / 1 failed，发现刷新后恢复了不应出现的重试按钮。回放的公开事件可能省略尝试编号，改为先从已确认的剧情信息还原限制，仅在能确定所属尝试时接受回放的失败结果。`npm --prefix frontend test -- src/domain/agentStream.test.ts` 首次新增用例失败，修复后 44 passed。
+- `npm --prefix frontend test -- --testTimeout=15000` 272 个文件，2909 passed。`npm --prefix frontend run lint` 首轮发现临时模拟用例带有未使用的导入，删除该导入后通过。`npm --prefix frontend run build`、`git diff --check` 通过。用隔离项目和本地模拟服务执行 `npm --prefix frontend run test:browser -- ys-stream-failure-local-check.spec.ts '^.*?/turn-transcript.spec.ts$'`，复测 3 passed。失败后和刷新后均无错误正文、候选稿、直接重试按钮或额外生成请求，章节保持原样。一次性模拟用例已清理。
+- 当前运行的服务仍报告代码已更新，未重启作者的服务。未调用真实模型，无法据此确认模型服务内部解码失败的原因。未跑全量 Python 和浏览器测试。
+
+## 2026-12-31　蓝图与全书大纲的创作体验
+
+蓝图支持[先写自由大纲](../guide/blueprints.md)，文档、故事板与故事线共用一份原文。确认后可从选段建立空章。智能体可以只拟定大纲、拟定整份蓝图，或只在对话里试写。提案保留版本核对与手稿保护。详见[改造与验证记录](creative-planning-progress.md)。
+
+## 2026-12-31　蓝图简化、剧情分支与多智能体协作方案
+
+新增[产品与实施设计](../superpowers/plans/2026-12-31-blueprint-creative-collaboration-plan.md)并登记计划索引。该轮仅出方案，P0 至 P5 均待实施。文档区分现有能力和拟议交互，明确单一全书入口、原处审阅、不切换路线的分支对照、按需选人、版本和权限边界，列出 14 组验收场景。
+
+运行 `.venv/bin/python scripts/docs_anchor_check.py docs/superpowers/plans/2026-12-31-blueprint-creative-collaboration-plan.md`，10 个符号均能定位。另用项目 Python 检查 38 个链接与文档内跳转、表格和索引引用，均通过。未改运行时代码，未运行产品回归或真实模型。示例交互不能作为产品验收证据。
+
+## 2026-12-31　蓝图 P0–P5 落地
+
+- 保留对话主页。从 story-brainstorm 讨论里的原句可以记灵感，或交给 story-plan 拟定全书和本章的大纲、蓝图。采用前在原处核对。默认协作收在「作者 → 本轮协作」。
+- 大纲和全书设定共用原有数据。章节先写走向，重名时按路径区分。剧情图承接备选和多场导入。群聊、剧场与文稿回到同一个章节。历史先复制到手稿。
+- [实施与验收](creative-p0-p5-progress.md) · [作者指南](../guide/blueprints.md) · [剧情图](../guide/chapter-plot.md) · [智能体](../guide/agent.md)
+
+## 2026-12-31　主执笔按需邀请专家
+
+普通对话、头脑风暴和蓝图共用只读委派。主执笔可自行回复，也能按创作难点邀请项目助手、会话角色或内置专家。作者点名、排除、仅主执笔和分别推演仍按原选择执行。专家进度收在对话里，输入框保持原样。
+
+[如何提问](../guide/agent.md#直接说卡在哪里) · [调度、边界和验收](automatic-experts-progress.md)
+
+## 2026-12-31　八位专家的内置技能
+
+各位专家按任务读取独立方法。自定义智能体可以固定一到两种，保留原有身份和权限。原开源许可随包提供。详见[设置方法](../guide/agent.md#给自定义助手固定专家方法)、[实施与验收](expert-skills-progress.md)及[许可汇总](../licenses/expert-skills-NOTICE.txt)。
+
+## 2026-12-31　右侧栏开始页与标签栏
+
+- 在隔离项目检查默认「开始」页。最小分栏 520px、窗口 1366×768 时内容超高 39px，「交付」提示被截断。390×844 单栏超高 256px。两项写作入口原高 36px。长标题连续打开两篇后，第二个关闭按钮完全落在滚动区外。
+- 先补用例。首次浏览器运行因源码摘要过期（含本轮测试和并行编辑的输入区文件）被拦，重新运行 `npm --prefix frontend run build` 后执行 `npm --prefix frontend run test:browser -- right-workspace.spec.ts -g 'complete start directory|docks opening'`，3 项按预期失败。组件聚焦测试初次 3 项失败。改用分组目录、让文稿入口显示本项目当前篇名，并补足位置、快捷键和读屏说明后，`npm --prefix frontend test -- src/shell/DocumentDock.test.tsx` 47 项通过。
+- 标签栏沿用 40px 高度，选中线与对话标签统一。打开文稿、切换页面和调整分栏时，选中标签连同关闭按钮进入视野。超宽才显示左右滚动按钮。方向键、Home、End 移动焦点，Enter 或空格打开。初次浏览器回归 7 过 1 失败，文稿入口多了一个箭头，原有单图标定位命中两次。去掉多余箭头，保留原断言。二次评审为当前稿标题、手机说明字号和滚动按钮补测，先观察到 1 项组件和 2 项浏览器失败，调整后右侧工作区 8 项全过。
+- `npm --prefix frontend test -- src/shell/DocumentDock.test.tsx src/shell/ProjectShell.test.tsx src/design/ --testTimeout=15000` 257 项通过。全量 `npm --prefix frontend test -- --testTimeout=15000 --maxWorkers=6` 291 个文件、3307 项通过。`npm --prefix frontend run lint`、`npm --prefix frontend run build`（含类型检查、产物与源码摘要检查）、`git diff --check` 均通过。
+- 浏览器中途遇到 `http://127.0.0.1:4173/health is already used`，临时配置切到 4369 验证了右侧工作区。扩大范围时临时配置报 `SyntaxError: The requested module './pythonCommand' does not provide an export named 'backendPython'`。原端口空闲后恢复仓库配置运行 `npm --prefix frontend run test:browser -- right-workspace.spec.ts document-reading.spec.ts authoring-enhancements.spec.ts child-conversation.spec.ts child-runs.spec.ts artifacts.spec.ts workspace-polish.spec.ts contrast-tiers.spec.ts`（独立临时输出目录），34 项通过。
+- 隔离项目实测 520px 分栏和 390×844 单栏均能完整展示 10 个入口。320×720 下说明换到第二行，可纵向滚动。另测四篇长标题，从 1440px 缩到 320px 再放大，活动标签及关闭按钮均未越界。用现有对比度工具测开始页两种主题各 25 处文本，浅色最低 6.83，深色最低 6.33。只测了 Chromium 视口，未跑全量浏览器或 Python 套件，未动真实项目、调用真实模型或重打安装包。

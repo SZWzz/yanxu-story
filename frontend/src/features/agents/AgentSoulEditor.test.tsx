@@ -52,8 +52,8 @@ describe('AgentSoulEditor guards and accessibility', () => {
   it('supports arrow-key tab switching with tabpanel linkage', () => {
     render(<AgentSoulEditor initialMarkdown="## 职责目标\n测试" onSave={vi.fn()} />);
 
-    const tablist = screen.getByRole('tablist', { name: 'SOUL.md 编辑模式' });
-    const formTab = screen.getByRole('tab', { name: '结构化表单' });
+    const tablist = screen.getByRole('tablist', { name: '指令编辑方式' });
+    const formTab = screen.getByRole('tab', { name: '分项填写' });
     const mdTab = screen.getByRole('tab', { name: 'Markdown 源码' });
 
     const formPanelId = formTab.getAttribute('aria-controls');

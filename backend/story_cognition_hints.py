@@ -192,12 +192,17 @@ def format_scene_beats_prompt(chapter_content: Mapping[str, Any] | None) -> str:
     for idx, beat in enumerate(beats, start=1):
         if not isinstance(beat, Mapping):
             continue
-        kind_label = SCENE_BEAT_KIND_LABELS.get(str(beat.get("beat_kind") or "conflict"), "推进")
-        title = str(beat.get("title") or f"节拍 {idx}").strip()
-        subtext = str(beat.get("subtext") or "").strip()
-        hook = str(beat.get("hook_label") or "").strip()
-        extras = " · ".join(part for part in (kind_label, f"钩子:{hook}" if hook else "") if part)
-        lines.append(f"{idx}. {title} [{extras}]" + (f" — 潜台词/约束：{subtext}" if subtext else ""))
+        kind = str(beat.get("beat_kind") or "").strip() or "scene"
+        kind_label = SCENE_BEAT_KIND_LABELS.get(kind, kind)
+        title = str(beat.get("title") or f"第 {idx} 场").strip()
+        lines.append(f"{idx}. {title} [{kind_label}]")
+        for field, label in (
+            ("action", "行动"), ("outcome", "结果"), ("emotion", "情绪"),
+            ("subtext", "潜台词"), ("hook_label", "悬念"),
+        ):
+            value = str(beat.get(field) or "").strip()
+            if value:
+                lines.append(f"   {label}：{value}")
     if not lines:
         return ""
     return "<chapter-scene-beats>\n" + "\n".join(lines) + "\n</chapter-scene-beats>"

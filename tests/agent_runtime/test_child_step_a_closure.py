@@ -345,6 +345,7 @@ def test_delegate_with_subagent_type_applies_definition_and_blocks_escalation(tm
     )
     assert esc["status"] == "refused"
     assert esc["code"] == "child-subagent-profile-escalation"
+    assert esc["reason"] == "协作助手「draft-helper」需要起草候选稿或提交待审提案的权限。只读任务不能授予这些权限。"
 
     # Valid subagent_type inherits role, model_tier, and default tools.
     ok = _run(
@@ -667,3 +668,8 @@ def test_child_soft_finalization_triggers_when_deadline_near(tmp_path: Path):
     res = _run(runner.execute("child-soft-dl"))
     assert declared_tools_seen == [[]]
     assert res["completion"] == "partial"
+    assert res["budget"]["remaining"] == 47
+    assert res["stop_reason"] == "child_deadline_near"
+    assert journal.get_child_run("child-soft-dl")["error_code"] == "child_deadline_near"
+    assert "任务时间快到了，协作助手提前结束，还有内容待核对。" in res["unverified"]
+    assert not any("额度" in item for item in res["unverified"])

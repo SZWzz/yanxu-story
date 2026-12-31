@@ -324,6 +324,11 @@ def test_cancelling_a_waiting_child_releases_budget_and_wakes_the_parent(tmp_pat
     result, current = _run(drive())
     assert result["cancelled"] == 1, result
     assert result["settled"][0]["woke"] is True, result
+    interaction = journal.find_child_wait_interaction(
+        turn["id"], call_id="delegate-call-1", child_run_id=child_run_id
+    )
+    assert interaction["decision"]["code"] == "child_cancelled"
+    assert interaction["decision"]["reason"] == "作者已取消协作助手的这项任务。"
     assert current["status"] in {"succeeded", "failed"}, current
     row = journal.get_child_run(child_run_id)
     assert row["status"] == "cancelled"

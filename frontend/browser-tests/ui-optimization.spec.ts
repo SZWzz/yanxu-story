@@ -75,9 +75,9 @@ test('390px 路由模式四项都在控件边界内，切分组保留项目草�
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await settingsGroup(page, '项目与工作区');
   await page.getByLabel('项目名字', { exact: true }).fill('未保存书名');
-  await settingsGroup(page, '知识检索与路由');
+  await settingsGroup(page, '知识检索与工具选择');
   await page.getByRole('button', { name: '高级检索设置', exact: true }).click();
-  const group = page.getByRole('tablist', { name: '工具路由模式' });
+  const group = page.getByRole('tablist', { name: '按任务选择工具' });
   await expect(group).toBeVisible();
   const rect = await group.boundingBox();
   for (const tab of await group.getByRole('tab').all()) {
@@ -130,8 +130,8 @@ test('已有普通会话的项目可从 UI 启用计划并审阅具体步骤', a
   await dialog.getByLabel('计划标题').fill('只读资料'); await dialog.getByLabel('计划目标').fill('整理待审摘要');
   await dialog.getByLabel('第 1 步标题').fill('读取灯塔');
   await dialog.getByLabel('第 1 步说明').fill('仅阅读灯塔资料，不写入任何正文。');
-  await dialog.getByRole('button', { name: '提交候选', exact: true }).click();
-  await page.getByText('步骤说明与验收', { exact: true }).click();
+  await dialog.getByRole('button', { name: '提交计划草案', exact: true }).click();
+  await page.getByText('步骤说明与完成标准', { exact: true }).click();
   await expect(page.getByText('仅阅读灯塔资料，不写入任何正文。', { exact: true })).toBeVisible();
 });
 

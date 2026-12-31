@@ -364,6 +364,86 @@ def test_blind_reader_validation_rejects_bad_persona_window_and_custom_note(tmp_
     assert called["n"] == 0
 
 
+def test_chapter_three_reports_and_digest_track_the_same_chapter_two_prose(tmp_path, monkeypatch):
+    from backend import story_blind_reader as reader, story_seam_review as seam
+    from backend.http.routers import story_workflows as workflows
+
+    store, notes, chapters, *_ = _scene(tmp_path)
+    previous, chapter = chapters[1:3]
+    monkeypatch.setattr(workflows, "get_project_context", lambda _: type("Context", (), {"story_store": store})())
+    monkeypatch.setattr(workflows, "get_project_notes_dir", lambda *a, **kw: notes)
+    monkeypatch.setattr(reader, "call_configured_model_text", lambda *a, **kw: {"text": _valid_output()})
+    issue = {"rule_id": "seam.time_jump", "severity": "warning", "message": "核对过渡"}
+    monkeypatch.setattr(seam, "call_configured_model_text", lambda *a, **kw: {"text": json.dumps({"findings": [issue]})})
+    third = chapter["id"]
+    checked = seam.run_seam_review(store, notes, chapter_id=third, prev_chapter_id=previous["id"])
+    # An older one-chapter report remains fresh even after chapter two changes.
+    # It must not silently replace the newest, now out-of-date two-chapter report.
+    run_blind_reader_review(store, notes, chapter_id=third, window_chapters=1)
+    blind = run_blind_reader_review(store, notes, chapter_id=third, window_chapters=2)
+    assert blind["window_chapter_ids"] == [previous["id"], third]
+    before = workflows._build_observation_digest("alpha")["unwaived_observation_counts"]
+    assert before["seam"] and before["blind_reader"]
+    (notes / chapters[0]["note_path"]).write_text("第一章不在盲读范围。", encoding="utf-8")
+    assert get_latest_blind_reader(store, notes, chapter_id=third)["freshness"]["state"] == "fresh"
+    (notes / previous["note_path"]).write_text("第二章末改成握玉。", encoding="utf-8")
+    latest = get_latest_blind_reader(store, notes, chapter_id=third)
+    assert latest["freshness"] == {"state": "stale", "reason": "reader_window_changed"}
+    assert latest["window_chapters"] == 2
+    review = ReviewService(store, notes_root=notes)
+    for audit_id in (checked["audit_id"], blind["audit_id"]):
+        assert review.get_audit(audit_id)["freshness"]["state"] == "stale"
+        assert review.list_findings(audit_id=audit_id)[0]["freshness"]["state"] == "stale"
+    assert workflows._build_observation_digest("alpha")["unwaived_observation_count"] == 0
+    run_blind_reader_review(store, notes, chapter_id=third, window_chapters=2)
+    assert get_latest_blind_reader(store, notes, chapter_id=third)["freshness"]["state"] == "fresh"
+    assert workflows._build_observation_digest("alpha")["unwaived_observation_counts"]["blind_reader"]
+
+
+def test_blind_reader_rejects_a_previous_chapter_edit_during_generation(tmp_path, monkeypatch):
+    from backend import story_blind_reader as reader
+
+    store, notes, chapters, *_ = _scene(tmp_path)
+    def edit(*args, **kwargs):
+        (notes / chapters[1]["note_path"]).write_text("握住玉佩。", encoding="utf-8")
+        return {"text": _valid_output()}
+    monkeypatch.setattr(reader, "call_configured_model_text", edit)
+    with pytest.raises(BlindReaderError) as error:
+        run_blind_reader_review(store, notes, chapter_id=chapters[2]["id"], window_chapters=2)
+    assert error.value.code == "reader_window_changed"
+    assert not get_latest_blind_reader(store, notes, chapter_id=chapters[2]["id"])
+
+
+def test_blind_reader_failed_finding_does_not_replace_the_last_report(tmp_path, monkeypatch):
+    from backend import story_blind_reader as reader
+    from backend.http.routers import story_workflows as workflows
+
+    store, notes, chapters, *_ = _scene(tmp_path)
+    monkeypatch.setattr(reader, "call_configured_model_text", lambda *a, **kw: {"text": _valid_output()})
+    chapter_id = chapters[2]["id"]
+    first = run_blind_reader_review(store, notes, chapter_id=chapter_id)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("finding failed")
+
+    monkeypatch.setattr(ReviewService, "add_finding", fail)
+    with pytest.raises(RuntimeError, match="finding failed"):
+        run_blind_reader_review(store, notes, chapter_id=chapter_id)
+    assert get_latest_blind_reader(store, notes, chapter_id=chapter_id)["audit_id"] == first["audit_id"]
+    with store._connect() as conn:
+        conn.executemany(
+            """INSERT INTO story_audits
+               SELECT ?, project_id, chapter_id, chapter_revision_id, input_fingerprint,
+                      rule_version, status, '{}', '2099-01-01', updated_at
+               FROM story_audits WHERE id=?""",
+            [(f"unrelated-{index}", first["audit_id"]) for index in range(201)],
+        )
+    assert get_latest_blind_reader(store, notes, chapter_id=chapter_id)["audit_id"] == first["audit_id"]
+    monkeypatch.setattr(workflows, "get_project_context", lambda _: type("Context", (), {"story_store": store})())
+    monkeypatch.setattr(workflows, "get_project_notes_dir", lambda *a, **kw: notes)
+    assert workflows._build_observation_digest("alpha")["unwaived_observation_counts"]["blind_reader"]
+
+
 def test_blind_reader_freshness_marks_stale_after_chapter_revision_changes(tmp_path, monkeypatch):
     import backend.story_blind_reader as mod
     from backend.story_documents import ChapterDocumentAdapter

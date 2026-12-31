@@ -3,6 +3,8 @@ import type { AppLinkTarget } from '../domain/appLinks';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { Composer } from '../features/agent/Composer';
+import { IdeaStarter } from '../features/creation-guidance/IdeaStarter';
+import { PlotReviewCard } from '../features/agent/PlotReviewCard';
 import { ChapterActivityHeatmap } from '../features/agent/ChapterActivityHeatmap';
 import { ResumeWriting } from '../features/agent/ResumeWriting';
 import { Timeline } from '../features/agent/Timeline';
@@ -19,9 +21,9 @@ import { cn } from '../lib/utils';
 import { Button } from '../components/ui/Button';
 import { WorkspaceTabBar, type WorkspaceTab } from '../components/ui/WorkspaceTabBar';
 import { Group, MoreHoriz, SidebarExpand } from 'iconoir-react';
+import { childRunIsActive } from '../features/agent/ChildRuns';
 import { useAgentStore } from '../state/agent';
 import type { AgentContextSelection } from '../state/agent';
-import { useChildInspectorStore } from '../state/childInspector';
 import { AGENT_WORKFLOW_PRESETS } from '../features/agent/workflowPresets';
 import type { AgentWorkflowPreset } from '../features/agent/workflowPresets';
 import { useArtifactsStore } from '../state/artifacts';
@@ -135,23 +137,10 @@ function createLazyStoryGraphWorkspace() {
 
 const InitialStoryGraphWorkspace = createLazyStoryGraphWorkspace();
 
-function createLazyStoryPanel() {
-  return lazy(() => import('../features/story/StoryPanel').then(({ StoryPanel }) => ({
-    default: StoryPanel,
-  })));
-}
-
-function createLazyBlueprintWorkspace() {
-  return lazy(() => import('../features/blueprint/BlueprintWorkspace').then(({ BlueprintWorkspace }) => ({
-    default: BlueprintWorkspace,
-  })));
-}
-
-function createLazyDeliveryPanel() {
-  return lazy(() => import('../features/delivery/DeliveryPanel').then(({ DeliveryPanel }) => ({
-    default: DeliveryPanel,
-  })));
-}
+const InitialStoryPanel = lazy(() => import('../features/story/StoryPanel').then(m => ({ default: m.StoryPanel })));
+const PlotModule = lazy(() => import('../features/plot/PlotModule').then(m => ({ default: m.PlotModule })));
+const InitialBlueprintWorkspace = lazy(() => import('../features/blueprint/BlueprintWorkspace').then(m => ({ default: m.BlueprintWorkspace })));
+const InitialDeliveryPanel = lazy(() => import('../features/delivery/DeliveryPanel').then(m => ({ default: m.DeliveryPanel })));
 
 const InitialSimulationStageWorkspace = lazy(() =>
   import('../features/simulation/SimulationStageWorkspace').then(({ SimulationStageWorkspace }) => ({
@@ -177,9 +166,6 @@ const InitialAgentsWorkspace = lazy(() =>
   })),
 );
 
-const InitialStoryPanel = createLazyStoryPanel();
-const InitialBlueprintWorkspace = createLazyBlueprintWorkspace();
-const InitialDeliveryPanel = createLazyDeliveryPanel();
 
 function WorkflowStarterIcon({ workflow }: { workflow: AgentWorkflowPreset['id'] }) {
   const iconClassName = 'size-[18px]';
@@ -336,17 +322,14 @@ export function AgentWorkspace({
   const [goalOpen, setGoalOpen] = useState(false);
   const [teamCollabOpen, setTeamCollabOpen] = useState(false);
   const [teamCollabState, setTeamCollabState] = useState<TeamCollaborationHeaderState | null>(null);
-  const selectedChild = useChildInspectorStore((state) => state.selected);
-  const closeChild = useChildInspectorStore((state) => state.closeChild);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [memoryMounted, setMemoryMounted] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const prevDocumentsOpenRef = useRef(documentsOpen);
-  const closeInspectors = () => {
+  const closeInspectors = useCallback(() => {
     setMemoryOpen(false);
     setDiagnosticsOpen(false);
-    closeChild();
-  };
+  }, []);
   const openInspectorFromMore = (which: 'memory' | 'diagnostics') => {
     // The document dock and an inspector cannot own the right column at once.
     // More-menu entries still replace an open dock by the normal dock action.
@@ -377,24 +360,10 @@ export function AgentWorkspace({
   useEffect(() => {
     if (documentsOpen && !prevDocumentsOpenRef.current) {
       // Keep inspectors mutually exclusive with the document dock.
-      setMemoryOpen(false);
-      setDiagnosticsOpen(false);
-      closeChild();
+      closeInspectors();
     }
     prevDocumentsOpenRef.current = documentsOpen;
-  }, [documentsOpen, closeChild]);
-  useEffect(() => {
-    if (selectedChild && selectedChild.projectId === projectId && selectedChild.sessionId === sessionId) {
-      setMemoryOpen(false);
-      setDiagnosticsOpen(false);
-      if (prevDocumentsOpenRef.current) onCloseDocuments?.();
-    }
-  }, [selectedChild, projectId, sessionId, onCloseDocuments]);
-  useEffect(() => {
-    return () => {
-      closeChild();
-    };
-  }, [projectId, sessionId, closeChild]);
+  }, [documentsOpen, closeInspectors]);
   const [moreOpen, setMoreOpen] = useState(false);
   /** 正在"点一下就跑"的起步卡片；同一时刻只允许一张，避免连点建出两条对话。 */
   const [startingWorkflow, setStartingWorkflow] = useState<string | null>(null);
@@ -487,7 +456,7 @@ export function AgentWorkspace({
         outcome.reason === 'unauthorized'
           ? '登录状态已失效，重新登录后再跑这一项。'
           : outcome.kind === 'prepare-failed'
-            ? `上下文没能准备好：${outcome.reason}`
+            ? `暂时无法准备写作资料：${outcome.reason}`
             : '这一轮没能开始；对话已经建好，可以直接在里面重发。',
       );
     });
@@ -597,7 +566,7 @@ export function AgentWorkspace({
     // 打开一份具体文稿时进入文稿工作区；右侧顶部按钮的「开始」页只负责入口。
     if (onOpenWritingDocuments) onOpenWritingDocuments();
     else onOpenDocuments();
-  }, [onOpenDocuments, onOpenWritingDocuments]);
+  }, [closeInspectors, onOpenDocuments, onOpenWritingDocuments]);
   useEffect(() => {
     if (!sessionId) return;
     void loadArtifacts(projectId, sessionId);
@@ -645,6 +614,7 @@ export function AgentWorkspace({
         <LazyFeatureRegion area="推演剧场" onReturn={() => onWorkspaceSelect('task')}>
           <Suspense fallback={<LazyFeatureLoading area="推演剧场" onReturn={() => onWorkspaceSelect('task')} />}>
             <InitialSimulationStageWorkspace
+              onOpenAppLink={onOpenAppLink}
               projectId={projectId}
               initialGroupId={selectedStageGroupId}
               onSendToWriter={(prompt) => {
@@ -709,7 +679,7 @@ export function AgentWorkspace({
           data-testid="code-stale-notice"
           className="shrink-0 rounded-control bg-orange-tint px-3 py-1.5 text-meta text-orange"
         >
-          {config.codeStaleDetail || '后端代码在服务启动之后改过；当前界面跑的不是最新代码，重启服务后才生效。'}
+          有更新尚未生效。请先保存文稿，再重启写作服务。
         </p>
       ) : null}
       {/* 页头（Figma 101/102）：只有任务名（有任务时）与动作 —— 团队协作 / 文稿 / 更多。
@@ -735,19 +705,20 @@ export function AgentWorkspace({
                   />
                   {teamCollabOpen ? (
                     <TeamCollaborationPanel
-                      id={teamCollabPanelId} projectId={projectId} sessionId={sessionId}
+                      key={sessionId} id={teamCollabPanelId} projectId={projectId} sessionId={sessionId}
                       onClose={() => closeTeamCollab(true)}
                       onSnapshot={(snap) => setTeamCollabState((prev) => {
                         const next = {
                           sessionId: snap.session_id,
                           enabled: snap.enabled,
                           source: snap.source,
-                          activeCount: snap.counts.active,
+                          activeIds: snap.child_runs.filter(child => childRunIsActive(child.status)).map(child => child.child_run_id),
                         };
                         return prev?.sessionId === next.sessionId
                           && prev.enabled === next.enabled
                           && prev.source === next.source
-                          && prev.activeCount === next.activeCount
+                          && prev.activeIds.length === next.activeIds.length
+                          && prev.activeIds.every((id, index) => id === next.activeIds[index])
                           ? prev
                           : next;
                       })}
@@ -855,10 +826,10 @@ export function AgentWorkspace({
           （F01 实测：空态距底 594px，工作态 20px，跳 604px）。 */}
       <div
         className={cn(
-          'mx-auto flex min-h-0 w-full flex-1 flex-col',
+          'mx-auto flex min-h-0 min-w-0 w-full flex-1 flex-col',
           // 故事资料/交付/蓝图不走阅读列：Figma 204 是铺满工作区的两栏，205 是一张宽卡；
           // 蓝图是项目级规划面，同样铺满。
-          workspaceSection === 'story' || workspaceSection === 'delivery' || workspaceSection === 'blueprint'
+          workspaceSection === 'story' || workspaceSection === 'delivery' || workspaceSection === 'blueprint' || workspaceSection === 'plot'
             ? 'max-w-none gap-0'
             : groupChatRoom
               ? 'max-w-none gap-0'
@@ -868,6 +839,7 @@ export function AgentWorkspace({
         {groupChatRoom ? (
           <Suspense fallback={<LazyFeatureLoading area="群聊" onReturn={() => onWorkspaceSelect('task')} />}>
             <InitialGroupChatView
+              onOpenAppLink={onOpenAppLink}
               key={`${projectId}:${groupChatRoom.group_id}`}
               projectId={projectId}
               room={groupChatRoom}
@@ -891,6 +863,13 @@ export function AgentWorkspace({
                   onWorkspaceSelect('task');
                 }}
               />
+            </Suspense>
+          </LazyFeatureRegion>
+        ) : workspaceSection === 'plot' ? (
+          <LazyFeatureRegion area="剧情图" onReturn={() => onWorkspaceSelect('task')}>
+            <Suspense fallback={<LazyFeatureLoading area="剧情图" onReturn={() => onWorkspaceSelect('task')} />}>
+              <PlotModule projectId={projectId} sessionId={sessionId} onOpenChat={() => onWorkspaceSelect('task')}
+                onOpenDocuments={onOpenWritingDocuments ?? onOpenDocuments} />
             </Suspense>
           </LazyFeatureRegion>
         ) : workspaceSection === 'blueprint' ? (
@@ -977,7 +956,10 @@ export function AgentWorkspace({
               </>
             )}
             {sessionId ? (
-              <GoalBar projectId={projectId} sessionId={sessionId} onOpenDetails={() => setGoalOpen(true)} />
+              <>
+                <GoalBar projectId={projectId} sessionId={sessionId} onOpenDetails={() => setGoalOpen(true)} />
+                <PlotReviewCard projectId={projectId} sessionId={sessionId} onOpen={onOpenAppLink} />
+              </>
             ) : null}
             <div
               ref={composerMotionRef}
@@ -1007,11 +989,12 @@ export function AgentWorkspace({
                   <p role="status" className="text-center text-ui text-orange">{starterNotice}</p>
                 ) : null}
                 <div className="flex flex-wrap items-center justify-center gap-2">
+                  <IdeaStarter key={projectId} projectId={projectId} disabled={startingWorkflow !== null} />
                   {AGENT_WORKFLOW_PRESETS.map((starter) => (
                     <button
                       key={starter.id}
                       type="button"
-                      aria-label={`启动工作流：${starter.id === 'canon_completion' ? '资料全量盘点' : starter.title}`}
+                      aria-label={`开始写作任务：${starter.id === 'canon_completion' ? '核对全书资料' : starter.title}`}
                       aria-busy={startingWorkflow === starter.id || undefined}
                       disabled={startingWorkflow !== null}
                       onClick={() => { void runWorkflowStarter(starter); }}
@@ -1023,7 +1006,7 @@ export function AgentWorkspace({
                       <span>
                         {startingWorkflow === starter.id
                           ? '正在开始…'
-                          : starter.id === 'canon_completion' ? '资料全量盘点' : starter.title}
+                          : starter.id === 'canon_completion' ? '核对全书资料' : starter.title}
                       </span>
                     </button>
                   ))}
@@ -1057,7 +1040,6 @@ export function AgentWorkspace({
       ) : null}
       <AgentInspectorRail
         projectId={projectId}
-        sessionId={sessionId}
         visible={workspaceSection === 'task' && !groupChatRoom}
         memoryMounted={memoryMounted}
         memoryOpen={memoryOpen}

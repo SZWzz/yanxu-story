@@ -35,6 +35,8 @@ test('a healthy workspace requires a built UI', () => {
   const missingUi = classifyHealth({ status: 'healthy', ready: true, ui: { built: false } });
   assert.equal(missingUi.ready, false);
   assert.equal(missingUi.reason, 'ui-not-built');
+  assert.match(missingUi.detail, /重新安装/);
+  assert.doesNotMatch(missingUi.detail, /frontend|构建产物/);
 });
 
 test('findFreePort returns a usable loopback port', async () => {

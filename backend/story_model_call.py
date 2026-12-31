@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import json
 import socket
+import time
 from typing import Any
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 
 from .model_settings import ProviderUnavailable, resolve_agent_endpoint
+
+_TRANSIENT_HTTP_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
 
 class ModelCallError(RuntimeError):
@@ -66,6 +69,8 @@ def call_configured_model_text(
     temperature: float = 0.2,
     max_tokens: int = 800,
     json_mode: bool = False,
+    max_retries: int = 2,
+    retry_backoff_seconds: float = 0.8,
 ) -> dict[str, str]:
     """Call the project's configured OpenAI-compatible chat endpoint synchronously."""
     try:
@@ -97,35 +102,51 @@ def call_configured_model_text(
         headers["Authorization"] = f"Bearer {api_key}"
 
     timeout = max(1.0, float(endpoint.get("timeout_seconds") or 30.0))
-    request = urllib_request.Request(
-        url,
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
-    try:
-        with urllib_request.urlopen(request, timeout=timeout) as response:
-            raw_bytes = response.read(512 * 1024)
-    except (TimeoutError, socket.timeout) as exc:
-        raise ModelCallError("provider_timeout", f"模型请求超时（>{int(timeout)}s）。", 504) from exc
-    except urllib_error.HTTPError as exc:
-        detail = ""
+    payload_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    retries = max(0, int(max_retries))
+    backoff = max(0.0, float(retry_backoff_seconds))
+    raw_bytes: bytes = b""
+
+    for attempt in range(retries + 1):
+        request = urllib_request.Request(
+            url,
+            data=payload_bytes,
+            headers=headers,
+            method="POST",
+        )
         try:
-            detail = exc.read(400).decode("utf-8", errors="replace").strip()
-        except OSError:
-            detail = ""
-        raise ModelCallError(
-            "provider_failed",
-            f"模型服务返回 HTTP {exc.code}" + (f"：{detail[:200]}" if detail else "。"),
-            502,
-        ) from exc
-    except urllib_error.URLError as exc:
-        reason = exc.reason
-        if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in str(reason).lower():
+            with urllib_request.urlopen(request, timeout=timeout) as response:
+                raw_bytes = response.read(512 * 1024)
+            break
+        except (TimeoutError, socket.timeout) as exc:
             raise ModelCallError("provider_timeout", f"模型请求超时（>{int(timeout)}s）。", 504) from exc
-        raise ModelCallError("provider_failed", f"无法连接模型服务：{reason}", 502) from exc
-    except OSError as exc:
-        raise ModelCallError("provider_failed", f"模型请求网络错误：{exc}", 502) from exc
+        except urllib_error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read(400).decode("utf-8", errors="replace").strip()
+            except OSError:
+                detail = ""
+            if exc.code in _TRANSIENT_HTTP_STATUS_CODES and attempt < retries:
+                time.sleep(backoff * (2**attempt))
+                continue
+            raise ModelCallError(
+                "provider_failed",
+                f"模型服务返回 HTTP {exc.code}" + (f"：{detail[:200]}" if detail else "。"),
+                502,
+            ) from exc
+        except urllib_error.URLError as exc:
+            reason = exc.reason
+            if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in str(reason).lower():
+                raise ModelCallError("provider_timeout", f"模型请求超时（>{int(timeout)}s）。", 504) from exc
+            if attempt < retries:
+                time.sleep(backoff * (2**attempt))
+                continue
+            raise ModelCallError("provider_failed", f"无法连接模型服务：{reason}", 502) from exc
+        except OSError as exc:
+            if attempt < retries:
+                time.sleep(backoff * (2**attempt))
+                continue
+            raise ModelCallError("provider_failed", f"模型请求网络错误：{exc}", 502) from exc
 
     try:
         payload = json.loads(raw_bytes.decode("utf-8"))

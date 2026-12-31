@@ -147,7 +147,7 @@ POV 收窄后越界、以及重启后换 attempt 去读父的其他资料。分�
 | 子工具闭包 | `backend/agent_child_policy.py#readonly_tool_subset` / `#plan_child_delegation`；`backend/agent_child_runner.py#ReadonlyChildRunner.start` | 加"读回依赖"最小闭包 + 机器可读理由 |
 | artifact 授权/读写 | `backend/agent_runtime/tool_output_store.py`（`AgentToolOutputStore`）、`backend/agent_runtime/artifact_read_tool.py#_store_for`、`AgentStore` | 在 session 隔离之外补 child/来源/范围校验与签发记录 |
 | 预算/终止 | `backend/agent_child_runner.py#ReadonlyChildRunner._run_child`、`backend/agent_runtime/runner.py#CoreHarness`、`backend/agent_store.py#AgentStore.charge_child_request` | 收尾窗口、完成度、逐次占用保持 |
-| 消息持久化 | `backend/agent_store.py#AgentStore.append_transcript_entries`（复用分块/head 设施）与新的 child owner、`agent_store_schema.py` | 独立 child 归档 + 增量写入 + 去掉两处 48K 权威裁剪 |
+| 消息持久化 | `backend/agent_store_transcript.py#append_transcript_entries`（复用分块/head 设施）与新的 child owner、`agent_store_schema.py` | 独立 child 归档 + 增量写入 + 去掉两处 48K 权威裁剪 |
 | 父任务/展示 | `AgentService` 子运行结算、`agent_contracts`、`frontend/src/features/agent/ChildRuns.tsx`、`agentStream` | 完成度/缺项/预算一致 |
 
 **迁移设计（RB05 收口，RB01 先立列）**
@@ -225,7 +225,7 @@ POV 收窄后越界、以及重启后换 attempt 去读父的其他资料。分�
 | `backend/agent_child_policy.py#readback_dependency` | 服务端算最小读回闭包；部署里没有就返回 `child-readback-dependency-unavailable`（派发前拒绝） |
 | `backend/agent_child_policy.py#ChildPlan.dependency_tools` / `#authorization_payload` | 依赖连同**机器可读来源理由**（`bounded-tool-result-readback`）进计划与授权载荷 |
 | `backend/agent_store_schema.py#create_child_artifact_grant_tables` | 新表 `agent_v2_child_artifact_grants`（owner_kind = `session` / `child`）；旧原文回填 session owner |
-| `backend/agent_store.py#put_tool_output` / `#resolve_tool_output_grant` / `#get_tool_output` / `#holds_tool_output` | 原文与**签发记录同一事务**落库；读回先过授权（孩子按 child run + 范围指纹，父按 session） |
+| `backend/agent_store_artifacts.py#put_tool_output` / `#resolve_tool_output_grant` / `#get_tool_output` / `#holds_tool_output` | 原文与**签发记录同一事务**落库；读回先过授权（孩子按 child run + 范围指纹，父按 session） |
 | `backend/agent_runtime/tool_output_store.py#AgentToolOutputStore` | 带 `child` 身份的 store：put 写 child 签发，get/holds 按 child 读 |
 | `backend/agent_tools.py#_offloaded_tool_result` | 孩子的超限结果按 `_child_artifact_scope` 事实签发给孩子（父任务自己的结果照旧签发会话） |
 | `backend/agent_child_scope.py#child_artifact_scope` | 服务端写入的快照事实（child run / attempt / 范围指纹）；模型参数碰不到 |
@@ -524,3 +524,18 @@ runner 据此把「范围未提供」记进新的 `scope_withheld`（**不**降�
 * 真实 Provider 端到端：**未运行**（本计划无新增授权）。全部证据来自脚本流 + 真账本 + 真工具注册表。
 * `scripts/p02_mutation_proof.py`：未运行（会原地改写在产文件，与读取进程互斥）。
 * 前端浏览器门：RB04 阶段跑，RB00 未跑。
+
+## 2026-12-31 共享右栏与子代理追问
+
+1. **额度和时限**。原来晚委派会用掉从父任务开始至今的时间，申请大于可用余额时也可能整笔被拒绝。现在每次新登记从当时开始计时，普通委派仍受原父任务截止时间约束，重试、恢复沿用已存期限。普通委派默认申请 48 次，模型续跑默认申请 24 次，单次最多 64 次，按根任务实时余额收窄，运行中的主任务留 1 次汇总。作者追问申请本次上限，未使用的额度随结算释放。默认每回合共用 1000 次模型请求，独立剧情图审查保留每次 4 次的专用上限。临近截止、请求用尽和模型错误分别展示。先复现时限、余额、状态标记错误，再运行 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard` 的子代理时限、预算和委派等相关用例，阶段验证 167 项通过。
+2. **作者追问**。新增 `POST /api/agent/sessions/{session_id}/turns/{turn_id}/child-runs/{child_run_id}/messages`，按项目、会话、回合和原任务核对归属，沿用只读范围，同一请求编号重试不重复扣费或唤醒主代理。已发布剧情图审查只把可核验的原结论和此前追问交给模型，禁用工具，不读取原图快照。先复现接口缺失和审查追问被拒绝，再用 `tests/agent_runtime/test_child_author_messages.py` 等覆盖历史、重试、权限、取消、余额不足、不可用和结论校验。相关 357 项通过，收紧审查任务说明后又验证 45 项。
+3. **界面**。子代理与文稿共用右栏标签。任务列表按追问链合并，正文与追问草稿分别保存，后台应答不抢走其他标签。组件测试先复现没有可输入对话、没有右栏标签和切换丢失原文稿标签。第一次浏览器验证通过后检查 390 × 800 截图，发现单栏仍按桌面保存宽度渲染。补充完整可见性检查，复现 700px 的溢出后改用单栏容器宽度。`npm --prefix frontend test -- ProjectShell.test -t 子代理` 两项通过。
+4. **统一对话**。按作者反馈去除独立的对话、推理、结论页签。用主对话的 UserPrompt、ExecutionProcessList、ToolCallRow、AnswerBody、PromptFrame、PromptTextarea 和 PromptAction 展示每轮提问、可展开的执行过程、回答和输入。来源与核查在回答下展开，用户未翻到的旧轮次延迟读取。仅返回正文时不插入空白过程。团队按钮的运行计数按任务编号合并快照与实时状态，收起弹层后也会减去已结束的任务。修正剧情审查意见的半格间距。先复现独立页签、跨轮记录重复、计数滞留和间距越界，再运行 `npm --prefix frontend test -- ChildRunInspector.test ChildPrompt.test scale-guard.test Timeline.test TeamCollaborationPanel.test`，153 项通过。主、子输入和时间线另验证 224 项通过。
+5. **过程归属**。实测发现归档包含重放上下文，只输出正文的第二次追问仍显示上一轮的思考和工具调用。现在先按本次任务起点选取步骤，再应用展示长度限制。原始归档和模型收到的历史保持不变。找不到任务起点的旧续跑记录只保留可确认的回答，不归入前一轮的过程。后端专项 92 项通过。
+
+### 本次最终验证
+
+- `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/agent_runtime/test_child*.py tests/agent_runtime/test_host_child_scope_regression.py tests/agent_runtime/test_goals_plans_child_audit.py tests/test_agent_plot_reviewer.py tests/test_agent_team_collaboration.py tests/test_http_agent_router.py tests/test_license_gates.py tests/test_backend_static_checks.py tests/test_backend_bootstrap.py --tb=short` 通过 408 项，未访问真实资料库。
+- `npm --prefix frontend test -- --maxWorkers=4` 通过 270 个文件、2869 项。早先全量测试运行期间剧情审查组件和用例也在更新，曾有 10 项审查展示和 1 项间距检查失败，最终全量已复验通过。
+- `npm --prefix frontend run lint`、`npm --prefix frontend run build`（含类型检查）、本次涉及的后端文件 Ruff 检查和 `git diff --check` 通过。构建仍提示普通脚本 theme-boot.js 不参与模块打包。
+- `npm --prefix frontend run test:browser -- child-conversation.spec.ts child-runs.spec.ts right-workspace.spec.ts` 通过 12 项。关闭截图动画后单独复验后台子代理用例通过。检查了桌面展开过程、两轮问答和 390 × 800 窄屏截图。浏览器用临时资料库、本地后端和模拟模型。执行过程展开用例为响应补充思考与工具步骤，独立追问用例经真实接口发送并验证模型输入与持久化。未调用真实模型服务。

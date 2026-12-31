@@ -135,7 +135,7 @@ describe('ComposerAutocomplete', () => {
   it('matches English keywords and keeps server-matched items without leaking keywords into label', () => {
     const slashItems: ComposerAutocompleteItem[] = [
       { id: 'agent:compress-context', label: '压缩上下文', description: '生成摘要', group: 'Agent', keywords: ['compact', 'compress', 'summarize'], commandHint: '/compact' },
-      { id: 'agent:skill:helper', label: '技能 · helper', description: '辅助工具', group: 'Agent 技能', serverMatched: true },
+      { id: 'agent:skill:helper', label: '技能 · helper', description: '辅助工具', group: '助手技能', serverMatched: true },
     ];
     expect(matchComposerTrigger('/compact', 8, false, slashItems)).toEqual({ trigger: '/', start: 0, end: 8, query: 'compact' });
     expect(matchComposerTrigger('/compac', 7, false, slashItems)).toEqual({ trigger: '/', start: 0, end: 7, query: 'compac' });
@@ -150,7 +150,7 @@ describe('ComposerAutocomplete', () => {
     const slashItems: ComposerAutocompleteItem[] = [
       { id: 'agent:pov:author', label: '知识范围 · 作者', group: '叙事视角', keywords: ['pov', 'author'] },
       { id: 'agent:pov:ent_1', label: '知识范围 · 人物 · 张三', group: '叙事视角', keywords: ['pov', 'character'] },
-      { id: 'agent:skill:story-review', label: '技能 · story-review', group: 'Agent 技能', keywords: ['skill'] },
+      { id: 'agent:skill:story-review', label: '技能 · story-review', group: '助手技能', keywords: ['skill'] },
       { id: 'target:chapter:1', label: '本章', group: '目标', keywords: ['target', 'chapter'] },
     ];
     expect(matchComposerTrigger('/视角 张三', 6, false, slashItems)).toEqual({ trigger: '/', start: 0, end: 6, query: '视角 张三' });

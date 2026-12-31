@@ -43,8 +43,8 @@ test('读取失败可就地恢复，空图谱能进入资料库，重试不写�
     await route.fulfill({ status: 503, json: { detail: '暂时离线' } });
   });
   await navigate(page, '交付');
-  await expect(page.getByRole('alert')).toContainText('读不到交付面');
-  await page.getByRole('button', { name: '重新读取交付面' }).click();
+  await expect(page.getByRole('alert')).toContainText('无法读取交付信息');
+  await page.getByRole('button', { name: '重新加载交付信息' }).click();
   await expect(page.getByTestId('delivery-preflight')).toContainText('预检未通过');
   await expect(page.getByRole('button', { name: '生成交付文件' })).toBeDisabled();
 

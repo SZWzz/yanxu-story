@@ -1,86 +1,60 @@
 # 备份、升级与恢复
 
-备份、升级与恢复用于保护项目数据：项目 ZIP 备份与恢复；`yanxu-story diagnose` / `preflight` / `upgrade` 检查并生成新 vault 与预升级 SQLite 快照；`restore` 从项目 ZIP 恢复到新目录。升级不会替换源 vault。
+想带走一本书，下载这本书的 **ZIP 备份**。想把整个工作区搬到另一台电脑，先退出应用，再复制整个工作区文件夹，包括隐藏的 `.storyide` 文件夹。只复制 Markdown 文稿会漏掉故事资料和对话等记录。
 
-## 适合什么时候打开
+## 给正在写的书做备份
 
-- 升级版本、迁移 vault 或换机前。
-- 需要确认当前 vault 的 schema、备份与可升级状态。
-- 需要从项目 ZIP 恢复到一个新目录。
-- 需要保留原 vault 作为整体回退副本。
-- 需要确认备份年龄与是否需要备份。
+1. 确认左上角的项目名称，等最新文稿保存完成。
+2. 打开 **设置 → 项目与工作区**，查看上一次备份的时间。点 **立即备份当前项目**。
+3. 在 **项目备份与恢复** 列表中，核对项目、文件名、时间和大小。没有看到新文件时，点 **刷新列表**。
+4. 点 **下载**，把 ZIP 存到另一块磁盘或可信的位置。工作区内的备份仍在原电脑上，电脑故障时可能一起丢失。
 
-## 入口在哪里
+备份包含作品和项目资料。尽管模型密钥和登录凭据另存在本机，备份里仍可能有未公开的内容，请妥善保管。给编辑发稿时使用[交付](delivery.md)导出需要的章节。
 
-- **设置 → 工作区**：查看备份年龄与是否需要备份。
-- 命令行 `yanxu-story`：`diagnose`、`preflight`、`upgrade`、`restore`。
-- 项目 ZIP 备份与恢复：按应用 / CLI 提供的入口操作；备份文件保存在 `backups/` 或指定位置。
-- 升级目标与预升级快照必须是新路径；快照须位于源 vault 外。
+## 恢复旧稿或换电脑
 
-## 推荐使用路径
+1. 在要使用的工作区中打开一个项目，进入 **设置 → 项目与工作区 → 项目备份与恢复**。
+2. 如果备份在列表里，点 **恢复为新副本…**，给副本起个容易区分的名字，再点 **确认恢复**。
+3. 如果文件在其他位置，直接点 **导入外部备份…**，选择之前下载的 ZIP。导入成功后会自动恢复成新项目，无需重复恢复。两种方法都会保留原项目。
+4. 切换到恢复的项目，检查最新章节、角色资料和蓝图。确认无误前，请同时保留原稿和备份。换电脑后再按需设置模型服务。
 
-1. 先停止服务，确保 Markdown 与数据库来自同一时间点。
-2. 运行 `diagnose` 查看当前 vault 状态。
-3. 运行 `preflight` 模拟升级，确认是否 `upgrade_required` / `up_to_date` / `new_vault` / `manual_review` / `unsupported_schema`。
-4. 运行 `upgrade` 生成新 vault 与预升级 SQLite 快照；源 vault 保持不变。
-5. 确认新 vault 可用后，再切换到新 vault；保留原 vault 作为整体回退副本。
-6. 需要恢复项目时，用 `restore` 从项目 ZIP 恢复到新目录。
-7. 需要回退时，使用原 vault 或预升级快照；不要把旧引擎打开已迁移的新目标数据库。
+## 更新应用前
 
-## 命令示例
+先做一次备份，再按[桌面端更新说明](desktop.md)操作。如果电脑里有多本书，建议把整个工作区也复制一份。新版本打开后先核对文件夹和项目。需要回到旧版本时，使用升级前保留的原始副本，避免让旧版本直接打开已经升级的数据。
+
+## 用命令行检查或升级工作区
+
+以下命令适合从源码运行或自行管理工作区的用户。日常备份和恢复可以直接用上面的界面操作。
+
+先保存文稿，关闭所有使用这个工作区的应用和服务，让正文与项目记录停在同一时刻。把示例路径换成自己的文件夹位置。
 
 ```bash
 yanxu-story diagnose --vault /path/to/vault
 yanxu-story preflight --vault /path/to/vault
+```
+
+| 检查结果 | 接下来怎么做 |
+| --- | --- |
+| `up_to_date` | 工作区已经可以使用。 |
+| `new_vault` | 看起来是新工作区。如果本来有旧稿，请先核对路径。 |
+| `upgrade_required` | 需要升级。确认备份和剩余空间，再继续。 |
+| `manual_review` | 先读报告，检查空间是否充足、应用是否已退出、文件是否完整。 |
+| `unsupported_schema` | 此版本无法处理这份数据。保留原件，先查明适用版本。 |
+
+需要升级时，指定一个尚不存在的新文件夹，以及原工作区外的新备份文件。`upgrade` 会把升级结果写到新文件夹，并另外保存一份升级前的数据库快照。原工作区留在原处。
+
+```bash
 yanxu-story upgrade --vault /path/to/vault \
   --target /path/to/vault-upgraded \
   --backup /path/to/recovery/pre-upgrade.sqlite3
+```
+
+要从项目 ZIP 恢复到一个新文件夹或空文件夹，单独运行以下命令。`restore` 只接受项目 ZIP，不能把上面的 `.sqlite3` 快照当作输入。
+
+```bash
 yanxu-story restore /path/to/project-backup.zip --target /path/to/restored-vault
 ```
 
-- `--vault-root` 与 `--vault` 等价；省略 `--vault` 时读取当前配置。
-- 省略项目 ID 时使用配置项目；显式 vault 下取 `STORY_PROJECT_ID` 或 `default`。
-- 升级目标与预升级快照必须是新路径；快照须位于源 vault 外。
-- `.sqlite3` 是数据库恢复快照，不是项目 ZIP；`restore` 只处理项目 ZIP。
+`--vault-root` 与 `--vault` 等效。省略时读取当前配置。指定工作区但没指定 `--project-id` 时，使用 `STORY_PROJECT_ID` 或 `default`。恢复时请确保所选项目与备份匹配。
 
-## 备份内容与位置
-
-- 项目数据位于 `<vault>/.storyide/`：`story.sqlite3`、`agent.sqlite3`、`knowledge.sqlite3`、`auth.sqlite3`、`deliveries/`、`backups/`。
-- Markdown 文稿保留在 vault 中；项目 ZIP 备份包含项目数据与文稿。
-- Provider 密钥、身份 token 不在项目数据库、项目备份、Story Commit 或导出中。
-- 备份文件保存在 `backups/` 或指定位置；**设置 → 工作区** 显示备份年龄与是否需要备份。
-- 重要项目建议定期备份；升级前保留原 vault 作为整体回退副本。
-
-## 升级与恢复的边界
-
-- `upgrade` 只发布新的目标 vault；源 vault 不被写入或替换。
-- 目标发布失败时清理 staging 并保留源与已验证快照。
-- 升级要求维护窗口，因为数据库 / WAL 指纹无法冻结正在服务的 Markdown 文件。
-- `restore` 写入新或空目录；不会覆盖已有项目。
-- 升级前停止服务；不要让旧引擎打开已迁移的新目标数据库。
-- 当前正式版本为 `0.6.3`（pre-1.0）；接口、数据形状与界面仍可能变化，升级前请备份 vault。
-
-## 常见问题
-
-### 升级会改原 vault 吗
-
-不会。`upgrade` 生成新 vault 与预升级 SQLite 快照，源 vault 保持不变；保留原 vault 作为整体回退副本。
-
-### 为什么 preflight 返回 manual_review
-
-可能是 schema 形状不完整、磁盘不足、迁移异常或测量期间源数据库变化。先看报告，不要强行升级。
-
-### 为什么 restore 失败
-
-确认输入是项目 ZIP，不是 `.sqlite3` 快照；目标必须是新或空目录；项目 ID 与备份匹配。
-
-### 备份年龄显示“需要备份”怎么办
-
-按 [推荐使用路径](#推荐使用路径) 生成项目 ZIP 或整体备份；升级前保留原 vault。
-
-## 相关文档
-
-- [工作区与项目](workspace.md)
-- [安装与启动](installation.md)
-- [升级证明](../implementation/n-upgrade-proof.md)
-- [故障排查](troubleshooting.md)
+若操作中断，保留原工作区和已生成的备份，先查[故障排查](troubleshooting.md)，不要手动删除项目数据。

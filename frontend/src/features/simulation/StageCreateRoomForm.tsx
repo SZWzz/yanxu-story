@@ -19,10 +19,10 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 const TOPOLOGY_LABELS: Record<SimulationTopologyKind, string> = {
-  router: '导演动态路由',
+  router: '由导演安排发言',
   round_robin: '轮流博弈',
-  fanout_gather: '并行暗骰汇聚',
-  handoff: '控制权移交',
+  fanout_gather: '各自回应后汇总',
+  handoff: '轮流指定下一位',
 };
 
 export function makeEmptyCastRow(index: number): SimulationCastMember {
@@ -163,7 +163,7 @@ export function StageCreateRoomForm({
           ) : null}
         </div>
         <select
-          aria-label="协作拓扑"
+          aria-label="发言顺序"
           value={newTopology}
           onChange={(e) => onTopologyChange(e.target.value as SimulationTopologyKind)}
           className="h-8 rounded-control border border-line bg-surface px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
@@ -278,7 +278,7 @@ export function StageCreateRoomForm({
                 </select>
                 {member.role_kind === 'character' ? (
                   <select
-                    aria-label={`成员 ${index + 1} 实体`}
+                    aria-label={`成员 ${index + 1} 人物`}
                     value={member.entity_id ?? ''}
                     onChange={(e) => onUpdateCastRow(index, { entity_id: e.target.value })}
                     className="h-7 rounded-control border border-line bg-field px-2 text-meta text-ink"
