@@ -658,9 +658,15 @@ def test_the_delta_payload_key_matches_what_the_browser_reads():
     ui = (Path(__file__).resolve().parents[1] / "frontend" / "src" / "domain" / "agentStream.ts").read_text(
         encoding="utf-8"
     )
-    branch = ui.split("'assistant_message_delta'", 1)
-    assert len(branch) == 2, "界面已经不处理 assistant_message_delta 了"
-    body = branch[1].split("if (event.type", 1)[0]
+    # 队列状态判断也会列出该事件。只检查处理增量的独立分支，止于同级右括号。
+    branch = re.search(
+        r"^(?P<indent>[ \t]*)if\s*\(event\.type\s*===\s*'assistant_message_delta'\)\s*\{"
+        r"(?P<body>.*?)^(?P=indent)\}",
+        ui,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert branch, "界面已经不处理 assistant_message_delta 了"
+    body = branch["body"]
     # 只准看代码：注释里出现 `'<键名>'` 不算读过它。变异电池 E12 第一次跑就发现这条守卫被
     # 本文件自己那段解释性注释喂饱了 —— 后端把键改成 `text`，注释里的 `'text'` 让断言通过。
     code = "\n".join(line.split("//", 1)[0] for line in body.splitlines())

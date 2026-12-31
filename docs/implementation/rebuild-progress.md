@@ -6,6 +6,12 @@
 - `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_readme_docs.py tests/test_author_copy.py tests/test_backend_bootstrap.py` 通过 45 项。新许可文件加入 Git 后，同一命令改测 `tests/test_release_paths.py tests/test_expert_skill_notices.py` 通过 33 项。两次均未触及真实工作区。
 - `.venv/bin/python -m ruff check backend`、`docker compose config --quiet` 和 `git diff --cached --check` 通过。`.venv/bin/python scripts/docs_anchor_check.py` 可核对 977 项，433 项无从判断，1,691 项上游不可核对。`.venv/bin/python scripts/p02_mutation_proof.py --check-anchors` 发现 U5、MX128 仍引用旧文案，同步两处后复验 301 项均能定位。仅做只读预检。
 
+### 预发布复验
+
+- `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard --collect-only` 收集 8,277 项，按文件分五组，用相同选项和各组文件清单运行。首轮唯一失败是正文增量检查误读了排队状态里的事件名称。改为定位实际处理分支，保留对载荷键和默认参数的检查。复跑 `tests/test_agent_contracts.py` 全部 22 项通过。计入复跑后共 8,260 项通过、17 项跳过，未触及真实工作区。跳过中 12 项缺上游参考，3 项有平台要求，1 项依赖配置字节上限，1 项原始采集与清理版来源不同。`.venv/bin/python scripts/prepare_commit_fixtures.py --verify-pinned` 通过。
+- `npm --prefix frontend run test:browser` 选测剧情图、章节交接、协作、右栏、设置等 14 个文件，首次通过 38 项。两项旧操作分别遗漏「手工建图」和窄屏切回「对话」。补齐步骤和草稿保留断言，同步[建图说明](../guide/chapter-plot.md)。临时端口的独立配置遇到 `SyntaxError: The requested module './pythonCommand' does not provide an export named 'backendPython'`，切回项目原配置后，`npm --prefix frontend run test:browser -- creative-team.spec.ts creative-planning.spec.ts` 全部 5 项通过，合计去重 40 项。浏览器使用临时工作区和本地模拟服务，未运行真实模型 canary。
+- [桌面构建](https://github.com/SZWzz/yanxu-story/actions/runs/52952317495)使用 `ff500b7`，四种目标均通过首启及消息往返冒烟。核对七份安装包和压缩包的长度、GitHub SHA-256 与四份清单，使用桌面端版本选择模块复核各平台的推荐文件。构建后只修订测试、指南和本记录，桌面打包输入未变。
+
 ## 2026-12-31 写作右栏与章节资料
 
 在当前工作区加入项目内的标签、历史和只读对照，串联开始页、本章资料与对话中的定位入口。标签只存地址，草稿仍由文稿区管理。详见[右栏验证记录](right-dock-progress.md)。

@@ -114,6 +114,7 @@ test('从一幕戏写起，整理大纲、找回手稿、确认建章并采用�
   const plan = await current('chapter:' + id);
   await page.getByTestId('app-nav-rail').getByRole('button', {name:'剧情图',exact:true}).click();
   const graph = page.getByTestId('plot-module');
+  await graph.getByRole('button', { name: '手工建图', exact: true }).click();
   await graph.getByRole('button', {name:'从章节蓝图建图'}).click({timeout:8000});
   await graph.getByRole('button', {name:'更多',exact:true}).click({timeout:8000});
   await graph.locator('summary').filter({hasText:'蓝图来源'}).click();

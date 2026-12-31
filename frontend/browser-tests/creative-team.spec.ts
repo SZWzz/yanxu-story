@@ -212,6 +212,9 @@ test('拒绝邀请保留原稿，单人和指定协作只影响本轮，对比�
     await expect(page.getByText(/主执笔 · 按需/)).toHaveCount(0);
     const scopeButton = page.getByTestId('pov-status');
     await page.setViewportSize({ width: 390, height: 844 });
+    // Narrowing keeps the active blueprint visible. Return to the composer just as a writer would.
+    await page.getByRole('navigation', { name: '工作面切换' }).getByRole('tab', { name: '对话', exact: true }).click();
+    await expect(composer).toHaveValue(previous);
     await expect(normal).toHaveCount(0);
     await page.screenshot({path: info.outputPath('quiet-composer-390.png')});
     await scopeButton.click();
