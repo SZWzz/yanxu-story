@@ -112,6 +112,8 @@ function forceExpireThePendingCard(): void {
   expect(dbFile.includes(join('data', '.storyide')), '改到了真 vault 的形状').toBe(false);
   const db = new DatabaseSync(dbFile);
   try {
+    // 后端可能还在写审批事件。与 agent 库的连接策略一致，等它释放写锁。
+    db.exec('PRAGMA busy_timeout = 5000');
     const changed = db
       .prepare("UPDATE agent_v2_interactions SET expires_at = ? WHERE status = 'pending'")
       .run(PAST);

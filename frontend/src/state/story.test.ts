@@ -77,6 +77,14 @@ beforeEach(() => {
   vi.mocked(fetchThreads).mockResolvedValue({ kind: 'ok', threads: [] });
 });
 
+function holdRelationTypes() {
+  let release!: () => void;
+  vi.mocked(fetchRelationTypes).mockImplementationOnce(() => new Promise((resolve) => {
+    release = () => resolve({ kind: 'ok', types: [{ id: 'located_in', label: '位于' }] });
+  }));
+  return () => release();
+}
+
 describe('story store', () => {
   it('shows what the server listed for the project it was pointed at', async () => {
     vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity()], options: [] });
@@ -85,6 +93,55 @@ describe('story store', () => {
     expect(vi.mocked(fetchEntities)).toHaveBeenCalledWith('alpha', {
       kind: '', status: 'active', q: '', limit: 50, offset: 0,
     });
+  });
+
+  it('keeps both type catalogs when a search finishes before the initial load', async () => {
+    const release = holdRelationTypes();
+    const store = useStoryStore.getState();
+    const pending = store.load('alpha');
+    store.setFilters({ q: '林九' });
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity()], options: [] });
+    await store.searchEntities('alpha');
+    release();
+    await pending;
+
+    const state = useStoryStore.getState();
+    expect(state.relationTypes.map((type) => type.id)).toEqual(['located_in']);
+    expect(state.entityTypes.map((type) => type.id)).toEqual(['character']);
+    expect(state.entities).toEqual([entity()]);
+    expect(fetchEntities).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the newer catalog when two loads of the same project finish out of order', async () => {
+    const release = holdRelationTypes();
+    const store = useStoryStore.getState();
+    const pending = store.load('alpha');
+    await store.load('alpha');
+    release();
+    await pending;
+    expect(useStoryStore.getState().relationTypes.map((type) => type.id)).toEqual(['friend']);
+    expect(fetchEntities).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the previous project’s type catalogs as soon as the project changes', async () => {
+    const store = useStoryStore.getState();
+    await store.load('alpha');
+    const pending = store.load('beta');
+    expect(useStoryStore.getState()).toMatchObject({ projectId: 'beta', entityTypes: [], relationTypes: [] });
+    await pending;
+  });
+
+  it('cannot restore old catalogs by searching across projects and back', async () => {
+    const store = useStoryStore.getState();
+    await store.load('alpha');
+    const release = holdRelationTypes();
+    const pending = store.load('alpha');
+    await store.searchEntities('beta');
+    expect(useStoryStore.getState()).toMatchObject({ projectId: 'beta', entityTypes: [], relationTypes: [] });
+    await store.searchEntities('alpha');
+    release();
+    await pending;
+    expect(useStoryStore.getState()).toMatchObject({ projectId: 'alpha', entityTypes: [], relationTypes: [] });
   });
 
   it('uses the server pagination answer when a full final page has no successor', async () => {

@@ -1,3 +1,14 @@
+## 2026-12-31 验证 0.6.4a4 与主分支的合并结果
+
+- 将主分支修复合入 `0.6.4a4`。沿用下节的 `pytest -p vaultguard` 命令并追加 `tests/test_local_rag_runtime_settings.py`，共 161 项通过，未触及真实工作区。`.venv/bin/python -m ruff check backend` 通过。按下节的本地库路径运行 `.venv/bin/python scripts/ha01_harness_install_proof.py`，离线安装与宿主契约检查通过。
+- 按 CI 的四个分片运行 `npm --prefix frontend run test:browser -- --shard=N/4`，各用独立端口和临时工作区。第三分片以资料字段测试开头，空库的首次引导遮住了操作入口。改为显式初始化工作区。第四分片在文稿与快速查阅中匹配到同名按钮，现限定在「快速查阅」区域操作。保留原断言和超时。两个文件独立复验 8 项通过。
+- 第四分片复跑时，地点详情偶发无法登记关系。浏览器记录显示，关系类型接口返回了「位于」，但在资料类型返回前，搜索已让整批类型失效。在 `frontend/src/state/story.test.ts` 控制请求返回顺序，先复现同项目丢失目录和跨项目残留目录。类型请求现在只受更新的目录请求、项目切换或重置影响，旧列表仍不能覆盖搜索结果。新加 4 项，覆盖同项目搜索、乱序重载及切换项目。`npm --prefix frontend test -- src/state/story.test.ts` 通过 28 项，`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_story_history_gates.py` 通过 7 项。
+- 主分支单独修复后，[第四分片](https://github.com/SZWzz/yanxu-story/actions/runs/52959589959/job/163970665973)在打开对话搜索时超时。`0.6.4a4` 已在刷新后主动选择对话并核对选中状态，该用例本地三次通过。第三分片复跑最后一项与重新构建重叠，旧文稿脚本返回 HTTP 404。构建结束后重新启动全部四个分片。
+- 审批过期用例写临时库时遇到 `database is locked`。测试连接按 `backend/vault_storage_registry.py` 的 agent 库设置等待写锁，最多 5 秒。保留临时路径检查、恰好一行变更及重试后只能执行一次的断言。`npm --prefix frontend run test:browser -- approval-expiry.spec.ts --repeat-each=5` 连续通过 5 次。
+- 用独立临时库持有写锁 250 ms，旧连接立即报错，新连接等待释放后只改动一行。新构建四分片分别通过 105、105、109、101 项，唯一失败的审批过期用例修复后单独复验通过，合计去重 421 项。
+- `npm --prefix frontend run typecheck`、`npm --prefix frontend run lint -- --max-warnings=0` 和 `npm --prefix frontend run build` 通过。构建仍有 theme-boot.js 非模块和大分包提示。`npm --prefix frontend test -- --maxWorkers=4` 通过 295 个文件、3,376 项。
+- 更新 [CHANGELOG](../../CHANGELOG.md) 的「开发中」部分，保留已发布版本的记录。`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_readme_docs.py tests/test_author_copy.py tests/test_release_paths.py` 通过 38 项。文档锚点可核对 977 项，433 项无从判断，1,691 项上游不可核对。只读变异预检 301 项定位成功。
+
 ## 2026-12-31 修复主分支的章节视角与空闲卸载检查
 
 [质量检查记录](https://github.com/SZWzz/yanxu-story/actions/runs/52698246899)中，Python 3.11 与 3.12 均在查询不存在的章节时丢失原任务视角，3.12 还遇到本地模型进程已退出、空闲停止原因还未记录的瞬间。

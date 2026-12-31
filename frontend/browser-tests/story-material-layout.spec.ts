@@ -37,8 +37,9 @@ test('写作查资料保留正文，本章关联与最近查看可返回，编�
   await openStoryPanel(page);
   await expect(page.getByRole('region', { name: '文稿工作区' })).toBeVisible();
   await expect(editor).toHaveText('写作中的正文仍在');
-  await page.getByRole('button', { name: '本章资料', exact: true }).click();
-  await page.getByRole('button', { name: `本章资料 ${name}`, exact: true }).click();
+  const quickAccess = page.getByRole('region', { name: '快速查阅', exact: true });
+  await quickAccess.getByRole('button', { name: '本章资料', exact: true }).click();
+  await quickAccess.getByRole('button', { name: `本章资料 ${name}`, exact: true }).click();
   const detail = page.getByTestId('story-entity-detail');
   await expect(detail.getByRole('heading', { name, exact: true })).toBeVisible();
   await detail.getByRole('button', { name: '编辑资料', exact: true }).click();
@@ -52,8 +53,8 @@ test('写作查资料保留正文，本章关联与最近查看可返回，编�
   await expect(detail.getByRole('textbox', { name: '简介', exact: true })).toHaveValue('尚未保存的简介');
   await detail.getByRole('button', { name: '取消编辑', exact: true }).click();
   await page.getByRole('button', { name: '返回资料库', exact: true }).click();
-  await page.getByRole('button', { name: '最近查看', exact: true }).click();
-  await page.getByRole('button', { name: `最近查看 ${name}`, exact: true }).click();
+  await quickAccess.getByRole('button', { name: '最近查看', exact: true }).click();
+  await quickAccess.getByRole('button', { name: `最近查看 ${name}`, exact: true }).click();
   await expect(detail.getByRole('heading', { name, exact: true })).toBeVisible();
   await expect(editor).toHaveText('写作中的正文仍在');
 });

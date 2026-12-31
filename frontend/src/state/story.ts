@@ -59,6 +59,8 @@ export interface EntityOpenRequest {
 interface StoryState {
   projectId: string | null;
   generation: number;
+  // A search supersedes the listing, but still needs the current project's type catalogs.
+  catalogGeneration: number | null;
   face: StoryFace;
   filters: StoryFilters;
   entityTypes: EntityTypeOption[];
@@ -155,6 +157,7 @@ export const useStoryStore = create<StoryState>()((set, get) => {
   return {
     projectId: null,
     generation: 0,
+    catalogGeneration: null,
     face: 'entities',
     filters: { kind: '', status: 'active', q: '' },
     entityTypes: [],
@@ -188,6 +191,7 @@ export const useStoryStore = create<StoryState>()((set, get) => {
       set({
         projectId,
         generation,
+        catalogGeneration: generation,
         loading: true,
         detail: '',
         loadingMoreEntities: false,
@@ -197,16 +201,18 @@ export const useStoryStore = create<StoryState>()((set, get) => {
         entitiesHasMore: false,
         entityOffset: 0,
         ...(previousProjectId === projectId ? {} : {
+          entityTypes: [], relationTypes: [],
           entities: [], relationships: [], facts: [], threads: [],
         }),
       });
       const state = get();
       const types = await Promise.all([fetchEntityTypes(projectId), fetchRelationTypes(projectId)]);
-      if (!mine(projectId, generation)) return;
+      if (get().projectId !== projectId || get().catalogGeneration !== generation) return;
       set({
         entityTypes: types[0].kind === 'ok' ? types[0].types : [],
         relationTypes: types[1].kind === 'ok' ? types[1].types : [],
       });
+      if (!mine(projectId, generation)) return;
       const listing = await faceListing(projectId, state);
       if (!mine(projectId, generation)) return;
       set({ loading: false });
@@ -238,6 +244,10 @@ export const useStoryStore = create<StoryState>()((set, get) => {
       set({
         projectId,
         generation,
+        ...(get().projectId === projectId ? {} : {
+          catalogGeneration: null, entityTypes: [], relationTypes: [],
+          relationships: [], facts: [], threads: [],
+        }),
         loading: true,
         loadingMoreEntities: false,
         entities: [],
@@ -600,6 +610,7 @@ export const useStoryStore = create<StoryState>()((set, get) => {
       set((state) => ({
         projectId: null,
         generation: state.generation + 1,
+        catalogGeneration: null,
         face: 'entities',
         filters: { kind: '', status: 'active', q: '' },
         entityTypes: [],
