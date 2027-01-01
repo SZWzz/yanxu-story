@@ -110,7 +110,7 @@ def _fake_runtime():
     return _Runtime()
 
 
-def test_startup_verifies_the_harness_once_without_crashing(monkeypatch):
+def test_startup_verifies_the_harness_once_without_crashing(monkeypatch, tmp_path):
     """启动时校验一次；失败**不崩**，只记日志（2026-11-24 审计 P2）。
 
     不让启动崩的理由：那会把「装错 wheel」变成「服务起不来」，反而更难诊断 ——
@@ -134,7 +134,7 @@ def test_startup_verifies_the_harness_once_without_crashing(monkeypatch):
         recover_story_agents=lambda _r: None,
         verify_harness=refuse,
     )
-    runtime = _fake_lifecycle_runtime()
+    runtime = _fake_lifecycle_runtime(tmp_path)
     app = FastAPI()
 
     # 不抛异常 —— 启动照常完成。
@@ -150,7 +150,7 @@ def test_startup_verifies_the_harness_once_without_crashing(monkeypatch):
     assert calls == [1], "启动时应该校验一次"
 
 
-def test_startup_does_not_verify_when_the_hook_is_absent():
+def test_startup_does_not_verify_when_the_hook_is_absent(tmp_path):
     """钩子可选：没接的时候启动照常（不引入必填参数，避免打断既有调用方）。"""
     from backend.bootstrap import lifecycle
 
@@ -163,7 +163,7 @@ def test_startup_does_not_verify_when_the_hook_is_absent():
         start_note_index=lambda _r: None,
         recover_story_agents=lambda _r: None,
     )
-    runtime = _fake_lifecycle_runtime()
+    runtime = _fake_lifecycle_runtime(tmp_path)
     app = FastAPI()
 
     import asyncio
@@ -175,14 +175,14 @@ def test_startup_does_not_verify_when_the_hook_is_absent():
     asyncio.run(run())  # 不抛就是通过
 
 
-def _fake_lifecycle_runtime():
+def _fake_lifecycle_runtime(notes_dir):
     class _Runtime:
         started = False
         note_index_task = None
         local_rag_model_manager = None
         agent_service = None
         mcp_runtime = None
-        config = {"storage": {"notes_dir": "/tmp"}, "app": {"name": "Yanxu Story", "version": "0.6.0a1"}}
+        config = {"storage": {"notes_dir": str(notes_dir)}, "app": {"name": "Yanxu Story", "version": "0.6.0a1"}}
         project_id = "default"
 
     return _Runtime()

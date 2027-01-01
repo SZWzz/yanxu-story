@@ -841,7 +841,19 @@ test('部分采用后刷新重放仍保留已提交、失败与未尝试回执',
   ], info);
   await page.getByLabel('创作要求').fill('确认采用这三项资料提案。');
   await page.getByRole('button', { name: '发送', exact: true }).click();
-  await expect(page.locator('[data-outcome="succeeded"]'), '部分采用后 Agent 回合没有正常结束').toHaveCount(2, { timeout: 60_000 });
+  // Only staging succeeded. The runner explicitly refuses to mark the
+  // partially committed second turn as a success, even after replay.
+  const expectPartialReceipt = async () => {
+    const card = page.locator('[data-outcome="failed"]').getByTestId('turn-outcome-card');
+    await expect(card).toContainText('部分采用', { timeout: 60_000 });
+    await expect(card).toContainText('新写入 1 项');
+    await expect(card).toContainText('1 项失败');
+    await expect(card).toContainText('1 项未尝试');
+    await expect(card.getByRole('button', { name: '重试' })).toHaveCount(0);
+    await expect(card.getByRole('button', { name: '核对剩余提案' })).toBeVisible();
+    await expect(page.locator('[data-outcome="succeeded"]')).toHaveCount(1);
+  };
+  await expectPartialReceipt();
   await expect(page.locator('[data-outcome="waiting"]'), '当前消息已明确批准采用，不应再出现第二张审批卡').toHaveCount(0);
 
   const afterEntity = (await json(await backend!.api.get(
@@ -893,7 +905,7 @@ test('部分采用后刷新重放仍保留已提交、失败与未尝试回执',
   row = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(row).toHaveCount(1);
   await row.getByTestId('sidebar-task-select').click();
-  await expect(page.locator('[data-outcome="succeeded"]')).toHaveCount(2, { timeout: 30_000 });
+  await expectPartialReceipt();
   const afterRefreshEvents = await backend!.api.get(`/api/agent/sessions/${session.id}/events?after=0`);
   expect(afterRefreshEvents.status()).toBe(200);
   expect(applyReceipt(await afterRefreshEvents.json())).toEqual(receipt);

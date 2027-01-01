@@ -97,7 +97,7 @@ from .agent_store_transcript import (  # noqa: F401
     AgentTranscriptStoreMixin,
     _runtime_tool_entry_id,
 )
-from .agent_store_util import AgentConflict, _attempt_usage_json, _json, _now  # noqa: F401
+from .agent_store_util import AgentConflict, _attempt_usage_json, _json, _now, task_status_for_author  # noqa: F401
 
 
 SESSION_ARCHIVES = ("active", "archived", "all")
@@ -768,14 +768,15 @@ class AgentStore(
             return {}
         placeholders = ", ".join("?" for _ in session_ids)
         rows = connection.execute(
-            f"SELECT session_id, status FROM agent_v2_turns"
+            "SELECT session_id, status, CASE WHEN status = 'waiting_user' THEN pending_json END AS pending"
+            " FROM agent_v2_turns"
             f" WHERE project_id = ? AND session_id IN ({placeholders})"
             f" ORDER BY session_id, created_at, rowid",
             (self.project_id, *session_ids),
         ).fetchall()
         newest: dict[str, str] = {}
         for row in rows:
-            newest[str(row["session_id"])] = str(row["status"])
+            newest[str(row["session_id"])] = task_status_for_author(str(row["status"]), row["pending"])
         return {session_id: TURN_ATTENTION.get(newest.get(session_id, "")) for session_id in session_ids}
 
     def live_turn_count(self, session_id: str, connection=None) -> int:

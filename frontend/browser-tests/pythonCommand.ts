@@ -1,3 +1,5 @@
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 /**
@@ -14,5 +16,29 @@ import { join } from 'node:path';
  */
 export function backendPython(repoRoot: string): string {
   const override = process.env.STORYIDE_PYTHON;
-  return override && override.trim() ? override : join(repoRoot, '.venv/bin/python');
+  if (override?.trim()) return override;
+  return join(repoRoot, process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python');
+}
+
+/** User settings must not appear in the manuscript tree, index, or project backups. */
+export function isolatedWorkspace(prefix: string) {
+  const root = mkdtempSync(join(tmpdir(), 'yx-'));
+  const workspace = { root, vault: join(root, prefix + 'vault'), settingsDir: join(root, 'settings') };
+  mkdirSync(workspace.vault);
+  return workspace;
+}
+
+export function isolatedSettings(settingsDir: string) {
+  return {
+    STORYIDE_API_KEY: '',
+    STORYIDE_PROVIDER_CONFIG_KEY: '',
+    STORYIDE_MCP_CONFIG_KEY: '',
+    STORYIDE_PROVIDER_CONFIG_FILE: join(settingsDir, 'credentials', 'providers.json'),
+    OPENCODE_AUTH_FILE: join(settingsDir, 'opencode-auth.json'),
+    STORYIDE_SESSION_SECRET_FILE: join(settingsDir, 'credentials', 'session-secret'),
+    STORYIDE_PLUGIN_TRUST_FILE: join(settingsDir, 'plugin-trust.json'),
+    STORYIDE_MODELS_DEV_CACHE_FILE: join(settingsDir, 'models-dev.json'),
+    STORYIDE_MCP_CONFIG_FILE: join(settingsDir, 'credentials', 'mcp-servers.json'),
+    STORYIDE_MCP_SECRETS_FILE: join(settingsDir, 'credentials', 'mcp-secrets.json'),
+  };
 }

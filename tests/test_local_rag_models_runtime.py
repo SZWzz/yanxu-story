@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import os
 import socket
 import stat
 import subprocess
+import sys
 import time
+from path_links import directory_link
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -17,6 +18,21 @@ import pytest
 
 from backend import local_rag_models as lrm
 from tests.child_process import child_interpreter
+
+
+def _launch_python_test_server_on_windows(tmp_path, monkeypatch):
+    """Windows cannot execute the fixture's Python shebang as a PE binary."""
+    if sys.platform != "win32":
+        return
+    original = subprocess.Popen
+    fixture = str((tmp_path / "llama-server").resolve())
+
+    def launch(command, *args, **kwargs):
+        if isinstance(command, list) and command and command[0] == fixture:
+            command = [child_interpreter(), *command]
+        return original(command, *args, **kwargs)
+
+    monkeypatch.setattr(lrm.subprocess, "Popen", launch)
 
 
 def _write_fake_llama_server(path: Path) -> Path:
@@ -76,6 +92,7 @@ def _fake_manifest(kind: str, content: bytes, *, port: int) -> lrm.ModelManifest
 
 
 def test_dynamic_ports_avoid_occupied_defaults_and_isolate_both_models(tmp_path, monkeypatch):
+    _launch_python_test_server_on_windows(tmp_path, monkeypatch)
     emb_bytes = b"GGUF-EMBED-TEST-DATA"
     rer_bytes = b"GGUF-RERANK-TEST-DATA"
     # Bind two sockets to simulate default 8080/8000 (or chosen defaults) already in use.
@@ -179,6 +196,7 @@ def test_stop_reason_is_visible_as_soon_as_poll_reports_exit(tmp_path, idle):
 
 
 def test_idle_timeout_auto_unloads_running_server_and_reports_status(tmp_path, monkeypatch):
+    _launch_python_test_server_on_windows(tmp_path, monkeypatch)
     emb_bytes = b"GGUF-IDLE-TEST"
     manifest = _fake_manifest("embedding", emb_bytes, port=0)
     monkeypatch.setattr(lrm, "MANIFESTS", {"embedding": manifest})
@@ -247,10 +265,11 @@ def test_import_local_file_verifies_sha256_size_and_symlink_safety(tmp_path, mon
     target_dir = tmp_path / "elsewhere"
     target_dir.mkdir()
     (sym_vault / ".storyide").mkdir(parents=True)
-    os.symlink(target_dir, sym_vault / ".storyide" / "models")
+    directory_link(sym_vault / ".storyide" / "models", target_dir)
     sym_manager = lrm.LocalRagModelManager(sym_vault)
     with pytest.raises(ValueError, match="符号链接"):
         sym_manager.import_local_file("embedding", io.BytesIO(emb_bytes))
+    assert list(target_dir.iterdir()) == []
 
 
 def test_http_import_local_rag_model_endpoint(tmp_path, monkeypatch):

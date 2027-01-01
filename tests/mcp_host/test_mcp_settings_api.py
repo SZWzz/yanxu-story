@@ -11,12 +11,14 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend import main
+from child_process import child_is_alive
 
 STDIO_PAYLOAD = {
     "server_id": "files",
@@ -32,8 +34,8 @@ STDIO_PAYLOAD = {
 }
 
 
-@pytest.fixture()
-def client(monkeypatch, tmp_path):
+@contextmanager
+def _open_client(monkeypatch, tmp_path):
     from backend.project_context import ProjectContextRegistry
 
     monkeypatch.setenv("STORYIDE_MCP_CONFIG_FILE", str(tmp_path / "agent" / "mcp-servers.json"))
@@ -46,6 +48,12 @@ def client(monkeypatch, tmp_path):
         ProjectContextRegistry(default_project_id=main._story_project_id),
     )
     with TestClient(main.app) as test_client:
+        yield test_client
+
+
+@pytest.fixture()
+def client(monkeypatch, tmp_path):
+    with _open_client(monkeypatch, tmp_path) as test_client:
         yield test_client
 
 
@@ -217,11 +225,14 @@ def test_the_settings_endpoints_only_touch_the_user_level_files(client: TestClie
         )
 
 
-def test_secret_values_are_not_written_into_the_project_database(client: TestClient, tmp_path) -> None:
-    _create_project(client, "alpha")
+def test_secret_values_are_not_written_into_the_project_database(monkeypatch, tmp_path) -> None:
     sentinel = "api-sentinel-value-88b1"
-    assert client.post("/api/mcp/servers", json=STDIO_PAYLOAD).status_code == 200
+    with _open_client(monkeypatch, tmp_path) as test_client:
+        _create_project(test_client, "alpha")
+        assert test_client.post("/api/mcp/servers", json=STDIO_PAYLOAD).status_code == 200
 
+    # Scan the entire vault after shutdown, including instance.lock which is
+    # exclusively locked by the running backend on Windows.
     database = tmp_path / "vault" / ".storyide"
     assert database.is_dir(), "project creation must have provisioned the vault state"
     files = [path for path in database.rglob("*") if path.is_file()]
@@ -328,22 +339,12 @@ def test_the_app_lifespan_closes_the_stdio_child(monkeypatch, tmp_path) -> None:
         assert test_client.post("/api/mcp/servers", json=_demo_payload(state)).status_code == 200
         assert test_client.post("/api/mcp/servers/demo/discover").status_code == 200
         pid = int((state / "server.pid").read_text(encoding="utf-8").strip())
-        assert _alive(pid)
+        assert child_is_alive(pid)
 
     deadline = __import__("time").monotonic() + 5
-    while _alive(pid) and __import__("time").monotonic() < deadline:
+    while child_is_alive(pid) and __import__("time").monotonic() < deadline:
         __import__("time").sleep(0.05)
-    assert not _alive(pid), "app shutdown left the stdio child running"
-
-
-def _alive(pid: int) -> bool:
-    import os
-
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+    assert not child_is_alive(pid), "app shutdown left the stdio child running"
 
 
 def test_discovery_of_a_dead_server_is_a_502_and_leaves_a_failed_status(

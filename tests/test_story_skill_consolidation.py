@@ -154,7 +154,7 @@ def test_story_plan_outline_examples_keep_a_free_passage_in_the_live_blueprint_f
     from backend.story_blueprint_rules import assert_proposal_budget, normalize_content, parse_scope_key
 
     guide = _runtime().view_skill("story-plan", "references/planning.md")["content"]
-    book, chapter = [json.loads(block) for block in re.findall(r"```json\n(.*?)\n```", guide, re.S)]
+    book, chapter = [json.loads(block) for block in re.findall(r"```json\r?\n(.*?)\r?\n```", guide, re.S)]
     assert set(book) == {"kind", "structure"} and book["kind"] == "book"
     assert all(mark in book["structure"] for mark in ("卷", "章", "场景", "\n\n"))
     assert set(chapter) == {"kind", "outline"} and chapter["kind"] == "chapter"
@@ -190,7 +190,7 @@ def test_plot_skill_teaches_one_readable_scene_for_all_three_views() -> None:
     assert all(cue in main for cue in ("顺读", "全章", "关系图", "同一份", "短句", "单独读懂", "不重复"))
     local = runtime.view_skill("story-plot", "references/local-replan.md")["content"]
     assert all(key in local for key in ("action", "outcome", "reason", "锁定"))
-    example = StagePlotGraphArgs.model_validate_json(re.search(r"```json\n(.*?)\n```", main, re.S)[1])
+    example = StagePlotGraphArgs.model_validate_json(re.search(r"```json\r?\n(.*?)\r?\n```", main, re.S)[1])
     first, second = example.scenes
     assert "小禾" in first["action"] and "小禾" in second["outcome"]
     assert first["action"] != first["outcome"] and "签" in second["reason"]
@@ -212,7 +212,7 @@ def test_plot_skill_example_batches_match_the_live_tool(tmp_path) -> None:
     reference = runtime.view_skill("story-plot", "references/plot-graph-schema.md")["content"]
     first, continuation, full = [
         StagePlotGraphArgs.model_validate_json(block)
-        for block in re.findall(r"```json\n(.*?)\n```", reference, re.S)
+        for block in re.findall(r"```json\r?\n(.*?)\r?\n```", reference, re.S)
     ]
     assert first.scenes and not first.graph_id
     assert continuation.scenes and continuation.graph_id and continuation.expected_revision is not None

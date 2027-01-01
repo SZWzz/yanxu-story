@@ -6,6 +6,7 @@ import { Xmark } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
 import { createProjectBackup } from '../../services/backups';
+import { checkProjectWrite } from './checkProjectWrite';
 import {
   claimProject,
   createProject,
@@ -213,7 +214,7 @@ export function ProjectSwitcher({
                 onCreated={async (project) => {
                   setCreatedProject(project);
                   setPanel('list');
-                  setNotice(`已创建「${project.name}」；切过去才算换项目。`);
+                    setNotice(`已创建「${project.name}」。可以切换到这本作品了。`);
                   await refresh();
                 }}
               />
@@ -299,7 +300,12 @@ function UnclaimedRow({
       await onChanged();
       return;
     }
-    onNotice(result.kind === 'refused' ? `认领没有被收下：${result.message}` : '认领没有送达。');
+    if (result.kind === 'failed') {
+      onNotice('无法确认认领结果，请核对最新的项目列表。');
+      await onChanged();
+    } else {
+      onNotice(result.kind === 'refused' ? result.message : '需要登录后才能认领项目。');
+    }
   };
 
   return (
@@ -359,6 +365,7 @@ function NewProjectPanel({
   const [description, setDescription] = useState('');
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const [pendingId, setPendingId] = useState('');
 
   const manualId = projectId.trim();
   const taken = manualId !== '' && catalog.projects.some((row) => row.id === manualId);
@@ -375,6 +382,22 @@ function NewProjectPanel({
           : 'available';
 
   const submit = async () => {
+    if (busy || !name.trim() || idState === 'taken' || idState === 'invalid') return;
+    if (pendingId) {
+      setBusy(true);
+      const checked = await checkProjectWrite(pendingId, name, description, catalog.workspaceRoot);
+      setBusy(false);
+      if (checked.kind === 'found') {
+        await onCreated(checked.project);
+        return;
+      }
+      if (checked.kind === 'missing') {
+        setProjectId(pendingId);
+        setPendingId('');
+      }
+      setRefusal(checked.detail);
+      return;
+    }
     const existingIds = new Set([
       ...catalog.projects.map((row) => row.id),
       ...catalog.unclaimed.map((row) => row.id),
@@ -388,7 +411,9 @@ function NewProjectPanel({
       await onCreated(result.project);
       return;
     }
-    setRefusal(result.kind === 'refused' ? result.message : '创建没有送达。');
+    if (result.kind === 'failed') setPendingId(finalId);
+    setRefusal(result.kind === 'refused' ? result.message : result.kind === 'unauthorized'
+      ? '需要登录后才能创建项目。' : '无法确认项目是否已创建，请先核对项目列表。');
   };
 
   return (
@@ -411,6 +436,7 @@ function NewProjectPanel({
       <ProjectTextField
         label="项目名称"
         ariaLabel="项目名称"
+        disabled={busy || Boolean(pendingId)}
         value={name}
         onChange={setName}
         description="输入作品名即可创建。项目编号会自动生成。"
@@ -423,6 +449,7 @@ function NewProjectPanel({
           <ProjectTextField
             label="项目编号"
             ariaLabel="项目编号"
+            disabled={busy || Boolean(pendingId)}
             value={projectId}
             onChange={setProjectId}
             className="font-mono"
@@ -442,14 +469,15 @@ function NewProjectPanel({
       <ProjectTextField
         label="项目说明（可选）"
         ariaLabel="项目说明"
+        disabled={busy || Boolean(pendingId)}
         value={description}
         onChange={setDescription}
         description="可以补充项目主题或用途。"
       />
-      {refusal ? <p role="alert" className="text-ui text-red">没有被收下：{refusal}</p> : null}
+      {refusal ? <p role="alert" className="text-ui text-red">{refusal}</p> : null}
       <div className="flex items-center gap-2 border-t border-line pt-3">
         <Button type="submit" size="sm" disabled={busy || name.trim() === '' || idState === 'taken' || idState === 'invalid'}>
-          {busy ? '正在创建…' : '创建项目'}
+          {pendingId ? busy ? '正在核对…' : '核对项目列表' : busy ? '正在创建…' : '创建项目'}
         </Button>
         <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
           取消
@@ -473,8 +501,10 @@ function DeleteProjectPanel({
   const [backingUp, setBackingUp] = useState(false);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const [deleteUnknown, setDeleteUnknown] = useState(false);
 
   const backupFirst = async () => {
+    if (backingUp || busy || deleteUnknown) return;
     setBackingUp(true);
     setBackupNotice(null);
     const result = await createProjectBackup(project.id);
@@ -483,12 +513,15 @@ function DeleteProjectPanel({
       setBackupNotice(`已创建备份：${result.path}`);
     } else if (result.kind === 'unauthorized') {
       setBackupNotice('需要登录后才能备份项目。');
+    } else if (result.kind === 'unconfirmed') {
+      setBackupNotice(result.detail);
     } else {
       setBackupNotice(`备份失败：${authorErrorDetail(result.detail)}`);
     }
   };
 
   const remove = async () => {
+    if (busy || backingUp || deleteUnknown || typed !== project.name) return;
     setBusy(true);
     setRefusal(null);
     const result = await deleteProject(project.id);
@@ -497,7 +530,9 @@ function DeleteProjectPanel({
       await onDeleted(project.name);
       return;
     }
-    setRefusal(result.kind === 'refused' ? result.message : '删除没有送达；磁盘上的文件没有被带走。');
+    setDeleteUnknown(result.kind === 'failed');
+    setRefusal(result.kind === 'refused' ? result.message
+      : result.kind === 'unauthorized' ? '需要登录后才能删除项目。' : '无法确认项目删除结果，请刷新项目列表核对。');
   };
 
   return (
@@ -526,7 +561,7 @@ function DeleteProjectPanel({
             </p>
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-inset px-3 py-2">
               <p className="text-meta text-ink-2">不能撤销，也没有回收站。建议先备份。</p>
-              <Button size="xs" variant="secondary" disabled={backingUp || busy} onClick={() => void backupFirst()}>
+              <Button size="xs" variant="secondary" disabled={backingUp || busy || deleteUnknown} onClick={() => void backupFirst()}>
                 {backingUp ? '正在备份…' : '先备份此项目'}
               </Button>
             </div>
@@ -539,13 +574,13 @@ function DeleteProjectPanel({
               description={`请输入“${project.name}”以启用删除。`}
               autoComplete="off"
             />
-            {refusal ? <p role="alert" className="text-ui text-red">没有删掉：{refusal}</p> : null}
+            {refusal ? <p role="alert" className="text-ui text-red">{refusal}</p> : null}
           </AlertDialog.Body>
           <AlertDialog.Footer className="flex items-center justify-end gap-2 border-t border-line pt-3">
             <Button size="sm" variant="secondary" disabled={busy} onClick={onCancel}>
               取消
             </Button>
-            <Button size="sm" disabled={busy || typed !== project.name} onClick={() => void remove()}>
+            <Button size="sm" disabled={busy || backingUp || deleteUnknown || typed !== project.name} onClick={() => void remove()}>
               {busy ? '正在删除…' : '删除项目'}
             </Button>
           </AlertDialog.Footer>

@@ -1,5 +1,7 @@
 import { usePlotNavigation } from '../features/plotNavigation';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as simulation from '../services/simulations';
+import { getDefaultNewChatAgent, setDefaultNewChatAgent } from './chatDefaults';
 
 import { useAgentStore } from '../state/agent';
 import {
@@ -84,6 +86,28 @@ it('核对后台任务时，已经切回的会话和其他项目都不接收旧�
   expect(useAgentStore.getState().sessions.map(row => row.attention)).toEqual(['running', 'queued', undefined]);
 });
 
+it('子智能体自动执行时保持运行标记，真正需要作者时才显示待确认', async () => {
+  const store = useAgentStore.getState();
+  await store.loadSessions('alpha');
+  await store.openSession('alpha', 's1');
+  const attention = () => useAgentStore.getState().sessions.find(row => row.id === 's1')?.attention;
+  const child = { kind: 'child_wait', tool_call_id: 'read' };
+  const approval = { kind: 'approval', tool_call_id: 'write' };
+  store.ingestEvent('s1', { sequence: 1, type: 'run_started', turn_id: 't1' });
+  store.ingestEvent('s1', { sequence: 2, type: 'child_wait_registered', turn_id: 't1', payload: { calls: [child] } });
+  expect(attention()).toBe('running');
+  store.ingestEvent('s1', { sequence: 3, type: 'run_waiting', turn_id: 't1', payload: { kind: 'child_wait' } });
+  expect(attention()).toBe('running');
+  store.ingestEvent('s1', { sequence: 4, type: 'run_waiting', turn_id: 't1', payload: { items: [child, approval] } });
+  expect(attention()).toBe('waiting');
+  store.ingestEvent('s1', { sequence: 5, type: 'run_waiting', turn_id: 't1', payload: {
+    items: [child, { ...approval, status: 'resolved' }],
+  } });
+  expect(attention()).toBe('running');
+  store.ingestEvent('s1', { sequence: 6, type: 'run_finished', turn_id: 't1', status: 'succeeded' });
+  expect(attention()).toBeNull();
+});
+
 it('当前章排队、开始和完成会同步侧栏标记，其他章不受影响', async () => {
   const store = useAgentStore.getState();
   await store.loadSessions('alpha');
@@ -104,6 +128,102 @@ beforeEach(() => {
   vi.mocked(fetchTimeline).mockResolvedValue({
     kind: 'ok',
     timeline: { session: session('s1'), turns: [], events: [], last_sequence: 0, has_more: false },
+  });
+});
+
+describe('新对话的作者设置', () => {
+  const editor = {
+    project_id: 'alpha', agent_id: 'editor', name: '潮汐编辑', role_kind: 'critic', enabled: true,
+  } as simulation.CustomAgent;
+  const binding = {
+    custom_agent_id: editor.agent_id, custom_agent_name: editor.name, custom_agent_role_kind: editor.role_kind,
+  };
+  beforeEach(() => {
+    setDefaultNewChatAgent('alpha', editor.agent_id);
+    vi.spyOn(simulation, 'fetchAgent').mockResolvedValue({ kind: 'ok', value: editor });
+  });
+  afterEach(() => {
+    setDefaultNewChatAgent('alpha', null);
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it.each(['shortcut', 'home'])('%s 使用项目默认智能体，保留创作范围和授权', async entry => {
+    vi.mocked(createSession).mockResolvedValueOnce({ kind: 'ok', session: session('s1', { context: binding }) });
+    const store = useAgentStore.getState();
+    const id = entry === 'shortcut'
+      ? await store.createSession('alpha', '')
+      : await store.createAndOpen('alpha', '', 'ch1', { context: { knowledge_mode: 'author' }, authorizationMode: 'ask' });
+    expect(createSession).toHaveBeenCalledWith('alpha', {
+      title: '', context: { ...binding, ...(entry === 'home' ? { knowledge_mode: 'author' } : {}) },
+      ...(entry === 'home' ? { authorizationMode: 'ask', chapterId: 'ch1' } : { authorizationMode: 'auto' }),
+    });
+    expect(id).toBe('s1');
+  });
+
+  it('主动选择的其他智能体优先，且不把项目的选择用到其他作品', async () => {
+    const context = { custom_agent_id: 'other' };
+    vi.mocked(createSession).mockResolvedValueOnce({ kind: 'ok', session: session('s1', { context }) });
+    await useAgentStore.getState().createSession('alpha', '', null, context);
+    expect(createSession).toHaveBeenCalledWith('alpha', { title: '', authorizationMode: 'auto', context });
+    expect(simulation.fetchAgent).not.toHaveBeenCalled();
+    await useAgentStore.getState().loadSessions('beta');
+    vi.mocked(createSession).mockResolvedValueOnce({ kind: 'ok', session: session('s2', { project_id: 'beta' }) });
+    await useAgentStore.getState().createSession('beta', '');
+    expect(createSession).toHaveBeenLastCalledWith('beta', { title: '', authorizationMode: 'auto' });
+  });
+
+  it.each([{ agent_id: 'other' }, { project_id: 'beta' }, { enabled: false }, { name: '' }])(
+    '默认智能体无效时不降级到主执笔 %j', async mismatch => {
+      vi.mocked(simulation.fetchAgent).mockResolvedValue({ kind: 'ok', value: { ...editor, ...mismatch } });
+      expect(await useAgentStore.getState().createSession('alpha', '')).toBeNull();
+      expect(createSession).not.toHaveBeenCalled();
+      expect(useAgentStore.getState().detail).toMatch(/默认智能体.*设置/);
+      expect(getDefaultNewChatAgent('alpha')).toBe('editor');
+    },
+  );
+
+  it('读取默认智能体期间切换作品，拒绝再为旧作品创建会话', async () => {
+    await useAgentStore.getState().loadSessions('alpha');
+    vi.mocked(simulation.fetchAgent).mockImplementation(async () => {
+      await useAgentStore.getState().loadSessions('beta');
+      return { kind: 'ok', value: editor };
+    });
+    expect(await useAgentStore.getState().createSession('alpha', '')).toBeNull();
+    expect(createSession).not.toHaveBeenCalled();
+    expect(useAgentStore.getState().detail).toBe('');
+  });
+
+  it('核对默认智能体时另一页已收紧权限，不沿用发送时显示的完全访问', async () => {
+    const key = 'storyide.defaultAuthorizationMode.v2.alpha';
+    vi.mocked(createSession).mockResolvedValue({ kind: 'ok', session: session('s1', { context: binding }) });
+    window.localStorage.setItem(key, 'full');
+    vi.mocked(simulation.fetchAgent).mockImplementationOnce(async () => {
+      window.localStorage.setItem(key, 'ask');
+      return { kind: 'ok', value: editor };
+    });
+    const result = await useAgentStore.getState().createAndOpen('alpha', '', null, { authorizationMode: 'full' });
+    expect(createSession).not.toHaveBeenCalled();
+    expect(result).toBeNull();
+    expect(useAgentStore.getState().detail).toMatch(/设置已变化/);
+  });
+
+  it.each([{ project_id: 'beta', context: binding }, { context: {} }])('回执与所选作品或智能体不一致时不打开会话 %j', async response => {
+    vi.mocked(createSession).mockResolvedValueOnce({ kind: 'ok', session: session('wrong', response) });
+    expect(await useAgentStore.getState().createAndOpen('alpha', '')).toBeNull();
+    expect(useAgentStore.getState().detail).toMatch(/未确认/);
+    expect(useAgentStore.getState().sessions).toEqual([]);
+    expect(fetchTimeline).not.toHaveBeenCalled();
+  });
+
+  it('旧全局完全访问不能自动授权给其他作品，已选择的请求批准保留', async () => {
+    setDefaultNewChatAgent('alpha', null);
+    for (const value of ['full', 'ask']) {
+      window.localStorage.setItem('storyide.defaultAuthorizationMode.v1', value);
+      vi.mocked(createSession).mockResolvedValueOnce({ kind: 'ok', session: session('s1') });
+      await useAgentStore.getState().createSession('alpha', '');
+      expect(createSession).toHaveBeenLastCalledWith('alpha', { title: '', authorizationMode: 'ask' });
+    }
   });
 });
 
@@ -550,6 +670,74 @@ describe('session detail and stream state', () => {
 });
 
 describe('composer and turn actions', () => {
+  const bookSelection = { sections: ['themes'], character_ids: [], base_revision_id: null };
+  const selected = { projectId: 'alpha', writePolicy: 'candidate_only' as const, bookSelection };
+  const bookContext = { scene: 'chapter_generation' as const, sourceIds: [], excludedSourceIds: [],
+    contextPreparationId: 'prep', writePolicy: selected.writePolicy, bookSelection };
+
+  it('预览之后选定的设定发生变化或作者收紧权限，中止旧请求', async () => {
+    const store = useAgentStore.getState();
+    vi.mocked(sendMessage).mockResolvedValue({ kind: 'failed', detail: '不应提交' });
+    useAgentStore.setState({ projectId: 'alpha', sessions: [session('s1')], drafts: { s1: '只拟主题' } });
+    for (const target of [
+      { ...selected, bookSelection: { ...bookSelection, sections: ['notes'] } },
+      { ...selected, writePolicy: 'no_write' as const },
+    ]) {
+      useAgentStore.setState({ composerTargets: { s1: target } });
+      expect(await store.submit('alpha', 's1', null, bookContext)).toBe('context-stale');
+    }
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['queued', 'canceled', 'poll-canceled', 'unknown', 'new-choice'])('后台核对只处理原请求绑定的设定（%s）', async route => {
+    const store = useAgentStore.getState();
+    useAgentStore.setState({ projectId: 'alpha', sessions: [session('s1')], composerTargets: { s1: selected } });
+    store.beginOptimisticMessage('s1', '只拟主题');
+    const submission = { submission_id: 'sub', session_id: 's1', request_id: 'r', status: 'preparing',
+      turn_id: null, preparation_attempt: 1, error_code: '', error_message: '', created_at: 'now', updated_at: 'now' };
+    vi.mocked(sendMessage).mockResolvedValueOnce({ kind: 'preparing', created: true, session: session('s1'), submission });
+    expect(await store.submit('alpha', 's1', null, bookContext, undefined, {
+      submittedContent: '只拟主题', draftSnapshot: '只拟主题',
+    })).toBe('preparing');
+    const request = useAgentStore.getState().pending.s1;
+    expect(request.context.book_selection).toEqual(bookSelection);
+    const snapshot = { ...submission, request_id: request.requestId };
+    const newer = { ...bookSelection, sections: ['notes'] };
+    if (route === 'new-choice') {
+      useAgentStore.setState({ composerTargets: { s1: { ...selected, bookSelection: newer } }, drafts: { s1: '改备注' } });
+    }
+    if (route === 'unknown') {
+      vi.mocked(fetchMessageSubmission).mockResolvedValue({ kind: 'ok',
+        submission: { ...snapshot, status: 'outcome_unknown', turn: null } });
+      expect(await store.refreshPendingSubmission('alpha', 's1')).toBe('outcome-unknown');
+      expect(await store.submit('alpha', 's1')).toBe('outcome-unknown');
+      expect(useAgentStore.getState().pending.s1).toBe(request);
+      expect(useAgentStore.getState().drafts.s1).toBe('只拟主题');
+      expect(retryMessageSubmission).not.toHaveBeenCalled();
+      expect(sendMessage).toHaveBeenCalledOnce();
+      return;
+    }
+    if (route === 'poll-canceled') {
+      vi.mocked(fetchMessageSubmission).mockResolvedValueOnce({ kind: 'ok',
+        submission: { ...snapshot, status: 'canceled', turn: null } });
+      await store.refreshPendingSubmission('alpha', 's1');
+    } else if (route === 'canceled') {
+      vi.mocked(cancelMessageSubmission).mockResolvedValueOnce({ kind: 'ok',
+        submission: { ...snapshot, status: 'canceled', turn: null } });
+      expect(await store.cancelPendingSubmission('alpha', 's1')).toBe('ok');
+    } else {
+      vi.mocked(fetchMessageSubmission).mockResolvedValueOnce({ kind: 'ok',
+        submission: { ...snapshot, status: 'queued', turn_id: 't1', turn: { id: 't1', session_id: 's1', status: 'queued' } } });
+      expect(await store.refreshPendingSubmission('alpha', 's1')).toBe('accepted');
+    }
+    const state = useAgentStore.getState();
+    expect(state.pending.s1).toBeUndefined();
+    expect(state.optimisticMessages.s1).toBeUndefined();
+    expect(state.composerTargets.s1.bookSelection).toEqual(route === 'new-choice' ? newer : undefined);
+    expect(state.composerTargets.s1.writePolicy).toBe(route === 'new-choice' ? 'candidate_only' : route.endsWith('canceled') ? 'no_write' : undefined);
+    expect(state.drafts.s1).toBe(route === 'new-choice' ? '改备注' : route.endsWith('canceled') ? '只拟主题' : '');
+  });
+
   it.each(['direct', 'poll', 'retry'])('已生成的剧情草稿只定位原稿，不创建回合或保留重试（%s）', async route => {
     useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's1', sessions: [session('s1')] });
     const store = useAgentStore.getState();

@@ -116,14 +116,14 @@ export function StageCreateRoomForm({
   };
 
   return (
-    <div className="flex shrink-0 flex-col gap-3 rounded-card border border-line bg-page p-4">
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+    <div className="@container/form flex min-w-0 shrink-0 flex-col gap-3 rounded-card border border-line bg-page p-3 @sm/stage:p-4">
+      <div className="grid grid-cols-1 gap-2 @xl/form:grid-cols-2 @5xl/form:grid-cols-4">
         <input
           aria-label="推演标题"
           placeholder="场次标题（如：码头暗战）"
           value={newTitle}
           onChange={(e) => onTitleChange(e.target.value)}
-          className="h-8 rounded-control border border-line bg-surface px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="h-8 min-w-0 rounded-control border border-line bg-surface px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
         />
         <div className="flex items-center gap-1">
           <select
@@ -166,7 +166,7 @@ export function StageCreateRoomForm({
           aria-label="发言顺序"
           value={newTopology}
           onChange={(e) => onTopologyChange(e.target.value as SimulationTopologyKind)}
-          className="h-8 rounded-control border border-line bg-surface px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="h-8 min-w-0 rounded-control border border-line bg-surface px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           {(Object.keys(TOPOLOGY_LABELS) as SimulationTopologyKind[]).map((key) => (
             <option key={key} value={key}>
@@ -174,7 +174,8 @@ export function StageCreateRoomForm({
             </option>
           ))}
         </select>
-        <div className="flex items-center gap-2">
+        <label className="flex items-center gap-2 text-meta text-ink-2">
+          最大轮次
           <input
             aria-label="最大轮次"
             type="number"
@@ -184,18 +185,12 @@ export function StageCreateRoomForm({
             onChange={(e) => onMaxRoundsChange(Math.max(1, Math.min(16, Number(e.target.value) || 4)))}
             className="h-8 w-16 rounded-control border border-line bg-surface px-2 font-mono text-ui text-ink"
           />
-          <Button size="sm" variant="quiet" disabled={busy} onClick={onSaveAsPreset}>
-            保存为预设
-          </Button>
-          <Button size="sm" variant="accent" disabled={busy} onClick={onCreate}>
-            创建并入场
-          </Button>
-        </div>
+        </label>
         <select
           aria-label="关联章节"
           value={newChapterId}
           onChange={(e) => onChapterChange(e.target.value)}
-          className="h-8 rounded-control border border-line bg-surface px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent sm:col-span-2 lg:col-span-1"
+          className="h-8 min-w-0 rounded-control border border-line bg-surface px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent @xl/form:col-span-2 @5xl/form:col-span-1"
         >
           <option value="">不关联章节（自由推演）</option>
           {chapters.map((chapter) => (
@@ -209,7 +204,7 @@ export function StageCreateRoomForm({
           placeholder="本场核心目标与禁忌（如：双方都在试探对方底牌，禁止直接掀桌）"
           value={newGoal}
           onChange={(e) => onGoalChange(e.target.value)}
-          className="h-8 rounded-control border border-line bg-surface px-2 text-ui text-ink sm:col-span-2 lg:col-span-3"
+          className="h-8 min-w-0 rounded-control border border-line bg-surface px-2 text-ui text-ink @xl/form:col-span-2 @5xl/form:col-span-3"
         />
       </div>
 
@@ -251,7 +246,7 @@ export function StageCreateRoomForm({
             </Button>
           </div>
         </div>
-        <div className="grid max-h-48 gap-2 overflow-y-auto">
+        <div className="grid grid-cols-1 gap-2 @xl/form:max-h-60 @xl/form:overflow-y-auto">
           {draftCast.map((member, index) => {
             const selectedNotInList = member.entity_id
               && !characterEntities.some((ent) => ent.id === member.entity_id)
@@ -264,13 +259,13 @@ export function StageCreateRoomForm({
                   value={member.name}
                   placeholder="成员名称"
                   onChange={(e) => onUpdateCastRow(index, { name: e.target.value })}
-                  className="h-7 w-32 rounded-control border border-line bg-field px-2 text-meta text-ink"
+                  className="h-8 min-w-0 flex-[1_1_8rem] rounded-control border border-line bg-field px-2 text-meta text-ink"
                 />
                 <select
                   aria-label={`成员 ${index + 1} 角色`}
                   value={member.role_kind}
                   onChange={(e) => onUpdateCastRow(index, { role_kind: e.target.value as SimulationRoleKind })}
-                  className="h-7 rounded-control border border-line bg-field px-2 text-meta text-ink"
+                  className="h-8 max-w-full min-w-0 rounded-control border border-line bg-field px-2 text-meta text-ink"
                 >
                   {(Object.keys(ROLE_LABELS) as SimulationRoleKind[]).map((rk) => (
                     <option key={rk} value={rk}>{ROLE_LABELS[rk]}</option>
@@ -281,7 +276,7 @@ export function StageCreateRoomForm({
                     aria-label={`成员 ${index + 1} 人物`}
                     value={member.entity_id ?? ''}
                     onChange={(e) => onUpdateCastRow(index, { entity_id: e.target.value })}
-                    className="h-7 rounded-control border border-line bg-field px-2 text-meta text-ink"
+                    className="h-8 max-w-full min-w-0 rounded-control border border-line bg-field px-2 text-meta text-ink"
                   >
                     <option value="">未绑定角色设定</option>
                     {selectedNotInList ? (
@@ -297,7 +292,7 @@ export function StageCreateRoomForm({
                   value={member.persona_prompt ?? ''}
                   placeholder="职责/人设提示词（可选）"
                   onChange={(e) => onUpdateCastRow(index, { persona_prompt: e.target.value })}
-                  className="h-7 min-w-0 flex-1 rounded-control border border-line bg-field px-2 text-meta text-ink"
+                  className="h-8 min-w-0 flex-[1_1_11rem] rounded-control border border-line bg-field px-2 text-meta text-ink"
                 />
                 <input
                   aria-label={`成员 ${index + 1} 请求上限`}
@@ -321,6 +316,14 @@ export function StageCreateRoomForm({
             );
           })}
         </div>
+      </div>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button size="sm" variant="quiet" disabled={busy} onClick={onSaveAsPreset}>
+          保存为预设
+        </Button>
+        <Button size="sm" variant="accent" disabled={busy} onClick={onCreate}>
+          创建并入场
+        </Button>
       </div>
     </div>
   );

@@ -312,6 +312,23 @@ it.each([false, true])('已结算的独立推演只展示一次，保留其他�
   expect(screen.queryByText(/独立推演|想再听听|资料已核对/)).toBeNull();
 });
 
+it('同批子智能体排在首位时，作者仍能处理后面的审批，队列只计人工项', () => {
+  seed([]);
+  const projection = reduceTimeline({ turns: [{
+    id: 'mixed', status: 'waiting_user', prompt: '核对灯塔资料',
+    pending_interaction: { kind: 'child_wait', items: [
+      { kind: 'child_wait', tool_name: 'delegate_readonly_analysis', tool_call_id: 'read' },
+      { kind: 'approval', interaction_id: 'i1', tool_name: 'write_file', tool_call_id: 'write',
+        args: { path: 'a.md' }, preview: { summary: '写入 a.md', target: 'a.md' } },
+    ] },
+  }] });
+  useAgentStore.setState({ streams: { s1: { sessionId: 's1', status: 'live', detail: null, projection } } });
+  render(<Timeline projectId="alpha" sessionId="s1" />);
+  expect(screen.getByRole('button', { name: '批准' })).toBeTruthy();
+  expect(screen.queryByTestId('approval-queue-overview')).toBeNull();
+  expect(screen.getByTestId('interaction-detail').textContent).toContain('1 / 1');
+});
+
 it('restores a child task into the timeline without asking the author to approve its wait', () => {
   seed([]);
   const projection = reduceTimeline({
@@ -1367,6 +1384,23 @@ function seedApproval(item: Record<string, unknown>, waitingExtras: Record<strin
 }
 
 describe('审批详情（F04 / U11）', () => {
+  it('输入框上方的提问和审批共用轻量底色，确认操作保留独立标题和按钮', () => {
+    seedQuestion();
+    const question = render(<Timeline projectId="alpha" sessionId="s1" />);
+    expect(screen.getByTestId('interaction-detail').className).toContain('bg-inset/75');
+    expect(screen.getByRole('heading', { name: '请确认关系方向与城市设定' })).toBeTruthy();
+    question.unmount();
+
+    seedApproval({ interaction_id: 'write', tool_name: 'write_file', args: { path: '章节/旧城.md' } });
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    const approval = screen.getByTestId('interaction-detail');
+    expect(approval.className).toContain('bg-inset/75');
+    expect(within(approval).getByRole('heading', { name: /旧城.md/ })).toBeTruthy();
+    expect(within(approval).getByText('需要批准')).toBeTruthy();
+    expect(within(approval).getByRole('button', { name: '拒绝' })).toBeTruthy();
+    expect(within(approval).getByRole('button', { name: '批准' })).toBeTruthy();
+  });
+
   it('先展示作者摘要，将工具参数与绑定版本放在可展开的技术详情中', () => {
     seedApproval({ interaction_id: 'author-first', tool_name: 'write_material_change', args: { path: '人物/顾宁.md', expected_hash: 'bound-version', entity_id: 'entity-private-id' }, preview: { summary: '补齐顾宁的动机', target: '人物/顾宁.md', before: { summary: '旧简介' }, after: { summary: '新简介' }, changed_fields: ['summary'] } });
     render(<Timeline projectId="alpha" sessionId="s1" />);
@@ -2179,6 +2213,53 @@ describe('回复的安全排版与技术诊断收起（F04 第 3 片）', () => 
 });
 
 describe('结构化资料采用结果', () => {
+  it('部分采用直接列出三种结果，引导核对剩余提案，不能整轮重试', async () => {
+    const open = vi.fn();
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '采用这些提案' } },
+      { sequence: 2, type: 'tool_finished', turn_id: 't1', attempt_id: 'try1', payload: {
+        tool_name: 'apply_story_proposals', tool_call_id: 'apply', result: { business_result: {
+          schema_version: 1, kind: 'story_proposal_apply', state: 'partial', complete: false,
+          requested_count: 3, committed_count: 1, already_committed_count: 0, failed_count: 1, not_attempted_count: 1,
+          applied: [{ proposal_id: 'a', status: 'committed', commit_id: 'commit-a' }],
+          failed: [{ proposal_id: 'b' }], not_attempted_proposal_ids: ['c'],
+        } },
+      } },
+      { sequence: 3, type: 'run_failed', turn_id: 't1', attempt_id: 'try1', payload: {
+        code: 'agent_plan_phase_violation', message: '本轮操作仅部分完成。',
+      } },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" onOpenVersion={open} />);
+    const card = await screen.findByTestId('turn-outcome-card');
+    expect(card.textContent).toContain('部分采用');
+    expect(card.textContent).toContain('新写入 1 项');
+    expect(card.textContent).toContain('1 项失败');
+    expect(card.textContent).toContain('1 项未尝试');
+    expect(within(card).queryByRole('button', { name: '重试' })).toBeNull();
+    fireEvent.click(within(card).getByRole('button', { name: '核对剩余提案' }));
+    expect(open).toHaveBeenCalledWith('proposals', 'proposals', 'b');
+  });
+
+  it('数目矛盾的回执不宣布采用完成，仍提供核对入口', async () => {
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '采用这些提案' } },
+      { sequence: 2, type: 'tool_finished', turn_id: 't1', payload: {
+        tool_name: 'apply_story_proposals', tool_call_id: 'apply', result: { business_result: {
+          schema_version: 1, kind: 'story_proposal_apply', state: 'complete', complete: true,
+          requested_count: 3, committed_count: 1, already_committed_count: 0, failed_count: 1, not_attempted_count: 1,
+        } },
+      } },
+      { sequence: 3, type: 'run_failed', turn_id: 't1', payload: {
+        code: 'agent_plan_phase_violation', message: '本轮操作仅部分完成。',
+      } },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" onOpenVersion={vi.fn()} />);
+    const card = await screen.findByTestId('turn-outcome-card');
+    expect(card.textContent).toContain('采用结果暂无法确认');
+    expect(card.textContent).not.toContain('采用完成');
+    expect(within(card).queryByRole('button', { name: '重试' })).toBeNull();
+  });
+
   it('直接显示部分采用和已确认提交，不能把工具成功当成全部完成', async () => {
     seed([
       { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '采用这些提案' } },

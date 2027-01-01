@@ -9,6 +9,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from backend import main
+from path_links import directory_link
 
 
 def _setup_client(monkeypatch, tmp_path: Path) -> tuple[TestClient, Path]:
@@ -51,3 +52,18 @@ def test_archive_is_strictly_scoped_by_project_id(monkeypatch, tmp_path: Path) -
     assert "chapters/b1.md" in names_b
     assert "chapters/a1.md" not in names_b
     assert "global-only.md" not in names_b
+
+
+def test_archive_walk_and_selected_folder_ignore_directory_redirects(tmp_path: Path):
+    from backend.vault_paths import collect_folder_files, resolve_vault_folder
+
+    root = tmp_path / "book"
+    chapter = root / "稿件" / "卷一"
+    chapter.mkdir(parents=True)
+    (chapter / "正文.md").write_text("渡口", encoding="utf-8")
+    directory_link(root / "快捷方式", root / "稿件")
+    files, size = collect_folder_files(str(root), root)
+    assert [entry for _, entry in files] == ["稿件/卷一/正文.md"]
+    assert size == len("渡口".encode("utf-8"))
+    assert resolve_vault_folder(str(root), "快捷方式") is None
+    assert resolve_vault_folder(str(root), "快捷方式/卷一") is None

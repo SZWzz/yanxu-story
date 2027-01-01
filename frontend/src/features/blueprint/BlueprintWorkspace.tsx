@@ -16,6 +16,7 @@ import { BlueprintAgentActions, writingExcerpt } from './BlueprintAgentActions';
 import { BookOutlineView } from './BookOutlineView';
 import { BlueprintEditor } from './BlueprintEditor';
 import { ChapterStatus } from '../chapters/ChapterStatus';
+import { useChapterActions } from '../chapters/ChapterActions';
 import { ChapterStatusAction } from '../chapters/ChapterStatusAction';
 import { ChapterWorkflowWorkspace } from './ChapterWorkflowWorkspace';
 import { BranchSandboxPanel } from './BranchSandboxPanel';
@@ -63,6 +64,7 @@ function alignmentClass(alignment: BlueprintAlignment): string {
 export function BlueprintWorkspace({
   projectId,
   sessionId = null,
+  visible = true,
   groupChatActive = false,
   onOpenDocument,
   onOpenStory,
@@ -70,6 +72,7 @@ export function BlueprintWorkspace({
   docked = false,
 }: {
   projectId: string;
+  visible?: boolean;
   groupChatActive?: boolean;
   sessionId?: string | null;
   onOpenDocument: (path: string) => void;
@@ -84,7 +87,10 @@ export function BlueprintWorkspace({
   /** 停靠在右侧 Dock 时隐藏页面自己的标题，避免与 Dock 标签重复。 */
   docked?: boolean;
 }) {
-  const canDiscuss = !groupChatActive && Boolean(sessionId || onOpenStory);
+  const canDiscuss = visible && !groupChatActive && Boolean(sessionId || onOpenStory);
+  const actions = useChapterActions();
+  const openBookTask = canDiscuss && actions?.projectId === projectId && actions.sessionId === sessionId
+    ? actions.openBookTask : undefined;
   const composerDraft = useAgentStore(state => (sessionId ? state.drafts[sessionId] : state.homeDrafts[projectId]) ?? '');
   const authorSource = useAgentStore(state => workflowSourceFor(state, projectId, sessionId));
   const authorSourceKey = authorSource
@@ -177,6 +183,14 @@ export function BlueprintWorkspace({
   const [actors, setActors] = useState<Array<{ id: string; name: string }>>([]);
   const [prefillNotice, setPrefillNotice] = useState<string | null>(null);
   const [proposalCheckNonce, setProposalCheckNonce] = useState(0);
+  const wasVisible = useRef(visible);
+  useEffect(() => {
+    if (visible && !wasVisible.current && outlineOpen) {
+      void loadCurrent(projectId, 'book');
+      setProposalCheckNonce(value => value + 1);
+    }
+    wasVisible.current = visible;
+  }, [visible, projectId, outlineOpen, loadCurrent]);
   const [workflowSyncVersion, setWorkflowSyncVersion] = useState(0);
   const bumpWorkflowSync = useCallback(() => {
     setWorkflowSyncVersion((value) => value + 1);
@@ -221,16 +235,17 @@ export function BlueprintWorkspace({
   ]);
 
   useEffect(() => {
-    let active = true;
     setActors([]);
-    void fetchEntities(projectId, { kind: 'character', status: 'active', limit: 60 })
+    if (outlineOpen) return;
+    const controller = new AbortController();
+    void fetchEntities(projectId, { kind: 'character', status: 'active', limit: 60 }, controller.signal)
       .then((res) => {
-        if (!active || res.kind !== 'ok') return;
+        if (controller.signal.aborted || res.kind !== 'ok') return;
         setActors(res.entities.map((row) => ({ id: row.id, name: row.name })));
       })
       .catch(() => {});
-    return () => { active = false; };
-  }, [projectId]);
+    return () => controller.abort();
+  }, [projectId, outlineOpen, handoffVersion]);
 
   // 每次进入蓝图面都重读章节目录：Agent 可在任务面新建章节，而蓝图 store 会跨工作面
   // 保留；只在整页刷新时清空缓存会让新章节暂时消失。**同一项目内**再进入时仍保留作者
@@ -271,6 +286,7 @@ export function BlueprintWorkspace({
   }, [current, projectId, scopeKey]);
 
   const openPlan = (next: string) => {
+    setStageRequest(null);
     setDirectoryOpen(false);
     setActiveTab('plan');
     setAddingChapter(false);
@@ -314,7 +330,9 @@ export function BlueprintWorkspace({
     const before = (sessionId ? agent.drafts[sessionId] : agent.homeDrafts[projectId]) ?? '';
     // Everything following the excerpt marker is source material. Appending
     // another instruction there would silently turn the new request into prose.
-    const preserveDraft = checkMaterial && /(?:^|\n)以下是我选的素材，保留原意。\r?\n「/.test(before);
+    const target = agent.composerTargets[sessionId ?? 'home:' + projectId];
+    const preserveDraft = (target?.projectId === projectId && !!(target.bookSelection || target.voiceTarget))
+      || (checkMaterial && /(?:^|\n)以下是我选的素材，保留原意。\r?\n「/.test(before));
     const includesDraft = before.trim() && text.startsWith(before.trimEnd() + '\n\n');
     const next = preserveDraft
       ? includesDraft ? text.slice(before.trimEnd().length).trimStart() : text
@@ -558,6 +576,9 @@ export function BlueprintWorkspace({
             <>
               <BlueprintEditor
                 projectId={projectId}
+                visible={visible}
+                onOpenBookTask={!ideas && !confirming ? openBookTask : undefined}
+                bookSession={sessionId}
                 onOpenHistory={onOpenVersion ? () => onOpenVersion('blueprint') : undefined}
                 proposalRefreshToken={turnMarker + ':' + proposalCheckNonce}
                 outline={outlineOpen ? (book, onChange, disabled) => (

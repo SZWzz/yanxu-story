@@ -1,4 +1,4 @@
-import type { TaskTarget } from '../features/agent/chapterTask';
+import type { BookSelection, TaskTarget } from '../features/agent/chapterTask';
 import type { AgentSkillArchiveAttachment, AgentSkillReference, AgentWorkflow } from '../services/agent';
 import type { CreativeTeam } from './creativeTeam';
 import type { PlotAttachment, PlotRef } from './plotNavigation';
@@ -29,6 +29,8 @@ export interface AgentContextSelection {
   authorWorkflowSource?: Record<string, unknown> | null;
   plotRef?: PlotRef;
   writePolicy?: ReturnType<typeof messageWritePolicy>;
+  bookSelection?: BookSelection;
+  voiceTarget?: string;
   scene: 'chapter_generation' | 'continuity_review';
   knowledgeMode?: 'author' | 'character' | 'inherit';
   workScope?: 'project' | 'chapter' | 'selection';
@@ -62,7 +64,7 @@ export interface PendingSubmission {
   reasoningEffort?: string;
   skills?: AgentSkillReference[];
   skillArchives?: AgentSkillArchiveAttachment[];
-  context: Record<string, unknown> & { plot_ref?: PlotRef };
+  context: Record<string, unknown> & { plot_ref?: PlotRef; book_selection?: BookSelection; voice_target?: string };
 }
 
 export interface OptimisticAgentMessage {

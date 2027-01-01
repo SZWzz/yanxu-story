@@ -303,15 +303,18 @@ def run_case(case_id: str, tmp_path: Path) -> dict[str, Any]:
     session = service.create_session("alpha", authorization_mode="ask")
 
     async def run() -> dict[str, Any]:
-        submitted = await service.submit_message(
-            "alpha", session["id"], request_id=f"story-eval-{case.case_id}", content=case.instructions
-        )
-        turn_id = submitted.turn["id"]
-        turn = await _settle(service, session["id"], turn_id, {"succeeded", "failed", "cancelled", "waiting_user"})
-        if turn["status"] == "waiting_user":
-            await service.resolve_interaction("alpha", session["id"], turn_id, approved=True)
-            turn = await _settle(service, session["id"], turn_id, {"succeeded", "failed", "cancelled"})
-        return turn
+        try:
+            submitted = await service.submit_message(
+                "alpha", session["id"], request_id=f"story-eval-{case.case_id}", content=case.instructions
+            )
+            turn_id = submitted.turn["id"]
+            turn = await _settle(service, session["id"], turn_id, {"succeeded", "failed", "cancelled", "waiting_user"})
+            if turn["status"] == "waiting_user":
+                await service.resolve_interaction("alpha", session["id"], turn_id, approved=True)
+                turn = await _settle(service, session["id"], turn_id, {"succeeded", "failed", "cancelled"})
+            return turn
+        finally:
+            await service.shutdown()
 
     turn = asyncio.run(run())
 

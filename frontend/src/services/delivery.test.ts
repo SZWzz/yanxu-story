@@ -131,6 +131,22 @@ describe('delivery client', () => {
     ]);
   });
 
+  it('拒绝错作品的历史、预检和生成回执', async () => {
+    const other = { ...ROW, project_id: 'beta' };
+    respond(200, { deliveries: [other] });
+    expect((await listDeliveries('alpha')).kind).toBe('failed');
+    respond(200, { ...READY, project_id: 'beta' });
+    expect((await previewDelivery('alpha')).kind).toBe('failed');
+    respond(200, other);
+    expect((await createDelivery('alpha')).kind).toBe('failed');
+  });
+
+  it('服务端中断不能显示为已明确拒绝生成或成功读取空历史', async () => {
+    respond(503, { deliveries: [] });
+    expect((await listDeliveries('alpha')).kind).toBe('failed');
+    expect((await createDelivery('alpha')).kind).toBe('failed');
+  });
+
   it('keeps an unreadable preflight from looking like "ready with zero chapters"', async () => {
     respond(200, { status: 'ready' });
     await expect(previewDelivery('alpha')).resolves.toMatchObject({

@@ -203,11 +203,14 @@ def test_a_second_account_cannot_open_a_claimed_vault(tmp_path, nas):
         assert _sign_in(client, "alice@example.com").status_code == 303
         tokens_after_alice = store.read_bytes()
         sessions_after_alice = _session_count(tmp_path / "vault")
+        owner_session = dict(client.cookies)
 
         client.cookies.clear()
         refused = _sign_in(client, "bob@example.com")
         # 被拒绝之后也不能把 alice 的会话顶掉
-        still_owner = client.get("/api/config", cookies={}).status_code
+        assert client.get("/api/config").status_code == 401
+        client.cookies.update(owner_session)
+        still_owner = client.get("/api/config").status_code
 
     vault = tmp_path / "vault"
     assert refused.status_code == 303
@@ -220,7 +223,7 @@ def test_a_second_account_cannot_open_a_claimed_vault(tmp_path, nas):
         "refused",
         "vault_owner_mismatch:current=usr_bob,owner=usr_alice",
     ) in _audit(vault)
-    assert still_owner in {200, 401}
+    assert still_owner == 200
 
 
 def test_the_owner_can_sign_in_again_after_a_restart(tmp_path, nas):

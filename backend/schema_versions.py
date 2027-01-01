@@ -5,7 +5,8 @@
 # 13: project-scoped notification inbox (read/dismiss state).
 # 14: chapter plot graphs, revisions, author decisions and dispatch requests.
 # 15: revision-bound chapter plot audits and their delivery status.
-STORY_SCHEMA_VERSION = 15
+# 16: adopted voices move from immutable book revisions to character profiles.
+STORY_SCHEMA_VERSION = 16
 #: 33：项目级 MCP grant 表（`agent_v2_mcp_bindings`，YMC01）。纯增量表，不改既有列。
 AGENT_MCP_BINDING_SCHEMA_VERSION = 33
 #: 34：会话级智能体团队协作状态（`team_collaboration_enabled`/`team_collaboration_source`）

@@ -117,8 +117,19 @@ describe('composer metrics', () => {
     const metrics = screen.getByTestId('composer-metrics');
     expect(metrics.textContent).toContain('126');
     expect(metrics.textContent).toContain('tok/s');
-    expect(metrics.textContent).toContain('输入复用');
+    expect(metrics.textContent).toContain('缓存命中');
     expect(metrics.textContent).toContain('96%');
+  });
+
+  it('流式回复期间保留上次缓存命中率并说明更新时间', () => {
+    const history = projectionWith(usage);
+    const live = runningProjection('下一章', new Date(Date.now() - 1000).toISOString());
+    render(<ComposerMetrics projection={{
+      ...history, order: ['t1', 't2'],
+      turns: { ...history.turns, t2: { ...live.turns.t1, turnId: 't2' } },
+    }} />);
+    const metric = screen.getByTitle('缓存命中率在本次请求结束后更新');
+    expect(metric.textContent).toBe('缓存命中96%');
   });
 
   it('renders only the metric that is known', () => {
@@ -130,7 +141,7 @@ describe('composer metrics', () => {
     const metrics = screen.getByTestId('composer-metrics');
     expect(metrics.textContent).toContain('630');
     expect(metrics.textContent).toContain('tok/s');
-    expect(metrics.textContent).not.toContain('输入复用');
+    expect(metrics.textContent).not.toContain('缓存命中');
   });
 
   it('estimates live speed from streamed text and elapsed time', () => {

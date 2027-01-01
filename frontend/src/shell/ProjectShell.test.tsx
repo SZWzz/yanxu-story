@@ -344,6 +344,8 @@ describe('ProjectShell', () => {
     renderShell({ config: { ...config, codeStale: true, codeStaleDetail: '后端源码在进程启动之后改过。' } });
     const notice = await screen.findByTestId('code-stale-notice');
     expect(notice.textContent).toBe('有更新尚未生效。请先保存文稿，再重启写作服务。');
+    const tabs = screen.getByRole('tablist', { name: '已打开的对话标签' });
+    expect(tabs.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   function clickDocumentsBeforeReadiness() {
@@ -437,6 +439,19 @@ describe('ProjectShell', () => {
     await screen.findByRole('heading', { name: '可以从这里开始' });
     expect(screen.queryByRole('dialog', { name: '初始化砚叙' })).toBeNull();
   });
+  it('首页保留五个并列入口，从侧栏打开文稿手写不启动模型', async () => {
+    renderShell();
+    const starters = within(await screen.findByRole('region', { name: '创作起步提示' }));
+    expect(starters.queryByRole('button', { name: '更多任务' })).toBeNull();
+    for (const name of [/从这个点子开始/, /按蓝图写章节/, /审校并修订章节/, /核对全书资料/, /发起多角色推演/]) {
+      expect(starters.getByRole('button', { name })).toBeTruthy();
+    }
+    fireEvent.click(within(screen.getByTestId('app-nav-rail')).getByRole('button', { name: '文稿' }));
+    expect(await screen.findByRole('region', { name: '文稿工作区' })).toBeTruthy();
+    expect(createSession).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
   it('首页起步卡片点一下会建对话并交给工作面，而不是把提示词留在输入区', async () => {
     const onSelectTask = vi.fn();
     renderShell({ onSelectTask });
@@ -2102,6 +2117,15 @@ describe('ProjectShell · 地标与跳过导航', () => {
  * 多标签的作者分不清哪个窗口是哪一章 —— 标题一直是应用名。
  */
 describe('ProjectShell · 标签页标题', () => {
+  it('从交付打开版本、设置与文稿时不再沿用背后的标题', async () => {
+    renderShell({ projectName: '夜航船' });
+    const rail = within(screen.getByTestId('app-nav-rail'));
+    for (const name of ['交付', '版本管理', '设置', '文稿']) {
+      fireEvent.click(rail.getByRole('button', { name }));
+      await waitFor(() => expect(document.title).toBe(`${name} · 夜航船 · StoryIDE`));
+    }
+  });
+
   it('选中任务后标题是「任务 · 作品 · 应用名」', () => {
     renderShell({
       projectName: '夜航船',

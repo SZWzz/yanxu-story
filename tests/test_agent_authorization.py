@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -359,9 +361,18 @@ def test_session_authorization_mode_is_project_scoped_and_persisted(tmp_path):
 
 
 def _approved_mutation_registry(calls: list[str]) -> AgentToolRegistry:
+    def fingerprint(values: list[str]) -> str:
+        return hashlib.sha256(json.dumps(values).encode("utf-8")).hexdigest()
+
+    def preview(_context: AgentToolContext, args: _MutationArgs):
+        return {
+            "operation": "mutate_story", "target": "fixture.calls",
+            "before_hash": fingerprint(calls), "after_hash": fingerprint([*calls, args.value]),
+        }
+
     async def mutate(_context: AgentToolContext, args: _MutationArgs):
         calls.append(args.value)
-        return {"applied": True, "value": args.value}
+        return {"applied": True, "value": calls[-1], "after_hash": fingerprint(calls)}
 
     return AgentToolRegistry(
         [
@@ -372,6 +383,8 @@ def _approved_mutation_registry(calls: list[str]) -> AgentToolRegistry:
                 category="story.propose",
                 access="mutate",
                 requires_approval=True,
+                side_effects=("canon_write",),
+                preview=preview,
                 handler=mutate,
             )
         ]
@@ -465,6 +478,9 @@ def test_auto_mode_does_not_create_a_waiting_review_interaction(tmp_path):
     assert current["status"] == "succeeded", current
     assert current["pending_interaction"] is None
     assert calls == ["approved"]
+    operation, = service._store("alpha").list_operations(current["id"])
+    assert operation["status"] == "applied"
+    assert operation["result"]["after_hash"] == operation["preview"]["after_hash"]
 
 
 def test_full_mode_does_not_create_a_waiting_review_interaction(tmp_path):
@@ -488,6 +504,9 @@ def test_full_mode_does_not_create_a_waiting_review_interaction(tmp_path):
     assert current["status"] == "succeeded", current
     assert current["pending_interaction"] is None
     assert calls == ["approved"]
+    operation, = service._store("alpha").list_operations(current["id"])
+    assert operation["status"] == "applied"
+    assert operation["result"]["after_hash"] == operation["preview"]["after_hash"]
 
 
 def test_authorization_mode_api_is_session_scoped(monkeypatch, tmp_path):

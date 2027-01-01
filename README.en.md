@@ -32,9 +32,13 @@ With **Yanxu Story**, you can find the passage, check what each character knows 
 
 **Write, organize your story notes and export a finished book offline.** No account is required. Your chapters live on your computer as ordinary Markdown files. If you want a second opinion, connect an AI assistant to find earlier scenes, draft alternatives or flag continuity issues.
 
-[Download stable 0.6.3](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3) · [Try the 0.6.4a4 pre-release](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.4a4) · [Start a book](docs/guide/README.en.md) · [Import a manuscript](docs/guide/manuscripts.md)
+[Download 0.6.4 (stable)](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.4) · [Back up before upgrading](docs/guide/backup-upgrade.md) · [Start a book](docs/guide/README.en.md) · [Import a manuscript](docs/guide/manuscripts.md)
 
-**New in 0.6.4a4** · Take a line from a conversation into your [outline](docs/guide/blueprints.md), then try a few paths through the chapter on the [plot map](docs/guide/chapter-plot.md). Confirming a route requests a draft. You can compare it with your original in the right pane before deciding whether to apply it. [Walk through a chapter →](docs/guide/chapter-workflow.md)
+**Highlights in 0.6.4** · [Walk through a chapter →](docs/guide/chapter-workflow.md)
+
+- **Turn an idea into a draft.** Take a line from a conversation into your [outline](docs/guide/blueprints.md), then try a few paths on the [plot map](docs/guide/chapter-plot.md). Pick a route and request a draft. Compare it with the original in the right pane and decide which changes to apply.
+- **Check what readers can guess.** Run a blind review of the last one to five chapters to find confusing passages. The review draws on the prose alone. In chat, you can also ask the [reader experience specialist](docs/guide/agent.md) for impressions up to the current chapter.
+- **Try another ending.** [Restore a project backup as a new copy](docs/guide/backup-upgrade.md) to experiment while keeping your original project and its exported files intact.
 
 ## Feature preview
 
@@ -68,7 +72,7 @@ With **Yanxu Story**, you can find the passage, check what each character knows 
 | **Remember who knows what** | Keep track of events, character knowledge and the original passages. Follow a clue through your timeline and relationship map. | [Story materials](docs/guide/story-materials.md) |
 | **Plan a novel** | Compare outlines, explore alternate branches and check how the end of one chapter leads into the next. | [Blueprints](docs/guide/blueprints.md) |
 | **Map a chapter before drafting** | Move or lock scenes, compare routes and ask for alternatives. Confirm a route to request a draft, then review it before applying. | [Plot map](docs/guide/chapter-plot.md) |
-| **Get a second opinion** | Pick your reviewers or let the lead writer invite them as needed. Ask one to check continuity and another to check character voices, then follow up individually. | [Collaboration](docs/guide/agent.md#本轮协作) · [Permissions](docs/guide/agent.md) |
+| **Get a second opinion** | Pick reviewers or let the lead writer invite them. Ask one to check continuity and another to check character voices. Open each task in chat to see the reply and sources or ask a follow-up. | [Collaboration](docs/guide/agent.md#本轮协作) · [Permissions](docs/guide/agent.md) |
 | **Find a scene without remembering the exact words** | Search by keyword, meaning or relationship. Search runs locally by default. | [Search and local models](docs/guide/retrieval.md) |
 | **Reuse an editing checklist** | Save your instructions as a writing skill, or add genre reference packs and tools. | [Plugins and skills](docs/guide/plugins.md) |
 | **Send a sample to an editor** | Select chapters or export the whole book in Markdown, HTML, TXT, EPUB or DOCX. Revisit earlier exports at any time. | [Export](docs/guide/delivery.md) |
@@ -77,7 +81,7 @@ With **Yanxu Story**, you can find the passage, check what each character knows 
 
 ## The author stays in control
 
-Open **Permissions** next to the message box to choose how the assistant can work.
+Open **Permissions** next to the message box to choose how the assistant can work. Each book can have its own default assistant and permissions.
 
 - **Request approval** asks you to review changes before saving them.
 - **Approve for me** is the default. The assistant can directly save routine updates you request to story notes. It still asks before changing prose, deleting material or running commands.
@@ -87,8 +91,10 @@ For one message, choose **Read only** for feedback or **Suggestions only** to sa
 
 ## Quick start
 
-1. Download the desktop app from [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases). Choose the stable release for everyday writing. Before trying a pre-release, [back up your workspace](docs/guide/backup-upgrade.md) and read the [changelog](CHANGELOG.md). Pick the `.dmg` for your Mac chip, `Setup.exe` for Windows x64 or the portable ZIP for Linux x64.
-2. Compare your download with the published SHA-256 checksum. Some builds lack a verified developer signature or notarization. If you see a warning, confirm the source and file before proceeding.
+**Before upgrading**, close the app and [back up the entire workspace](docs/guide/backup-upgrade.md). This release upgrades the story database. Keep the backup in case you need to return to your previous version. [Read the changelog](CHANGELOG.md)
+
+1. Open the [0.6.4 downloads](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.4). Choose `Yanxu-Story-0.6.4-win32-x64-Setup.exe` for Windows x64, the `.dmg` for Apple silicon (arm64) or Intel (x64) on Mac, or the portable ZIP for Linux x64.
+2. Check the filename and SHA-256 against the `artifact-manifest-*.json` for your platform on the release page. Windows and Linux builds are unsigned. Mac builds have an ad hoc signature and no Apple notarization. If your system displays a warning, verify the source and read the [desktop guide](docs/guide/desktop.md) first.
 3. Choose a folder for your work. To resume an existing project, open the original workspace folder. For a new book, create a project and click **＋** above the manuscript list to start writing or import a file.
 4. After your first save, open **Settings → Project and workspace**, back up the project and download the ZIP to a separate location.
 5. For AI assistance, open **Settings → Model services**. Add a cloud service or start Ollama, LM Studio or another local service. Choose the local OpenAI-compatible preset for a local model, then test the connection.
@@ -117,7 +123,7 @@ With Docker Compose, run `docker compose up --build` from the repository instead
 
 ## Data and privacy
 
-- Read your Markdown chapters in any text editor. To keep story notes, plans and conversations, make a project backup or close the app and copy the entire workspace folder.
+- Read your Markdown chapters in any text editor. Restoring a project ZIP creates a new project with your manuscripts, story notes and exported files. It leaves out past conversations and approvals. To keep chats and group conversations, close the app and copy the entire workspace, including the hidden `.storyide` folder.
 - No account or telemetry is required for local use. The desktop app can check for updates online. Cloud models, remote search, web search, external tools and networked plugins may receive the content you share with them. Review attachments and permissions first.
 - Model keys and login credentials stay in your computer’s user settings and are excluded from backups and exports. Protect project backups because they can contain unpublished writing and private notes.
 - Access is limited to your own computer by default. Set up authentication, allowed addresses and HTTPS before enabling network access. See [network troubleshooting](docs/guide/troubleshooting.md#其他设备无法登录).
@@ -126,7 +132,7 @@ With Docker Compose, run `docker compose up --build` from the repository instead
 
 **Save a writing method.** Open **Settings → Skill library** to create instructions or install a ZIP containing `SKILL.md`. Read the preview before confirming. Built-in skills are read-only. You can edit and uninstall your own skills. A skill cannot grant the assistant additional permissions.
 
-**Add tools or pages.** Install a signed `.yxplugin` file under **Settings → Plugins**. Check the publisher, fingerprint and requested permissions. Windows currently supports content-only plugins that require no executable code or permissions. See the [plugin guide](docs/guide/plugins.md) and [plugin directory](https://github.com/SZWzz/yanxu-story-plugins).
+**Add tools or pages.** Install a signed `.yxplugin` file under **Settings → Plugins**. Check the publisher, public key fingerprint and requested permissions before each installation or update. On Windows, Python plugins run in AppContainer. You cannot install a standalone `.py` script. Content-only plugins remain available if the system cannot start an isolated process. See the [plugin guide](docs/guide/plugins.md) and [plugin directory](https://github.com/SZWzz/yanxu-story-plugins).
 
 <details>
 <summary>What can a plugin do with each permission?</summary>

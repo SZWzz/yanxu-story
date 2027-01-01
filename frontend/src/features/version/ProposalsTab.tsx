@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Book, GitCommit } from 'iconoir-react';
 
+import { VOICE_FIELDS } from '../story/character-profile/characterProfileFields';
 import { useChapterActions } from '../chapters/ChapterActions';
 import { Button } from '../../components/ui/Button';
 import {
@@ -517,6 +518,8 @@ export function ProposalsTab({
                 <BlueprintProposalDiff
                   before={detail.current.content}
                   after={detail.draft.content}
+                  projectId={projectId}
+                  unavailableVoices={detail.draft.source?.book_settings?.unavailable_voice_count}
                   labels={labels}
                 />
               </div>
@@ -565,6 +568,8 @@ export function ProposalsTab({
         ) : selectedCanon ? (
           <CanonProposalDetail
             proposal={selectedCanon}
+            onOpenVoice={navigation?.projectId === projectId
+              ? entityId => navigation.open({ kind: 'story-entity', entityId }) : undefined}
             labels={labels}
             sessions={sessions}
             onSelectTask={onSelectTask}
@@ -585,11 +590,13 @@ export function ProposalsTab({
 
 function CanonProposalDetail({
   proposal,
+  onOpenVoice,
   labels,
   sessions,
   onSelectTask,
 }: {
   proposal: CanonProposal;
+  onOpenVoice?: (id: string) => void;
   labels: { entityNames: Map<string, string>; chapterTitles: Map<string, string> };
   sessions: readonly { id: string; title?: string }[];
   onSelectTask?: (sessionId: string) => void;
@@ -602,6 +609,10 @@ function CanonProposalDetail({
   const targetName = canonProposalTargetName(proposal, labels);
   const entries = canonPreviewEntries(proposal);
   const risks = proposal.risks ?? [];
+  const profile = proposal.after?.profile;
+  const voiceId = proposal.kind === 'material_update' && typeof proposal.payload?.entity_id === 'string' &&
+    profile && typeof profile === 'object' && VOICE_FIELDS.some(field => ('builtin:' + field.id) in profile)
+    ? proposal.payload.entity_id : null;
 
   return (
     <div data-testid="version-canon-proposal-detail" className="flex flex-col gap-4">
@@ -651,13 +662,15 @@ function CanonProposalDetail({
         </section>
       ) : null}
       <div className="flex flex-wrap items-center gap-3 pt-2">
-        {ownerSessionId && ownerSession && onSelectTask ? (
+        {voiceId && onOpenVoice ? (
+          <Button size="sm" variant="primary" onClick={() => onOpenVoice(voiceId)}>在人物资料中审阅</Button>
+        ) : ownerSessionId && ownerSession && onSelectTask ? (
           <Button size="sm" variant="primary" onClick={() => onSelectTask(ownerSessionId)}>
             前往对应对话确认 →
           </Button>
         ) : null}
         <span className="text-meta text-ink-3">
-          请核对修改内容，再回到原对话决定是否采用。
+          {voiceId ? '在对应人物资料中逐项核对助手建议，选择要采用的内容。' : '请核对修改内容，再回到原对话决定是否采用。'}
         </span>
       </div>
     </div>

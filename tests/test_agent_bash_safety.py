@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+from pathlib import Path
 
 import pytest
 
@@ -63,9 +65,31 @@ def test_bash_environment_does_not_inherit_untrusted_path(monkeypatch, tmp_path)
 
     environment = _safe_process_environment(tmp_path)
 
-    assert str(evil) not in environment["PATH"].split(":")
+    assert str(evil) not in environment["PATH"].split(os.pathsep)
     assert environment["HOME"] == str(tmp_path)
     assert environment["GIT_TERMINAL_PROMPT"] == "0"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows system installation paths")
+def test_windows_command_paths_use_the_machine_installation(monkeypatch, tmp_path):
+    from backend.agent_tool_commands import _resolve_safe_executable
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\GitForWindows") as key:
+            installed = Path(winreg.QueryValueEx(key, "InstallPath")[0])
+    except OSError:
+        pytest.skip("No machine installation of Git for Windows")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("PATHEXT", ".CMD")
+    monkeypatch.setenv("PROGRAMFILES", str(tmp_path))
+    environment = _safe_process_environment(tmp_path)
+    assert str(tmp_path) not in environment["PATH"].split(os.pathsep)
+    assert Path(environment["SystemRoot"]).is_absolute()
+    for name in ("git", "cat", "printf"):
+        executable = Path(_resolve_safe_executable(name, tmp_path))
+        assert executable.is_relative_to(installed)
+        assert executable.name == name + ".exe"
 
 
 def test_run_bash_executes_the_parsed_argv_without_bash(tmp_path):

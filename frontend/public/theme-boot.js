@@ -46,4 +46,11 @@
   // `color-scheme` 让浏览器原生控件（滚动条、表单、默认背景）也跟上，
   // 否则深色页面上会出现一条浅色滚动条。
   root.style.colorScheme = dark ? 'dark' : 'light';
+
+  // 首个模块或它的依赖下载失败时，React 错误边界尚未挂载。
+  // 提示独立于 React 根节点，慢加载恢复后根节点会接管显示。
+  window.setTimeout(() => {
+    const recovery = document.getElementById('startup-recovery');
+    if (recovery && document.getElementById('root')?.childElementCount === 0) recovery.hidden = false;
+  }, 4000);
 })();

@@ -105,6 +105,26 @@ def test_upgrade_writes_recoverable_backup_and_migrated_copy_without_touching_so
     assert [item["name"] for item in restored.list_entities(kind="character")] == ["示例人物"]
 
 
+def test_upgrade_refuses_a_redirected_storyide_directory(tmp_path: Path):
+    from backend.upgrade import UpgradeError, upgrade_vault
+    from path_links import directory_link
+
+    outside = tmp_path / "另一个工作区"
+    StoryStateStore(outside, project_id="alpha")
+    database = outside / ".storyide" / "story.sqlite3"
+    before = _sha256(database)
+    source = tmp_path / "来源"
+    source.mkdir()
+    directory_link(source / ".storyide", database.parent)
+    target = tmp_path / "升级"
+    backup = tmp_path / "升级前.sqlite3"
+    with pytest.raises(UpgradeError, match="link|junction"):
+        upgrade_vault(source, target, backup, project_id="alpha")
+    assert _sha256(database) == before
+    assert not target.exists()
+    assert not backup.exists()
+
+
 def test_an_upgraded_copy_reads_its_own_delivery_files(tmp_path: Path):
     """升级副本必须读自己的交付文件，不是源 vault 的（P0-2 连带缺口）。
 

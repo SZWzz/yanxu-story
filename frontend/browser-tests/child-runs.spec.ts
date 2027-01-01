@@ -228,6 +228,9 @@ test('每个孩子可以单独取消，另一个照常跑完，父任务收尾',
     // 第二个孩子正在跑，从它的右栏对话单独取消。
     const running = children.filter({ hasText: /运行中|排队中/ });
     await expect(running).toBeVisible({ timeout: 120_000 });
+    const task = page.getByTestId('sidebar-task-select').filter({ hasText: `${TITLE} 取消` });
+    await expect(task).toContainText('正在执行');
+    await expect(task).not.toContainText('等你的确认');
     await running.click();
     const inspector = childInspector(page);
     await expect(inspector.getByText('核对第二条资料', { exact: true })).toBeVisible();

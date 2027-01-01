@@ -199,6 +199,7 @@ export function DockedSectionPanel({
   } else if (section === 'blueprint') {
     body = (
       <BlueprintWorkspace
+        visible={visible}
         groupChatActive={groupChatActive}
         projectId={projectId}
         sessionId={sessionId}

@@ -169,7 +169,7 @@ def test_declarative_install_does_not_require_plugin_environment_but_python_does
                 raise AssertionError("declarative install must not create python venv")
         return ()
 
-    monkeypatch.setattr(discovery_router, "ensure_plugin_environment", ensure_env)
+    monkeypatch.setattr("backend.plugin_installation.ensure_plugin_environment", ensure_env)
     from fastapi.testclient import TestClient
 
     blob = _signed_zip(_declarative_manifest(), _declarative_files())
@@ -281,6 +281,7 @@ def test_python_runtime_package_still_refuses_to_start_when_sandbox_unavailable(
     from backend.plugin_sandbox.runtime import PluginProcess, PluginProcessError
 
     monkeypatch.setattr(confinement.sys, "platform", "win32")
+    monkeypatch.setattr(confinement, "_windows_issue", lambda: "Windows AppContainer 拒绝创建")
     monkeypatch.setattr(confinement.sys, "frozen", False, raising=False)
     # A python runtime package installed on disk; manager tries to start a real PluginProcess.
     plugins = tmp_path / "plugins"
@@ -364,12 +365,15 @@ def test_plugin_market_install_skips_venv_for_declarative_plugin(monkeypatch, tm
     )
     monkeypatch.setattr(plugin_market, "_request", lambda _runtime, _path: blob)
     monkeypatch.setattr(
-        plugin_market,
-        "ensure_plugin_environment",
+        "backend.plugin_installation.ensure_plugin_environment",
         lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not create venv for declarative plugin")),
     )
 
-    installed = plugin_market.install(None, "declarative_pack", trust=True)
+    monkeypatch.setattr("backend.plugin_sandbox.confinement.sandbox_availability",
+                        lambda: {"sandbox_available": False})
+    installed = plugin_market.install(
+        None, "declarative_pack", trust=True, fingerprint=verify_package(blob).fingerprint, archive_sha256=digest,
+    )
     assert installed["id"] == "declarative_pack"
     assert manager.get("declarative_pack") is not None
     assert manager.get("declarative_pack").enabled is True

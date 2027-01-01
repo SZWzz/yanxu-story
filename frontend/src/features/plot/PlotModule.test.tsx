@@ -93,6 +93,19 @@ it('offers an empty project a direct path to documents', async () => {
   expect(screen.queryByText('暂无章节')).toBeNull();
 });
 
+it('空白剧情图沿用建章对话框，取消后不创建也不跳转', async () => {
+  vi.mocked(fetchChapters).mockResolvedValueOnce({ kind: 'ok', chapters: [] });
+  const actions = { projectId: 'empty', sessionId: null, task: vi.fn(), workflow: vi.fn(), open: vi.fn(), document: vi.fn() };
+  render(<ChapterActions.Provider value={actions}><PlotModule projectId="empty" sessionId={null} /></ChapterActions.Provider>);
+  expect(await screen.findByRole('region', { name: '剧情图起步提示' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '新建章节' }));
+  expect(screen.getByRole('dialog', { name: '新建章节' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(actions.document).not.toHaveBeenCalled();
+  expect(actions.task).not.toHaveBeenCalled();
+});
+
 it('从文稿打开图而尚无任务时也能按章请助手编排', async () => {
   const actions = { projectId: 'p', sessionId: null, task: vi.fn(), workflow: vi.fn(), open: vi.fn(), document: vi.fn() };
   usePlotNavigation.getState().focus({ projectId: 'p', sessionId: null, chapterId: 'b', graphId: '' });

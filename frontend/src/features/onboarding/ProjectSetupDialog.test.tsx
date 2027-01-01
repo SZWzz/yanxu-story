@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { ProjectSetupDialog } from './ProjectSetupDialog';
 import { useProjectSetup } from './useProjectSetup';
 import { fetchReadiness } from './service';
-import { createProject, claimProject, fetchProjectCatalog } from '../../services/projects';
+import { createProject, claimProject, fetchProjectCatalog, invalidateProjectCatalog } from '../../services/projects';
 import type { DesktopBridge } from '../../services/desktop';
 import { useSettingsStore } from '../../state/settings';
 
@@ -45,6 +45,58 @@ it('initializes a real project through a modal and can finish without AI', async
   expect(JSON.parse(localStorage.getItem('yanxu:project-setup:v1:setup:default')!).status).toBe('completed');
 });
 
+it('欢迎页说明 AI 可选，切到作品信息即可输入书名', async () => {
+  mount();
+  const steps = await screen.findByRole('list', { name: '初始化进度' });
+  expect(steps.textContent).toMatch(/AI 协作.*可选/);
+  expect(steps.querySelector('[aria-current="step"]')?.textContent).toContain('存储位置');
+  const root = screen.getByLabelText('工作区完整路径');
+  expect(root.textContent).toBe('/real/workspace');
+  expect(root.tabIndex).toBe(0);
+  fireEvent.click(screen.getByRole('button', { name: '使用此位置' }));
+  expect(document.activeElement).toBe(await screen.findByLabelText('作品名称'));
+  expect(steps.querySelector('[aria-current="step"]')?.textContent).toContain('作品信息');
+});
+
+it('创建作品的回执未送达时可以直接核对目录，不重复创建', async () => {
+  vi.mocked(createProject).mockResolvedValueOnce({ kind: 'failed', detail: 'offline' });
+  const view = mount();
+  fireEvent.click(await screen.findByRole('button', { name: '使用此位置' }));
+  fireEvent.change(await screen.findByLabelText('作品名称'), { target: { value: '秋江' } });
+  fireEvent.click(screen.getByRole('button', { name: '创建作品并继续' }));
+  const check = await screen.findByRole('button', { name: '核对作品列表' });
+  expect(view.changed).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: '创建作品并继续' })).toBeNull();
+  vi.mocked(fetchProjectCatalog).mockResolvedValueOnce({
+    kind: 'ok', catalog: { projects: [
+      { id: 'default', name: '秋江', description: '', isImplicit: false, conversations: 0, documents: 0 },
+    ], unclaimed: [], workspaceRoot: '/real/workspace' },
+  });
+  fireEvent.click(check);
+  await screen.findByRole('heading', { name: '需要 AI 协作吗？' });
+  expect(invalidateProjectCatalog).toHaveBeenCalled();
+  expect(createProject).toHaveBeenCalledTimes(1);
+  expect(view.changed).toHaveBeenCalledOnce();
+});
+
+it('其他书不能证明作品已保存，保留已填写的文字等待确认', async () => {
+  vi.mocked(createProject).mockResolvedValueOnce({ kind: 'failed', detail: 'unconfirmed' });
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: '使用此位置' }));
+  fireEvent.change(await screen.findByLabelText('作品名称'), { target: { value: '秋江' } });
+  fireEvent.click(screen.getByRole('button', { name: '创建作品并继续' }));
+  vi.mocked(fetchProjectCatalog).mockResolvedValueOnce({
+    kind: 'ok', catalog: { projects: [
+      { id: 'another', name: '秋江', description: '', isImplicit: false, conversations: 0, documents: 0 },
+    ], unclaimed: [], workspaceRoot: '/real/workspace' },
+  });
+  fireEvent.click(await screen.findByRole('button', { name: '核对作品列表' }));
+  await screen.findByText(/尚未找到/);
+  expect((screen.getByLabelText('作品名称') as HTMLInputElement).value).toBe('秋江');
+  expect(screen.queryByRole('heading', { name: '需要 AI 协作吗？' })).toBeNull();
+  expect(createProject).toHaveBeenCalledTimes(1);
+});
+
 it('does not auto-open for configured projects, but allows an explicit reopen', async () => {
   vi.mocked(fetchReadiness).mockResolvedValue({ project_id: 'default', scope: 'setup:named', exists: true, is_implicit: false, name: '已有作品', eligible: true, saved_chapter_path: null });
   mount();
@@ -52,6 +104,17 @@ it('does not auto-open for configured projects, but allows an explicit reopen', 
   expect(screen.queryByRole('dialog')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '重新打开初始化' }));
   await screen.findByRole('dialog', { name: '初始化砚叙' });
+});
+
+it('新工作区的空白占位项目用起名提示，不让作者误以为自己已有稿件', async () => {
+  vi.mocked(fetchReadiness).mockResolvedValue({
+    project_id: 'default', scope: 'setup:blank', exists: true, is_implicit: true,
+    name: 'Untitled Story', eligible: true, saved_chapter_path: null,
+  });
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: '使用此位置' }));
+  expect(await screen.findByRole('heading', { name: '给作品起个名字' })).toBeTruthy();
+  expect(screen.queryByText(/原有文稿/)).toBeNull();
 });
 
 it('names an existing implicit project rather than creating a replacement', async () => {
@@ -95,6 +158,15 @@ it('does not show a create form when the catalog is unavailable', async () => {
   await screen.findByText('作品列表暂时无法读取，请重试。');
   expect(screen.queryByLabelText('作品名称')).toBeNull();
   expect(screen.getByRole('button', { name: '创建作品并继续' })).toHaveProperty('disabled', true);
+  expect(createProject).not.toHaveBeenCalled();
+});
+
+it('桌面工作区切换回执丢失时提示核对位置，避免把旧路径当成确认结果', async () => {
+  window.yanxuDesktop = { isDesktop: true, switchWorkspace: vi.fn().mockRejectedValue(new Error('IPC closed')) } as unknown as DesktopBridge;
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: '更改位置…' }));
+  await screen.findByText(/无法确认.*切换.*核对/);
+  expect(screen.queryByText(/工作区保持不变/)).toBeNull();
   expect(createProject).not.toHaveBeenCalled();
 });
 

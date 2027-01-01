@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from .story_character_profile_rules import CHARACTER_PROFILE_LIMITS, normalize_character_profile
+from .story_character_profile_rules import (
+    CHARACTER_PROFILE_LIMITS,
+    VOICE_FIELDS,
+    decode_voice_fields,
+    encode_profile_field,
+    normalize_character_profile,
+    validate_voice_change,
+)
 from .story_state_base import StoryRevisionError, StoryStateError, _now
 
 
@@ -31,13 +38,26 @@ def _record(connection: Any, store: Any, entity_id: str) -> dict[str, Any]:
         profile = {
             field: str(row[field]).strip()
             for field in CHARACTER_PROFILE_LIMITS
-            if row[field] is not None and str(row[field]).strip()
+            if field not in VOICE_FIELDS and row[field] is not None and str(row[field]).strip()
         }
+        profile.update(decode_voice_fields(row))
     return {
         "entity_id": str(character["id"]),
         "profile": profile,
         "revision_id": str(character["revision_id"]),
     }
+
+
+def voice_target_revision(store: Any, entity_id: str) -> str | None:
+    """The profile editor and Agent admission use the same model visibility gate."""
+    from .story_scope_repository import author_visible_records
+
+    with store.transaction():
+        row = store.get_entity(entity_id)
+        if not row or row["kind"] != "character" or row["status"] != "active":
+            return None
+        key = ("entity", entity_id)
+        return row["revision_id"] if author_visible_records(store, [key]).get(key) else None
 
 
 def get_character_profile(store: Any, entity_id: str) -> dict[str, Any]:
@@ -64,6 +84,7 @@ def update_character_profile(
             )
         if current["profile"] == normalized:
             return current
+        validate_voice_change(normalized, current["profile"])
 
         revision_id = store._new_id("rev")
         updated_at = _now()
@@ -84,7 +105,7 @@ def update_character_profile(
             )
         else:
             columns = tuple(CHARACTER_PROFILE_LIMITS)
-            values = [normalized.get(field) for field in columns]
+            values = [encode_profile_field(field, normalized.get(field)) for field in columns]
             names = ", ".join(columns)
             placeholders = ", ".join("?" for _ in columns)
             assignments = ", ".join(f"{field} = excluded.{field}" for field in columns)

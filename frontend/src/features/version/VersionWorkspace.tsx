@@ -67,8 +67,8 @@ export function VersionWorkspace({
         <h1 className={docked ? 'sr-only' : 'shrink-0 whitespace-nowrap text-display font-semibold tracking-tight text-ink'}>版本管理</h1>
         <div
           className={cn(
-            'flex max-w-full min-w-0 items-center gap-1 overflow-x-auto rounded-control bg-inset p-0.5',
-            docked && 'w-full @max-xs:gap-0',
+            'flex max-w-full min-w-0 items-center gap-1 rounded-control bg-inset p-0.5 @max-md:w-full @max-md:gap-0 @max-[320px]:grid @max-[320px]:grid-cols-2',
+            docked ? 'w-full' : '@max-md:order-last',
           )}
           role="tablist"
           aria-label="版本管理视图"
@@ -105,11 +105,11 @@ export function VersionWorkspace({
                 }}
                 className={cn(
                   'flex shrink-0 items-center justify-center gap-1 rounded-control text-ui whitespace-nowrap focus-visible:outline-none focus-visible:inset-ring-2 focus-visible:inset-ring-accent',
-                  docked ? 'min-h-8 grow px-1.5 @max-xs:px-1 @max-xs:text-meta @md:px-2.5 pointer-coarse:min-h-11' : 'h-7 px-2.5',
+                  'min-h-8 grow px-1.5 @max-md:text-meta @md:px-2.5 pointer-coarse:min-h-11',
                   active ? 'bg-surface text-ink shadow-btn' : 'text-ink-2 hover:bg-hover',
                 )}
               >
-                <Icon width={13} height={13} aria-hidden="true" className={docked ? 'hidden @md:block' : undefined} />
+                <Icon width={13} height={13} aria-hidden="true" className="hidden @md:block" />
                 {item.label}
               </button>
             );
@@ -122,8 +122,8 @@ export function VersionWorkspace({
         ) : null}
       </header>
       <div className="min-h-0 flex-1">
-        {tab === 'canon' ? <CanonTab projectId={projectId} /> : null}
-        {tab === 'prose' ? <ProseTab projectId={projectId} /> : null}
+        {tab === 'canon' ? <CanonTab key={projectId} projectId={projectId} /> : null}
+        {tab === 'prose' ? <ProseTab key={projectId} projectId={projectId} /> : null}
         {tab === 'blueprint' ? <BlueprintTab key={JSON.stringify([projectId, navigationToken])} projectId={projectId} onOpenBlueprint={onOpenBlueprint} /> : null}
         {tab === 'proposals' ? (
           <ProposalsTab

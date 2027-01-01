@@ -17,6 +17,7 @@ export type WebSearchSettingsResult =
   | { kind: 'failed'; detail: string };
 export type SaveWebSearchSettingsResult =
   | WebSearchSettingsResult
+  | { kind: 'unknown' }
   | { kind: 'refused'; message: string; code: string };
 
 const SETTINGS_PATH = '/api/story/web-search-settings';
@@ -25,6 +26,9 @@ function settingsOf(payload: unknown): WebSearchSettings | null {
   const body = payload as Record<string, unknown> | null;
   const providers: WebSearchProvider[] = ['auto', 'tavily', 'exa', 'brave', 'searxng', 'duckduckgo'];
   if (!body || typeof body.provider !== 'string' || !providers.includes(body.provider as WebSearchProvider)) return null;
+  if (typeof body.searxng_base_url !== 'string'
+    || (body.provider_from_environment !== undefined && typeof body.provider_from_environment !== 'boolean')
+    || (body.searxng_url_from_environment !== undefined && typeof body.searxng_url_from_environment !== 'boolean')) return null;
   const rawKeys = body.api_keys as Record<string, unknown> | undefined;
   if (!rawKeys || typeof rawKeys !== 'object') return null;
   const apiKeys = {} as WebSearchSettings['apiKeys'];
@@ -35,7 +39,7 @@ function settingsOf(payload: unknown): WebSearchSettings | null {
   }
   return {
     provider: body.provider as WebSearchProvider,
-    searxngBaseUrl: typeof body.searxng_base_url === 'string' ? body.searxng_base_url : '',
+    searxngBaseUrl: body.searxng_base_url,
     providerFromEnvironment: body.provider_from_environment === true,
     searxngUrlFromEnvironment: body.searxng_url_from_environment === true,
     apiKeys,
@@ -66,12 +70,19 @@ export async function saveWebSearchSettings(patch: {
   if (patch.clearApiKey) body.clear_api_key = true;
 
   const result = await send('PUT', SETTINGS_PATH, body);
-  if ('kind' in result) return result;
+  if ('kind' in result) return result.kind === 'failed' ? { kind: 'unknown' } : result;
+  if (result.response.status === 408 || result.response.status >= 500) return { kind: 'unknown' };
   if (result.response.status >= 400) {
     const code = (result.payload as { detail?: { code?: string } } | null)?.detail?.code ?? 'web_search_settings_rejected';
     return { kind: 'refused', message: reason(result.payload), code };
   }
   const settings = settingsOf(result.payload);
-  if (!settings) return { kind: 'failed', detail: '网页搜索设置响应格式不正确。' };
+  const url = patch.searxngBaseUrl?.trim().replace(/\/+$/, '');
+  const saved = patch.apiKeyProvider && settings?.apiKeys[patch.apiKeyProvider].saved;
+  if (!settings || (patch.provider !== undefined && patch.provider !== settings.provider)
+    || (url !== undefined && url !== settings.searxngBaseUrl)
+    || (patch.clearApiKey && saved !== false) || (patch.apiKey?.trim() && saved !== true)) {
+    return { kind: 'unknown' };
+  }
   return { kind: 'ok', settings };
 }

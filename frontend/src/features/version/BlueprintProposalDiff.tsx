@@ -1,7 +1,10 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { fetchEntity } from '../../services/story';
+import { styleOptionLabel } from '../blueprint/styleOptions';
 
 import type {
   BlueprintContent,
+  BlueprintCharacterVoiceCard,
   BlueprintReference,
   BlueprintThreadPlan,
 } from '../blueprint/types';
@@ -370,7 +373,7 @@ function IdListChange({
 }
 
 const nestedLabels: Record<string, string> = {
-  id: '编号', thread_id: '故事线', chapter_id: '章节', character_voice_cards: '人物声音',
+  id: '编号', thread_id: '故事线', chapter_id: '章节',
   style_profile: '写作风格', structure: '全书大纲', outline: '本章大纲', scene_beats: '场景', beat_kind: '场景类型', action: '行动',
   subtext: '潜台词', outcome: '结果', plugin_fields: '扩展内容', style_guide: '文风',
   character_voices: '人物声音', voice_profiles: '人物声音', reference_isolation: '参考隔离',
@@ -422,6 +425,51 @@ function CompleteList({before, after}: {before: unknown; after: unknown}) {
   );
 }
 
+function VoiceName({ id, labels, projectId }: { id: string; labels: BlueprintProposalLabels; projectId?: string }) {
+  const name = labels.entityNames?.get(id);
+  const [resolved, setResolved] = useState<string>();
+  useEffect(() => {
+    if (!projectId || name) return;
+    let active = true;
+    void fetchEntity(projectId, id).then(result => {
+      if (active && result.kind === 'ok' && result.entity.project_id === projectId
+        && result.entity.id === id && result.entity.kind === 'character') setResolved(result.entity.name);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [id, name, projectId]);
+  return <>{name || resolved || '角色待核对'} · <span className="text-meta text-ink-3">{id}</span></>;
+}
+
+function VoiceChanges({ before = [], after = [], labels, projectId }: {
+  before?: BlueprintCharacterVoiceCard[]; after?: BlueprintCharacterVoiceCard[];
+  labels: BlueprintProposalLabels; projectId?: string;
+}) {
+  const left = new Map(before.map(card => [card.entity_id, card]));
+  const right = new Map(after.map(card => [card.entity_id, card]));
+  const ids = [...new Set([...right.keys(), ...left.keys()])];
+  const common = after.filter(card => left.has(card.entity_id));
+  const reordered = before.filter(card => right.has(card.entity_id))
+    .some((card, i) => card.entity_id !== common[i]?.entity_id);
+  return <div className="space-y-2">
+    {reordered && <p>声音卡顺序有调整。</p>}
+    {ids.map(id => {
+      const previous = left.get(id);
+      const next = right.get(id);
+      const changed = (['speech_traits', 'catchphrases', 'taboo_phrases'] as const)
+        .filter(key => JSON.stringify(previous?.[key]) !== JSON.stringify(next?.[key]));
+      if (!changed.length) return null;
+      return <div key={id} className="space-y-1">
+        <h4 className="font-medium">{!previous ? '新增 · ' : !next ? '移除 · ' : ''}
+          <VoiceName key={projectId} id={id} labels={labels} projectId={projectId}/></h4>
+        {changed.map(key => <div key={key}>
+          <p className="text-meta text-ink-2">{fieldLabel(key)}</p>
+          <FullChange before={previous?.[key]} after={next?.[key]}/>
+        </div>)}
+      </div>;
+    })}
+  </div>;
+}
+
 function renderField(
   key: string,
   before: unknown,
@@ -446,6 +494,14 @@ function renderField(
   if (key === 'references') {
     return <ReferenceList before={before} after={after} />;
   }
+  if ((key === 'style_profile' || key === 'reference_isolation') && isRecord(before) && isRecord(after)) {
+    const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])]
+      .filter(field => JSON.stringify(before[field]) !== JSON.stringify(after[field]));
+    return <div className="grid gap-2">{changed.map(field => <div key={field}>
+      <p className="text-meta text-ink-2">{fieldLabel(field)}</p>
+      <FullChange before={styleOptionLabel(field, before[field])} after={styleOptionLabel(field, after[field])}/>
+    </div>)}</div>;
+  }
   if (Array.isArray(before) || Array.isArray(after) || isRecord(before) || isRecord(after)) {
     return <FullChange before={before} after={after} />;
   }
@@ -456,10 +512,14 @@ export function BlueprintProposalDiff({
   before,
   after,
   labels = {},
+  projectId,
+  unavailableVoices,
 }: {
   before: BlueprintContent;
   after: BlueprintContent;
   labels?: BlueprintProposalLabels;
+  projectId?: string;
+  unavailableVoices?: number;
 }) {
   const left = (before ?? {}) as unknown as RecordValue;
   const right = (after ?? {}) as unknown as RecordValue;
@@ -474,9 +534,16 @@ export function BlueprintProposalDiff({
       <p className="text-meta text-ink-3">{keys.length === 1
         ? '这次只改了' + readableLabel(keys[0]) + '。'
         : '共 ' + keys.length + ' 项变化，请逐项核对。'}</p>
+      {before.kind === 'book' && <p className="text-meta text-ink-2">
+        采用后请复核旧版资料清单。已保存资料和正文保持原样。
+      </p>}
+      {!!unavailableVoices && <p className="text-meta text-orange">有 {unavailableVoices} 张旧声音卡暂时找不到对应角色，请核对。</p>}
       {keys.map((key) => (
         <FieldCard key={key} label={readableLabel(key)}>
-          {renderField(key, left[key], right[key], labels)}
+          {key === 'character_voice_cards' && before.kind === 'book' && after.kind === 'book'
+            ? <VoiceChanges before={before.character_voice_cards} after={after.character_voice_cards}
+                labels={labels} projectId={projectId}/>
+            : renderField(key, left[key], right[key], labels)}
           {['participant_entity_ids', 'goals', 'outline', 'thread_plans', 'chapter_notes', 'references'].includes(key) && (
             <CompleteList before={left[key]} after={right[key]}/>
           )}

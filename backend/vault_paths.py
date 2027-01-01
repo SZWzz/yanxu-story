@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from .path_safety import has_link_below, is_link_or_junction
+
 
 def validate_path_security(notes_dir: str, path: Path) -> bool:
     """
@@ -45,10 +47,11 @@ def resolve_vault_folder(notes_dir: str, folder_path: str) -> Optional[Path]:
     if any(part.startswith('.') for part in Path(folder_path).parts):
         return None
 
-    target = Path(notes_dir) if not folder_path else Path(notes_dir) / folder_path
-    if not validate_path_security(notes_dir, target):
+    root = Path(notes_dir)
+    target = root / folder_path
+    if not target.is_relative_to(root) or not validate_path_security(notes_dir, target):
         return None
-    if target.is_symlink() or not target.is_dir():
+    if has_link_below(root, target) or not target.is_dir():
         return None
     return target
 
@@ -72,14 +75,14 @@ def collect_folder_files(notes_dir: str, folder: Path) -> Tuple[List[Tuple[Path,
         # Pruned in place so os.walk does not descend into them at all.
         dirnames[:] = sorted(
             d for d in dirnames
-            if not d.startswith('.') and not (root_path / d).is_symlink()
+            if not d.startswith('.') and not is_link_or_junction(root_path / d)
         )
 
         for filename in sorted(filenames):
             if filename.startswith('.'):
                 continue
             file_path = root_path / filename
-            if file_path.is_symlink() or not file_path.is_file():
+            if is_link_or_junction(file_path) or not file_path.is_file():
                 continue
             # Belt and braces: the walk starts inside the vault and skips links,
             # so this should always hold. It is cheap, and the alternative to

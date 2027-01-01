@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Mapping
 
 from .document_service import DocumentService
+from .path_safety import is_link_or_junction as _is_link
 from .story_documents import normalize_note_path
 from .story_engine_queries import SCHEMA_VERSION, StoryEngineQueryError, StoryQueryScope
 from .story_state import StoryStateError
@@ -18,6 +20,74 @@ MAX_EVIDENCE_QUOTE_CHARS = 8_000
 MAX_EVIDENCE_DOCUMENT_BYTES = 20 * 1024 * 1024
 MAX_EVIDENCE_PATH_CHARS = 512
 MAX_EVIDENCE_LOCATOR_CHARS = 512
+
+
+def _open_windows_evidence(root: Path, parts: tuple[str, ...], stack: ExitStack) -> int:
+    """Pin every parent and inspect the opened objects, including Windows junctions."""
+    import _winapi
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    # CreateFileW does not implement dir_fd. Do not share write/delete access
+    # while walking, and open each reparse point itself, never its target.
+    share_read = 0x00000001
+    open_reparse_point = 0x00200000
+    backup_semantics = 0x02000000  # allow a directory handle
+    final_path = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+    final_path.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    final_path.restype = wintypes.DWORD
+    name = ctypes.create_unicode_buffer(32768)
+
+    path = root
+    for index, part in enumerate(("", *parts)):
+        path = path / part
+        is_dir = index < len(parts)
+        flags = open_reparse_point | (backup_semantics if is_dir else 0)
+        handle = _winapi.CreateFile(
+            str(path), _winapi.GENERIC_READ, share_read, 0, _winapi.OPEN_EXISTING, flags, 0
+        )
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
+        except BaseException:
+            _winapi.CloseHandle(handle)
+            raise
+        stack.callback(os.close, fd)
+        info = os.fstat(fd)
+        if (
+            info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or stat.S_ISDIR(info.st_mode) != is_dir
+            or _winapi.GetFileType(handle) != _winapi.FILE_TYPE_DISK
+        ):
+            raise StoryStateError("evidence path is not a regular project file")
+        # Check the actual handle, not a second lookup of the supplied name.
+        length = final_path(handle, name, len(name), 0)
+        if not 0 < length < len(name):
+            raise StoryStateError("cannot verify the opened evidence path")
+        opened = name.value.removeprefix("\\\\?\\")
+        if opened.startswith("UNC\\"):
+            opened = "\\\\" + opened[4:]
+        if Path(opened) != path:
+            raise StoryStateError("evidence path moved while opening")
+    return fd
+
+
+def _open_posix_evidence(root: Path, parts: tuple[str, ...], stack: ExitStack) -> int:
+    if (
+        os.open not in getattr(os, "supports_dir_fd", set())
+        or not hasattr(os, "O_NOFOLLOW")
+        or not hasattr(os, "O_DIRECTORY")
+    ):
+        raise StoryStateError("secure project file reads are unavailable on this platform")
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    parent_fd = os.open(root, flags | os.O_DIRECTORY)
+    stack.callback(os.close, parent_fd)
+    for part in parts[:-1]:
+        parent_fd = os.open(part, flags | os.O_DIRECTORY, dir_fd=parent_fd)
+        stack.callback(os.close, parent_fd)
+    fd = os.open(parts[-1], flags | os.O_NONBLOCK, dir_fd=parent_fd)
+    stack.callback(os.close, fd)
+    return fd
 
 
 class StoryEngineEvidenceService:
@@ -213,13 +283,19 @@ class StoryEngineEvidenceService:
         }
 
     def _path_has_no_symlinks(self, relative_path: str) -> bool:
-        current = self.notes_root
-        if current.is_symlink() or not current.is_dir():
+        candidate = Path(relative_path)
+        if candidate.anchor or not candidate.parts or ".." in candidate.parts:
             return False
-        parts = Path(relative_path).parts
-        for part in parts:
+        if os.name == "nt" and any(
+            ":" in part or part.endswith((" ", ".")) or Path(part).is_reserved() for part in candidate.parts
+        ):
+            return False
+        current = self.notes_root
+        if _is_link(current) or not current.is_dir():
+            return False
+        for part in candidate.parts:
             current = current / part
-            if current.is_symlink():
+            if _is_link(current):
                 return False
         try:
             return current.resolve(strict=False).is_relative_to(self.notes_root)
@@ -258,45 +334,16 @@ class StoryEngineEvidenceService:
         if not self._path_has_no_symlinks(relative_path):
             raise StoryStateError("evidence path is not a regular project file")
 
-        if (
-            os.open not in getattr(os, "supports_dir_fd", set())
-            or not hasattr(os, "O_NOFOLLOW")
-            or not hasattr(os, "O_DIRECTORY")
-        ):
-            raise StoryStateError("secure project file reads are unavailable on this platform")
-
         parts = Path(relative_path).parts
-        if not parts:
-            raise StoryStateError("evidence path is empty")
-        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        file_flags = os.O_RDONLY | os.O_NOFOLLOW
-        opened_dirs: list[int] = []
-        file_fd: int | None = None
-        try:
-            parent_fd = os.open(self.notes_root, directory_flags)
-            opened_dirs.append(parent_fd)
-            for part in parts[:-1]:
-                parent_fd = os.open(part, directory_flags, dir_fd=parent_fd)
-                opened_dirs.append(parent_fd)
-            file_fd = os.open(parts[-1], file_flags, dir_fd=parent_fd)
+        open_file = _open_windows_evidence if os.name == "nt" else _open_posix_evidence
+        with ExitStack() as stack:
+            file_fd = open_file(self.notes_root, parts, stack)
             info = os.fstat(file_fd)
             if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_EVIDENCE_DOCUMENT_BYTES:
                 raise StoryStateError("evidence document is unavailable or too large")
-            with os.fdopen(file_fd, "rb") as stream:
-                file_fd = None
+            with os.fdopen(file_fd, "rb", closefd=False) as stream:
                 raw = stream.read(MAX_EVIDENCE_DOCUMENT_BYTES + 1)
             if len(raw) > MAX_EVIDENCE_DOCUMENT_BYTES:
                 raise StoryStateError("evidence document is too large")
             content = raw.decode("utf-8")
             return content, hashlib.sha256(raw).hexdigest()
-        finally:
-            if file_fd is not None:
-                try:
-                    os.close(file_fd)
-                except OSError:
-                    pass
-            for descriptor in reversed(opened_dirs):
-                try:
-                    os.close(descriptor)
-                except OSError:
-                    pass

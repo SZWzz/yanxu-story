@@ -12,8 +12,17 @@ import re
 from dataclasses import dataclass, replace
 from typing import Iterable, Sequence
 
+from .agent_author_constraints import (
+    _BLUEPRINT_FOR_REVIEW,
+    _CANON_WRITE_FORBID_CUES,
+    _HISTORICAL_INTENT_CUE,
+    _HYPOTHETICAL_INTENT_CUE,
+    _contains_any,
+    _intent_action_rejection,
+    _without_quoted_instructions,
+    author_write_constraints as _author_write_constraints,
+)
 from .agent_blueprint_intent import direct_blueprint_request, without_blueprint_material
-from .agent_limits import MAX_AGENT_PROMPT_CHARS
 from .agent_tool_contracts import EXTERNAL_PREFETCH_LIMIT, ToolDefinition
 
 __all__ = [
@@ -37,6 +46,7 @@ __all__ = [
 ALWAYS_ON_TOOL_NAMES = (
     "ask_user_question",
     "request_tool_capabilities",
+    "creative_workflow",
     "tool_search",
     "web_search",
     "web_fetch",
@@ -66,9 +76,15 @@ class ToolCapability:
     available: bool | None = None
     absence_reason: str = ""
 
+    @property
+    def required_members(self) -> tuple[str, ...]:
+        # Older deployments provide the three context readers, optionally
+        # with suggestions. Neither workflow entry can replace a reader.
+        return tuple(name for name in self.tool_names if name not in {"suggest_creation_step", "creative_workflow"})
+
     def visible_members(self, registered: set[str], visible: set[str]) -> tuple[str, ...]:
         """A deployment must register the group. A session can restrict its members."""
-        if not registered.issuperset(self.tool_names):
+        if not registered.issuperset(self.required_members):
             return ()
         return tuple(name for name in self.tool_names if name in visible)
 
@@ -196,7 +212,6 @@ class RoutingRuleAnalysis:
         return "uncovered_action" if self.has_uncovered_action else "rules_covered"
 
 
-_BLUEPRINT_FOR_REVIEW = r"(?:作为|暂存为|保存为)(?:全书|章节)蓝图提案(?:暂存)?供我审阅"
 
 _ROUTING_RULES: tuple[_RoutingRule, ...] = (
     _RoutingRule("project.orientation.v1", "project_orientation",
@@ -318,12 +333,6 @@ _ROUTING_RULES: tuple[_RoutingRule, ...] = (
                  )),
 )
 
-_NEGATIONS = ("不要", "不需要", "无需", "暂不", "先不", "不必", "不用", "别", "不是", "取消")
-_PAST_REPORTED_ACTION = re.compile(
-    r"(?:昨天|前天|之前|上次|上回|以前|曾经|当时|早先|刚才)[^，,。；;！？!?\n]{0,80}"
-    r"(?:说|提到|提过|要求|让你|打算|计划|准备|想要|决定|已经|曾经|做过|改过|写过|"
-    r"讨论过|问过|看过|查过|读过|审阅过|回顾过)"
-)
 _APPLY_EFFECTS = frozenset({"canon_write", "document_write", "workspace_write", "external_process", "workspace_mutation"})
 _DIRECT_MATERIAL_INSERT_CUES = ("直接进库", "直接入库", "写入", "写进", "保存到资料库", "提交到正典")
 # An approval phrase in the same clause as an insert cue is an *adoption*
@@ -353,19 +362,6 @@ _WORKSPACE_APPLY_CUES = (
 )
 _PREVIEW_CONTEXT_CUES = ("预览另一个", "预览上下文", "试算另一个", "试算上下文", "不同的上下文", "另一个 pov", "different context")
 _COMPARE_CONTEXT_CUES = ("比较当前与预览上下文", "对比当前和预览上下文", "比较当前上下文与预览", "对比两个上下文")
-_CANDIDATE_FORBID_CUES = (
-    "不要存候选", "不要保存候选", "不要生成候选", "不生成候选", "别生成候选", "不建候选",
-    "不要创建提案", "不要生成提案", "不存提案", "不要存提案", "禁止生成候选", "禁止存候选", "不要暂存", "不要提案",
-    "不需要候选", "无需候选", "不要候选", "别存候选",
-)
-_CANON_WRITE_FORBID_CUES = (
-    "不要动正典", "不要修改正典", "不要动正文", "不要修改正文", "不要写入正文", "不改正文",
-    "不要动设定本体", "不要修改设定本体", "不动设定本体", "不要写入设定本体",
-    "不要写入正典", "不要写进正典", "不写入正典", "不写进正典", "先别写入正典",
-    # 「不入库」一族：作者要求先审阅，而不是写正典。
-    "不要入库", "不要进库", "不要落库", "不要写入资料库", "不要直接入库",
-    "不直接入库", "不入库", "不进库", "不落库", "先别入库", "先别进库", "先别落库",
-)
 _CHAPTER_GENERATE_CUES = ("续写", "扩写", "扩成", "起草", "写一段", "生成", "补写", "改写", "润色")
 _FICTION_GENERATE_CUE = re.compile(
     r"(?:续写|扩写|扩成|补写|改写|润色|写|创作|生成|起草|编写|撰写)"
@@ -375,47 +371,9 @@ _FICTION_GENERATE_CUE = re.compile(
     r"(?:的?(?:下一段|后续|后面|开头|结尾|正文|章节|段落))?(?:吧|呀|呢)?"
     r"(?=$|[\s，,。；;！？!?])"
 )
-_HYPOTHETICAL_INTENT_CUE = re.compile(r"(?:假设|假如|如果|若|倘若|举例|例如|比如)")
 _META_QUOTE_CUES = (
     "翻译", "改写", "改得更礼貌", "改成疑问句", "改写成疑问句", "改写为疑问句",
     "分析", "解释", "说明", "指出", "判断", "评价", "比较", "总结",
-)
-_ALL_WRITE_FORBID_CUES = (
-    "禁止任何写入", "不要进行任何写入", "禁止写入", "不要写入任何东西", "不允许任何写入",
-    # 「不要写入任何资料/任何内容」：整句禁写，不是只禁正文。
-    "不要写入任何", "不要写任何", "不要添加任何资料",
-)
-# Only match complete instructions. "只读第三章" selects an object, and
-# "只要提案通过" states a condition, neither is a turn-wide write boundary.
-_CANDIDATE_ONLY_INSTRUCTION = re.compile(
-    r"(?:只|仅)(?:需|要|限|给我?|提供|生成|创建|保存|暂存|做|出)?"
-    r"(?:[一二三四五六七八九十几\d]+[条份个项])?(?:可审阅的?|待审的?)?"
-    r"(?:候选(?:稿|方案)?|提案|待审变更)(?:即可|就好|就行)?\s*$"
-    r"|提案只(?:会)?作为待选版本保存\s*$"
-    rf"|{_BLUEPRINT_FOR_REVIEW}\s*$"
-)
-_NO_WRITE_INSTRUCTION = re.compile(
-    r"(?:只读(?:模式|分析|检查)?|(?:不要|先别|别|暂不|先不)写入?)(?=\s*(?:[：:]|$))"
-    r"|不要写入资料(?!库)"
-    r"|(?:只|仅)在对话(?:中|里)(?:给我看|给我候选(?:稿|方案)?|讨论|回复|展示)(?:即可|就好)?\s*$"
-)
-_PLANNING_CHAT_ONLY = re.compile(
-    r"\s*(?:请)?(?:(?:先|暂时)?(?:别|不|不要|不用)(?:保存|提交|暂存|存)(?:为)?(?:蓝图)?(?:提案|草稿)?"
-    r"|(?:只|仅)在对话(?:中|里)(?:看|聊聊)|(?:先|只)讨论)\s*"
-)
-_AUTHOR_LIMITS = ("candidate_only", "no_candidate", "no_write")
-# Standalone mode labels and commands only. A target like "read only chapter 3"
-# is a request to read that chapter, not a boundary for the entire task.
-_LIMIT_COMMAND = re.compile(
-    r"(?:please\s+)?(?:"
-    r"(?P<candidate_only>(?:only (?:create|stage|prepare|give me) (?:a )?(?:proposal|candidate|draft)"
-    r"|(?:proposals?|candidates?|drafts?) only|(?:do not|don't|never) (?:write to|modify|update) (?:the )?canon))"
-    r"|(?P<no_candidate>no (?:proposals?|candidates?|drafts?)|(?:do not|don't|never) "
-    r"(?:stage(?: any changes)?|(?:create|save|generate) (?:any |a )?(?:proposals?|candidates?|drafts?)))"
-    r"|(?P<no_write>read[ -]only(?: mode)?|no (?:writes?|changes|edits)|"
-    r"(?:do not|don't|never) (?:write|edit|change|modify|save)(?: anything| any files?| the text)?"
-    r"|nur lesen|solo lectura|lecture seule|csak olvasás|sola lettura|読み取り専用|tylko do odczytu|только чтение|samo za branje)"
-    r")"
 )
 
 
@@ -427,7 +385,8 @@ ROUTING_CAPABILITIES: tuple[ToolCapability, ...] = (
     ToolCapability("web.search", "网页资料", "默认可用的只读网页搜索与公开网页阅读；无需申请能力。",
                    ("web_search", "web_fetch"), context_priority=5),
     ToolCapability("story.context", "当前故事上下文", "读取当前章节与可追溯的项目上下文。",
-                   ("get_current_context", "search_story_context", "open_story_knowledge"),
+                   ("get_current_context", "search_story_context", "open_story_knowledge",
+                    "suggest_creation_step", "creative_workflow"),
                    context_priority=10),
     ToolCapability("story.context.preview", "预览故事上下文", "预览指定 POV 或替代上下文，不与当前上下文并行读取。",
                    ("preview_story_context",), context_priority=11),
@@ -1102,7 +1061,7 @@ def capability_catalog_text(
             active = capability.id in declared_capability_ids
         else:
             # Keep the historical catalog byte-for-byte for paused approvals.
-            active = set(capability.tool_names) <= declared or (
+            active = set(capability.required_members) <= declared or (
                 capability.id == "routing.discovery" and "request_tool_capabilities" in declared
             )
         state = "declared" if active else "available"
@@ -1171,7 +1130,7 @@ def discoverable_capability_members(
         names = capability.visible_members(registered, visible)
         if not names:
             continue
-        if names != capability.tool_names and not (scoped_reads and capability.effect_tags == ("read_only",)):
+        if not set(capability.required_members).issubset(names) and not (scoped_reads and capability.effect_tags == ("read_only",)):
             continue
         members[capability.id] = names
     return members
@@ -1269,6 +1228,7 @@ _MANAGED_INTENT_PROFILES = frozenset({
     "materials_apply", "materials_reject", "materials_read_relationships", "materials_read_timeline",
     "materials_read_foreshadowing", "materials_read_resources",
 })
+_CHARACTER_VOICE_TOPIC = re.compile(r"声音卡|说话方式|说话习惯|口头禅|禁用表达")
 _MATERIAL_TOPIC = re.compile(
     r"(?:人物|角色)[^，,。；;！？!?\n]{0,20}(?:设定|资料|档案|关系|关联|联系|经历|性格|目标)|"
     r"(?:人物之间|角色之间|彼此)[^，,。；;！？!?\n]{0,20}(?:关系|关联|联系)|"
@@ -1341,8 +1301,6 @@ _INTENT_CLAUSE_SEPARATOR = re.compile(
     r"[，,。；;！\n]+|(?<=[？!?])|\.(?=\s|$)|(?:然后|随后|接着|之后|同时)|"
     rf"(?:并|再)(?=(?:{_INTENT_ACTION_LOOKAHEAD}))"
 )
-_HISTORICAL_INTENT_CUE = re.compile(r"昨天|前天|之前|上次|上回|以前|曾经|当时|早先")
-_CURRENT_INTENT_CUE = re.compile(r"今天|现在|本次|这次|当前")
 
 
 def _find_intent_cue(clause: str, cues: Iterable[str]) -> tuple[str, int]:
@@ -1352,21 +1310,6 @@ def _find_intent_cue(clause: str, cues: Iterable[str]) -> tuple[str, int]:
         default=(-1, 0, ""),
     )
     return cue, start
-
-
-def _intent_action_rejection(clause: str, start: int, *, question: bool = False) -> str:
-    prefix = clause[:start]
-    if _negated(prefix):
-        return "negated_action"
-    past = _HISTORICAL_INTENT_CUE.search(prefix)
-    current = _CURRENT_INTENT_CUE.search(prefix)
-    if _past_reported_action(prefix) or (past is not None and (current is None or current.start() < past.start())):
-        return "historical_action"
-    if _HYPOTHETICAL_INTENT_CUE.search(prefix):
-        return "hypothetical_action"
-    if question:
-        return "question_or_hypothetical"
-    return ""
 
 
 def _rule_match_spans(text: str, rule: _RoutingRule) -> Iterable[tuple[int, int]]:
@@ -1448,38 +1391,6 @@ def _intent_rule(profile_id: str, operation: str) -> _RoutingRule:
     if profile_id in _MANAGED_INTENT_PROFILES and not profile_id.startswith("materials_read_"):
         return _RoutingRule(profile_id.replace("_", ".") + ".v1", profile_id, ())
     return _RoutingRule(f"{profile_id}.{operation}.v1", profile_id, (operation,))
-
-
-def _author_write_constraints(text: str, explicit: Sequence[str] = ()) -> tuple[str, ...]:
-    """Use the same explicit limits for initial routing and later tool execution."""
-
-    clauses = re.split(r"[，,。；;！!\n]|[.:](?=\s|$)", text.casefold().replace("’", "'"))
-
-    def current_instruction(pattern: re.Pattern[str]) -> bool:
-        return any(
-            not _intent_action_rejection(clause, match.start())
-            for clause in clauses
-            for match in pattern.finditer(clause)
-        )
-
-    constraints = set(explicit)
-    direct_plan = direct_blueprint_request(text)
-    for clause in clauses:
-        command = _LIMIT_COMMAND.fullmatch(" ".join(clause.split()))
-        if command:
-            constraints.add(command.lastgroup)
-        if direct_plan and _PLANNING_CHAT_ONLY.fullmatch(clause):
-            constraints.add("no_write")
-    if (
-        direct_plan or _contains_any(text, _CANON_WRITE_FORBID_CUES)
-        or current_instruction(_CANDIDATE_ONLY_INSTRUCTION)
-    ):
-        constraints.add("candidate_only")
-    if _contains_any(text, _CANDIDATE_FORBID_CUES):
-        constraints.add("no_candidate")
-    if _contains_any(text, _ALL_WRITE_FORBID_CUES) or current_instruction(_NO_WRITE_INSTRUCTION):
-        constraints.add("no_write")
-    return tuple(item for item in _AUTHOR_LIMITS if item in constraints)
 
 
 def _profile_blocked(profile: WorkflowProfile, limits: Sequence[str]) -> bool:
@@ -1591,8 +1502,10 @@ def _analyze_author_intents(
         selected_outline_draft = bool(selected_outline_starts) and not _intent_action_rejection(
             clause, min(selected_outline_starts), question=question
         ) and not re.match(r"^(?:请)?(?:解释|说明|总结|讨论)", clause)
+        voice_topic = _CHARACTER_VOICE_TOPIC.search(clause)
         has_material = (
-            "story.material" in domains
+            voice_topic is not None
+            or "story.material" in domains
             or _MATERIAL_TOPIC.search(clause) is not None
             or _EXPLICIT_MATERIALS_APPLY_COUNT.search(clause) is not None
         )
@@ -1603,7 +1516,8 @@ def _analyze_author_intents(
         recap_only = "确认讨论内容" in clause or "复述" in clause
         local_canon_forbid = any(cue in clause for cue in _CANON_WRITE_FORBID_CUES)
         material_apply, apply_start = _find_intent_cue(clause, _MATERIAL_ADOPTION_CUES)
-        material_change, change_start = _find_intent_cue(clause, _MATERIAL_CHANGE_CUES)
+        change_cues = (*_MATERIAL_CHANGE_CUES, "拟定", "拟一张", "拟个", "拟一份") if voice_topic else _MATERIAL_CHANGE_CUES
+        material_change, change_start = _find_intent_cue(clause, change_cues)
         material_reject, reject_start = _find_intent_cue(clause, _MATERIAL_REJECT_CUES)
         material_read, read_start = _find_intent_cue(clause, _MATERIAL_READ_CUES)
         candidate_request = _MATERIAL_CANDIDATE_REQUEST.search(clause)
@@ -1643,7 +1557,7 @@ def _analyze_author_intents(
 
         if material_target_present and (material_change or candidate_request):
             explicit_proposal = (
-                bool(candidate_request)
+                bool(candidate_request or voice_topic)
                 or material_change in {"提出", "重新提出", "重提"}
                 or message_proposal_reference
             )
@@ -1856,9 +1770,7 @@ def analyze_agent_tool_routing(
     # validated message, including instructions outside those two windows.
     workflow_profiles = _WORKFLOW_PROFILES.get(workflow_hint, ())
     explicit = (*author_constraints, "candidate_only") if workflow_hint == "canon_completion" else author_constraints
-    constraints = _author_write_constraints(
-        _without_quoted_instructions(instruction[:MAX_AGENT_PROMPT_CHARS]), explicit,
-    )
+    constraints = _author_write_constraints(prompt, explicit)
     intent_profile_ids, intent_rules, rule_match_evidence, object_domains = _analyze_author_intents(
         _AuthorInstruction(text, constraints)
     )
@@ -2180,7 +2092,7 @@ def route_agent_tools(
     if mode == "routed":
         for capability_id in sorted(closure):
             capability = _CAPABILITY_BY_ID[capability_id]
-            missing_names = set(capability.tool_names) - registered_names
+            missing_names = set(capability.required_members) - registered_names
             hidden_names = set(capability.tool_names) - visible_names
             if missing_names:
                 capability_states.append(replace(capability, available=False, absence_reason="not_registered"))
@@ -2379,44 +2291,6 @@ def bound_author_intent_text(value: str) -> str:
         pieces = (text[:4_096], text[-4_096:])
         text = "\n".join(piece for index, piece in enumerate(pieces) if piece and piece not in pieces[:index])
     return _without_quoted_instructions(text)
-
-
-def _without_quoted_instructions(text: str) -> str:
-    text = re.sub(r"```[\s\S]*?```", " ", text)
-    text = re.sub(r"`[^`]*`", " ", text)
-    text = re.sub(r"(?m)^\s*>.*$", " ", text)
-    text = re.sub(r"(?<=[a-zA-Z])'(?=[a-zA-Z])", "’", text)
-    for opening, closing in (("“", "”"), ("‘", "’"), ("「", "」"), ("『", "』"), ('"', '"'), ("'", "'")):
-        text = re.sub(re.escape(opening) + r"[^" + re.escape(closing) + r"]*" + re.escape(closing), " ", text)
-    return text
-
-
-def _contains_any(text: str, phrases: Iterable[str]) -> bool:
-    for phrase in phrases:
-        start = 0
-        normalized = phrase.casefold()
-        while True:
-            index = text.find(normalized, start)
-            if index < 0:
-                break
-            prefix = text[max(0, index - 20) : index]
-            if not _negated(prefix) and not _past_reported_action(prefix):
-                return True
-            start = index + max(1, len(normalized))
-    return False
-
-
-def _negated(prefix: str) -> bool:
-    # Check only the current clause so a later request after a comma can still
-    # be routed independently of an earlier negation.
-    clause = re.split(r"[，,。；;！？!?\n]", prefix)[-1]
-    return any(clause.rstrip().endswith(negation) or negation in clause[-8:] for negation in _NEGATIONS)
-
-
-def _past_reported_action(prefix: str) -> bool:
-    """Do not treat a reported past intention as the current author's instruction."""
-    clause = re.split(r"[，,。；;！？!?\n]", prefix)[-1]
-    return bool(_PAST_REPORTED_ACTION.search(clause))
 
 
 def build_tool_capability_index(

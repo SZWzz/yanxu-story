@@ -170,15 +170,14 @@ def decide_tool_authorization(definition: object, mode: str | None) -> ToolAutho
     return ToolAuthorization(normalized, False, True, "tool_scope_requires_approval")
 
 
-def live_authorization_mode(context: object) -> AuthorizationMode:
+def live_authorization_mode(context: object, *, require_live: bool = False) -> AuthorizationMode:
     """读**此刻**的授权模式，而不是回合开始时的快照。
 
     授权模式是「这一刻的许可」：作者可能在审批卡上停几分钟，期间把 `ask` 改成
     `full`。一个回合里有很多次工具调用，每一次都该按最新的值判定。
 
-    拿不到会话（老 context、测试夹具）时退回 context 里那份 —— 那是回合开始时的
-    值，比「默认 auto」更接近事实。若存在自定义智能体的 `authorization_mode_ceiling`，
-    最终生效值不得超过该上限（只收窄、不提权）。
+    仅旧调用、只读操作和不绑定会话的独立调用可以使用快照。绑定会话的写操作要求
+    读到当前模式。自定义智能体的 `authorization_mode_ceiling` 仍是权限上限。
     """
 
     ceiling = getattr(context, "authorization_mode_ceiling", None)
@@ -189,9 +188,13 @@ def live_authorization_mode(context: object) -> AuthorizationMode:
         return _apply_authorization_ceiling(fallback, ceiling)
     try:
         session = store.get_session(session_id)
-    except Exception:  # noqa: BLE001 - 读不到就用快照，不阻断工具调用
+    except Exception:  # noqa: BLE001 - Do not leak store errors to the model.
+        session = None
+    if not isinstance(session, Mapping) or str(session.get("authorization_mode") or "") not in AUTHORIZATION_MODES:
+        if require_live:
+            from .agent_tool_outcomes import ToolRejected
+
+            raise ToolRejected("authorization_unavailable: 无法核对当前会话授权，写入已暂停。")
         return _apply_authorization_ceiling(fallback, ceiling)
-    if not isinstance(session, Mapping):
-        return _apply_authorization_ceiling(fallback, ceiling)
-    live = normalize_authorization_mode(session.get("authorization_mode") or fallback)
+    live = normalize_authorization_mode(session["authorization_mode"])
     return _apply_authorization_ceiling(live, ceiling)

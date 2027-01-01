@@ -15,7 +15,12 @@ import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from .story_material_field_repository import get_field, list_options
+from .story_material_field_service import MaterialFieldService
 from .story_material_operations import begin_operation, finish_operation, operation_hash
+from .story_material_type_repository import binding_for_entity, get_type
+from .story_material_type_rules import MaterialError, builtin_type_for_kind
+from .story_material_type_service import MaterialTypeService
 from .story_state_base import StoryRevisionError, StoryStateError, _now
 
 #: 允许被选中的复制项。默认都不选：作者必须明确说“这一份要带什么”。
@@ -114,21 +119,21 @@ class MaterialCopyService:
         operation_id: str,
     ) -> dict[str, Any]:
         store = self._store
-        fresh = self.preview(source_id, new_name, selected_paths, source_revision)
-        if str(preview_hash or "") != fresh["preview_hash"]:
-            raise StoryRevisionError(
-                "preview_stale",
-                "copy preview does not match the current source/name/selection",
-                status=409,
-            )
-        payload_hash = operation_hash({
-            "source_id": fresh["copy_payload"]["source_id"],
-            "source_revision": fresh["source_revision"],
-            "new_name": fresh["copy_payload"]["new_name"],
-            "selected_paths": sorted(fresh["selected_paths"]),
-        })
-
+        # Revalidate the exact selection under the same write lock as the copy.
         with store.transaction(immediate=True) as connection:
+            fresh = self.preview(source_id, new_name, selected_paths, source_revision)
+            if str(preview_hash or "") != fresh["preview_hash"]:
+                raise StoryRevisionError(
+                    "preview_stale",
+                    "copy preview does not match the current source/name/selection",
+                    status=409,
+                )
+            payload_hash = operation_hash({
+                "source_id": fresh["copy_payload"]["source_id"],
+                "source_revision": fresh["source_revision"],
+                "new_name": fresh["copy_payload"]["new_name"],
+                "selected_paths": sorted(fresh["selected_paths"]),
+            })
             claim = begin_operation(
                 store, connection, operation_id=operation_id, kind="material_copy",
                 payload_hash=payload_hash,
@@ -179,6 +184,13 @@ class MaterialCopyService:
             "fields": [],
             "reference_fields": [],
         }
+        binding = binding_for_entity(connection, store, source_id)
+        if binding is not None:
+            custom = get_type(connection, store, str(binding["type_id"]))
+            if not custom or not custom["active"] or custom["base_kind"] != row["kind"]:
+                raise MaterialError("type_inactive", "source material type is unavailable", status=409)
+            payload["type_id"] = str(binding["type_id"])
+            payload["model_policy"] = str(binding["model_policy"])
         if "profile" in paths:
             table = _PROFILE_TABLE_BY_KIND.get(str(row["kind"]))
             if table is not None:
@@ -190,8 +202,11 @@ class MaterialCopyService:
         if "fields" in paths or "reference_fields" in paths:
             rows = connection.execute(
                 """
-                SELECT b.field_id, v.value_json, v.target_entity_id
+                SELECT b.field_id, v.value_json, v.target_entity_id, f.value_type, f.owner_entity_id,
+                       f.active, f.type_key
                 FROM story_material_field_bindings b
+                LEFT JOIN story_material_fields f
+                  ON f.project_id = b.project_id AND f.id = b.field_id
                 LEFT JOIN story_material_values v
                   ON v.project_id = b.project_id AND v.entity_id = b.entity_id AND v.field_id = b.field_id
                 WHERE b.project_id = ? AND b.entity_id = ?
@@ -201,16 +216,22 @@ class MaterialCopyService:
             ).fetchall()
             plain: list[dict[str, Any]] = []
             references: list[dict[str, Any]] = []
+            type_id = payload.get("type_id") or builtin_type_for_kind(str(row["kind"]))["type_id"]
             for field in rows:
+                is_reference = field["value_type"] == "reference" or field["target_entity_id"] is not None
+                if ("reference_fields" if is_reference else "fields") not in paths:
+                    continue
+                if field["owner_entity_id"] not in (None, source_id) or field["type_key"] != type_id:
+                    raise MaterialError("invalid", "field does not belong to this material", status=409)
+                if not field["active"]:
+                    raise MaterialError("field_inactive", "selected material field is inactive", status=409)
                 entry = {
                     "field_id": str(field["field_id"]),
                     "value": json.loads(str(field["value_json"])) if field["value_json"] else None,
                 }
                 if field["target_entity_id"] is not None:
-                    if "reference_fields" in paths:
-                        references.append({**entry, "target_entity_id": str(field["target_entity_id"])})
-                    continue
-                plain.append(entry)
+                    entry["target_entity_id"] = str(field["target_entity_id"])
+                (references if is_reference else plain).append(entry)
             payload["fields"] = plain if "fields" in paths else []
             payload["reference_fields"] = references
         return payload
@@ -222,6 +243,10 @@ class MaterialCopyService:
 
         store = self._store
         revisions: dict[str, str] = {}
+        binding = binding_for_entity(connection, store, source_id)
+        if binding is not None:
+            revisions["type_id"] = str(binding["type_id"])
+            revisions["model_policy"] = str(binding["model_policy"])
         if "profile" in paths:
             row = connection.execute(
                 "SELECT kind FROM entities WHERE project_id = ? AND id = ?",
@@ -249,14 +274,53 @@ class MaterialCopyService:
             revisions["fields"] = ",".join(f"{row['id']}@{row['revision_id']}" for row in rows)
         return revisions
 
+    def _copy_field(
+        self, connection: Any, source_id: str, target_id: str, entry: Mapping[str, Any]
+    ) -> tuple[str, Any]:
+        """A private field and its option IDs belong to exactly one entry."""
+        field_id = str(entry["field_id"])
+        value = entry.get("value")
+        definition = get_field(connection, self._store, field_id)
+        if definition is None or definition["owner_entity_id"] not in (None, source_id):
+            raise MaterialError("invalid", "unable to copy this private field", status=409)
+        if definition["owner_entity_id"] is None:
+            return field_id, value
+
+        service = MaterialFieldService(self._store, self._notes_root)
+        copied = service.create_field(
+            str(definition["type_key"]), str(definition["label"]), str(definition["value_type"]),
+            owner_entity_id=target_id, config=json.loads(str(definition["config_json"] or "{}")),
+        )
+        if definition["value_type"] == "choice":
+            revision = copied["revision_id"]
+            mapped: dict[str, str] = {}
+            for option in list_options(connection, self._store, field_id):
+                added = service.create_option(copied["id"], str(option["label"]), revision)
+                revision = added["field_revision_id"]
+                new_id = added["option"]["id"]
+                mapped[str(option["id"])] = new_id
+                if not option["active"]:
+                    revision = service.patch_option(
+                        copied["id"], new_id, {"active": False}, revision
+                    )["field_revision_id"]
+            if value is not None:
+                if value not in mapped:
+                    raise MaterialError("invalid", "copied choice is no longer available", status=409)
+                value = mapped[value]
+        return copied["id"], value
+
     def _create_copy(self, connection: Any, fresh: Mapping[str, Any]) -> str:
         store = self._store
         payload = fresh["copy_payload"]
-        created = store.create_entity(
-            kind=str(payload["source_kind"]),
-            name=str(payload["new_name"]),
-            summary=str(payload["summary"] or ""),
-        )
+        name, summary = str(payload["new_name"]), str(payload["summary"] or "")
+        if payload.get("type_id"):
+            # Custom types carry the author-only policy. Creating a bare entity
+            # would silently promote the copy to the built-in canon type.
+            created = MaterialTypeService(store, self._notes_root).create_material(payload["type_id"], name, summary)
+            if created["model_policy"] != payload["model_policy"]:
+                raise MaterialError("invalid", "copy would change the material visibility", status=409)
+        else:
+            created = store.create_entity(kind=str(payload["source_kind"]), name=name, summary=summary)
         entity_id = str(created["id"])
         profile = payload.get("profile")
         if profile:
@@ -275,8 +339,7 @@ class MaterialCopyService:
                     (store.project_id, entity_id, *(profile[column] for column in copyable), _now()),
                 )
         for entry in [*payload.get("fields", []), *payload.get("reference_fields", [])]:
-            field_id = str(entry["field_id"])
-            value = entry.get("value")
+            field_id, value = self._copy_field(connection, payload["source_id"], entity_id, entry)
             if value is None and "target_entity_id" not in entry:
                 # 只复制有绑定的空字段：绑定照样带过来，值留给作者填。
                 connection.execute(

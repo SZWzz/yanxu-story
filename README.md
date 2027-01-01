@@ -32,9 +32,13 @@
 
 **写作、整理设定和导出成稿都可以离线完成。** 不需要注册账号。章节以普通 Markdown 文件保存在本机。想听听第二种意见时，再连接 AI 助手，请它找前文、试写或审稿。
 
-[下载正式版 0.6.3](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.3) · [试用预发布版 0.6.4a4](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.4a4) · [第一次写作](docs/guide/README.md) · [导入已有稿件](docs/guide/manuscripts.md)
+[下载正式版 0.6.4](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.4) · [升级前备份](docs/guide/backup-upgrade.md) · [第一次写作](docs/guide/README.md) · [导入已有稿件](docs/guide/manuscripts.md)
 
-**0.6.4a4 新增**　你可以从对话里选一句话[带到蓝图](docs/guide/blueprints.md)，在[剧情图](docs/guide/chapter-plot.md)里试几种走向，再请助手起草。确认路线只会生成候选稿。你可以在右栏逐段对照，决定哪些文字写入正文。[跟着示例写完一章 →](docs/guide/chapter-workflow.md)
+**0.6.4 亮点**　[跟着示例写完一章 →](docs/guide/chapter-workflow.md)
+
+- **从想法到初稿**　在对话里选一句话[带到蓝图](docs/guide/blueprints.md)，到[剧情图](docs/guide/chapter-plot.md)试几种走向。选定路线后请助手起草，在右栏逐段对照，由你决定哪些文字写入正文。
+- **从读者视角检查悬念**　选最近 1–5 章做盲读，看看哪里让人困惑。审稿只依据正文。你也可以在对话里请[读者体验专家](docs/guide/agent.md)评价读到本章时的感受。
+- **保留原稿试改**　把[项目备份恢复为新副本](docs/guide/backup-upgrade.md)，换个结局试试。原项目和交付文件都会保留。
 
 ## 功能预览
 
@@ -68,7 +72,7 @@
 | **核对谁知道了秘密** | 分开记录发生过的事、人物的认知和读者看到的原文。按人物关系、事件和伏笔找回出处。 | [故事资料](docs/guide/story-materials.md) |
 | **理顺全书和章纲** | 比较大纲版本，用分支推演尝试不同发展。写完再做章末回顾，看看下一章能否接得上。 | [蓝图与规划](docs/guide/blueprints.md) |
 | **先看剧情再动笔** | 在画布增删场景、调整路线、锁定细节或请助手重想其中几场。确认路线后起草，读完再决定是否应用。 | [剧情图](docs/guide/chapter-plot.md) |
-| **请 AI 读稿** | 请主执笔按需邀请专家，或自己点名。让一位核对前文，另一位检查人物口吻，再分别追问。 | [本轮协作](docs/guide/agent.md#本轮协作) · [授权](docs/guide/agent.md) |
+| **请 AI 读稿** | 请主执笔按需邀请专家，或自己点名。让一位核对前文，另一位检查人物口吻。在对话里点开各自的任务，查看答复和来源，再分别追问。 | [本轮协作](docs/guide/agent.md#本轮协作) · [授权](docs/guide/agent.md) |
 | **想不起原句时找前文** | 按人名、原词、相近意思和故事关系查找。默认在本机搜索。 | [检索与本地模型](docs/guide/retrieval.md) |
 | **把审稿习惯留给下一章** | 把常用要求存成写作技能，按题材安装资料包或工具。 | [插件与技能](docs/guide/plugins.md) |
 | **寄给编辑或试读者** | 导出几章或整本书。可选 Markdown、HTML、TXT、EPUB 和 DOCX，并保留历次导出记录。 | [导出与交付](docs/guide/delivery.md) |
@@ -77,7 +81,7 @@
 
 ## 作者始终掌控
 
-在输入框旁点 **授权**，决定这次对话能改什么。
+在输入框旁点 **授权**，决定这次对话能改什么。每本书可以单独设置默认智能体和授权方式。
 
 - **请求批准**适合逐项审阅。助手可以先查资料，保存修改前会问你。
 - **帮我批准**是新任务的默认选项。你要求的普通资料修改可以直接保存。改正文、删除资料或执行命令等操作仍会先请你确认。
@@ -87,8 +91,10 @@
 
 ## 快速开始
 
-1. 从 [GitHub Releases](https://github.com/SZWzz/yanxu-story/releases) 下载桌面版。日常写作建议用正式版。试用预发布版前，请先[备份工作区](docs/guide/backup-upgrade.md)并查看[更新记录](CHANGELOG.md)。Mac 选择匹配芯片的 `.dmg`，Windows x64 选择 `Setup.exe`，Linux x64 选择便携 ZIP。
-2. 核对发布页上的 SHA-256 校验值。部分安装包缺少系统认可的签名或公证，遇到开发者未经验证的提示，请先看[桌面端指南](docs/guide/desktop.md)。
+**从旧版升级前**，请退出应用并[备份整个工作区](docs/guide/backup-upgrade.md)。本版会升级故事数据库，回退时需要升级前的副本。[查看更新记录](CHANGELOG.md)
+
+1. 打开 [0.6.4 下载页](https://github.com/SZWzz/yanxu-story/releases/tag/v0.6.4)。Windows x64 用 `Yanxu-Story-0.6.4-win32-x64-Setup.exe`，Mac 选择适合 Apple 芯片（arm64）或 Intel（x64）的 `.dmg`，Linux x64 用便携 ZIP。
+2. 用发布页对应平台的 `artifact-manifest-*.json` 核对文件名和 SHA-256。Windows 和 Linux 包未签名，macOS 包仅作临时签名，未经 Apple 公证。若系统提示风险，请先核实下载来源并查看[桌面端指南](docs/guide/desktop.md)。
 3. 打开应用，选择存放作品的文件夹。已有工作区时，选择原来的文件夹即可。新建项目后，在 **文稿** 目录上方点 **＋**，新建或导入文稿。
 4. 写好第一段，等保存完成。到 **设置 → 项目与工作区** 点 **立即备份当前项目**，再下载一份 ZIP 到其他位置。
 5. 需要 AI 时，在 **设置 → 模型服务** 连接自己的云端服务，或先启动 Ollama、LM Studio 等本机模型服务，再选 **本地模型（OpenAI 兼容）** 并测试连接。
@@ -97,7 +103,7 @@
 
 ## 数据与隐私
 
-- 正文以 Markdown 纯文本保存在工作区，其他编辑器也能直接阅读。要保留设定、蓝图和对话，请做项目备份，或在退出应用后复制整个工作区。
+- 正文以 Markdown 纯文本保存在工作区，其他编辑器也能直接阅读。项目 ZIP 恢复到新项目时会带回文稿、故事资料和交付文件，不含旧对话和授权记录。要保留对话和群聊，请退出应用后复制整个工作区，包括隐藏的 `.storyide` 文件夹。
 - 默认在本机使用，无需账号，不收集使用统计。桌面版可在启动时联网查询新版本。使用云端模型、远程检索、网页搜索、外部工具或联网插件时，相关内容可能发给相应服务。请先核对发送的材料和权限。
 - 模型密钥和登录凭据单独保存在电脑上，不随项目备份或成稿导出。备份仍可能包含未公开的稿件和笔记，请妥善保管。
 - 在其他设备上访问之前，请先设置登录验证、允许访问的地址和 HTTPS。详见[跨设备访问](docs/guide/troubleshooting.md#其他设备无法登录)。
@@ -106,7 +112,7 @@
 
 **保存常用写法**　打开 **设置 → 技能库**，新建自己的写作或审稿要求，或安装包含 `SKILL.md` 的 ZIP 技能包。确认前可以先读预览。内置技能只读，你可以编辑和卸载自己安装的技能。技能说明不能替你放宽对助手的授权。
 
-**增加工具和页面**　在 **设置 → 插件** 安装签名的 `.yxplugin` 文件。安装前先核对发布者、指纹和权限。Windows 目前支持只提供内容、不运行代码且不申请权限的插件。详见[插件与技能](docs/guide/plugins.md)和[插件索引](https://github.com/SZWzz/yanxu-story-plugins)。
+**增加工具和页面**　在 **设置 → 插件** 安装签名的 `.yxplugin` 文件。每次安装或更新前，请核对发布者、公钥指纹和申请的权限。Windows 在 AppContainer 中运行 Python 插件，无法直接安装单独的 `.py` 脚本。系统无法提供隔离时仍可使用纯内容包。详见[插件与技能](docs/guide/plugins.md)和[插件索引](https://github.com/SZWzz/yanxu-story-plugins)。
 
 <details>
 <summary>安装时的权限分别允许插件做什么？</summary>

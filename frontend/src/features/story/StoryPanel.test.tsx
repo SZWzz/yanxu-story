@@ -177,6 +177,7 @@ vi.mock('../../services/storyMaterials', () => ({
   })),
   patchMaterialPreferences: vi.fn(),
   // AM15：资料库的按类型筛选要读服务端类型目录（默认空目录 = 只摆“全部类型”）。
+  fetchMaterialCandidates: vi.fn(async () => ({ kind: 'ok', value: [] })),
   fetchMaterialFields: vi.fn(async () => ({ kind: 'ok', value: [] })),
   fetchMaterialValues: vi.fn(async () => ({ kind: 'ok', value: { definitions: [], values: {}, revision_id: 'rev_empty' } })),
   fetchMaterialTypes: vi.fn(async () => ({ kind: 'ok' as const, value: [] })),

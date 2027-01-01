@@ -31,6 +31,15 @@ export interface DesktopStatus {
 export interface DesktopCommandResult {
   kind: string;
   status: DesktopStatus;
+  detail?: string;
+}
+
+export const UNKNOWN_WORKSPACE_SWITCH = '无法确认是否已切换工作区。请重新打开砚叙，核对存储位置。';
+
+export function workspaceSwitchIssue(result: DesktopCommandResult): string | null {
+  if (result.kind === 'switched' && result.status?.phase === 'ready' && result.status.workspaceRoot) return null;
+  if (result.kind === 'refused') return result.detail || result.status?.error?.message || '这个位置不能用作工作区。';
+  return result.status?.error?.message || UNKNOWN_WORKSPACE_SWITCH;
 }
 
 export type DesktopUpdateChannel = 'auto' | 'stable' | 'prerelease';

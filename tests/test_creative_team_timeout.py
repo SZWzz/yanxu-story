@@ -12,7 +12,7 @@ _TEAM = {"mode": "selected", "subagent_types": ["expert_deai"]}
 _REPORT = '“她把票藏了起来。”这个停顿可以保留。\n{"completion":"complete","unverified":[]}'
 
 
-@pytest.mark.parametrize("case", ["queued", "running", "late"])
+@pytest.mark.parametrize("case", ["queued", "running", "late", "late_early_tick"])
 def test_selected_review_deadline_fences_late_answers_and_preserves_actual_usage(tmp_path, monkeypatch, case):
     frames = []
     stores = []
@@ -23,7 +23,9 @@ def test_selected_review_deadline_fences_late_answers_and_preserves_actual_usage
         monkeypatch.setattr(host, "_publish", lambda _pid, _sid, event: frames.append(event))
         if case == "queued":
             monkeypatch.setattr(store, "claim_child_attempt", lambda *_args, **_kw: None)
-        elif case == "late":
+        elif case.startswith("late"):
+            if case == "late_early_tick":
+                monkeypatch.setattr("backend.agent_child_runner._deadline_passed", lambda row: False)
             factory = host.stream_fn_factory
 
             def slow_factory(**kwargs):

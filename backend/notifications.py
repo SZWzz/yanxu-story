@@ -24,6 +24,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
+from .agent_store_util import task_status_for_author
 from .story_state_base import StoryRevisionError, StoryStateError
 
 
@@ -162,6 +163,7 @@ class NotificationService:
             rows = connection.execute(
                     """
                     SELECT t.id AS turn_id, t.session_id, t.status, t.updated_at,
+                           CASE WHEN t.status = 'waiting_user' THEN t.pending_json END AS pending,
                            t.error_code, s.title, s.archived, s.id AS session_record_id
                     FROM agent_v2_turns AS t
                     JOIN agent_v2_sessions AS s
@@ -273,7 +275,7 @@ class NotificationService:
         for row in rows:
             session_id = str(row.get("session_id") or "")
             turn_id = str(row.get("turn_id") or "")
-            status = str(row.get("status") or "")
+            status = task_status_for_author(str(row.get("status") or ""), row.get("pending"))
             if not session_id or not turn_id:
                 continue
             archived = bool(row.get("archived"))

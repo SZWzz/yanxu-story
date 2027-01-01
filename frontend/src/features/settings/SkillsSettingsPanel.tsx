@@ -694,9 +694,7 @@ export function SkillsSettingsPanel({ projectId }: { projectId: string }) {
   const listView = (
     <>
       <header className="flex flex-wrap items-start gap-3">
-        <div className="min-w-0 flex-1">
-          <h2 className="text-title font-semibold text-ink">技能库</h2>
-        </div>
+        <h2 className="mr-auto shrink-0 text-title font-semibold text-ink">技能库</h2>
         <div className="flex flex-wrap gap-2">
           <input
             ref={installInput}

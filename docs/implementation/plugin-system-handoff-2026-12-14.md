@@ -1,7 +1,10 @@
 # 插件系统交接：已完成、待验收与恢复步骤
 
 日期：2026-12-14
-状态：**macOS 已验收；Linux（root 容器）已验收；Windows 阻塞，暂不继续。**
+原交接时已验收 macOS 和 Linux 容器，Windows 尚未验收。
+
+> 2027-01-01 更新　Windows 的 AppContainer 已在源码与打包桌面服务上跑通。下文保留 2026-12-14 的交接记录。当前使用方法见[运行时与隔离](../PLUGINS.md#运行时与隔离)，验收见[作者流程评审](author-journey-review.md)。
+
 关联：[ADR：插件分发重做](../architecture/adr-plugin-packages-and-sandbox.md) ·
 [插件使用文档](../PLUGINS.md)
 

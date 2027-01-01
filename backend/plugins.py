@@ -19,9 +19,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .plugin_environment import site_packages_for
-from .plugin_packages import PluginManifest, parse_manifest
+from .path_safety import has_link_below, portable_member
+from .plugin_environment import PluginEnvironmentError, site_packages_for
+from .plugin_installation import prepare_install, switch_install
+from .plugin_packages import PluginManifest, VerifiedPackage, parse_manifest, verify_installed_copy
 from .plugin_sandbox.runtime import PluginProcess, PluginProcessError
+from .plugin_settings_store import read_preferences, write_preferences
+from .plugin_tool_errors import PluginToolError
 from .plugin_trust import PluginTrustStore
 
 logger = logging.getLogger("uvicorn.error")
@@ -61,9 +65,6 @@ class PluginRouteError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.status = status
-
-
-from .plugin_tool_errors import PluginToolError
 
 
 @dataclass
@@ -135,7 +136,12 @@ class PluginManager:
         """Load installed package metadata. Never imports plugin code."""
         with self._lock:
             self._plugins = {}
-            state = self._load_state()
+            state_error = None
+            try:
+                state = self._load_state()
+            except PluginToolError as exc:
+                state, state_error = {}, str(exc)
+                logger.warning("%s", state_error)
             for entry in sorted(self.packages_dir.iterdir()) if self.packages_dir.exists() else []:
                 if not entry.is_dir() or entry.name.startswith("."):
                     continue
@@ -144,20 +150,18 @@ class PluginManager:
                     continue
                 # A tampered/broken package stays disabled until reinstalled; saved
                 # state must not re-enable code the host just refused.
-                plugin.enabled = False if plugin.error else bool(
-                    state.get(plugin.manifest.id, True)
-                )
+                if state_error and not plugin.error:
+                    plugin.error = state_error
+                plugin.enabled = not plugin.error and state.get(plugin.manifest.id, True)
                 self._plugins[plugin.manifest.id] = plugin
             self._warn_legacy_files()
 
     def _load_installed(self, package_dir: Path) -> InstalledPlugin | None:
         metadata_path = package_dir / ".installed.json"
         manifest_path = package_dir / "manifest.json"
-        if not metadata_path.is_file() or not manifest_path.is_file():
-            logger.warning("Plugin package %s has no manifest/.installed.json; ignored", package_dir.name)
-            return None
         try:
-            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            if has_link_below(self.plugins_dir, manifest_path) or manifest_path.stat().st_nlink != 1:
+                raise PermissionError("插件清单不能是链接")
             manifest = parse_manifest(manifest_path.read_bytes())
         except Exception as exc:
             logger.error("Plugin package %s is unreadable: %s", package_dir.name, exc)
@@ -167,23 +171,38 @@ class PluginManager:
                 "Plugin package %s declares id %s; ignored", package_dir.name, manifest.id
             )
             return None
-        files = metadata.get("files")
-        if not isinstance(files, dict):
-            return self._broken(manifest, package_dir, "installed metadata is missing file hashes")
+        try:
+            if has_link_below(package_dir, metadata_path) or metadata_path.stat().st_nlink != 1:
+                raise PermissionError("插件安装记录不能是链接")
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            return self._broken(manifest, package_dir, "无法读取插件安装记录，请重新安装。")
+        files = metadata.get("files") if isinstance(metadata, dict) else None
+        if not isinstance(files, dict) or "manifest.json" not in files:
+            return self._broken(manifest, package_dir, "插件安装记录不完整，请重新安装。")
         for relative, digest in files.items():
-            target = package_dir / str(relative)
+            if not portable_member(relative):
+                return self._broken(manifest, package_dir, "插件安装记录中的文件路径无效，请重新安装。")
+            target = package_dir / relative
             try:
-                if not target.is_file() or _digest(target) != digest:
+                if (has_link_below(package_dir, target) or not target.is_file()
+                        or target.stat().st_nlink != 1 or _digest(target) != digest):
                     return self._broken(
                         manifest, package_dir, f"文件在安装后被改动：{relative}"
                     )
             except OSError as exc:
                 return self._broken(manifest, package_dir, f"读不到 {relative}：{exc}")
+        sites = ()
+        if not manifest.is_declarative and any(path.startswith("wheels/") for path in files):
+            try:
+                sites = _site_packages_for(self.data_dir / manifest.id)
+            except (OSError, PluginEnvironmentError) as exc:
+                return self._broken(manifest, package_dir, f"无法读取插件依赖：{exc}")
         return InstalledPlugin(
             manifest=manifest,
             package_dir=package_dir,
             data_dir=self.data_dir / manifest.id,
-            site_packages=() if manifest.is_declarative else _site_packages_for(self.data_dir / manifest.id),
+            site_packages=sites,
             fingerprint=str(metadata.get("fingerprint") or ""),
         )
 
@@ -214,26 +233,23 @@ class PluginManager:
             )
 
     def _load_state(self) -> dict[str, bool]:
-        if not self.config_file.exists():
-            return {}
-        try:
-            raw = json.loads(self.config_file.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            logger.error("Failed to load plugin state: %s", exc)
-            return {}
-        return {str(key): bool(value) for key, value in raw.items()} if isinstance(raw, dict) else {}
+        return read_preferences(self.plugins_dir, self.config_file, switches=True)
 
-    def _save_state(self) -> None:
-        state = {plugin_id: plugin.enabled for plugin_id, plugin in self._plugins.items()}
-        try:
-            self.config_file.parent.mkdir(parents=True, exist_ok=True)
-            temporary = self.config_file.with_suffix(".json.tmp")
-            temporary.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            temporary.replace(self.config_file)
-        except OSError as exc:
-            logger.error("Failed to save plugin state: %s", exc)
+    def _save_switch(self, plugin_id: str, enabled: bool | None) -> None:
+        state = self._load_state()
+        if enabled is None:
+            state.pop(plugin_id, None)
+        else:
+            state[plugin_id] = enabled
+        write_preferences(self.plugins_dir, self.config_file, state)
 
     # ── lifecycle ─────────────────────────────────────────────────────────
+
+    def _verify_worker_copy(self, plugin: InstalledPlugin, directory: Path) -> None:
+        trusted = self.trust_store.get(plugin.fingerprint)
+        verify_installed_copy(
+            directory, plugin.manifest, plugin.fingerprint, trusted.public_key if trusted else None,
+        )
 
     def _ensure_process(
         self,
@@ -251,15 +267,20 @@ class PluginManager:
         if notes_dir is not None and "notes:read" in plugin.manifest.permissions:
             wanted_notes = Path(notes_dir).expanduser().resolve()
         wanted_project = project_id or self._default_project_id
-        wanted_config = self.get_settings_for(plugin)
         with self._lock:
-            if plugin.process is not None and plugin.process.running:
+            try:
+                wanted_config = self.get_settings_for(plugin)
+            except PluginToolError as exc:
+                fault = PluginProcessError(exc.code, str(exc))
+                self._record_runtime_failure(plugin, fault)
+                raise fault from exc
+            if plugin.process is not None:
                 notes_compatible = (
                     wanted_notes is None
                     or plugin.process.notes_read_dir == wanted_notes
                 )
                 if (
-                    notes_compatible
+                    plugin.process.running and notes_compatible
                     and plugin.process.project_id == wanted_project
                     and getattr(plugin.process, "config", {}) == wanted_config
                 ):
@@ -272,6 +293,9 @@ class PluginManager:
                 plugin_id=plugin.manifest.id,
                 package_dir=plugin.package_dir,
                 storage_dir=plugin.data_dir / "storage",
+                publisher_fingerprint=plugin.fingerprint,
+                plugins_root=self.plugins_dir,
+                verify_worker_copy=lambda directory: self._verify_worker_copy(plugin, directory),
                 entry=plugin.manifest.entry,
                 permissions=plugin.manifest.permissions,
                 site_packages=plugin.site_packages,
@@ -343,40 +367,112 @@ class PluginManager:
         self.stop_all()
         self.scan()
 
+    def install_verified(self, verified: VerifiedPackage, *, update: bool = False) -> dict[str, Any]:
+        plugin_id = verified.manifest.id
+        previous = self.get(plugin_id)
+        if previous and not update:
+            raise PluginToolError("already_installed", "这个插件已经安装。")
+        if previous and previous.fingerprint != verified.fingerprint:
+            raise PluginToolError("publisher_changed", "发布者指纹与已安装版本不一致。")
+        # Do not block other plugins or their state reads while pip is running.
+        with prepare_install(self.plugins_dir, verified) as stage, self._lock:
+            if self.get(plugin_id) is not previous or (not previous and (self.packages_dir / plugin_id).exists()):
+                raise PluginToolError("install_conflict", "插件目录已变化，请刷新插件列表。")
+            try:
+                with switch_install(self.plugins_dir, plugin_id, stage):
+                    result = self.activate_install(plugin_id)
+                    if update and (not result["enabled"] or result.get("error")):
+                        raise PluginToolError("install_failed", result.get("error") or "未能启用插件")
+                    return result
+            except Exception:
+                self.restore_install(plugin_id, previous)
+                raise
+
+    def activate_install(self, plugin_id: str) -> dict[str, Any]:
+        """Replace just the selected package. Other workers keep their project and session."""
+        with self._lock:
+            installed = self._load_installed(self.packages_dir / plugin_id)
+            if installed is None or installed.integrity_broken:
+                raise PluginToolError("invalid_install", "无法确认安装包的完整性，请重新安装。")
+            previous = self._plugins.get(plugin_id)
+            if previous and previous.process is not None:
+                previous.process.stop()
+                previous.process = None
+            installed.enabled = False
+            self._plugins[plugin_id] = installed
+            return self.enable_plugin(plugin_id)
+
+    def restore_install(self, plugin_id: str, previous: InstalledPlugin | None) -> None:
+        """Reinstate the previous switch and package after rolling back a failed upgrade."""
+        with self._lock:
+            current = self._plugins.get(plugin_id)
+            if current is previous:
+                return
+            if current and current.process:
+                current.process.stop()
+            if previous is None:
+                self._plugins.pop(plugin_id, None)
+                self._save_switch(plugin_id, None)
+                return
+            self._plugins[plugin_id] = previous
+            self._save_switch(plugin_id, previous.enabled)
+            if previous.enabled and not previous.circuit_open and not previous.manifest.is_declarative:
+                try:
+                    self._ensure_process(previous)
+                except PluginProcessError as exc:
+                    logger.warning("Plugin %s restored but did not start: %s", plugin_id, exc)
+
     def enable_plugin(self, plugin_id: str) -> dict[str, Any]:
-        plugin = self._require(plugin_id)
-        if plugin.integrity_broken:
+        with self._lock:
+            plugin = self._require(plugin_id)
+            if plugin.integrity_broken:
+                return self.describe(plugin)
+            self._save_switch(plugin_id, True)
+            plugin.enabled = True
+            self._clear_runtime_failure(plugin)
+            if not plugin.manifest.is_declarative:
+                try:
+                    self._ensure_process(plugin)
+                except PluginProcessError as exc:
+                    logger.warning("Plugin %s enabled but did not start: %s", plugin_id, exc)
             return self.describe(plugin)
-        plugin.enabled = True
-        self._clear_runtime_failure(plugin)
-        self._save_state()
-        if plugin.manifest.is_declarative:
-            # 三平台零 RCE 直接启用：不建进程、不建 venv。
-            return self.describe(plugin)
-        try:
-            self._ensure_process(plugin)
-        except PluginProcessError as exc:
-            logger.warning("Plugin %s enabled but did not start: %s", plugin_id, exc)
-        return self.describe(plugin)
 
     def disable_plugin(self, plugin_id: str) -> dict[str, Any]:
-        plugin = self._require(plugin_id)
-        plugin.enabled = False
-        if plugin.process is not None:
-            plugin.process.stop()
-            plugin.process = None
-        self._save_state()
-        return self.describe(plugin)
+        with self._lock:
+            plugin = self._require(plugin_id)
+            plugin.enabled = False
+            if plugin.process is not None:
+                plugin.process.stop()
+                plugin.process = None
+            try:
+                self._save_switch(plugin_id, False)
+            except PluginToolError as exc:
+                plugin.error = "插件已在本次运行中停用，未能保存开关。请在重启前检查插件目录。"
+                raise PluginToolError(exc.code, plugin.error) from exc
+            return self.describe(plugin)
 
     def uninstall(self, plugin_id: str) -> None:
-        plugin = self._require(plugin_id)
-        if plugin.process is not None:
-            plugin.process.stop()
-        shutil.rmtree(plugin.package_dir, ignore_errors=True)
-        shutil.rmtree(plugin.data_dir, ignore_errors=True)
         with self._lock:
+            plugin = self._require(plugin_id)
+            # Persist the disabled state before touching either directory. If the
+            # files are in use a restart must not bring the old plugin back.
+            self.disable_plugin(plugin_id)
+            try:
+                targets = (plugin.data_dir, plugin.package_dir)
+                if any(has_link_below(self.plugins_dir, path) for path in targets):
+                    raise OSError("linked plugin directory")
+                for path in targets:
+                    if path.exists():
+                        shutil.rmtree(path)
+            except OSError as exc:
+                plugin.error = "插件已停用，部分文件无法删除。请检查文件占用和目录权限后重试卸载。"
+                raise PluginToolError("uninstall_incomplete", plugin.error) from exc
             self._plugins.pop(plugin_id, None)
-        self._save_state()
+            try:
+                self._save_switch(plugin_id, None)
+            except PluginToolError:
+                # The remaining disabled entry is harmless. The package is gone.
+                logger.warning("Disabled plugin entry retained after removing %s", plugin_id)
 
     # ── dispatch ──────────────────────────────────────────────────────────
 
@@ -564,12 +660,7 @@ class PluginManager:
             if isinstance(spec, dict) and "default" in spec
         }
         path = plugin.data_dir / "settings.json"
-        try:
-            stored = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            stored = {}
-        if isinstance(stored, dict):
-            values.update(stored)
+        values.update(read_preferences(self.plugins_dir, path))
         return values
 
     def save_settings(self, plugin_id: str, values: dict[str, Any]) -> dict[str, Any]:
@@ -586,21 +677,18 @@ class PluginManager:
             Draft202012Validator(schema).validate(values)
         except ValidationError as exc:
             raise PluginToolError("invalid_settings", f"设置不合法：{exc.message}") from exc
-        plugin.data_dir.mkdir(parents=True, exist_ok=True)
-        target = plugin.data_dir / "settings.json"
-        temporary = target.with_suffix(".json.tmp")
-        temporary.write_text(
-            json.dumps(values, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, target)
-        # The worker reads settings through ``ctx.config`` only at initialize: stop a
-        # live process so the next route/tool/hook starts with the saved values.
         with self._lock:
+            if self._plugins.get(plugin_id) is not plugin:
+                raise PluginToolError("plugin_changed", "插件已更改，请重新读取设置。")
+            target = plugin.data_dir / "settings.json"
+            # Check again immediately before replacing an existing document.
+            read_preferences(self.plugins_dir, target)
+            write_preferences(self.plugins_dir, target, values)
+            # The next worker must initialize with the saved configuration.
             if plugin.process is not None:
                 plugin.process.stop()
                 plugin.process = None
-        return self.get_settings(plugin_id)
+            return self.get_settings_for(plugin)
 
     # ── Agent tools ───────────────────────────────────────────────────────
 
@@ -612,12 +700,19 @@ class PluginManager:
         *,
         project_id: str | None = None,
         notes_dir: str | Path | None = None,
+        agent_binding: tuple[str, PluginManifest] | None = None,
     ) -> Any:
         plugin = self._plugins.get(plugin_id)
         if plugin is None:
             raise PluginToolError("plugin_not_found", f"插件 {plugin_id} 不存在")
         if not plugin.enabled:
             raise PluginToolError("plugin_disabled", f"插件 {plugin_id} 已停用")
+        if agent_binding is not None and (
+            os.environ.get("STORYIDE_PLUGIN_TOOLS", "").strip() == "0"
+            or "agent:tools" not in plugin.manifest.permissions
+            or agent_binding != (plugin.fingerprint, plugin.manifest)
+        ):
+            raise PluginToolError("plugin_binding_changed", "插件或工具授权已变更，请重新加载工具。")
         if plugin.circuit_open:
             raise PluginToolError("plugin_error", plugin.error or f"插件 {plugin_id} 运行出错，已暂停使用。")
         if plugin.manifest.is_declarative:
@@ -680,7 +775,8 @@ class PluginManager:
                     return payload
 
                 async def handler(context: Any, arguments: Any, *, _plugin_id: str = plugin.manifest.id,
-                                  _tool_name: str = spec.name) -> Any:
+                                  _tool_name: str = spec.name,
+                                  _binding: tuple[str, PluginManifest] = (plugin.fingerprint, plugin.manifest)) -> Any:
                     import asyncio
 
                     try:
@@ -691,6 +787,7 @@ class PluginManager:
                             dict(arguments or {}),
                             project_id=getattr(context, "project_id", None),
                             notes_dir=getattr(context, "notes_root", None),
+                            agent_binding=_binding,
                         )
                     except PluginToolError as exc:
                         raise ToolRejected(f"plugin_tool_failed: {exc}") from exc

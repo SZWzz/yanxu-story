@@ -30,6 +30,11 @@ function relocateResourceSymlinks(sourceRoot, bundledRoot) {
     }
     if (!within(bundledRoot, resolved)) throw new Error(`external resource symlink: ${file}`);
     if (path.isAbsolute(target)) {
+      // An intermediate link may itself still need rebasing. A genuinely
+      // missing target must be rejected before unlinking the original.
+      if (!fs.existsSync(resolved) && !links.some((link) => within(link, resolved))) {
+        throw new Error(`dangling resource symlink: ${file}`);
+      }
       fs.unlinkSync(file);
       fs.symlinkSync(path.relative(path.dirname(file), resolved), file);
     }

@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts import private_file_acl
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
@@ -185,7 +187,13 @@ def _key_file(tmp_path, *, mode=0o600, secret=EPHEMERAL_SECRET):
     path.write_text(secret + "\n", encoding="utf-8")
     path.chmod(mode)
     if mode & 0o077:
-        return path  # 这一格要的就是一个别人也读得到的文件
+        if os.name == "nt":
+            # A CI temp directory can itself be private. Use an explicit grant on this fake key.
+            subprocess.run(
+                ["icacls", str(path), "/grant", "*S-1-1-0:R"],
+                capture_output=True, encoding="utf-8", errors="replace", check=True,
+            )
+        return path
     if os.name == "nt":
         done = subprocess.run(["icacls", str(path), "/inheritance:r",
                                "/grant:r", f"{os.environ.get('USERNAME', '')}:F"],
@@ -311,17 +319,32 @@ def test_ntfs_credentials_are_judged_by_the_dacl_not_by_st_mode() -> None:
     me = "SHENZY-INTEL" + chr(92) + "shenz"
     other = "BUILTIN" + chr(92) + "Users"
     system = "NT AUTHORITY" + chr(92) + "SYSTEM"
-    assert canary._acl_is_private([(me, "Allow")], me) is True
-    assert canary._acl_is_private([(me, "Allow"), (other, "Allow")], me) is False
-    assert canary._acl_is_private([(system, "Allow")], me) is True
-    assert canary._acl_is_private([], me) is False, "读不出主体就等于没证据，不许当合规"
-    assert canary._acl_is_private([("stranger", "Deny")], me) is False, "没有 Allow 主体 = 没证据"
+    assert private_file_acl.acl_is_private([(me, "Allow")], me) is True
+    assert private_file_acl.acl_is_private([(me, "Allow"), (other, "Allow")], me) is False
+    assert private_file_acl.acl_is_private([(system, "Allow")], me) is True
+    assert private_file_acl.acl_is_private([], me) is False, "读不出主体就等于没证据，不许当合规"
+    assert private_file_acl.acl_is_private([("stranger", "Deny")], me) is False, "没有 Allow 主体 = 没证据"
+
+
+def test_another_domain_with_the_same_account_name_is_not_the_current_user() -> None:
+    assert not private_file_acl.acl_is_private([(r"OTHER\writer", "Allow")], r"HOME\writer")
+
+
+def test_owner_rights_only_grant_access_to_the_current_file_owner() -> None:
+    rules = [("S-1-3-4", "Allow")]
+    assert private_file_acl.acl_is_private(rules, "me", owner="me")
+    assert not private_file_acl.acl_is_private(rules, "me", owner="other")
+    assert not private_file_acl.acl_is_private([("me", "Allow")], "me", owner="other")
+
+
+def test_an_unrecognised_access_rule_is_not_treated_as_private() -> None:
+    assert not private_file_acl.acl_is_private([("me", "Allow"), ("other", "unknown")], "me")
 
 
 def test_acl_lines_that_do_not_parse_are_dropped_not_guessed() -> None:
     """PowerShell 输出里坏行不猜成「没人能读」也不猜成「只有我能读」。"""
     NL = chr(10)
-    rules = canary._acl_principals("me" + chr(92) + "x|Allow" + NL + NL + "garbage-no-separator" + NL)
+    rules = private_file_acl.acl_principals("me" + chr(92) + "x|Allow" + NL + NL + "garbage-no-separator" + NL)
     assert rules == [("me" + chr(92) + "x", "allow")], rules
 
 
@@ -332,6 +355,6 @@ def test_an_unreadable_dacl_refuses_the_credential_file(monkeypatch, tmp_path) -
     def boom(*_a, **_k):
         raise OSError("no powershell here")
 
-    monkeypatch.setattr(canary.subprocess, "run", boom)
+    monkeypatch.setattr(private_file_acl.subprocess, "run", boom)
     ok, why = canary._credential_file_is_private(tmp_path / "key")
     assert ok is False and "读 ACL 失败" in why, why

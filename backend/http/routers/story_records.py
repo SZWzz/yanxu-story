@@ -30,6 +30,7 @@ from ...story_entity_kind_catalog import (
     list_story_entity_type_definitions,
 )
 from ...story_character_profile_sync import update_story_character_profile_record
+from ...story_entity_profile_repository import voice_target_revision
 from ...story_world_rule_profile_sync import update_story_world_rule_profile_record
 from ...story_world_profile_sync import update_story_world_profile_record
 from ...story_organization_profile_sync import update_story_organization_profile_record
@@ -118,13 +119,16 @@ def _update_story_profile(
         _reject_caller_revision(data)
         if data.keys() - {"profile", "expected_revision_id"}:
             raise StoryStateError(f"unsupported {profile_type} profile request fields")
-        return update_record(
+        store = get_story_store(project_id)
+        voice_available = profile_type == "character" and voice_target_revision(store, entity_id) is not None
+        saved = update_record(
             get_project_notes_dir(project_id, create=True),
-            get_story_store(project_id),
+            store,
             entity_id,
             data.get("profile"),
             expected_revision_id=data.get("expected_revision_id"),
         )
+        return {**saved, "voice_available": voice_available} if profile_type == "character" else saved
     except StoryStateError as exc:
         raise _story_write_error(exc) from exc
 
@@ -227,7 +231,10 @@ async def update_story_world_rule_owner(
 @api_router.get("/story/entities/{entity_id}/profile", tags=["Story"])
 async def get_story_character_profile(entity_id: str, project_id: str | None = None):
     try:
-        return get_story_store(project_id).get_character_profile(entity_id)
+        store = get_story_store(project_id)
+        with store.transaction():
+            profile = store.get_character_profile(entity_id)
+            return {**profile, "voice_available": voice_target_revision(store, entity_id) is not None}
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -2018,7 +2025,7 @@ async def create_story_commit_tag(
     try:
         return {
             "tag": get_story_store(project_id).create_commit_tag(
-                commit_id, name=str(data.get("name") or "")
+                commit_id, name=str(data.get("name") or ""), expected_commit_id=data.get("expected_commit_id")
             )
         }
     except StoryStateError as exc:
@@ -2026,9 +2033,10 @@ async def create_story_commit_tag(
 
 
 @api_router.delete("/story/commit-tags/{name}", tags=["Story Control"])
-async def delete_story_commit_tag(name: str, project_id: str | None = None):
+@api_router.delete("/story/commit-tags", tags=["Story Control"])
+async def delete_story_commit_tag(name: str, project_id: str | None = None, expected_commit_id: str | None = None):
     try:
-        return get_story_store(project_id).delete_commit_tag(name)
+        return get_story_store(project_id).delete_commit_tag(name, expected_commit_id=expected_commit_id)
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 

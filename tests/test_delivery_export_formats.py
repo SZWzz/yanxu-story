@@ -17,6 +17,7 @@ from xml.etree import ElementTree
 
 import pytest
 
+from path_links import linked_file
 from backend.story_documents import ChapterDocumentAdapter
 from backend.story_narrative import DELIVERY_FORMATS, NarrativeStore
 from backend.story_state import StoryStateStore
@@ -352,8 +353,6 @@ def test_docx_core_props_title_page_and_cover(tmp_path):
 
 
 def test_cover_path_security_rejects_traversal_symlink_oversize_and_fake_image(tmp_path):
-    import os
-
     store = StoryStateStore(tmp_path, project_id="alpha")
     adapter = ChapterDocumentAdapter(tmp_path, store)
     adapter.create(note_path="第一章.md", title="第一章", content="正文。", status="completed")
@@ -368,11 +367,11 @@ def test_cover_path_security_rejects_traversal_symlink_oversize_and_fake_image(t
         narrative.create_delivery(format="epub", cover_path="/etc/passwd")
 
     # 3. Symlink escaping notes_root
-    outside = tmp_path.parent / "secret_cover.png"
+    outside = tmp_path.parent / f"{tmp_path.name}-secret.png"
     outside.write_bytes(_minimal_png_bytes())
-    os.symlink(outside, tmp_path / "sym_cover.png")
+    cover = linked_file(tmp_path / "sym_cover.png", outside)
     with pytest.raises(Exception):
-        narrative.create_delivery(format="epub", cover_path="sym_cover.png")
+        narrative.create_delivery(format="epub", cover_path=cover.relative_to(tmp_path).as_posix())
 
     # 4. Forged extension / non-image bytes
     (tmp_path / "fake.png").write_bytes(b"NOT A REAL PNG FILE")

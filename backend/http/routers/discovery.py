@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import posixpath
-import shutil
 from pathlib import Path
 from typing import Optional
 
@@ -15,15 +14,17 @@ from ... import note_index
 from ...bootstrap.runtime import current_runtime
 from ...http.errors import safe_error_message, workflow_http_error
 from ...http.rate_limits import rate_limit
-from ...plugin_environment import PluginEnvironmentError, ensure_plugin_environment
+from ...plugin_environment import PluginEnvironmentError
 from ...plugin_host import get_plugin_manager
 from ...plugin_packages import (
     MAX_PACKAGE_BYTES,
     PluginPackageError,
-    extract_verified,
+    VerifiedPackage,
     verify_package,
 )
-from ...plugins import PluginRouteError
+from ...plugin_sandbox.confinement import SandboxUnavailable, require_runtime
+from ...plugin_trust import PluginTrustError
+from ...plugins import PluginManager, PluginRouteError, PluginToolError
 from ...project_context import notes_dir_for_runtime, story_store_for_runtime
 from ...story_knowledge import build_unified_graph
 from ...story_state import StoryStateError
@@ -163,6 +164,19 @@ def _package_error(exc: PluginPackageError) -> HTTPException:
     return HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)})
 
 
+def _publisher_trusted(manager: PluginManager, verified: VerifiedPackage, trust: bool = False) -> bool:
+    store = manager.trust_store
+    try:
+        if store.is_trusted(verified.fingerprint, verified.public_key_b64):
+            return True
+        if trust:
+            store.trust(fingerprint=verified.fingerprint, publisher=verified.manifest.publisher,
+                        public_key=verified.public_key_b64)
+        return trust
+    except PluginTrustError as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc)}) from exc
+
+
 @api_router.post("/plugins/inspect", tags=["Plugins"])
 @rate_limit("20/minute")
 async def inspect_plugin(request: Request, file: UploadFile = File(...)):
@@ -176,9 +190,7 @@ async def inspect_plugin(request: Request, file: UploadFile = File(...)):
         "manifest": verified.manifest.as_dict(),
         "fingerprint": verified.fingerprint,
         "public_key": verified.public_key_b64,
-        "trusted": manager.trust_store.is_trusted(
-            verified.fingerprint, verified.public_key_b64
-        ),
+        "trusted": _publisher_trusted(manager, verified),
         "archive_sha256": verified.archive_sha256,
     }
 
@@ -190,6 +202,7 @@ async def install_plugin(
     file: UploadFile = File(...),
     fingerprint: str = Form(...),
     trust: bool = Form(False),
+    archive_sha256: str | None = Form(None),
 ):
     """Install a verified package, pinning a new publisher key only on explicit trust."""
     try:
@@ -205,50 +218,46 @@ async def install_plugin(
             },
         )
 
+    if archive_sha256 is not None and archive_sha256 != verified.archive_sha256:
+        raise HTTPException(status_code=409, detail={
+            "code": "package_mismatch", "message": "插件包与确认时不一致，请重新选择文件。",
+        })
     manager = get_plugin_manager()
     if manager.get(verified.manifest.id) is not None:
         raise HTTPException(
             status_code=409,
             detail={"code": "already_installed", "message": "这个插件已经安装；先卸载再安装新版本"},
         )
-    trusted = manager.trust_store.is_trusted(verified.fingerprint, verified.public_key_b64)
-    if not trusted:
-        if not trust:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "untrusted_publisher",
-                    "message": "发布者尚未被信任",
-                    "publisher": verified.manifest.publisher,
-                    "fingerprint": verified.fingerprint,
-                    "public_key": verified.public_key_b64,
-                },
-            )
-        manager.trust_store.trust(
-            fingerprint=verified.fingerprint,
-            publisher=verified.manifest.publisher,
-            public_key=verified.public_key_b64,
+    try:
+        require_runtime(declarative=verified.manifest.is_declarative)
+    except SandboxUnavailable as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc)}) from exc
+    if not await run_in_threadpool(_publisher_trusted, manager, verified, trust):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "untrusted_publisher",
+                "message": "发布者尚未被信任",
+                "publisher": verified.manifest.publisher,
+                "fingerprint": verified.fingerprint,
+                "public_key": verified.public_key_b64,
+            },
         )
 
-    target = manager.packages_dir / verified.manifest.id
     try:
-        extract_verified(verified, target)
+        described = await run_in_threadpool(manager.install_verified, verified)
     except PluginPackageError as exc:
         raise _package_error(exc) from exc
-    try:
-        if not verified.manifest.is_declarative:
-            await run_in_threadpool(
-                ensure_plugin_environment, target, manager.data_dir / verified.manifest.id
-            )
     except PluginEnvironmentError as exc:
-        shutil.rmtree(target, ignore_errors=True)
         raise HTTPException(
             status_code=400, detail={"code": "environment_failed", "message": str(exc)}
         ) from exc
-
-    manager.reload()
-    manager.start_all()
-    described = manager.enable_plugin(verified.manifest.id)
+    except PluginToolError as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc)}) from exc
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500, detail={"code": "install_io_error", "message": "写入插件失败，请检查目录权限和磁盘空间。"}
+        ) from exc
     return {"installed": described, "plugins": manager.list_plugins()}
 
 
@@ -271,7 +280,7 @@ async def marketplace_catalog():
 
     runtime = current_runtime()
     try:
-        catalog = fetch_catalog(runtime)
+        catalog = await run_in_threadpool(fetch_catalog, runtime)
     except MarketplaceError as exc:
         raise HTTPException(
             status_code=exc.status,
@@ -306,10 +315,12 @@ async def marketplace_install(payload: dict = Body(...)):
     if not plugin_id:
         raise HTTPException(status_code=422, detail={"code": "invalid_request", "message": "id is required"})
     try:
-        installed = install(
-            current_runtime(), plugin_id,
+        installed = await run_in_threadpool(
+            install, current_runtime(), plugin_id,
             str(version) if version is not None else None,
             trust=trust,
+            fingerprint=str(payload.get("fingerprint") or ""),
+            archive_sha256=str(payload.get("archive_sha256") or ""),
         )
     except MarketplaceError as exc:
         raise HTTPException(
@@ -321,8 +332,6 @@ async def marketplace_install(payload: dict = Body(...)):
 
 @api_router.get("/plugins/{plugin_name}/settings")
 async def get_plugin_settings(plugin_name: str):
-    from ...plugins import PluginToolError
-
     try:
         values = get_plugin_manager().get_settings(plugin_name)
     except PluginToolError as exc:
@@ -337,8 +346,6 @@ async def get_plugin_settings(plugin_name: str):
 
 @api_router.put("/plugins/{plugin_name}/settings")
 async def put_plugin_settings(plugin_name: str, values: dict = Body(...)):
-    from ...plugins import PluginToolError
-
     try:
         saved = get_plugin_manager().save_settings(plugin_name, values)
     except PluginToolError as exc:
@@ -354,6 +361,8 @@ async def uninstall_plugin(request: Request, plugin_name: str):
     manager = get_plugin_manager()
     try:
         manager.uninstall(plugin_name)
+    except PluginToolError as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc)}) from exc
     except KeyError as exc:
         raise HTTPException(
             status_code=404,
@@ -367,11 +376,17 @@ async def uninstall_plugin(request: Request, plugin_name: str):
 async def toggle_plugin(request: Request, plugin_name: str, enabled: dict):
     """Enable or disable a plugin."""
     manager = get_plugin_manager()
+    is_enabled = enabled.get("enabled")
+    if not isinstance(is_enabled, bool):
+        raise HTTPException(status_code=400, detail={"code": "invalid_switch", "message": "请明确选择启用或停用。"})
     try:
-        is_enabled = bool(enabled.get("enabled", False))
-        described = (
-            manager.enable_plugin(plugin_name) if is_enabled else manager.disable_plugin(plugin_name)
+        if is_enabled and (plugin := manager.get(plugin_name)) is not None:
+            require_runtime(declarative=plugin.manifest.is_declarative)
+        described = await run_in_threadpool(
+            manager.enable_plugin if is_enabled else manager.disable_plugin, plugin_name,
         )
+    except (PluginToolError, SandboxUnavailable) as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc)}) from exc
     except KeyError as exc:
         raise HTTPException(
             status_code=404,

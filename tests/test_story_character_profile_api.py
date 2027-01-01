@@ -39,7 +39,12 @@ def test_character_profile_routes_use_the_project_store_and_profile_service(tmp_
     loaded = _finish_route(story_records.get_story_character_profile(person["id"], project_id="alpha"))
 
     assert saved["profile"] == {"gender": "男", "goals": "登顶"}
-    assert loaded == {key: saved[key] for key in ("entity_id", "profile", "revision_id")}
+    assert saved["voice_available"] is True
+    assert loaded == {key: saved[key] for key in ("entity_id", "profile", "revision_id", "voice_available")}
+    stores["alpha"].update_entity(person["id"], expected_revision_id=saved["revision_id"], status="archived")
+    archived = _finish_route(story_records.get_story_character_profile(person["id"], project_id="alpha"))
+    assert archived["voice_available"] is False
+    assert archived["profile"] == loaded["profile"]
 
     with pytest.raises(HTTPException) as failure:
         _finish_route(story_records.get_story_character_profile(person["id"], project_id="beta"))

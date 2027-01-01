@@ -35,6 +35,7 @@ export default function AuthorizationModePopover({
   onChange,
   onClose,
   writePolicy,
+  candidateLimit,
   onWritePolicy,
 }: {
   value: AuthorizationMode;
@@ -42,6 +43,7 @@ export default function AuthorizationModePopover({
   onChange: (mode: AuthorizationMode) => void;
   onClose: () => void;
   writePolicy?: AgentContextSelection['writePolicy'];
+  candidateLimit?: boolean;
   onWritePolicy?: (value: AgentContextSelection['writePolicy']) => void;
 }) {
   const [helpOpen, setHelpOpen] = useState(false);
@@ -186,10 +188,10 @@ export default function AuthorizationModePopover({
                       onClose();
                     }}
                   >
-                    <option value="">沿用授权模式</option>
+                    {!candidateLimit && <option value="">沿用授权模式</option>}
                     <option value="no_write">只读</option>
                     <option value="candidate_only">只给候选</option>
-                    <option value="no_candidate">不建候选</option>
+                    {!candidateLimit && <option value="no_candidate">不建候选</option>}
                   </select>
                 </label>
               )}

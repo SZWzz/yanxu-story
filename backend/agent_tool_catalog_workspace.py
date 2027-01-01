@@ -9,6 +9,7 @@ from .agent_tool_schemas import (
     ApplyPatchArgs,
     CalculateArgs,
     CreateGoalArgs,
+    CreativeWorkflowArgs,
     GetGoalArgs,
     GitDiffArgs,
     GitStatusArgs,
@@ -22,6 +23,7 @@ from .agent_tool_schemas import (
     SearchFilesArgs,
     SkillStoreInspectArgs,
     SkillStoreSearchArgs,
+    SuggestCreationStepArgs,
     UpdateGoalArgs,
     ViewSkillArgs,
     WebFetchArgs,
@@ -46,6 +48,29 @@ def workspace_tools(handlers: Mapping[str, ToolHandler]) -> tuple[ToolDefinition
             sequential=True,
             max_result_chars=MAX_CONTEXT_TOOL_RESULT_CHARS,
             handler=handlers['_get_current_context'],
+        ),
+        ToolDefinition(
+            name="creative_workflow",
+            description=(
+                "开书、继续创作、梳理蓝图或开篇资料时先用 prepare，返回当前步骤、相关素材和下一步建议。"
+                "inspect 仅查进度，propose 向作者建议下一步。可直接调用，无需申请。只读，不保存或采用。"
+            ),
+            args_model=CreativeWorkflowArgs,
+            category="story.context",
+            access="read",
+            sequential=True,
+            max_result_chars=6_000,
+            handler=handlers['_creative_workflow'],
+        ),
+        ToolDefinition(
+            name="suggest_creation_step",
+            description="按本会话的真实创作阶段建议下一步。仅供作者选择，不启动流程、不保存、不能确认。",
+            args_model=SuggestCreationStepArgs,
+            category="story.context",
+            access="read",
+            sequential=True,
+            max_result_chars=2_000,
+            handler=handlers['_suggest_creation_step'],
         ),
         ToolDefinition(
             name="get_goal",

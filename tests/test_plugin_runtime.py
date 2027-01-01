@@ -2,14 +2,15 @@ from __future__ import annotations
 
 import shutil
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 from child_process import child_interpreter
+from plugin_worker import local_test_worker
 
 from backend.plugin_sandbox.runtime import (
-    WORKER_PATH,
     PluginProcess,
     PluginProcessError,
 )
@@ -43,15 +44,7 @@ def unsandboxed(monkeypatch):
     """
     import backend.plugin_sandbox.runtime as runtime
 
-    def launch(**kwargs):
-        package = kwargs["package_dir"]
-        storage = kwargs["storage_dir"]
-        return [
-            child_interpreter(), "-s", "-u", str(WORKER_PATH),
-            "--package", str(package), "--storage", str(storage),
-        ]
-
-    monkeypatch.setattr(runtime, "build_launch", launch)
+    monkeypatch.setattr(runtime, "build_launch", local_test_worker)
 
 
 def _process(tmp_path: Path, *, package: Path | None = None,
@@ -64,6 +57,24 @@ def _process(tmp_path: Path, *, package: Path | None = None,
         permissions=permissions,
         **kwargs,
     )
+
+
+def test_an_exited_worker_does_not_keep_the_author_waiting_for_the_init_timeout(tmp_path, monkeypatch):
+    import backend.plugin_sandbox.runtime as runtime
+
+    monkeypatch.setattr(runtime, "DEFAULT_INIT_TIMEOUT", 5)
+    monkeypatch.setattr(runtime, "build_launch", lambda **_kwargs: [
+        child_interpreter(), "-c", "import sys; sys.stdin.readline(); sys.exit(1)",
+    ])
+    worker = _process(tmp_path)
+    started = time.monotonic()
+    try:
+        with pytest.raises(PluginProcessError) as error:
+            worker.start()
+        assert error.value.code == "crashed"
+        assert time.monotonic() - started < 3
+    finally:
+        worker.stop()
 
 
 def test_hook_transform_and_route_dispatch_work_through_the_protocol(unsandboxed, tmp_path, capsys):

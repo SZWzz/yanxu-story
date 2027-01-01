@@ -3,7 +3,9 @@ Share Token Management for StoryIDE
 Handles creating, storing, and revoking share tokens for public note access.
 """
 
+from contextlib import contextmanager
 import json
+import os
 import logging
 import re
 import secrets
@@ -13,12 +15,13 @@ from datetime import datetime, timezone
 from typing import Optional, Dict, Any
 import threading
 
-from .utils import validate_path_security
+from .provider_credentials import atomic_write_private_file
+from .vault_paths import validate_path_security
 
 logger = logging.getLogger("uvicorn.error")
 
 # Thread lock for safe concurrent access
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 # A custom slug replaces the generated token, so it lands in a URL path segment and
 # has to survive being typed and read aloud: same alphabet as generate_token, no
@@ -146,34 +149,78 @@ def get_tokens_file_path(data_dir: str) -> Path:
     return Path(data_dir) / '.share-tokens.json'
 
 
+class ShareIndexError(OSError):
+    """A path must not change if the corresponding share records cannot be secured."""
+
+
 def load_tokens(data_dir: str) -> Dict[str, Dict[str, Any]]:
-    """Load share tokens from file."""
+    """A missing index is empty. An unreadable one must never be overwritten."""
     tokens_file = get_tokens_file_path(data_dir)
-    
-    if not tokens_file.exists():
-        return {}
-    
-    try:
-        with open(tokens_file, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    except (json.JSONDecodeError, IOError):
-        return {}
+    with _lock:
+        try:
+            if tokens_file.is_symlink():
+                raise ShareIndexError("分享记录不能是符号链接")
+            payload = json.loads(tokens_file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (ValueError, OSError) as exc:
+            raise ShareIndexError("无法读取分享记录") from exc
+    if not isinstance(payload, dict) or not all(
+        isinstance(info, dict) and isinstance(info.get("path"), str) and info["path"]
+        for info in payload.values()
+    ):
+        raise ShareIndexError("分享记录格式有误")
+    return payload
 
 
 def save_tokens(data_dir: str, tokens: Dict[str, Dict[str, Any]]) -> bool:
-    """Save share tokens to file."""
-    tokens_file = get_tokens_file_path(data_dir)
-    
+    """Publish one complete private index, keeping the previous file on failure."""
     try:
-        # Ensure parent directory exists
-        tokens_file.parent.mkdir(parents=True, exist_ok=True)
-        
-        with open(tokens_file, 'w', encoding='utf-8') as f:
-            json.dump(tokens, f, indent=2, ensure_ascii=False)
+        atomic_write_private_file(
+            get_tokens_file_path(data_dir), json.dumps(tokens, indent=2, ensure_ascii=False)
+        )
         return True
-    except IOError as e:
-        logger.error("Failed to save share tokens: %s", e)
+    except OSError as exc:
+        logger.error("Failed to save share tokens: %s", type(exc).__name__)
         return False
+
+
+@contextmanager
+def changing_note_path(root: Path, source: Path | None, destination: Path):
+    """Keep shares attached to moved notes, never to vacated or reused names.
+
+    All lookups take the same lock. Publish the new index before the rename so a
+    write failure leaves the original note and link intact. A restore from trash
+    or a fresh creation also retires old grants left on its destination.
+    """
+    data_dir = str(root)
+    with _lock:
+        previous = load_tokens(data_dir)
+        if not previous:
+            yield
+            return
+        in_notes = destination.is_relative_to(root) and validate_path_security(data_dir, destination)
+        updated = {}
+        for token, info in previous.items():
+            path = root / os.path.normpath(info["path"])
+            if source is not None and path.is_relative_to(source):
+                if in_notes and _token_references_accessible_file(data_dir, info["path"]):
+                    target = destination / path.relative_to(source)
+                    updated[token] = {**info, "path": target.relative_to(root).as_posix()}
+            elif not path.is_relative_to(destination):
+                updated[token] = info
+        if updated == previous:
+            yield
+            return
+        if not save_tokens(data_dir, updated):
+            raise ShareIndexError("无法更新分享记录")
+        try:
+            yield
+        except BaseException:
+            if source is not None and source.exists() and not destination.exists():
+                if not save_tokens(data_dir, previous):
+                    logger.error("Failed to restore share records after a failed rename")
+            raise
 
 
 def _rename_token_unsafe(
@@ -227,8 +274,10 @@ def create_share_token(
     desired = validate_slug(slug) if slug is not None else None
 
     with _lock:
+        if not _token_references_accessible_file(data_dir, note_path):
+            return None
         tokens = load_tokens(data_dir)
-        
+
         # Check if note already has a token
         for token, info in tokens.items():
             if info.get('path') == note_path:

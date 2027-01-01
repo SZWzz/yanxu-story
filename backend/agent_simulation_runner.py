@@ -45,6 +45,7 @@ from yanxu_harness.tasks import (
 )
 from yanxu_harness.tasks.budgets import actor_budget_owner
 
+from .agent_author_constraints import author_write_constraints
 from .agent_child_scope import build_scope_fact
 from .agent_simulations import SimulationStore
 from .group_chat_context import (
@@ -52,7 +53,7 @@ from .group_chat_context import (
     effective_group_chat_tools,
     has_read_permission,
 )
-from .group_chat_proposals import stage_group_chat_proposals
+from .group_chat_proposals import allowed_group_effects, stage_group_chat_proposals
 from .story_cognition_hints import compute_onstage_cognition_gaps
 from .story_resource_repository import previous_chapter_id_for, project_entity_resources
 from .story_simulation_rules import (
@@ -115,6 +116,14 @@ def _actor_task_id(group_id: str, actor_id: str) -> str:
 
 
 _FANOUT_CONCURRENCY_LIMIT = 4
+
+
+class ActorRequestFailed(RuntimeError):
+    """A failed reply can still have consumed multiple provider requests."""
+
+    def __init__(self, message: str, requests_used: int):
+        super().__init__(message)
+        self.requests_used = max(1, requests_used)
 
 
 def _effective_actor_max_requests(
@@ -1376,6 +1385,18 @@ class SimulationRunner:
         calls_per_actor: dict[str, int] = {}
         budget_exhausted_actors: list[str] = []
         prior_stage_events = await self.read_stage_events(project_id=project_id, group_id=group_id)
+        # Use the durable initiating message on retries too. Handoffs, actor replies
+        # and compacted transcripts are never the source of the author's limits.
+        author_messages = [
+            event["value"].get("public_text") for event in prior_stage_events
+            if event["value"].get("run_id") == run_id
+            and event["value"].get("event_type") == "author_message"
+            and event["value"].get("author_kind") == "author"
+        ]
+        limits = (
+            author_write_constraints(author_messages[0])
+            if len(author_messages) == 1 and author_messages[0] else ("no_write",)
+        )
         durable_requests_per_actor: dict[str, int] = {
             m.actor_id: _count_actor_requests_from_events(prior_stage_events, actor_id=m.actor_id)
             for m in cast
@@ -1448,6 +1469,7 @@ class SimulationRunner:
                     effective_tools = effective_group_chat_tools(
                         member.allowed_tools, saved_meta, is_default=is_default
                     )
+                    effective_tools = allowed_group_effects(effective_tools, limits)
                     roster = build_group_chat_roster(
                         cast,
                         reader_actor_id=actor_id,
@@ -1586,6 +1608,9 @@ class SimulationRunner:
                                     "cognition_gaps": cognition_gaps if is_coord else None,
                                     "roster": roster,
                                     "incoming_handoff": incoming_handoff,
+                                    "author_constraints": limits,
+                                    "remaining_requests": actor_req_limit - actor_req_used,
+                                    "is_cancelled": cancel_event.is_set,
                                     "on_progress": _on_progress,
                                 },
                             ),
@@ -1618,6 +1643,7 @@ class SimulationRunner:
                                 "run_id": run_id,
                                 "round_index": round_index,
                                 "actor_id": actor_id,
+                                "requests_used": exc.requests_used if isinstance(exc, ActorRequestFailed) else 1,
                                 "name": member.name,
                                 "role_kind": member.role_kind,
                                 "error": error_text,
@@ -1714,6 +1740,23 @@ class SimulationRunner:
                         handoff_edges_used.add((actor_id, target_id))
                     blackboard_note = str(reply.get("blackboard_note") or "").strip()[:1200]
                     raw_proposals = reply.get("proposals")
+                    if cancel_event.is_set():
+                        raise _Cancelled()
+                    if raw_proposals or blackboard_note:
+                        # Membership and grants can change while waiting for a reply.
+                        # Never add tools which were absent at dispatch.
+                        current = self.agent_meta_loader(project_id, actor_id) if self.agent_meta_loader else None
+                        live_tools = effective_group_chat_tools(member.allowed_tools, current, is_default=is_default)
+                        if (
+                            (saved_meta is not None and current is None)
+                            or (current or {}).get("enabled") is False
+                            or (saved_meta or {}).get("enabled") is False
+                            or durable_requests_per_actor[actor_id] > min(
+                                actor_req_limit, _effective_actor_max_requests(member, current)
+                            )
+                        ):
+                            live_tools = []
+                        effective_tools = [tool for tool in effective_tools if tool in live_tools]
                     staged_proposals: list[dict[str, Any]] = []
                     if isinstance(raw_proposals, (list, tuple)) and raw_proposals and self.story_store_loader is not None:
                         try:

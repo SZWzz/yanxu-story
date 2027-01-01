@@ -76,8 +76,22 @@ test('a file is not a workspace', () => {
   assert.equal(result.reason, 'not-a-directory');
 });
 
-test('an unwritable folder is refused before anything is written into it', () => {
+test('an unwritable folder is refused before anything is written into it', (t) => {
   const root = tempDir('yanxu-readonly-');
+  if (process.platform === 'win32') {
+    // chmod does not change a Windows ACL. Simulate a denied exclusive create
+    // while accessSync still considers the selected directory writable.
+    t.mock.method(fs, 'openSync', (file, flags) => {
+      assert.equal(path.dirname(file), fs.realpathSync(root));
+      assert.equal(flags, 'wx');
+      throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+    });
+    const result = inspectWorkspace(root);
+    assert.equal(result.kind, 'invalid');
+    assert.equal(result.reason, 'not-writable');
+    assert.deepEqual(fs.readdirSync(root), []);
+    return;
+  }
   fs.chmodSync(root, 0o500);
   try {
     const result = inspectWorkspace(root);
@@ -116,10 +130,24 @@ test('a .storyide file is not treated as an existing vault', () => {
 test('a symlinked workspace is stored under its canonical path', () => {
   const real = tempDir('yanxu-real-vault-');
   const link = path.join(tempDir('yanxu-link-parent-'), 'chosen');
-  fs.symlinkSync(real, link, 'dir');
+  fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
 
   const result = inspectWorkspace(link);
 
   assert.equal(result.kind, 'ok');
   assert.equal(result.root, fs.realpathSync(real));
+  assert.deepEqual(fs.readdirSync(real), []);
+});
+
+test('a writable root with unwritable story storage is refused', (t) => {
+  const root = tempDir();
+  const marker = path.join(root, STATE_DIRECTORY);
+  fs.mkdirSync(marker);
+  const access = fs.accessSync;
+  t.mock.method(fs, 'accessSync', (file, flags) => {
+    if (file === fs.realpathSync(marker)) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return access(file, flags);
+  });
+  assert.equal(inspectWorkspace(root).reason, 'not-writable');
+  assert.deepEqual(fs.readdirSync(marker), []);
 });

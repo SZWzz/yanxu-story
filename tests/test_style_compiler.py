@@ -1,5 +1,7 @@
+import asyncio
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend import main
@@ -13,6 +15,227 @@ from backend.story_blueprint_rules import (
 from backend.story_review import ReviewService, content_fingerprint
 from backend.story_state import StoryStateStore
 from backend.story_style_compiler import compile_style_rules, infer_scene_type_from_text
+
+
+def test_pov_has_priority_over_storage_order_and_explicit_empty_scope_is_final():
+    cards = [{"entity_id": f"c{i}", "speech_traits": f"语气{i}"} for i in range(8)]
+    chapter = {"pov_entity_id": "c6", "participant_entity_ids": ["c6", "no-card", *[f"c{i}" for i in range(6)]],
+               "mentioned_entity_ids": ["c7"]}
+    legacy = compile_style_rules({"character_voice_cards": cards}, chapter_content=chapter)
+    assert legacy["voice_card_count"] == 0
+    result = compile_style_rules({}, voice_cards=cards, chapter_content=chapter)
+    text = result["compiled_text"]
+    assert "语气6" in text and text.index("语气6") < text.index("语气0")
+    assert "语气5" not in text and "语气7" not in text
+    assert result["voice_card_count"] == 6
+    filtered = compile_style_rules({}, voice_cards=cards, chapter_content=chapter, onstage_entity_ids=[])
+    assert "语气" not in filtered["compiled_text"] and filtered["voice_card_count"] == 0
+
+
+def test_voice_card_budget_counts_header_separators_and_truncation_marks():
+    from backend.context_builder import estimate_context_tokens
+
+    cards = [{"entity_id": f"c{i}", "speech_traits": "慢" * 200, "dialogue_example": "行" * 300,
+              "catchphrases": [f"{x}" + "唉" * 79 for x in range(6)],
+              "taboo_phrases": [f"{x}" + "呀" * 79 for x in range(6)]} for i in range(8)]
+    result = compile_style_rules(
+        {}, voice_cards=cards, onstage_entity_ids=[card["entity_id"] for card in cards],
+    )
+    block = result["compiled_text"].splitlines()[-2]
+    assert block.startswith("[角色声音卡]") and "…" in block
+    assert estimate_context_tokens(block) <= 900
+    assert result["voice_card_count"] == block.count("角色 c") == 6
+
+
+def _start_chapter(tmp_path):
+    from tests.test_agent_blueprint_tools import _env
+
+    store, service, chapter, path = _env(tmp_path)
+    pov = store.create_entity(kind="character", name="小满")
+    second = store.create_entity(kind="character", name="隔壁邻居")
+    chapter = store.update_chapter(
+        chapter["id"], pov_entity_id=pov["id"], participant_entity_ids=[second["id"]],
+    )
+    return store, service, chapter["id"], pov, second, path
+
+
+def _instructions(store, chapter_id, **context):
+    from backend.agent_service_instructions import chapter_instructions
+    from backend.agent_store import AgentStore
+
+    turn = {"chapter_id": chapter_id, "prompt": "接着写钟楼这一场"}
+    return chapter_instructions(AgentStore(store), turn, {
+        "scope": "author", "workflow": "continue_chapter", "chapter_id": chapter_id, **context,
+    }, {})[1]
+
+
+def _save_profile(store, character, **fields):
+    return store.update_character_profile(
+        character["id"], fields, expected_revision_id=character["revision_id"],
+    )
+
+
+def test_chapter_uses_live_profile_and_freezes_on_resume_without_adopting_book(tmp_path):
+    from backend.story_branch_sandbox import build_branch_context_manifest
+
+    store, service, chapter_id, pov, _, _ = _start_chapter(tmp_path)
+    before = service.current("book")
+    estimate = build_branch_context_manifest(store, chapter_id=chapter_id)["style_estimated_tokens"]
+    committed = _save_profile(
+        store, pov, dialogue_example="吃了没？", personality="PRIVATE-PERSONALITY", background="PRIVATE-PAST",
+    )
+    live = _instructions(store, chapter_id)
+    assert "典型对白：吃了没？" in live["compiled_style_rules"]["compiled_text"]
+    assert "PRIVATE-" not in str(live)
+    assert build_branch_context_manifest(store, chapter_id=chapter_id)["style_estimated_tokens"] > estimate
+    assert "吃了没" not in str(_instructions(store, chapter_id, _book_settings={
+        "version": 1, "mode": "selected", "sections": ["themes"], "character_ids": [],
+    }))
+    _save_profile(store, {**pov, "revision_id": committed["revision_id"]})
+    assert "吃了没" not in str(_instructions(store, chapter_id))
+    assert "吃了没" in str(_instructions(
+        store, chapter_id, _frozen_instruction_prompts=live["_frozen_instruction_prompts"],
+    ))
+    assert service.current("book") == before
+
+
+def test_reference_only_triggers_chapter_instructions_and_resume_keeps_frozen_text(tmp_path):
+    from tests.test_agent_blueprint_tools import _adopt_initial
+
+    store, service, chapter_id, _, _, path = _start_chapter(tmp_path)
+    original = path.read_bytes()
+    before = _instructions(store, chapter_id)
+    _adopt_initial(service, "book", {"reference_isolation": {"forbidden_proper_nouns": ["天机阁"]}})
+    fresh = _instructions(store, chapter_id)
+    assert "严禁混入参考专名: 天机阁" in fresh["compiled_style_rules"]["compiled_text"]
+    resumed = _instructions(store, chapter_id, _frozen_instruction_prompts=before["_frozen_instruction_prompts"])
+    assert resumed == before
+    assert path.read_bytes() == original
+
+
+def test_frozen_style_and_scene_hints_do_not_require_live_chapter_resolution(tmp_path, monkeypatch):
+    from tests.test_agent_blueprint_tools import _adopt_initial
+
+    store, service, chapter_id, _, _, _ = _start_chapter(tmp_path)
+    _adopt_initial(service, "book", {"style_requirements": "少解释，多动作"})
+    fields = _instructions(store, chapter_id, scope="pov")
+
+    def unexpected_lookup(*_args, **_kwargs):
+        pytest.fail("a frozen checkpoint must not resolve live POV, names, or voices")
+
+    monkeypatch.setattr(store, "get_chapter", unexpected_lookup)
+    resumed = _instructions(store, chapter_id, scope="pov",
+                            _frozen_instruction_prompts=fields["_frozen_instruction_prompts"])
+    assert resumed["compiled_style_rules"]["compiled_text"] == fields["compiled_style_rules"]["compiled_text"]
+
+
+@pytest.mark.parametrize("gate", ["hidden", "archived", "pov_disclosure", "reader_disclosure"])
+def test_real_chapter_scope_filters_voice_text_and_names_in_prompt_and_tool(tmp_path, gate):
+    from backend.agent_tool_schemas import CheckProseStyleArgs, CompileSceneStyleArgs
+    from backend.agent_tool_style import _check_prose_style, _compile_scene_style
+    from tests.test_agent_blueprint_tools import _scoped_context
+
+    store, service, chapter_id, pov, second, _ = _start_chapter(tmp_path)
+    saved = _save_profile(store, second, speech_traits="SECRET-VOCAL", dialogue_example="SECRET-LINE")
+    _save_profile(store, pov, speech_traits="问候代替道谢")
+    context = {"scope": "author"}
+    if gate == "hidden":
+        with store._connect() as db:
+            db.execute(
+                "INSERT INTO story_material_bindings(project_id,entity_id,type_id,created_at) VALUES(?,?,?,?)",
+                (store.project_id, second["id"], "custom", "now"),
+            )
+    elif gate == "archived":
+        store.update_entity(second["id"], expected_revision_id=saved["revision_id"], status="archived")
+    else:
+        early = store.create_position(label="第一章", ordinal=10)
+        late = store.create_position(label="第二章", ordinal=20)
+        store.record_disclosure(record_type="entity", record_id=second["id"], position_id=late["id"])
+        context = {"scope": gate.split("_")[0], "reader_position_id": early["id"]}
+    fields = _instructions(store, chapter_id, **context)
+    ctx = _scoped_context(store, chapter_id=chapter_id)
+    ctx.context_snapshot.update(context)
+    compiled = asyncio.run(_compile_scene_style(ctx, CompileSceneStyleArgs(chapter_id=chapter_id)))
+    checked = asyncio.run(_check_prose_style(ctx, CheckProseStyleArgs(chapter_id=chapter_id, content="钟响了。")))
+    assert "隔壁邻居" not in checked["protected_terms"]
+    assert "小满" in checked["protected_terms"]
+    for result in (fields["compiled_style_rules"], compiled):
+        assert "SECRET-VOCAL" not in result["compiled_text"]
+        assert "SECRET-LINE" not in result["compiled_text"]
+        assert "隔壁邻居" not in result["compiled_text"]
+        assert "角色 小满" in result["compiled_text"]
+        assert "问候代替道谢" in result["compiled_text"]
+        assert result["voice_card_count"] == 1
+
+
+def test_hidden_pov_name_and_voice_never_enter_scene_guidance_or_branch_estimate(tmp_path):
+    from backend.agent_tool_schemas import CompileSceneStyleArgs
+    from backend.agent_tool_style import _compile_scene_style
+    from backend.story_branch_sandbox import build_branch_context_manifest
+    from tests.test_agent_blueprint_tools import _scoped_context
+
+    store, service, chapter_id, pov, _, _ = _start_chapter(tmp_path)
+    with store._connect() as db:
+        db.execute(
+            "INSERT INTO story_material_bindings(project_id,entity_id,type_id,created_at) VALUES(?,?,?,?)",
+            (store.project_id, pov["id"], "custom", "now"),
+        )
+    before = build_branch_context_manifest(store, chapter_id=chapter_id)
+    _save_profile(store, pov, speech_traits="SECRET-VOCAL")
+    fields = _instructions(store, chapter_id, scope="pov", viewer_entity_id=pov["id"])
+    compiled = asyncio.run(_compile_scene_style(
+        _scoped_context(store, chapter_id=chapter_id), CompileSceneStyleArgs(chapter_id=chapter_id),
+    ))
+    for text in (fields["_frozen_instruction_prompts"]["compiled_style_text"], compiled["compiled_text"]):
+        assert "SECRET-VOCAL" not in text and "小满" not in text
+    assert build_branch_context_manifest(store, chapter_id=chapter_id)["style_estimated_tokens"] == (
+        before["style_estimated_tokens"]
+    )
+
+
+def test_selected_book_turn_cannot_stage_independent_style_or_read_private_samples(tmp_path):
+    from backend.agent_tool_outcomes import ToolRejected
+    from backend.agent_tool_schemas import StageStyleProfileArgs
+    from backend.agent_tool_style import _stage_style_profile
+    from tests.test_agent_blueprint_tools import _adopt_initial, _scoped_context
+
+    store, service, _, _, _, _ = _start_chapter(tmp_path)
+    _adopt_initial(service, "book", {
+        "style_profile": {"voice_exemplars": ["PRIVATE-SAMPLE"]},
+        "reference_isolation": {"forbidden_proper_nouns": ["PRIVATE-REFERENCE"]},
+    })
+    ctx = _scoped_context(store)
+    with pytest.raises(ToolRejected, match="blueprint_conflict"):
+        asyncio.run(_stage_style_profile(ctx, StageStyleProfileArgs(style_requirements="短句", expected_current_hash="old")))
+    ctx.context_snapshot["_book_settings"] = {"version": 1, "mode": "selected", "sections": ["themes"],
+                                               "character_ids": []}
+    with pytest.raises(ToolRejected):
+        asyncio.run(_stage_style_profile(ctx, StageStyleProfileArgs(style_requirements="短句")))
+    fields = _instructions(store, None, workflow="", **ctx.context_snapshot)
+    assert "PRIVATE-" not in str(fields)
+    assert service.pending_proposals()["count"] == 0
+
+
+@pytest.mark.parametrize("scope", ["pov", "reader"])
+def test_later_chapter_cannot_supply_voice_guidance_before_disclosure(tmp_path, scope):
+    from backend.agent_tool_schemas import CompileSceneStyleArgs
+    from backend.agent_tool_style import _compile_scene_style
+    from tests.test_agent_blueprint_tools import _scoped_context
+
+    store, service, chapter_id, pov, _, _ = _start_chapter(tmp_path)
+    early = store.create_position(label="第一章", ordinal=10)
+    late = store.create_position(label="第二章", ordinal=20)
+    store.record_disclosure(record_type="chapter", record_id=chapter_id, position_id=late["id"])
+    _save_profile(store, pov, speech_traits="FUTURE-SCENE")
+    ctx = _scoped_context(store, chapter_id=chapter_id, scope=scope)
+    for horizon, allowed in ((early["id"], False), (late["id"], True)):
+        ctx.context_snapshot["reader_position_id"] = horizon
+        fields = _instructions(store, chapter_id, scope=scope, reader_position_id=horizon)
+        compiled = asyncio.run(_compile_scene_style(ctx, CompileSceneStyleArgs(chapter_id=chapter_id)))
+        assert ("FUTURE-SCENE" in str(fields)) == allowed
+        assert ("FUTURE-SCENE" in str(compiled)) == allowed
+        if not allowed:
+            assert "小满" not in str(fields)
 
 
 def test_normalize_book_content_preserves_legacy_hash_and_accepts_style_profile():
@@ -291,63 +514,47 @@ def test_new_punctuation_and_repeated_openings_style_signals():
     assert sum(1 for item in bounded["findings"] if item["rule_id"] == "degeneration.repeated_openings") <= 1
 
 
-def test_character_voice_cards_validation_hash_and_compile_injection():
-    from backend.story_blueprint_rules import normalize_chapter_content
-    from backend.story_style_compiler import compile_style_rules
+def test_legacy_character_voice_card_normalization_and_explicit_profile_compilation():
+    from backend.story_blueprint_rules import (
+        BlueprintValidationError, normalize_chapter_content, normalize_character_voice_cards,
+    )
 
-    legacy = normalize_book_content({})
-    assert "character_voice_cards" not in legacy
-    with_empty = normalize_book_content({"character_voice_cards": []})
-    assert "character_voice_cards" not in with_empty
-    assert blueprint_content_hash(legacy) == blueprint_content_hash(with_empty)
-
-    book = normalize_book_content({
-        "character_voice_cards": [
-            {
-                "entity_id": "ent_a",
-                "speech_traits": "话少，常用反问，句尾冷硬。",
-                "catchphrases": ["“再说一遍？”"],
-                "taboo_phrases": ["“人家”", " “呢喃” "],
-            },
-            {
-                "entity_id": "ent_b",
-                "speech_traits": "语速快，爱用比喻和市井俚语。" * 4,
-            },
-        ],
-    })
-    cards = book["character_voice_cards"]
+    assert normalize_character_voice_cards([]) == []
+    cards = normalize_character_voice_cards([
+        {
+            "entity_id": "ent_a",
+            "speech_traits": "话少，常用反问，句尾冷硬。",
+            "catchphrases": ["“再说一遍？”"],
+            "taboo_phrases": ["“人家”", " “呢喃” "],
+        },
+        {
+            "entity_id": "ent_b",
+            "speech_traits": "语速快，爱用比喻和市井俚语。" * 4,
+        },
+    ])
     assert len(cards) == 2
     assert cards[0]["taboo_phrases"] == ["“人家”", "“呢喃”"]
     assert len(cards[1]["speech_traits"]) <= 200
 
-    import pytest
-    from backend.story_blueprint_rules import BlueprintValidationError
-
     with pytest.raises(BlueprintValidationError):
-        normalize_book_content({"character_voice_cards": [{"entity_id": "ent_a", "speech_traits": "x" * 201}]})
+        normalize_character_voice_cards([{"entity_id": "ent_a", "speech_traits": "x" * 201}])
     assert len(cards[1]["speech_traits"]) >= 40
     with pytest.raises(BlueprintValidationError):
-        normalize_book_content({
-            "character_voice_cards": [
-                {"entity_id": f"ent_{i}", "speech_traits": "ok"}
-                for i in range(13)
-            ]
-        })
+        normalize_character_voice_cards([{"entity_id": f"ent_{i}", "speech_traits": "ok"} for i in range(13)])
     with pytest.raises(BlueprintValidationError):
-        normalize_book_content({
-            "character_voice_cards": [
-                {"entity_id": "ent_a", "speech_traits": "ok", "catchphrases": [f"p{i}" for i in range(7)]}
-            ]
-        })
+        normalize_character_voice_cards([
+            {"entity_id": "ent_a", "speech_traits": "ok", "catchphrases": [f"p{i}" for i in range(7)]}
+        ])
     with pytest.raises(BlueprintValidationError):
-        normalize_book_content({"character_voice_cards": [{"speech_traits": "no entity id"}]})
+        normalize_character_voice_cards([{"speech_traits": "no entity id"}])
 
     chapter = normalize_chapter_content({
         "title": "第二章",
         "participant_entity_ids": ["ent_a"],
     })
     compiled = compile_style_rules(
-        book,
+        {},
+        voice_cards=cards,
         chapter_content=chapter,
         scene_type="confrontation",
         viewer_name="甲",
@@ -396,14 +603,10 @@ def test_style_compiler_renders_entity_names_and_pov_voice_card_and_http_preview
     from backend.story_blueprint_rules import normalize_chapter_content
     from backend.story_style_compiler import compile_style_rules
 
-    book = normalize_book_content({
-        "character_voice_cards": [
-            {"entity_id": "ent_pov", "speech_traits": "克制冷静", "catchphrases": ["且慢"]},
-        ],
-    })
     chapter = normalize_chapter_content({"title": "第1章", "pov_entity_id": "ent_pov"})
     compiled = compile_style_rules(
-        book,
+        {},
+        voice_cards=[{"entity_id": "ent_pov", "speech_traits": "克制冷静", "catchphrases": ["且慢"]}],
         chapter_content=chapter,
         entity_names={"ent_pov": "沈青"},
     )
@@ -414,7 +617,7 @@ def test_style_compiler_renders_entity_names_and_pov_voice_card_and_http_preview
     monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
     client = TestClient(main.app)
     client.post("/api/story/projects", json={"project_id": "style-vc", "name": "StyleVC"}).raise_for_status()
-    resp = client.post(
+    refused = client.post(
         "/api/story/blueprints/style-preview?project_id=style-vc",
         json={
             "character_voice_cards": [
@@ -423,8 +626,18 @@ def test_style_compiler_renders_entity_names_and_pov_voice_card_and_http_preview
             "onstage_entity_ids": ["ent_pov"],
         },
     )
+    assert refused.status_code == 422
+    store = StoryStateStore(tmp_path, project_id="style-vc")
+    character = store.create_entity(kind="character", name="沈青")
+    _save_profile(store, character, speech_traits="冷峻短句", dialogue_example="且慢")
+    body = {"onstage_entity_ids": [character["id"]]}
+    resp = client.post("/api/story/blueprints/style-preview?project_id=style-vc", json=body)
     assert resp.status_code == 200, resp.text
-    assert "冷峻短句" in resp.json()["compiled_text"]
+    assert "角色 沈青" in resp.json()["compiled_text"]
+    assert "冷峻短句" in resp.json()["compiled_text"] and "且慢" in resp.json()["compiled_text"]
+    client.post("/api/story/projects", json={"project_id": "elsewhere", "name": "Other"}).raise_for_status()
+    other = client.post("/api/story/blueprints/style-preview?project_id=elsewhere", json=body)
+    assert other.status_code == 200 and "冷峻短句" not in other.text
 
 
 def test_plugin_blueprint_fields_reject_non_finite_floats():

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -8,6 +8,7 @@ import {
   fetchProjectCatalog,
   type ProjectCatalog,
 } from '../../services/projects';
+import type { CreateBackupResult } from '../../services/backups';
 import { ProjectSwitcher } from './ProjectSwitcher';
 
 vi.mock('../../services/projects', () => ({
@@ -174,6 +175,31 @@ describe('ProjectSwitcher', () => {
     expect((await screen.findByTestId('project-notice')).textContent).toContain('已删除');
   });
 
+  it('备份进行中不能删除，未收到删除回执时提示核对项目列表', async () => {
+    const backups = await import('../../services/backups');
+    let finish!: (result: CreateBackupResult) => void;
+    const create = vi.spyOn(backups, 'createProjectBackup').mockImplementation(
+      () => new Promise((resolve) => { finish = resolve; }),
+    );
+    vi.mocked(deleteProject).mockResolvedValue({ kind: 'failed', detail: '无法核对项目删除结果，请刷新项目列表。' });
+    mount();
+    await screen.findByText('雨夜的三封信');
+    fireEvent.click(screen.getByRole('option', { name: /雨夜的三封信/ }));
+    fireEvent.click(screen.getByRole('button', { name: '删除项目 雨夜的三封信' }));
+    const dialog = within(screen.getByTestId('delete-project'));
+    fireEvent.change(dialog.getByLabelText('输入项目名称以确认'), { target: { value: '雨夜的三封信' } });
+    const confirm = dialog.getByRole('button', { name: '删除项目' }) as HTMLButtonElement;
+    fireEvent.click(dialog.getByRole('button', { name: '先备份此项目' }));
+    expect(confirm.disabled).toBe(true);
+    await act(async () => finish({ kind: 'unconfirmed', detail: '无法确认备份结果。请先刷新备份列表核对。' }));
+    expect(dialog.getByRole('status').textContent).toMatch(/^无法确认备份/);
+    expect(deleteProject).not.toHaveBeenCalled();
+    create.mockRestore();
+    fireEvent.click(confirm);
+    expect(await dialog.findByText(/无法.*删除结果.*项目列表/)).toBeTruthy();
+    expect(dialog.queryByText(/没有被带走/)).toBeNull();
+  });
+
   it('replaces the project list with the delete confirmation so the prompt stays visible', async () => {
     mount();
     await screen.findByText('雨夜的三封信');
@@ -197,6 +223,27 @@ describe('ProjectSwitcher', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '删除项目' }));
 
     await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toContain('cannot be deleted'));
+  });
+
+  it('新项目写入回执不明时按原编号核对，避免第二次生成不同编号', async () => {
+    vi.mocked(createProject).mockResolvedValueOnce({ kind: 'failed', detail: 'offline' });
+    mount();
+    await screen.findByText('雨夜的三封信');
+    fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
+    const form = within(await screen.findByTestId('new-project'));
+    fireEvent.change(form.getByLabelText('项目名称'), { target: { value: '雾夜长河' } });
+    fireEvent.click(form.getByRole('button', { name: '创建项目' }));
+    const verify = await form.findByRole('button', { name: '核对项目列表' });
+    expect(form.queryByRole('button', { name: '创建项目' })).toBeNull();
+    const id = vi.mocked(createProject).mock.calls[0][0].projectId!;
+    const updated = { ...catalog, projects: [...catalog.projects,
+      { id, name: '雾夜长河', description: '', isImplicit: false, conversations: 0, documents: 0 },
+    ] };
+    vi.mocked(fetchProjectCatalog).mockResolvedValue({ kind: 'ok', catalog: updated });
+    fireEvent.click(verify);
+    await waitFor(() => expect(screen.queryByTestId('new-project')).toBeNull());
+    expect(vi.mocked(createProject)).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole('option', { name: /雾夜长河/ })).toBeTruthy();
   });
 
   it('auto-generates a valid ASCII project_id when creating with only a Chinese name', async () => {

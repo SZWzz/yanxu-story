@@ -103,6 +103,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(settings.getByTestId('workspace-panel')).toBeVisible();
     await page.mouse.move(1420, 10);
     await page.waitForTimeout(250);
-    expect(await appearance(settings.locator('input:not([type="hidden"])').first())).toEqual(baseline);
+    expect(await appearance(settings.getByRole('searchbox', { name: '查找设置' }))).toEqual(baseline);
+    expect(await appearance(settings.getByLabel('项目名字', { exact: true }))).toEqual(baseline);
   });
 }

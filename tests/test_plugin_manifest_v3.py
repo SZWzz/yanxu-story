@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import zipfile
+from path_links import directory_link, try_file_link
 from pathlib import Path
 
 import pytest
@@ -638,7 +639,12 @@ def test_integrity_broken_plugin_does_not_read_mounts_and_symlinks_rejected(tmp_
         outside.write_text("# secret\n", encoding="utf-8")
         skill_file = plugin.package_dir / "skills" / "system-mystery-flow" / "SKILL.md"
         skill_file.unlink()
-        skill_file.symlink_to(outside)
+        if not try_file_link(skill_file, outside):
+            external = tmp_path / "external"
+            external.mkdir()
+            outside.rename(external / "SKILL.md")
+            skill_file.parent.rename(tmp_path / "original-skill")
+            directory_link(skill_file.parent, external)
         assert manager.plugin_skill_roots() == []
         assert manager.mounted_skills(plugin) == []
     finally:

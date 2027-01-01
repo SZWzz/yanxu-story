@@ -266,7 +266,7 @@ export interface SimulationConvergenceResponse {
 
 export type SimulationResult<T> =
   | { kind: 'ok'; value: T }
-  | { kind: 'failed'; detail: string };
+  | { kind: 'failed'; detail: string; status?: number };
 
 function base(projectId: string): string {
   return `/api/projects/${encodeURIComponent(projectId)}/simulations`;
@@ -281,7 +281,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<Simulati
     });
     if (!response.ok) {
       const text = await response.text().catch(() => '');
-      return { kind: 'failed', detail: text || `HTTP ${response.status}` };
+      return { kind: 'failed', detail: text || `HTTP ${response.status}`, status: response.status };
     }
     return { kind: 'ok', value: (await response.json()) as T };
   } catch (error) {
@@ -465,6 +465,7 @@ export interface ProviderPoolItem {
   timeout_seconds?: number;
   reasoning_effort?: string;
   context_window?: number | null;
+  context_window_source?: string;
   max_output_tokens?: number | null;
   endpoint_kind?: string;
 }
@@ -541,6 +542,7 @@ export function updateProviderPoolEntry(
     disabled?: boolean;
     timeout_seconds?: number;
     reasoning_effort?: string;
+    context_window?: number | null;
   },
 ) {
   return requestJson<ProvidersPoolResponse>(

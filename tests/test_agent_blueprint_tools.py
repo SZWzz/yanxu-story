@@ -232,7 +232,7 @@ def test_outline_stage_changes_only_the_requested_field_even_if_the_model_rewrit
     field = "structure" if book else "outline"
     initial = {
         "premise": "一家人等着开饭。", "structure": "保留旧版", "author_notes": "不揭谜底",
-        "character_voice_cards": [{"entity_id": "mother", "speech_traits": "说话很轻"}],
+        "style_requirements": "对白克制",
         "references": [{"kind": "thread", "id": "family"}],
     } if book else {
         **CHAPTER_CONTENT, "direction": "她把包挂上了椅背。", "author_notes": "不揭谜底",
@@ -589,7 +589,7 @@ def test_omitting_required_revision_pointers_reports_the_missing_field_name(tmp_
     assert "read_blueprint" in (fields["expected_adopted_revision_id"].description or "")
     assert "read_blueprint" in (fields["expected_book_revision_id"].description or "")
     content_desc = fields["content"].description or ""
-    assert "character_voice_cards" in content_desc
+    assert "character_voice_cards" not in content_desc
     assert "mentioned_entity_ids" in content_desc
     assert "summary" in content_desc
     assert "plugin_fields" in content_desc
@@ -641,34 +641,19 @@ def test_read_blueprint_chapter_attaches_onstage_voice_cards_and_cognition_gaps_
         pov_entity_id=pov["id"],
         participant_entity_ids=participants,
     )
-    book_cur = service.current("book")
-    saved_book = service.save_draft(
-        scope_key="book",
-        content={
-            "kind": "book",
-            "premise": "声线测试前提",
-            "character_voice_cards": [
-                {
-                    "entity_id": item["id"],
-                    "speech_traits": f"{item['name']}语速偏快",
-                    "catchphrases": [f"{item['name']}口头禅"],
-                    "taboo_phrases": ["绝不会说"],
-                }
-                for item in [*entities, offstage]
-            ],
-        },
-        base_content_hash=book_cur["content_hash"],
-        base_adopted_revision_id=book_cur["adopted_revision_id"],
-        base_book_revision_id=book_cur["target_ref"]["book_revision_id"],
-        operation_id="op_voice_book_save",
-    )
-    service.adopt(
-        draft_id=saved_book["draft_id"],
-        expected_draft_revision=1,
-        expected_current_hash=book_cur["content_hash"],
-        expected_adopted_revision_id=book_cur["adopted_revision_id"],
-        operation_id="op_voice_book_adopt",
-    )
+    for item in [*entities, offstage]:
+        store.update_character_profile(
+            item["id"],
+            {
+                "speech_traits": f"{item['name']}语速偏快",
+                "catchphrases": [f"{item['name']}口头禅"],
+                "taboo_phrases": ["绝不会说"],
+                "dialogue_example": f"我是{item['name']}。",
+                "background": "这段经历不属于声音卡",
+            },
+            expected_revision_id=item["revision_id"],
+        )
+    assert service.current("book")["alignment"] == "empty"
 
     secret = store.create_fact(
         subject_entity_id=pov["id"],
@@ -686,6 +671,8 @@ def test_read_blueprint_chapter_attaches_onstage_voice_cards_and_cognition_gaps_
     assert cards[0]["entity_id"] == pov["id"]
     assert cards[0]["name"] == pov["name"]
     assert cards[0]["speech_traits"] == f"{pov['name']}语速偏快"
+    assert cards[0]["dialogue_example"] == f"我是{pov['name']}。"
+    assert "这段经历不属于声音卡" not in str(cards)
     assert author_res["onstage_cognition_gaps"]["gap_count"] == 1
     assert "灯塔密室钥匙" in author_res["onstage_cognition_gaps"]["prompt_block"]
 

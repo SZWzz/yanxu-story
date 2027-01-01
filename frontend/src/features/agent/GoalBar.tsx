@@ -1,4 +1,4 @@
-import { Check, EditPencil, Pause, Play, Trash, Xmark } from 'iconoir-react';
+import { Archery, Check, EditPencil, MoreHoriz, Pause, Play, Trash } from 'iconoir-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
@@ -8,6 +8,7 @@ import {
   type AgentGoalStatus,
   GOAL_CHANGED_EVENT,
 } from '../../services/goals';
+import { ComposerHint, HintAction, HintDismiss } from './composer/ComposerHint';
 
 const PHASE_LABEL: Record<AgentGoalStatus, string> = {
   active: '进行中的目标',
@@ -89,130 +90,58 @@ export function GoalBar({ projectId, sessionId, onOpenDetails }: GoalBarProps) {
 
   if (editing) {
     return (
-      <div className="mx-auto w-full max-w-[var(--reading-max)] shrink-0 px-2" data-goal-bar>
-        <div className="mx-auto flex max-w-[var(--reading-max)] items-end gap-2 rounded-card bg-surface px-3 py-2 shadow-card">
-          <textarea
-            aria-label="目标内容"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            rows={2}
-            className="min-h-9 flex-1 resize-y rounded-control border border-line bg-inset px-2 py-1.5 text-ui text-ink"
-          />
-          <div className="flex flex-none items-center gap-1">
-            <button
-              type="button"
-              aria-label="保存目标"
-              className="inline-flex size-7 items-center justify-center rounded-full text-ink-3 hover:bg-hover hover:text-ink disabled:opacity-40"
-              disabled={pending || !draft.trim()}
-              onClick={() => { void act('edit', draft.trim()); }}
-            >
-              <Check className="size-3.5" aria-hidden />
-            </button>
-            <button
-              type="button"
-              aria-label="取消编辑"
-              className="inline-flex size-7 items-center justify-center rounded-full text-ink-3 hover:bg-hover hover:text-ink"
-              disabled={pending}
-              onClick={() => setEditing(false)}
-            >
-              <Xmark className="size-3.5" aria-hidden />
-            </button>
-          </div>
-        </div>
-      </div>
+      <ComposerHint data-goal-bar icon={Archery} tone="active" actions={<>
+        <HintAction icon={Check} aria-label="保存目标" title="保存目标"
+          disabled={pending || !draft.trim()} onClick={() => { void act('edit', draft.trim()); }} />
+        <HintDismiss label="取消编辑" disabled={pending} onClick={() => setEditing(false)} />
+      </>}>
+        <textarea
+          aria-label="目标内容"
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          rows={2}
+          className="block min-h-9 w-full resize-y rounded-control border border-line bg-transparent px-2 py-1 text-meta text-ink"
+        />
+        {error && <span role="alert" className="text-red">{error}</span>}
+      </ComposerHint>
     );
   }
 
   return (
-    <div className="mx-auto w-full max-w-[var(--reading-max)] shrink-0 px-2" data-goal-bar>
-      <div
-        className="mx-auto flex h-9 max-w-[var(--reading-max)] items-center gap-2 rounded-card bg-surface px-3 shadow-card"
+    <div data-goal-bar>
+      <ComposerHint
+        icon={Archery}
+        tone={goal.status === 'active' ? 'active' : goal.status === 'blocked' ? 'warning' : 'neutral'}
         title={goal.status === 'blocked' ? goal.blocked_reason : undefined}
+        wrapActions
+        actions={<>
+          <HintAction icon={MoreHoriz} aria-label="目标详情" title="目标详情" onClick={onOpenDetails} />
+          <HintAction icon={EditPencil} aria-label="编辑目标" title="编辑目标" disabled={pending}
+            onClick={() => { setDraft(goal.objective); setEditing(true); }} />
+          <HintAction icon={Trash} aria-label="清除目标" title="清除目标" disabled={pending}
+            onClick={() => setConfirmCancel(true)} />
+          <HintAction icon={resume ? Play : Pause} aria-label={toggleLabel} title={toggleLabel} disabled={pending}
+            onClick={() => { void act(resume ? 'resume' : 'pause'); }} />
+        </>}
       >
-        <span
-          className={`inline-flex flex-none ${
-            goal.status === 'active'
-              ? 'text-accent-ink'
-              : goal.status === 'blocked'
-                ? 'text-orange'
-                : 'text-ink-3'
-          }`}
-          aria-hidden
-        >
-          <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5">
-            <circle cx="10" cy="10" r="7" />
-            <circle cx="10" cy="10" r="2.5" />
-          </svg>
-        </span>
-        <span className="flex-none text-ui font-medium leading-6 text-ink">{PHASE_LABEL[goal.status]}</span>
-        <span className="min-w-0 flex-1 truncate text-ui leading-5 text-ink-2">{goal.objective}</span>
-        {goal.max_rounds > 0 ? (
-          <span className="shrink-0 rounded-chip bg-inset px-2 py-0.5 font-mono text-meta text-ink-3 tabular-nums">
-            {goal.rounds_started}/{goal.max_rounds}
-          </span>
-        ) : null}
-        {error ? <span role="alert" className="min-w-0 flex-1 truncate text-meta text-red">{error}</span> : null}
-        <div className="flex flex-none items-center gap-1">
-          <button
-            type="button"
-            aria-label="目标详情"
-            className="inline-flex size-7 items-center justify-center rounded-full text-ink-3 hover:bg-hover hover:text-ink"
-            onClick={onOpenDetails}
-          >
-            <span className="text-meta leading-none" aria-hidden>···</span>
-          </button>
-          <button
-            type="button"
-            aria-label="编辑目标"
-            className="inline-flex size-7 items-center justify-center rounded-full text-ink-3 hover:bg-hover hover:text-ink disabled:opacity-40"
-            disabled={pending}
-            onClick={() => { setDraft(goal.objective); setEditing(true); }}
-          >
-            <EditPencil className="size-3.5" aria-hidden />
-          </button>
-          <button
-            type="button"
-            aria-label="清除目标"
-            className="inline-flex size-7 items-center justify-center rounded-full text-ink-3 hover:bg-hover hover:text-ink disabled:opacity-40"
-            disabled={pending}
-            onClick={() => setConfirmCancel(true)}
-          >
-            <Trash className="size-3.5" aria-hidden />
-          </button>
-          <button
-            type="button"
-            aria-label={toggleLabel}
-            className="inline-flex size-7 items-center justify-center rounded-full text-ink-3 hover:bg-hover hover:text-ink disabled:opacity-40"
-            disabled={pending}
-            onClick={() => { void act(resume ? 'resume' : 'pause'); }}
-          >
-            {resume ? <Play className="size-3.5" aria-hidden /> : <Pause className="size-3.5" aria-hidden />}
-          </button>
+        <div className="flex items-center gap-2">
+          <span className="shrink-0 font-medium text-ink">{PHASE_LABEL[goal.status]}</span>
+          <span className="min-w-0 truncate" title={goal.objective}>{goal.objective}</span>
+          {goal.max_rounds > 0 && (
+            <span className="shrink-0 text-ink-3 tabular-nums">{goal.rounds_started}/{goal.max_rounds}</span>
+          )}
         </div>
-      </div>
-      {confirmCancel ? (
-        <div role="group" aria-label="确认取消目标" className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-control border border-red/30 bg-surface px-3 py-1.5 text-meta text-ink shadow-card">
-          <span>确定永久取消当前目标吗？取消后不会再继续推进。</span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              className="rounded-chip px-2 py-0.5 text-meta text-ink-2 hover:bg-hover"
-              disabled={pending}
-              onClick={() => setConfirmCancel(false)}
-            >
-              保留目标
-            </button>
-            <button
-              type="button"
-              className="rounded-chip bg-red px-2 py-0.5 text-meta font-medium text-canvas disabled:opacity-40"
-              disabled={pending}
-              onClick={() => { void act('cancel'); }}
-            >
-              确认取消
-            </button>
-          </div>
-        </div>
-      ) : null}
+        {error && <span role="alert" className="text-red">{error}</span>}
+      </ComposerHint>
+      {confirmCancel && (
+        <ComposerHint role="group" aria-label="确认取消目标" tone="warning" wrapActions actions={<>
+          <HintAction disabled={pending} onClick={() => setConfirmCancel(false)}>保留目标</HintAction>
+          <HintAction className="font-medium text-red hover:text-red" disabled={pending}
+            onClick={() => { void act('cancel'); }}>确认取消</HintAction>
+        </>}>
+          确定永久取消当前目标吗？取消后不会再继续推进。
+        </ComposerHint>
+      )}
     </div>
   );
 }

@@ -1,3 +1,5 @@
+import { Quote } from 'iconoir-react';
+import { ComposerHint, HintAction, HintDismiss } from './composer/ComposerHint';
 import type { QuotedPassage } from '../../state/quotedPassages';
 
 function passageLabel(passage: QuotedPassage): string {
@@ -29,45 +31,32 @@ export function QuotedPassagesBar({
       data-testid="composer-quoted-passages"
       role="list"
       aria-label="已引用文稿段落"
-      className="flex flex-wrap items-center gap-1"
+      className="min-w-0 divide-y divide-line/70"
     >
-      {passages.map((passage) => {
+      {passages.map((passage, index) => {
         const label = passageLabel(passage);
-        const snippet = passageSnippet(passage.text);
         return (
-          <div
+          <ComposerHint
             key={passage.id}
+            icon={Quote}
             role="listitem"
             data-testid="composer-quoted-passage"
             title={`${passage.path} 第 ${passage.start + 1}–${passage.end} 字：${passage.text}`}
-            className="inline-flex max-w-full items-center gap-1 rounded-chip border border-line bg-inset py-1 pr-1 pl-2 text-meta text-ink-2"
+            actions={<>
+              {index === 0 && passages.length > 1 && (
+                <HintAction disabled={disabled} aria-label="清空全部引用" onClick={onClear}>清空引用</HintAction>
+              )}
+              <HintDismiss label={`移除引用 ${label}`} disabled={disabled} onClick={() => onRemove(passage.id)} />
+            </>}
           >
-            <span className="shrink-0 font-medium text-ink">{label}</span>
-            <span className="min-w-0 max-w-[28ch] truncate text-ink-3">“{snippet}”</span>
-            {passage.dirty ? <span className="shrink-0 text-orange">未保存</span> : null}
-            <button
-              type="button"
-              disabled={disabled}
-              aria-label={`移除引用 ${label}`}
-              onClick={() => onRemove(passage.id)}
-              className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-            >
-              ×
-            </button>
-          </div>
+            <div className="flex items-center gap-2">
+              <span className="min-w-0 truncate font-medium text-ink">{label}</span>
+              <span className="min-w-0 flex-1 truncate text-ink-3">“{passageSnippet(passage.text)}”</span>
+              {passage.dirty && <span className="shrink-0 text-orange">未保存</span>}
+            </div>
+          </ComposerHint>
         );
       })}
-      {passages.length > 1 ? (
-        <button
-          type="button"
-          disabled={disabled}
-          aria-label="清空全部引用"
-          onClick={onClear}
-          className="rounded-full px-2 py-1 text-meta text-ink-3 transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
-        >
-          清空
-        </button>
-      ) : null}
     </div>
   );
 }

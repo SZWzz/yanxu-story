@@ -78,11 +78,15 @@ async def claim_story_project(project_id: str, data: dict):
 @api_router.get("/story/projects/{project_id}/creation-guide", tags=["Story"])
 async def story_creation_guide(project_id: str, session_id: str | None = None):
     from ...project_context import existing_context_for_runtime
-    from ...story_creation_guidance import read_creation_guide
+    from ...story_creation_guidance import book_settings_available, latest_creation_suggestion, read_creation_guide
 
     try:
         context = existing_context_for_runtime(current_runtime(), project_id)
-        return read_creation_guide(context.story_store, context.notes_root, session_id)
+        guide = read_creation_guide(context.story_store, context.notes_root, session_id)
+        guide["book_settings_available"] = book_settings_available(context.story_store.project_id)
+        if session_id and (suggestion := latest_creation_suggestion(context.story_store, session_id, guide)):
+            guide["suggestion"] = suggestion
+        return guide
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 

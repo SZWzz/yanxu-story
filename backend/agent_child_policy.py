@@ -22,6 +22,8 @@ import dataclasses
 import re
 from typing import Any, Mapping, Sequence
 
+from .agent_author_constraints import snapshot_constraints
+
 from yanxu_harness.tasks import (
     BudgetUnit,
     ChildAuthorization,
@@ -78,13 +80,7 @@ def child_staging_restriction(snapshot: Mapping[str, Any]) -> str:
 
     # The active gateway and the persisted parent turn use different manifest keys.
     # Never inherit a parent's actual tool declarations or approvals into a child.
-    limits = {str(snapshot.get("write_policy") or "")}
-    for key in ("tool_exposure_manifest", "_agent_tool_exposure_manifest"):
-        manifest = snapshot.get(key)
-        if isinstance(manifest, Mapping):
-            constraints = manifest.get("author_constraints")
-            if isinstance(constraints, (list, tuple)):
-                limits.update(str(item) for item in constraints)
+    limits = snapshot_constraints(snapshot)
     return next((limit for limit in ("no_write", "no_candidate") if limit in limits), "")
 
 

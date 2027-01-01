@@ -911,6 +911,7 @@ class ReadonlyChildRunner:
         attempt: Mapping[str, Any] | None = None,
         worker_id: str = "",
         orphan_grace_seconds: float = 300.0,
+        host_timeout_expired: Callable[[], bool] | None = None,
     ) -> Mapping[str, Any]:
         """领一条**已登记**的孩子并在自己的执行槽里跑完它，然后把结果写进账本。
 
@@ -1083,6 +1084,13 @@ class ReadonlyChildRunner:
 
         host_timed = child_run_id.startswith((PLOT_REVIEW_PREFIX, CREATIVE_CHILD_PREFIX))
 
+        def host_deadline_passed() -> bool:
+            # asyncio may fire one clock tick before UTC catches up. Bind only
+            # this child's timer so unrelated author cancellations stay distinct.
+            return host_timed and (
+                (host_timeout_expired is not None and host_timeout_expired()) or _deadline_passed(row)
+            )
+
         async def expire_host_child() -> dict[str, Any]:
             # Fence only our claim. Every dispatched request is already charged.
             from .agent_store import AgentConflict
@@ -1115,7 +1123,7 @@ class ReadonlyChildRunner:
             )
         except asyncio.CancelledError:
             try:
-                if host_timed and _deadline_passed(row):
+                if host_deadline_passed():
                     await expire_host_child()
                 else:
                     # 已经在跑就被取消：无法证明未消耗，按未知保留这份划拨（不退额）。
@@ -1130,7 +1138,7 @@ class ReadonlyChildRunner:
 
         # A provider can consume the cancellation and return a late answer.
         # Neither review nor creative hosts can publish an answer past the original deadline.
-        if host_timed and _deadline_passed(row):
+        if host_deadline_passed():
             return await expire_host_child()
 
         if _is_cancelled(self.parent_context):

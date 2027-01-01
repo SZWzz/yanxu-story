@@ -15,9 +15,16 @@ test('a packaged Python framework still resolves after the build directory disap
   const target = '_internal/Python.framework/Versions/3.12/Python';
   fs.mkdirSync(path.dirname(path.join(bundled, target)), { recursive: true });
   fs.writeFileSync(path.join(bundled, target), 'bundled Python');
-  fs.symlinkSync(path.join(source, target), path.join(bundled, '_internal/Python'));
+  try {
+    fs.symlinkSync(path.join(source, target), path.join(bundled, '_internal/Python'));
+  } catch (error) {
+    if (process.platform === 'win32' && error.code === 'EPERM') {
+      return t.skip('File symlinks require Windows Developer Mode or a symlink privilege');
+    }
+    throw error;
+  }
   relocateResourceSymlinks(source, bundled);
-  assert.equal(fs.readlinkSync(path.join(bundled, '_internal/Python')), 'Python.framework/Versions/3.12/Python');
+  assert.equal(fs.readlinkSync(path.join(bundled, '_internal/Python')), path.normalize('Python.framework/Versions/3.12/Python'));
   assert.equal(fs.readFileSync(path.join(bundled, '_internal/Python'), 'utf8'), 'bundled Python');
 });
 
@@ -26,9 +33,12 @@ test('external and dangling resource symlinks fail packaging', (t) => {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const bundled = path.join(root, 'bundle');
   fs.mkdirSync(bundled);
-  fs.symlinkSync('/outside/secret', path.join(bundled, 'external'));
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const outside = path.join(root, 'outside');
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(bundled, 'external'), linkType);
   assert.throws(() => relocateResourceSymlinks(path.join(root, 'source'), bundled), /external resource symlink/);
   fs.unlinkSync(path.join(bundled, 'external'));
-  fs.symlinkSync('missing', path.join(bundled, 'dangling'));
+  fs.symlinkSync(path.join(bundled, 'missing'), path.join(bundled, 'dangling'), linkType);
   assert.throws(() => relocateResourceSymlinks(path.join(root, 'source'), bundled), /dangling resource symlink/);
 });

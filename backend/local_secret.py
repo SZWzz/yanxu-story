@@ -52,11 +52,9 @@ def local_session_secret(config: dict[str, Any] | None = None) -> str:
             if len(existing) >= MIN_SECRET_LENGTH:
                 return existing
         secret = secrets.token_urlsafe(32)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(path.name + ".tmp")
-        temporary.write_text(secret + "\n", encoding="utf-8")
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, path)
+        from .provider_credentials import atomic_write_private_file
+
+        atomic_write_private_file(path, secret + "\n")
         logger.info("Generated a local session secret at %s", path)
         return secret
     except OSError as exc:

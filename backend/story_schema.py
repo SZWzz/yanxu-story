@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from .story_blueprint_schema import initialize_blueprint_schema
+from .story_character_profile_migration import upgrade_character_voice_fields
 from .story_continuity_schema import initialize_continuity_schema
 from .story_creation_guidance import initialize_creation_guide_schema
 from .story_material_preferences_schema import MATERIAL_PREFERENCES_SCHEMA
@@ -289,6 +290,10 @@ CREATE TABLE IF NOT EXISTS story_entity_profiles (
     preferences TEXT,
     goals TEXT,
     background TEXT,
+    speech_traits TEXT,
+    catchphrases TEXT,
+    taboo_phrases TEXT,
+    dialogue_example TEXT,
     updated_at TEXT NOT NULL,
     PRIMARY KEY(project_id, entity_id),
     FOREIGN KEY(entity_id) REFERENCES entities(id) ON DELETE CASCADE
@@ -485,7 +490,7 @@ def _add_column_if_missing(connection: Any, table: str, column: str, definition:
         connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
-def initialize_extension_schema(connection: Any) -> None:
+def initialize_extension_schema(connection: Any) -> dict[str, int]:
     """Create and upgrade all review, job, narrative, and story catalog tables idempotently."""
     connection.executescript(REVIEW_SCHEMA)
     connection.executescript(JOBS_SCHEMA)
@@ -516,6 +521,7 @@ def initialize_extension_schema(connection: Any) -> None:
     connection.executescript(MATERIAL_OPERATION_SCHEMA)
     # 蓝图四表与本文件其余 DDL 同属一个初始化 owner：服务构造与读取都不建表。
     initialize_blueprint_schema(connection)
+    profiles_added = upgrade_character_voice_fields(connection)
     initialize_continuity_schema(connection)
     initialize_creation_guide_schema(connection)
     _add_column_if_missing(
@@ -550,3 +556,4 @@ def initialize_extension_schema(connection: Any) -> None:
         WHERE idempotency_key IS NOT NULL AND idempotency_key <> ''
         """
     )
+    return profiles_added

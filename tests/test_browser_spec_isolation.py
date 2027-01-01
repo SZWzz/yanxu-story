@@ -195,6 +195,32 @@ def test_the_browser_gate_never_inherits_the_repository_identity_config():
     )
 
 
+def test_browser_backends_keep_user_settings_inside_their_throwaway_environment():
+    launchers = [ROOT / "frontend" / "playwright.config.ts"] + [
+        path for path in sorted(BROWSER_TESTS.glob("*.ts"))
+        if "spawn(" in _strip_comments(path.read_text(encoding="utf-8"))
+    ]
+    for launcher in launchers:
+        source = _strip_comments(launcher.read_text(encoding="utf-8"))
+        # Some launchers also spawn a stub provider or a history seeder.
+        # Scope the ordering check to the environment of the actual app.
+        backend_env = next(
+            block for block in re.findall(r"\benv:\s*\{([^}]+)", source)
+            if "NOTES_DIR: vault" in block
+        )
+        assert "isolatedWorkspace(" in source, launcher.name
+        assert "...isolatedSettings(settingsDir)" in backend_env, launcher.name
+        assert backend_env.rfind("...process.env") < backend_env.rfind("...isolatedSettings(settingsDir)")
+    helper = (BROWSER_TESTS / "pythonCommand.ts").read_text(encoding="utf-8")
+    for name in (
+        "STORYIDE_PLUGIN_TRUST_FILE", "STORYIDE_SESSION_SECRET_FILE", "STORYIDE_MODELS_DEV_CACHE_FILE",
+        "STORYIDE_MCP_CONFIG_FILE", "STORYIDE_MCP_SECRETS_FILE", "STORYIDE_PROVIDER_CONFIG_FILE", "OPENCODE_AUTH_FILE",
+    ):
+        assert f"{name}: join(settingsDir," in helper
+    assert "settingsDir: join(root, 'settings')" in helper
+    assert "vault: join(root," in helper
+
+
 def test_the_browser_gate_does_not_rewrite_committed_evidence():
     """跑门禁不该改动版本库里的截图证据。
 

@@ -8,13 +8,30 @@ import { usePlotNavigation } from '../plotNavigation';
 import type { ComposerTarget } from './composerSupport';
 
 export type IdeaOrigin = { text: string } & ({ kind: 'idea' | 'home' } | { kind: 'answer'; sessionId: string });
-type TaskRequest = { planPlot?: boolean; title: string; text: string; readOnly?: boolean; candidateOnly?: boolean; origin?: IdeaOrigin };
+export const BOOK_SECTION_LABELS = {
+  premise: '创作前提', synopsis: '故事梗概', themes: '主题', notes: '作者备注',
+  structure: '整体结构', style: '文风', reference: '参考作品',
+} as const;
+export type BookSelection = {
+  sections: readonly string[];
+  character_ids: readonly string[];
+  base_revision_id: string | null;
+};
+export interface TaskMetadata {
+  origin?: IdeaOrigin;
+  bookSelection?: BookSelection;
+  voiceTarget?: string;
+  /** Display only. The request binds the stable character ID. */
+  voiceName?: string;
+}
+type TaskRequest = TaskMetadata & {
+  planPlot?: boolean; title: string; text: string; readOnly?: boolean; candidateOnly?: boolean; replaceOnly?: boolean;
+};
 export type TaskTarget = Omit<TaskRequest, 'text'> & { projectId: string; chapterId: string | null };
-export interface DraftTarget {
+export interface DraftTarget extends TaskMetadata {
   projectId: string;
   target?: ComposerTarget | null;
   writePolicy?: AgentContextSelection['writePolicy'];
-  origin?: IdeaOrigin;
   references?: AgentContextSuggestion[];
 }
 const noReferences: AgentContextSuggestion[] = [];
@@ -41,14 +58,25 @@ export function useComposerTarget(projectId: string, sessionId: string | null) {
       return { composerTargets: { ...state.composerTargets, [key]: value } };
     });
   }, [key, projectId]);
-  const setTargetSelection = useCallback((target: ComposerTarget | null, origin?: IdeaOrigin) => update({ target, origin }), [update]);
+  const setTargetSelection = useCallback((target: ComposerTarget | null, task?: TaskMetadata) => {
+    const { origin, bookSelection, voiceTarget, voiceName } = task ?? {};
+    const previous = useAgentStore.getState().composerTargets[key];
+    const prior = previous?.projectId === projectId ? previous : undefined;
+    // If the scoped prompt stays in the editor after a target change, it may only be discussed.
+    update({ target, origin, bookSelection, voiceTarget, voiceName,
+      ...(bookSelection || voiceTarget ? { writePolicy: prior?.writePolicy === 'no_write' || prior?.writePolicy === 'no_candidate'
+        ? 'no_write' : 'candidate_only' } : prior?.bookSelection || prior?.voiceTarget ? { writePolicy: 'no_write' } : {}),
+    });
+  }, [key, projectId, update]);
   const setWritePolicy = useCallback((writePolicy: AgentContextSelection['writePolicy']) => update({ writePolicy }), [update]);
   const setSelectedReferences = useCallback((value: SetStateAction<AgentContextSuggestion[]>) => {
     const current = useAgentStore.getState().composerTargets[key];
     const before = current?.projectId === projectId ? current.references : undefined;
     update({ references: typeof value === 'function' ? value(before ?? []) : value });
   }, [key, projectId, update]);
-  return { targetSelection: scope?.target ?? null, setTargetSelection, writePolicy: scope?.writePolicy, setWritePolicy,
+  return { targetSelection: scope?.target ?? null, setTargetSelection, bookSelection: scope?.bookSelection,
+    voiceTarget: scope?.voiceTarget, voiceName: scope?.voiceName,
+    writePolicy: scope?.writePolicy, setWritePolicy,
     selectedReferences: scope?.references ?? noReferences, setSelectedReferences, origin: scope?.origin } as const;
 }
 
@@ -67,7 +95,7 @@ export function canUseChapterTask(projectId: string, chapterId: string | null, s
   // Viewing the target task does not consume the request it already owns.
   if (resume) return (!pending || (pending.projectId === projectId && pending.context.chapter_id === chapterId))
     && (!source || source.chapter_id === chapterId) && (!attachment || attachment.chapterId === chapterId);
-  return !pending && !agent.submitting[sessionId] && !source && !attachment
+  return !pending && !agent.submitting[sessionId] && !agent.optimisticMessages[sessionId] && !source && !attachment
     && !(entry?.projectId === projectId && entry.references?.length)
     && !useQuotedPassagesStore.getState().hasQuotes(projectId, sessionId);
 }
@@ -94,6 +122,11 @@ export function useOpenChapterTask({
 
   const openTask = useCallback(({ text, ...target }: TaskRequest & { chapterId: string | null }, resume = false) => {
     if (!requireProject()) return;
+    // Snapshot before either the material guard or session creation can yield.
+    if (target.bookSelection) {
+      const { sections, character_ids, base_revision_id } = target.bookSelection;
+      target.bookSelection = { sections: [...sections], character_ids: [...character_ids], base_revision_id };
+    }
     withMaterialGuard('switch-workspace', async () => {
       const agent = useAgentStore.getState();
       if (agent.projectId && agent.projectId !== projectId) return;

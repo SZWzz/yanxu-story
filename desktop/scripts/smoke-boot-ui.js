@@ -96,6 +96,23 @@ async function main() {
 
         await page.evaluate(() => window.bootTest.render({ phase: 'first-run', defaultWorkspaceRoot: '/Users/author/我的故事' }));
         assert.equal(await logo.evaluate((img) => img.getAnimations().length), 0);
+        const choices = page.locator('[data-role="actions"] button');
+        assert.equal(await choices.count(), 2);
+        assert.ok(await choices.evaluateAll((buttons) => buttons.every((button) => {
+          const box = button.getBoundingClientRect();
+          return box.height >= 44 && box.top >= 0 && box.bottom <= innerHeight;
+        })), 'both folder choices must be fully visible and touch sized');
+        const landscape = page.locator('[data-role="first-run-art"]');
+        await landscape.waitFor({ state: 'visible', timeout: 2500 });
+        await landscape.evaluate((image) => image.decode());
+        assert.ok(await landscape.isVisible(), 'the first-run artwork works without the backend');
+        assert.equal(await landscape.getAttribute('alt'), '');
+        await page.evaluate(() => window.bootTest.render({
+          phase: 'first-run', defaultWorkspaceRoot: '/Users/author/' + '很长的作品文件夹名称'.repeat(28),
+        }));
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        assert.ok(await choices.first().evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight));
+        await page.evaluate(() => window.bootTest.render({ phase: 'first-run', defaultWorkspaceRoot: '/Users/author/我的故事' }));
         const contrast = await page.evaluate(() => {
           const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
           const context = canvas.getContext('2d');

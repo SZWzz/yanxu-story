@@ -33,6 +33,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backend.agent_tools import build_story_tool_registry  # noqa: E402
+from backend.agent_tool_contracts import DOMAIN_RECEIPT_KEYS, JOURNALED_REPORTS, effective_tool_effects  # noqa: E402
 
 # Candidate staging is deliberately non-canonical: it records a reviewable
 # proposal and never touches canon, so it does not take an approval card. The
@@ -84,12 +85,19 @@ PREVIEW_BINDING: dict[str, str] = {
     "_preview_run_bash": "command_allowlist",
     "_preview_propose_agent_memory": "additive",
     "_preview_forget_agent_memory": "resource_version",
-    "_preview_run_story_narrative": "additive",
+    "_preview_run_story_narrative": "job_lease",
     "_preview_stage_story_change": "additive",
+    "preview_create_goal": "additive",
+    "preview_update_goal": "resource_version",
+    "preview_install_attached_skill_archive": "archive_hash",
+    "preview_create_story_relation_type": "additive",
+    "preview_create_material_extension_field": "resource_version",
+    "_preview_reject_story_proposals": "recorded_versions",
+    "preview_plot_patch": "resource_version",
+    "preview_plot_confirmation": "resource_version",
 }
 
-# Additive/creation tools whose preview is `_preview_reviewed_action` but which
-# have no existing target row (so there is no older version to re-check).
+# Handlers which append a new record behind a shared preview implementation.
 ADDITIVE_TOOLS = frozenset(
     {
         "create_story_audit",
@@ -97,17 +105,39 @@ ADDITIVE_TOOLS = frozenset(
         "create_story_delivery",
         "create_story_narrative_run",
         "create_story_setting_run",
-        "refactor_story_semantics",
-        "stage_blueprint_proposal",
+        "create_story_position",
+        "add_story_position_precedence",
         "stage_story_draft_candidate",
         "stage_story_setting_candidates",
-        "update_story_card",
-        "select_story_card",
-        "replace_story_card",
-        "discard_story_card_set",
-        "manage_chapter",
     }
 )
+
+TOOL_BINDINGS = {
+    "stage_blueprint_proposal": "target_fingerprint",
+    "update_story_card": "legacy_record_id",
+    "select_story_card": "legacy_record_id",
+    "replace_story_card": "legacy_record_id",
+    "discard_story_card_set": "legacy_record_id",
+}
+
+ACTION_BINDINGS = {
+    **{
+        f"{verb}_{subject}_change": {
+            "create": "additive", "update": "resource_version", "delete": "resource_version",
+        }
+        for verb in ("write", "stage")
+        for subject in ("entity", "relationship", "fact", "thread")
+    },
+    **{
+        name: {"create": "additive", "update": "resource_version", "archive": "resource_version"}
+        for name in ("manage_chapter", "stage_chapter_change")
+    },
+    "manage_skill": {
+        "create": "additive", "update": "gateway_hash", "edit": "gateway_hash",
+        "delete": "gateway_hash", "write_file": "gateway_hash", "remove_file": "gateway_hash",
+    },
+    "stage_plot_graph": {"create": "turn_key", "append": "resource_version"},
+}
 
 
 def _source_of(function: Any) -> str:
@@ -131,11 +161,20 @@ def _row(definition: Any) -> dict[str, Any]:
     else:
         verdict = "uncovered"
     preview_name = getattr(definition.preview, "__name__", "") if definition.preview else ""
-    binding = PREVIEW_BINDING.get(preview_name, "unknown")
+    binding = TOOL_BINDINGS.get(definition.name, PREVIEW_BINDING.get(preview_name, "unknown"))
     if binding == "resource_version" and definition.name in ADDITIVE_TOOLS:
         binding = "additive"
+    receipt_key = DOMAIN_RECEIPT_KEYS.get(definition.name)
+    if definition.name in ACTION_BINDINGS:
+        binding = "by_action"
+    elif receipt_key:
+        binding = "domain_receipt"
     return {
         "binding": binding,
+        "action_bindings": ACTION_BINDINGS.get(definition.name, {}),
+        "receipt_key": receipt_key or ("operation_id + args_hash" if journaled else ""),
+        "journaled_on_new_turns": journaled or definition.name in JOURNALED_REPORTS,
+        "effective_effects": list(effective_tool_effects(definition)),
         "name": definition.name,
         "access": definition.access,
         "category": definition.category,
@@ -171,6 +210,10 @@ def collect() -> dict[str, Any]:
         "write_capable": len(rows),
         "verdict_counts": counts,
         "binding_counts": bindings,
+        "read_effects": {
+            item.name: list(effective_tool_effects(item))
+            for item in registry.definitions() if item.access == "read" and effective_tool_effects(item)
+        },
         "uncovered": [row["name"] for row in rows if row["verdict"] == "uncovered"],
         "rows": rows,
     }
@@ -190,22 +233,27 @@ def render_markdown(report: dict[str, Any]) -> str:
             "yes" if item["requires_approval"] else "no",
             item["risk_level"],
             item["preview_handler"] or "-",
-            "yes" if item["journaled"] else "no",
-            item["binding"],
+            "yes" if item["journaled"] else ("v1" if item["journaled_on_new_turns"] else "no"),
+            ", ".join(f"{k}={v}" for k, v in item["action_bindings"].items()) or item["binding"],
+            item["receipt_key"],
             "yes" if item["consumes_baseline"] else "no",
             item["verdict"],
         ]
         for item in report["rows"]
     ]
     table = _md_table(
-        ["tool", "access", "approval", "risk", "preview", "journaled", "binding", "handler_reads_baseline", "verdict"],
+        ["tool", "access", "approval", "risk", "preview", "journaled", "binding", "receipt", "handler_reads_baseline", "verdict"],
         rows,
     )
     summary = json.dumps(report["verdict_counts"], ensure_ascii=False, sort_keys=True)
     bindings = json.dumps(report["binding_counts"], ensure_ascii=False, sort_keys=True)
+    reads = _md_table(
+        ["read tool", "additional effects"],
+        [[name, ", ".join(effects)] for name, effects in sorted(report["read_effects"].items())],
+    )
     return (
         f"write-capable tools: {report['write_capable']} / {report['total_tools']}\n"
-        f"verdicts: {summary}\nbindings: {bindings}\nuncovered: {report['uncovered']}\n\n{table}\n"
+        f"verdicts: {summary}\nbindings: {bindings}\nuncovered: {report['uncovered']}\n\n{table}\n\n{reads}\n"
     )
 
 

@@ -213,6 +213,153 @@ def test_a_requested_outline_can_be_staged_without_creating_or_writing_a_chapter
     assert store.list_chapters() == chapters
 
 
+@pytest.mark.parametrize("request_text,expected", [
+    ("请生成全书蓝图", ("book", False)),
+    ("生成大纲", ("chapter:c1", True)),
+    (CHAPTER_REQUEST, ("chapter:c1", False)),
+    (BOOK_REQUEST, ("book", False)),
+    (OUTLINE_REQUEST, ("book", True)),
+    (CHAPTER_OUTLINE_REQUEST, ("chapter:c1", True)),
+    ("请将本对话当前讨论的全书蓝图草案保存为可审阅的蓝图提案，先核对当前版本。不要采用，也不要创建资料或正文。", ("book", False)),
+    ("请暂存一份完整的蓝图提案供我审阅。", ("chapter:c1", False)),
+    ("如果生成全书蓝图会怎样？", None),
+    ("“请生成全书蓝图”这句话如何翻译？", None),
+    pytest.param("请生成全书蓝图，" + "正文示例" * 1200 + "，先别保存。" + "补充说明" * 1200, None, id="long-veto"),
+    ("只看本章蓝图，不要修改。", None),
+    (EXCERPT, None),
+])
+def test_blueprint_binding_uses_author_request_and_target_only(request_text, expected):
+    from backend.agent_blueprint_intent import bind_blueprint_request
+
+    context = {"scope": "author", "chapter_id": "c1", "_intent_policy_version": 1, "_intent_source": "author"}
+    bind_blueprint_request(request_text, context)
+    assert context.get("_blueprint_request") == (
+        {"scope_key": expected[0], "outline_only": expected[1]} if expected else None
+    )
+
+
+_CHOICE = (
+    "选 C，四场按刚才的走。她收好书签，把那个「等」字折在里面。不要再添怪事。"
+    "门本来就半开，不能再开一次，雨还下着，别急着停。这是卷一第一天，目标两千五百到三千字。"
+)
+_PROPOSAL = "请拟定本章蓝图提案，四张场景卡都填完整，暂存给我审阅，先不采用。"
+
+
+def test_selected_direction_followed_by_chapter_review_request_reaches_the_proposal_tool(tmp_path):
+    from backend.agent_blueprint_intent import bind_blueprint_request, direct_blueprint_request
+    from backend.story_creation_guidance import bind_creation_intent
+
+    store, service, chapter, manuscript = _env(tmp_path)
+    prompt = _CHOICE + _PROPOSAL
+    assert direct_blueprint_request(prompt) is None
+    ctx = _context(store, chapter_id=chapter["id"], prompt=prompt)
+    snapshot = {**ctx.context_snapshot, "scope": "author"}
+    bind_creation_intent(store, ctx.session_id, prompt, snapshot)
+    bind_blueprint_request(prompt, snapshot)
+    scope = "chapter:" + chapter["id"]
+    assert snapshot["_blueprint_request"] == {"scope_key": scope, "outline_only": False}
+    turn = ctx.agent_store.update_turn(ctx.turn_id, context=snapshot)
+    attempt = ctx.agent_store.claim_attempt(turn["current_attempt_id"], worker_id="test-worker")
+    controller = ToolExposureController(registry=build_story_tool_registry(), routing_mode="routed")
+    ctx = replace(ctx, context_snapshot=snapshot, operation_journal=ctx.agent_store,
+                  attempt_id=attempt["id"], run_id=attempt["run_id"])
+    exposed, _, manifest = asyncio.run(controller.prepare_exposure(ctx, prompt))
+    assert {"read_blueprint", "stage_blueprint_proposal"} <= set(manifest.selected_tool_names)
+    before = _snapshot(service, scope, manuscript)
+    target = _invoke("read_blueprint", exposed, {}, "read")["target"]
+    result = _invoke("stage_blueprint_proposal", exposed, {
+        "scope_key": scope, "content": {"kind": "chapter", "direction": "她收好书签。"},
+        "expected_current_hash": target["current_content_hash"],
+        "expected_adopted_revision_id": target["adopted_revision_id"],
+        "expected_book_revision_id": target["book_revision_id"],
+    })
+    assert _snapshot(service, scope, manuscript) == {**before, "drafts": [(result["proposal"]["id"], "proposed")]}
+
+
+def _chapter_discussion():
+    return {
+        "scope": "author", "chapter_id": "c1", "_intent_policy_version": 1, "_intent_source": "author",
+        "_intent_task": "chat", "_creative_workflow_version": 1, "_workflow_context_version": 1,
+        "_creation_request": {"action": "read", "chapter_steps": 1, "chapter_id": "c1"},
+    }
+
+
+@pytest.mark.parametrize("prompt", [
+    "选B。请拟定本章蓝图提案，保留原话，暂存供我审阅。",
+    "我选 A。请拟定本章蓝图提案，暂存给我审阅。",
+    "选 D，沿用刚才的安排。请拟定本章蓝图提案，突出她的选择，暂存供我审阅。",
+])
+def test_direction_choice_allows_an_optional_chapter_detail(prompt):
+    from backend.agent_blueprint_intent import bind_blueprint_request
+
+    context = _chapter_discussion()
+    bind_blueprint_request(prompt, context)
+    assert context["_blueprint_request"] == {"scope_key": "chapter:c1", "outline_only": False}
+
+
+@pytest.mark.parametrize("override", [
+    {"_workflow_context_version": None}, {"_workflow_context_version": True},
+    {"_creative_workflow_version": None}, {"_intent_source": "dispatch"},
+    {"scope": "reader"}, {"chapter_id": None}, {"chapter_id": "c2"},
+    {"_creation_request": {"action": "offer", "chapter_steps": 1, "chapter_id": "c1"}},
+    {"write_policy": "no_write"}, {"write_policy": "no_candidate"},
+])
+def test_chapter_choice_requires_an_unrestricted_versioned_discussion_of_this_chapter(override):
+    from backend.agent_blueprint_intent import bind_blueprint_request
+
+    context = _chapter_discussion()
+    bind_blueprint_request(_CHOICE + _PROPOSAL, context)
+    assert context["_blueprint_request"] == {"scope_key": "chapter:c1", "outline_only": False}
+    context.update(override)
+    bind_blueprint_request(_CHOICE + _PROPOSAL, context)
+    assert "_blueprint_request" not in context
+
+
+@pytest.mark.parametrize("prompt", [
+    "选 C。", "选 C。" + _PROPOSAL.split("，暂存")[0] + "。", "只是讨论。" + _PROPOSAL,
+    "选 C，如果我这样说。" + _PROPOSAL, "选 C，她说。「" + _PROPOSAL + "」",
+    "选 A，举例。" + _PROPOSAL, "选 A，不要暂存。" + _PROPOSAL,
+    "选 B，先别保存。" + _PROPOSAL, "选 C，只讨论。" + _PROPOSAL,
+    "选 C，请再拟全书大纲。" + _PROPOSAL, "选 C，也给第三章一份。" + _PROPOSAL,
+    "选 C，下面是引文。" + _PROPOSAL, _CHOICE + "别" + _PROPOSAL, _CHOICE + _PROPOSAL + "不要提案。",
+    "选 C，先不做。" + _PROPOSAL, "选 C，不要执行。" + _PROPOSAL,
+    "选 C，假设我同意。" + _PROPOSAL, "选 C，前面是设想。" + _PROPOSAL,
+    "选 C，以下仅为引用。" + _PROPOSAL, "选 B，以下仅作演示。" + _PROPOSAL,
+    "选 C，取消。" + _PROPOSAL, "选 C。请拟定本章蓝图提案，取消，暂存给我审阅。",
+    "选 C。请拟定本章蓝图提案，暂时不要，暂存给我审阅。",
+    "选 C。请拟定本章蓝图提案，连同全书大纲，暂存给我审阅。",
+    "选 C。请拟定本章蓝图提案，不用保存，暂存给我审阅。",
+    "选 C。请拟定本章蓝图提案，直接采用，暂存给我审阅。",
+    "选 C。请拟定本章蓝图提案，写入正文，暂存给我审阅。",
+    "选 C。请拟定本章蓝图提案，假设我同意，暂存给我审阅。",
+    _CHOICE + _PROPOSAL.replace("暂存给我审阅", "不要暂存给我审阅"),
+])
+def test_direction_choice_does_not_turn_discussion_or_veto_into_a_request(prompt):
+    from backend.agent_blueprint_intent import bind_blueprint_request
+
+    context = _chapter_discussion()
+    bind_blueprint_request(prompt, context)
+    assert "_blueprint_request" not in context
+
+
+def test_bound_team_proposal_cannot_target_another_scope_with_a_valid_hash(tmp_path):
+    from types import SimpleNamespace
+    from backend.agent_tool_blueprints import stage_blueprint_proposal
+    from test_agent_blueprint_tools import _proposal_args
+
+    store, service, chapter, _ = _env(tmp_path)
+    context = _context(store, chapter_id=chapter["id"], prompt=CHAPTER_REQUEST)
+    context = replace(context, context_snapshot={
+        **context.context_snapshot, "_intent_policy_version": 1, "_intent_source": "author", "scope": "author",
+        "creative_team": {"mode": "auto"}, "_creative_team_proposal": True,
+        "_blueprint_request": {"scope_key": "chapter:" + chapter["id"], "outline_only": False},
+    })
+    context.agent_store.update_turn(context.turn_id, context=context.context_snapshot)
+    with pytest.raises(ToolRejected, match="blueprint_scope_mismatch"):
+        stage_blueprint_proposal(context, SimpleNamespace(**_proposal_args(service, "book", {"structure": "错范围"})))
+    assert not service.drafts("book")["items"]
+
+
 def test_stage_blueprint_tool_explains_that_the_authors_words_and_open_questions_belong_in_the_proposal(tmp_path):
     store, *_ = _env(tmp_path)
     tools = frozenset({"read_blueprint", "stage_blueprint_proposal"})

@@ -32,11 +32,28 @@ export function updatedLabel(iso: string, now: number = Date.now()): string {
   return localDateTime(iso);
 }
 
+const pad = (part: number) => String(part).padStart(2, '0');
+
+/** Group versions by the same local calendar day used by their detail pane. */
+export function localDayKey(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function clockOf(date: Date): string {
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function localTime(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? '—' : clockOf(date);
+}
+
 export function localDateTime(iso: string): string {
   const then = Date.parse(iso);
   if (Number.isNaN(then)) return iso;
   const date = new Date(then);
-  const pad = (part: number) => String(part).padStart(2, '0');
   /**
    * 24 小时制（2026-12-13 评审 P3）。
    *
@@ -46,7 +63,7 @@ export function localDateTime(iso: string): string {
    */
   const sameYear = date.getFullYear() === new Date().getFullYear();
   const year = sameYear ? '' : `${date.getFullYear()}/`;
-  return `${year}${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return `${year}${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${clockOf(date)}`;
 }
 
 /** 只给日期：空标题的会话用它区分"哪一次"（2026-12-13 评审 P2）。 */
@@ -54,7 +71,6 @@ export function localDate(iso: string): string {
   const then = Date.parse(iso);
   if (Number.isNaN(then)) return '';
   const date = new Date(then);
-  const pad = (part: number) => String(part).padStart(2, '0');
   const sameYear = date.getFullYear() === new Date().getFullYear();
   return `${sameYear ? '' : `${date.getFullYear()}/`}${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
 }

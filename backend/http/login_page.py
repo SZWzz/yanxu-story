@@ -250,7 +250,9 @@ def render_login_page(
     font-variant-numeric: tabular-nums;
   }}
   .form-side {{ display: grid; align-content: center; padding: 40px; }}
-  form {{ display: grid; gap: 8px; width: 100%; max-width: 320px; }}
+  form {{ display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; width: 100%; max-width: 320px; }}
+  form, input, .form-side {{ min-width: 0; }}
+  .error, .help {{ overflow-wrap: anywhere; }}
   h1 {{ margin: 0 0 4px; font-size: 17px; font-weight: 600; line-height: 1.4; }}
   .sub {{ margin: 0 0 16px; font-size: 13px; color: var(--ink-2); }}
   .tabs {{ display: grid; grid-template-columns: 1fr 1fr; padding: 2px; margin-bottom: 12px;
@@ -304,7 +306,13 @@ def render_login_page(
     /* Phone: the form fills the width again; centring a 320px column here would
        leave uneven gutters on a 390px screen. */
     .form-side {{ align-content: start; padding: 24px; justify-items: stretch; }}
-    input, button.primary {{ height: 36px; }}
+    .card {{ min-height: 100dvh; }}
+    form {{ max-width: none; }}
+  }}
+  @media (max-width: 640px), (pointer: coarse) {{
+    .tabs a, input, button.primary {{ height: 44px; }}
+    .tabs a, button.primary {{ font-size: 14px; }}
+    input {{ font-size: 16px; }}
   }}
   @media (prefers-reduced-motion: reduce) {{
     * {{ transition: none !important; animation: none !important; }}

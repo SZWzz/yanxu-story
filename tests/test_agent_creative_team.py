@@ -47,6 +47,56 @@ def test_host_owns_collaboration_result():
     })
 
 
+@pytest.mark.parametrize("bound", [True, False])
+def test_team_proposal_uses_the_accepted_request_even_when_the_recommender_is_wrong(tmp_path, monkeypatch, bound):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from backend import agent_creative_team
+    from backend.agent_tools import build_story_tool_registry
+    from test_agent_blueprint_tools import _context, _env
+
+    story, *_ = _env(tmp_path)
+    prompt = "请生成全书大纲" if bound else "这个构思很有意思"
+    context = _context(story, chapter_id=None, prompt=prompt)
+    snapshot = {"scope": "author", "creative_team": {"mode": "selected"},
+                "_intent_policy_version": 1, "_intent_source": "author"}
+    if bound:
+        snapshot["_blueprint_request"] = {"scope_key": "book", "outline_only": True}
+    monkeypatch.setattr(agent_creative_team, "analyze_agent_tool_routing", lambda _: SimpleNamespace(
+        profile_ids=() if bound else ("blueprint_propose",), author_constraints=(),
+    ), raising=False)
+    parent = agent_creative_team.restrict_parent(
+        replace(context, context_snapshot=snapshot), build_story_tool_registry(), prompt,
+        {"status": "complete", "members": [{"status": "succeeded"}]},
+    )
+    assert parent.context_snapshot["_creative_team_proposal"] is bound
+    assert ("stage_blueprint_proposal" in parent.allowed_tool_names) is bound
+    assert "write_chapter" not in parent.allowed_tool_names
+
+
+@pytest.mark.parametrize("changes", [
+    {"scope": "pov"}, {"story_position_id": "earlier"}, {"reader_position_id": "earlier"},
+    {"_intent_source": "dispatch"}, {"write_policy": "no_candidate"},
+    {"creative_team": {"mode": "selected", "independent_branches": True}},
+])
+def test_bound_team_proposal_still_requires_an_eligible_author_and_team(tmp_path, changes):
+    from dataclasses import replace
+    from backend.agent_creative_team import restrict_parent
+    from backend.agent_tools import build_story_tool_registry
+    from test_agent_blueprint_tools import _context, _env
+
+    story, *_ = _env(tmp_path)
+    prompt = "请生成全书蓝图"
+    context = _context(story, chapter_id=None, prompt=prompt)
+    snapshot = {"scope": "author", "creative_team": {"mode": "selected"},
+                "_intent_policy_version": 1, "_intent_source": "author",
+                "_blueprint_request": {"scope_key": "book", "outline_only": False}, **changes}
+    parent = restrict_parent(replace(context, context_snapshot=snapshot), build_story_tool_registry(),
+                             prompt, {"status": "complete", "members": [{"status": "succeeded"}]})
+    assert not parent.context_snapshot["_creative_team_proposal"]
+    assert "stage_blueprint_proposal" not in parent.allowed_tool_names
+
+
 def test_priority_explicit_then_specialty_then_session_then_temporary():
     from backend.agent_creative_team import choose_team
 
@@ -400,6 +450,26 @@ def test_creative_team_can_stage_only_one_reviewable_proposal_even_across_tool_c
     assert len(after.pop("drafts")) == 1
     before.pop("drafts")
     assert after == before
+
+
+def test_team_proposal_target_and_outline_survive_the_actual_turn(tmp_path):
+    from test_agent_blueprint_tools import BOOK_OUTLINE, _proposal_args
+
+    story = StoryStateStore(tmp_path, project_id="alpha")
+    story.create_project(project_id="alpha", name="晚饭")
+    service = story.blueprint_service()
+    args = _proposal_args(service, "book", {"structure": "父亲添饭。", "premise": "模型临时猜测。"})
+    turn, rows, _ = service_run(
+        tmp_path, {"mode": "selected"}, text=BOOK_OUTLINE, routing="routed",
+        parent_tools=["stage_blueprint_proposal"], parent_args={"stage_blueprint_proposal": args},
+    )
+    assert len(rows) == 2 and turn["status"] == "succeeded", turn.get("error_message")
+    assert turn["context"]["_blueprint_request"] == {"scope_key": "book", "outline_only": True}
+    draft, = service.drafts("book")["items"]
+    saved = service.draft(draft["id"])
+    assert saved["status"] == "proposed" and saved["content"]["structure"] == "父亲添饭。"
+    assert saved["content"].get("premise") != "模型临时猜测。"
+    assert service.current("book")["alignment"] == "empty"
 
 
 def test_auto_respects_named_collaborators_and_ignores_inline_quoted_names():

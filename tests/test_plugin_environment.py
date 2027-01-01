@@ -31,6 +31,16 @@ def _build_wheel(directory: Path, *, corrupt: bool = False) -> Path:
     return wheel
 
 
+def test_no_wheels_needs_no_venv_even_in_a_source_checkout(monkeypatch, tmp_path):
+    import venv
+
+    package = tmp_path / "no_wheels"
+    package.mkdir()
+    monkeypatch.setattr(venv.EnvBuilder, "create", lambda *_: pytest.fail("no dependencies"))
+    assert ensure_plugin_environment(package, tmp_path / "private") == ()
+    assert not (tmp_path / "private").exists()
+
+
 def test_bundled_wheel_is_installed_offline_into_the_plugin_venv(tmp_path):
     package = tmp_path / "package"
     (package / "plugin").mkdir(parents=True)
@@ -118,3 +128,48 @@ def test_windows_pip_install_passes_create_no_window(monkeypatch, tmp_path):
 
     plugin_env.ensure_plugin_environment(package, data_dir)
     assert captured["kwargs"].get("creationflags") == 0x08000000
+    assert captured["command"][1:4] == ["-I", "-m", "pip"]
+    assert captured["kwargs"]["cwd"] != str(package)
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+@pytest.mark.parametrize("member", [
+    "any/readme:extra", "foo/nul", "lib/site.pth", "any/dup/", "sitecustomize.py",
+])
+def test_invalid_wheels_are_rejected_before_any_installation(
+    tmp_path, monkeypatch, frozen, member,
+):
+    import sys
+    import venv
+
+    package = tmp_path / "package"
+    wheel = _build_wheel(package / "wheels")
+    with zipfile.ZipFile(wheel, "a") as archive:
+        if member == "any/dup/":
+            archive.writestr("any/dup/name", b"value")
+            archive.writestr("any/dup/NAME", b"value")
+        else:
+            archive.writestr(member, b"value")
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    monkeypatch.setattr(venv.EnvBuilder, "create", lambda *_: pytest.fail("invalid wheel reached venv"))
+    data = tmp_path / "data"
+    with pytest.raises(PluginEnvironmentError):
+        ensure_plugin_environment(package, data)
+    assert not data.exists()
+
+
+def test_wheel_with_external_dependency_is_rejected_offline(tmp_path, monkeypatch):
+    import venv
+
+    package = tmp_path / "package"
+    wheel = _build_wheel(package / "wheels")
+    with zipfile.ZipFile(wheel) as archive:
+        entries = [(name, archive.read(name)) for name in archive.namelist()]
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for name, content in entries:
+            if name.endswith("/METADATA"):
+                content += b"Requires-Dist: sample @ https://invalid.example/sample.whl\n"
+            archive.writestr(name, content)
+    monkeypatch.setattr(venv.EnvBuilder, "create", lambda *_: pytest.fail("unexpected use of pip"))
+    with pytest.raises(PluginEnvironmentError, match="离线"):
+        ensure_plugin_environment(package, tmp_path / "data")

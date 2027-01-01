@@ -13,7 +13,7 @@ export interface DiffLabelContext {
 }
 
 const ID_PREFIXES =
-  /^(?:blueprint_rev|blueprint_draft|chapter_rev|commit|proposal|fact|ent|evt|pos|thread|job|rev|org)_([0-9a-f][0-9a-f-]{5,})$/;
+  /^(?:blueprint_rev|blueprint_draft|chapter_rev|commit|proposal|fact|ent|evt|pos|thread|job|rev|org|mfield|mtype)_([0-9a-f][0-9a-f-]{5,})(?:-r[0-9a-f]{6})*$/;
 
 const FIELD_LABELS: Record<string, string> = {
   scope_key: '范围',
@@ -64,6 +64,86 @@ const FIELD_LABELS: Record<string, string> = {
   references: '资料引用',
   chapter_notes: '章节备注',
   style_requirements: '风格要求',
+  style_profile: '文风',
+  pov_distance: '叙事视角距离',
+  sentence_rhythm: '句式与对话节奏',
+  default_scene_type: '适用场景',
+  anti_ai_strictness: '减少 AI 腔',
+  dialogue_ratio_hint: '对话占比参考',
+  custom_banned_phrases: '禁用词',
+  voice_exemplars: '语感示范样稿',
+  contrast_pairs: '改写对照',
+  ai_pattern: '避免的表达',
+  preferred: '建议改写',
+  character_voice_cards: '角色声音卡',
+  entity_id: '角色编号',
+  name: '名称',
+  gender: '性别',
+  appearance: '外貌',
+  personality: '性格',
+  preferences: '喜好',
+  background: '背景',
+  scope: '适用范围',
+  conditions: '触发条件',
+  effect: '效果',
+  limits_exceptions: '限制与例外',
+  era_context: '时代背景',
+  geography: '地理',
+  society: '社会',
+  operations: '运作方式',
+  stance: '立场',
+  influence: '影响力',
+  methods: '手段',
+  place_type: '地点类别',
+  environment: '环境',
+  notable_features: '显著特征',
+  access_limits: '进入限制',
+  aliases_json: '别名',
+  domain: '所属领域',
+  usage_note: '使用说明',
+  category: '类别',
+  appearance_material: '外观与材质',
+  function: '用途',
+  limits_cost: '限制与代价',
+  value: '内容',
+  value_type: '字段类型',
+  owner_entity_id: '私有归属',
+  field_label: '字段名',
+  field_id: '字段',
+  field_ids_json: '关联字段',
+  display_fields_json: '展示字段',
+  field_kind: '字段类别',
+  type_id: '资料类型',
+  type_key: '适用类型',
+  base_kind: '基础类型',
+  highlight_order: '重点顺序',
+  sort_order: '排序',
+  model_policy: '模型可见范围',
+  reference_status: '引用状态',
+  active: '启用',
+  config_json: '字段设置',
+  revision_id: '修订版本',
+  calendar_name: '历法名称',
+  era_name: '纪元名称',
+  smallest_unit: '最小单位',
+  conventions: '时间约定',
+  before_json: '变化前',
+  after_json: '变化后',
+  evidence_json: '依据',
+  unit: '单位',
+  initial_value: '初始值',
+  quantity_after: '剩余数量',
+  value_after: '变化后',
+  status_badge: '状态标记',
+  speech_traits: '说话习惯',
+  catchphrases: '口头禅',
+  taboo_phrases: '禁用表达',
+  dialogue_example: '典型对白',
+  reference_isolation: '参考作品',
+  template_name: '参考作品名称',
+  source_analysis_path: '拆书笔记路径',
+  forbidden_proper_nouns: '隔离专名',
+  local_replacement_hints: '替换提示',
   premise: '创作前提',
   themes: '主题',
   synopsis: '故事梗概',
@@ -126,6 +206,15 @@ function nameFor(ctx: DiffLabelContext, id: unknown): string {
 }
 
 function summarize(collection: string, item: Record<string, unknown>, ctx: DiffLabelContext): string {
+  if (collection === 'time_settings') return '故事历法';
+  if (collection === 'settlements') return nameFor(ctx, item.chapter_id) || '章节结算';
+  if (collection === 'material_options') return [item.field_label, item.label].filter(Boolean).join(' · ');
+  if (collection === 'entity_profiles' || collection === 'story_entity_resources' || collection === 'story_resource_deltas'
+    || collection === 'state_changes' || collection.startsWith('material_')) {
+    const owner = nameFor(ctx, item.entity_id || item.owner_entity_id);
+    const label = [owner, item.field_label || item.label || item.name].filter(Boolean).join(' · ');
+    if (label) return label;
+  }
   if (collection === 'facts') {
     const subject = nameFor(ctx, item.subject_entity_id);
     const object = item.object_entity_id
@@ -225,7 +314,12 @@ export function describeValue(
   }
   if (typeof value === 'string') {
     if (ISO_TIMESTAMP.test(value)) return formatTime(value);
-    if (field.endsWith('_entity_id')) return nameFor(ctx, value);
+    if (field === 'entity_id' || field.endsWith('_entity_id')) return nameFor(ctx, value);
+    if (collection === 'material_values' && field === 'value' && ctx.entityNames.has(value)) return nameFor(ctx, value);
+    if (field === 'model_policy') {
+      if (value === 'author_only') return '仅作者可见';
+      if (value === 'canon') return '可用于创作';
+    }
     if (field.endsWith('_thread_id') || field === 'thread_id') return shortId(value);
     if (field === 'status') return STATUS_LABELS[value] ?? value;
     if (field === 'chapter_id' || field === 'story_commit_id' || field.endsWith('_revision_id')) {

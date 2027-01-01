@@ -5,6 +5,18 @@ test.beforeEach(async ({ request }) => {
   await ensureExistingStoryWorkspace(request);
 });
 
+test('启动脚本加载失败时仍能重新打开工作区', async ({ page }) => {
+  const entry = /\/static\/assets\/index-[^/]+\.js$/;
+  await page.route(entry, route => route.abort('failed'));
+  await page.goto('/');
+  const reload = page.getByRole('link', { name: '重新加载工作区' });
+  await expect(reload).toBeVisible({ timeout: 8000 });
+  await page.unroute(entry);
+  await reload.click();
+  await expect(page.getByTestId('workspace-status')).toBeVisible();
+  await expect(reload).toHaveCount(0);
+});
+
 test('the built bundle boots against the real backend', async ({ page, request }) => {
   // Exercise pagination in this test itself, rather than depending on earlier specs.
   for (let i = 0; i < 22; i += 1) {
@@ -43,8 +55,14 @@ test('the built bundle boots against the real backend', async ({ page, request }
     await more.click();
     await expect.poll(async () => await rail.getByRole('listitem').count() > before || await more.count() === 0).toBe(true);
   }
+  const titles = new Map<string, number>();
   for (const session of listed.sessions) {
-    await expect(rail.getByRole('button', { name: new RegExp(session.title) })).toBeVisible();
+    titles.set(session.title, (titles.get(session.title) ?? 0) + 1);
+  }
+  for (const [title, count] of titles) {
+    const matches = rail.getByTestId('sidebar-task-select').getByTitle(title, { exact: true });
+    expect(await matches.count()).toBeGreaterThanOrEqual(count);
+    for (const match of await matches.all()) await expect(match).toBeVisible();
   }
   expect(await page.locator('text=/第一章|3\\/10/').count()).toBe(0);
 

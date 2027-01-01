@@ -10,12 +10,18 @@ from __future__ import annotations
 import json
 import os
 import sys
-import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .path_safety import is_link_or_junction
+
 TRUST_SCHEMA = 1
+
+
+class PluginTrustError(ValueError):
+    code = "trust_store_unavailable"
 
 
 @dataclass(frozen=True)
@@ -44,33 +50,37 @@ class PluginTrustStore:
         self.path = Path(path) if path is not None else default_trust_path()
 
     def _load(self) -> dict:
-        if not self.path.exists():
-            return {"schema": TRUST_SCHEMA, "keys": {}}
         try:
+            if is_link_or_junction(self.path) or self.path.stat().st_nlink != 1:
+                raise PluginTrustError("插件信任记录不能使用链接。")
             data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
+        except FileNotFoundError:
             return {"schema": TRUST_SCHEMA, "keys": {}}
-        if not isinstance(data, dict) or not isinstance(data.get("keys"), dict):
-            return {"schema": TRUST_SCHEMA, "keys": {}}
+        except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+            raise PluginTrustError("无法读取插件信任记录，请检查文件和目录权限。") from exc
+        if (not isinstance(data, dict) or data.get("schema") != TRUST_SCHEMA
+                or not isinstance(data.get("keys"), dict) or not all(
+                    isinstance(row, dict) and isinstance(row.get("public_key"), str) and row["public_key"]
+                    for row in data["keys"].values()
+                )):
+            raise PluginTrustError("插件信任记录损坏或版本不兼容，已保留原文件。")
         return data
 
-    def _save(self, data: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        handle, raw_path = tempfile.mkstemp(
-            prefix=".plugin-trust-", suffix=".json", dir=str(self.path.parent)
-        )
+    @contextmanager
+    def _edit(self):
+        from .provider_credentials import encrypted_store_lock, ProviderCredentialError
+
         try:
-            with os.fdopen(handle, "w", encoding="utf-8") as stream:
-                json.dump(data, stream, ensure_ascii=False, indent=2, sort_keys=True)
-                stream.write("\n")
-            os.chmod(raw_path, 0o600)
-            os.replace(raw_path, self.path)
-        except Exception:
-            try:
-                os.unlink(raw_path)
-            except OSError:
-                pass
-            raise
+            with encrypted_store_lock(self.path):
+                yield self._load()
+        except (OSError, ProviderCredentialError) as exc:
+            raise PluginTrustError("无法保存插件信任记录，请检查目录权限。") from exc
+
+    def _save(self, data: dict) -> None:
+        from .provider_credentials import atomic_write_private_file
+
+        content = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True)
+        atomic_write_private_file(self.path, content + "\n")
 
     def get(self, fingerprint: str) -> TrustedKey | None:
         row = self._load()["keys"].get(str(fingerprint))
@@ -91,19 +101,17 @@ class PluginTrustStore:
 
     def trust(self, *, fingerprint: str, publisher: str, public_key: str) -> TrustedKey:
         """Pin one publisher key. A different key for the same fingerprint is refused."""
-        data = self._load()
-        existing = data["keys"].get(fingerprint)
-        if isinstance(existing, dict) and existing.get("public_key") not in (None, public_key):
-            raise ValueError("这个指纹已经对应另一把公钥，拒绝覆盖")
-        record = {
-            "publisher": publisher,
-            "public_key": public_key,
-            "trusted_at": existing.get("trusted_at")
-            if isinstance(existing, dict) and existing.get("trusted_at")
-            else datetime.now(timezone.utc).isoformat(),
-        }
-        data["keys"][fingerprint] = record
-        self._save(data)
+        with self._edit() as data:
+            existing = data["keys"].get(fingerprint)
+            if existing and existing["public_key"] != public_key:
+                raise PluginTrustError("这个指纹已经对应另一把公钥，拒绝覆盖")
+            record = {
+                "publisher": publisher,
+                "public_key": public_key,
+                "trusted_at": (existing or {}).get("trusted_at") or datetime.now(timezone.utc).isoformat(),
+            }
+            data["keys"][fingerprint] = record
+            self._save(data)
         return TrustedKey(
             fingerprint=fingerprint,
             publisher=record["publisher"],
@@ -112,12 +120,12 @@ class PluginTrustStore:
         )
 
     def revoke(self, fingerprint: str) -> bool:
-        data = self._load()
-        if fingerprint not in data["keys"]:
-            return False
-        del data["keys"][fingerprint]
-        self._save(data)
-        return True
+        with self._edit() as data:
+            if fingerprint not in data["keys"]:
+                return False
+            del data["keys"][fingerprint]
+            self._save(data)
+            return True
 
     def list(self) -> list[TrustedKey]:
         return [

@@ -226,6 +226,107 @@ def test_http_proxy_refuses_disabled_plugins_and_forwards_when_enabled(tmp_path)
     assert result["status"] == 200
 
 
+@pytest.mark.parametrize("contents", ['{"demo_plugin":', "[]", '{"demo_plugin":"false"}'])
+def test_unreadable_plugin_switches_do_not_enable_plugins_or_overwrite_state(tmp_path, contents):
+    from backend.plugins import PluginToolError
+
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "demo_plugin")
+    path = plugins / "plugin_config.json"
+    path.write_text(contents, encoding="utf-8")
+
+    manager = manager_for(plugins)
+    manager.start_all()
+    row = manager.list_plugins()[0]
+    assert not row["enabled"] and "读取" in row["error"]
+    assert manager.get("demo_plugin").process is None
+    with pytest.raises(PluginToolError) as rejected:
+        manager.enable_plugin("demo_plugin")
+    assert rejected.value.code == "plugin_state_unavailable"
+    assert path.read_text(encoding="utf-8") == contents
+
+    path.write_text('{"demo_plugin":false}', encoding="utf-8")
+    manager.enable_plugin("demo_plugin")
+    assert manager.get("demo_plugin").running
+
+
+def test_failed_state_write_cannot_start_a_disabled_plugin_or_report_success(tmp_path, monkeypatch):
+    from backend.plugins import PluginToolError
+
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "demo_plugin")
+    manager = manager_for(plugins)
+    manager.disable_plugin("demo_plugin")
+
+    def reject_replace(*args, **kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("os.replace", reject_replace)
+    with pytest.raises(PluginToolError):
+        manager.enable_plugin("demo_plugin")
+    assert not manager.get("demo_plugin").enabled
+    assert manager.get("demo_plugin").process is None
+    assert not manager_for(plugins).get("demo_plugin").enabled
+
+
+def test_plugin_without_readable_settings_does_not_fall_back_to_defaults_at_startup(tmp_path):
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "demo_plugin")
+    manager = manager_for(plugins)
+    plugin = manager.get("demo_plugin")
+    plugin.data_dir.mkdir(parents=True, exist_ok=True)
+    (plugin.data_dir / "settings.json").write_bytes(b'{"enabled": fal')
+    manager.start_all()
+    assert plugin.process is None
+    assert "读取" in plugin.error
+    (plugin.data_dir / "settings.json").write_text("{}", encoding="utf-8")
+    manager.enable_plugin("demo_plugin")
+    assert plugin.running
+
+
+def test_an_incomplete_uninstall_remains_disabled_and_can_be_retried(tmp_path, monkeypatch):
+    from backend.plugins import PluginToolError
+
+    plugins = tmp_path / "plugins"
+    package = install_package(plugins, "demo_plugin")
+    manager = manager_for(plugins)
+    manager.start_all()
+
+    def keep_package(*args, **kwargs):
+        if not kwargs.get("ignore_errors"):
+            raise PermissionError("in use")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("backend.plugins.shutil.rmtree", keep_package)
+        with pytest.raises(PluginToolError) as failure:
+            manager.uninstall("demo_plugin")
+        assert failure.value.code == "uninstall_incomplete"
+        assert package.exists()
+        assert not manager.get("demo_plugin").enabled
+        assert not manager_for(plugins).get("demo_plugin").enabled
+    manager.uninstall("demo_plugin")
+    assert not package.exists()
+    assert manager.get("demo_plugin") is None
+
+
+def test_toggle_api_requires_a_boolean_and_preserves_state(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from backend import main
+    from backend.http.routers import discovery as discovery_router
+
+    plugins = tmp_path / "plugins"
+    install_package(plugins, "demo_plugin")
+    manager = manager_for(plugins)
+    manager.disable_plugin("demo_plugin")
+    monkeypatch.setattr(discovery_router, "get_plugin_manager", lambda: manager)
+    client = TestClient(main.app)
+    for body in ({"enabled": "false"}, {}, {"enabled": 1}):
+        response = client.post("/api/plugins/demo_plugin/toggle", json=body)
+        assert response.status_code == 400, response.text
+        assert not manager.get("demo_plugin").enabled
+
+
 def test_toggle_api_lists_and_persists_state(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
 
@@ -461,3 +562,58 @@ def test_same_project_hook_reuses_process_with_mounted_notes_dir(tmp_path):
 
     manager.dispatch("on_note_save", note_path="a.md", content="hello", project_id="other")
     assert manager.get("demo_plugin").process is not first_process
+
+
+def test_dead_worker_is_closed_before_replacement(tmp_path, monkeypatch):
+    install_package(tmp_path, "fixture")
+    manager = manager_for(tmp_path)
+    manager.start_all()
+    item = manager.get("fixture")
+    process = item.process
+    process.running = False
+    closed = []
+    monkeypatch.setattr(process, "stop", lambda: closed.append(True))
+
+    try:
+        manager.start_all()
+        assert item.process is not process and item.process.running
+        assert closed == [True]
+    finally:
+        manager.stop_all()
+
+
+@pytest.mark.parametrize("contents", ["[]", "{}", "{bad", '{"files":{}}'])
+def test_unusable_install_receipt_disables_only_that_plugin(tmp_path, contents):
+    package = install_package(tmp_path, "bad")
+    install_package(tmp_path, "good")
+    (package / ".installed.json").write_text(contents, encoding="utf-8")
+    manager = manager_for(tmp_path)
+    try:
+        manager.start_all()
+        assert manager.get("good").running
+        broken = manager.get("bad")
+        assert broken and broken.integrity_broken and not broken.enabled
+        assert not manager.enable_plugin("bad")["enabled"]
+    finally:
+        manager.stop_all()
+
+
+def test_receipt_is_checked_before_following_paths(tmp_path, monkeypatch):
+    import backend.plugins as plugins
+
+    package = install_package(tmp_path, "unsafe")
+    metadata = package / ".installed.json"
+    settings = json.loads(metadata.read_text(encoding="utf-8"))
+    outside = tmp_path / "sample.txt"
+    outside.write_text("unrelated", encoding="utf-8")
+    settings["files"][outside.as_posix()] = hashlib.sha256(outside.read_bytes()).hexdigest()
+    metadata.write_text(json.dumps(settings), encoding="utf-8")
+    original = plugins._digest
+
+    def check(path):
+        assert path.resolve().is_relative_to(package)
+        return original(path)
+
+    monkeypatch.setattr(plugins, "_digest", check)
+    manager = manager_for(tmp_path)
+    assert manager.get("unsafe").integrity_broken

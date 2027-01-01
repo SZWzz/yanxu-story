@@ -48,7 +48,7 @@ class DeclarationPlan:
         self.scoped_reads = policy_version == DISCOVERY_POLICY_VERSION
         self._partial = {
             key for key in self._eligible if key in _CAPABILITIES
-            and set(_CAPABILITIES[key].tool_names).difference(self._definitions)
+            and set(_CAPABILITIES[key].required_members).difference(self._definitions)
         }
         self._records: dict[str, dict[str, Any]] = {}
 
@@ -79,6 +79,10 @@ class DeclarationPlan:
             tools = self._members.get(key)
             if key in ancestors or not tools or not tools <= self._definitions.keys():
                 return False
+            if ancestors and key in _CAPABILITIES:
+                # A blueprint read needs the context readers, not a creation
+                # suggestion. Explicit requests still load every granted op.
+                tools = tools.intersection(_CAPABILITIES[key].required_members)
             if key not in self._eligible and not tools <= selected:
                 return False
             dependencies = _CAPABILITIES[key].requires if key in _CAPABILITIES else ()

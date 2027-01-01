@@ -1,6 +1,6 @@
 import { authorErrorDetail } from '../../lib/authorLabels';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { NavArrowDown } from 'iconoir-react';
+import { GraphUp, NavArrowDown } from 'iconoir-react';
 
 import {
   Background,
@@ -198,6 +198,9 @@ function ProjectGraph({
   const showAllLabels = allLabels ?? (graph?.edges.length ?? 0) <= 30;
   const withheld = graph?.withheld ?? EMPTY_WITHHELD;
   const hasGraph = graph !== null;
+  const emptyProject = graph?.nodes.length === 0 && !graph.edges.length && !withheld.length
+    && !graph.scope.filtered && !graph.page?.truncated && range === 'full' && !focus
+    && !search && !hiddenTypes.length && !hiddenKinds.length && !connectMode;
   const relationLabels = useMemo(() => Object.fromEntries(
     (relationTypes.kind === 'ready' ? relationTypes.value : []).map((type) => [
       type.id,
@@ -626,10 +629,12 @@ function ProjectGraph({
     <section aria-label="图谱工作面" data-testid="graph-workspace" data-theme-frame="theme-v2-canvas" className={cn('@container flex h-full min-h-0 w-full min-w-0 flex-col gap-3 overflow-hidden bg-surface', docked ? 'p-3' : 'p-3 @2xl:p-6')}>
       <header className={cn('flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line-soft pb-3', docked ? 'min-h-10' : 'min-h-12')}>
         {!docked ? <h1 className="text-display font-semibold tracking-tight">图谱</h1> : null}
-        <span data-testid="graph-summary" className="font-mono text-meta text-ink-3">
-          {projectName} · {graph?.nodes.length ?? 0} 个节点 · {graph?.edges.length ?? 0} 条关系 · {rangeLabel}
-        </span>
-        <SearchField
+        {graph ? (
+          <span data-testid="graph-summary" className="font-mono text-meta text-ink-3">
+            {projectName} · {graph.nodes.length} 个节点 · {graph.edges.length} 条关系 · {rangeLabel}
+          </span>
+        ) : <span className="text-meta text-ink-3">{projectName}</span>}
+        {!emptyProject && <SearchField
           variant="secondary"
           value={search}
           onChange={setSearch}
@@ -644,8 +649,8 @@ function ProjectGraph({
             />
             <SearchField.ClearButton aria-label="清空搜索" />
           </SearchField.Group>
-        </SearchField>
-        {canEditConnections ? (
+        </SearchField>}
+        {canEditConnections && !emptyProject ? (
           <Button
             size="xs"
             variant={connectMode ? 'primary' : 'secondary'}
@@ -767,7 +772,7 @@ function ProjectGraph({
           </>
         ) : null}
 
-        <Button
+        {!emptyProject && <Button
           size="xs"
           variant="quiet"
           aria-expanded={filtersOpen}
@@ -783,10 +788,10 @@ function ProjectGraph({
             </span>
           ) : null}
           <NavArrowDown aria-hidden className={cn('size-3 transition-transform', filtersOpen && 'rotate-180')} />
-        </Button>
+        </Button>}
       </div>
 
-      {filtersOpen ? (
+      {filtersOpen && !emptyProject ? (
         <div
           id="graph-filters-panel"
           role="group"
@@ -866,7 +871,7 @@ function ProjectGraph({
         </div>
       ) : null}
 
-      <GraphLegend />
+      {!emptyProject && <GraphLegend />}
 
       {cappedAway > 0 ? (
         <p role="status" data-testid="graph-node-cap" className="shrink-0 text-meta text-orange">
@@ -1044,6 +1049,7 @@ function ProjectGraph({
             {inputFlowNodes.length === 0 ? (
               <WorkspaceEmptyState
                 className="absolute inset-0 z-10"
+                icon={<GraphUp className="size-8" />}
                 label="图谱空状态"
                 title={search.trim() || hiddenTypes.length ? '没有匹配的节点' : '从故事资料连接起图谱'}
                 description={search.trim() || hiddenTypes.length
@@ -1056,7 +1062,7 @@ function ProjectGraph({
                     : onOpenMaterials ? { label: '前往故事资料', onClick: onOpenMaterials } : undefined}
               />
             ) : null}
-            <ReactFlow<FlowGraphNode, FlowGraphEdge>
+            {!emptyProject && <ReactFlow<FlowGraphNode, FlowGraphEdge>
               colorMode={resolvedTheme}
               nodes={flowNodes}
               edges={inputFlowEdges}
@@ -1120,7 +1126,7 @@ function ProjectGraph({
                 nodeCount={flowNodes.length}
                 locateRequest={locateRequest}
               />
-            </ReactFlow>
+            </ReactFlow>}
           </div>
           )}
 

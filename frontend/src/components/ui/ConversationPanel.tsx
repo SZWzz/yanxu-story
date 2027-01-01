@@ -29,8 +29,7 @@ import {
 import { CustomAgentDialog } from '../../features/simulation/CustomAgentDialog';
 import { groupChatRoomIdFromTab } from '../../domain/groupChat';
 import {
-  CHAT_DEFAULTS_CHANGED_EVENT,
-  getDefaultNewChatAgent,
+  useDefaultNewChatAgent,
   setDefaultNewChatAgent,
 } from '../../state/chatDefaults';
 
@@ -117,7 +116,11 @@ export interface ConversationPanelProps {
  * Displays real `群聊` simulation rooms (`fetchSimulationRooms`) and real
  * single-agent sessions grouped under `主执笔 Agent` — zero mock items.
  */
-export function ConversationPanel({
+export function ConversationPanel(props: ConversationPanelProps) {
+  return <ProjectConversations key={props.projectId} {...props} />;
+}
+
+function ProjectConversations({
   projectId,
   projectName,
   tasks,
@@ -161,7 +164,7 @@ export function ConversationPanel({
     agent: null,
   });
   const [newMenuOpen, setNewMenuOpen] = useState(false);
-  const [selectedNewAgentId, setSelectedNewAgentId] = useState<string | null>(() => getDefaultNewChatAgent(projectId));
+  const selectedNewAgentId = useDefaultNewChatAgent(projectId);
   const [expandedAgentIds, setExpandedAgentIds] = useState<Record<string, boolean>>({});
 
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -170,21 +173,30 @@ export function ConversationPanel({
   const newMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setSelectedNewAgentId(getDefaultNewChatAgent(projectId));
-    const onDefaults = () => setSelectedNewAgentId(getDefaultNewChatAgent(projectId));
-    window.addEventListener(CHAT_DEFAULTS_CHANGED_EVENT, onDefaults);
-    return () => window.removeEventListener(CHAT_DEFAULTS_CHANGED_EVENT, onDefaults);
-  }, [projectId]);
-
-  useEffect(() => {
     if (!newMenuOpen) return;
+    newMenuRef.current?.querySelector<HTMLButtonElement>('[aria-checked=true]')?.focus();
     const onPointerDown = (event: MouseEvent) => {
       if (newMenuRef.current && !newMenuRef.current.contains(event.target as Node)) {
         setNewMenuOpen(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setNewMenuOpen(false);
+      const root = newMenuRef.current;
+      if (!root) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setNewMenuOpen(false);
+        root.querySelector<HTMLButtonElement>('[aria-haspopup=menu]')?.focus();
+        return;
+      }
+      if (!root.contains(event.target as Node) || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+      const items = Array.from(root.querySelectorAll<HTMLButtonElement>('[role=menu] button:enabled'));
+      event.preventDefault();
+      const index = items.findIndex(item => item === document.activeElement);
+      const step = event.key === 'ArrowUp' ? -1 : 1;
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+        : (index + step + items.length) % items.length;
+      items[next]?.focus();
     };
     window.addEventListener('mousedown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -197,14 +209,15 @@ export function ConversationPanel({
   const activeNewAgent = selectedNewAgentId
     ? agents.find((item) => item.agent_id === selectedNewAgentId) ?? null
     : null;
-  const activeTargetName = activeNewAgent?.name ?? defaultAgentMeta.name;
+  const missingTarget = Boolean(selectedNewAgentId && (!activeNewAgent || activeNewAgent.enabled === false));
+  const activeTargetName = missingTarget ? '请重新选择默认智能体' : activeNewAgent?.name ?? defaultAgentMeta.name;
   const activeTargetIndex = activeNewAgent
     ? agents.findIndex((item) => item.agent_id === activeNewAgent.agent_id)
     : -1;
 
   const chooseNewAgentTarget = (agent: CustomAgent | null, createImmediately: boolean) => {
+    if (newTaskPending || agent?.enabled === false) return;
     const nextId = agent?.agent_id ?? null;
-    setSelectedNewAgentId(nextId);
     setDefaultNewChatAgent(projectId, nextId);
     setNewMenuOpen(false);
     if (createImmediately) {
@@ -234,33 +247,31 @@ export function ConversationPanel({
   const activeGroupRoomId = selectedTaskId ? groupChatRoomIdFromTab(selectedTaskId) : null;
 
   useEffect(() => {
-    let live = true;
+    let revision = 0;
     const refresh = () => {
-      void Promise.all([
-        fetchSimulationRooms(projectId),
-        fetchCustomAgents(projectId),
-      ]).then(([roomRes, agentRes]) => {
-        if (!live) return;
-        if (roomRes.kind === 'ok') setRoomsState({ kind: 'ready', rooms: roomRes.value.rooms });
-        else setRoomsState({ kind: 'failed' });
-        if (agentRes.kind === 'ok') {
-          setAgents(agentRes.value.agents);
-          if (agentRes.value.default_agent) {
-            setDefaultAgentMeta({
-              name: agentRes.value.default_agent.name || '主执笔',
-              color: agentRes.value.default_agent.avatar_color || 'accent',
-            });
-          }
+      const current = ++revision;
+      void fetchSimulationRooms(projectId).then(result => {
+        if (revision !== current) return;
+        if (result.kind === 'ok' && result.value.project_id === projectId) {
+          const rooms = result.value.rooms.filter(room => room.project_id === projectId);
+          setRoomsState({ kind: 'ready', rooms });
         } else {
-          setAgents([]);
+          setRoomsState({ kind: 'failed' });
         }
       });
+      void fetchCustomAgents(projectId).then(result => {
+        if (revision !== current || result.kind !== 'ok' || result.value.project_id !== projectId) return;
+        setAgents(result.value.agents.filter(agent => !agent.project_id || agent.project_id === projectId));
+        const writer = result.value.default_agent;
+        setDefaultAgentMeta(writer && (!writer.project_id || writer.project_id === projectId)
+          ? { name: writer.name || '主执笔', color: writer.avatar_color || 'accent' }
+          : { name: '主执笔', color: 'accent' });
+      });
     };
-    setRoomsState({ kind: 'loading' });
     refresh();
     window.addEventListener(SIMULATIONS_CHANGED_EVENT, refresh);
     return () => {
-      live = false;
+      revision += 1;
       window.removeEventListener(SIMULATIONS_CHANGED_EVENT, refresh);
     };
   }, [projectId]);
@@ -462,7 +473,7 @@ export function ConversationPanel({
         <button
           type="button"
           onClick={() => chooseNewAgentTarget(activeNewAgent, true)}
-          disabled={newTaskPending}
+          disabled={newTaskPending || missingTarget}
           aria-label={newTaskPending ? '正在创建对话' : '新建对话'}
           aria-busy={newTaskPending || undefined}
           title={`新建位于 ${activeTargetName}`}
@@ -508,7 +519,7 @@ export function ConversationPanel({
           <div
             role="menu"
             aria-label="选择新建对话所属智能体"
-            className="absolute top-full right-0 left-0 z-30 mt-1 flex flex-col gap-1 rounded-card border border-line bg-surface p-1 shadow-overlay"
+            className="absolute top-full right-0 left-0 z-30 mt-1 flex max-h-[min(50dvh,24rem)] flex-col gap-1 overflow-y-auto overscroll-contain rounded-card border border-line bg-surface p-1 shadow-overlay"
           >
             <div className="px-2 py-1 text-meta font-medium text-ink-3">新建位于</div>
 
@@ -547,6 +558,7 @@ export function ConversationPanel({
                   type="button"
                   role="menuitemradio"
                   aria-checked={isSelected}
+                  disabled={agent.enabled === false}
                   onClick={() => chooseNewAgentTarget(agent, true)}
                   className={cn(
                     'flex items-center gap-2 rounded-control px-2 py-2 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
@@ -591,8 +603,8 @@ export function ConversationPanel({
       </div>
 
       {/* Group Chats — the same author group rooms as an ordinary conversation tab. */}
-      <section aria-label="群聊" className="flex shrink-0 flex-col gap-1 pt-2">
-        <div className="flex h-6 items-center gap-1 px-1">
+      <section aria-label="群聊" className="flex max-h-[38%] shrink-0 flex-col gap-1 overflow-y-auto pt-2">
+        <div className="flex min-h-6 shrink-0 items-center gap-1 px-1">
           <button
             type="button"
             aria-expanded={groupsExpanded}
@@ -700,7 +712,7 @@ export function ConversationPanel({
       </section>
 
       {/* Agents Section (Single Writer Agent backed by real sessions) */}
-      <section aria-label="对话" className="flex min-h-0 flex-1 flex-col gap-1 pt-2">
+      <section aria-label="对话" className="flex min-h-32 flex-1 flex-col gap-1 pt-2">
         <div className="flex h-6 shrink-0 items-center gap-1 px-1">
           <button
             type="button"
@@ -731,7 +743,7 @@ export function ConversationPanel({
         <div
           id="sidebar-conversation-content"
           hidden={!agentsExpanded}
-          className="flex min-h-0 flex-1 flex-col gap-2"
+          className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto"
         >
           <div className="flex h-7 shrink-0 items-center gap-2 border-b border-line-soft px-1 text-meta text-ink-2">
             <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-green" />
@@ -749,7 +761,7 @@ export function ConversationPanel({
             className={cn(
               'flex flex-col border-b border-line-soft pb-2',
               writerCardExpanded && (writerTasks.length > 0 || agents.length === 0)
-                ? 'min-h-0 flex-1'
+                ? 'grow shrink-0'
                 : 'shrink-0',
             )}
           >
@@ -781,7 +793,7 @@ export function ConversationPanel({
                 id="sidebar-task-list"
                 aria-label="当前项目的创作任务"
                 className={cn(
-                  'mt-1 overflow-y-auto',
+                  'mt-1',
                   writerTasks.length > 0 || agents.length === 0 ? 'min-h-12 flex-1' : 'shrink-0',
                 )}
               >
@@ -800,7 +812,7 @@ export function ConversationPanel({
                     <span aria-hidden className="h-2.5 w-1/2 animate-pulse rounded-chip bg-hover motion-reduce:animate-none" />
                     <span className="sr-only">正在载入任务…</span>
                   </div>
-                ) : writerTasks.length === 0 ? (
+                ) : tasks.length === 0 && !(hasMore && onLoadMore) ? (
                   <p className="px-2 py-2 text-meta text-ink-3">
                     {searchValue ? `没有匹配「${searchValue}」的任务` : '还没有对话'}
                   </p>

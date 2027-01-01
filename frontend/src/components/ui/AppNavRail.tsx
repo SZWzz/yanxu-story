@@ -196,7 +196,7 @@ export function AppNavRail({
       data-theme-frame="theme-v2-canvas"
       aria-label="全局导航"
       className={cn(
-        'relative z-30 flex h-full shrink-0 flex-col border-r border-line bg-canvas text-ink select-none',
+        'relative z-30 flex h-full min-h-0 shrink-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain border-r border-line bg-canvas text-ink select-none',
         compact ? 'w-12 items-center px-1 py-3' : 'w-[156px] px-2 py-3',
       )}
     >
@@ -241,7 +241,7 @@ export function AppNavRail({
       </div>
 
       {/* Primary Workspace Navigation */}
-      <nav aria-label="项目内容" className={cn('flex flex-col gap-1', compact && 'items-center')}>
+      <nav aria-label="项目内容" className={cn('flex shrink-0 flex-col gap-1', compact && 'items-center')}>
         {onQuickOpen ? (
           <button
             type="button"
@@ -322,7 +322,7 @@ export function AppNavRail({
       <span className="flex-1" />
 
       {/* Secondary / Utility Rail Footer */}
-      <div className={cn('flex flex-col gap-1 border-t border-line-soft pt-2', compact && 'items-center')}>
+      <div className={cn('flex shrink-0 flex-col gap-1 border-t border-line-soft pt-2', compact && 'items-center')}>
         {onOpenVersion ? (
           <button
             type="button"

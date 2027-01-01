@@ -34,7 +34,9 @@ export function ResumeWriting({ projectId, onOpenDocument, onOpenBlueprint, onSe
     setRecent({ projectId, phase: 'loading', chapter: null });
     void fetchChapters(projectId).then(result => {
       if (!current) return;
-      const chapters = result.kind === 'ok' ? result.chapters.filter(row => row.project_id === projectId && row.note_path) : [];
+      const chapters = result.kind === 'ok' ? result.chapters.filter(row =>
+        row.project_id === projectId && row.status !== 'archived' && row.content_available !== false && row.note_path?.trim(),
+      ) : [];
       const chapter = [...chapters].sort((a, b) => {
         const time = (value: string) => Number.isFinite(Date.parse(value)) ? Date.parse(value) : 0;
         return time(b.updated_at) - time(a.updated_at) || a.id.localeCompare(b.id);

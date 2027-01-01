@@ -5,6 +5,12 @@
     <!-- 主题引导必须在 CSS 之前同步跑：慢网络下 React 的 hydrate 要等 500ms 以上，
          那段时间页面会先闪一下浅色（2026-11-22 审计 P1-3）。 -->
     <script src="/static/theme-boot.js"></script>
+    <!-- A split feature stylesheet may arrive before Tailwind's preflight. Establish
+         the layer order first so the reset cannot override a control's own layout. -->
+    <style>
+      @layer properties, theme, base, components, utilities;
+      #root:not(:empty) + #startup-recovery { display: none; }
+    </style>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
     <!-- Brand surface. `/static/` is Vite's base and the backend's mount point, so these
@@ -24,6 +30,14 @@
          document, so a stale service worker can never pair new HTML with an old
          bundle. Keep the entry script relative to Vite's base (/static/). -->
     <div id="root" data-app-version="__APP_VERSION__"></div>
+    <main id="startup-recovery" hidden>
+      <div class="flex min-h-dvh flex-col items-center justify-center gap-3 bg-page p-6 text-center text-ink">
+        <h1 class="text-title font-semibold">工作区还没打开</h1>
+        <p class="text-ui text-ink-2">加载时间较长，请确认写作服务正在运行。</p>
+        <a class="rounded-control bg-accent px-4 py-3 text-ui font-medium text-accent-foreground" href="">重新加载工作区</a>
+      </div>
+    </main>
+    <noscript>需要启用 JavaScript 才能打开写作工作区。</noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

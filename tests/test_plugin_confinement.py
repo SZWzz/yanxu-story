@@ -84,8 +84,9 @@ def test_linux_without_bwrap_refuses_to_run_instead_of_running_unsandboxed(monke
     assert "bwrap" in str(caught.value)
 
 
-def test_windows_refuses_until_appcontainer_is_implemented(monkeypatch, tmp_path):
+def test_windows_refuses_when_appcontainer_is_unavailable(monkeypatch, tmp_path):
     monkeypatch.setattr(confinement.sys, "platform", "win32")
+    monkeypatch.setattr(confinement, "_windows_issue", lambda: "Windows AppContainer 拒绝创建")
 
     with pytest.raises(confinement.SandboxUnavailable) as caught:
         confinement.build_launch(permissions=(), **_paths(tmp_path))

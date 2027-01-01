@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 
 import type {
   BlueprintReferenceIsolation,
@@ -11,36 +11,7 @@ import { Button } from '../../components/ui/Button';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { ProjectTextAreaField } from '../../components/forms/ProjectTextAreaField';
 import { ProjectTextField } from '../../components/forms/ProjectTextField';
-
-const POV_DISTANCE_OPTIONS = [
-  { id: 'unspecified', label: '未指定（跟随章节/对话要求）' },
-  { id: 'close_third', label: '贴身第三人称限知（禁止全知跳视角）' },
-  { id: 'first_person', label: '第一人称限知（仅写“我”所感）' },
-  { id: 'omniscient', label: '节制全知视角（切换须分段）' },
-];
-
-const SENTENCE_RHYTHM_OPTIONS = [
-  { id: 'unspecified', label: '默认自然节奏' },
-  { id: 'action_short', label: '短句动作推动（少形容词）' },
-  { id: 'balanced', label: '张弛交替（长短句错落）' },
-  { id: 'atmospheric_long', label: '氛围细描（感官与时间质感）' },
-  { id: 'dialogue_driven', label: '对白主导（靠话锋与停顿推进）' },
-];
-
-const SCENE_TYPE_OPTIONS = [
-  { id: 'auto', label: '随章节标签切换（打斗/对峙/日常）' },
-  { id: 'confrontation', label: '对峙戏' },
-  { id: 'action', label: '打斗/突围' },
-  { id: 'daily', label: '日常/过渡' },
-  { id: 'investigation', label: '探案/查验' },
-  { id: 'general', label: '常规叙事' },
-];
-
-const ANTI_AI_OPTIONS = [
-  { id: 'strict', label: '严格（禁用“不禁/仿佛/空气凝固”等）' },
-  { id: 'standard', label: '标准（禁用高频模板腔）' },
-  { id: 'off', label: '关闭' },
-];
+import { ANTI_AI_OPTIONS, POV_DISTANCE_OPTIONS, SCENE_TYPE_OPTIONS, SENTENCE_RHYTHM_OPTIONS } from './styleOptions';
 
 const STYLE_PRESETS: ReadonlyArray<{
   id: string;
@@ -132,9 +103,17 @@ export function BookStyleAndIsolationSection({
 }) {
   const profile = normalizedStyleProfile(content);
   const isolation = normalizedReferenceIsolation(content);
-  const [preview, setPreview] = useState<BlueprintStylePreviewResult | null>(null);
+  const previewKey = (style: BlueprintStyleProfile) => JSON.stringify([
+    projectId, style, content.style_requirements, isolation.forbidden_proper_nouns,
+  ]);
+  const [example, setExample] = useState<{ key: string; value?: BlueprintStylePreviewResult; error?: string }>();
+  const currentExample = example && example.key === previewKey(profile) ? example : undefined;
+  const preview = currentExample?.value;
+  const previewError = currentExample?.error;
+  useLayoutEffect(() => {
+    if (example && !currentExample) setExample(undefined);
+  }, [example, currentExample]);
   const [previewBusy, setPreviewBusy] = useState(false);
-  const [previewError, setPreviewError] = useState<string | null>(null);
   const [copiedPreview, setCopiedPreview] = useState(false);
   const [phraseInput, setPhraseInput] = useState('');
   const [exemplarInput, setExemplarInput] = useState('');
@@ -146,6 +125,11 @@ export function BookStyleAndIsolationSection({
   const [analysisMarkdown, setAnalysisMarkdown] = useState('');
   const [importBusy, setImportBusy] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  const editor = useRef<{ projectId?: string; content: BookBlueprintContent; disabled?: boolean; onChange: typeof onChange } | null>(null);
+  useLayoutEffect(() => {
+    editor.current = { projectId, content, disabled, onChange };
+    return () => { editor.current = null; };
+  }, [projectId, content, disabled, onChange]);
 
   const updateIsolation = (patch: Partial<BlueprintReferenceIsolation>) => {
     onChange({ ...content, reference_isolation: { ...isolation, ...patch } });
@@ -177,7 +161,14 @@ export function BookStyleAndIsolationSection({
       sourcePath: analysisPath.trim(),
       markdownText: analysisMarkdown,
     });
+    const latest = editor.current;
+    if (!latest) return;
     setImportBusy(false);
+    if (latest.projectId !== projectId || latest.disabled || latest.content.structure !== content.structure
+      || JSON.stringify(normalizedReferenceIsolation(latest.content)) !== JSON.stringify(isolation)) {
+      setImportError('大纲或参考资料已有变化，请核对后重新导入。');
+      return;
+    }
     if (res.kind !== 'ok') {
       setImportError(res.kind === 'refused' ? res.message : '导入拆书结构失败');
       return;
@@ -190,8 +181,8 @@ export function BookStyleAndIsolationSection({
       ...isolation.forbidden_proper_nouns,
       ...imported.reference_isolation.forbidden_proper_nouns,
     ])];
-    onChange({
-      ...content,
+    latest.onChange({
+      ...latest.content,
       structure: mergedStructure,
       reference_isolation: {
         ...imported.reference_isolation,
@@ -262,31 +253,22 @@ export function BookStyleAndIsolationSection({
     if (!projectId || typeof previewBlueprintStyle !== 'function' || previewBusy) return;
     const activeProfile = overrideProfile ?? profile;
     setPreviewBusy(true);
-    setPreviewError(null);
+    setExample(undefined);
     const sceneForPreview =
       activeProfile.default_scene_type === 'auto' ? 'confrontation' : activeProfile.default_scene_type;
-    const voiceCards = Array.isArray(content.character_voice_cards)
-      ? content.character_voice_cards
-      : [];
     const payload: Parameters<typeof previewBlueprintStyle>[1] = {
       style_profile: activeProfile,
       style_requirements: content.style_requirements,
       scene_type: sceneForPreview,
     };
-    if (voiceCards.length > 0) {
-      payload.character_voice_cards = voiceCards;
-      payload.onstage_entity_ids = voiceCards.map((card) => card.entity_id);
-    }
     if (isolation.forbidden_proper_nouns.length > 0) {
       payload.forbidden_proper_nouns = isolation.forbidden_proper_nouns;
     }
     const result = await previewBlueprintStyle(projectId, payload);
     setPreviewBusy(false);
-    if (result.kind === 'ok') {
-      setPreview(result.value);
-    } else {
-      setPreviewError(result.kind === 'refused' ? result.message : '暂时无法预览文风要求');
-    }
+    const key = previewKey(activeProfile);
+    setExample(result.kind === 'ok' ? { key, value: result.value }
+      : { key, error: result.kind === 'refused' ? result.message : '暂时无法预览文风要求' });
   };
 
   const applyPreset = (presetPatch: Partial<BlueprintStyleProfile>) => {
@@ -494,10 +476,10 @@ export function BookStyleAndIsolationSection({
           >
             <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
               <strong className="text-ink">
-                文风要求预览（{preview.scene_label} · 约 {preview.estimated_tokens} tokens）
+                文风示例预览（{preview.scene_label} · 约 {preview.estimated_tokens} tokens）
               </strong>
               <div className="flex items-center gap-2">
-                <span className="rounded-full bg-inset px-2 py-0.5 text-accent">按场景选用文风要求</span>
+                {Number.isSafeInteger(preview.voice_card_count) && <span>声音卡 {preview.voice_card_count} 张</span>}
                 <Button
                   size="xs"
                   variant="quiet"
@@ -512,6 +494,7 @@ export function BookStyleAndIsolationSection({
                 </Button>
               </div>
             </div>
+            <p className="mb-2 text-ink-2">示例假设所有配卡角色出场。当前章按已采用的文风、场景和实际出场人物选用。</p>
             <pre className="whitespace-pre-wrap break-words font-mono text-ink-2">{preview.compiled_text}</pre>
           </div>
         ) : null}

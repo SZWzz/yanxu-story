@@ -508,6 +508,40 @@ describe('settings page', () => {
     await waitFor(() => expect(screen.getByTestId('settings-panel')).toBeTruthy());
   });
 
+  it('按常用词查找分组，回车进入唯一匹配，清除筛选后保留当前组', async () => {
+    mount();
+    const nav = within(screen.getByRole('navigation', { name: '设置分组' }));
+    const search = nav.getByRole('searchbox', { name: '查找设置' });
+    for (const [query, label] of [['备份', '项目与工作区'], ['API Key', '模型服务'], ['mcp', '网页搜索与外部工具'], ['字体', '外观与排版']]) {
+      fireEvent.change(search, { target: { value: query } });
+      expect(nav.getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual([label]);
+    }
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(nav.getByRole('button', { name: '外观与排版' }).getAttribute('aria-pressed')).toBe('true');
+    expect(nav.getAllByRole('button')).toHaveLength(9);
+    fireEvent.change(search, { target: { value: '不存在的条目' } });
+    expect(nav.getByRole('status').textContent).toContain('没有匹配');
+    const bubble = vi.fn();
+    window.addEventListener('keydown', bubble);
+    try {
+      fireEvent.keyDown(search, { key: 'Escape' });
+      expect(bubble).not.toHaveBeenCalled();
+      expect(nav.getAllByRole('button')).toHaveLength(9);
+    } finally {
+      window.removeEventListener('keydown', bubble);
+    }
+  });
+
+  it('控制切换未保存的分组时，清楚标注哪一项还保留着草稿', async () => {
+    mount();
+    const nav = within(screen.getByRole('navigation', { name: '设置分组' }));
+    const project = nav.getByRole('button', { name: '项目与工作区' });
+    fireEvent.click(project);
+    fireEvent.change(await screen.findByLabelText('项目名字'), { target: { value: '未定稿' } });
+    fireEvent.click(nav.getByRole('button', { name: '外观与排版' }));
+    await waitFor(() => expect(project.getAttribute('aria-description')).toContain('未保存'));
+  });
+
   it('exposes Skills library as its own top-level group and routes semantic routing under retrieval', async () => {
     mount();
     const nav = screen.getByRole('navigation', { name: '设置分组' });
@@ -1002,6 +1036,25 @@ describe('settings page', () => {
     await waitFor(() => expect(saveStoryProject).toHaveBeenCalledWith('alpha', {
       name: '雨夜的三封信', description: '一封信。',
     }));
+  });
+
+  it('删除结果未知时先核对，不提示作者连续重试删除', async () => {
+    vi.mocked(fetchStoryProject).mockResolvedValueOnce({ kind: 'ok', project: { ...project, id: 'alpha' } });
+    const projects = await import('../../services/projects');
+    const remove = vi.spyOn(projects, 'deleteProject').mockResolvedValue({ kind: 'failed', detail: 'offline' });
+    try {
+      mount();
+      await openGroup('项目');
+      fireEvent.click(await screen.findByRole('button', { name: '删除当前项目…' }));
+      fireEvent.change(screen.getByLabelText('确认项目名称'), { target: { value: project.name } });
+      const confirm = screen.getByRole('button', { name: '确认删除项目' }) as HTMLButtonElement;
+      fireEvent.click(confirm);
+      expect(await screen.findByText(/无法.*删除结果.*项目列表/)).toBeTruthy();
+      expect(confirm.disabled).toBe(true);
+      expect(remove).toHaveBeenCalledExactlyOnceWith('alpha');
+    } finally {
+      remove.mockRestore();
+    }
   });
 
   it('auto-saves drafting cadence mode independently of project name and rolls back on failure', async () => {

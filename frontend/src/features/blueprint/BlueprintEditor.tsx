@@ -17,6 +17,8 @@ import {
 import type { BlueprintContent, BlueprintCurrent, BlueprintDraftDetail, BlueprintReference, BookBlueprintContent } from './types';
 import { BlueprintDraftShelf, draftExcerpt, needsDraftReview } from './BlueprintDraftShelf';
 import { BookBlueprintFields } from './BookBlueprintFields';
+import type { SuggestionStatus } from './BookSettingsPanel';
+import type { OpenBookTask } from '../agent/chapterTask';
 import { ChapterBlueprintFields } from './ChapterBlueprintFields';
 import { BlueprintReferences } from './BlueprintReferences';
 import { BlueprintContentView } from './BlueprintContentView';
@@ -40,6 +42,7 @@ function draftLimit(content: BlueprintContent) {
 }
 
 interface BlueprintEditorProps {
+  visible?: boolean;
   projectId: string;
   current: BlueprintCurrent;
   chapters?: readonly { id: string; title: string }[];
@@ -53,6 +56,8 @@ interface BlueprintEditorProps {
   presentation?: { heading: string; alignment: ReactNode; onOpenOutline?: () => void; onOpenDocument?: () => void; chapterActions?: ReactNode };
   writingActions?: (material: BlueprintContent, excerpt?: string) => ReactNode;
   onOpenHistory?: () => void;
+  onOpenBookTask?: OpenBookTask;
+  bookSession?: string | null;
   proposalRefreshToken?: string | number;
   /** The outline and book settings share one complete, reviewable manuscript. */
   outline?: (content: BookBlueprintContent, onChange: (next: BookBlueprintContent) => void, disabled: boolean) => ReactNode;
@@ -67,6 +72,7 @@ export function BlueprintEditor(props: BlueprintEditorProps) {
 
 function ScopedBlueprintEditor({
   projectId, current, chapters = [], actors = [], onOpenStory, onOpenProposalLink,
+  onOpenBookTask, bookSession, visible,
   settlementRefreshToken, onRefresh: refreshScope, presentation, outline, writingActions, onOpenHistory, proposalRefreshToken,
 }: BlueprintEditorProps) {
   const scopeKey = scopeKeyOf(current);
@@ -91,6 +97,14 @@ function ScopedBlueprintEditor({
   const reviewing = Boolean(review && review.buffer === buffer && review.current === current);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [settings, setSettings] = useState(false);
+  const [pending, setPending] = useState<SuggestionStatus>();
+  const quote = useBlueprintStore(state => state.bookQuote);
+  const draftKey = JSON.stringify([projectId, scopeKey, bookSession, current.content_hash, current.adopted_revision_id,
+    buffer?.serverDraftId, buffer?.serverRevision, buffer?.generation]);
+  const clearQuote = () => useBlueprintStore.setState({ bookQuote: null });
+  useEffect(() => {
+    if (quote && buffer && quote.draftKey !== draftKey) clearQuote();
+  }, [quote, buffer, draftKey]);
   const [checking, setChecking] = useState(false);
   const [copyNote, setCopyNote] = useState('');
   const [showOther, setShowOther] = useState(false);
@@ -561,6 +575,17 @@ function ScopedBlueprintEditor({
     />
   );
 
+  const bookFields = editing && buffer?.content.kind === 'book' && (
+    <BookBlueprintFields hideStructure={!!outline} projectId={projectId} content={buffer.content} visible={visible}
+      disabled={frozen} onChange={changeContent}
+      actions={onOpenBookTask && !reviewing ? {
+        open: onOpenBookTask, current, session: bookSession,
+        manual: dirty || saved || baseMoved, pending, disabled: readingCurrent,
+        review: id => useBlueprintStore.getState().requestReview(projectId, 'book', id),
+        quote: quote?.draftKey === draftKey ? quote : undefined, clearQuote,
+      } : undefined}/>
+  );
+
   return (
     <section aria-label="蓝图编辑" className={presentation ? '@container flex min-w-0 flex-col gap-5' : 'mt-2 rounded-control border border-line p-2'} data-testid="blueprint-editor">
       <div
@@ -636,18 +661,19 @@ function ScopedBlueprintEditor({
       {editing && reviewing && buffer && !baseMoved && !frozen && (
         <section data-testid="blueprint-manual-review" className="space-y-3 rounded-control border border-line p-3">
           <h4 className="text-body font-medium">核对{scopeKey === 'book' ? '全书大纲和设定' : '本章构思和场景'}</h4>
-          <BlueprintProposalDiff before={current.content} after={buffer.content}/>
+          <BlueprintProposalDiff before={current.content} after={buffer.content} projectId={projectId}/>
           <p className="text-ui text-ink-2">采用后会更新{scopeKey === 'book' ? '整份全书蓝图' : '整份本章蓝图'}，保留历史版本和正文。</p>
           <Button variant="accent" disabled={readingCurrent || Boolean(limit)}
             onClick={() => void (dirty ? save(true) : adopt())}>采用这版</Button>
           <Button variant="quiet" onClick={() => setReview(undefined)}>返回修改</Button>
         </section>
       )}
-      {presentation && checkedLocal && !buffer?.unknown && !reviewing && (
+      {(presentation || (scopeKey === 'book' && onOpenBookTask)) && checkedLocal && !buffer?.unknown && !reviewing && (
         <BlueprintSuggestionReview current={current} scope={scopeKey} dirty={dirty}
           refreshToken={JSON.stringify([proposalRefreshToken, refresh])}
           disabled={localReadFailed || readingCurrent || Boolean(buffer?.inFlight)}
           onBusy={setReviewBusy}
+          onPending={scopeKey === 'book' && onOpenBookTask ? setPending : undefined}
           onComplete={(status, reload) => {
             setMessage(status);
             setShelfEpoch(v => v + 1);
@@ -689,7 +715,7 @@ function ScopedBlueprintEditor({
           </div>
           {showCompare ? (
             <div className="mt-2" data-testid="blueprint-base-compare">
-              <BlueprintProposalDiff before={current.content} after={buffer.content} />
+              <BlueprintProposalDiff before={current.content} after={buffer.content} projectId={projectId} />
             </div>
           ) : null}
         </div>
@@ -705,7 +731,15 @@ function ScopedBlueprintEditor({
         </div>
       )}
       {editing && buffer ? (
-        <div className="mt-2" {...recovery.composition}>
+        <div className="mt-2" {...recovery.composition} onSelectCapture={event => {
+          if (!onOpenBookTask || buffer.content.kind !== 'book' || !(event.target instanceof HTMLTextAreaElement)) return;
+          const field = event.target;
+          const label = field.closest<HTMLElement>('[data-book-source]')?.dataset.bookSource
+            ?? (field.getAttribute('aria-label') === '大纲原文' ? '整体结构' : null);
+          if (!label) return;
+          const text = field.value.slice(field.selectionStart, field.selectionEnd);
+          useBlueprintStore.setState({ bookQuote: text.trim() ? { draftKey, label, text } : null });
+        }}>
           {outline && buffer.content.kind === 'book' ? (
             <>
               {outline(buffer.content, changeContent, frozen)}
@@ -714,20 +748,13 @@ function ScopedBlueprintEditor({
                   <span aria-hidden="true" className="mr-1">{settings ? '▾' : '▸'}</span><span>全书设定</span>
                 </Button>
                 {settings && <>
-                  <BookBlueprintFields hideStructure projectId={projectId} content={buffer.content}
-                    actors={actors} disabled={frozen} onChange={changeContent}/>
+                  {bookFields}
                   {references}
                 </>}
               </div>
             </>
           ) : buffer.content.kind === 'book' ? (
-            <BookBlueprintFields
-              projectId={projectId}
-              content={buffer.content}
-              actors={actors}
-              disabled={frozen}
-              onChange={changeContent}
-            />
+            bookFields
           ) : (
             <ChapterBlueprintFields
               inlineActions={writingActions ? selection => writingActions(buffer.content, selection) : undefined}

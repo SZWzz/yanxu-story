@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from child_process import child_interpreter  # noqa: E402
+from child_process import child_interpreter, child_is_alive  # noqa: E402
 from backend import mcp_settings
 from backend.agent_runtime import mcp_runtime
 from backend.agent_runtime.mcp_runtime import McpRuntime, McpRuntimeError
@@ -92,16 +92,6 @@ def _run(coro_factory, runtime: McpRuntime | None = None):
             await asyncio.sleep(0)
 
     return asyncio.run(wrapped())
-
-
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:  # pragma: no cover - not our case, but be honest
-        return True
-    return True
 
 
 def test_stdio_discovery_reads_the_real_directory_without_running_a_business_tool(tmp_path) -> None:
@@ -326,17 +316,119 @@ def test_closing_the_runtime_leaves_no_stdio_orphan(tmp_path) -> None:
         pid_path = state / "server.pid"
         assert pid_path.is_file(), "the demo server announces its pid at startup"
         pid = int(pid_path.read_text(encoding="utf-8").strip())
-        assert _pid_alive(pid)
+        assert child_is_alive(pid)
         await runtime.close()
         return pid
 
     pid = asyncio.run(scenario())
 
     deadline = time.monotonic() + 5
-    while _pid_alive(pid) and time.monotonic() < deadline:
+    while child_is_alive(pid) and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert not _pid_alive(pid), "the stdio child survived the manager's close"
+    assert not child_is_alive(pid), "the stdio child survived the manager's close"
     assert runtime.status("demo")["state"] in {"idle", "disabled"}
+
+
+@pytest.mark.parametrize("join_again", [True, False])
+def test_cancelling_the_caller_during_close_keeps_the_real_supervisor_owned(monkeypatch, join_again):
+    async def scenario():
+        closing, release = asyncio.Event(), asyncio.Event()
+
+        class Manager:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                closing.set()
+                await release.wait()
+
+        monkeypatch.setattr(mcp_runtime, "McpClientManager", Manager)
+        runtime = McpRuntime()
+        await runtime._ensure_manager()
+        owner = runtime._supervisor
+        first = asyncio.create_task(runtime.close())
+        await asyncio.wait_for(closing.wait(), timeout=2)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        try:
+            assert runtime._supervisor is owner
+            with pytest.raises(McpRuntimeError, match="closing"):
+                await runtime._ensure_manager()
+        finally:
+            release.set()
+            if join_again:
+                await runtime.close()
+            else:
+                await owner
+                await asyncio.sleep(0)
+        assert owner.done() and not runtime.loop_bound
+        await runtime._ensure_manager()
+        await runtime.close()
+
+    asyncio.run(scenario())
+
+
+def test_an_open_already_waiting_cannot_reuse_a_manager_that_started_shutting_down(monkeypatch):
+    async def scenario():
+        starting, allow_start, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        class Manager:
+            async def __aenter__(self):
+                starting.set()
+                await allow_start.wait()
+                return self
+
+            async def __aexit__(self, *args):
+                await release.wait()
+
+        monkeypatch.setattr(mcp_runtime, "McpClientManager", Manager)
+        runtime = McpRuntime()
+        opening = asyncio.create_task(runtime._ensure_manager())
+        await asyncio.wait_for(starting.wait(), timeout=2)
+        closing = asyncio.create_task(runtime.close())
+        await runtime._stop.wait()
+        allow_start.set()
+        try:
+            with pytest.raises(McpRuntimeError, match="closing"):
+                await opening
+        finally:
+            release.set()
+            await closing
+
+    asyncio.run(scenario())
+
+
+def test_a_shutdown_timeout_does_not_report_completion_before_supervisor_cleanup(monkeypatch):
+    async def scenario():
+        cleanup = asyncio.Event()
+
+        class Manager:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    await asyncio.sleep(0)
+                    cleanup.set()
+
+        monkeypatch.setattr(mcp_runtime, "McpClientManager", Manager)
+        runtime = McpRuntime()
+        await runtime._ensure_manager()
+        owner = runtime._supervisor
+        wait_for = asyncio.wait_for
+
+        async def short_wait(task, timeout):
+            return await wait_for(task, timeout=0.02)
+
+        monkeypatch.setattr(asyncio, "wait_for", short_wait)
+        await runtime.close()
+        assert cleanup.is_set() and owner.done()
+        assert not runtime.loop_bound
+
+    asyncio.run(scenario())
 
 
 def test_the_runtime_refuses_a_second_event_loop(tmp_path) -> None:
@@ -479,6 +571,9 @@ def test_the_catalog_byte_bound_is_refused_not_truncated(tmp_path) -> None:
     _record(
         state_dir=str(state),
         env={"DEMO_STATE": str(state), "DEMO_PAD_SCHEMA_CHARS": str(3 * 1024 * 1024)},
+        # The 3 MiB reply must reach the directory budget (2 MiB), not hit
+        # the default 1 MiB frame ceiling before the catalog can be read.
+        limits={"max_message_bytes": 4 * 1024 * 1024},
     )
 
     async def scenario(runtime: McpRuntime):
@@ -487,7 +582,50 @@ def test_the_catalog_byte_bound_is_refused_not_truncated(tmp_path) -> None:
         return refusal.value
 
     error = _run(scenario)
-    assert "bytes" in str(error)
+    assert "tool directory exceeded 2097152 bytes" in str(error)
+
+
+@pytest.mark.parametrize(("limit", "message_size"), [(16384, 32768), (1024 * 1024, 3 * 1024 * 1024)])
+def test_a_single_frame_over_the_configured_limit_is_rejected_and_the_child_stops(
+    tmp_path, monkeypatch, limit, message_size
+) -> None:
+    import anyio
+
+    # Keep the real process handle until we can check the shutdown result.
+    # A large, refused Windows frame leaves a paused Proactor reader in
+    # Harness 0.8.0a1. Release its pipes before this test destroys the loop.
+    processes = []
+    open_process = anyio.open_process
+
+    async def track_process(*args, **kwargs):
+        process = await open_process(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(anyio, "open_process", track_process)
+    state = tmp_path / "state"
+    state.mkdir()
+    _record(
+        state_dir=str(state),
+        env={"DEMO_STATE": str(state), "DEMO_PAD_SCHEMA_CHARS": str(message_size)},
+        limits={"max_message_bytes": limit},
+    )
+
+    async def scenario(runtime: McpRuntime):
+        with pytest.raises(McpRuntimeError) as refusal:
+            await runtime.discover("demo", authorization_scope="test")
+        await runtime.close()
+        (process,) = processes
+        try:
+            assert process.returncode is not None
+            assert not child_is_alive(process.pid)
+        finally:
+            await process.aclose()
+        return str(refusal.value)
+
+    message = _run(scenario)
+    assert f"inbound frame exceeded {limit} bytes" in message
+    assert not child_is_alive(int((state / "server.pid").read_text(encoding="utf-8").strip()))
 
 
 def test_closing_one_connection_keeps_the_other_scope_alive(tmp_path) -> None:

@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAgentStore } from '../../state/agent';
-import { streamStatus } from '../../domain/agentStream';
+import { isChildWaitOnly, streamStatus } from '../../domain/agentStream';
 import { projectTurnTranscript } from '../../domain/turnTranscript';
 import type { TurnView } from '../../domain/agentStream';
 import type { AgentEventPayload } from '../../domain/agentStream';
@@ -35,6 +35,7 @@ import { ApprovalItem } from './timeline/ApprovalCard';
 import { APPROVAL_ACTION_LABELS } from './timeline/argLine';
 import { UnknownRecovery } from './timeline/UnknownRecovery';
 import { TurnOutcomeCard } from './timeline/TurnOutcomeCard';
+import { unsettledApplies } from './timeline/storyApplyReceipt';
 import { AnswerBody, AnswerFooter } from './timeline/AnswerCard';
 import { UserPrompt } from './timeline/UserPrompt';
 import { isProviderConfigFailure } from './timeline/errorClassification';
@@ -196,7 +197,7 @@ export function Timeline({
   const statusText = streamLabel(stream.status, status);
   const hideStatusVisually = stream.status === 'live' || stream.status === 'connecting';
   const turns = stream.projection.order.map((id) => stream.projection.turns[id]);
-  const activeWaitingTurnId = turns.find((turn) => turn.outcome === 'waiting')?.turnId ?? null;
+  const activeWaitingTurnId = turns.find((turn) => turn.outcome === 'waiting' && !isChildWaitOnly(turn.waiting))?.turnId ?? null;
   const reviewRefreshKey = turns.map((turn) => `${turn.turnId}:${turn.outcome}`).join('|') || 'empty';
 
   return (
@@ -403,7 +404,9 @@ export function Timeline({
       </div>
       <div
         ref={setApprovalHost}
-        className="relative z-20 flex min-h-0 shrink-0 justify-center overflow-visible"
+        // A wrapped composer can leave less room than the card's viewport limit.
+        // Size the dock against the remaining column so only the preview scrolls.
+        className="relative z-20 mb-2 flex max-h-[80%] min-h-0 justify-center empty:mb-0"
         data-testid="approval-dock"
       />
     </div>
@@ -481,6 +484,7 @@ const TurnRow = memo(function TurnRow({
   }, [transcript, turn]);
   const nonAnswerGroupCount = renderItems.filter(item => item.kind === 'thinking' || item.kind === 'process').length;
   const turnCalls = useMemo(() => executionCalls(events), [events]);
+  const incompleteApplies = turn.outcome === 'failed' ? unsettledApplies(events) : [];
   const proposalLinks = useMemo(() => extractTurnProposalLinks(turnCalls, projectId), [projectId, turnCalls]);
   const dockLinks = useMemo(() => extractTurnDockLinks(projectId, turn, turnCalls), [projectId, turn, turnCalls]);
 
@@ -599,6 +603,9 @@ const TurnRow = memo(function TurnRow({
               />
             ) : item.kind === 'process' ? renderProcess(item) : (
               <div className="max-w-[var(--answer-max)]">
+                {incompleteApplies.length > 0 && (
+                  <p className="mb-1 text-meta text-orange">以下为助手回复，实际写入情况请核对下方回执。</p>
+                )}
                 <AnswerBody
                   projectId={projectId}
                   text={item.part.text}
@@ -713,6 +720,8 @@ const TurnRow = memo(function TurnRow({
           isLatestTurn={isLatestTurn}
           finished={finished}
           retryNeedsReview={retryNeedsReview}
+          incompleteApplies={incompleteApplies}
+          onReviewProposals={onOpenVersion ? id => onOpenVersion('proposals', 'proposals', id) : undefined}
           onCompressContext={() => requestCompressionDialog(projectId, sessionId)}
           onOpenSettings={onOpenSettings}
           onRetry={() => void requestRetry()}
@@ -886,9 +895,10 @@ function InteractionDetail({
   interactionErrors: Record<string, string>;
   interactionResults: Record<string, { message: string; answer?: string }>;
 }) {
-  const items = Array.isArray(waiting?.items) ? (waiting.items as Record<string, unknown>[]) : [];
   const expiresAt = typeof waiting?.expires_at === 'string' ? waiting.expires_at : null;
   const kind = String(waiting?.kind ?? 'approval');
+  const items = Array.isArray(waiting?.items) ? (waiting.items as Record<string, unknown>[])
+    .filter(item => item && (item.kind ?? kind) !== 'child_wait') : [];
   const pendingItems = items.filter((item) => {
     const key = String(item.interaction_id ?? item.tool_call_id ?? 'pending-item');
     return item.status !== 'resolved' && !interactionResults[key];
@@ -906,19 +916,13 @@ function InteractionDetail({
   const toolName = String(activeItem.tool_name ?? '');
   const heading = waitingHeading(activeKind, toolName);
 
-  if (activeKind === 'child_wait') {
-    // 子代理任务无需作者回复或批准；点击调用记录可在右栏查看进度和取消任务，
-    // 不在输入框上方重复弹出占位的浮空卡片。
-    return null;
-  }
-
   return (
     <section
       key={activeKey}
       role="region"
       aria-label={heading}
       className={cn(
-        'approval-card-enter flex min-h-0 w-full max-w-xl flex-col overflow-hidden rounded-card bg-surface text-ui text-ink shadow-card',
+        'approval-card-enter flex min-h-0 w-full max-w-xl flex-col overflow-hidden rounded-card bg-inset/75 text-ui text-ink',
         activeKind === 'question' || toolName === 'ask_user_question' || toolName === 'ask_story_direction'
           ? 'max-h-[min(42vh,28rem)]'
           : 'max-h-[min(60vh,40rem)]',
@@ -928,7 +932,7 @@ function InteractionDetail({
       {pendingItems.length > 1 ? (
         <div
           data-testid="approval-queue-overview"
-          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-inset px-3 py-1.5 text-meta text-ink-2"
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line/70 px-3 py-2 text-meta text-ink-2"
         >
           <span className="font-medium text-ink">待处理队列（{pendingItems.length} 项）</span>
           <span className="min-w-0 truncate">
@@ -965,13 +969,6 @@ function InteractionDetail({
       />
     </section>
   );
-}
-
-function isChildWaitOnly(waiting: TurnView['waiting']): boolean {
-  if (!waiting) return false;
-  const items = Array.isArray(waiting.items) ? (waiting.items as Array<Record<string, unknown>>) : [];
-  if (items.length === 0) return waiting.kind === 'child_wait';
-  return items.every((item) => String(item.kind ?? waiting.kind) === 'child_wait');
 }
 
 export function streamLabel(status: string, _sessionState = ''): string {

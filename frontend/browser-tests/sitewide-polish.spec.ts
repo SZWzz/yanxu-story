@@ -208,6 +208,7 @@ for (const theme of ['light', 'dark'] as const) {
       await page.emulateMedia({ reducedMotion: 'reduce' });
       // A list-only layout fixture; actual creation and downloads have delivery-face coverage.
       await page.route('**/api/story/deliveries?*', (route) => route.fulfill({ json: { deliveries: [{
+        project_id: new URL(route.request().url()).searchParams.get('project_id'),
         id: 'layout-artifact', format: 'markdown', status: 'generated', created_at: '2026-11-06T01:00:00Z',
         file_name: '远航手稿与未曾说出口的名字ArchiveOfTheNorthernExpedition最终审定版.md', byte_size: 42000,
       }] } }));

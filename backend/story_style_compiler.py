@@ -15,6 +15,9 @@ from statistics import median
 from typing import Any, Iterable, Mapping
 
 from .context_builder import estimate_context_tokens
+from .story_character_profile_rules import VOICE_FIELDS
+
+_SCENE_VOICE_LIMIT = 6
 
 POV_DISTANCE_GUIDANCE: dict[str, str] = {
     "close_third": "贴身第三人称限知：仅写当前视角人物直接感知、推断或说出口的内容，禁止转写他人未出口心理。",
@@ -208,6 +211,104 @@ def _contrast_pairs_from(profile: Mapping[str, Any]) -> list[dict[str, str]]:
     return pairs
 
 
+def chapter_voice_ids(chapter: Mapping[str, Any]) -> list[str]:
+    """POV first, then actual participants. A mention alone cannot supply a speaking role."""
+    ordered = [chapter.get("pov_entity_id"), *(chapter.get("participant_entity_ids") or ())]
+    return list(dict.fromkeys(str(key).strip() for key in ordered if key and str(key).strip()))
+
+
+def reader_disclosure_allows(store: Any, active: Mapping[str, Any], kind: str, key: str) -> bool:
+    """A reader has no viewer ID, so record_scope alone cannot apply the disclosure axis."""
+    if active.get("scope") != "reader":
+        return True
+    disclosures = store.list_disclosures(record_type=kind, record_id=key)
+    if not disclosures:
+        return True
+    reader = active.get("reader_position_id")
+    horizon = (store.get_position(reader) or {}).get("ordinal") if reader else None
+    return horizon is not None and any(
+        row.get("position_id") and (pos := store.get_position(row["position_id"]))
+        and pos.get("ordinal") is not None and pos["ordinal"] <= horizon for row in disclosures
+    )
+
+
+def visible_voice_names(store: Any, active: Mapping[str, Any], ordered_ids: Iterable[str]) -> dict[str, str]:
+    """Resolve an ordered allowlist, including names, under the same scope as the chapter read."""
+    if active.get("missing_viewer"):
+        return {}
+    names = {}
+    viewer = active.get("viewer_entity_id") or None
+    position = active.get("story_position_id") or None
+    reader = active.get("reader_position_id") or position
+    for key in dict.fromkeys(ordered_ids):
+        entity = store.get_entity(key) if key else None
+        if not entity or entity["kind"] != "character" or entity["status"] != "active":
+            continue
+        verdict = store.record_scope(
+            record_type="entity", record_id=key, viewer_entity_id=viewer,
+            at_position_id=position, reader_position_id=reader,
+        )
+        if not verdict["allowed"] or not reader_disclosure_allows(store, active, "entity", key):
+            continue
+        names[key] = str(entity["name"]).strip()
+    return names
+
+
+def resolve_character_voices(
+    store: Any, active: Mapping[str, Any], onstage_ids: Iterable[str], *, viewer_id: str = "",
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Read names and the voice fields of visible participants in one project snapshot.
+
+    A viewer outside the scene can supply a POV label, never a speaking role.
+    """
+    ordered = list(dict.fromkeys(onstage_ids))
+    cards: list[dict[str, Any]] = []
+    with store.transaction():
+        names = visible_voice_names(store, active, [*ordered, viewer_id])
+        for key in ordered:
+            if key not in names:
+                continue
+            profile = store.get_character_profile(key)["profile"]
+            voice = {field: profile[field] for field in VOICE_FIELDS if profile.get(field)}
+            if voice:
+                cards.append({"entity_id": key, **voice})
+                if len(cards) == _SCENE_VOICE_LIMIT:
+                    break
+    return names, cards
+
+
+def select_voice_cards(cards: Iterable[Mapping[str, Any]], ordered_ids: Iterable[str]) -> list[dict[str, Any]]:
+    """The six-card limit applies after visibility, deduplication and lookup in chapter order."""
+    by_id = {str(row.get("entity_id") or "").strip(): row for row in cards if isinstance(row, Mapping)}
+    selected = []
+    for key in dict.fromkeys(ordered_ids):
+        if key and key in by_id:
+            selected.append(dict(by_id[key], entity_id=key))
+            if len(selected) == _SCENE_VOICE_LIMIT:
+                break
+    return selected
+
+
+def _voice_block(lines: list[str]) -> str:
+    """Keep short cards intact, shortening longer cards until the rendered block fits."""
+    def render(limit: int) -> str:
+        return "[角色声音卡] " + " || ".join(
+            line if len(line) <= limit else line[:limit] + "…" for line in lines
+        )
+
+    low, high = 0, max(map(len, lines))
+    full = render(high)
+    if estimate_context_tokens(full) <= 900:
+        return full
+    while low + 1 < high:
+        mid = (low + high) // 2
+        if estimate_context_tokens(render(mid)) <= 900:
+            low = mid
+        else:
+            high = mid
+    return render(low)
+
+
 def compile_style_rules(
     book_content: Mapping[str, Any] | None,
     *,
@@ -216,7 +317,8 @@ def compile_style_rules(
     viewer_name: str = "",
     temporary_override: str = "",
     forbidden_proper_nouns: Iterable[str] = (),
-    onstage_entity_ids: Iterable[str] = (),
+    voice_cards: Iterable[Mapping[str, Any]] = (),
+    onstage_entity_ids: Iterable[str] | None = None,
     entity_names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Compile a scene-scoped style contract supporting layer overrides, exemplars & contrast pairs."""
@@ -324,30 +426,13 @@ def compile_style_rules(
         digest = sanitized_free[:140] + ("…" if len(sanitized_free) > 140 else "")
         lines.append(f"[全书基调] {digest}")
 
-    # WP-09: character voice cards — inject only onstage characters' cards, bounded token budget.
-    cards_raw = content.get("character_voice_cards")
-    cards = cards_raw if isinstance(cards_raw, list) else []
-    onstage_ids: list[str] = []
-    pov_entity_id = str(chapter.get("pov_entity_id") or "").strip()
-    for raw_id in [
-        *([pov_entity_id] if pov_entity_id else []),
-        *list(onstage_entity_ids),
-        *[str(item) for item in (chapter.get("participant_entity_ids") or [])],
-    ]:
-        clean_id = str(raw_id or "").strip()
-        if clean_id and clean_id not in onstage_ids:
-            onstage_ids.append(clean_id)
-    selected_cards = [
-        card for card in cards
-        if isinstance(card, Mapping) and str(card.get("entity_id") or "").strip() in onstage_ids
-    ]
+    # Historical book snapshots may still contain retired cards. Only use
+    # explicit character profile data, honoring an empty allowlist.
+    onstage_ids = chapter_voice_ids(chapter) if onstage_entity_ids is None else onstage_entity_ids
+    selected_cards = select_voice_cards(voice_cards, onstage_ids)
     if selected_cards:
-        card_budget_remaining = 6  # max cards compiled
-        card_tokens_remaining = 900
         card_lines: list[str] = []
-        for card in selected_cards[:card_budget_remaining]:
-            if card_tokens_remaining <= 0:
-                break
+        for card in selected_cards:
             entity_id = str(card.get("entity_id") or "").strip()
             display_name = str((entity_names or {}).get(entity_id) or "").strip() or entity_id
             traits = str(card.get("speech_traits") or "").strip()[:200]
@@ -360,16 +445,12 @@ def compile_style_rules(
                 parts.append(f"口头禅：{' / '.join(phrases)}")
             if taboos:
                 parts.append(f"忌用口头语：{' / '.join(taboos)}")
+            if example := str(card.get("dialogue_example") or "").strip()[:300]:
+                parts.append(f"典型对白：{example}")
             line = "；".join(parts)
             line = _redact_reference_nouns(line, combined_forbidden)
-            estimated = estimate_context_tokens(line)
-            if estimated > card_tokens_remaining:
-                line = line[: max(20, card_tokens_remaining * 2)]
-                estimated = estimate_context_tokens(line)
             card_lines.append(line)
-            card_tokens_remaining -= estimated
-        if card_lines:
-            lines.append("[角色声音卡] " + " || ".join(card_lines))
+        lines.append(_voice_block(card_lines))
 
     ch_note = str(ch_override.get("override_note") or "").strip().replace("\n", " ")
     if ch_note:
@@ -391,6 +472,7 @@ def compile_style_rules(
         "rule_subset_labels": subset_labels,
         "contrast_pairs": contrast_pairs,
         "exemplar_count": len(exemplars),
+        "voice_card_count": len(selected_cards),
     }
 
 

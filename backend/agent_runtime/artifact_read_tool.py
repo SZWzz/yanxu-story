@@ -133,6 +133,10 @@ def _store_for(context: Any) -> Any:
 def _session_artifact_read_handler(context: AgentToolContext, arguments: ArtifactReadArgs) -> Any:
     """模块级 handler —— 目录每次重建时拿到的仍是**同一个**函数对象（声明比较靠这一点）。"""
 
+    if context.context_snapshot.get("_book_settings") or context.context_snapshot.get("book_selection"):
+        local = getattr(context.operation_journal, "tool_output_from_turn", None)
+        if not local or not local(context.session_id, context.turn_id, arguments.artifact_ref):
+            raise ToolArgsInvalid("请重新读取本轮所选的设定，无法使用其他回合的结果。")
     return artifact_read_tool(
         _store_for(context),
         name=ARTIFACT_READ_TOOL_NAME,

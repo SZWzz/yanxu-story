@@ -76,6 +76,17 @@ def test_pending_proposals_http_filters_project_scope_and_exact_target(client, t
     assert client.get("/api/story/blueprints/proposals?project_id=alpha&scope_key=bad").status_code == 400
 
 
+def test_book_settings_switch_on_current_and_guide(client, monkeypatch):
+    _project(client)
+    for value, expected in (("0", True), ("1", False)):
+        monkeypatch.setenv("STORYIDE_BOOK_SETTINGS_DISABLED", value)
+        book = _current(client, "book")
+        assert book["book_settings_available"] is expected
+        assert "book_settings_available" not in book["content"]
+        guide = client.get("/api/story/projects/alpha/creation-guide")
+        assert guide.json()["book_settings_available"] is expected
+
+
 def test_book_current_over_http_is_empty_and_writes_nothing(client, tmp_path):
     _project(client)
 
@@ -418,3 +429,23 @@ def test_blueprint_router_owns_the_contract_routes_with_narrower_budgets():
     # 路由层不反向依赖应用组装，也不在路由里写业务 SQL。
     assert all("backend.main" not in module for module in imports)
     assert "sqlite3" not in source_path.read_text(encoding="utf-8")
+
+
+def test_character_voice_overview_endpoint_is_read_only_and_project_scoped(client, tmp_path):
+    _project(client)
+    _project(client, "beta")
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    actor = store.create_entity(kind="character", name="小满")
+    profile = {"speech_traits": "轻声", "catchphrases": ["你好"], "taboo_phrases": ["再见"],
+               "dialogue_example": "给你留了饭。"}
+    saved = client.patch(f"/api/story/entities/{actor['id']}/profile?project_id=alpha", json={
+        "profile": {**profile, "background": "隐私"}, "expected_revision_id": actor["revision_id"],
+    })
+    assert saved.status_code == 200, saved.text
+    path = "/api/story/blueprints/character-voices"
+    page = client.get(path, params={"project_id": "alpha", "query": "小", "limit": 1})
+    assert page.json() == {"project_id": "alpha", "total": 1, "items": [
+        {"name": "小满", "entity_id": actor["id"], **profile}]}
+    assert client.get(path, params={"project_id": "beta"}).json()["items"] == []
+    assert client.get(path, params={"project_id": "alpha", "limit": 31}).status_code == 422
+    assert client.post(path, params={"project_id": "alpha"}, json={}).status_code == 405

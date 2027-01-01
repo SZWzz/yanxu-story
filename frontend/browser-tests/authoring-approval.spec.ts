@@ -65,6 +65,10 @@ test('真实文件审批：先核对服务端diff、技术详情折叠，拒绝�
     await expect(diff).toContainText(original.trim());
     await expect(diff).toContainText(proposed.trim());
     await expect(detail.getByRole('button', { name: '批准', exact: true })).toBeInViewport();
+    const approval = await detail.boundingBox();
+    const composer = await page.getByTestId('composer').boundingBox();
+    if (!approval || !composer) throw new Error('审批与输入框应同时可见');
+    expect(approval.y + approval.height, `${width}px 下审批不能遮挡输入框`).toBeLessThanOrEqual(composer.y);
     await page.mouse.move(2, 2);
     await page.screenshot({ path: info.outputPath(`approval-review-${theme}-${width}.png`), animations: 'disabled' });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);

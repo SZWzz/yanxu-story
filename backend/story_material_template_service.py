@@ -18,9 +18,9 @@ from .story_material_field_repository import (
     bound_field_ids,
     get_field,
     insert_binding,
-    list_fields as list_field_rows,
 )
 from .story_material_type_rules import MaterialError, is_builtin_type_id, is_custom_type_id, list_builtin_types
+from .story_material_type_service import MaterialTypeService
 from .story_state_base import StoryRevisionError, _now
 
 MATERIAL_TEMPLATE_MAX_PER_PROJECT = 20
@@ -47,6 +47,7 @@ def preview_hash_for(
     template_id: str,
     template_revision: str,
     selected_field_ids: Sequence[str],
+    field_revisions: Mapping[str, str],
 ) -> str:
     payload = json.dumps(
         {
@@ -55,6 +56,7 @@ def preview_hash_for(
             "template_id": template_id,
             "template_revision": template_revision,
             "field_ids": sorted(str(item) for item in selected_field_ids),
+            "field_revisions": dict(field_revisions),
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -152,8 +154,8 @@ class MaterialTemplateService:
             if "type_key" in patch:
                 clean_key = self._require_type_key(patch["type_key"])
                 fields["type_key"] = clean_key
-            if "field_ids" in patch:
-                clean_fields = self._clean_field_ids(patch["field_ids"])
+            if "field_ids" in patch or "type_key" in patch:
+                clean_fields = self._clean_field_ids(patch.get("field_ids", json.loads(row["field_ids_json"])))
                 self._ensure_fields_applicable(connection, store, clean_key, clean_fields)
                 fields["field_ids_json"] = json.dumps(clean_fields, ensure_ascii=False)
             if "active" in patch:
@@ -198,15 +200,19 @@ class MaterialTemplateService:
             raise StoryRevisionError(
                 "revision_conflict", "revision conflict: material entry changed", status=409
             )
+        entry_type = MaterialTypeService(store, self._notes_root).type_for_entity(str(entity["id"]))
+        if entry_type["id"] != template["type_key"]:
+            raise MaterialError("invalid", "template does not match this material type", status=400)
         selected = self._selected(template, selected_field_ids)
         with store._connect() as connection:
+            revisions = self._ensure_fields_applicable(connection, store, str(template["type_key"]), selected)
             bound = set(bound_field_ids(connection, store, str(entity["id"])))
         add_fields = [field_id for field_id in selected if field_id not in bound]
         existing_fields = [field_id for field_id in selected if field_id in bound]
         return {
             "preview_hash": preview_hash_for(
                 str(entity["id"]), str(entity["revision_id"]), str(template["id"]),
-                str(template["revision_id"]), selected,
+                str(template["revision_id"]), selected, revisions,
             ),
             "entity_id": str(entity["id"]),
             "entity_revision": str(entity["revision_id"]),
@@ -228,17 +234,17 @@ class MaterialTemplateService:
         preview_hash: str,
         selected_field_ids: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        fresh = self.preview(
-            entity_id, template_id, entity_revision, template_revision, selected_field_ids
-        )
-        if str(preview_hash or "") != fresh["preview_hash"]:
-            raise StoryRevisionError(
-                "preview_stale",
-                "template preview does not match the current entry/template/revision",
-                status=409,
-            )
         store = self._store
         with store.transaction(immediate=True) as connection:
+            fresh = self.preview(
+                entity_id, template_id, entity_revision, template_revision, selected_field_ids
+            )
+            if str(preview_hash or "") != fresh["preview_hash"]:
+                raise StoryRevisionError(
+                    "preview_stale",
+                    "template preview does not match the current entry/template/revision",
+                    status=409,
+                )
             for field_id in fresh["add_fields"]:
                 # 模板只补绑定：不生成空值，也不动已经填过的值。
                 insert_binding(connection, store, fresh["entity_id"], field_id, now=_now())
@@ -247,7 +253,7 @@ class MaterialTemplateService:
                 store.update_entity(
                     fresh["entity_id"],
                     name=str(entity["name"]),
-                    expected_revision_id=str(entity["revision_id"]),
+                    expected_revision_id=fresh["entity_revision"],
                 )
             latest = store.get_entity(fresh["entity_id"])
         return {
@@ -329,17 +335,25 @@ class MaterialTemplateService:
 
     def _ensure_fields_applicable(
         self, connection: Any, store: Any, type_key: str, field_ids: Sequence[str]
-    ) -> None:
+    ) -> dict[str, str]:
+        revisions: dict[str, str] = {}
         for field_id in field_ids:
             row = get_field(connection, store, field_id)
             if row is None:
                 raise MaterialError("not_found", f"unknown material field: {field_id}", status=404)
+            if row["owner_entity_id"] is not None:
+                raise MaterialError("invalid", "a private field cannot be used in a shared template", status=400)
+            if not row["active"]:
+                raise MaterialError("field_inactive", "template includes an inactive material field", status=409)
+            revisions[field_id] = str(row["revision_id"])
             if str(row["type_key"]) != type_key:
                 raise MaterialError(
                     "invalid",
                     f"template field does not belong to this type: {row['label']}",
                     status=400,
                 )
+
+        return revisions
 
     def _selected(
         self, template: Mapping[str, Any], selected_field_ids: Sequence[str] | None

@@ -18,9 +18,7 @@ import type {
   NarrativeRunRetryResult,
   NotFound,
   Refused,
-  StoryChapterRow,
   Unauthorized,
-  UnknownOutcome,
 } from './storyTypes';
 import {
   STORY_ENDPOINT as ENDPOINT,
@@ -372,35 +370,6 @@ export async function fetchDraftCandidate(
     return { kind: 'failed', detail: 'draft candidate response is malformed' };
   }
   return { kind: 'ok', candidate: payload };
-}
-
-export type ChapterCreateResult =
-  | { kind: 'ok'; chapter: StoryChapterRow }
-  | Refused
-  | Unauthorized
-  | Failure
-  | UnknownOutcome;
-
-export async function createStoryChapter(
-  projectId: string,
-  args: { title: string; note_path: string; operation_id: string; status?: string; content?: string },
-): Promise<ChapterCreateResult> {
-  const result = await send('POST', `${ENDPOINT}/chapters?${query(projectId, {})}`, {
-    status: 'planned',
-    ...args,
-    content: args.content ?? '',
-  });
-  const unknown = unknownWriteOutcome(result);
-  if (unknown) return unknown;
-  if (isTransport(result)) return result;
-  const refusal = refused(result, [400, 409, 413]);
-  if (refusal) return refusal;
-  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
-  const chapter = result.payload as StoryChapterRow | null;
-  if (!chapter || typeof chapter.id !== 'string' || typeof chapter.note_path !== 'string') {
-    return { kind: 'unknown-outcome', detail: 'malformed_success_response' };
-  }
-  return { kind: 'ok', chapter };
 }
 
 export async function saveDraftCandidate(

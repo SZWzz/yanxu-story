@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react';
+import { ChatBubbleQuestion } from 'iconoir-react';
 
 import { cn } from '../../../lib/utils';
 import { approvalFieldLabel, formatHumanValue } from '../../../lib/authorLabels';
@@ -8,6 +9,7 @@ import { GlideMenu } from '../../../components/ui/GlideMenu';
 import { useDocumentsStore } from '../../../state/documents';
 import { useLayoutStore } from '../../../state/layout';
 import { ApprovalChangePreview } from '../ApprovalChangePreview';
+import { ComposerHint, HintSummary } from '../composer/ComposerHint';
 import { APPROVAL_ACTION_LABELS, ArgLine, isLongString, relativeFromNow } from './argLine';
 import { toolDisplayLabel } from './toolLabels';
 
@@ -214,18 +216,14 @@ export function ApprovalItem({
       className="flex min-h-0 flex-1 flex-col"
       data-testid="approval-item"
     >
-      <div data-testid="approval-item-body" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
-        <header className="flex min-w-0 items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h3 className="break-words pr-1 text-body font-medium leading-5 text-ink">
+      <div data-testid="approval-item-body" className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 py-2">
+        <header>
+          <ComposerHint className="p-0" tone={isQuestion ? 'active' : 'warning'} icon={isQuestion ? ChatBubbleQuestion : undefined}
+            actions={!isQuestion && <span className="inline-flex h-7 items-center text-orange pointer-coarse:h-11">需要批准</span>}>
+            <h3 className="text-ui font-medium text-ink">
               {isQuestion ? question || 'AI 助手需要你补充信息。' : approvalTitle(toolName, path)}
             </h3>
-          </div>
-          {!isQuestion ? (
-            <span className="shrink-0 rounded-full bg-orange-tint px-2 py-1 text-meta font-medium text-orange">
-              需要批准
-            </span>
-          ) : null}
+          </ComposerHint>
         </header>
         {isQuestion ? (
           <>
@@ -268,7 +266,7 @@ export function ApprovalItem({
                               }
                             }}
                             className={cn(
-                              'relative z-10 flex min-h-8 items-center gap-2 rounded-control px-2 py-1 text-left transition-colors duration-100 disabled:pointer-events-none disabled:opacity-50',
+                              'relative z-10 flex min-h-8 items-center gap-2 rounded-control px-2 py-1 text-left transition-colors duration-100 disabled:pointer-events-none disabled:opacity-50 pointer-coarse:min-h-11',
                               selected && 'bg-accent-tint/60',
                             )}
                           >
@@ -325,7 +323,7 @@ export function ApprovalItem({
                       onChange={(event) => setAnswer(event.currentTarget.value)}
                       placeholder="写下你的回答"
                       rows={2}
-                      className="w-full resize-y rounded-control border border-line bg-field px-3 py-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      className="w-full resize-y rounded-control border border-line bg-surface px-3 py-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
                     />
                   </>
                 ) : null}
@@ -343,8 +341,8 @@ export function ApprovalItem({
           useLayoutStore.getState().openDock();
         } : undefined} /> : null}
         {!isQuestion ? otherArgs.filter(([key, value]) => (key === 'content' || key === 'command') && typeof value === 'string' && !isLongString(value)).map(([key, value]) => <div key={key} className="text-ui"><p className="mb-1 text-meta text-ink-3">{key === 'content' ? '待写入正文' : '将运行的命令'}</p><p className="whitespace-pre-wrap break-words text-ink-2">{String(value)}</p></div>) : null}
-        {!isQuestion ? <details className="rounded-control border border-line-soft bg-inset/50 px-2.5 py-1.5 text-ui text-ink-2">
-          <summary className="cursor-pointer rounded-control py-1 text-meta font-medium text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">技术详情</summary>
+        {!isQuestion ? <details className="group text-ui text-ink-2">
+          <HintSummary className="text-meta">技术详情</HintSummary>
           <p data-testid="approval-status" className="mt-1 break-all font-mono text-meta">{operationLabel}</p>
         {/* The binding remains inspectable; collapsing presentation never changes approval args. */}
         {!isQuestion && (path || boundVersion) ? (
@@ -399,8 +397,8 @@ export function ApprovalItem({
       </div>
 
       {!resolvedMessage ? (
-        <footer data-testid="approval-submit-footer" className="flex shrink-0 items-center justify-between gap-3 border-t border-line px-3 py-2.5">
-          <div className="flex min-w-0 items-center gap-2 text-ui font-medium tabular-nums text-ink-3" aria-live="polite">
+        <footer data-testid="approval-submit-footer" className="flex shrink-0 items-center justify-between gap-3 border-t border-line/70 px-3 py-2">
+          <div className="flex min-w-0 items-center gap-2 text-meta tabular-nums text-ink-3" aria-live="polite">
             <span
               data-testid="approval-step-counter"
               aria-label={`第 ${queueIndex} 项，共 ${queueTotal} 项`}

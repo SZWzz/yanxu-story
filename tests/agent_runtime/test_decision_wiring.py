@@ -303,7 +303,8 @@ def test_the_host_timeout_stays_authoritative():
 # --- D3/D5 容量：字符预算不先于字节门，也不先于 64 问护栏 ---------------------
 
 
-@pytest.mark.parametrize("text", ["x" * 8193, "界" * 8193])
+# Keep the full payload out of PYTEST_CURRENT_TEST, which Windows limits to 32767 characters.
+@pytest.mark.parametrize("text", ["x" * 8193, "界" * 8193], ids=["ascii-8193", "cjk-8193"])
 def test_capacity_boundaries_still_dispatch_exactly_once(text):
     calls: list[dict] = []
 

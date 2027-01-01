@@ -38,6 +38,33 @@ def child_env(**extra: str) -> dict[str, str]:
     return env
 
 
+def child_is_alive(pid: int) -> bool:
+    """Probe a test child's PID without sending a signal on Windows."""
+    if os.name == "nt":
+        import _winapi
+
+        # os.kill(pid, 0) on Windows can terminate the process with exit code 0.
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+        except PermissionError:
+            return True
+        except OSError as exc:
+            if exc.winerror == 87:  # ERROR_INVALID_PARAMETER: PID no longer exists
+                return False
+            raise
+        try:
+            return _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_TIMEOUT
+        finally:
+            _winapi.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def child_interpreter() -> str:
     """The interpreter a test may *name* when the product (not the test) spawns it.
 
@@ -58,6 +85,11 @@ def run_python_child(args: list[str], *, cwd: Path | str = REPO_ROOT,
     `check` 故意不开：这些用例判的就是子进程的非零退出码。
     """
     base = child_env(**(extra_env or {})) if env is None else {**env, "PYTHONIOENCODING": "utf-8"}
+    if os.name == "nt" and "SystemRoot" in os.environ:
+        base.setdefault("SystemRoot", os.environ["SystemRoot"])
+    if os.name == "nt" and base.get("HOME"):
+        # Path.home() reads USERPROFILE, not HOME, in a stripped Windows environment.
+        base.setdefault("USERPROFILE", base["HOME"])
     return subprocess.run([sys.executable, *args], cwd=str(cwd), env=base,
                           capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=timeout, check=False)

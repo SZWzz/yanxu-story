@@ -74,6 +74,8 @@ const status = {
   theme: null,
 };
 
+const UNSAVED_LOCATION = '本次可以使用这个文件夹，但未能保存位置。下次打开砚叙时请先核对工作区。';
+
 function windowBackground() {
   const dark = status.theme === 'dark' || (!status.theme || status.theme === 'system') && nativeTheme?.shouldUseDarkColors;
   return dark ? '#14141A' : '#F0F1F5';
@@ -88,6 +90,7 @@ function setTheme(theme) {
     return { kind: 'failed' };
   }
   settings = next;
+  if (status.notice === UNSAVED_LOCATION && settings.workspaceRoot === status.workspaceRoot) status.notice = '';
   update({ theme });
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(windowBackground());
   return { kind: 'saved' };
@@ -263,9 +266,10 @@ function persistWorkspace(root) {
   status.workspaceRoot = root;
   try {
     settingsStore.save(settings);
+    status.notice = '';
   } catch (error) {
     log('settings.save-failed', { code: error && error.code });
-    status.notice = '本次可以使用这个文件夹，但未能保存位置。下次启动时需要重新选择。';
+    status.notice = UNSAVED_LOCATION;
   }
 }
 
@@ -296,12 +300,12 @@ async function startEngineUnlocked() {
   const inspected = inspectWorkspace(status.workspaceRoot);
   if (inspected.kind !== 'ok') {
     fail(`workspace-${inspected.reason}`, inspected.detail, status.workspaceRoot || '');
+    if (mainWindow && !mainWindow.isDestroyed()) await showBootPage();
     return false;
   }
   update({
     workspaceRoot: inspected.root,
     hadExistingVault: inspected.hadExistingVault,
-    notice: '',
   });
 
   const activeSupervisor = new SidecarSupervisor({
@@ -474,8 +478,8 @@ async function switchWorkspace() {
   await stopEngine();
   persistWorkspace(inspected.root);
   update({ workspaceRoot: inspected.root, hadExistingVault: inspected.hadExistingVault });
-  await startEngine();
-  return { kind: 'switched', status: snapshot() };
+  const ok = await startEngine();
+  return { kind: ok ? 'switched' : 'failed', status: snapshot() };
 }
 
 async function confirmDefaultWorkspace() {
@@ -486,8 +490,8 @@ async function confirmDefaultWorkspace() {
     return { kind: 'refused', status: snapshot() };
   }
   persistWorkspace(inspected.root);
-  await startEngine();
-  return { kind: 'started', status: snapshot() };
+  const ok = await startEngine();
+  return { kind: ok ? 'started' : 'failed', status: snapshot() };
 }
 
 async function chooseWorkspace() {
@@ -507,8 +511,8 @@ async function chooseWorkspace() {
     return { kind: 'refused', status: snapshot() };
   }
   persistWorkspace(inspected.root);
-  await startEngine();
-  return { kind: 'started', status: snapshot() };
+  const ok = await startEngine();
+  return { kind: ok ? 'started' : 'failed', status: snapshot() };
 }
 
 async function restartServer() {
@@ -550,6 +554,7 @@ function setUpdatePreferences(prefs) {
   try {
     settingsStore.save(next);
     settings = next;
+    if (status.notice === UNSAVED_LOCATION && settings.workspaceRoot === status.workspaceRoot) update({ notice: '' });
   } catch (error) {
     log('updater.prefs-save-failed', { code: error && error.code });
     return { kind: 'failed', state: updater ? updater.snapshot() : null };

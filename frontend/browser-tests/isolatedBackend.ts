@@ -1,7 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { backendPython } from './pythonCommand';
+import { backendPython, isolatedSettings, isolatedWorkspace } from './pythonCommand';
 import { delimiter, join } from 'node:path';
 
 import { request as apiRequest, type APIRequestContext } from '@playwright/test';
@@ -36,7 +34,7 @@ export async function startIsolatedBackend(
   options: { ensureWorkspace?: boolean } = {},
 ): Promise<IsolatedBackend> {
   const repoRoot = join(process.cwd(), '..');
-  const vault = mkdtempSync(join(tmpdir(), 'storyide-isolated-'));
+  const { vault, settingsDir } = isolatedWorkspace('storyide-isolated-');
   const origin = `http://127.0.0.1:${port}`;
   const testImportPath = appTarget === 'backend.main:app'
     ? undefined
@@ -57,8 +55,7 @@ export async function startIsolatedBackend(
         // own value through `extraEnv`.
         STORYIDE_IDENTITY_URL: '',
         PYDANTIC_AI_NO_BANNER: '1',
-        STORYIDE_PROVIDER_CONFIG_FILE: join(vault, 'credentials', 'providers.json'),
-        OPENCODE_AUTH_FILE: join(vault, 'opencode-auth.json'),
+        ...isolatedSettings(settingsDir),
         ...(testImportPath ? { PYTHONPATH: testImportPath } : {}),
         ...extraEnv,
       },

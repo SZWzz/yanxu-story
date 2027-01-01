@@ -49,7 +49,7 @@ const BASE = '/api/story/projects';
 
 function summaryOf(payload: unknown): ProjectSummary | null {
   const row = payload as Record<string, unknown> | null;
-  if (!row || typeof row.id !== 'string') return null;
+  if (!row || typeof row.id !== 'string' || !row.id.trim()) return null;
   return {
     id: row.id,
     name: stringOr(row.name),
@@ -96,7 +96,7 @@ export function fetchProjectCatalog(): Promise<
   const request = readProjectCatalog()
     .then((value) => {
       // 只有成功才进窗口：失败要让下一次重新试。
-      if (value.kind === 'ok') catalogRecent = { at: Date.now(), value };
+      if (catalogInFlight === request && value.kind === 'ok') catalogRecent = { at: Date.now(), value };
       return value;
     })
     .finally(() => {
@@ -108,6 +108,7 @@ export function fetchProjectCatalog(): Promise<
 
 /** 新建/认领/删除之后必须让下一次读真的打到服务端。 */
 export function invalidateProjectCatalog(): void {
+  catalogInFlight = null;
   catalogRecent = null;
 }
 
@@ -118,23 +119,25 @@ async function readProjectCatalog(): Promise<
   if (isTransport(result)) return result;
   if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
   const body = (result.payload ?? {}) as Record<string, unknown>;
-  const projects = Array.isArray(body.projects)
-    ? body.projects.map(summaryOf).filter((row): row is ProjectSummary => row !== null)
-    : [];
-  const unclaimed = Array.isArray(body.unclaimed_projects)
-    ? body.unclaimed_projects
-      .map((row): UnclaimedProject | null => {
-        const typed = row as Record<string, unknown> | null;
-        if (!typed || typeof typed.id !== 'string') return null;
-        return {
-          id: typed.id,
-          hasStoryData: typed.has_story_data === true,
-          conversations: numberOr(typed.conversations),
-          documents: numberOr(typed.documents),
-        };
-      })
-      .filter((row): row is UnclaimedProject => row !== null)
-    : [];
+  const invalid = { kind: 'failed', detail: '无法核对项目列表，请刷新后重试。' } as const;
+  const pending = body.unclaimed_projects === undefined ? [] : body.unclaimed_projects;
+  if (!Array.isArray(body.projects) || !Array.isArray(pending)) return invalid;
+  const projects: ProjectSummary[] = [];
+  for (const entry of body.projects) {
+    const project = summaryOf(entry);
+    if (!project) return invalid;
+    projects.push(project);
+  }
+  const unclaimed: UnclaimedProject[] = [];
+  for (const row of pending) {
+    if (typeof row?.id !== 'string' || !row.id.trim()) return invalid;
+    unclaimed.push({
+      id: row.id,
+      hasStoryData: row.has_story_data === true,
+      conversations: numberOr(row.conversations),
+      documents: numberOr(row.documents),
+    });
+  }
   const workspaceRoot = typeof body.workspace_root === 'string' && body.workspace_root
     ? body.workspace_root
     : null;
@@ -147,20 +150,24 @@ export type ProjectWriteResult =
   | Unauthorized
   | Failure;
 
-async function writeProject(url: string, body: Record<string, unknown>): Promise<ProjectWriteResult> {
+async function writeProject(url: string, id: string, body: { name: string; description: string; project_id?: string }): Promise<ProjectWriteResult> {
   const result = await send('POST', url, body);
+  invalidateProjectCatalog();
   if (isTransport(result)) return result;
+  const unknown = { kind: 'failed', detail: '无法确认保存结果，请核对项目列表。' } as const;
+  if (result.response.status >= 500) return unknown;
   if (result.response.status >= 400) {
     const code = (result.payload as { detail?: { code?: string } } | null)?.detail?.code;
     return { kind: 'refused', message: reason(result.payload), code };
   }
   const project = summaryOf(result.payload);
-  if (!project) return { kind: 'failed', detail: 'project 响应缺少 id' };
+  if (!result.response.ok || !project || (id && project.id !== id) || project.isImplicit
+      || !project.name.trim() || project.name !== body.name.trim()) return unknown;
   return { kind: 'ok', project };
 }
 
 export function createProject(args: { projectId?: string; name: string; description?: string }) {
-  return writeProject(BASE, {
+  return writeProject(BASE, args.projectId?.trim() ?? '', {
     project_id: args.projectId ?? '',
     name: args.name,
     description: args.description ?? '',
@@ -168,7 +175,7 @@ export function createProject(args: { projectId?: string; name: string; descript
 }
 
 export function claimProject(projectId: string, args: { name: string; description?: string }) {
-  return writeProject(`${BASE}/${encodeURIComponent(projectId)}/claim`, {
+  return writeProject(`${BASE}/${encodeURIComponent(projectId)}/claim`, projectId, {
     name: args.name,
     description: args.description ?? '',
   });
@@ -180,14 +187,17 @@ export function claimProject(projectId: string, args: { name: string; descriptio
  */
 export async function deleteProject(projectId: string): Promise<{ kind: 'ok' } | Refused | Unauthorized | Failure> {
   const result = await send('DELETE', `${BASE}/${encodeURIComponent(projectId)}`, { confirm: true });
-  if (isTransport(result)) return result;
+  invalidateProjectCatalog();
+  const unknown = { kind: 'failed', detail: '无法核对项目删除结果，请刷新项目列表。' } as const;
+  if (isTransport(result)) return result.kind === 'unauthorized' ? result : unknown;
+  if (result.response.status >= 500) return unknown;
   if (result.response.status >= 400) {
     const code = (result.payload as { detail?: { code?: string } } | null)?.detail?.code;
     return { kind: 'refused', message: reason(result.payload), code };
   }
   const receipt = result.payload as { deleted?: boolean; project_id?: string; id?: string } | null;
   if (!result.response.ok || receipt?.deleted !== true || (receipt.project_id ?? receipt.id) !== projectId) {
-    return { kind: 'failed', detail: '无法核对项目删除结果，请刷新项目列表。' };
+    return unknown;
   }
   // 浏览器存储不可用时不能将已成功的服务端删除误报为失败。
   await clearDeletedPlotCache(projectId).catch(() => {});

@@ -30,8 +30,9 @@ def test_plugins_endpoint_reports_sandbox_status_on_current_platform(monkeypatch
     assert "sandbox_unavailable_reason" in body
 
 
-def test_plugins_endpoint_reports_unavailable_on_windows(monkeypatch, tmp_path: Path) -> None:
+def test_plugins_endpoint_reports_failure_when_windows_cannot_isolate(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(confinement.sys, "platform", "win32")
+    monkeypatch.setattr(confinement, "_windows_issue", lambda: "Windows AppContainer 拒绝创建")
     client = _setup_client(monkeypatch, tmp_path)
     res = client.get("/api/plugins")
     assert res.status_code == 200, res.text

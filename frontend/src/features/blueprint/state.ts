@@ -32,6 +32,8 @@ type ReviewedBasis = Pick<EditorDraftSeed, 'baseContentHash' | 'baseAdoptedRevis
 type ChapterStage = import('../chapters/ChapterActions').ChapterStage;
 
 interface BlueprintWorkspaceState {
+  /** Keep just the highlighted text across a mobile dock remount. Consent to attach it stays local to the panel. */
+  bookQuote: { draftKey: string; label: string; text: string } | null;
   reviewRequest: { projectId: string; scopeKey: string; draftId?: string; token: number } | null;
   requestReview: (projectId: string, scopeKey: string, draftId?: string) => void;
   navigationRequest: {
@@ -84,6 +86,7 @@ let reviewToken = 0;
 let copyToken = 0;
 let navigationToken = 0;
 const EMPTY = {
+  bookQuote: null,
   reviewRequest: null as BlueprintWorkspaceState['reviewRequest'],
   navigationRequest: null as BlueprintWorkspaceState['navigationRequest'],
   copyRequest: null as BlueprintWorkspaceState['copyRequest'],
@@ -119,7 +122,7 @@ export const useBlueprintStore = create<BlueprintWorkspaceState>()((set, get) =>
       generation: switched ? get().generation + 1 : get().generation,
       projectId,
       scopeKey,
-      ...(!sameScope ? { reviewRequest: null } : {}),
+      ...(!sameScope ? { reviewRequest: null, bookQuote: null } : {}),
       currentEpoch: epoch,
       current: sameScope ? get().current : null,
       currentStatus: 'loading',

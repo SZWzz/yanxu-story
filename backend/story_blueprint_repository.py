@@ -460,3 +460,21 @@ def delete_scope(store: Any, scope_key: str) -> dict[str, int]:
         )
         counts["story_blueprint_heads"] = cursor.rowcount
     return counts
+
+
+def character_voice_pages(store: Any, query: str):
+    """Stream only active profile voices. Apply visibility before counting or paging."""
+    with store._connect() as connection:
+        cursor = connection.execute(
+            """
+            SELECT p.entity_id, e.name, p.speech_traits, p.catchphrases, p.taboo_phrases, p.dialogue_example
+            FROM story_entity_profiles p JOIN entities e ON e.id = p.entity_id AND e.project_id = p.project_id
+            WHERE p.project_id = ? AND e.kind = 'character' AND e.status = 'active'
+              AND (p.speech_traits IS NOT NULL OR p.catchphrases IS NOT NULL
+                   OR p.taboo_phrases IS NOT NULL OR p.dialogue_example IS NOT NULL)
+              AND (instr(lower(e.name), lower(?)) OR instr(lower(e.aliases_json), lower(?)))
+            ORDER BY lower(e.name), e.id
+            """, (store.project_id, query, query),
+        )
+        while rows := cursor.fetchmany(200):
+            yield rows

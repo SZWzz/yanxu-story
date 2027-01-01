@@ -100,6 +100,22 @@ def test_the_disabled_control_store_creates_nothing_and_refuses_by_code(tmp_path
     assert CONTROL_TABLES & after == set()
 
 
+def test_first_turn_budget_can_open_while_another_reader_checks_the_session(tmp_path: Path) -> None:
+    story, journal = _world(tmp_path)
+    session = journal.create_session()
+    reader = sqlite3.connect(story.agent_db_path)
+    try:
+        reader.execute("BEGIN")
+        sql = "SELECT id FROM agent_v2_sessions WHERE project_id = ?"
+        assert reader.execute(sql, ("alpha",)).fetchall() == [(session["id"],)]
+        with AgentControlStore(story, enable_typed_budgets=True) as control:
+            assert control.capabilities.typed_budgets_enabled, control.capabilities.reason
+            assert control.require_typed_budgets() is not None
+        assert reader.execute(sql, ("alpha",)).fetchall() == [(session["id"],)]
+    finally:
+        reader.close()
+
+
 def test_the_enabled_control_store_shares_the_project_database_file(tmp_path: Path) -> None:
     story, journal = _world(tmp_path)
     session = journal.create_session()

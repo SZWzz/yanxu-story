@@ -204,10 +204,10 @@ export async function togglePlugin(id: string, enabled: boolean): Promise<Plugin
     return { kind: 'failed', detail: 'network' };
   }
   if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
-  if (!response.ok) return { kind: 'failed', detail: `http_${response.status}` };
   const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) return { kind: 'failed', detail: detailOf(payload, `http_${response.status}`) };
   const body = (payload ?? {}) as Record<string, unknown>;
-  if (body.success !== true || typeof body.enabled !== 'boolean') {
+  if (body.success !== true || body.plugin !== id || body.enabled !== enabled || (enabled && body.status === 'error')) {
     return { kind: 'failed', detail: '插件状态没有确认' };
   }
   return { kind: 'ok', enabled: body.enabled };
@@ -325,6 +325,7 @@ export type PluginInspectResult =
   | { kind: 'failed'; detail: string };
 
 export type PluginInstallResult =
+  | { kind: 'unknown'; detail: string }
   | { kind: 'ok'; plugins: PluginSummary[] }
   | { kind: 'unauthorized' }
   | { kind: 'failed'; detail: string };
@@ -372,7 +373,10 @@ export async function inspectPlugin(file: File): Promise<PluginInspectResult> {
     || typeof manifest.id !== 'string'
     || typeof manifest.name !== 'string'
     || typeof manifest.version !== 'string'
-    || typeof body.fingerprint !== 'string'
+    || typeof body.fingerprint !== 'string' || !body.fingerprint.trim()
+    || typeof body.archive_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(body.archive_sha256)
+    || !Array.isArray(manifest.permissions) || !manifest.permissions.every(item => typeof item === 'string')
+    || (manifest.runtime !== 'python' && manifest.runtime !== 'declarative')
   ) {
     return { kind: 'failed', detail: '无法读取插件包信息，请检查文件是否完整。' };
   }
@@ -385,10 +389,8 @@ export async function inspectPlugin(file: File): Promise<PluginInspectResult> {
         version: manifest.version,
         publisher: typeof manifest.publisher === 'string' ? manifest.publisher : '',
         description: typeof manifest.description === 'string' ? manifest.description : '',
-        permissions: Array.isArray(manifest.permissions)
-          ? manifest.permissions.filter((item): item is string => typeof item === 'string')
-          : [],
-        ...(typeof manifest.runtime === 'string' ? { runtime: manifest.runtime } : {}),
+        permissions: manifest.permissions,
+        runtime: manifest.runtime,
         mountedSkills: parseMounts(manifest.mounted_skills),
         mountedKnowledge: parseMounts(manifest.mounted_knowledge),
         materialTypes: parseMaterialTypes(manifest.material_types),
@@ -397,7 +399,7 @@ export async function inspectPlugin(file: File): Promise<PluginInspectResult> {
       fingerprint: body.fingerprint,
       publicKey: typeof body.public_key === 'string' ? body.public_key : '',
       trusted: body.trusted === true,
-      archiveSha256: typeof body.archive_sha256 === 'string' ? body.archive_sha256 : '',
+      archiveSha256: body.archive_sha256,
     },
   };
 }
@@ -406,11 +408,14 @@ export async function installPlugin(
   file: File,
   fingerprint: string,
   trust: boolean,
+  archiveSha256: string,
 ): Promise<PluginInstallResult> {
   const form = new FormData();
   form.append('file', file);
   form.append('fingerprint', fingerprint);
+  form.append('archive_sha256', archiveSha256);
   form.append('trust', trust ? 'true' : 'false');
+  const unknown = { kind: 'unknown', detail: '未能确认安装，请核对最新插件列表。' } as const;
   let response: Response;
   try {
     response = await fetch('/api/plugins/install', {
@@ -420,15 +425,19 @@ export async function installPlugin(
       body: form,
     });
   } catch {
-    return { kind: 'failed', detail: '本地服务没有响应。' };
+    return unknown;
   }
+  if (response.status >= 500 || response.status === 408) return unknown;
   if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     return { kind: 'failed', detail: detailOf(payload, `安装没有完成（${authorErrorDetail(`http_${response.status}`)}）。`) };
   }
   const plugins = await readRows(payload);
-  if (plugins === null) return { kind: 'failed', detail: '暂时无法确认是否安装成功，请刷新插件列表核对。' };
+  const installed = pluginOf((payload as { installed?: unknown } | null)?.installed);
+  if (!installed || !plugins || installed.fingerprint !== fingerprint || !installed.version
+    || !plugins.some(row => row.id === installed.id && row.fingerprint === fingerprint
+      && row.version === installed.version && row.enabled === installed.enabled)) return unknown;
   return { kind: 'ok', plugins };
 }
 
@@ -449,7 +458,10 @@ export async function uninstallPlugin(id: string): Promise<PluginInstallResult> 
     return { kind: 'failed', detail: detailOf(payload, `卸载没有完成（${authorErrorDetail(`http_${response.status}`)}）。`) };
   }
   const plugins = await readRows(payload);
-  if (plugins === null) return { kind: 'failed', detail: '暂时无法确认是否卸载成功，请刷新插件列表核对。' };
+  const receipt = payload as { plugin?: unknown; success?: unknown } | null;
+  if (!plugins || receipt?.plugin !== id || receipt.success !== true || plugins.some(row => row.id === id)) {
+    return { kind: 'failed', detail: '暂时无法确认是否卸载成功，请刷新插件列表核对。' };
+  }
   return { kind: 'ok', plugins };
 }
 
@@ -474,7 +486,7 @@ export async function fetchPluginSettings(id: string): Promise<PluginSettingsRes
   if (!response.ok) return { kind: 'failed', detail: detailOf(payload, `设置读取失败（${authorErrorDetail(`http_${response.status}`)}）。`) };
   const body = (payload ?? {}) as Record<string, unknown>;
   const values = body.values;
-  if (!values || typeof values !== 'object') return { kind: 'failed', detail: '无法读取插件设置，请刷新后重试。' };
+  if (!values || typeof values !== 'object' || Array.isArray(values)) return { kind: 'failed', detail: '无法读取插件设置，请刷新后重试。' };
   return {
     kind: 'ok',
     values: values as Record<string, unknown>,
@@ -485,7 +497,7 @@ export async function fetchPluginSettings(id: string): Promise<PluginSettingsRes
 export async function savePluginSettings(
   id: string,
   values: Record<string, unknown>,
-): Promise<PluginSettingsResult> {
+): Promise<PluginSettingsResult | { kind: 'unknown' }> {
   let response: Response;
   try {
     response = await fetch(`/api/plugins/${encodeURIComponent(id)}/settings`, {
@@ -495,13 +507,17 @@ export async function savePluginSettings(
       body: JSON.stringify(values),
     });
   } catch {
-    return { kind: 'failed', detail: '本地服务没有响应。' };
+    return { kind: 'unknown' };
   }
   if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
+  if (response.status === 408 || response.status >= 500) return { kind: 'unknown' };
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) return { kind: 'failed', detail: detailOf(payload, `设置保存失败（${authorErrorDetail(`http_${response.status}`)}）。`) };
   const body = (payload ?? {}) as Record<string, unknown>;
-  const saved = body.values;
-  if (!saved || typeof saved !== 'object') return { kind: 'failed', detail: '暂时无法确认设置是否已保存，请重新打开插件设置核对。' };
-  return { kind: 'ok', values: saved as Record<string, unknown>, schema: null };
+  const saved = body.values as Record<string, unknown> | undefined;
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)
+    || Object.keys(values).some(key => JSON.stringify(saved[key]) !== JSON.stringify(values[key]))) {
+    return { kind: 'unknown' };
+  }
+  return { kind: 'ok', values: saved, schema: null };
 }

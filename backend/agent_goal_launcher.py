@@ -81,6 +81,16 @@ class AgentServiceRoundLauncher:
     async def launch(self, goal: GoalRecord, round: int, run_id: str, *, cancellation: Any) -> GoalRoundOutcome:
         from yanxu_harness.goals import DEFAULT_GOAL_PROMPT
 
+        if _is_cancelled(cancellation):
+            # A retried launch may already have a turn. Never submit a new one.
+            store_for = getattr(self._service, "_store", None)
+            if callable(store_for):
+                record = store_for(self._project_id).find_turn_by_request(self._session_id, run_id)
+                if record and record.get("status") not in TERMINAL_TURN_STATUSES:
+                    await self._cancel_turn(str(record.get("id") or ""))
+            outcome = GoalRoundOutcome(run_id=run_id, status=RunStatus.CANCELLED, stop_code="cancelled")
+            self._outcomes[run_id] = outcome
+            return outcome
         prompt = DEFAULT_GOAL_PROMPT.format(
             round=round,
             max_rounds=goal.max_rounds,

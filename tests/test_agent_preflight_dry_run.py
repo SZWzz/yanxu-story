@@ -15,8 +15,12 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
+import pytest
+
+from backend import upgrade
 from backend.agent_store import AgentStore
 from backend.schema_versions import AGENT_SCHEMA_VERSION
 from backend.story_state import StoryStateStore
@@ -71,7 +75,8 @@ def _seed(tmp_path, *, legacy_json: str = LEGACY_HISTORY_JSON, unknown_turn: boo
             worker_id="old-worker",
             lease_token=attempt["lease_token"],
         )
-    with sqlite3.connect(story.agent_db_path) as connection:
+    # Leave no writer for cyclic GC to checkpoint during the read-only simulation.
+    with closing(sqlite3.connect(story.agent_db_path)) as connection, connection:
         connection.execute(
             "UPDATE agent_v2_sessions SET message_history_json = ?, transcript_legacy_migrated = 0 "
             "WHERE id = ? AND project_id = ?",
@@ -126,6 +131,85 @@ def _comparable(agent: dict) -> dict:
             {k: v for k, v in item.items()} for item in agent["simulated_migrations"]
         ]
     }
+
+
+def _record_title(connection: sqlite3.Connection, title: str) -> None:
+    with connection:
+        connection.execute("UPDATE agent_v2_sessions SET title = ? WHERE project_id = 'alpha'", (title,))
+
+
+def test_preflight_detects_new_agent_commits_only_in_wal(tmp_path, monkeypatch):
+    story, _, _ = _seed(tmp_path)
+    database = Path(story.agent_db_path)
+    snapshot = upgrade._snapshot_database
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("PRAGMA journal_mode = WAL")
+        writer.execute("PRAGMA wal_autocheckpoint = 0")
+        before = _sha256(database)
+
+        def after_snapshot(source, target):
+            snapshot(source, target)
+            if source == database:
+                _record_title(writer, "演练同时写入")
+
+        monkeypatch.setattr(upgrade, "_snapshot_database", after_snapshot)
+        report = preflight_upgrade(tmp_path, project_id="alpha")
+        assert _sha256(database) == before
+        assert report["status"] == "manual_review"
+        assert "source agent database changed" in report["agent"]["blocked_reason"]
+
+
+def test_upgrade_does_not_publish_an_outdated_agent_copy(tmp_path, monkeypatch):
+    source = tmp_path / "原库"
+    story, _, _ = _seed(source)
+    target = tmp_path / "升级"
+    backup = tmp_path / "升级前.sqlite3"
+    copy = upgrade._copy_vault_files
+    with closing(sqlite3.connect(story.agent_db_path)) as writer:
+        writer.execute("PRAGMA journal_mode = WAL")
+        writer.execute("PRAGMA wal_autocheckpoint = 0")
+
+        def after_copy(root, staging):
+            copy(root, staging)
+            _record_title(writer, "副本制作同时写入")
+
+        monkeypatch.setattr(upgrade, "_copy_vault_files", after_copy)
+        with pytest.raises(upgrade.UpgradeError, match="source agent database changed"):
+            upgrade.upgrade_vault(source, target, backup, project_id="alpha")
+        assert not target.exists()
+        assert not list(tmp_path.glob(".升级.upgrade-*"))
+        assert writer.execute("SELECT title FROM agent_v2_sessions").fetchone()[0] == "副本制作同时写入"
+
+
+def test_upgrade_snapshots_live_agent_sessions_without_copying_wal_sidecars(tmp_path, monkeypatch):
+    source = tmp_path / "原库"
+    story, _, _ = _seed(source)
+    target = tmp_path / "升级"
+    backup = tmp_path / "升级前.sqlite3"
+    snapshot = upgrade._snapshot_database
+    copied = []
+    with closing(sqlite3.connect(story.agent_db_path)) as writer:
+        writer.execute("PRAGMA journal_mode = WAL")
+        writer.execute("PRAGMA wal_autocheckpoint = 0")
+        _record_title(writer, "只在日志里的标题")
+        before = upgrade._source_fingerprint(Path(story.agent_db_path))
+
+        def record_snapshot(db, destination):
+            if db == Path(story.agent_db_path):
+                assert not Path(f"{destination}-wal").exists()
+                assert not Path(f"{destination}-shm").exists()
+                copied.append(destination)
+            snapshot(db, destination)
+
+        monkeypatch.setattr(upgrade, "_snapshot_database", record_snapshot)
+        upgrade.upgrade_vault(source, target, backup, project_id="alpha")
+        assert len(copied) == 2  # Dry run and the actual upgrade must both use SQLite backup.
+        assert upgrade._source_fingerprint(Path(story.agent_db_path)) == before
+
+    with closing(upgrade.open_readonly(target / ".storyide" / "agent.sqlite3")) as reader:
+        assert reader.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert reader.execute("SELECT title FROM agent_v2_sessions").fetchone()[0] == "只在日志里的标题"
+        assert reader.execute("SELECT status FROM agent_v2_turns").fetchone()[0] == "outcome_unknown"
 
 
 def test_an_undecodable_legacy_history_blocks_instead_of_passing_as_empty(tmp_path):

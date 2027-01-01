@@ -56,6 +56,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # noqa: E402
 
 from backend.licensing import LICENSE_FEATURES, canonical_payload  # noqa: E402
 
+from backend.provider_credentials import atomic_write_private_file  # noqa: E402
+from scripts.private_file_acl import windows_file_is_private  # noqa: E402
+
 PRODUCT = "yanxu-story"
 PLAN = "buyout"
 PAYLOAD_KEYS = {
@@ -74,19 +77,6 @@ class LicenseIssueError(Exception):
     """签发/复核失败的人话原因；CLI 把它映射成退出码 3。"""
 
 
-def _write_private(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-    except BaseException:
-        # fdopen 已接管 fd；失败时不留半份密钥
-        path.unlink(missing_ok=True)
-        raise
-
-
 def generate_keypair(path: Path) -> str:
     """生成一对 Ed25519 密钥，私钥写 `0600`，返回公钥 hex（64 字符）。"""
 
@@ -96,7 +86,7 @@ def generate_keypair(path: Path) -> str:
         format=serialization.PrivateFormat.PKCS8,
         encryption_algorithm=serialization.NoEncryption(),
     )
-    _write_private(Path(path), pem)
+    atomic_write_private_file(Path(path), pem)
     return private.public_key().public_bytes(
         encoding=serialization.Encoding.Raw,
         format=serialization.PublicFormat.Raw,
@@ -107,11 +97,16 @@ def _load_private(path: Path) -> Ed25519PrivateKey:
     path = Path(path).expanduser()
     if not path.is_file():
         raise LicenseIssueError(f"private key file not found: {path}")
-    mode = stat.S_IMODE(path.stat().st_mode)
-    if mode != 0o600:
-        raise LicenseIssueError(
-            f"private key file must be 0600 (it is {oct(mode)}); run chmod 600 {path}"
-        )
+    if os.name == "nt":
+        private, reason = windows_file_is_private(path, allow_admins=False)
+        if not private:
+            raise LicenseIssueError(f"private key file must have an owner-only ACL (0600): {reason}")
+    else:
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if mode != 0o600:
+            raise LicenseIssueError(
+                f"private key file must be 0600 (it is {oct(mode)}); run chmod 600 {path}"
+            )
     try:
         return serialization.load_pem_private_key(path.read_bytes(), password=None)
     except (ValueError, TypeError) as exc:
@@ -215,12 +210,8 @@ def verify_document(document: Any, public_hex: str) -> None:
 
 def _write_license(path: Path, document: dict[str, Any]) -> None:
     path = Path(path).expanduser()
-    path.parent.mkdir(parents=True, exist_ok=True)
     body = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        os.fchmod(fd, 0o600)
-        handle.write(body)
+    atomic_write_private_file(path, body)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -31,9 +31,12 @@ from .story_canonical import canonical_hash
 from .story_state import StoryStateError
 from .story_style_compiler import (
     analyze_style_sample as compute_style_sample_analysis,
+    chapter_voice_ids,
     check_prose_style as evaluate_prose_style,
     compile_style_rules,
     infer_scene_type_for_chapter,
+    reader_disclosure_allows,
+    resolve_character_voices,
 )
 from .utils import get_note_content
 
@@ -77,14 +80,12 @@ async def _compile_scene_style(ctx: AgentToolContext, args: CompileSceneStyleArg
 
     withheld: list[dict[str, Any]] = []
     viewer_id = str(active.get("viewer_entity_id") or (chapter or {}).get("pov_entity_id") or "").strip()
-    viewer_name = ""
-    if viewer_id:
+    onstage = chapter_voice_ids(ch_content)
+    names, cards = resolve_character_voices(ctx.store, active, onstage, viewer_id=viewer_id)
+    if viewer_id and viewer_id not in names:
         viewer_verdict = _record_verdict(ctx, active, "entity", viewer_id)
         if viewer_verdict is not None:
             withheld.append(viewer_verdict)
-        else:
-            entity = ctx.store.get_entity(viewer_id)
-            viewer_name = str(entity.get("name") or "") if entity else ""
 
     resolved_scene = args.scene_type
     if resolved_scene == "auto":
@@ -103,7 +104,9 @@ async def _compile_scene_style(ctx: AgentToolContext, args: CompileSceneStyleArg
         book_content,
         chapter_content=ch_content,
         scene_type=resolved_scene,
-        viewer_name=viewer_name,
+        viewer_name=names.get(viewer_id, ""),
+        voice_cards=cards,
+        entity_names=names,
         temporary_override=args.temporary_override,
     )
     return {
@@ -146,7 +149,8 @@ async def _check_prose_style(ctx: AgentToolContext, args: CheckProseStyleArgs) -
                 withheld.append(verdict)
                 continue
             row = ctx.store.get_entity(clean_id)
-            if row and row.get("name"):
+            if (row and row.get("status") == "active" and row.get("name")
+                    and reader_disclosure_allows(ctx.store, active, "entity", clean_id)):
                 protected.append(str(row["name"]))
 
     report = evaluate_prose_style(
@@ -192,6 +196,8 @@ def _merge_mapping_patch(base: Mapping[str, Any] | None, patch: Mapping[str, Any
 
 
 async def _stage_style_profile(ctx: AgentToolContext, args: StageStyleProfileArgs) -> dict[str, Any]:
+    if "_book_settings" in ctx.context_snapshot or "book_selection" in ctx.context_snapshot:
+        raise ToolRejected("blueprint_scope_mismatch: 请在本轮全书蓝图提案中一并提交所选的文风改动。")
     service = ctx.store.blueprint_service()
     if args.chapter_style_override is not None:
         bound = str((ctx.context_snapshot or {}).get("chapter_id") or "").strip()

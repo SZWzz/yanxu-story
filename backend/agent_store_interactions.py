@@ -6,11 +6,20 @@ import hashlib
 import json
 import sqlite3
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
+from .agent_author_constraints import (
+    ANSWER_LIMITS_KEY,
+    answer_constraint_sources,
+    author_write_constraints,
+    snapshot_constraints,
+    synthetic_turn,
+)
 from .agent_limits import serialized_size
 from .agent_store_attempts import HANDED_OFF_ATTEMPT_STATUSES, assert_attempt_transition
 from .agent_store_util import AgentConflict, _attempt_usage_json, _json
+from .execution_admission import ensure_payload_within_limit
 from .story_state import StoryStateError
 
 MAX_INTERACTION_ITEMS = 48
@@ -25,6 +34,52 @@ class AgentExpired(AgentConflict):
 
 class AgentInteractionStoreMixin:
     """Keep approval state, checkpoint and resume attempts on the caller's transaction."""
+
+    def _question_sources_connection(
+        self, connection: sqlite3.Connection, session_id: str, turn_id: str
+    ) -> dict[str, dict[str, Any]]:
+        rows = connection.execute(
+            "SELECT id, version, kind, status, decision_json FROM agent_v2_interactions "
+            "WHERE project_id = ? AND session_id = ? AND turn_id = ? "
+            "AND kind = 'question' AND status = 'resolved' ORDER BY resolved_at, rowid",
+            (self.project_id, session_id, turn_id),
+        )
+        return answer_constraint_sources(self._interaction_row(row) for row in rows)
+
+    def _freeze_answer_constraints(
+        self, connection: sqlite3.Connection, session_id: str, turn_id: str
+    ) -> None:
+        turn = self._get_turn_connection(connection, turn_id)
+        if turn is None or turn["session_id"] != session_id:
+            raise AgentConflict("question does not belong to this turn")
+        context = json.loads(turn["context_json"])
+        sources = self._question_sources_connection(connection, session_id, turn_id)
+        saved = context.get(ANSWER_LIMITS_KEY, {})
+        if any(sources.get(key) != value for key, value in saved.items()):
+            raise AgentConflict("author constraint source changed")
+        if sources != saved:
+            context[ANSWER_LIMITS_KEY] = sources
+            ensure_payload_within_limit({"context": context})
+            connection.execute(
+                "UPDATE agent_v2_turns SET context_json = ? WHERE project_id = ? AND session_id = ? AND id = ?",
+                (json.dumps(context, ensure_ascii=False, separators=(",", ":")), self.project_id, session_id, turn_id),
+            )
+
+    def live_author_constraints(self, session_id: str, turn_id: str) -> frozenset[str]:
+        """Recheck old, resumed and running child writes against the same parent turn."""
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN")
+            turn = connection.execute(
+                "SELECT prompt, context_json FROM agent_v2_turns WHERE project_id = ? AND session_id = ? AND id = ?",
+                (self.project_id, session_id, turn_id),
+            ).fetchone()
+            if turn is None:
+                raise AgentConflict("author constraint source turn missing")
+            context = json.loads(turn["context_json"])
+            sources = self._question_sources_connection(connection, session_id, turn_id)
+            if any(sources.get(key) != value for key, value in context.get(ANSWER_LIMITS_KEY, {}).items()):
+                raise AgentConflict("author constraint source changed")
+            return snapshot_constraints(context).union(sources, author_write_constraints(turn["prompt"]))
 
     def persist_deferred_interaction(
         self,
@@ -55,6 +110,13 @@ class AgentInteractionStoreMixin:
         all_child_wait = bool(item_kinds) and all(kind == "child_wait" for kind in item_kinds)
         # `child_wait` 等待的是服务端驱动的后台子任务，不套用 30 分钟作者审批超时。
         expiry: str | None = None if all_child_wait else self._lease_expiry(expires_in_seconds)
+        # 审批和补充回答只能在原运行期限内恢复。把同一截止时间写进整批、单项和数据库，
+        # 让重启后的倒计时与服务端的过期裁决一致。旧 checkpoint 可以没有 deadline_at。
+        payload = checkpoint.get("payload") if checkpoint else None
+        deadline = payload.get("deadline_at") if isinstance(payload, Mapping) else None
+        if expiry and isinstance(deadline, (int, float)) and not isinstance(deadline, bool):
+            if deadline < datetime.fromisoformat(expiry).timestamp():
+                expiry = datetime.fromtimestamp(max(0.0, deadline), timezone.utc).isoformat(timespec="microseconds")
         batch_id = str(pending.get("batch_id") or self._id("agent_interaction_batch"))
         pending_public = dict(pending)
         pending_public.update({"batch_id": batch_id, "version": int(pending.get("version") or 1), "expires_at": expiry})
@@ -327,6 +389,15 @@ class AgentInteractionStoreMixin:
                 "WHERE project_id = ? AND turn_id = ? AND action = ? AND status = 'active'",
                 (self.project_id, turn_id, action),
             ).fetchone()
+            if row is not None:
+                # Retain historical evidence, but never reuse a generated prompt
+                # as a live author decision when resuming an older turn.
+                turn = self._get_turn_connection(connection, turn_id)
+                if (
+                    turn is None or turn["session_id"] != row["session_id"]
+                    or synthetic_turn(json.loads(turn["context_json"]))
+                ):
+                    return None
         return self._author_confirmation_row(row)
 
     def _close_expired_turn_connection(
@@ -748,6 +819,8 @@ class AgentInteractionStoreMixin:
             interaction = self._interaction_row(
                 self._get_interaction_connection(connection, interaction["id"])
             ) or {}
+            if interaction.get("kind") == "question":
+                self._freeze_answer_constraints(connection, interaction["session_id"], turn_id)
             # 批次算账的范围是**这一次 attempt**。上一个 attempt 留下的 expired/canceled 行是历史事实，
             # 不是这一批的欠账：按回合算的话，作者刚在这张新鲜卡上做出的决定会被那具尸体否掉 ——
             # 决定落了库、却拿 410、连恢复 attempt 都不建（专项进度 §46 缺陷 ①）。

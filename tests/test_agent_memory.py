@@ -646,6 +646,42 @@ def test_routed_writing_injects_only_active_preference_memory(tmp_path):
     assert "不应自动注入的历史线索" not in sent
 
 
+@pytest.mark.asyncio
+async def test_confirmed_preference_survives_question_resume_on_an_unclassified_turn(tmp_path):
+    from tests.agent_runtime.test_core_service_flow import _settle
+
+    story = StoryStateStore(tmp_path, project_id="alpha")
+    story.create_project(project_id="alpha", name="暮潮")
+    memory = AgentMemoryStore(story)
+    preference = memory.propose_long_term(kind="preference", content="偏好保留对话间的沉默。")
+    memory.activate_long_term(preference["id"], expected_revision=preference["revision"])
+    memory.propose_long_term(kind="preference", content="未经确认的偏好。")
+    scripts = [
+        core_script(call_tools=["ask_user_question"], args_for={"ask_user_question": {"question": "具体是哪一点？"}}),
+        core_script(call_tools=["ask_user_question"], output_text="了解了。"),
+    ]
+    streams = iter(scripts)
+    service = AgentService(lambda _: story, lambda _: tmp_path, stream_fn_factory=lambda **_: next(streams),
+                           tool_routing_mode="routed")
+    try:
+        session = service.create_session("alpha", context={"scope": "author"})["id"]
+        submission = await service.submit_message("alpha", session, request_id="chat", content="这种感觉对了")
+        turn = submission.turn["id"]
+        pending = await _settle(service, session, {"waiting_user", "failed"}, turn)
+        assert pending["status"] == "waiting_user", pending.get("error_message")
+        item, = pending["pending_interaction"]["items"]
+        await service.resolve_interaction("alpha", session, turn, answer="只是节奏",
+                                          interaction_id=item["interaction_id"])
+        done = await _settle(service, session, {"succeeded", "failed"}, turn)
+        assert done["status"] == "succeeded", done.get("error_message")
+        for script in scripts:
+            sent = content_text(script.calls[0].messages[0].content)
+            assert "偏好保留对话间的沉默" in sent
+            assert "未经确认的偏好" not in sent
+    finally:
+        await service.shutdown()
+
+
 def test_routed_preference_memory_is_subject_filtered_and_bounded():
     prompt = _author_preference_memory_prompt(
         [
@@ -660,6 +696,22 @@ def test_routed_preference_memory_is_subject_filtered_and_bounded():
     assert "不能自动注入" not in prompt
     assert "尚未确认" not in prompt
     assert estimate_context_tokens(prompt) <= 256
+
+
+def test_unavailable_memory_does_not_reuse_unverified_prompt_fields(tmp_path):
+    from backend.agent_service_instructions import prepare_memory
+    from backend.agent_store import AgentStore
+
+    snapshot = {"agent_preference_memory_prompt": "输入中的推测", "agent_author_profile": "未核实身份",
+                "agent_project_notes": "未核实项目笔记"}
+    snapshot.update(prepare_memory(
+        store=AgentStore(StoryStateStore(tmp_path, project_id="alpha")), project_id="alpha", session_id="session",
+        turn_id="turn", run_id="run", attempt_id="attempt", turn_context=snapshot,
+        prepared_context_bundle={}, turn_scope={"scope": "author"}, tool_routing_mode="routed",
+    ))
+    assert snapshot["agent_memory_status"] == "unavailable"
+    assert not snapshot["agent_preference_memory_prompt"]
+    assert not snapshot["agent_author_profile"] and not snapshot["agent_project_notes"]
 
 
 def test_the_plot_layer_is_not_filtered_by_the_prompt(tmp_path):

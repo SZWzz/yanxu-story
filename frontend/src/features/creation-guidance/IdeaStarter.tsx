@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { LightBulb } from 'iconoir-react';
+import { ComposerHint, HintAction, HintSummary } from '../agent/composer/ComposerHint';
 import { Button } from '../../components/ui/Button';
 import { useAgentStore } from '../../state/agent';
 import { openCreativeHandoff } from '../../state/creativeHandoff';
@@ -40,15 +42,16 @@ export function IdeaStarter({ projectId, source, disabled }: {
 export function IdeaReturn({ origin, projectId, sessionId }: { origin: IdeaOrigin; projectId: string; sessionId: string }) {
   const actions = useChapterActions();
   if (actions?.projectId !== projectId || actions.sessionId !== sessionId) return null;
-  return <div className="flex min-w-0 items-start gap-2 text-meta text-ink-2">
-    <details className="min-w-0 flex-1">
-      <summary className="cursor-pointer truncate">全书起步 · 查看灵感原句</summary>
-      <p className="max-h-32 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{origin.text}</p>
+  return <ComposerHint icon={LightBulb} actions={<>
+    {origin.kind === 'home' && actions.home && <HintAction onClick={actions.home}>返回首页</HintAction>}
+    {origin.kind === 'answer' && <HintAction onClick={() =>
+      actions.open({ kind: 'conversation', sessionId: origin.sessionId })}>返回原对话</HintAction>}
+    {origin.kind === 'idea' && <HintAction onClick={() =>
+      openCreativeHandoff({ kind: 'idea', locateOnly: true, projectId, sessionId, text: origin.text }, actions.open)}>返回灵感原句</HintAction>}
+  </>}>
+    <details className="group min-w-0">
+      <HintSummary><span>全书起步 · 查看灵感原句</span></HintSummary>
+      <p className="max-h-32 overflow-y-auto whitespace-pre-wrap">{origin.text}</p>
     </details>
-    {origin.kind === 'home' && actions.home && <Button size="xs" variant="quiet" onClick={actions.home}>返回首页</Button>}
-    {origin.kind === 'answer' && <Button size="xs" variant="quiet" onClick={() =>
-      actions.open({ kind: 'conversation', sessionId: origin.sessionId })}>返回原对话</Button>}
-    {origin.kind === 'idea' && <Button size="xs" variant="quiet" onClick={() =>
-      openCreativeHandoff({ kind: 'idea', locateOnly: true, projectId, sessionId, text: origin.text }, actions.open)}>返回灵感原句</Button>}
-  </div>;
+  </ComposerHint>;
 }

@@ -188,6 +188,9 @@ describe('DocumentDock · 停靠与文稿开始页', () => {
     expect(screen.getByTestId('manuscript-paper')).toBeTruthy();
     expect(await screen.findByRole('heading', { name: '从一份文稿开始' })).toBeTruthy();
     expect(screen.getByTestId('dock-tree')).toBeTruthy();
+    expect(screen.queryByRole('group', { name: '文稿操作' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '文稿更多选项' })).toBeNull();
+    expect(screen.getByRole('button', { name: '新建章节' })).toBeTruthy();
   });
 
   it('hides the duplicate 文稿 title in the dock and shows the active title only in focus mode', async () => {

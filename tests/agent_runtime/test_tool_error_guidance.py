@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ from backend.agent_core.types import (
 )
 from backend.agent_harness import HarnessEvent
 from backend.agent_runtime.runner import CoreHarness
+from backend.agent_runtime.tool_exposure_controller import ToolExposureController, ToolExposureState
 from backend.agent_store import AgentStore
 from backend.agent_tool_schemas import WriteMaterialChangeArgs
 from backend.agent_tools import (
@@ -178,6 +180,83 @@ def test_inactive_tool_not_found_guides_model_to_request_capability(
     assert "not found" in event_text
     assert expected_group in event_text
     assert "request_tool_capabilities" in event_text
+
+
+def test_missing_compact_family_guides_only_the_requested_operation_without_activating_it(tmp_path: Path) -> None:
+    _, context = _setup(tmp_path)
+    sink = _Sink()
+    stream = stepping(
+        _said(
+            ToolCall(id="entities", name="yx_materials_read", arguments={"op": "list_story_entities", "limit": 50}),
+            ToolCall(id="relations", name="yx_materials_read", arguments={"op": "list_story_relationships"}),
+            stop=StopReason.TOOL_USE,
+        ),
+        _said(TextContent(text="Understood.")),
+    )
+    outcome = _run(CoreHarness(build_story_tool_registry(), stream_fn=stream, routing_mode="routed").run(
+        prompt="你好", context=context, on_event=sink,
+    ))
+    assert outcome.status == "completed"
+    messages = stream.calls[1][1].messages
+    assert "list_story_entities" not in {tool.name for tool in get_current_tools(messages)}
+    results = [m for m in messages if isinstance(m, ToolResultMessage)]
+    assert len(results) == 2
+    groups = {"entities": "materials.read.entities", "relations": "materials.read.relationships"}
+    for result in results:
+        assert result.is_error and result.tool_name == "yx_materials_read"
+        text = content_text(result.content)
+        assert f"request_tool_capabilities(groups=['{groups[result.tool_call_id]}'])" in text
+        assert "get_story_graph" not in text and "ask_user_question" not in text
+    assert [event.payload["error"] for event in sink.of("tool_finished")] == [
+        content_text(m.content) for m in results
+    ]
+
+
+@pytest.mark.parametrize("family,op,restricted", [
+    ("yx_chapter_read", "list_story_entities", False),
+    ("yx_materials_read", "unknown_operation", False),
+    ("yx_materials_read", ["list_story_entities"], False),
+    ("yx_materials_read", "list_story_entities", True),
+])
+def test_unknown_or_ineligible_compact_operation_never_suggests_activation(
+    tmp_path: Path, family: str, op: Any, restricted: bool,
+) -> None:
+    _, context = _setup(tmp_path)
+    if restricted:
+        context = replace(context, allowed_tool_names=frozenset({"request_tool_capabilities", "ask_user_question"}))
+    stream = stepping(
+        _said(ToolCall(id="missing", name=family, arguments={"op": op}), stop=StopReason.TOOL_USE),
+        _said(TextContent(text="Understood.")),
+    )
+    outcome = _run(CoreHarness(build_story_tool_registry(), stream_fn=stream, routing_mode="routed").run(
+        prompt="你好", context=context, on_event=_Sink(),
+    ))
+    assert outcome.status == "completed"
+    result, = [m for m in stream.calls[1][1].messages if isinstance(m, ToolResultMessage)]
+    text = content_text(result.content)
+    assert result.is_error and "not found" in text
+    assert "groups=[" not in text and "list_story_entities" not in text and "unknown_operation" not in text
+
+
+def test_compact_guidance_is_scoped_to_one_call_and_only_rewrites_exact_missing_errors(tmp_path: Path) -> None:
+    _, context = _setup(tmp_path)
+    harness = CoreHarness(build_story_tool_registry(), stream_fn=None, routing_mode="routed")
+    exposed, _, manifest = _run(harness._prepare_exposure(context, "你好"))
+    state = ToolExposureState(manifest=manifest, tool_context=exposed)
+    other = ToolExposureState(manifest=manifest, tool_context=exposed)
+    common = {"tool_name": "yx_materials_read", "tool_call_id": "same"}
+    rewrite = ToolExposureController.rewrite_tool_not_found
+    rewrite(SimpleNamespace(type="tool_execution_start", args={"op": "list_story_entities"}, **common), state)
+
+    def finish(turn: ToolExposureState, text: str = "Tool yx_materials_read not found") -> str:
+        result = {"content": [TextContent(text=text)]}
+        rewrite(SimpleNamespace(type="tool_execution_end", result=result, is_error=True, **common), turn)
+        return content_text(result["content"])
+
+    assert "materials.read.entities" not in finish(other)
+    error = "Tool yx_materials_read not found in project"
+    assert finish(state, error) == error
+    assert "materials.read.entities" not in finish(state)
 
 
 def test_unknown_tool_not_found_lists_active_tools(tmp_path: Path) -> None:

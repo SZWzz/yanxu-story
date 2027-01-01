@@ -185,9 +185,8 @@ def prepare_memory(
             # 是两条不同的通道 —— 前者是"作者是谁、这本书怎么工作"，后者是"作者确认过的情节笔记"。
             "agent_author_profile": str(frozen_layered.get("author_profile") or ""),
             "agent_project_notes": str(frozen_layered.get("project_notes") or ""),
-            # In routed mode the full, legacy memory block is not model-visible.
-            # CoreHarness adds only this prefiltered preference block when the
-            # selected workflow explicitly carries the author_preference subject.
+            # Routed turns receive only active preferences from this frozen,
+            # budgeted and scope-checked selection. Never feed back raw chat.
             "agent_memory_prompt": "" if tool_routing_mode == "routed" else memory_prompt,
             "agent_preference_memory_prompt": preference_memory_prompt,
             "agent_memory_source_count": len(memory_sources),
@@ -209,6 +208,9 @@ def prepare_memory(
         memory_snapshot = {
             "agent_memory_status": "unavailable",
             "agent_memory_prompt": "",
+            "agent_preference_memory_prompt": "",
+            "agent_author_profile": "",
+            "agent_project_notes": "",
             "agent_memory_source_count": 0,
         }
     return memory_snapshot
@@ -224,23 +226,6 @@ def chapter_instructions(
     target_chapter_id = str(
         turn.get("chapter_id") or (turn.get("context") or {}).get("chapter_id") or ""
     ).strip()
-    chapter_bp_current: Mapping[str, Any] = {}
-    chapter_bp_content: Mapping[str, Any] = {}
-    if target_chapter_id and str(turn_context.get("workflow") or "") in {
-        "",
-        "continue_chapter",
-        "rewrite_selection",
-        "continuity_check",
-    }:
-        try:
-            ch_bp = store.story_store.blueprint_service().current(f"chapter:{target_chapter_id}")
-            if isinstance(ch_bp, Mapping):
-                chapter_bp_current = ch_bp
-            if isinstance(ch_bp.get("content"), Mapping):
-                chapter_bp_content = ch_bp["content"]
-        except Exception:
-            chapter_bp_current = {}
-            chapter_bp_content = {}
 
     frozen_instruction_prompts: dict[str, str]
     stored_frozen_prompts = turn_context.get("_frozen_instruction_prompts")
@@ -269,6 +254,8 @@ def chapter_instructions(
             "chapter_continuity_prompt": chapter_continuity_prompt,
         }
     else:
+        chapter_bp_current: Mapping[str, Any] = {}
+        chapter_bp_content: Mapping[str, Any] = {}
         if str(turn_context.get("workflow") or "") in {
             "",
             "continue_chapter",
@@ -276,10 +263,34 @@ def chapter_instructions(
             "continuity_check",
         }:
             try:
-                from .story_style_compiler import compile_style_rules, infer_scene_type_for_chapter
+                from .agent_tool_scope import resolve_turn_scope
+                from .story_style_compiler import (
+                    chapter_voice_ids, compile_style_rules, infer_scene_type_for_chapter,
+                    reader_disclosure_allows, resolve_character_voices,
+                )
+
+                active = resolve_turn_scope(store.story_store, {**turn_context, "chapter_id": target_chapter_id})
+                if target_chapter_id:
+                    verdict = store.story_store.record_scope(
+                        record_type="chapter", record_id=target_chapter_id,
+                        viewer_entity_id=active.get("viewer_entity_id") or None,
+                        at_position_id=active.get("story_position_id") or None,
+                        reader_position_id=active.get("reader_position_id") or None,
+                    )
+                    if verdict["allowed"] and reader_disclosure_allows(
+                        store.story_store, active, "chapter", target_chapter_id,
+                    ):
+                        chapter_bp_current = store.story_store.blueprint_service().current(f"chapter:{target_chapter_id}")
+                        chapter_bp_content = chapter_bp_current["content"]
 
                 book_current = store.story_store.blueprint_service().current("book")
                 book_content = book_current.get("content") if isinstance(book_current, Mapping) else {}
+                editing_book = "_book_settings" in turn_context or "book_selection" in turn_context
+                if editing_book:
+                    from .agent_tool_blueprints import project_book_content
+
+                    settings = turn_context.get("_book_settings")
+                    book_content = project_book_content(book_content, settings) if settings else {}
                 style_profile = (
                     book_content.get("style_profile") if isinstance(book_content, Mapping) else None
                 )
@@ -288,17 +299,25 @@ def chapter_instructions(
                     if isinstance(chapter_bp_content, Mapping)
                     else None
                 )
-                voice_cards = (
-                    book_content.get("character_voice_cards") if isinstance(book_content, Mapping) else None
+                viewer_entity_id = ""
+                if not target_chapter_id or chapter_bp_current:
+                    viewer_entity_id = str(
+                        active.get("viewer_entity_id") or prepared_context_bundle.get("viewer_entity_id") or ""
+                    )
+                onstage = [] if editing_book or turn_context.get("voice_target") else chapter_voice_ids(chapter_bp_content)
+                entity_names, voice_cards = resolve_character_voices(
+                    store.story_store, active, onstage, viewer_id=viewer_entity_id,
                 )
+                isolation = book_content.get("reference_isolation")
                 if (
                     isinstance(style_profile, Mapping)
                     or isinstance(ch_override, Mapping)
+                    or (isinstance(isolation, Mapping) and isolation.get("forbidden_proper_nouns"))
                     or (
                         isinstance(book_content, Mapping)
                         and str(book_content.get("style_requirements") or "").strip()
                     )
-                    or (isinstance(voice_cards, list) and len(voice_cards) > 0)
+                    or voice_cards
                 ):
                     default_scene = str(
                         (ch_override if isinstance(ch_override, Mapping) else {}).get("default_scene_type")
@@ -315,47 +334,18 @@ def chapter_instructions(
                             default_scene="general",
                         )
                     )
-                    viewer_entity_id = str(
-                        turn_context.get("viewer_entity_id")
-                        or prepared_context_bundle.get("viewer_entity_id")
-                        or ""
-                    )
-                    viewer_entity = (
-                        store.story_store.get_entity(viewer_entity_id) if viewer_entity_id else None
-                    )
-                    viewer_name = str(viewer_entity.get("name") or "") if viewer_entity else ""
-                    onstage_entity_ids: list[str] = []
-                    if isinstance(chapter_bp_content, Mapping):
-                        raw_onstage = [
-                            chapter_bp_content.get("pov_entity_id"),
-                            *(chapter_bp_content.get("participant_entity_ids") or ()),
-                        ]
-                        for raw_eid in raw_onstage:
-                            eid = str(raw_eid or "").strip()
-                            if eid and eid not in onstage_entity_ids:
-                                onstage_entity_ids.append(eid)
-                    entity_names: dict[str, str] = {}
-                    for eid in onstage_entity_ids:
-                        ent = store.story_store.get_entity(eid)
-                        if ent and str(ent.get("name") or "").strip():
-                            entity_names[eid] = str(ent["name"]).strip()
                     compiled_style_rules = compile_style_rules(
                         book_content,
                         chapter_content=chapter_bp_content,
                         scene_type=resolved_scene,
-                        viewer_name=viewer_name,
-                        onstage_entity_ids=onstage_entity_ids,
+                        viewer_name=entity_names.get(viewer_entity_id, ""),
+                        voice_cards=voice_cards,
                         entity_names=entity_names,
                     )
             except Exception:
                 compiled_style_rules = None
 
-        if target_chapter_id and str(turn_context.get("workflow") or "") in {
-            "",
-            "continue_chapter",
-            "rewrite_selection",
-            "continuity_check",
-        }:
+        if chapter_bp_current:
             try:
                 from .story_cognition_hints import (
                     compute_onstage_cognition_gaps,
@@ -369,7 +359,7 @@ def chapter_instructions(
                     chapter_bp_current.get("predecessor_handoff"),
                     chapter_bp_current.get("continuity_status"),
                 )
-                if str(turn_context.get("scope") or "author") != "pov":
+                if active["purpose_applied"] == "author_view":
                     gaps = compute_onstage_cognition_gaps(store.story_store, chapter_id=target_chapter_id)
                     onstage_cognition_hints = str(gaps.get("prompt_block") or "")
             except Exception:

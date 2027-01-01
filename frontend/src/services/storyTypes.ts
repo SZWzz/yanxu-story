@@ -68,8 +68,15 @@ export type StoryWorldRuleOwnerWriteResult =
   | UnknownOutcome;
 
 export type CharacterProfileField = 'gender' | 'appearance' | 'personality' | 'preferences' | 'goals' | 'background';
-export type StoryCharacterProfileData = Partial<Record<CharacterProfileField, string>>;
+export interface CharacterVoice {
+  speech_traits?: string;
+  catchphrases?: string[];
+  taboo_phrases?: string[];
+  dialogue_example?: string;
+}
+export type StoryCharacterProfileData = Partial<Record<CharacterProfileField, string>> & CharacterVoice;
 export interface StoryCharacterProfile {
+  voice_available?: boolean;
   entity_id: string;
   profile: StoryCharacterProfileData;
   revision_id: string;

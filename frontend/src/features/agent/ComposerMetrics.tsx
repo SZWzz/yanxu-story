@@ -122,9 +122,9 @@ export function ComposerMetrics({ projection }: { projection: StreamProjection |
       {metrics.cacheHitPercent !== null ? (
         <span
           className="inline-flex items-center gap-1"
-          title={running ? '本次回答结束后更新模型复用的输入比例' : undefined}
+          title={running ? '缓存命中率在本次请求结束后更新' : undefined}
         >
-          <span>输入复用</span>
+          <span>缓存命中</span>
           <span className="font-medium tabular-nums text-ink-2">{metrics.cacheHitPercent}%</span>
         </span>
       ) : null}

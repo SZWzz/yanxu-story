@@ -15,6 +15,7 @@ import zipfile
 
 from .bootstrap.runtime import AppRuntime
 from .delivery_paths import relative_delivery_path
+from .project_copy_bindings import ProjectCopyBindings, copy_project_preferences, rebind_document_markers
 from .project_context import context_for_runtime, existing_context_for_runtime, notes_dir_for_runtime
 from .project_service import create_project, delete_project
 from .story_backup import BackupError, create_story_backup, restore_story_backup
@@ -47,7 +48,10 @@ def _resolve_backup_artifact(context: Any, requested: str | Path | None) -> Path
         raw_requested = Path(requested).expanduser()
         candidate = raw_requested if raw_requested.is_absolute() else backups_dir / raw_requested
     else:
-        candidate = backups_dir / "storyide.zip"
+        # The workspace directory is shared. Never reuse another book's file or
+        # let a manual snapshot fall under the auto-*.zip retention policy.
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        candidate = backups_dir / f"project-{context.project_id}-{stamp}-{uuid.uuid4().hex[:8]}.zip"
     if candidate.suffix.lower() != ".zip":
         raise BackupError("backup path must use the .zip extension")
     raw_path = candidate.expanduser()
@@ -125,8 +129,10 @@ def create_project_backup(
 ) -> dict[str, str]:
     """Create one project's archive at a path contained by .storyide/backups."""
 
-    context = context_for_runtime(runtime, project_id)
+    context = existing_context_for_runtime(runtime, project_id)
     target = _resolve_backup_artifact(context, destination)
+    if target.exists() and _archive_project_id(target) != context.project_id:
+        raise BackupError("backup path already belongs to a different or unreadable archive")
     artifact = create_story_backup(
         context.story_store,
         notes_dir_for_runtime(runtime, context.project_id, create=True),
@@ -227,33 +233,17 @@ def _copy_notes_tree(source_notes: Path, target_notes: Path, *, skip_storyide: b
             shutil.copy2(entry, dest)
 
 
-def _rewrite_value(value: Any, id_map: dict[str, str]) -> Any:
-    if not id_map or not isinstance(value, str):
-        return value
-    if value in id_map:
-        return id_map[value]
-    if value.startswith(("[", "{")):
-        try:
-            parsed = json.loads(value)
-        except Exception:
-            return value
-        changed = False
-
-        def walk(node: Any) -> Any:
-            nonlocal changed
-            if isinstance(node, str) and node in id_map:
-                changed = True
-                return id_map[node]
-            if isinstance(node, list):
-                return [walk(item) for item in node]
-            if isinstance(node, dict):
-                return {k: walk(v) for k, v in node.items()}
-            return node
-
-        updated = walk(parsed)
-        if changed:
-            return json.dumps(updated, ensure_ascii=False)
-    return value
+def _copy_insert_sql(table: str, cols: list[str], primary_key: list[str]) -> str:
+    """Only upsert project-local defaults seeded when the new project was created."""
+    columns = ", ".join(f'"{column}"' for column in cols)
+    params = ", ".join("?" for _ in cols)
+    sql = f'INSERT INTO "{table}" ({columns}) VALUES ({params})'
+    if "project_id" in primary_key:
+        key = ", ".join(f'"{column}"' for column in primary_key)
+        updates = ", ".join(f'"{column}" = excluded."{column}"' for column in cols if column not in primary_key)
+        action = "UPDATE SET " + updates if updates else "NOTHING"
+        sql += f" ON CONFLICT ({key}) DO {action}"
+    return sql
 
 
 def _import_story_rows(
@@ -262,10 +252,11 @@ def _import_story_rows(
     *,
     source_project_id: str,
     target_project_id: str,
-) -> None:
+) -> dict[str, str]:
     if not source_db.is_file() or not live_db.is_file():
-        return
+        return {}
     src = sqlite3.connect(source_db)
+    src.row_factory = sqlite3.Row
     dst = sqlite3.connect(live_db, timeout=30, isolation_level=None)
     try:
         src_tables = {
@@ -283,7 +274,7 @@ def _import_story_rows(
 
         # First pass: read scoped rows and detect any single-column PK collisions
         # (e.g. when restoring a backup of a project that still exists in this vault).
-        staged: list[tuple[str, list[str], list[tuple[Any, ...]], list[str]]] = []
+        staged: list[tuple[str, list[str], list[sqlite3.Row], list[str]]] = []
         id_map: dict[str, str] = {}
         suffix = uuid.uuid4().hex[:6]
         for table in common_tables:
@@ -299,8 +290,9 @@ def _import_story_rows(
                 continue
             cols = [c for c in src_cols if c in dst_cols_set]
             quoted_cols = ", ".join(f'"{c}"' for c in cols)
+            order = " ORDER BY created_at, id" if table == "story_commits" else ""
             rows = src.execute(
-                f'SELECT {quoted_cols} FROM "{table}" WHERE project_id = ?',
+                f'SELECT {quoted_cols} FROM "{table}" WHERE project_id = ?{order}',
                 (source_project_id,),
             ).fetchall()
             if not rows:
@@ -313,26 +305,26 @@ def _import_story_rows(
                     row[0]
                     for row in dst.execute(f'SELECT "{pk_col}" FROM "{table}"').fetchall()
                 }
+                reserved = existing.union(row[pk_idx] for row in rows)
                 for row in rows:
                     val = row[pk_idx]
                     if isinstance(val, str) and val in existing and val not in id_map:
-                        id_map[val] = f"{val}-r{suffix}"
+                        candidate = f"{val}-r{suffix}"
+                        attempt = 1
+                        while candidate in reserved:
+                            attempt += 1
+                            candidate = f"{val}-r{suffix}-{attempt}"
+                        reserved.add(candidate)
+                        id_map[val] = candidate
             staged.append((table, cols, rows, pk_cols))
-
-        if not staged:
-            return
 
         dst.execute("PRAGMA foreign_keys = OFF")
         dst.execute("BEGIN IMMEDIATE")
         try:
-            for table, cols, rows, _pk_cols in staged:
+            copy_project_preferences(src, dst, source_project_id, target_project_id)
+            bindings = ProjectCopyBindings(src, dst, source_project_id, target_project_id, id_map)
+            for table, cols, rows, pk_cols in staged:
                 proj_idx = cols.index("project_id")
-                placeholders = ", ".join("?" for _ in cols)
-                quoted_cols = ", ".join(f'"{c}"' for c in cols)
-                rewrite_idxs = [
-                    i for i, c in enumerate(cols)
-                    if c == "id" or c.endswith("_id") or c.endswith("_ids") or c.endswith("_json")
-                ]
                 payloads: list[tuple[Any, ...]] = []
                 for row in rows:
                     values = list(row)
@@ -341,23 +333,22 @@ def _import_story_rows(
                         values = remap_plot_row(table, cols, values, id_map)
                     elif table == "story_branch_sandboxes":
                         values = remap_branch_row(cols, values, id_map)
-                    elif id_map:
-                        for i in rewrite_idxs:
-                            values[i] = _rewrite_value(values[i], id_map)
+                    elif table == "story_commits":
+                        for key in ("id", "parent_id"):
+                            values[cols.index(key)] = id_map.get(row[key], row[key])
+                        values[cols.index("snapshot_json")], values[cols.index("snapshot_encoding")] = bindings.encode_version(row)
+                    else:
+                        rebound = bindings.rebind_record(dict(row))
+                        values = [rebound[key] for key in cols]
                         if table in ("story_blueprint_revisions", "story_blueprint_drafts"):
                             remap_blueprint_content(cols, row, values, id_map)
-                        if table.startswith("story_blueprint_") and "scope_key" in cols:
-                            idx = cols.index("scope_key")
-                            key = str(values[idx])
-                            if key.startswith("chapter:"):
-                                chapter_id = key.removeprefix("chapter:")
-                                values[idx] = "chapter:" + id_map.get(chapter_id, chapter_id)
                     payloads.append(tuple(values))
-                dst.executemany(
-                    f'INSERT OR REPLACE INTO "{table}" ({quoted_cols}) VALUES ({placeholders})',
-                    payloads,
-                )
+                try:
+                    dst.executemany(_copy_insert_sql(table, cols, pk_cols), payloads)
+                except sqlite3.IntegrityError as exc:
+                    raise BackupError("project copy conflicts with existing records") from exc
             dst.execute("COMMIT")
+            return id_map
         except Exception:
             dst.execute("ROLLBACK")
             raise
@@ -409,6 +400,8 @@ def restore_project_backup(
     project_id: str | None,
     artifact: str | Path | None,
     target_name: str | None,
+    *,
+    import_stem: str | None = None,
 ) -> dict[str, Any]:
     """Restore an archive using its own manifest project_id as a newly registered project."""
 
@@ -416,7 +409,8 @@ def restore_project_backup(
     if not artifact or not str(artifact).strip():
         raise BackupError("backup path is required")
     source = _resolve_backup_artifact(context, artifact)
-    clean_target_name = str(target_name or "").strip()
+    requested_name = str(target_name or "").strip()
+    clean_target_name = requested_name or import_stem or ""
     _restore_target(context, clean_target_name)
     if not source.is_file():
         raise BackupError("backup file not found")
@@ -432,17 +426,17 @@ def restore_project_backup(
     created_project_id: str | None = None
     try:
         result = restore_story_backup(source, staging_target, project_id=source_project_id)
-        restored_name, restored_desc = _read_archived_project_meta(
+        archived_name, restored_desc = _read_archived_project_meta(
             staging_target / ".storyide" / "story.sqlite3",
             source_project_id,
             clean_target_name,
         )
         restored_project_id = _allocate_restored_project_id(runtime, context, clean_target_name)
-        create_project(
+        restored = create_project(
             runtime,
             {
                 "project_id": restored_project_id,
-                "name": restored_name,
+                "name": requested_name or archived_name,
                 "description": restored_desc,
             },
         )
@@ -450,13 +444,14 @@ def restore_project_backup(
         target_notes = Path(notes_dir_for_runtime(runtime, restored_project_id, create=True))
         # restore_story_backup extracts the archived project's notes directly at the root
         # of staging_target (skipping .storyide metadata).
-        _copy_notes_tree(staging_target, target_notes, skip_storyide=True)
-        _import_story_rows(
+        id_map = _import_story_rows(
             staging_target / ".storyide" / "story.sqlite3",
             context.story_db_path,
             source_project_id=source_project_id,
             target_project_id=restored_project_id,
         )
+        rebind_document_markers(staging_target, id_map)
+        _copy_notes_tree(staging_target, target_notes, skip_storyide=True)
         _copy_delivery_artifacts(
             staging_target,
             Path(context.vault_root).resolve(),
@@ -469,7 +464,7 @@ def restore_project_backup(
             "project_id": restored_project_id,
             "restored_project_id": restored_project_id,
             "source_project_id": source_project_id,
-            "name": restored_name,
+            "name": restored["name"],
             "path": str(target_notes),
             "target_path": str(target_notes),
             "schema_version": result["schema_version"],
@@ -516,16 +511,21 @@ def import_project_backup(
     if not raw_name.lower().endswith(".zip"):
         raise BackupError("backup file must use the .zip extension")
     safe_stem = _slug_project_id(Path(raw_name).stem, fallback_prefix="imported")
+    archive_stem = f"imported-{safe_stem}" if safe_stem.startswith("auto-") else safe_stem
     backups_dir = _backups_dir(context)
     backups_dir.mkdir(parents=True, exist_ok=True)
-    candidate = backups_dir / f"{safe_stem}.zip"
+    candidate = backups_dir / f"{archive_stem}.zip"
     if candidate.exists():
-        candidate = backups_dir / f"{safe_stem}-{uuid.uuid4().hex[:6]}.zip"
+        candidate = backups_dir / f"{archive_stem}-{uuid.uuid4().hex[:8]}.zip"
     target = _resolve_backup_artifact(context, candidate)
-    target.write_bytes(data)
     try:
-        desired_name = str(target_name or "").strip() or safe_stem
-        return restore_project_backup(runtime, context.project_id, target, desired_name)
+        handle = target.open("xb")
+    except FileExistsError as exc:
+        raise BackupError("backup path is already in use") from exc
+    try:
+        with handle:
+            handle.write(data)
+        return restore_project_backup(runtime, context.project_id, target, target_name, import_stem=safe_stem)
     except Exception:
         target.unlink(missing_ok=True)
         raise

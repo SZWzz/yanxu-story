@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { isAbsolute } from 'node:path';
 
 /**
  * 设置里的「工作区」分组（EDP01/EDP05）。
@@ -21,7 +22,7 @@ test('工作区分组显示后端报告的位置，并不冒充桌面版', async
   await page.setViewportSize({ width: 1280, height: 900 });
   const config = await (await request.get('/api/config')).json();
   expect(typeof config.workspaceRoot).toBe('string');
-  expect(config.workspaceRoot.startsWith('/')).toBe(true);
+  expect(isAbsolute(config.workspaceRoot)).toBe(true);
 
   await openWorkspaceGroup(page);
 

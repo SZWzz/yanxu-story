@@ -73,6 +73,24 @@ describe('ConversationPanel split new-chat agent picker', () => {
     expect(onSelectTask).toHaveBeenCalledWith('old');
   });
 
+  it('首批对话全部属于自定义智能体时仍可继续加载', async () => {
+    const onLoadMore = vi.fn();
+    render(
+      <ConversationPanel
+        projectId="proj-1" projectName="长安夜雪"
+        tasks={[{ id: 'first', title: '审阅第二章', updatedAtLabel: '刚刚', customAgentId: 'ag_editor' }]}
+        selectedTaskId="first" searchValue="" onSearchChange={vi.fn()}
+        onSelectTask={vi.fn()} onNewTask={vi.fn()} onOpenStage={vi.fn()}
+        hasMore onLoadMore={onLoadMore}
+      />,
+    );
+    await screen.findByRole('button', { name: '收起 节奏编辑小严 对话' });
+    expect(screen.getByRole('button', { name: /审阅第二章/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+    expect(onLoadMore).toHaveBeenCalledOnce();
+    expect(screen.queryByText('还没有对话')).toBeNull();
+  });
+
   it('shows a skeleton while the task list is loading', () => {
     render(
       <ConversationPanel
@@ -130,6 +148,16 @@ describe('ConversationPanel split new-chat agent picker', () => {
     const menu = screen.getByRole('menu', { name: '选择新建对话所属智能体' });
     expect(menu).toBeTruthy();
     expect(screen.getByText('新建位于')).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /新建自定义智能体/ })).toBeTruthy();
+    const writer = screen.getByRole('menuitemradio', { name: /主执笔/ });
+    const editor = screen.getByRole('menuitemradio', { name: /节奏编辑小严/ });
+    expect(document.activeElement).toBe(writer);
+    fireEvent.keyDown(writer, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(editor);
+    fireEvent.keyDown(editor, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    fireEvent.click(trigger);
 
     // Choose custom agent -> creates conversation immediately under that agent & remembers target
     fireEvent.click(screen.getByRole('menuitemradio', { name: /节奏编辑小严/ }));
@@ -151,7 +179,7 @@ describe('ConversationPanel split new-chat agent picker', () => {
   it('shows conversation count next to 对话 and real agent count next to 智能体', async () => {
     render(
       <ConversationPanel
-        projectId="proj_1"
+        projectId="proj-1"
         projectName="雾港纪事"
         tasks={[]}
         taskCount={0}

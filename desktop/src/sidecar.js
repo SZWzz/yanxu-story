@@ -247,7 +247,8 @@ class SidecarSupervisor {
     const graceful = await Promise.race([exited, this._sleep(timeoutMs).then(() => null)]);
     if (graceful) {
       this.child = null;
-      return { exited: true, forced: false, code: graceful.code, signal: graceful.signal };
+      // On Windows the first signal already invokes taskkill /T /F.
+      return { exited: true, forced: this._platform === 'win32', code: graceful.code, signal: graceful.signal };
     }
 
     this._signalGroup(child, 'SIGKILL');

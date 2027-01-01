@@ -63,7 +63,7 @@ def test_the_resolver_rejects_dot_names_even_without_a_slash(client) -> None:
 
     from backend.http.routers.licenses import read_license
 
-    for name in ("..", ".", "../secret.txt", "a/../../secret.txt", "a\..\secret.txt"):
+    for name in ("..", ".", "../secret.txt", "a/../../secret.txt", r"a\..\secret.txt"):
         with pytest.raises(HTTPException) as excinfo:
             read_license(name)
         assert excinfo.value.status_code == 404, name

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+from path_links import directory_link
 from pathlib import Path
 import shutil
 
@@ -360,7 +361,7 @@ def test_a_symlinked_recycle_bin_stops_the_deletion(api_client, tmp_path):
     target = link_parent / "linked"
     if target.exists():
         shutil.rmtree(target)
-    target.symlink_to(outside, target_is_directory=True)
+    directory_link(target, outside)
 
     refused = api_client.request("DELETE", "/api/story/projects/linked", json={"confirm": True})
 
@@ -380,7 +381,7 @@ def test_a_symlinked_project_storage_parent_stops_the_deletion(api_client, tmp_p
 
     projects_root = _vault_root(api_client) / ".storyide" / "projects"
     projects_root.rename(projects_root.with_name("projects-saved"))
-    projects_root.symlink_to(outside, target_is_directory=True)
+    directory_link(projects_root, outside)
 
     refused = api_client.request(
         "DELETE", "/api/story/projects/outside-project", json={"confirm": True}
@@ -408,7 +409,7 @@ def test_a_symlinked_auxiliary_storage_parent_stops_project_deletion(api_client,
     area_root = _vault_root(api_client) / ".storyide" / area
     area_root.mkdir(parents=True, exist_ok=True)
     area_root.rename(area_root.with_name(f"{area}-saved"))
-    area_root.symlink_to(outside, target_is_directory=True)
+    directory_link(area_root, outside)
 
     refused = api_client.request(
         "DELETE", f"/api/story/projects/{project_id}", json={"confirm": True}

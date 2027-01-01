@@ -71,6 +71,7 @@ export function ProjectGroup({
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteUnknown, setDeleteUnknown] = useState(false);
   useEffect(() => {
     if (state.kind === 'ready') {
       setName(state.value.name);
@@ -376,6 +377,7 @@ export function ProjectGroup({
                 setDeleteOpen(true);
                 setDeleteConfirmText('');
                 setDeleteError(null);
+                setDeleteUnknown(false);
               }}
             >
               删除当前项目…
@@ -398,19 +400,21 @@ export function ProjectGroup({
               <Button
                 size="sm"
                 variant="danger"
-                disabled={deleting || deleteConfirmText.trim() !== (value.name || value.id)}
+                disabled={deleting || deleteUnknown || deleteConfirmText.trim() !== (value.name || value.id)}
                 onClick={() => {
                   setDeleting(true);
                   setDeleteError(null);
                   void deleteProject(projectId).then((res) => {
+                    if (!mountedRef.current || projectIdRef.current !== projectId) return;
                     setDeleting(false);
                     if (res.kind !== 'ok') {
+                      setDeleteUnknown(res.kind === 'failed');
                       setDeleteError(
                         res.kind === 'unauthorized'
                           ? '需要登录后才能删除项目。'
                           : res.kind === 'refused'
                             ? res.message
-                            : '删除失败，请稍后再试。',
+                            : '无法确认项目删除结果，请刷新项目列表核对。',
                       );
                       return;
                     }

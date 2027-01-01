@@ -9,6 +9,7 @@ import {
 import { fetchBlueprintDraft } from './services';
 import { useBlueprintStore } from './state';
 import type { BlueprintCurrent } from './types';
+import type { SuggestionStatus } from './BookSettingsPanel';
 
 interface Props {
   current: BlueprintCurrent;
@@ -17,11 +18,12 @@ interface Props {
   disabled: boolean;
   dirty: boolean;
   onBusy: (busy: boolean) => void;
+  onPending?: (status?: SuggestionStatus) => void;
   onComplete: (status: string, refresh: boolean) => void;
 }
 
 /** This is another reader of the version inbox. Closing it never decides a proposal. */
-export function BlueprintSuggestionReview({ current, scope, refreshToken, disabled, dirty, onBusy, onComplete }: Props) {
+export function BlueprintSuggestionReview({ current, scope, refreshToken, disabled, dirty, onBusy, onPending, onComplete }: Props) {
   const project = current.project_id;
   const reviewRequest = useBlueprintStore(s => s.reviewRequest);
   const target = reviewRequest?.projectId === project && reviewRequest.scopeKey === scope ? reviewRequest : null;
@@ -34,7 +36,8 @@ export function BlueprintSuggestionReview({ current, scope, refreshToken, disabl
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const focus = useRef<HTMLDivElement>(null);
   const active = useRef(true);
   const locked = decisions.busy || Boolean(pending);
   const busy = disabled || locked;
@@ -72,12 +75,27 @@ export function BlueprintSuggestionReview({ current, scope, refreshToken, disabl
       }
       const rows = result.proposals.filter(row => row.scope_key === scope && row.status === 'proposed'
         && (!exact?.draftId || row.id === exact.draftId));
-      setItems(rows);
       if (exact) {
         handled.current = exact.token;
-        setSelected(rows[0] ?? null);
-        if (!rows.length) setError('这条建议已处理或不在当前蓝图中。');
+        const requested = rows[0] ?? null;
+        setSelected(requested);
+        if (!requested) setError('这条建议已处理或不在当前蓝图中。');
+        // The exact lookup may be outside the first page. Retain the inbox while
+        // it refreshes, and keep the directly requested item independently.
+        const includeRequested = (page: PendingProposal[]) => {
+          const others = page.filter(row => row.id !== exact.draftId && row.scope_key === scope && row.status === 'proposed');
+          return requested ? [requested, ...others] : others;
+        };
+        if (!exact.draftId) {
+          setItems(rows);
+          return;
+        }
+        setItems(includeRequested);
+        void fetchPendingProposals(project, { scopeKey: scope }).then(page => {
+          if (live && page.kind === 'ok') setItems(includeRequested(page.proposals));
+        }).catch(() => { /* The exact suggestion is still reviewable. */ });
       } else {
+        setItems(rows);
         setSelected(previous => rows.find(row => row.id === previous?.id) ?? null);
       }
     }).catch(() => { if (live) setError('暂时读不到助手建议。'); })
@@ -105,6 +123,14 @@ export function BlueprintSuggestionReview({ current, scope, refreshToken, disabl
   const reviewed = !loading && !error && detail?.proposal === selected && detail?.current === current
     && (!target || target.token === handled.current) ? detail : null;
   const fresh = reviewed && proposalIsFresh(reviewed);
+  useEffect(() => {
+    onPending?.(loading ? undefined : {
+      id: selected?.id ?? items[0]?.id, failed: Boolean(error), reviewed: !!reviewed,
+    });
+  }, [onPending, loading, selected, items, error, reviewed]);
+  useEffect(() => {
+    if (target && reviewed) focus.current?.focus();
+  }, [target, reviewed]);
   function select(row: PendingProposal | null) {
     setSelected(row);
     setError('');
@@ -152,8 +178,9 @@ export function BlueprintSuggestionReview({ current, scope, refreshToken, disabl
       </div>
       {error && <p role="alert">{error} <Button variant="quiet" onClick={() => setRetry(v => v+1)}>重新读取建议</Button></p>}
       {decisions.error && <p role="alert" className="text-orange">{decisions.error}</p>}
-      {reviewed && <div data-testid="blueprint-suggestion-review" className="space-y-3">
-        <BlueprintProposalDiff before={current.content} after={reviewed.draft.content}/>
+      {reviewed && <div data-testid="blueprint-suggestion-review" ref={focus} tabIndex={-1} className="space-y-3">
+        <BlueprintProposalDiff before={current.content} after={reviewed.draft.content} projectId={project}
+          unavailableVoices={reviewed.draft.source?.book_settings?.unavailable_voice_count}/>
         {!fresh && <p className="text-orange">建议基于旧版或来源无法确认。请对照当前版，另存后继续改。</p>}
         {dirty && <p className="text-ink-2">正在写的手稿会保留。可将这条建议另存，或先保存手稿再继续改。</p>}
         <div className="flex flex-wrap gap-1">

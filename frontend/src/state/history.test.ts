@@ -112,6 +112,7 @@ describe('history store', () => {
       kind: 'ok',
       commit: row({ id: 'commit_after', message: 'Restore commit_1' }),
       checkpoint: row({ id: 'commit_cp' }),
+      skippedChapters: [],
     });
     vi.mocked(fetchCommits).mockResolvedValueOnce({
       kind: 'ok',

@@ -285,6 +285,105 @@ def test_run_blind_reader_prompt_is_strictly_reader_only_and_persists_audit(tmp_
     assert waived["waivers"][0]["reason"] == "作者确认此处是有意揭示"
 
 
+def test_blind_reader_uses_manuscript_order_without_story_positions(tmp_path, monkeypatch):
+    from backend import story_blind_reader as reader
+    from backend.agent_child_scope import ChildMaterialScope, build_scope_fact
+    from backend.story_documents import ChapterDocumentAdapter
+
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    store.create_project(project_id="alpha", name="Alpha")
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    adapter = ChapterDocumentAdapter(notes, store)
+    later = adapter.create(note_path="10.md", content=FUTURE_SECRET)
+    current = adapter.create(note_path="2.md", content=f"渡船消失了。<!-- {COMMENT_SECRET} -->")
+    first = adapter.create(note_path="1.md", content="天还没有亮。")
+    assert not store.list_positions()
+    # A child cannot create its own reader grant by guessing a sequence identifier.
+    fact = build_scope_fact({"scope": "reader", "reader_position_id": f"sequence:{later['id']}"})
+    assert not ChildMaterialScope(store, fact).allowed(first["id"])
+    prompts = []
+
+    def review(*args, **kwargs):
+        prompts.append(kwargs["user_prompt"])
+        return {"text": _valid_output()}
+
+    monkeypatch.setattr(reader, "call_configured_model_text", review)
+    report = run_blind_reader_review(store, notes, chapter_id=current["id"])
+    assert report["window_chapter_ids"] == [first["id"], current["id"]]
+    prompt, = prompts
+    assert "天还没有亮" in prompt and "渡船消失了" in prompt
+    assert FUTURE_SECRET not in prompt and COMMENT_SECRET not in prompt
+    assert not store.list_positions()
+    store.update_chapter_note_path(later["id"], "01b.md")
+    assert get_latest_blind_reader(store, notes, chapter_id=current["id"])["freshness"]["state"] == "stale"
+
+
+def test_blind_reader_shares_excerpt_budget_and_reports_actual_coverage(tmp_path, monkeypatch):
+    from backend import story_blind_reader as reader
+
+    store, notes, chapters, *_ = _scene(tmp_path)
+    bodies = ["开篇" + "风" * 800 + "回望", "短章", "出发" + "雨" * 1200 + "尾声"]
+    for chapter, body in zip(chapters, bodies):
+        (notes / chapter["note_path"]).write_text(f"<!-- {COMMENT_SECRET} -->\n{body}", encoding="utf-8")
+    prompts = []
+
+    def review(*args, **kwargs):
+        prompts.append(kwargs["user_prompt"])
+        return {"text": _valid_output()}
+
+    monkeypatch.setattr(reader, "call_configured_model_text", review)
+    cid = chapters[2]["id"]
+    result = run_blind_reader_review(store, notes, chapter_id=cid, window_chapters=3, context_budget_chars=600)
+    prompt, = prompts
+    assert all(word in prompt for word in ("开篇", "回望", "短章", "出发", "尾声"))
+    assert prompt.index("开篇") < prompt.index("短章") < prompt.index("出发")
+    assert prompt.count("中段省略") == 2
+    assert COMMENT_SECRET not in prompt and FUTURE_SECRET not in prompt
+    coverage = result["window_coverage"]
+    assert [entry["chapter_id"] for entry in coverage] == [c["id"] for c in chapters[:3]]
+    assert [entry["total_chars"] for entry in coverage] == list(map(len, bodies))
+    assert [entry["read_chars"] for entry in coverage] == [299, 2, 299]
+    assert prompt.count("风") + prompt.count("雨") <= 600 - 10
+    latest = get_latest_blind_reader(store, notes, chapter_id=cid)
+    assert latest["window_coverage"] == coverage
+    assert latest["freshness"]["state"] == "fresh"
+    # An external same-size edit in the omitted middle still invalidates the report.
+    (notes / chapters[0]["note_path"]).write_text(
+        bodies[0][:400] + "雪" + bodies[0][401:], encoding="utf-8",
+    )
+    assert get_latest_blind_reader(store, notes, chapter_id=cid)["freshness"]["reason"] == "reader_window_changed"
+
+
+def test_blind_reader_never_substitutes_previous_prose_for_an_empty_target(tmp_path, monkeypatch):
+    from backend import story_blind_reader as reader
+
+    store, notes, chapters, *_ = _scene(tmp_path)
+    (notes / chapters[1]["note_path"]).write_text("<!-- 作者注 -->\n", encoding="utf-8")
+    monkeypatch.setattr(reader, "call_configured_model_text", lambda *a, **kw: pytest.fail("no target prose"))
+    with pytest.raises(BlindReaderError) as caught:
+        run_blind_reader_review(store, notes, chapter_id=chapters[1]["id"], window_chapters=2)
+    assert caught.value.code == "chapter_content_empty"
+    assert get_latest_blind_reader(store, notes, chapter_id=chapters[1]["id"]) is None
+    monkeypatch.setattr(reader, "call_configured_model_text", lambda *a, **kw: {"text": _valid_output()})
+    result = run_blind_reader_review(store, notes, chapter_id=chapters[2]["id"], window_chapters=3)
+    assert result["window_chapter_ids"] == [chapters[0]["id"], chapters[2]["id"]]
+    assert all(f["source"]["window_chapter_ids"] == result["window_chapter_ids"] for f in result["findings"])
+
+
+def test_blind_reader_signal_of_wrong_type_is_invalid_output(tmp_path, monkeypatch):
+    from backend import story_blind_reader as reader
+
+    store, notes, chapters, *_ = _scene(tmp_path)
+    output = json.loads(_valid_output())
+    output["channels"]["transportation"][0]["signal"] = ["positive"]
+    monkeypatch.setattr(reader, "call_configured_model_text", lambda *a, **kw: {"text": json.dumps(output)})
+    with pytest.raises(BlindReaderError) as caught:
+        run_blind_reader_review(store, notes, chapter_id=chapters[0]["id"])
+    assert caught.value.code == "blind_reader_invalid_output"
+    assert get_latest_blind_reader(store, notes, chapter_id=chapters[0]["id"]) is None
+
+
 def test_blind_reader_invalid_json_returns_502_and_persists_nothing(tmp_path, monkeypatch):
     import backend.story_blind_reader as mod
 

@@ -14,6 +14,7 @@ import zlib
 import sqlite3
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
+from .story_commit_comparison import compare_version_rows
 from .story_state_base import (
     CHAPTER_STATUSES,
     COGNITION_BEARING_RECORD_TYPES,
@@ -593,32 +594,35 @@ def diff_commit(store: Any, base_commit_id: str, *, target_commit_id: str | None
 
         # Early guidance builds included this control flag in project snapshots.
         # Keep those immutable snapshots readable without a false story diff.
-        before_project = {key: value for key, value in (base_snapshot.get("project") or {}).items() if key != "creation_guide_fresh"}
-        after_project = {key: value for key, value in (target_snapshot.get("project") or {}).items() if key != "creation_guide_fresh"}
+        project_metadata = {"creation_guide_fresh", "updated_at"}
+        before_project = {key: value for key, value in (base_snapshot.get("project") or {}).items() if key not in project_metadata}
+        after_project = {key: value for key, value in (target_snapshot.get("project") or {}).items() if key not in project_metadata}
         return {
             "project_id": store.project_id,
             "base_commit_id": base_commit_id,
             "target_commit_id": target_commit_id,
             "project_changed": before_project != after_project,
-            "entities": store._diff_collection(
-                base_snapshot.get("entities", []), target_snapshot.get("entities", [])
-            ),
-            "relationships": store._diff_collection(
-                base_snapshot.get("relationships", []), target_snapshot.get("relationships", [])
-            ),
-            "blueprint_heads": store._diff_collection(
-                base_snapshot.get("blueprint_heads", []),
-                target_snapshot.get("blueprint_heads", []),
-            ),
-            "chapters": store._diff_collection(
-                base_snapshot.get("chapters", []), target_snapshot.get("chapters", [])
-            ),
-            "facts": store._diff_collection(
-                base_snapshot.get("facts", []), target_snapshot.get("facts", [])
-            ),
-            "threads": store._diff_collection(
-                base_snapshot.get("threads", []), target_snapshot.get("threads", [])
-            ),
+            "entities": compare_version_rows(store, "entities", base_snapshot, target_snapshot),
+            "relationships": compare_version_rows(store, "relationships", base_snapshot, target_snapshot),
+            "blueprint_heads": compare_version_rows(store, "blueprint_heads", base_snapshot, target_snapshot),
+            "entity_profiles": compare_version_rows(store, "entity_profiles", base_snapshot, target_snapshot),
+            "material_preferences": compare_version_rows(store, "material_preferences", base_snapshot, target_snapshot),
+            "material_tags": compare_version_rows(store, "material_tags", base_snapshot, target_snapshot),
+            "material_types": compare_version_rows(store, "material_types", base_snapshot, target_snapshot),
+            "material_bindings": compare_version_rows(store, "material_bindings", base_snapshot, target_snapshot),
+            "material_fields": compare_version_rows(store, "material_fields", base_snapshot, target_snapshot),
+            "material_options": compare_version_rows(store, "material_options", base_snapshot, target_snapshot),
+            "material_field_bindings": compare_version_rows(store, "material_field_bindings", base_snapshot, target_snapshot),
+            "material_values": compare_version_rows(store, "material_values", base_snapshot, target_snapshot),
+            "material_templates": compare_version_rows(store, "material_templates", base_snapshot, target_snapshot),
+            "story_entity_resources": compare_version_rows(store, "story_entity_resources", base_snapshot, target_snapshot),
+            "story_resource_deltas": compare_version_rows(store, "story_resource_deltas", base_snapshot, target_snapshot),
+            "time_settings": compare_version_rows(store, "time_settings", base_snapshot, target_snapshot),
+            "state_changes": compare_version_rows(store, "state_changes", base_snapshot, target_snapshot),
+            "settlements": compare_version_rows(store, "settlements", base_snapshot, target_snapshot),
+            "chapters": compare_version_rows(store, "chapters", base_snapshot, target_snapshot),
+            "facts": compare_version_rows(store, "facts", base_snapshot, target_snapshot),
+            "threads": compare_version_rows(store, "threads", base_snapshot, target_snapshot),
             "audits": store._diff_collection(
                 base_snapshot.get("audits", []), target_snapshot.get("audits", [])
             ),
@@ -773,13 +777,26 @@ def list_commit_tags(store: Any) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-def create_commit_tag(store: Any, *, commit_id: str, name: str) -> dict[str, Any]:
-    clean_name = store._required_text(name, "name")[:60]
+def _checked_tag_name(store: Any, connection: sqlite3.Connection, name: str, expected_commit_id: str | None) -> str:
+    clean = store._required_text(name, "name")
+    if len(clean) > 60:
+        raise StoryStateError("版本标记最多可写 60 个字。")
+    if expected_commit_id is not None:
+        row = connection.execute(
+            "SELECT commit_id FROM story_commit_tags WHERE project_id = ? AND name = ?", (store.project_id, clean)
+        ).fetchone()
+        if expected_commit_id != (row[0] if row else ""):
+            raise StoryRevisionError("commit_tag_changed", "标记已变化，请重新读取版本记录。", status=409)
+    return clean
+
+
+def create_commit_tag(store: Any, *, commit_id: str, name: str, expected_commit_id: str | None = None) -> dict[str, Any]:
     commit = store.get_commit(commit_id)
     if commit is None:
         raise StoryStateError("commit not found")
     now = _now()
-    with store._connect() as connection:
+    with store.transaction(immediate=True) as connection:
+        clean_name = _checked_tag_name(store, connection, name, expected_commit_id)
         connection.execute(
             """
             INSERT INTO story_commit_tags (project_id, name, commit_id, created_at)
@@ -793,9 +810,9 @@ def create_commit_tag(store: Any, *, commit_id: str, name: str) -> dict[str, Any
     return {"name": clean_name, "commit_id": str(commit_id), "created_at": now}
 
 
-def delete_commit_tag(store: Any, *, name: str) -> dict[str, Any]:
-    clean_name = store._required_text(name, "name")[:60]
-    with store._connect() as connection:
+def delete_commit_tag(store: Any, *, name: str, expected_commit_id: str | None = None) -> dict[str, Any]:
+    with store.transaction(immediate=True) as connection:
+        clean_name = _checked_tag_name(store, connection, name, expected_commit_id)
         cursor = connection.execute(
             "DELETE FROM story_commit_tags WHERE project_id = ? AND name = ?",
             (store.project_id, clean_name),

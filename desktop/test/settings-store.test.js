@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const {
@@ -60,15 +61,16 @@ test('broken JSON is corrupt, not an empty configuration', () => {
 });
 
 test('load reports missing settings without creating anything', () => {
-  const directory = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'yanxu-settings-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'yanxu-settings-'));
   const store = new SettingsStore({ filePath: settingsPath(directory) });
 
   assert.deepEqual(store.load(), { kind: 'missing' });
   assert.deepEqual(fs.readdirSync(directory), []);
 });
 
-test('save then load round-trips and keeps the file private', () => {
-  const directory = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'yanxu-settings-'));
+test('save then load round-trips and requests private file permissions', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'yanxu-settings-'));
+  const write = t.mock.method(fs, 'writeFileSync');
   const store = new SettingsStore({ filePath: settingsPath(directory) });
 
   store.save({ workspaceRoot: path.join(directory, 'vault'), preferences: {} });
@@ -76,12 +78,14 @@ test('save then load round-trips and keeps the file private', () => {
 
   assert.equal(loaded.kind, 'ok');
   assert.equal(loaded.settings.workspaceRoot, path.join(directory, 'vault'));
-  const mode = fs.statSync(settingsPath(directory)).mode & 0o777;
-  assert.equal(mode, 0o600);
+  assert.equal(write.mock.calls[0].arguments[2].mode, 0o600);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(settingsPath(directory)).mode & 0o777, 0o600);
+  }
 });
 
 test('a corrupt file is quarantined, never overwritten in place', () => {
-  const directory = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'yanxu-settings-'));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'yanxu-settings-'));
   const file = settingsPath(directory);
   fs.writeFileSync(file, '{"version": 1, "workspaceRoot": "relative/path"}', 'utf8');
   const store = new SettingsStore({ filePath: file, now: () => Date.UTC(2026, 9, 24) });

@@ -184,7 +184,10 @@ test.describe('Agent right workspace control', () => {
         await split.press('Home');
         await expect(split).toHaveAttribute('aria-valuenow', '520');
       }
-      await expect(guide.getByRole('button')).toHaveCount(10);
+      // Pending proposals and drafts are additional, project-specific actions.
+      await expect(guide.getByRole('list', { name: '写作者入口' }).getByRole('button')).toHaveCount(2);
+      const directory = guide.getByRole('navigation', { name: '在右侧打开' });
+      await expect(directory.getByRole('button')).toHaveCount(8);
       const metrics = await guide.evaluate(el => ({
         overflow: el.scrollHeight - el.clientHeight,
         clipped: [...el.querySelectorAll('button, button span')].filter(
@@ -195,7 +198,6 @@ test.describe('Agent right workspace control', () => {
       expect.soft(metrics.overflow).toBeLessThanOrEqual(1);
       expect.soft(metrics.clipped).toEqual([]);
       expect.soft(metrics.target).toBeGreaterThanOrEqual(44);
-      const directory = guide.getByRole('navigation', { name: '在右侧打开' });
       const hints = await directory.getByRole('button').evaluateAll(buttons => buttons.map(button => {
         const description = document.getElementById(button.getAttribute('aria-describedby') ?? '');
         return description ? parseFloat(getComputedStyle(description).fontSize) : 0;
@@ -315,7 +317,7 @@ test.describe('Agent right workspace control', () => {
   test('replaces an open More-menu inspector instead of stacking two right columns', async ({ page }) => {
     const conversation = page.getByRole('region', { name: '当前任务对话' });
     const dock = page.getByRole('region', { name: '文稿工作区' });
-    await conversation.getByRole('button', { name: '更多' }).click();
+    await conversation.getByRole('button', { name: '更多', exact: true }).click();
     await page.getByRole('menuitem', { name: '项目故事记忆' }).click();
     const inspector = page.getByTestId('agent-inspector-rail');
     await expect(inspector).toBeVisible();
@@ -332,7 +334,7 @@ test.describe('Agent right workspace control', () => {
 
     await conversation.getByRole('button', { name: '打开文稿' }).click();
     await expect(dock).toBeVisible();
-    await conversation.getByRole('button', { name: '更多' }).click();
+    await conversation.getByRole('button', { name: '更多', exact: true }).click();
     await page.getByRole('menuitem', { name: '项目故事记忆' }).click();
     await expect(inspector).toBeVisible();
     await expect(dock).toBeHidden();

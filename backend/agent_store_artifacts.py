@@ -603,6 +603,14 @@ class AgentArtifactStoreMixin:
                 return None
         return grant
 
+    def tool_output_from_turn(self, session_id: str, turn_id: str, artifact_id: str) -> bool:
+        """Narrow artifact reads in a scoped book turn. The regular owner grant is still required."""
+        with self._connect() as connection:
+            return connection.execute(
+                "SELECT 1 FROM agent_v2_tool_outputs WHERE project_id=? AND session_id=? AND turn_id=? AND artifact_id=?",
+                (self.project_id, session_id, turn_id, artifact_id),
+            ).fetchone() is not None
+
     def get_tool_output(
         self, session_id: str, artifact_id: str, *, child_run_id: str = "", scope_fingerprint: str = ""
     ) -> bytes | None:

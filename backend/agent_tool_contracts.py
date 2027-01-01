@@ -170,6 +170,109 @@ class ToolDefinition:
         return self.category in {"mcp.external", "plugin"} and bool(self.binding_metadata)
 
 
+# Keep the declared access & schema stable for old checkpoint fingerprints. A
+# session control or an outbound lookup still needs a live dispatch boundary.
+_READ_EFFECTS = {
+    "define_subagent": ("session_control",),
+    "send_subagent_message": ("session_control", "child_run"),
+    "continue_child_run": ("child_run",),
+    "manage_subagents": ("session_control",),
+    "delegate_readonly_analysis": ("child_run",),
+    "web_search": ("outbound_read",),
+    "web_fetch": ("outbound_read",),
+    "skill_store_search": ("outbound_read",),
+    "skill_store_inspect": ("outbound_read", "private_upload"),
+}
+
+
+def effective_tool_effects(
+    definition: ToolDefinition, raw_args: Mapping[str, Any] | None = None,
+) -> tuple[str, ...]:
+    if definition.access == "read":
+        if definition.name == "manage_subagents" and (raw_args or {}).get("action") == "list":
+            return ()
+        return _READ_EFFECTS.get(definition.name, definition.side_effects)
+    if definition.name == "reject_story_proposals":
+        return ("proposal_rejection",)
+    return definition.side_effects
+
+
+# These adapters already have domain-owned evidence. Only the host may add a
+# new exemption. Never treat arbitrary successful payloads as durable writes.
+DOMAIN_RECEIPT_KEYS = {
+    "stage_material_change": "proposal_id",
+    "stage_story_changeset": "proposal_id",
+    "stage_chapter_draft_segment": "draft_id + segment_index",
+    "finalize_chapter_draft": "draft_id + content_sha256",
+    "stage_plot_graph": "graph_id + revision",
+    "delegate_staged_task": "parent_run + model_action_id + tool_call_id",
+    "run_chapter_settlement": "settlement.id",
+    "run_chapter_seam_review": "seam_review.audit_id",
+    "run_blind_reader_review": "blind_reader.audit_id",
+    "propose_canon_from_settlement": "settlement_id + proposal.proposal_id",
+}
+
+# These append-only reports have no domain replay key. On new turns the
+# existing operation journal guards the paid dispatch as well as the result.
+JOURNALED_REPORTS = frozenset({
+    "run_chapter_settlement", "run_chapter_seam_review", "run_blind_reader_review",
+})
+
+
+def has_domain_receipt(
+    name: str, args: Mapping[str, Any], result: Mapping[str, Any],
+) -> bool:
+    """Validate typed adapter receipts before they are truncated for the model."""
+    if name not in DOMAIN_RECEIPT_KEYS:
+        return False
+    if args.get("chapter_id") and result.get("chapter_id") != args["chapter_id"]:
+        return False
+    if name in {"stage_material_change", "stage_story_changeset"}:
+        proposal = result.get("proposal")
+        return bool(result.get("proposal_id") or (
+            isinstance(proposal, Mapping) and (proposal.get("id") or proposal.get("proposal_id"))
+        ))
+    if name in {"stage_chapter_draft_segment", "finalize_chapter_draft"}:
+        if not result.get("draft_id") or result["draft_id"] != args.get("draft_id"):
+            return False
+        if name == "stage_chapter_draft_segment":
+            return result.get("segment_index") == args.get("segment_index")
+        return bool(
+            result.get("status") == "ready" and result.get("content_sha256")
+            and result.get("segment_count") == args.get("expected_segment_count")
+        )
+    if name == "stage_plot_graph":
+        return bool(result.get("graph_id") and result.get("revision") and (
+            not args.get("graph_id") or args["graph_id"] == result["graph_id"]
+        ))
+    if name == "propose_canon_from_settlement":
+        proposal = result.get("proposal")
+        return bool(
+            result.get("settlement_id") and isinstance(proposal, Mapping) and proposal.get("proposal_id")
+            and (not args.get("settlement_id") or args["settlement_id"] == result["settlement_id"])
+        )
+    if name == "delegate_staged_task":
+        return bool(child_receipt_id(result))
+    parent, _, field_name = DOMAIN_RECEIPT_KEYS[name].partition(".")
+    row = result.get(parent)
+    return bool(isinstance(row, Mapping) and row.get(field_name))
+
+
+def child_receipt_id(result: Mapping[str, Any], *, parent_turn_id: str = "") -> str:
+    """A terminal child replay can carry its identity in the source alone."""
+    source = result.get("source", {})
+    if not isinstance(source, Mapping):
+        return ""
+    if "child_run_id" not in result and not source.get("parent_turn_id"):
+        return ""
+    if parent_turn_id and source.get("parent_turn_id", parent_turn_id) != parent_turn_id:
+        return ""
+    child = result.get("child_run_id", source.get("child_run_id"))
+    if not isinstance(child, str) or not child.strip() or source.get("child_run_id", child) != child:
+        return ""
+    return child
+
+
 def validate_tool_arguments(definition: ToolDefinition, raw_args: Mapping[str, Any]) -> Any:
     """The single validation entry point (preview, core validator, gateway).
 

@@ -123,6 +123,14 @@ function renderWorkspace(onOpenEntity = vi.fn()) {
 }
 
 describe('StoryGraphWorkspace', () => {
+  it('读取中不把未知的图谱误报成零个节点', () => {
+    vi.mocked(fetchStoryGraph).mockImplementationOnce(() => new Promise(() => {}));
+    renderWorkspace();
+    expect(screen.getByText('正在读取图谱…')).toBeTruthy();
+    expect(screen.queryByText(/0 个节点/)).toBeNull();
+    expect(screen.queryByText('从故事资料连接起图谱')).toBeNull();
+  });
+
   it('切换项目时立即清空旧图谱，不用旧项目焦点查询新项目', async () => {
     const props = { projectId: 'alpha', projectName: '旧项目', onOpenEntity: vi.fn() };
     const { rerender } = render(<StoryGraphWorkspace {...props} />);
@@ -233,7 +241,13 @@ describe('StoryGraphWorkspace', () => {
     vi.mocked(fetchStoryGraph).mockResolvedValue({ kind: 'ok', graph: projection({ nodes: [], edges: [] }) });
     const onOpenMaterials = vi.fn();
     render(<StoryGraphWorkspace projectId="alpha" projectName="空故事" onOpenEntity={vi.fn()} onOpenMaterials={onOpenMaterials} />);
-    fireEvent.click(await screen.findByRole('button', { name: '前往故事资料' }));
+    const open = await screen.findByRole('button', { name: '前往故事资料' });
+    expect(screen.queryByRole('searchbox', { name: '搜索节点' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '连接资料' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '筛选' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '重置布局' })).toBeNull();
+    expect(screen.getByRole('radiogroup', { name: '图谱范围' })).toBeTruthy();
+    fireEvent.click(open);
     expect(onOpenMaterials).toHaveBeenCalledOnce();
     expect(createRelationship).not.toHaveBeenCalled();
   });

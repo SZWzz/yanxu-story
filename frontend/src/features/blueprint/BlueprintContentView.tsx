@@ -84,7 +84,8 @@ export function BlueprintContentView({
         </Field>
       ) : null,
       content.character_voice_cards?.length ? (
-        <Field key="character_voice_cards" label="角色声音卡">
+        <Field key="character_voice_cards" label="角色声音卡（旧版快照）">
+          <p className="text-meta text-ink-3">当前写作使用人物资料中的说话方式。恢复蓝图不会修改人物资料。</p>
           <ul className="grid gap-2">
             {content.character_voice_cards.map((card, index) => (
               <li

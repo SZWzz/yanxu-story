@@ -41,6 +41,7 @@ import { useOpenPathRequest } from './useOpenRequest';
 import { useTreeStore } from '../state/tree';
 import { ChapterStatus } from '../features/chapters/ChapterStatus';
 import { ChapterStatusAction } from '../features/chapters/ChapterStatusAction';
+import { NewManuscriptChapter } from '../features/chapters/NewManuscriptChapter';
 import { ChapterPrewriteChecklistDrawer } from '../features/writing/ChapterPrewriteChecklistDrawer';
 import { ChapterContractSummarySection } from '../features/chapters/ChapterSummaryCard';
 import type { DockSection, DockView } from './DockedSectionPanel';
@@ -288,8 +289,14 @@ export function DocumentDock({
    * 通过 `useChapterByPath` 订阅 `chapterReadVersions`，自动保存后刷新 `savedRevisionId`。
    */
   const [chapterStatusEpoch, setChapterStatusEpoch] = useState(0);
+  const [chapterCreatorProject, setChapterCreatorProject] = useState<string | null>(null);
+  const newChapter = () => {
+    if (narrowRef.current) setTreeCollapsed(true);
+    setChapterCreatorProject(projectId);
+  };
   const chapterMenu = useRef<HTMLDetailsElement>(null);
-  const [shareOpen, setShareOpen] = useState(false);
+  const [shareDocument, setShareDocument] = useState<string | null>(null);
+  useEffect(() => setShareDocument(null), [projectId, activeDocumentId]);
   const toggleFocus = useCallback(() => {
     if (chapterMenu.current) chapterMenu.current.open = false;
     onToggleFocus?.();
@@ -461,6 +468,7 @@ export function DocumentDock({
   // project's pending state on screen (nor keep it in memory).
   useEffect(() => {
     useStorySyncNoticeStore.getState().retainProject(projectId);
+    setChapterCreatorProject(null);
   }, [projectId]);
 
   // Opening a document also looks for a recovery record written by this browser.
@@ -729,6 +737,7 @@ export function DocumentDock({
     ? chapterForActive?.title || active.path.split('/').pop()?.replace(/\.md$/i, '') || active.path
     : '';
   const saveNeedsAttention = saveState?.phase === 'unknown' || saveState?.phase === 'blocked' || saveState?.phase === 'retrying';
+  const pendingSave = Boolean(active?.dirty || saveNeedsAttention || saveState?.phase === 'saving');
   const canManualSave = Boolean(active && !active.truncated && (active.dirty || saveNeedsAttention));
 
   /**
@@ -858,6 +867,16 @@ export function DocumentDock({
     >
       {!focused ? dockTabs : null}
       {closeDialog}
+      {chapterCreatorProject === projectId && (
+        <NewManuscriptChapter key={projectId} projectId={projectId}
+          onClose={() => setChapterCreatorProject(null)}
+          onCreated={path => {
+            setChapterCreatorProject(null);
+            setChapterStatusEpoch(value => value + 1);
+            setViewMode('edit');
+            useDocumentsStore.getState().requestOpenPath(path, { line: 1 }, projectId);
+          }} />
+      )}
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-2 @xs:p-3 @lg:p-4 motion-safe:animate-[fade-in_120ms_ease-out]">
       <header className="flex min-h-9 shrink-0 flex-wrap items-center gap-1 @xs:gap-2 border-b border-line-soft pb-2">
 
@@ -882,6 +901,7 @@ export function DocumentDock({
         ) : null}
         {focused ? <span className="shrink-0 text-meta text-ink-3">专注</span> : null}
         {onReturnWriting ? <HeroButton variant="ghost" size="sm" onPress={onReturnWriting} aria-label="返回写作文稿" className="min-h-11! text-ui! sm:min-h-8!">返回写作</HeroButton> : null}
+        {active || focused ? (
         <div role="group" aria-label="文稿操作" className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1 @xs:gap-2">
           {focused ? (
             <>
@@ -1009,7 +1029,9 @@ export function DocumentDock({
           {active ? (
             <>
               <p className="border-t border-line-soft px-2 pt-2 text-meta text-ink-3">导出与分享</p>
+              {pendingSave && <p className="px-2 text-meta text-ink-2">保存完成后可打印与导出。</p>}
               <HeroButton
+                isDisabled={pendingSave}
                 variant="ghost"
                 size="sm"
                 className="flex! min-h-11! w-full! justify-start! px-2! text-ui!"
@@ -1019,7 +1041,7 @@ export function DocumentDock({
                   window.open(`/api/export/${encoded}?project_id=${encodeURIComponent(projectId)}&download=false`, '_blank', 'noopener,noreferrer');
                 }}
               >
-                打印 / 导出离线 HTML
+                打印与导出
               </HeroButton>
               <HeroButton
                 variant="ghost"
@@ -1027,7 +1049,7 @@ export function DocumentDock({
                 className="flex! min-h-11! w-full! justify-start! px-2! text-ui!"
                 onPress={() => {
                   if (chapterMenu.current) chapterMenu.current.open = false;
-                  setShareOpen(true);
+                  setShareDocument(active.documentId);
                 }}
               >
                 分享此文稿…
@@ -1097,14 +1119,23 @@ export function DocumentDock({
           </details>
           </div>
         </div>
+        ) : onQuickOpen ? (
+          <HeroButton size="sm" variant="ghost" className="ml-auto min-h-11! text-ui! text-ink-2! sm:min-h-8!" onPress={onQuickOpen}>
+            搜索与跳转
+          </HeroButton>
+        ) : null}
       </header>
 
-      {shareOpen && active ? (
+      {active && shareDocument === active.documentId ? (
         <NoteShareDialog
           projectId={projectId}
           notePath={active.path}
           title={activeTitle}
-          onClose={() => setShareOpen(false)}
+          pendingSave={pendingSave}
+          onClose={() => {
+            setShareDocument(null);
+            chapterMenu.current?.querySelector('summary')?.focus();
+          }}
         />
       ) : null}
 
@@ -1182,7 +1213,7 @@ export function DocumentDock({
             }
             style={narrow ? undefined : { width: treeWidthPx }}
           >
-            <DocumentTree projectId={projectId} onOpenDocument={openFromTree} />
+            <DocumentTree projectId={projectId} onOpenDocument={openFromTree} onNewChapter={newChapter} />
           </div>
         )}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-card bg-surface shadow-card" data-testid="manuscript-paper">
@@ -1489,11 +1520,14 @@ export function DocumentDock({
               label="文稿起步提示"
               title="从一份文稿开始"
               icon={<Page className="size-8" />}
-              description={treeCollapsed
-                ? '打开目录选择文稿，或用「＋」新建。'
-                : '从左侧目录打开，或用「＋」新建。'}
-              action={treeCollapsed ? { label: '浏览文稿目录', onClick: () => setTreeCollapsed(false) } : undefined}
-            />
+              description="新建章节开始写作，或从目录打开已有文稿。"
+              action={{ label: '新建章节', onClick: newChapter }}
+            >
+              {treeCollapsed && (
+                <HeroButton size="sm" variant="ghost" className="mx-auto min-h-11 text-ink-2"
+                  onPress={() => setTreeCollapsed(false)}>浏览文稿目录</HeroButton>
+              )}
+            </WorkspaceEmptyState>
           )}
         </div>
       </div>

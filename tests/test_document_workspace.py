@@ -16,6 +16,7 @@ from threading import Barrier
 
 import pytest
 
+from path_links import directory_link, linked_file
 from backend.document_service import DocumentService
 from backend.story_state import StoryStateStore, StoryStateError
 
@@ -319,9 +320,10 @@ def test_paths_outside_the_project_root_are_rejected(tmp_path, bad_path):
 
 def test_symlinked_files_are_not_registered(tmp_path):
     service, root = make_service(tmp_path, "alpha")
-    outside = tmp_path / "elsewhere.md"
+    outside = tmp_path / "outside" / "elsewhere.md"
+    outside.parent.mkdir()
     outside.write_text("# outside\n", encoding="utf-8")
-    (root / "link.md").symlink_to(outside)
+    linked_file(root / "link.md", outside)
 
     summary = service.register_existing()
 
@@ -527,6 +529,37 @@ def test_save_requires_a_precondition_and_writes_only_on_match(tmp_path):
     )
     assert result["status"] == "applied"
     assert (root / "a.md").read_text(encoding="utf-8") == "# A 改写\n"
+
+
+def test_windows_newlines_in_a_save_round_trip_with_the_visible_fingerprint(tmp_path):
+    service, root = _service_for(tmp_path)
+    write(root, "a.md", "# 初稿\r\n")
+    service.register_existing()
+    document = service.list_documents()[0]["document_id"]
+    base = service.current_fingerprint(document)
+    content = "# 新稿\r\n一封信。\r一条船。\r\n"
+    expected = "# 新稿\n一封信。\n一条船。\n"
+    for _ in range(2):
+        result = service.save(document, content, expected_fingerprint=base, operation_id="paste-crlf")
+        assert result["status"] == "applied"
+        assert result["content_fingerprint"] == hashlib.sha256(expected.encode("utf-8")).hexdigest()
+        assert service.read_text(document) == expected
+        assert service.current_fingerprint(document) == result["content_fingerprint"]
+
+
+def test_manuscript_import_with_crlf_keeps_revision_and_document_in_sync(tmp_path):
+    from backend.story_documents import ChapterDocumentAdapter
+
+    service, root = _service_for(tmp_path)
+    adapter = ChapterDocumentAdapter(root, service.store)
+    chapter = adapter.create(note_path="章节/信.md", title="信", content="序章\r\n渡口。\r\n")
+    text = "序章\n渡口。\n"
+    assert chapter["content"] == text
+    assert chapter["content_hash"] == hashlib.sha256(text.encode("utf-8")).hexdigest()
+    revision = service.store.get_chapter_revision(chapter["id"], chapter["current_revision_id"])
+    assert revision["content_length"] == len(text)
+    assert revision["content"] == text
+    assert revision["content_hash"] == chapter["content_hash"]
 
 
 def test_two_writers_carrying_the_same_base_are_not_both_applied(tmp_path):
@@ -2745,10 +2778,12 @@ def test_version_probe_of_a_trashed_document_says_trashed(tmp_path):
 
 def test_version_probe_refuses_a_symlink_escape(tmp_path):
     service, root = make_service(tmp_path, "alpha")
-    outside = tmp_path / "outside.md"
+    outside = tmp_path / "outside" / "outside.md"
+    outside.parent.mkdir()
     outside.write_text("# 项目外\n", encoding="utf-8")
-    document_id = service.register_document("link.md")["document_id"]
-    (root / "link.md").symlink_to(outside)
+    # Only replace the parent after registration, as an external filesystem change.
+    document_id = service.register_document("linked/outside.md")["document_id"]
+    directory_link(root / "linked", outside.parent)
 
     probe = service.version_probe(document_id)
 

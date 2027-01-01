@@ -2,8 +2,8 @@
  * Typed client for the story history face (T18「历史的工作面」，§10.1 链路的最后一步).
  *
  * A Story Commit is a snapshot of the **structured** canon — entities, relationships,
- * chapters and their revisions, facts, threads, proposals, narrative rows — not of the
- * Markdown files. `restoreCommit` therefore moves the structured state back and writes a
+ * chapter metadata, facts, threads, adopted blueprints and narrative rows.
+ * `restoreCommit` moves the structured state back and writes a
  * checkpoint of its own first; it does not rewrite any `.md` on disk. The UI has to say
  * that out loud, because "恢复上一版" otherwise reads like it undoes the text too.
  *
@@ -59,8 +59,9 @@ export interface CommitDiff {
 
 export type CommitsResult = { kind: 'ok'; commits: CommitRow[] } | Unauthorized | Failure;
 export type DiffResult = { kind: 'ok'; diff: CommitDiff } | Refused | NotFound | Unauthorized | Failure;
-export type RestoreResult = { kind: 'ok'; commit: CommitRow; checkpoint: CommitRow | null } | Refused | NotFound | Unauthorized | Failure;
-export type CreateResult = { kind: 'ok'; row: CommitRow } | Refused | NotFound | Unauthorized | Failure;
+type Unconfirmed = { kind: 'unknown'; detail: string };
+export type RestoreResult = { kind: 'ok'; commit: CommitRow; checkpoint: CommitRow; skippedChapters: string[] } | Refused | NotFound | Unauthorized | Failure | Unconfirmed;
+export type CreateResult = { kind: 'ok'; row: CommitRow } | Refused | NotFound | Unauthorized | Failure | Unconfirmed;
 
 const BASE = '/api/story/commits';
 
@@ -73,6 +74,21 @@ export const DIFF_COLLECTIONS = [
   'entities',
   'relationships',
   'blueprint_heads',
+  'entity_profiles',
+  'material_preferences',
+  'material_tags',
+  'material_types',
+  'material_bindings',
+  'material_fields',
+  'material_options',
+  'material_field_bindings',
+  'material_values',
+  'material_templates',
+  'story_entity_resources',
+  'story_resource_deltas',
+  'time_settings',
+  'state_changes',
+  'settlements',
   'chapters',
   'facts',
   'threads',
@@ -109,7 +125,7 @@ const withProject = (projectId: string, extra = '') =>
 
 function rowOf(value: unknown): CommitRow | null {
   const body = value as Record<string, unknown> | null;
-  if (!body || typeof body.id !== 'string' || typeof body.project_id !== 'string') return null;
+  if (!body || typeof body.id !== 'string' || !body.id.trim() || typeof body.project_id !== 'string') return null;
   return {
     id: body.id,
     project_id: body.project_id,
@@ -147,8 +163,23 @@ export async function fetchCommits(projectId: string, limit = 50): Promise<Commi
   if (!sent.response.ok) return { kind: 'failed', detail: refusalMessage(sent.payload, sent.response.status) };
   if (!Array.isArray(body?.commits)) return { kind: 'failed', detail: 'malformed commit list' };
   const rows = body.commits.map(rowOf);
-  if (rows.some((row) => row === null)) return { kind: 'failed', detail: 'malformed commit row' };
+  if (rows.some((row) => row?.project_id !== projectId)) return { kind: 'failed', detail: 'malformed commit row' };
   return { kind: 'ok', commits: rows as CommitRow[] };
+}
+
+function isDiffRecord(value: unknown, projectId: string): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    && (!('project_id' in value) || value.project_id === projectId);
+}
+
+function isDiffItem(value: unknown, projectId: string): value is DiffItem {
+  return isDiffRecord(value, projectId) && typeof value.id === 'string' && !!value.id.trim();
+}
+
+function isChangedItem(value: unknown, projectId: string): value is DiffItem {
+  if (!isDiffItem(value, projectId)) return false;
+  return [value.before, value.after].every(row =>
+    isDiffRecord(row, projectId) && (row.id === undefined || row.id === value.id));
 }
 
 export async function fetchCommitDiff(
@@ -166,7 +197,10 @@ export async function fetchCommitDiff(
   if ('kind' in sent) return sent;
   if (!sent.response.ok) return refusal(sent.payload, sent.response.status);
   const body = sent.payload as Record<string, unknown> | null;
-  if (!body || typeof body.base_commit_id !== 'string') return { kind: 'failed', detail: 'malformed diff' };
+  if (!body || body.project_id !== projectId || body.base_commit_id !== commitId
+    || body.target_commit_id !== (targetCommitId ?? null) || typeof body.project_changed !== 'boolean') {
+    return { kind: 'failed', detail: '返回的版本差异与所选作品或版本不一致。' };
+  }
   const collections: CommitCollection[] = [];
   for (const name of DIFF_COLLECTIONS) {
     const entry = body[name] as Record<string, unknown> | undefined;
@@ -174,36 +208,20 @@ export async function fetchCommitDiff(
       // A collection the server stopped answering with is a shape change, not an empty diff.
       return { kind: 'failed', detail: `diff 里认不出 ${name} 这一组` };
     }
-    const ids = (list: unknown[]) =>
-      list.map((item) => String((item as Record<string, unknown>)?.id ?? '')).filter(Boolean);
-    const record = (value: unknown): Record<string, unknown> =>
-      value && typeof value === 'object' && !Array.isArray(value)
-        ? value as Record<string, unknown>
-        : {};
-    const itemsOf = (list: unknown[]): DiffItem[] =>
-      list.map((item) => {
-        const row = record(item);
-        return { id: String(row.id ?? ''), ...row } as DiffItem;
-      }).filter((item) => item.id);
-    const changedItems: DiffItem[] = entry.changed.map((item) => {
-      const row = record(item);
-      return {
-        id: String(row.id ?? ''),
-        before: record(row.before),
-        after: record(row.after),
-      };
-    }).filter((item) => item.id);
+    const { added, removed, changed } = entry;
+    if (!added.every(item => isDiffItem(item, projectId)) || !removed.every(item => isDiffItem(item, projectId))
+      || !changed.every(item => isChangedItem(item, projectId))) {
+      return { kind: 'failed', detail: '版本差异中的资料无法核对。' };
+    }
+    const ids = [...added, ...removed, ...changed].map(item => item.id);
+    if (new Set(ids).size !== ids.length) return { kind: 'failed', detail: '同一条资料出现了多次，请重新比较。' };
     collections.push({
       name,
-      added: entry.added.length,
-      removed: entry.removed.length,
-      changed: entry.changed.length,
-      sample: [...ids(entry.added), ...ids(entry.removed), ...ids(entry.changed)].slice(0, 3),
-      items: {
-        added: itemsOf(entry.added),
-        removed: itemsOf(entry.removed),
-        changed: changedItems,
-      },
+      added: added.length,
+      removed: removed.length,
+      changed: changed.length,
+      sample: ids.slice(0, 3),
+      items: { added, removed, changed },
     });
   }
   return {
@@ -223,12 +241,22 @@ export async function fetchCommitDiff(
  * the server's — the panel does not guess an id.
  */
 export async function createCommit(projectId: string, message: string): Promise<CreateResult> {
-  const sent = await send('POST', withProject(projectId), { message });
+  const sent = await writeVersion(withProject(projectId), { message });
   if ('kind' in sent) return sent;
-  if (!sent.response.ok) return refusal(sent.payload, sent.response.status);
   const row = rowOf(sent.payload);
-  if (!row) return { kind: 'failed', detail: 'malformed commit row' };
+  if (row?.project_id !== projectId || row.message !== message.trim()) {
+    return { kind: 'unknown', detail: '未收到匹配的设定版本。' };
+  }
   return { kind: 'ok', row };
+}
+
+async function writeVersion(url: string, body: Record<string, string> | null) {
+  const sent = body === null ? await send('DELETE', url) : await send('POST', url, body);
+  if ('kind' in sent) return sent.kind === 'failed' ? { kind: 'unknown' as const, detail: sent.detail } : sent;
+  if (sent.response.ok) return sent;
+  const status = sent.response.status;
+  if (status >= 500 || status === 408) return { kind: 'unknown' as const, detail: refusalMessage(sent.payload, status) };
+  return refusal(sent.payload, status);
 }
 
 function refusalMessage(payload: unknown, status: number): string {
@@ -244,19 +272,21 @@ function refusalMessage(payload: unknown, status: number): string {
  * `{restored_from, checkpoint, commit}` — it does not touch any Markdown file.
  */
 export async function restoreCommit(projectId: string, commitId: string): Promise<RestoreResult> {
-  const sent = await send(
-    'POST',
+  const sent = await writeVersion(
     `${BASE}/${encodeURIComponent(commitId)}/restore?project_id=${encodeURIComponent(projectId)}`,
     {},
   );
   if ('kind' in sent) return sent;
-  if (!sent.response.ok) return refusal(sent.payload, sent.response.status);
   const body = sent.payload as Record<string, unknown> | null;
   const commit = rowOf(body?.commit);
-  if (!commit || body?.restored_from !== commitId) {
-    return { kind: 'failed', detail: '恢复的答复对不上要恢复的那一条，按没成功处理' };
+  const checkpoint = rowOf(body?.checkpoint);
+  const skipped = body?.skipped_chapters ?? [];
+  if (commit?.project_id !== projectId || checkpoint?.project_id !== projectId || body?.restored_from !== commitId
+    || new Set([commit.id, checkpoint.id, commitId]).size !== 3
+    || !Array.isArray(skipped) || !skipped.every(value => typeof value === 'string' && value.trim())) {
+    return { kind: 'unknown', detail: '未收到匹配的恢复记录。' };
   }
-  return { kind: 'ok', commit, checkpoint: rowOf(body?.checkpoint) };
+  return { kind: 'ok', commit, checkpoint, skippedChapters: skipped };
 }
 
 export interface CommitPage {
@@ -281,20 +311,20 @@ export async function fetchCommitPage(
   const body = sent.payload as Record<string, unknown> | null;
   if (!Array.isArray(body?.commits)) return { kind: 'failed', detail: 'malformed commit list' };
   const rows = body.commits.map(rowOf);
-  if (rows.some((row) => row === null)) return { kind: 'failed', detail: 'malformed commit row' };
-  const tags = Array.isArray(body?.tags)
-    ? (body.tags as unknown[])
-        .map((item) => {
-          const row = item as Record<string, unknown> | null;
-          if (!row || typeof row.name !== 'string' || typeof row.commit_id !== 'string') return null;
-          return {
-            name: row.name,
-            commit_id: row.commit_id,
-            created_at: typeof row.created_at === 'string' ? row.created_at : '',
-          };
-        })
-        .filter((item): item is { name: string; commit_id: string; created_at: string } => item !== null)
-    : [];
+  if (rows.some((row) => row?.project_id !== projectId)) return { kind: 'failed', detail: 'malformed commit row' };
+  const tags: CommitPage['tags'] = [];
+  const names = new Set<string>();
+  const rawTags = body.tags === undefined ? [] : body.tags;
+  if (!Array.isArray(rawTags)) return { kind: 'failed', detail: '无法核对版本标记。' };
+  for (const tag of rawTags) {
+    if (!tag || typeof tag.name !== 'string' || !tag.name.trim() || names.has(tag.name)
+      || typeof tag.commit_id !== 'string' || !tag.commit_id.trim()
+      || (tag.project_id !== undefined && tag.project_id !== projectId)) {
+      return { kind: 'failed', detail: '无法核对版本标记。' };
+    }
+    names.add(tag.name);
+    tags.push({ name: tag.name, commit_id: tag.commit_id, created_at: typeof tag.created_at === 'string' ? tag.created_at : '' });
+  }
   return {
     kind: 'ok',
     page: {
@@ -308,6 +338,7 @@ export async function fetchCommitPage(
 
 export type TagResult =
   | { kind: 'ok'; tag: { name: string; commit_id: string } }
+  | Unconfirmed
   | Refused
   | NotFound
   | Unauthorized
@@ -317,27 +348,29 @@ export async function createCommitTag(
   projectId: string,
   commitId: string,
   name: string,
+  expectedCommitId = '',
 ): Promise<TagResult> {
-  const sent = await send(
-    'POST',
+  const sent = await writeVersion(
     `${BASE}/${encodeURIComponent(commitId)}/tags?project_id=${encodeURIComponent(projectId)}`,
-    { name },
+    { name, expected_commit_id: expectedCommitId },
   );
   if ('kind' in sent) return sent;
-  if (!sent.response.ok) return refusal(sent.payload, sent.response.status);
   const tag = (sent.payload as { tag?: unknown } | null)?.tag as Record<string, unknown> | undefined;
-  if (!tag || typeof tag.name !== 'string' || typeof tag.commit_id !== 'string') {
-    return { kind: 'failed', detail: 'malformed tag' };
+  if (!tag || tag.name !== name || tag.commit_id !== commitId
+    || (tag.project_id !== undefined && tag.project_id !== projectId)) {
+    return { kind: 'unknown', detail: '未收到匹配的版本标记。' };
   }
   return { kind: 'ok', tag: { name: tag.name, commit_id: tag.commit_id } };
 }
 
-export async function deleteCommitTag(projectId: string, name: string): Promise<TagResult> {
-  const sent = await send(
-    'DELETE',
-    `/api/story/commit-tags/${encodeURIComponent(name)}?project_id=${encodeURIComponent(projectId)}`,
-  );
+export async function deleteCommitTag(projectId: string, name: string, commitId: string): Promise<TagResult> {
+  const query = new URLSearchParams({ project_id: projectId, name, expected_commit_id: commitId });
+  const sent = await writeVersion(`/api/story/commit-tags?${query}`, null);
   if ('kind' in sent) return sent;
-  if (!sent.response.ok) return refusal(sent.payload, sent.response.status);
+  const receipt = sent.payload as Record<string, unknown> | null;
+  if (receipt?.name !== name || receipt.deleted !== true
+    || (receipt.project_id !== undefined && receipt.project_id !== projectId)) {
+    return { kind: 'unknown', detail: '未收到匹配的标记删除记录。' };
+  }
   return { kind: 'ok', tag: { name, commit_id: '' } };
 }

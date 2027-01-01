@@ -24,7 +24,7 @@ from ..agent_core.types import StopReason, SystemMessage, TextContent, ToolResul
 from ..agent_harness import HarnessEvent, tool_protocol_notes_for
 from ..agent_plot_flow import DRAFT_PHASES, DRAFT_READ_TOOLS, plot_tool_rejection
 from ..agent_store import AgentConflict
-from ..agent_tool_contracts import AgentToolContext
+from ..agent_tool_contracts import AgentToolContext, ToolDefinition, effective_tool_effects
 from ..agent_tool_routing import (
     ALWAYS_ON_TOOL_NAMES,
     ROUTING_CAPABILITIES,
@@ -37,6 +37,7 @@ from ..agent_tool_routing import (
 )
 from ..agent_tools import AgentToolRegistry
 from ..agent_tool_schemas import ExternalDiscoveryArgs
+from .compact_tools import matches_compact_operation
 from .declaration_plan import DeclarationPlan
 from .extensions import tool_names_for
 from .tool_exposure import (
@@ -61,6 +62,41 @@ __all__ = [
 
 
 _COMPACT_DECLARATION_BUDGET = declaration_budget_tokens(8_192)
+
+_WORKFLOW_ENTRY = {"creative_workflow", "tool_search", "request_tool_capabilities"}
+_WORKFLOW_COMMON = _WORKFLOW_ENTRY | {"view_skill", "ask_user_question", "artifact.read"}
+_WORKFLOW_PRELOAD = {
+    "plan": {"read_chapter", "read_blueprint", "read_chapter_settlement", "search_story_context",
+             "stage_blueprint_proposal", "stage_plot_graph", "read_plot_graph", "validate_plot_graph",
+             "request_plot_confirmation"},
+    "edit": {"read_plot_graph", "read_plot_node", "get_plot_changes", "validate_plot_graph", "propose_plot_patch"},
+    "draft": {"read_chapter"},
+    "rewrite": {"read_chapter"},
+    "report": {"read_chapter", "read_blueprint", "search_story_context"},
+    "chapter_proposal": {"read_chapter", "read_blueprint", "stage_blueprint_proposal", "search_story_context"},
+    "book_proposal": {"read_blueprint", "stage_blueprint_proposal"},
+}
+
+
+def _compact_workflow(snapshot: Mapping[str, Any], names: Sequence[str] | set[str]) -> bool:
+    # A resumed checkpoint must render the same catalog as its initial batch.
+    version = snapshot.get("_workflow_context_version")
+    return type(version) is int and version == 1 and _WORKFLOW_ENTRY.issubset(names)
+
+
+def _phase_candidates(snapshot: Mapping[str, Any], definitions: list[ToolDefinition]) -> list[ToolDefinition]:
+    """Use the same phase boundary when first routing and when restoring discovery."""
+    phase = snapshot.get("_plot_phase")
+    if phase in DRAFT_PHASES:
+        return [d for d in definitions
+                if d.access == "read" and not d.bound_external and d.name in DRAFT_READ_TOOLS]
+    if phase == "edit":
+        return [d for d in definitions if not plot_tool_rejection(snapshot, d)]
+    if not phase and (snapshot.get("_creation_request") or {}).get("chapter_steps") == 1:
+        # The workflow can project a scoped route without offering raw graph readers.
+        return [d for d in definitions if d.category != "story.plot.read"]
+    return definitions
+
 
 _SHORT_PROPOSAL_CONFIRMATION = re.compile(
     r"(?:可以(?:的)?|好(?:的)?|行|没问题|同意)"
@@ -186,6 +222,8 @@ class ToolExposureState:
     capability_status_rows: list[dict[str, Any]] = field(default_factory=list)
     capability_status_message: SystemMessage | None = None
     contract_fp_cache: dict[tuple[Any, ...], str] = field(default_factory=dict)
+    # Only the start event carries op. Retain no other arguments or durable state.
+    _pending_ops: dict[tuple[str, str], str] = field(default_factory=dict, repr=False)
 
     _FIELDS = frozenset({
         "manifest",
@@ -505,15 +543,7 @@ class ToolExposureController:
         # Skill compatibility uses the deployment. Both initial and discovered
         # declarations must also respect the confirmed route's narrower read set.
         context = replace(context, deployable_tool_names=frozenset(d.name for d in candidate_definitions))
-        if context.context_snapshot.get("_plot_phase") in DRAFT_PHASES:
-            candidate_definitions = [
-                d for d in candidate_definitions
-                if d.access == "read" and not d.bound_external and d.name in DRAFT_READ_TOOLS
-            ]
-        elif context.context_snapshot.get("_plot_phase") == "edit":
-            candidate_definitions = [
-                d for d in candidate_definitions if not plot_tool_rejection(context.context_snapshot, d)
-            ]
+        candidate_definitions = _phase_candidates(context.context_snapshot, candidate_definitions)
         candidate_names = {definition.name for definition in candidate_definitions}
         context = replace(
             context,
@@ -688,7 +718,51 @@ class ToolExposureController:
                     context_reader_slot=decision.context_reader_slot,
                     include_previous_user_turn=retain_long_context,
                 )
+            # An opening checklist or a selected, unplanned chapter already
+            # has one bounded reader. Defer broad context and enumeration.
+            # Keep the deployable set intact for missing evidence and discovery,
+            # but don't preload competing readers from either rules or history.
+            request = snapshot.get("_creation_request") or {}
+            guide = snapshot.get("_creation_guidance") or {}
+            progress = (guide.get("chapter") or {}).get("progress") or {}
+            planning = (
+                request.get("chapter_steps") == 1 and write_policy == "no_write"
+                and guide.get("phase") == "chapter_planning" and progress.get("step") == "plan_chapter"
+                and set(decision.profile_ids) <= {"chapter_read", "blueprint"}
+            )
+            workflow_first = (
+                self.routing_mode == "routed" and write_policy != "candidate_only"
+                and not snapshot.get("_blueprint_request")
+                and (planning or bool(request.get("materials_revision")))
+                and {"creative_workflow", "request_tool_capabilities"} <= proposed_names
+            )
             selected_names = proposed_names if self.routing_mode == "routed" else candidate_names
+            if workflow_first:
+                selected_names = selected_names.intersection(ALWAYS_ON_TOOL_NAMES)
+            if self.routing_mode == "routed" and _compact_workflow(snapshot, selected_names):
+                # Keep discovery intact for deeper reads, and leave unbound
+                # planning free to locate or create a missing chapter.
+                phase = plot_phase or request.get("action")
+                chapter = snapshot.get("chapter_id")
+                book_proposal = bool(snapshot.get("_book_settings"))
+                if (
+                    (chapter or book_proposal) and not plot_phase and not snapshot.get("_creative_consultation")
+                    and (snapshot.get("_blueprint_request") or {}).get("scope_key")
+                    == ("book" if book_proposal else f"chapter:{chapter}")
+                    and {"stage_blueprint_proposal", "read_blueprint"} <= candidate_names
+                    and not {"no_write", "no_candidate", "no_blueprint_write"}.intersection(decision.author_constraints)
+                ):
+                    # The server bound a specific proposal even when the router
+                    # recommended only reading. Never include settlement or canon.
+                    phase = "book_proposal" if book_proposal else "chapter_proposal"
+                    proposed_names = proposed_names | {"stage_blueprint_proposal", "read_blueprint"}
+                    selected_names = proposed_names
+                    decision = replace(decision, tool_names=tuple(sorted(proposed_names)),
+                                       capability_ids=tuple(sorted(set(decision.capability_ids)
+                                                                   | {"story.blueprint", "story.blueprint.propose"})))
+                if workflow_first or ((chapter or book_proposal) and phase in _WORKFLOW_PRELOAD):
+                    selected_names = selected_names.intersection(_WORKFLOW_COMMON | _WORKFLOW_PRELOAD.get(phase, set()))
+                    workflow_first = True
             preferred_read_capabilities = (
                 self.required_read_capability_order(decision.profile_ids)
                 if self.routing_mode == "routed" and decision.phase == "read"
@@ -701,7 +775,7 @@ class ToolExposureController:
             )
             if self.routing_mode == "routed" and message_history and (decision.profile_ids or is_continuation):
                 previous_order = self._session_tool_cache.previous(context)
-            if (previous_order or inherited_readonly_groups) and not capacity_limited_groups:
+            if (previous_order or inherited_readonly_groups) and not capacity_limited_groups and not workflow_first:
                 retained, retained_ids = self._retained_reads(
                     previous_order, inherited_readonly_groups, selected_names,
                     candidate_definitions, decision.context_reader_slot,
@@ -763,6 +837,17 @@ class ToolExposureController:
                 semantic_dispatch_reason=semantic_dispatch_reason,
                 authorization_requirements=authorization_requirements,
             )
+            # A Full deployment may exceed one batch. Bound the diagnostic
+            # recommendation too, or the saved manifest cannot be read back.
+            if len(proposed_names) > DeclarationPlan.MAX_NAMES:
+                omitted = len(proposed_names) - DeclarationPlan.MAX_NAMES
+                proposed_names = set(sorted(
+                    proposed_names, key=lambda name: (name not in selected_names, name),
+                )[:DeclarationPlan.MAX_NAMES])
+                routing_trace["truncated"] = True
+                routing_trace["omitted_count"] = omitted
+            if routing_trace.get("trace_version") == 3:
+                routing_trace["final"]["tool_names"] = sorted(selected_names)
         # Preloading may select nothing, even when the host has tools. Both fresh
         # and restored declarations must stay within the current visibility boundary.
         if not selected_names <= candidate_names:
@@ -836,19 +921,6 @@ class ToolExposureController:
             self.persist_exposure_manifest(context, manifest)
             if semantic_cancelled:
                 raise asyncio.CancelledError
-        if self.routing_mode == "routed":
-            preference_prompt = (
-                str(exposed_context.context_snapshot.get("agent_preference_memory_prompt") or "").strip()
-                if "author_preference" in manifest.memory_subjects
-                else ""
-            )
-            exposed_context = replace(
-                exposed_context,
-                context_snapshot={
-                    **dict(exposed_context.context_snapshot),
-                    "agent_memory_prompt": preference_prompt,
-                },
-            )
         runtime_state = ToolExposureRuntimeState(
             discovery_calls=manifest.discovery_calls,
             expansion_count=manifest.expansion_count,
@@ -883,6 +955,12 @@ class ToolExposureController:
             for definition in registry_definitions
             if not definition.legacy
         }
+        # The resume path starts with the deployment. Do not expose reads
+        # outside a bound workflow, even when the saved batch is compact.
+        version = context.context_snapshot.get("_workflow_context_version")
+        if type(version) is int and version == 1:
+            visible = [d for d in definitions.values() if d.name in candidate_names]
+            candidate_names = {d.name for d in _phase_candidates(context.context_snapshot, visible)}
         registered_names = set(definitions)
         discovery = definitions.get("request_tool_capabilities")
         external = ()
@@ -902,6 +980,18 @@ class ToolExposureController:
             context_reader_slot=discovery_slot,
             scoped_reads=manifest.discovery_policy_version == DISCOVERY_POLICY_VERSION,
         )
+        # A completed consultation may authorize exactly one proposal. The
+        # settlement and canon operations in that group remain unavailable.
+        snapshot = dict(context.context_snapshot)
+        from ..story_creation_guidance import guided_discussion
+        if guided_discussion(snapshot) or snapshot.get("_book_settings"):
+            for group, name in (("story.blueprint.propose", "stage_blueprint_proposal"),
+                                ("materials.propose", "stage_story_changeset")):
+                if name in candidate_names & registered_names:
+                    grants[group] = (name,)
+        if (snapshot.get("_intent_policy_version") == 1 and snapshot.get("_creative_team_proposal")
+                and "stage_blueprint_proposal" in candidate_names & registered_names):
+            grants["story.blueprint.propose"] = ("stage_blueprint_proposal",)
         # For denied groups retain the original names so the request handler
         # can distinguish a missing registration from a hidden deployment.
         capability_tools = {
@@ -909,7 +999,8 @@ class ToolExposureController:
                 name
                 for name in grants.get(item.id, item.tool_names)
                 if not (
-                    (item.id == "story.context" and manifest.context_reader_slot == "preview" and name == "get_current_context")
+                    (item.id == "story.context" and manifest.context_reader_slot == "preview"
+                     and name == "get_current_context" and context.context_snapshot.get("_intent_policy_version") != 1)
                     or (item.id == "story.context.preview" and discovery_slot == "current")
                     or (name == "tool_search" and (not projected or name not in candidate_names))
                 )
@@ -953,11 +1044,19 @@ class ToolExposureController:
             instruction_names = manifest.initial_tool_names or context.available_tool_names
         if not isinstance(instruction_names, (list, tuple, set, frozenset)):
             instruction_names = manifest.selected_tool_names
+        # Run and resume must use the same scoped preference block before
+        # hashing instructions. Only legacy turns consult the preload profile.
+        if manifest.routing_mode == "routed":
+            snapshot["agent_memory_prompt"] = (
+                str(snapshot.get("agent_preference_memory_prompt") or "").strip()
+                if snapshot.get("_intent_policy_version") == 1 or "author_preference" in manifest.memory_subjects
+                else ""
+            )
         return replace(
             context,
             declaration_plan=plan,
             context_snapshot={
-                **dict(context.context_snapshot),
+                **snapshot,
                 "_tool_routing_instruction_names": sorted(
                     str(name) for name in instruction_names if isinstance(name, str)
                 ),
@@ -969,7 +1068,10 @@ class ToolExposureController:
                     "max_schema_estimated_tokens": declaration_budget,
                 },
                 "_tool_routing_capacity_limited_groups": sorted(capacity_limited_groups),
-                "_tool_routing_compact_catalog": projected and declaration_budget <= _COMPACT_DECLARATION_BUDGET,
+                "_tool_routing_compact_catalog": projected and (
+                    declaration_budget <= _COMPACT_DECLARATION_BUDGET
+                    or (manifest.routing_mode == "routed" and _compact_workflow(snapshot, instruction_names))
+                ),
                 "_tool_routing_candidate_names": sorted(candidate_names),
                 "_tool_routing_registered_names": sorted(registered_names),
                 "_tool_routing_selected_names": list(manifest.selected_tool_names),
@@ -1469,7 +1571,8 @@ class ToolExposureController:
                 continue
             if capability.id == "story.context.preview" and reader_slot == "current":
                 continue
-            names = set(capability.tool_names)
+            names = set(capability.required_members)
+            names.update(previous.intersection(capability.tool_names, definitions))
             if reader_slot == "preview":
                 names.discard("get_current_context")
             if capability.id not in inherited_groups and not names <= (previous | selected_names):
@@ -1477,7 +1580,7 @@ class ToolExposureController:
             if any(
                 (definition := definitions.get(name)) is None
                 or definition.legacy or definition.access != "read" or definition.requires_approval
-                or definition.side_effects or definition.category in {"mcp.external", "plugin"}
+                or effective_tool_effects(definition) or definition.category in {"mcp.external", "plugin"}
                 for name in names
             ):
                 continue
@@ -1546,21 +1649,31 @@ class ToolExposureController:
             if bindings and plan.fits(keep | bindings, budget):
                 keep.update(bindings)
         grouped: set[str] = set()
+        partial: set[str] = set()
         for capability in capability_order:
             names = set(capability.tool_names) & selected_names
             grouped.update(names)
             if names <= keep:
                 continue
-            if dropped.intersection(capability.requires) or not plan.fits(keep | names, budget):
+            if dropped.intersection(capability.requires):
                 dropped.add(capability.id)
                 continue
+            if not plan.fits(keep | names, budget):
+                required = names.intersection(capability.required_members)
+                if not required or required == names or not plan.fits(keep | required, budget):
+                    dropped.add(capability.id)
+                    continue
+                # A suggestion is optional. It must not evict a complete set
+                # of readers, or any group which only needs those readers.
+                partial.add(capability.id)
+                names = required
             keep.update(names)
         # Only singletons outside the catalog may fill gaps. A rejected group
         # must never leak some of its operations via a second, per-name pass.
         for name in sorted(selected_names - grouped - keep):
             if plan.fits(keep | {name}, budget):
                 keep.add(name)
-        return keep, dropped
+        return keep, dropped | partial
 
     @staticmethod
     def capability_status_rows(
@@ -1659,7 +1772,7 @@ class ToolExposureController:
             }
         ) if isinstance(pending, dict) else []
         routing_trace = manifest.routing_trace
-        if isinstance(routing_trace, Mapping) and routing_trace.get("trace_version") == 2:
+        if isinstance(routing_trace, Mapping) and routing_trace.get("trace_version") in {2, 3}:
             routing_trace = {
                 **dict(routing_trace),
                 "discovery": {
@@ -1708,6 +1821,8 @@ class ToolExposureController:
     def tool_not_found_guidance(
         tool_name: str,
         exposure_state: ToolExposureState | Mapping[str, Any] | None,
+        *,
+        operation: str | None = None,
     ) -> str | None:
         if not isinstance(exposure_state, (ToolExposureState, Mapping)):
             return None
@@ -1728,15 +1843,17 @@ class ToolExposureController:
         }
         capability_tools = snapshot.get("_tool_routing_capability_tools")
         capability_tools = capability_tools if isinstance(capability_tools, Mapping) else {}
-        if tool_name in candidate_names and "request_tool_capabilities" in active_set:
+        target = operation if operation and tool_name not in candidate_names else tool_name
+        if target in candidate_names and target not in active_set and "request_tool_capabilities" in active_set:
             for group_id in sorted(eligible_groups):
                 group_tools = capability_tools.get(group_id)
-                if isinstance(group_tools, (list, tuple)) and tool_name in group_tools:
+                if isinstance(group_tools, (list, tuple)) and target in group_tools:
                     if tool_context.declaration_plan and tool_context.declaration_plan.resolve(group_id, active_set) is None:
                         continue
+                    subject = f"op '{target}'" if target != tool_name else "it"
                     return (
                         f"Tool '{tool_name}' not found in active tools for this turn; "
-                        f"it belongs to capability group '{group_id}' — "
+                        f"{subject} belongs to capability group '{group_id}' — "
                         f"call request_tool_capabilities(groups=['{group_id}']) first."
                     )
         listed = active_names[:20]
@@ -1761,6 +1878,20 @@ class ToolExposureController:
         if exposure_state is None:
             return
         event_type = getattr(event, "type", "")
+        operation = None
+        if isinstance(exposure_state, ToolExposureState) and event_type in {
+            "tool_execution_start", "tool_execution_end",
+        }:
+            key = (event.tool_call_id, event.tool_name)
+            operation = exposure_state._pending_ops.pop(key, None)
+            if event_type == "tool_execution_start":
+                op = event.args.get("op") if isinstance(event.args, Mapping) else None
+                manifest = exposure_state.manifest
+                if isinstance(op, str) and manifest and matches_compact_operation(
+                    event.tool_name, op, workflow="creative_workflow" in manifest.selected_tool_names,
+                ):
+                    exposure_state._pending_ops[key] = op
+                return
         if event_type == "tool_execution_end" and getattr(event, "is_error", False):
             tool_name = str(getattr(event, "tool_name", "") or "")
             result = getattr(event, "result", None)
@@ -1777,6 +1908,6 @@ class ToolExposureController:
             return
         if getattr(content[0], "text", None) != f"Tool {tool_name} not found":
             return
-        guidance = cls.tool_not_found_guidance(tool_name, exposure_state)
+        guidance = cls.tool_not_found_guidance(tool_name, exposure_state, operation=operation)
         if guidance:
             content[0] = TextContent(text=guidance)

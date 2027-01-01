@@ -2305,6 +2305,8 @@ def test_project_document_indexes_are_isolated(monkeypatch, tmp_path, vendored_e
     assert shared.status_code == 200
     token = shared.json()["token"]
     assert "project_id=alpha" in shared.json()["url"]
+    reopened = client.get("/api/share/alpha.md?project_id=alpha")
+    assert reopened.json()["url"] == shared.json()["url"]
     served = client.get(f"/share/{token}?project_id=alpha")
     assert served.status_code == 200
     # 服务出去的页面只引用本机资源：运行时不向 CDN 伸手。

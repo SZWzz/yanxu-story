@@ -1,168 +1,183 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+
 import { authorErrorDetail } from '../../lib/authorLabels';
-import { useEffect, useState } from 'react';
+import { handleFocusTrapKey } from '../../lib/focusTrap';
 import { Button } from '../ui/Button';
 
-interface ShareInfo {
-  shared: boolean;
-  token?: string;
-  url?: string;
-  theme?: string;
-}
-
-function encodeNotePath(notePath: string): string {
-  return notePath
-    .split('/')
-    .map((segment) => encodeURIComponent(segment))
-    .join('/');
-}
-
-export function NoteShareDialog({
-  projectId,
-  notePath,
-  title,
-  onClose,
-}: {
+interface ShareProps {
   projectId: string;
   notePath: string;
   title: string;
+  pendingSave?: boolean;
   onClose: () => void;
-}) {
-  const [info, setInfo] = useState<ShareInfo | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+}
 
-  const endpoint = `/api/share/${encodeNotePath(notePath)}?project_id=${encodeURIComponent(projectId)}`;
+type ShareState = { shared: false } | { shared: true; url: string };
+
+function confirmedLink(body: unknown, projectId: string): string | null {
+  if (!body || typeof body !== 'object' || !('url' in body) || !('token' in body)
+    || typeof body.url !== 'string' || typeof body.token !== 'string' || !body.token) return null;
+  try {
+    const url = new URL(body.url);
+    if (!['http:', 'https:'].includes(url.protocol) || !url.pathname.endsWith('/share/' + body.token)
+      || url.searchParams.get('project_id') !== projectId) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+export function NoteShareDialog(props: ShareProps) {
+  const encoded = props.notePath.split('/').map(encodeURIComponent).join('/');
+  const endpoint = `/api/share/${encoded}?project_id=${encodeURIComponent(props.projectId)}`;
+  return <NoteSharePanel key={endpoint} {...props} endpoint={endpoint} />;
+}
+
+function NoteSharePanel({
+  projectId, title, pendingSave, onClose, endpoint,
+}: ShareProps & { endpoint: string }) {
+  const [info, setInfo] = useState<ShareState | null>(null);
+  const [reading, setReading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const panel = useRef<HTMLDivElement>(null);
+  const close = useRef<HTMLButtonElement>(null);
+
+  // The submitting button is disabled, then replaced. Move focus after the
+  // DOM commit so Escape and Tab never fall through to the editor.
+  useLayoutEffect(() => {
+    (busy ? panel : close).current?.focus();
+  }, [busy, reading]);
 
   useEffect(() => {
-    let live = true;
-    setLoading(true);
-    setError(null);
-    void fetch(endpoint, { credentials: 'same-origin' })
-      .then(async (res) => {
-        if (!live) return;
+    if (!reading) return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const res = await fetch(endpoint, {
+          credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+        });
         const payload = await res.json().catch(() => null);
+        if (controller.signal.aborted) return;
         if (!res.ok) {
           setError(`读取分享状态失败（${authorErrorDetail(`http_${res.status}`)}）`);
+        } else if (payload?.shared === false) {
+          setInfo({ shared: false });
         } else {
-          setInfo((payload as ShareInfo) ?? { shared: false });
+          const url = confirmedLink(payload, projectId);
+          if (payload?.shared === true && url) setInfo({ shared: true, url });
+          else setError('未确认这篇文稿的分享状态，请重新读取。');
         }
-      })
-      .catch(() => {
-        if (live) setError('网络不可用，无法读取分享状态。');
-      })
-      .finally(() => {
-        if (live) setLoading(false);
-      });
-    return () => { live = false; };
-  }, [endpoint]);
+      } catch {
+        if (!controller.signal.aborted) setError('网络不可用，无法读取分享状态。');
+      } finally {
+        if (!controller.signal.aborted) setReading(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [endpoint, projectId, reading]);
 
-  const createLink = async () => {
+  const changeLink = async () => {
+    if (!info || busy || (!info.shared && pendingSave)) return;
+    const revoke = info.shared;
     setBusy(true);
-    setError(null);
-    setNotice(null);
+    setNotice('');
+    setError('');
     try {
       const res = await fetch(endpoint, {
-        method: 'POST',
         credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ theme: 'light' }),
+        ...(revoke ? { method: 'DELETE' } : {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ theme: 'light' }),
+        }),
       });
       const payload = await res.json().catch(() => null);
-      if (!res.ok) {
-        setError(`创建分享链接失败（${authorErrorDetail(`http_${res.status}`)}）`);
+      if (!res.ok || payload?.success !== true) throw new Error('missing receipt');
+      if (revoke) {
+        setInfo({ shared: false });
+        setNotice('已撤销分享链接，原地址立即失效。');
       } else {
-        const body = payload as { token?: string; url?: string; theme?: string };
-        setInfo({ shared: true, token: body.token, url: body.url, theme: body.theme });
+        const url = confirmedLink(payload, projectId);
+        if (!url) throw new Error('missing link');
+        setInfo({ shared: true, url });
         setNotice('已生成分享链接。');
       }
     } catch {
-      setError('网络不可用，无法创建分享链接。');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const revokeLink = async () => {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await fetch(endpoint, { method: 'DELETE', credentials: 'same-origin' });
-      if (!res.ok) {
-        setError(`撤销分享失败（${authorErrorDetail(`http_${res.status}`)}）`);
-      } else {
-        setInfo({ shared: false });
-        setNotice('已撤销分享链接，原地址立即失效。');
-      }
-    } catch {
-      setError('网络不可用，无法撤销分享链接。');
+      setInfo(null);
+      setError(`${revoke ? '撤销' : '创建'}结果未确认，请重新读取分享状态。`);
     } finally {
       setBusy(false);
     }
   };
 
   const copyLink = async () => {
-    if (!info?.url) return;
+    if (!info?.shared) return;
     try {
       await navigator.clipboard.writeText(info.url);
       setNotice('链接已复制到剪贴板。');
     } catch {
-      setNotice('请手动选中并复制上方链接。');
+      setNotice('请选择并手动复制链接。');
     }
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="分享文稿"
-      data-testid="note-share-dialog"
-      className="fixed inset-0 z-50 grid place-items-center bg-canvas/80 p-4"
-      onKeyDown={(e) => { if (e.key === 'Escape' && !busy) onClose(); }}
-    >
-      <div className="flex w-full max-w-[460px] flex-col gap-3 rounded-window border border-line bg-surface p-4 text-ui text-ink shadow-overlay">
-        <header className="flex items-center justify-between gap-2 border-b border-line-soft pb-2">
-          <h2 className="truncate text-title font-semibold">分享：{title}</h2>
-          <Button size="xs" variant="quiet" disabled={busy} onClick={onClose}>关闭</Button>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4">
+      <div
+        ref={panel}
+        role="dialog"
+        aria-modal="true"
+        aria-label="分享文稿"
+        aria-busy={busy}
+        tabIndex={-1}
+        data-testid="note-share-dialog"
+        className="flex max-h-[calc(100dvh-32px)] w-full min-w-0 max-w-md flex-col gap-3 overflow-y-auto rounded-window border border-line bg-surface p-4 text-ui text-ink shadow-overlay"
+        onKeyDown={event => {
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!busy) onClose();
+          }
+          if ((busy && event.key === 'Tab') || handleFocusTrapKey(event, panel.current)) event.preventDefault();
+        }}
+      >
+        <header className="flex items-center justify-between gap-2">
+          <h2 className="min-w-0 truncate text-title font-semibold" title={title}>分享《{title}》</h2>
+          <Button ref={close} size="sm" className="shrink-0" variant="quiet" onClick={onClose} disabled={busy}>关闭</Button>
         </header>
-
-        <p className="rounded-control border border-orange/30 bg-orange-tint px-3 py-2 text-meta text-orange">
-          任何能打开链接的人都可以免登录阅读这篇文稿。通常只能在本机或局域网打开。若工作区已对外开放，请谨慎分享。
+        <p className="leading-relaxed text-ink-2">
+          获得链接的人无需登录，即可阅读这篇文稿和之后保存的修改。链接通常只在本机或局域网内可用。
         </p>
-
-        {loading ? <p role="status" className="text-meta text-ink-3">正在读取分享状态…</p> : null}
-        {error ? <p role="alert" className="text-meta text-red">{error}</p> : null}
-        {notice ? <p role="status" className="text-meta text-green">{notice}</p> : null}
-
-        {!loading && info?.shared && info.url ? (
-          <div className="space-y-2 rounded-card border border-line bg-inset p-3">
-            <p className="text-meta font-medium text-ink-2">当前分享链接</p>
-            <input
-              readOnly
-              aria-label="分享链接地址"
-              value={info.url}
-              className="h-8 w-full rounded-control border border-line-strong bg-field px-2 font-mono text-meta text-ink"
-              onFocus={(e) => e.currentTarget.select()}
-            />
-            <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="accent" onClick={() => void copyLink()}>复制链接</Button>
-              <Button size="sm" variant="danger" disabled={busy} onClick={() => void revokeLink()}>
-                {busy ? '正在撤销…' : '撤销分享'}
+        {pendingSave && <p className="text-meta text-orange">有未保存或待核对的修改，分享页只显示已保存的正文。</p>}
+        {reading && <p role="status" className="text-meta text-ink-3">正在读取分享状态…</p>}
+        {error && <p role="alert" className="text-meta text-red">{error}</p>}
+        {notice && <p role="status" className="text-meta text-ink-2">{notice}</p>}
+        {info?.shared && (
+          <input
+            readOnly
+            aria-label="分享链接地址"
+            value={info.url}
+            className="h-11 w-full min-w-0 rounded-control border border-line-strong bg-field px-2 font-mono text-meta text-ink sm:h-8"
+            onFocus={(event) => event.currentTarget.select()}
+          />
+        )}
+        {!reading && (
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            {!info ? (
+              <Button variant="secondary" onClick={() => { setError(''); setReading(true); }}>重新读取</Button>
+            ) : info.shared ? (
+              <>
+                <Button variant="quiet" disabled={busy} className="mr-auto text-red" onClick={() => void changeLink()}>
+                  {busy ? '正在撤销…' : '撤销分享'}
+                </Button>
+                <Button variant="accent" disabled={busy} onClick={() => void copyLink()}>复制链接</Button>
+              </>
+            ) : (
+              <Button variant="accent" disabled={busy || pendingSave} onClick={() => void changeLink()}>
+                {busy ? '正在创建…' : '生成分享链接'}
               </Button>
-            </div>
+            )}
           </div>
-        ) : null}
-
-        {!loading && !info?.shared ? (
-          <div className="flex items-center justify-between gap-2 rounded-card border border-dashed border-line bg-inset p-3">
-            <span className="text-meta text-ink-2">这篇文稿尚未开启分享。</span>
-            <Button size="sm" variant="accent" disabled={busy} onClick={() => void createLink()}>
-              {busy ? '正在创建…' : '生成分享链接'}
-            </Button>
-          </div>
-        ) : null}
+        )}
       </div>
     </div>
   );

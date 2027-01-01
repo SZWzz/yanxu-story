@@ -29,6 +29,7 @@ import json
 import sqlite3
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -122,7 +123,7 @@ async def probe(tmp: Path) -> None:
     db = tmp / "agent.sqlite3"
 
     # 0. 宿主自己的产品表也在这个文件里：先造一张，证明两张表不是同一张。
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("CREATE TABLE agent_v2_tasks (task_id TEXT PRIMARY KEY, title TEXT)")
         conn.execute("INSERT INTO agent_v2_tasks(task_id, title) VALUES ('product-task-1', '作者的写作批次')")
 
@@ -257,7 +258,7 @@ async def probe(tmp: Path) -> None:
         claim("read_budget_policy 读回同一份", read_back is not None and read_back.owner == owner, bool(read_back))
 
         # 5. 产品表与执行控制表不是同一张表。
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn:
             names = {
                 row[0]
                 for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
@@ -267,7 +268,7 @@ async def probe(tmp: Path) -> None:
             {"agent_v2_tasks", "tasks"} <= names,
             sorted(name for name in names if name in {"agent_v2_tasks", "tasks", "plan_records", "budget_policies"}),
         )
-        with sqlite3.connect(db) as conn:
+        with closing(sqlite3.connect(db)) as conn:
             product_count = conn.execute("SELECT COUNT(*) FROM agent_v2_tasks").fetchone()[0]
             control_count = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
         claim(

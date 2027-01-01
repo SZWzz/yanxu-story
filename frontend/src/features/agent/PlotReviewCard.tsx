@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Xmark } from 'iconoir-react';
+import { GitBranch } from 'iconoir-react';
 import type { AppLinkTarget } from '../../domain/appLinks';
 import { readStorageString, writeStorageString } from '../../lib/storage';
 import { sendJson, isTransportFailure } from '../../services/httpClient';
 import { useAgentStore } from '../../state/agent';
 import { useArtifactsStore } from '../../state/artifacts';
 import { useChapterWorkflowChanges } from '../../state/chapterWorkflowChanges';
+import { ComposerHint, HintAction, HintDismiss, HintSummary } from './composer/ComposerHint';
 import { focusPlotDraft, pendingPlotDraft } from './plotDraftFocus';
 import { workflowSourceFor } from '../../state/authorWorkflowSources';
 import { usePlotAttachment, usePlotBuildStatus, usePlotNavigation, type PlotAttachment } from '../plotNavigation';
@@ -51,35 +52,32 @@ function ChapterCard({ chapterId, row, attachment, onOpen, onDismiss }: {
     const candidate = pendingPlotDraft(s.rows, row.project_id, row.session_id, row.id, row.revision, origin);
     return candidate?.target_chapter_id === chapterId ? candidate : undefined;
   });
-  return <div className="flex max-w-full shrink-0 items-center rounded-control border border-line bg-surface text-ui text-ink">
-    <button type="button" data-testid="plot-review-card" disabled={!onOpen} title={title}
-      className="flex min-w-0 items-center gap-2 rounded-control px-3 py-2 enabled:hover:bg-hover"
-      onClick={() => onOpen?.({ kind: 'plot', chapterId, ...(graphId && { graphId }),
-        ...(ref?.node_ids.length && { nodeId: ref.node_ids[0] }) })}>
-      <span className="max-w-48 truncate">{title}</span>
-      {revision != null && <span className="shrink-0 text-meta text-ink-3">V{revision}</span>}
-      {ref && <span className="shrink-0 text-accent">{ref.node_ids.length ? ref.node_ids.length + ' 个节点' : '整图'}</span>}
-      {status && (!draft || status !== labels.draft_ready) && <span className="shrink-0 text-accent">{status}</span>}
-    </button>
-    {draft && row && <button type="button"
-      className="shrink-0 rounded-control px-2 py-2 text-accent-ink hover:bg-hover"
-      onClick={() => {
+  return (
+    <ComposerHint icon={GitBranch} tone="active" wrapActions actions={(draft || attachment || onDismiss) && <>
+      {draft && row && <HintAction className="text-accent-ink" onClick={() => {
         if (!focusPlotDraft(row.project_id, row.session_id, row.id, row.revision, origin)) {
           onOpen?.({ kind: 'conversation', sessionId: row.session_id, turnId: draft.turn_id, artifactId: draft.artifact_id });
         }
       }}>
-      查看草稿
-    </button>}
-    {(attachment || onDismiss) && <button type="button" aria-label={closeLabel} title={closeLabel}
-      className="mr-1 grid size-6 shrink-0 place-items-center rounded-control text-ink-3 hover:bg-hover hover:text-ink"
-      onClick={() => {
+        查看草稿
+      </HintAction>}
+      {(attachment || onDismiss) && <HintDismiss label={closeLabel} onClick={() => {
         if (!attachment) return onDismiss?.();
         const nav = usePlotNavigation.getState();
         if (nav.attachment === attachment) nav.attach(null);
-      }}>
-      <Xmark aria-hidden className="size-4" />
-    </button>}
-  </div>;
+      }} />}
+    </>}>
+      <HintAction data-testid="plot-review-card" disabled={!onOpen} title={title}
+        className="flex h-auto min-h-7 flex-wrap justify-start gap-x-2 px-0 text-left leading-normal"
+        onClick={() => onOpen?.({ kind: 'plot', chapterId, ...(graphId && { graphId }),
+          ...(ref?.node_ids.length && { nodeId: ref.node_ids[0] }) })}>
+        <span className="max-w-full truncate font-medium text-ink">{title}</span>
+        {revision != null && <span className="text-ink-3 tabular-nums">V{revision}</span>}
+        {ref && <span>{ref.node_ids.length ? ref.node_ids.length + ' 个节点' : '整图'}</span>}
+        {status && (!draft || status !== labels.draft_ready) && <span className="text-accent-ink">{status}</span>}
+      </HintAction>
+    </ComposerHint>
+  );
 }
 
 export function PlotReviewCard({ projectId, sessionId, onOpen }: {
@@ -131,9 +129,21 @@ export function PlotReviewCard({ projectId, sessionId, onOpen }: {
     return (dismissed[key] ?? readStorageString(key)) !== revision;
   });
   if (!plot && !visible.length) return null;
-  return <div aria-label="章节剧情" className="mx-auto flex w-full max-w-[var(--reading-max)] shrink-0 gap-2 overflow-x-auto py-1">
+  const cards = visible.map(row => <ChapterCard key={row.id} chapterId={row.chapter_id} row={row} onOpen={onOpen}
+    onDismiss={dismissalVersion(row) ? () => dismiss(row) : undefined} />);
+  // Keep the attached chapter (or the first review) in view without crowding out the other hints.
+  const leading = plot ? 0 : 1;
+  const more = cards.length - leading;
+  return <div aria-label="章节剧情" className="min-w-0 divide-y divide-line/70">
     {plot && <ChapterCard chapterId={plot.chapterId} row={linked} attachment={plot} onOpen={onOpen} />}
-    {visible.map(row => <ChapterCard key={row.id} chapterId={row.chapter_id} row={row} onOpen={onOpen}
-      onDismiss={dismissalVersion(row) ? () => dismiss(row) : undefined} />)}
+    {more > 1 ? <>
+      {cards.slice(0, leading)}
+      <details className="group" key={JSON.stringify([projectId, sessionId])}>
+        <HintSummary className="py-1 pr-1 pl-9 text-meta text-ink-3 pointer-coarse:py-0">
+          <span>其他剧情图（{more}）</span>
+        </HintSummary>
+        <div className="divide-y divide-line/70">{cards.slice(leading)}</div>
+      </details>
+    </> : cards}
   </div>;
 }

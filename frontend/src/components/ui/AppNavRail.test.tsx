@@ -5,6 +5,21 @@ import { AppNavRail } from './AppNavRail';
 afterEach(() => cleanup());
 
 describe('AppNavRail conversation and simulation workspaces', () => {
+  it.each([false, true])('主工作面与插件都能一步进入，不折叠工具 (compact=%s)', compact => {
+    const select = vi.fn();
+    render(<AppNavRail brandName="砚叙" projectName="夜航" compact={compact}
+      workspaceSection="plot" settingsOpen={false} versionOpen={false} documentsOpen={false}
+      documentsOnlyPane={false} onOpenDocuments={vi.fn()} onOpenSettings={vi.fn()}
+      onWorkspaceSelect={select} pluginPages={[{ section: 'plugin:notes:page', title: '创作便签' }]} />);
+    const nav = within(screen.getByRole('navigation', { name: '项目内容' }));
+    expect(nav.queryByRole('button', { name: '更多工具' })).toBeNull();
+    expect(nav.getAllByRole('button').map(button => button.getAttribute('aria-label')))
+      .toEqual(['对话', '智能体', '推演剧场', '故事资料', '图谱', '蓝图', '剧情图', '交付', '文稿', '创作便签']);
+    expect(nav.getByRole('button', { name: '剧情图' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(nav.getByRole('button', { name: '创作便签' }));
+    expect(select).toHaveBeenCalledExactlyOnceWith('plugin:notes:page');
+  });
+
   it('lets a long project name wrap instead of truncating it', () => {
     const longName = '灯塔手稿 评审二 my1lxy7u 很长很长的项目名称';
     render(

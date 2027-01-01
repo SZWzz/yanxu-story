@@ -45,6 +45,7 @@ export interface BlueprintStyleProfile {
 }
 
 export interface BlueprintStylePreviewResult {
+  voice_card_count?: number;
   compiled_text: string;
   scene_type: string;
   scene_label: string;
@@ -354,6 +355,7 @@ export interface AuthorBlueprintTarget {
 }
 
 export interface BlueprintCurrent {
+  book_settings_available?: boolean;
   project_id: string;
   scope: { kind: 'book' } | { kind: 'chapter'; chapter_id: string };
   content: BlueprintContent;
@@ -447,7 +449,8 @@ export interface BlueprintDraftSummary {
   base_content_hash: string;
   base_adopted_revision_id: string | null;
   base_book_revision_id: string | null;
-  source: { kind?: string; id?: string; hash?: string; session_id?: string | null } | null;
+  source: { kind?: string; id?: string; hash?: string; session_id?: string | null;
+    book_settings?: { unavailable_voice_count?: number } } | null;
   freshness: { state: 'fresh' | 'stale' | 'unverifiable' | string; reason?: string };
   created_at: string;
   updated_at: string;
@@ -708,6 +711,7 @@ export interface ChapterBlindReaderResult {
   persona_label?: string;
   custom_persona_note?: string;
   window_chapter_ids: string[];
+  window_coverage?: { chapter_id: string; title: string; read_chars: number; total_chars: number }[];
   window_chapters?: number | null;
   model: string;
   provider: string;

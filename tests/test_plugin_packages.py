@@ -20,8 +20,14 @@ from backend.plugin_packages import (
 )
 from backend.plugin_trust import PluginTrustStore
 from child_process import run_python_child
+from private_file import assert_private_file
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_default_plugin_trust_store_is_scoped_to_the_test(tmp_path):
+    # A generated publisher key must never enter the author's trust registry.
+    assert PluginTrustStore().path.is_relative_to(tmp_path)
 
 
 def _manifest(overrides: dict | None = None) -> dict:
@@ -192,7 +198,7 @@ def test_trust_store_pins_a_key_once_and_persists_it(tmp_path):
     reloaded = PluginTrustStore(tmp_path / "trust.json")
     assert reloaded.is_trusted(fingerprint, public_b64) is True
     assert reloaded.get(fingerprint).publisher == "Test Publisher"
-    assert oct((tmp_path / "trust.json").stat().st_mode & 0o777) == "0o600"
+    assert_private_file(tmp_path / "trust.json")
 
     assert reloaded.revoke(fingerprint) is True
     assert PluginTrustStore(tmp_path / "trust.json").is_trusted(fingerprint, public_b64) is False
@@ -206,6 +212,53 @@ def test_trust_store_refuses_a_different_key_for_the_same_fingerprint(tmp_path):
         store.trust(fingerprint="sha256:abc", publisher="B", public_key="key-b")
 
 
+def test_signing_cli_cannot_replace_an_existing_publisher_key(tmp_path):
+    key_path = tmp_path / "publisher.json"
+    key_path.write_text("keep existing key", encoding="utf-8")
+    result = run_python_child(["scripts/sign_plugin.py", "keygen", "--out", str(key_path)])
+    assert key_path.read_text(encoding="utf-8") == "keep existing key"
+    assert result.returncode != 0
+    assert "已存在" in result.stderr
+    assert list(tmp_path.iterdir()) == [key_path]
+
+
+@pytest.mark.parametrize("mistake", [
+    "inside_source", "copied_key", "previous_key", "output_is_key", "output_is_code", "linked_output",
+])
+def test_signing_cli_protects_private_input_and_source(tmp_path, mistake):
+    source = tmp_path / "demo"
+    module = source / "plugin" / "main.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("class Plugin:\n    pass\n", encoding="utf-8")
+    (source / "manifest.json").write_text(json.dumps(_manifest()), encoding="utf-8")
+    key = (module.parent if mistake == "inside_source" else tmp_path) / "publisher.json"
+    result = run_python_child(["scripts/sign_plugin.py", "keygen", "--out", str(key)])
+    assert result.returncode == 0, result.stderr
+    key_bytes = key.read_bytes()
+    if mistake == "copied_key":
+        (module.parent / "copy.json").write_bytes(key_bytes)
+    if mistake == "previous_key":
+        previous = run_python_child([
+            "scripts/sign_plugin.py", "keygen", "--out", str(module.parent / "old-key.json"),
+        ])
+        assert previous.returncode == 0, previous.stderr
+    output = {"output_is_key": key, "output_is_code": module}.get(mistake, tmp_path / "demo.yxplugin")
+    if mistake == "linked_output":
+        output.hardlink_to(module)
+    packed = run_python_child([
+        "scripts/sign_plugin.py", "pack", str(source), "--key", str(key), "--out", str(output),
+    ])
+    assert packed.returncode != 0
+    assert "私钥" in packed.stderr or "覆盖" in packed.stderr
+    assert json.loads(key_bytes)["private_key"] not in packed.stdout + packed.stderr
+    if mistake == "linked_output":
+        assert output.samefile(module)
+    else:
+        assert not (tmp_path / "demo.yxplugin").exists()
+    assert key.read_bytes() == key_bytes
+    assert module.read_text(encoding="utf-8") == "class Plugin:\n    pass\n"
+
+
 def test_signing_cli_round_trip(tmp_path):
     key_path = tmp_path / "publisher.json"
     keygen = run_python_child(
@@ -213,6 +266,7 @@ def test_signing_cli_round_trip(tmp_path):
     )
     assert keygen.returncode == 0, keygen.stderr
     assert key_path.exists()
+    assert_private_file(key_path)
 
     source = tmp_path / "demo"
     (source / "plugin").mkdir(parents=True)
@@ -401,6 +455,22 @@ def test_settings_schema_must_be_an_object():
     with pytest.raises(PluginPackageError) as caught:
         verify_package(_signed_zip(manifest=manifest))
     assert caught.value.code == "invalid_manifest"
+
+
+@pytest.mark.parametrize("member", [
+    "plugin/readme:backup", "plugin/trailing.", "plugin/nul.txt", "plugin/MAIN.py",
+    "plugin/main.py ", "plugin/aux/module.json",
+])
+def test_signed_files_must_have_distinct_portable_names(member):
+    archive = _signed_zip(files={"plugin/main.py": b"class Plugin: pass", member: b"auxiliary"})
+    with pytest.raises(PluginPackageError) as error:
+        verify_package(archive)
+    assert error.value.code in {"duplicate_entry", "unsafe_path"}
+
+
+def test_reserved_device_cannot_be_a_plugin_directory():
+    with pytest.raises(PluginPackageError, match="id"):
+        verify_package(_signed_zip(manifest=_manifest({"id": "con"})))
 
 
 def test_iframe_pages_require_a_relative_entry():

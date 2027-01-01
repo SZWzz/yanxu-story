@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 import { CapabilityGate } from '../../components/licensing/CapabilityNotice';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
@@ -24,6 +24,10 @@ export function SettingsIntegrationsGroup({
   const sectionId = useId();
   const [section, setSection] = useState<IntegrationSection>('search');
   const [visited, setVisited] = useState<IntegrationSection[]>(['search']);
+  const [searchDirty, setSearchDirty] = useState(false);
+  const [toolsDirty, setToolsDirty] = useState(false);
+  const dirty = searchDirty || toolsDirty;
+  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
 
   return (
     <section aria-label="网页搜索与外部工具" data-testid="integrations-settings" className="flex w-full flex-col text-ui">
@@ -52,7 +56,7 @@ export function SettingsIntegrationsGroup({
         inert={section !== 'search'}
         tabIndex={0}
       >
-        <WebSearchSettingsPanel onDirtyChange={onDirtyChange} discardToken={discardToken} />
+        <WebSearchSettingsPanel onDirtyChange={setSearchDirty} discardToken={discardToken} />
       </div>
       <div
         role="tabpanel"
@@ -64,7 +68,7 @@ export function SettingsIntegrationsGroup({
       >
         {visited.includes('tools') ? (
           <CapabilityGate feature="tools.mcp">
-            <McpSettingsPanel key={projectId} projectId={projectId} />
+            <McpSettingsPanel projectId={projectId} onDirtyChange={setToolsDirty} discardToken={discardToken} />
           </CapabilityGate>
         ) : null}
       </div>

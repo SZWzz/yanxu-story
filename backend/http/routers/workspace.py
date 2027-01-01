@@ -17,7 +17,6 @@ from ...http.errors import safe_error_message, story_http_error, workflow_http_e
 from ...http.rate_limits import rate_limit
 from ...plugin_host import get_plugin_manager
 from ...project_context import context_for_runtime, existing_context_for_runtime, notes_dir_for_runtime, story_store_for_runtime
-from ...share import delete_token_for_note, update_token_path
 from ...utils import _scan_cache_invalidate
 from ...story_documents import ChapterDocumentAdapter, content_fingerprint, normalize_note_path
 from ...story_save_receipts import (
@@ -475,7 +474,6 @@ async def move_note_endpoint(request: Request, data: dict, project_id: str | Non
 
     operation_id = data.get('operation_id') or f"move-{uuid.uuid4().hex}"
     try:
-        notes_dir = get_project_notes_dir(project_id)
         service = _document_service(project_id)
         result = service.move(old_path, new_path, operation_id=operation_id)
     except StoryStateError as exc:
@@ -483,7 +481,6 @@ async def move_note_endpoint(request: Request, data: dict, project_id: str | Non
 
     if not result.get("replayed"):
         # External hooks follow the durable relocation once, never once per retry.
-        update_token_path(notes_dir, old_path, new_path)
         get_plugin_manager().dispatch('on_note_save', note_path=new_path, content='')
 
     return {
@@ -1377,10 +1374,6 @@ async def remove_note(request: Request, note_path: str, project_id: str | None =
         raise _document_write_error(exc) from exc
 
     if not result.get("replayed"):
-        notes_dir = str(service.notes_root)
-        # A trashed note is unreachable for readers, so its public share must go even
-        # though the file itself is kept for the author.
-        delete_token_for_note(notes_dir, note_path)
         get_plugin_manager().dispatch('on_note_delete', note_path=note_path)
 
     return {

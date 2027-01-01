@@ -66,6 +66,26 @@ describe('ChapterBlindReaderPanel', () => {
     vi.clearAllMocks();
   });
 
+  it('按报告展示实际读到的章节和节选，调整下次章数不改动已有报告', async () => {
+    vi.mocked(services.fetchLatestBlindReader).mockResolvedValueOnce({
+      kind: 'ok',
+      value: { blind_reader: makeReview({
+        window_chapters: 3,
+        window_coverage: [
+          { chapter_id: 'ch-1', title: '夜渡', read_chars: 1800, total_chars: 7300 },
+          { chapter_id: 'ch-2', title: '抵岸', read_chars: 800, total_chars: 800 },
+        ],
+      }) },
+    });
+    render(<ChapterBlindReaderPanel projectId="proj-1" chapterId="ch-2" />);
+    const coverage = await screen.findByText(/实际阅读 2 章/);
+    expect(coverage.textContent).toContain('1 章仅取首尾');
+    fireEvent.change(screen.getByLabelText('读最近几章'), { target: { value: '5' } });
+    fireEvent.click(coverage);
+    expect(screen.getByText(/夜渡/).parentElement?.textContent).toContain('1800 / 7300');
+    expect(screen.getByText(/抵岸/).parentElement?.textContent).toContain('全文');
+  });
+
   it('从历史盲读恢复阅读章数，手动调整后刷新不覆盖，换章重新读取', async () => {
     vi.mocked(services.fetchLatestBlindReader)
       .mockResolvedValueOnce({ kind: 'ok', value: { blind_reader: makeReview({ window_chapters: 2 }) } })

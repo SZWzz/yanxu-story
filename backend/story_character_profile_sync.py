@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .story_documents import content_fingerprint
-from .story_character_profile_rules import normalize_character_profile
+from .story_character_profile_rules import VOICE_FIELDS, normalize_character_profile, validate_voice_change
 from .story_rule_documents import STORY_ENTRY_DEFINITIONS, _write_story_document
 from .story_state import StoryRevisionError, StoryStateError
 from .utils import validate_path_security
@@ -26,15 +26,16 @@ def apply_markdown_character_profile(store: Any, entity_id: str, profile: Any) -
 
     normalized = normalize_character_profile(profile)
     current_profile = store.get_character_profile(entity_id)
+    # Before migration a linked 人物.md block could contain ordinary profile
+    # fields but no voice section. Importing that block must not erase the card.
+    if not any(field in normalized for field in VOICE_FIELDS):
+        normalized.update({k: v for k, v in current_profile["profile"].items() if k in VOICE_FIELDS})
     if current_profile.get("profile") == normalized:
         return False
-    entity = store.get_entity(entity_id)
-    if entity is None:
-        raise StoryStateError("entity not found")
     store.update_character_profile(
         entity_id,
         normalized,
-        expected_revision_id=entity["revision_id"],
+        expected_revision_id=current_profile["revision_id"],
     )
     return True
 
@@ -61,6 +62,7 @@ def update_story_character_profile_record(
 
     normalized = normalize_character_profile(profile)
     current_profile = store.get_character_profile(entity_id)
+    validate_voice_change(normalized, current_profile["profile"])
     if current_profile.get("profile") == normalized:
         return {**current_profile, "document_sync": _document_sync()}
 

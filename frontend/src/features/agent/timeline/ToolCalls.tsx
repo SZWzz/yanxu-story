@@ -1,6 +1,7 @@
 import { useId, useState } from 'react';
 
 import { cn } from '../../../lib/utils';
+import { businessId, readApplyReceipt } from './storyApplyReceipt';
 import type { AppLinkTarget } from '../../../domain/appLinks';
 
 import {
@@ -409,47 +410,17 @@ export function SearchTrace({ calls }: { calls: ExecutionCall[] }) {
   );
 }
 
-function nonNegativeCount(value: unknown): number | null {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 64 ? value : null;
-}
-
-function businessId(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const candidate = value.trim();
-  return candidate && candidate.length <= 240 && !/[\u0000-\u001f\u007f]/.test(candidate) ? candidate : null;
-}
-
 export function StoryApplyBusinessSummary({ result }: { result: unknown }) {
-  const business = recordValue(recordValue(result).business_result);
-  if (business.schema_version !== 1 || business.kind !== 'story_proposal_apply') return null;
-
-  const state = business.state === 'complete' || business.state === 'partial' ? business.state : 'unknown';
-  const requested = nonNegativeCount(business.requested_count);
-  const committed = nonNegativeCount(business.committed_count);
-  const already = nonNegativeCount(business.already_committed_count);
-  const failed = nonNegativeCount(business.failed_count);
-  const notAttempted = nonNegativeCount(business.not_attempted_count);
-  const verifiedCounts = [requested, committed, already, failed, notAttempted].every((value) => value !== null);
-  const complete = state === 'complete' && business.complete === true && verifiedCounts;
-  const partial = state === 'partial' && business.complete === false && verifiedCounts;
-  const applied = Array.isArray(business.applied) ? business.applied.slice(0, 64) : [];
-  const failedItems = Array.isArray(business.failed) ? business.failed.slice(0, 64) : [];
-  const notAttemptedIds = Array.isArray(business.not_attempted_proposal_ids)
-    ? business.not_attempted_proposal_ids.slice(0, 64)
-    : [];
+  const receipt = readApplyReceipt(result);
+  if (!receipt) return null;
+  const { complete, partial, summary, applied, failedItems, notAttemptedIds } = receipt;
 
   return (
     <section data-testid="story-apply-business-result" aria-label="资料采用结果" className="mt-2 rounded-control border border-line bg-inset px-2.5 py-2 text-ui text-ink-2">
       <p className="font-medium text-ink">
         {complete ? '采用完成' : partial ? '部分采用' : '采用结果暂无法确认'}
       </p>
-      {complete ? (
-        <p className="mt-1 text-ink-2">新写入 {committed} 项，之前已采用 {already} 项。</p>
-      ) : null}
-      {partial ? (
-        <p className="mt-1 text-ink-2">新写入 {committed} 项，之前已采用 {already} 项，{failed} 项失败，{notAttempted} 项未尝试。</p>
-      ) : null}
-      {!complete && !partial ? <p className="mt-1 text-ink-2">请核对故事资料与修改记录后再继续。</p> : null}
+      <p className="mt-1 text-ink-2">{summary}</p>
       {applied.length > 0 || failedItems.length > 0 || notAttemptedIds.length > 0 ? (
         <ul className="mt-1 flex flex-col gap-1 text-ink-3">
           {applied.map((item, index) => {

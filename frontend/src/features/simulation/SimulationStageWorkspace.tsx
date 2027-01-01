@@ -2,7 +2,7 @@ import { openCreativeHandoff } from '../../state/creativeHandoff';
 import type { AppLinkTarget } from '../../domain/appLinks';
 import { authorErrorDetail, beatKindLabel, runStatusLabel } from '../../lib/authorLabels';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Lock, Play, Plus, Refresh, Trash, WarningTriangle } from 'iconoir-react';
+import { Refresh, Trash, WarningTriangle } from 'iconoir-react';
 import { Button } from '../../components/ui/Button';
 import { cn } from '../../lib/utils';
 import {
@@ -36,6 +36,8 @@ import {
   type SimulationTopologyKind,
 } from '../../services/simulations';
 import { fetchChapters, fetchEntities, type StoryChapterRow, type StoryEntityRow } from '../../services/story';
+import { StageDirectorBar } from './StageDirectorBar';
+import { StageViewOptions } from './StageViewOptions';
 import { CustomAgentDialog } from './CustomAgentDialog';
 import { StageCreateRoomForm, makeEmptyCastRow } from './StageCreateRoomForm';
 
@@ -59,20 +61,26 @@ const VISIBILITY_LABELS: Record<string, string> = {
   coordinator_only: '仅导演可见',
 };
 
-export function SimulationStageWorkspace({
-  projectId,
-  initialGroupId = null,
-  onSendToWriter,
-  onOpenAppLink,
-  docked = false,
-}: {
+type StageProps = {
   projectId: string;
   initialGroupId?: string | null;
   onSendToWriter?: (prompt: string) => void;
   onOpenAppLink?: (target: AppLinkTarget) => void;
   /** 停靠在右侧 Dock 时隐藏页面自己的标题，避免与 Dock 标签重复。 */
   docked?: boolean;
-}) {
+};
+
+export function SimulationStageWorkspace(props: StageProps) {
+  return <ProjectStage key={props.projectId} {...props} />;
+}
+
+function ProjectStage({
+  projectId,
+  initialGroupId = null,
+  onSendToWriter,
+  onOpenAppLink,
+  docked = false,
+}: StageProps) {
   const [presets, setPresets] = useState<SimulationPreset[]>([]);
   const [customAgents, setCustomAgents] = useState<CustomAgent[]>([]);
   const [entities, setEntities] = useState<StoryEntityRow[]>([]);
@@ -83,12 +91,15 @@ export function SimulationStageWorkspace({
   const [events, setEvents] = useState<SimulationStageEvent[]>([]);
   const [picked, setPicked] = useState<string[]>([]);
   const [proposalId, setProposalId] = useState('');
-  const [includePrivate, setIncludePrivate] = useState(false);
+  const [privateRoom, setPrivateRoom] = useState<string | null>(null);
+  const includePrivate = !!activeGroupId && privateRoom === activeGroupId;
   const [selectedActorId, setSelectedActorId] = useState<string | null>(null);
   const [pausedActors, setPausedActors] = useState<Record<string, boolean>>({});
-  const [interjectText, setInterjectText] = useState('');
+  const [instructions, setInstructions] = useState<Record<string, string>>({});
+  const [runningRoom, setRunningRoom] = useState<string | null>(null);
   const [convergence, setConvergence] = useState<SimulationConvergenceResponse | null>(null);
   const [inspectorTab, setInspectorTab] = useState<'draft' | 'blackboard' | 'notes'>('draft');
+  const inspector = useRef<HTMLElement>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -193,9 +204,14 @@ export function SimulationStageWorkspace({
   // Keep a late room response, old selection or prior convergence out of
   // the next room, including identical actor and turn ids across projects.
   const roomKey = JSON.stringify([projectId, activeGroupId]);
+  const interjectText = instructions[roomKey] ?? '';
   const roomRef = useRef(roomKey);
   useEffect(() => {
     roomRef.current = roomKey;
+    setPrivateRoom(null);
+    setSelectedActorId(null);
+    setPausedActors({});
+    setConfirmDeleteRoom(false);
     setPicked([]);
     setProposalId('');
     setActiveRoom(null);
@@ -410,13 +426,24 @@ export function SimulationStageWorkspace({
   const handleInterject = async () => {
     if (!activeGroupId || !interjectText.trim() || busy) return;
     setBusy(true);
+    setNotice(null);
     const res = await interjectSimulationRoom(projectId, activeGroupId, interjectText.trim());
     setBusy(false);
-    if (res.kind !== 'ok') {
-      setNotice(`导演干预失败：${authorErrorDetail(res.detail)}`);
-      return;
+    if (res.kind === 'ok' && typeof res.value?.message_id === 'string' && res.value.message_id.trim()
+      && typeof res.value.instruction_id === 'string' && res.value.instruction_id.trim()) {
+      setInstructions(previous => {
+        if (previous[roomKey] !== interjectText) return previous;
+        const next = { ...previous };
+        delete next[roomKey];
+        return next;
+      });
+    } else if (roomRef.current === roomKey) {
+      if (res.kind === 'failed' && res.status && res.status >= 400 && res.status < 500 && res.status !== 408) {
+        setNotice('指令未发送。' + authorErrorDetail(res.detail));
+        return;
+      }
+      setNotice('指令发送结果未确认。请先核对公开舞台记录，再决定是否重发。');
     }
-    setInterjectText('');
     await refreshActive();
   };
 
@@ -435,6 +462,7 @@ export function SimulationStageWorkspace({
     setNotice('正在启动连续推演…');
     const controller = new AbortController();
     streamAbortRef.current = controller;
+    setRunningRoom(activeGroupId);
     const res = await runSimulationRoomStream(projectId, activeGroupId, {
       signal: controller.signal,
       onStep: (step) => {
@@ -443,7 +471,9 @@ export function SimulationStageWorkspace({
       },
     });
     streamAbortRef.current = null;
+    setRunningRoom(null);
     setBusy(false);
+    if (roomRef.current !== roomKey) return;
     if (res.kind !== 'ok') {
       setNotice(`连续推演失败：${authorErrorDetail(res.detail)}`);
       return;
@@ -544,18 +574,19 @@ export function SimulationStageWorkspace({
   const selectedActor = activeRoom?.cast.find((m) => m.actor_id === selectedActorId) ?? null;
   const blackboardEvents = events.filter((event) => event.visibility === 'public');
   const privateEvents = events.filter((event) => event.visibility !== 'public');
+  const stageEvents = includePrivate ? events : blackboardEvents;
 
   return (
     <section
       aria-label="推演剧场"
       data-testid="simulation-stage-workspace"
-      className="flex h-full min-h-0 min-w-0 flex-col bg-surface"
+      className="@container/stage flex h-full min-h-0 min-w-0 flex-col overflow-y-auto bg-surface"
     >
-      <header className={cn('flex min-h-14 shrink-0 flex-wrap items-center gap-3 border-b border-line-soft bg-surface py-2', docked ? 'px-3' : 'px-5')}>
+      <header className={cn('flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b border-line-soft bg-surface px-3 py-2 @xl/stage:gap-3', !docked && '@xl/stage:px-5')}>
         {!docked ? (
           <div className="min-w-0">
             <h1 className="text-display font-semibold tracking-tight text-ink">推演剧场</h1>
-            <p className="text-meta text-ink-3">角色演绎剧场 · 多智能体扮演对话演练</p>
+            <p className="hidden text-meta text-ink-3 @xl/stage:block">角色演绎剧场 · 多智能体扮演对话演练</p>
           </div>
         ) : null}
         <span className="rounded-chip border border-line-soft bg-inset px-2 py-1 text-meta font-medium text-ink-2">
@@ -563,13 +594,14 @@ export function SimulationStageWorkspace({
         </span>
         <select
           aria-label="选择推演室"
+          disabled={busy || proposingBlueprint}
           value={activeGroupId ?? ''}
           onChange={(event) => {
             setActiveGroupId(event.target.value || null);
             setConvergence(null);
             setConfirmDeleteRoom(false);
           }}
-          className="h-8 max-w-64 rounded-control border border-line bg-inset px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="h-8 max-w-full min-w-0 flex-[1_1_9rem] rounded-control @sm/stage:max-w-64 pointer-coarse:min-h-11 border border-line bg-inset px-2 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           {rooms.length === 0 ? <option value="">暂无推演室</option> : null}
           {rooms.map((room) => (
@@ -604,36 +636,18 @@ export function SimulationStageWorkspace({
         ) : null}
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <details className="relative">
-            <summary className="flex h-8 cursor-pointer list-none items-center gap-1 rounded-control px-2 text-ui text-ink-2 hover:bg-hover [&::-webkit-details-marker]:hidden">
-              更多
-            </summary>
-            <div className="absolute right-0 top-full z-30 mt-1 w-64 space-y-2 rounded-control border border-line bg-surface p-3 shadow-overlay">
-              <p className="flex items-start gap-1 text-meta text-ink-3">
-                <Lock className="mt-1 size-3 shrink-0" aria-hidden />
-                角色只看到自己知道的信息。
-              </p>
-              <label className="flex cursor-pointer items-center gap-2 rounded-control px-1 py-1 text-ui text-ink-2 hover:bg-hover">
-                <input
-                  type="checkbox"
-                  checked={includePrivate}
-                  onChange={(event) => setIncludePrivate(event.target.checked)}
-                />
-                显示私有/导演视角
-              </label>
-              <Button size="sm" variant="quiet" className="w-full justify-start" onClick={() => setAgentDialogOpen(true)}>
-                <Plus className="size-3" aria-hidden />
-                新建智能体
-              </Button>
-            </div>
-          </details>
+          <StageViewOptions
+            includePrivate={includePrivate}
+            onPrivateChange={show => setPrivateRoom(show ? activeGroupId : null)}
+            onCreateAgent={() => setAgentDialogOpen(true)}
+          />
           <Button size="sm" variant="accent" onClick={() => setCreateOpen((open) => !open)}>
             {createOpen ? '取消新建' : '新建推演室'}
           </Button>
         </div>
       </header>
 
-      <div className={cn('flex min-h-0 flex-1 flex-col gap-3', docked ? 'p-3' : 'p-4')}>
+      <div className={cn('flex flex-auto flex-col gap-3 p-3 @4xl/stage:min-h-0', !docked && '@sm/stage:p-4')}>
         {notice ? (
           <p role="status" className="shrink-0 rounded-control bg-orange-tint px-3 py-1 text-meta text-orange">
             {notice}
@@ -678,8 +692,8 @@ export function SimulationStageWorkspace({
           />
         ) : null}
 
-        {!activeRoom ? (
-          <div className="grid flex-1 place-content-center gap-3 text-center text-ink-2">
+        {createOpen ? null : !activeRoom ? (
+          <div className="grid flex-auto grid-cols-1 place-content-center gap-3 text-center text-ink-2">
             <p className="text-title font-medium text-ink">选择现有阵容，或自己安排角色，开始推演</p>
             <p className="mx-auto max-w-[60ch] text-balance text-ui text-ink-3">
               每个角色只看到自己知道的事和自己的笔记。智能体会保存在本项目中，可随时增删。
@@ -696,7 +710,7 @@ export function SimulationStageWorkspace({
               </div>
             ) : (
               <>
-                <div className="mx-auto grid max-w-[760px] gap-2 sm:grid-cols-2">
+                <div className="mx-auto grid max-w-[760px] grid-cols-1 gap-2 @xl/stage:grid-cols-2">
                   {presets.map((preset) => (
                     <div
                       key={preset.preset_id}
@@ -751,8 +765,8 @@ export function SimulationStageWorkspace({
             )}
           </div>
         ) : (
-          <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
-            <div className="flex min-h-0 min-w-0 flex-col gap-2">
+          <div className="flex flex-auto flex-col gap-3 @4xl/stage:grid @4xl/stage:min-h-0 @4xl/stage:flex-1 @4xl/stage:grid-cols-[minmax(0,1fr)_320px]">
+            <div className="flex min-w-0 flex-auto flex-col gap-2 @4xl/stage:min-h-0">
               {/* Cast Bar */}
               <div className="flex shrink-0 flex-wrap items-center gap-2">
                 {activeRoom.cast.map((member) => {
@@ -763,7 +777,7 @@ export function SimulationStageWorkspace({
                     <div
                       key={member.actor_id}
                       className={cn(
-                        'inline-flex items-center gap-2 rounded-full border px-2 py-1 text-meta transition-colors',
+                        'inline-flex max-w-full items-center gap-2 rounded-full border px-2 py-1 text-meta transition-colors',
                         selected
                           ? 'border-accent-ring bg-accent-tint text-accent-ink'
                           : 'border-line bg-surface text-ink',
@@ -772,7 +786,7 @@ export function SimulationStageWorkspace({
                       <button
                         type="button"
                         onClick={() => setSelectedActorId(selected ? null : member.actor_id)}
-                        className="inline-flex items-center gap-1 font-medium"
+                        className="inline-flex min-w-0 items-center gap-1 font-medium"
                       >
                         <span
                           aria-hidden
@@ -785,7 +799,7 @@ export function SimulationStageWorkspace({
                         >
                           {initial}
                         </span>
-                        <span>{member.name}</span>
+                        <span className="truncate" title={member.name}>{member.name}</span>
                         <span className="rounded-chip bg-inset px-1 text-meta text-ink-3">
                           {ROLE_LABELS[member.role_kind] ?? member.role_kind}
                         </span>
@@ -826,11 +840,11 @@ export function SimulationStageWorkspace({
               ) : null}
 
               {/* Stage Feed */}
-              <div className="min-h-0 flex-1 space-y-2 overflow-y-auto rounded-card border border-line bg-page p-3">
-                {events.length === 0 ? (
+              <div className="min-h-36 flex-1 space-y-2 overflow-y-auto rounded-card border border-line bg-page p-3 [overflow-wrap:anywhere]">
+                {stageEvents.length === 0 ? (
                   <p className="text-ui text-ink-3">点击「推进下一回合」开始推演，也可以先写一句导演指令。</p>
                 ) : (
-                  events.map((event) => {
+                  stageEvents.map((event) => {
                     const text = event.value.public_text || event.value.monologue || (event.value.warnings ?? []).join('；');
                     if (!text.trim()) return null;
                     const roundIndex = typeof event.value.round_index === 'number' ? event.value.round_index : null;
@@ -894,68 +908,20 @@ export function SimulationStageWorkspace({
                   </span>
                 </div>
               )}
-              {/* Director Interjection Bar */}
-              <div className="flex shrink-0 flex-wrap items-center gap-2 pt-1">
-                <div className="composer-pill-ring min-w-0 flex-1 rounded-full">
-                  <div className="flex min-h-10 items-center gap-2 rounded-full bg-surface pr-2 pl-4">
-                    <input
-                      aria-label="导演干预指令"
-                      placeholder="随时插话改变变量（如：此时门外突然响起警报）…"
-                      value={interjectText}
-                      onChange={(e) => setInterjectText(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault();
-                          void handleInterject();
-                        }
-                      }}
-                      className="h-9 min-w-0 flex-1 bg-transparent text-ui text-ink outline-none placeholder:text-ink-3"
-                    />
-                    <Button
-                      size="xs"
-                      variant="quiet"
-                      className="rounded-full"
-                      disabled={busy || !interjectText.trim()}
-                      onClick={() => void handleInterject()}
-                    >
-                      发送指令
-                    </Button>
-                  </div>
-                </div>
-                <Button
-                  size="sm"
-                  variant="accent"
-                  className="h-10 rounded-full px-4"
-                  disabled={busy}
-                  onClick={() => void handleStep()}
-                >
-                  <Play className="size-3" aria-hidden />
-                  推进下一回合
-                </Button>
-                {busy ? (
-                  <Button
-                    size="sm"
-                    variant="quiet"
-                    className="h-10 rounded-full px-4"
-                    onClick={() => void handleCancel()}
-                  >
-                    取消
-                  </Button>
-                ) : (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="h-10 rounded-full px-4"
-                    onClick={() => void handleRunAll()}
-                  >
-                    连续推演
-                  </Button>
-                )}
-              </div>
+              <StageDirectorBar
+                text={interjectText}
+                busy={busy}
+                running={!!activeGroupId && activeGroupId === runningRoom}
+                onTextChange={text => setInstructions(previous => ({ ...previous, [roomKey]: text }))}
+                onSend={() => void handleInterject()}
+                onStep={() => void handleStep()}
+                onRun={() => void handleRunAll()}
+                onCancel={() => void handleCancel()}
+              />
             </div>
 
             {/* Right Settlement Inspector */}
-            <aside className="flex min-h-0 flex-col gap-3 rounded-card border border-line bg-page p-3">
+            <aside ref={inspector} className="flex min-h-56 min-w-0 flex-col gap-3 rounded-card border border-line bg-page p-3 [overflow-wrap:anywhere] @4xl/stage:min-h-0">
               <div
                 role="tablist"
                 aria-label="推演检查栏"
@@ -971,7 +937,10 @@ export function SimulationStageWorkspace({
                     type="button"
                     role="tab"
                     aria-selected={inspectorTab === id}
-                    onClick={() => setInspectorTab(id)}
+                    onClick={() => {
+                      setInspectorTab(id);
+                      inspector.current?.scrollIntoView?.({ block: 'nearest' });
+                    }}
                     className={cn(
                       'flex-1 rounded-chip px-2 py-1 text-meta font-medium transition-colors',
                       inspectorTab === id
@@ -986,8 +955,8 @@ export function SimulationStageWorkspace({
 
               {inspectorTab === 'draft' ? (
                 <>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-meta text-ink-3">仅生成只读草案，不直接修改设定。</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-meta text-ink-3">草案仅供查看</span>
                     <Button size="xs" variant="accent" disabled={busy} onClick={() => void handleConverge()}>
                       提炼节拍
                     </Button>

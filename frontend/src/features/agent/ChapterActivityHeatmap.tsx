@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   fetchChapterActivity,
@@ -8,7 +8,8 @@ import {
 import { cn } from '../../lib/utils';
 
 type ActivityView = 'daily' | 'weekly' | 'total';
-type LoadState = 'loading' | 'ready' | 'failed' | 'unauthorized';
+type LoadState = { kind: 'loading' | 'failed' | 'unauthorized' }
+  | { kind: 'ready'; activity: StoryChapterActivity };
 
 const VIEW_OPTIONS: Array<{ id: ActivityView; label: string }> = [
   { id: 'daily', label: '每天' },
@@ -62,15 +63,51 @@ function cumulativeIntensity(count: number, total: number): string {
 }
 
 export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
+  return <ProjectActivity key={projectId} projectId={projectId} />;
+}
+
+function ProjectActivity({ projectId }: { projectId: string }) {
+  const [state, setState] = useState<LoadState>({ kind: 'loading' });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let current = true;
+    void fetchChapterActivity(projectId).then(result => {
+      if (!current) return;
+      setState(result.kind === 'ok'
+        ? { kind: 'ready', activity: result.activity }
+        : { kind: result.kind === 'unauthorized' ? 'unauthorized' : 'failed' });
+    }).catch(() => {
+      if (current) setState({ kind: 'failed' });
+    });
+    return () => { current = false; };
+  }, [projectId, attempt]);
+
+  if (state.kind === 'loading') return <p role="status" className="sr-only">正在读取章节活动…</p>;
+  if (state.kind === 'ready') {
+    return <ActivityCalendar activity={state.activity} />;
+  }
+  return (
+    <div className="row-start-5 mx-auto flex max-w-[var(--reading-max)] flex-wrap items-center gap-3">
+      <p role="alert" className="text-ui text-ink-2">
+        {state.kind === 'unauthorized' ? '登录后才能查看章节活动。' : '暂时读不到章节活动。'}
+      </p>
+      <button
+        type="button"
+        onClick={() => { setState({ kind: 'loading' }); setAttempt(value => value + 1); }}
+        className="rounded-control px-2 py-1 text-meta text-accent-ink hover:bg-accent-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        重试
+      </button>
+    </div>
+  );
+}
+
+function ActivityCalendar({ activity }: { activity: StoryChapterActivity }) {
   const [view, setView] = useState<ActivityView>('daily');
   const [hoveredWeek, setHoveredWeek] = useState<number | null>(null);
-  const [activity, setActivity] = useState<StoryChapterActivity | null>(null);
-  const [loadState, setLoadState] = useState<LoadState>('loading');
-  const requestSequence = useRef(0);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (loadState !== 'ready') return;
     const alignRight = () => {
       const node = scrollRef.current;
       if (!node || node.scrollWidth <= node.clientWidth) return;
@@ -79,27 +116,7 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
     alignRight();
     window.addEventListener('resize', alignRight);
     return () => window.removeEventListener('resize', alignRight);
-  }, [loadState, view]);
-
-  const load = useCallback(async () => {
-    const sequence = ++requestSequence.current;
-    setLoadState('loading');
-    const result = await fetchChapterActivity(projectId);
-    if (sequence !== requestSequence.current) return;
-    if (result.kind === 'ok') {
-      setActivity(result.activity);
-      setLoadState('ready');
-    } else {
-      setLoadState(result.kind === 'unauthorized' ? 'unauthorized' : 'failed');
-    }
-  }, [projectId]);
-
-  useEffect(() => {
-    void load();
-    return () => {
-      requestSequence.current += 1;
-    };
-  }, [load]);
+  }, [view]);
 
   const calendar = useMemo(() => {
     const now = new Date();
@@ -108,7 +125,7 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
     // Start on Sunday and keep 53 complete week columns, matching a rolling year.
     start.setDate(start.getDate() - 364 - now.getDay());
     const today = dateKey(now);
-    const byDate = new Map((activity?.days ?? []).map((day) => [day.date, day] as const));
+    const byDate = new Map(activity.days.map((day) => [day.date, day] as const));
     const rawCells = Array.from({ length: 371 }, (_, index) => {
       const date = new Date(start);
       date.setDate(start.getDate() + index);
@@ -116,13 +133,13 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
       return { date: key, day: byDate.get(key), future: key > today };
     });
     const firstVisibleDate = rawCells[0]?.date ?? '';
-    const firstActivitiesFromView = (activity?.days ?? []).reduce(
+    const firstActivitiesFromView = activity.days.reduce(
       (sum, day) => sum + (day.date >= firstVisibleDate ? day.first_activity_chapter_count : 0),
       0,
     );
     let cumulativeChapterCount = Math.max(
       0,
-      (activity?.total.chapter_count ?? 0) - firstActivitiesFromView,
+      activity.total.chapter_count - firstActivitiesFromView,
     );
     const cells = rawCells.map((cell) => {
       if (!cell.future) {
@@ -145,8 +162,7 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
     return { cells, months, weeks };
   }, [activity]);
 
-  const total = activity?.total ?? { revision_count: 0, chapter_count: 0 };
-
+  const { total } = activity;
   return (
     <section
       aria-label="章节活动"
@@ -177,33 +193,7 @@ export function ChapterActivityHeatmap({ projectId }: { projectId: string }) {
         </div>
       </header>
 
-      {loadState === 'loading' ? (
-        <div role="status" className="mt-4 space-y-3">
-          <p className="text-meta text-ink-3">正在读取章节活动…</p>
-          <div
-            aria-hidden="true"
-            className="grid grid-flow-col grid-rows-7 gap-[3px] overflow-hidden opacity-35"
-            style={{ gridTemplateColumns: 'repeat(53, minmax(8px, 1fr))' }}
-          >
-            {Array.from({ length: 371 }, (_, index) => (
-              <span key={index} className="aspect-square min-w-2 rounded-chip bg-hover" />
-            ))}
-          </div>
-        </div>
-      ) : loadState !== 'ready' ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-          <p role="alert" className="text-ui text-ink-2">
-            {loadState === 'unauthorized' ? '登录后才能查看章节活动。' : '暂时读不到章节活动。'}
-          </p>
-          <button
-            type="button"
-            onClick={() => void load()}
-            className="rounded-control px-2 py-1 text-meta text-accent-ink hover:bg-accent-tint focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            重试
-          </button>
-        </div>
-      ) : view === 'total' ? (
+      {view === 'total' ? (
         <div ref={scrollRef} className="mt-4 overflow-x-auto pb-1">
           <div
             role="img"

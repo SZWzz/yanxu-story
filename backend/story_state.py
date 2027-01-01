@@ -1217,7 +1217,7 @@ class StoryStateStore:
                     project_id=str(row[1]),
                 )
 
-            initialize_extension_schema(connection)
+            self.migrated_voice_profile_count = initialize_extension_schema(connection).get(self.project_id, 0)
             from .project_onboarding import initialize_onboarding
 
             initialize_onboarding(connection)
@@ -3678,11 +3678,11 @@ class StoryStateStore:
     def list_commits_page(self, *, limit: int=50, cursor: str | None=None) -> dict[str, Any]:
         return story_commit_repository.list_commits_page(self, limit=limit, cursor=cursor)
 
-    def create_commit_tag(self, commit_id: str, *, name: str) -> dict[str, Any]:
-        return story_commit_repository.create_commit_tag(self, commit_id=commit_id, name=name)
+    def create_commit_tag(self, commit_id: str, *, name: str, expected_commit_id: str | None=None) -> dict[str, Any]:
+        return story_commit_repository.create_commit_tag(self, commit_id=commit_id, name=name, expected_commit_id=expected_commit_id)
 
-    def delete_commit_tag(self, name: str) -> dict[str, Any]:
-        return story_commit_repository.delete_commit_tag(self, name=name)
+    def delete_commit_tag(self, name: str, *, expected_commit_id: str | None=None) -> dict[str, Any]:
+        return story_commit_repository.delete_commit_tag(self, name=name, expected_commit_id=expected_commit_id)
 
     def list_commit_tags(self) -> list[dict[str, Any]]:
         return story_commit_repository.list_commit_tags(self)

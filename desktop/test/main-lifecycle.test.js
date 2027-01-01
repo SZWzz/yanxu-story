@@ -344,3 +344,59 @@ test('switchWorkspace keeps ready serverOrigin and IPC intact when chosen folder
   assert.equal(result.status.port, 47865);
   assert.equal(alerts.length, 1);
 });
+
+function prepareWorkspace(harness) {
+  const win = harness.context.createWindow();
+  vm.runInContext(
+    "layout = { sidecar: { command: 'python', args: [] }, pluginsDir: '/tmp/p', configFile: '/tmp/c', resourceRoot: '/tmp/r' };" +
+      "settingsStore = { save() {} }; settings = {}; status.defaultWorkspaceRoot = '/tmp/default';",
+    harness.context,
+  );
+  return win;
+}
+
+for (const action of ['confirmDefaultWorkspace', 'chooseWorkspace', 'switchWorkspace']) {
+  test(`${action} reports failed when the chosen workspace cannot start`, async () => {
+    const harness = loadMainHarness({
+      showOpenDialog: async () => ({ canceled: false, filePaths: ['/tmp/new'] }),
+      showMessageBox: async () => ({ response: 0 }),
+      onSupervisorStart: async () => { throw new Error('服务没有启动'); },
+    });
+    const win = prepareWorkspace(harness);
+    const result = await harness.context[action]();
+    assert.equal(result.kind, 'failed');
+    assert.equal(result.status.phase, 'error');
+    assert.equal(result.status.error.message, '服务没有启动');
+    assert.equal(result.status.serverOrigin, null);
+    assert.equal(win.loadedFiles.length, 1);
+  });
+}
+
+test('a directory that disappears during workspace switching leaves working boot controls', async () => {
+  let checks = 0;
+  const harness = loadMainHarness({
+    showOpenDialog: async () => ({ canceled: false, filePaths: ['/tmp/new'] }),
+    showMessageBox: async () => ({ response: 0 }),
+    inspectWorkspace: root => ++checks === 1 ? { kind: 'ok', root } : { kind: 'refused', reason: 'missing', detail: '文件夹不存在' },
+  });
+  const win = prepareWorkspace(harness);
+  await win.loadURL('http://127.0.0.1:45123/');
+  const result = await harness.context.switchWorkspace();
+  assert.equal(result.status.phase, 'error');
+  assert.equal(harness.sidecarInstances.length, 0);
+  assert.equal(win.loadedFiles.length, 1);
+  assert.equal(result.kind, 'failed');
+});
+
+test('a temporary workspace stays marked until its location is actually saved', async () => {
+  const harness = loadMainHarness();
+  prepareWorkspace(harness);
+  vm.runInContext("settingsStore.save = () => { throw new Error('无写入权限'); }", harness.context);
+  const result = await harness.context.confirmDefaultWorkspace();
+  assert.equal(result.status.phase, 'ready');
+  assert.match(result.status.notice, /未能保存位置/);
+  assert.match((await harness.context.restartServer()).status.notice, /未能保存位置/);
+  vm.runInContext('settingsStore.save = () => {}', harness.context);
+  harness.context.setTheme('dark');
+  assert.equal(harness.context.snapshot().notice, '');
+});

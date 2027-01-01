@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { withMaterial } from '../blueprint/BlueprintAgentActions';
 import { useChapterActions } from '../chapters/ChapterActions';
 import {
-  checkMaterials, materialsRequest, materialsVersion, selectedMaterialsRequest, type CheckedItem,
+  checkMaterials, materialSuggestions, materialsRequest, materialsVersion, selectedMaterialsRequest, type CheckedItem,
 } from './materialReview';
 
 export function MaterialChecklist({ projectId, sessionId, prompt, text }: {
@@ -11,6 +11,7 @@ export function MaterialChecklist({ projectId, sessionId, prompt, text }: {
 }) {
   const actions = useChapterActions();
   const version = materialsVersion(prompt);
+  const suggested = useMemo(() => materialSuggestions(text), [text]);
   const [items, setItems] = useState<CheckedItem[] | null>(null);
   const [selection, setSelection] = useState<number[]>([]);
   const [error, setError] = useState('');
@@ -50,8 +51,12 @@ export function MaterialChecklist({ projectId, sessionId, prompt, text }: {
       if (!controller.signal.aborted) setBusy(false);
     }
   };
-  if (!items && !error && !busy) return <Button size="sm" className="self-start" variant="quiet"
-    onClick={() => void check()}>核对资料清单</Button>;
+  if (!items && !error && !busy) return <div className="flex flex-wrap items-center gap-2">
+    <Button size="sm" variant="quiet" onClick={() => void check()}>核对资料清单</Button>
+    {suggested.some(item => item.status === '已有') &&
+      <span className="text-meta text-ink-2">回答中的「已有」尚未核对，以资料库记录为准。</span>}
+  </div>;
+  const corrected = items?.filter((item, i) => item.status === '未定' && suggested[i]?.status === '已有').length ?? 0;
   return <section aria-label="核对资料清单" className="grid min-w-0 gap-2 rounded-card border border-line-soft p-3 text-ui">
     <div className="flex flex-wrap items-center gap-2">
       <strong>开篇资料清单</strong>
@@ -59,6 +64,9 @@ export function MaterialChecklist({ projectId, sessionId, prompt, text }: {
     </div>
     {error && <div role="alert">{error}<Button size="xs" variant="quiet" onClick={() => void check()}>重试核对</Button></div>}
     {notice && <p role="status">{notice}</p>}
+    {!busy && !error && corrected > 0 && <p role="status" className="text-meta text-ink-2">
+      {corrected} 项标为「已有」的建议未匹配到唯一有效的资料，已改列为「未定」。
+    </p>}
     {items?.map((item, index) => <label key={index} className="flex min-w-0 items-start gap-2">
       <input type="checkbox" disabled={busy || !!error} className="mt-1 shrink-0" checked={selection.includes(index)}
         onChange={e => setSelection(e.target.checked ? [...selection, index] : selection.filter(i => i !== index))} />

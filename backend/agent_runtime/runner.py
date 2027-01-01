@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import math
 import re
 import time
@@ -41,6 +42,7 @@ from ..agent_core.types import (
     Message,
     StopReason,
     SystemMessage,
+    TextContent,
     ThinkingContent,
     ToolResultMessage,
     ToolCall,
@@ -69,6 +71,7 @@ from ..agent_tool_routing import (
     bound_author_intent_text,
 )
 from ..agent_authorization import normalize_authorization_mode
+from ..agent_author_constraints import snapshot_constraints, synthetic_turn
 from ..agent_tool_proposals import resolve_session_adoption_scope
 from .checkpoint import (
     fingerprint_value,
@@ -91,6 +94,7 @@ from .tool_exposure import (
     SessionToolCache,
     ToolExposureManifest,
     declaration_budget_tokens,
+    intent_trace,
     tool_exposure_fingerprints,
 )
 from .tool_semantic_router import ToolSemanticRouter
@@ -140,6 +144,63 @@ _INTERNAL_CONTINUATION_PROMPTS = frozenset(
 
 def _is_internal_continuation_prompt(text: str) -> bool:
     return text in _INTERNAL_CONTINUATION_PROMPTS
+
+
+def _workflow_request_view(messages: list[Any], snapshot: Mapping[str, Any]) -> list[Any]:
+    """Expose scoped dialogue, not old tool traffic, on a new creative task.
+
+    Run after the host's provenance checks. Never rewrite the checkpoint, the
+    transcript or the current task (including suspended batches and follow-ups).
+    """
+    version = snapshot.get("_workflow_context_version")
+    if type(version) is not int or version != 1:
+        return messages
+    from ..agent_plot_flow import active_plot_workflow
+    from ..story_creation_guidance import guided_discussion
+    from .workflow_reads import fold_repeated_reads
+
+    if not (active_plot_workflow(snapshot) or guided_discussion(snapshot)
+            or snapshot.get("_book_settings") or snapshot.get("book_selection")):
+        return messages
+    start = next((
+        i for i in range(len(messages) - 1, -1, -1)
+        if isinstance(messages[i], UserMessage)
+        and not _is_internal_continuation_prompt(content_text(messages[i].content).strip())
+    ), 0)
+    if not messages or not isinstance(messages[start], UserMessage):
+        return messages
+    kept: list[Any] = []
+    for i, message in enumerate(messages[:start]):
+        if isinstance(message, (SystemMessage, UserMessage)):
+            kept.append(message)
+        elif isinstance(message, AssistantMessage):
+            # A resolved author choice lives in a tool result. Keep its matching
+            # call, even when the same batch also fetched unrelated material.
+            questions = {
+                b.id: b for b in message.content if isinstance(b, ToolCall)
+                and b.name in {"ask_user_question", "ask_story_direction", "draw_cards"}
+            }
+            if questions:
+                answers = []
+                for j in range(i + 1, start):
+                    result = messages[j]
+                    if not isinstance(result, ToolResultMessage):
+                        break
+                    call = questions.get(result.tool_call_id)
+                    if call and call.name == result.tool_name and not result.is_error:
+                        answers.append(result)
+                if answers:
+                    kept.append(replace(message, content=[questions[r.tool_call_id] for r in answers]))
+                    kept.extend(answers)
+            elif message.stop_reason in (StopReason.STOP, StopReason.LENGTH):
+                text = [b for b in message.content if isinstance(b, TextContent)]
+                if text:
+                    kept.append(message if len(text) == len(message.content) else replace(message, content=text))
+    active = messages[start:]
+    folded = fold_repeated_reads(active)
+    if folded is active and len(kept) == start and all(m is messages[i] for i, m in enumerate(kept)):
+        return messages
+    return [*kept, *folded]
 
 
 def _has_nonempty_thinking(message: AssistantMessage) -> bool:
@@ -373,7 +434,7 @@ def _inherited_readonly_capability_groups(
             return False
         if not (set(capability.effect_tags) <= {"read_only"}):
             return False
-        for tool_name in capability.tool_names:
+        for tool_name in capability.required_members:
             if capability_id == "story.context" and context_reader_slot == "preview" and tool_name == "get_current_context":
                 continue
             if tool_name not in candidate_names:
@@ -480,8 +541,8 @@ def _record_author_adoption_confirmation(context: AgentToolContext, author_promp
     if not isinstance(author_prompt, str) or not author_prompt:
         return False
     if (
-        context.context_snapshot.get("write_policy") in {"no_write", "candidate_only"}
-        or context.context_snapshot.get("workflow") == "canon_completion"
+        synthetic_turn(context.context_snapshot)
+        or snapshot_constraints(context.context_snapshot) & {"no_write", "candidate_only", "no_material_write"}
     ):
         return False
     journal = getattr(context, "operation_journal", None)
@@ -500,6 +561,8 @@ def _record_author_adoption_confirmation(context: AgentToolContext, author_promp
         turn = journal.get_turn(context.turn_id)
         if (
             not turn or turn.get("session_id") != context.session_id
+            or synthetic_turn(turn.get("context") or {})
+            or snapshot_constraints(turn.get("context") or {}) & {"no_write", "candidate_only", "no_material_write"}
             or turn.get("prompt") != author_prompt
             or turn.get("current_attempt_id") != context.attempt_id
             or journal.get_author_confirmation(turn_id=context.turn_id) is not None
@@ -795,8 +858,10 @@ def _routing_trace_record(
             safe_requirements.append(
                 {"tool_name": tool_name, "decision": requirement, "source": authorization_source}
             )
+    intent = intent_trace(getattr(context, "context_snapshot", {}), decision.author_constraints)
     return {
-        "trace_version": 2,
+        "trace_version": 3 if intent else 2,
+        **({"intent": intent} if intent else {}),
         "attempt_id": str(context.attempt_id or "")[:160],
         "routing_mode": routing_mode,
         "routing_strategy": routing_strategy,
@@ -921,6 +986,7 @@ class CoreHarness:
         )
         self.on_tool_batch_complete = on_tool_batch_complete
         self.context_projector = context_projector
+        self._overflow_projector = None
         #: **每次**模型派发前的宿主闸门：返回 `""` 放行，返回一条机器码则**不发请求**并以该码
         #: 结束这一跑。子任务的「逐次占用划拨」就装在这里（父任务不装）。
         self.dispatch_guard = dispatch_guard
@@ -1596,6 +1662,11 @@ class CoreHarness:
             require_inspection=execution_plan.requires_inspection,
             initial_mutations=initial_mutations,
         )
+        if initial_mutations and context.context_snapshot.get("_intent_policy_version") == 1:
+            list_operations = getattr(context.operation_journal, "list_operations", None)
+            if callable(list_operations):
+                for operation in list_operations(context.turn_id):
+                    loop_guard.record_progress(operation)
         # 网关与处理器读的是 context 里这份快照，计划必须写回去而不是另传一份。
         prepared = replace(
             context,
@@ -1832,7 +1903,7 @@ class CoreHarness:
             on_tool_batch_complete=handle_tool_batch_complete,
             get_follow_ups=get_follow_ups,
             # C3：投影走包的 `prepare_context`（dispatcher 不再投影）。
-            prepare_context=self._prepare_context(on_event, reasoning_effort),
+            prepare_context=self._prepare_context(on_event, reasoning_effort, exposure_context),
         )
         if exposure_context is not None and exposure_state is not None:
             config.prepare_next_turn = lambda completed: self._prepare_next_turn(
@@ -2109,7 +2180,7 @@ class CoreHarness:
         return dto
 
     def _prepare_context(
-        self, on_event: EventSink, reasoning_effort: str
+        self, on_event: EventSink, reasoning_effort: str, context: AgentToolContext | None = None
     ) -> Callable[[Any], Any]:
         """`prepare_context` 的宿主实现（HA03 C3）：投影搬到「发请求之前」。
 
@@ -2122,7 +2193,18 @@ class CoreHarness:
         """
 
         async def prepare(preparation: Any) -> Any:
-            original_messages = list(getattr(preparation, "messages", ()) or ())
+            transcript = list(getattr(preparation, "messages", ()) or ())
+            snapshot = context.context_snapshot if context is not None else {}
+            original_messages = _workflow_request_view(transcript, snapshot)
+            self._overflow_projector = None
+            if original_messages is not transcript and callable(self.context_projector):
+                # Retry projection verifies its source against the unmodified scoped
+                # transcript, never against a view with missing historical batches.
+                async def project_overflow(_view, active, model, report, signal):
+                    projected = await self.context_projector(transcript, active, model, report, signal)
+                    return None if projected is None else _workflow_request_view(list(projected), snapshot)
+
+                self._overflow_projector = project_overflow
             messages = list(original_messages)
             model = getattr(preparation, "model", None) or self.model
             options = {"reasoning": None if reasoning_effort in ("", "none") else str(reasoning_effort)}
@@ -2145,7 +2227,9 @@ class CoreHarness:
             if needs_hard or needs_soft:
                 from ..agent_context_compaction import microcompact_core_messages
 
-                compacted_messages, mc_stats = microcompact_core_messages(original_messages)
+                compacted_messages, mc_stats = microcompact_core_messages(transcript)
+                if mc_stats["applied"]:
+                    compacted_messages = _workflow_request_view(list(compacted_messages), snapshot)
                 compacted_report: dict[str, Any] | None = None
                 mc_reduces = False
                 if mc_stats["applied"]:
@@ -2176,9 +2260,9 @@ class CoreHarness:
                 elif callable(self.context_projector):
                     attempted = True
                     try:
-                        # Pass unmutated original_messages so host prefix fingerprint checks match.
+                        # Pass the unmodified transcript so host prefix fingerprint checks match.
                         projected = await self.context_projector(
-                            list(original_messages),
+                            transcript,
                             list(self._active_user_messages),
                             model,
                             report,
@@ -2191,7 +2275,7 @@ class CoreHarness:
                         projection_error = f"{type(exc).__name__}: {exc}"
                     applied = projected is not None
                     if applied:
-                        messages = list(projected)
+                        messages = _workflow_request_view(list(projected), snapshot)
                         report = self._inspect_payload(model, messages, options)
 
             checkpoint_version = getattr(self.context_projector, "checkpoint_version", None)
@@ -2216,7 +2300,7 @@ class CoreHarness:
             # 包的 `Runner` 读的是**映射**（`prepared.get("view")` / `preparation.get("context_state")`），
             # 不是 `PreparationOutcome` 那个 dataclass（那是 `ContextController` 的返回形状）。
             return {
-                "view": tuple(messages) if applied else (),
+                "view": tuple(messages) if applied or original_messages is not transcript else (),
                 "context_state": context_state,
             }
 
@@ -2450,10 +2534,17 @@ class CoreHarness:
                     "message": f"Agent 达到本次运行的轮数上限（{self.max_turns} 轮），请缩小任务后重试。",
                 },
             )
+        if face.loop_guard.missing_effect_receipt:
+            raise AgentPlanPhaseViolation("本轮有操作缺少对应的执行回执，已阻止未核实的完成状态。")
+        if face.loop_guard.partial_effect_count:
+            raise AgentPlanPhaseViolation(
+                "本轮操作仅部分完成，已保存的变更保留。请核对工具回执中的失败项和未执行项。"
+            )
         if (
             output is not None
             and not face.budget_finalization_triggered
             and face.plan.requires_verification
+            and not face.loop_guard.verify_by_call
             and face.loop_guard.mutation_count > face.initial_mutations
             and not face.loop_guard.verification_complete
         ):

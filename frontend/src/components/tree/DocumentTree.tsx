@@ -26,6 +26,7 @@ import { ProjectTextField } from '../forms/ProjectTextField';
 interface Props {
   projectId: string;
   onOpenDocument: (entry: { documentId: string; path: string }) => void;
+  onNewChapter?: () => void;
 }
 
 let operationSequence = 0;
@@ -47,7 +48,7 @@ function rowByPath(path: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[role="tree"] [data-path=${JSON.stringify(path)}]`);
 }
 
-export function DocumentTree({ projectId, onOpenDocument }: Props) {
+export function DocumentTree({ projectId, onOpenDocument, onNewChapter }: Props) {
   const status = useTreeStore((state) => state.status);
   const detail = useTreeStore((state) => state.detail);
   const tree = useTreeStore((state) => state.tree);
@@ -272,7 +273,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
     void rename(from, `${parentOf(from)}${withSuffix(from, trimmed)}`, nextOperation('rename'));
   }
 
-  const documentEntries = rows.filter((row) => row.kind === 'document' && row.documentId);
+  const hasDocuments = allEntries.some(entry => entry.kind === 'document' && entry.documentId);
 
   return (
     <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-1 overflow-y-auto text-ui text-ink">
@@ -318,6 +319,10 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
                 aria-label="新建文稿或目录"
                 onAction={(key) => {
                   switch (String(key)) {
+                    case 'chapter':
+                      setNewMenuOpen(false);
+                      onNewChapter?.();
+                      break;
                     case 'note':
                       void addNote();
                       break;
@@ -331,6 +336,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
                   }
                 }}
               >
+                {onNewChapter && <Dropdown.Item id="chapter" textValue="新建章节"><Label>新建章节</Label></Dropdown.Item>}
                 <Dropdown.Item id="note" textValue="新建文稿"><Label>新建文稿</Label></Dropdown.Item>
                 <Dropdown.Item id="folder" textValue="新建目录"><Label>新建目录</Label></Dropdown.Item>
                 <Dropdown.Item id="import" textValue="导入文件…"><Label>导入文件…</Label></Dropdown.Item>
@@ -365,12 +371,12 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
             event.target.value = '';
           }}
         />
-        <div className="flex items-center">
+        {hasDocuments && <div className="flex items-center">
           <HeroButton
             size="sm"
             variant="tertiary"
             className="h-7! rounded-control! bg-field px-3! text-ui text-ink-2 shadow-none hover:bg-hover"
-            isDisabled={!documentEntries.length || exportingArchive}
+            isDisabled={exportingArchive}
             onPress={() => {
               setExportingArchive(true);
               setArchiveNotice(null);
@@ -409,7 +415,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
               全书替换
             </HeroButton>
           </span>
-        </div>
+        </div>}
       </div>
 
       {archiveNotice ? (
@@ -475,7 +481,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
         />
       ) : null}
 
-      <p id="tree-search-hint" className="px-1 text-meta text-ink-3">
+      <p id="tree-search-hint" className={filter ? 'px-1 text-meta text-ink-3' : 'sr-only'}>
         {filter.trim().length === 1
           ? '全文搜索至少输入 2 个字符（文件名可直接筛选）。'
           : '查找文件名；按回车检索正文。'}

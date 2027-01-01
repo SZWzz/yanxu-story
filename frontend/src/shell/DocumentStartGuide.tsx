@@ -46,7 +46,7 @@ const DOCK_START_GROUPS: { title: string; entries: StartEntry[] }[] = [
 ];
 
 const startActionClass = 'group flex h-full min-h-14 w-full min-w-0 items-center gap-3 rounded-card px-3 py-2 text-left text-ui transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent @md:min-h-16 @md:px-4';
-const startEntryClass = 'group flex min-h-11 w-full min-w-0 items-center gap-2 rounded-control px-1 py-1.5 text-left text-ui transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent active:bg-hover-2 @xs:gap-3 @xs:px-2 @md:min-h-12 @md:px-3';
+const startEntryClass = 'group flex min-h-11 w-full min-w-0 items-center gap-2 rounded-control px-1 py-1.5 text-left text-ui transition-colors hover:bg-hover focus-visible:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent active:bg-hover-2 @xs:gap-3 @xs:px-2 @md:px-3';
 
 /** 「开始」与文稿共用标签栏。没有停靠宿主时，两个资料入口仍可在中栏打开。 */
 export function DocumentStartGuide({
@@ -96,8 +96,8 @@ export function DocumentStartGuide({
       data-testid="document-start-guide"
       className="@container flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-surface text-ink motion-safe:animate-[fade-in_120ms_ease-out]"
     >
-      <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 py-5 @md:px-6 @md:py-8 @xl:px-10">
-        <section aria-label="写作" className="flex flex-col gap-4">
+      <div className="mx-auto flex w-full max-w-2xl flex-col gap-3 px-4 py-4 @md:px-6 @md:py-5 @xl:px-10">
+        <section aria-label="写作" className="flex flex-col gap-3">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-title font-semibold tracking-tight">{manuscript ? '继续写作' : '从这里开始写作'}</h3>
             {manuscript && onOpenChapterContext && (
@@ -187,7 +187,7 @@ export function DocumentStartGuide({
         {projectId && onOpenAppLink && <DockStartPending key={projectId} projectId={projectId} onOpenAppLink={onOpenAppLink} />}
 
         {groups.length > 0 ? (
-          <nav aria-label={destination} className="flex flex-col gap-4 @md:gap-5">
+          <nav aria-label={destination} className="flex flex-col gap-2 @md:gap-3">
             {groups.map((group) => (
               <div key={group.title} className="flex flex-col gap-1">
                 <DockStartHeading>{group.title}</DockStartHeading>

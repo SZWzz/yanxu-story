@@ -22,7 +22,6 @@ from ...project_context import context_for_runtime, existing_context_for_runtime
 from ...share import (
     ShareSlugError,
     create_share_token,
-    delete_token_for_note,
     get_all_shared_paths,
     get_note_by_token,
     get_share_info,
@@ -72,6 +71,11 @@ def _share_base_url(request: Request) -> str:
     if share_public_origin:
         return share_public_origin
     return str(request.base_url).rstrip('/')
+
+
+def _share_url(request: Request, token: str, project_id: str | None) -> str:
+    base = f"{_share_base_url(request).rstrip('/')}/share/{token}"
+    return f"{base}?project_id={quote_plus(project_id)}" if project_id else base
 
 
 @api_router.post("/share/{note_path:path}", tags=["Sharing"])
@@ -124,15 +128,10 @@ async def create_share(
         if not token:
             raise HTTPException(status_code=500, detail="Failed to create share token")
 
-        # Build share URL
-        share_url = f"{_share_base_url(request)}/share/{token}"
-        if project_id:
-            share_url += f"?project_id={quote_plus(project_id)}"
-
         return {
             "success": True,
             "token": token,
-            "url": share_url,
+            "url": _share_url(request, token, project_id),
             "path": note_path,
             "theme": theme
         }
@@ -164,7 +163,7 @@ async def get_share_status(
         info = get_share_info(notes_dir, note_path)
 
         if info.get('shared'):
-            info['url'] = f"{_share_base_url(request)}/share/{info['token']}"
+            info['url'] = _share_url(request, info['token'], project_id)
 
         return info
     except Exception as e:
@@ -296,10 +295,9 @@ async def view_shared_note(
 
         # Read note content
         content = get_note_content(str(notes_dir), note_path)
-        if content is None:
-            # Note was deleted but token still exists - clean up
-            delete_token_for_note(str(notes_dir), note_path)
-            raise HTTPException(status_code=404, detail="Note no longer exists")
+        # A move/revoke racing this read must not publish a replacement at the same path.
+        if content is None or get_note_by_token(str(notes_dir), token) != share_info:
+            raise HTTPException(status_code=404, detail="Shared note not found or link expired")
 
         # Strip YAML frontmatter (like the preview does)
         content = strip_frontmatter(content)
@@ -346,6 +344,7 @@ async def view_shared_note(
         return HTMLResponse(
             content=html_content,
             headers={
+                "Cache-Control": "private, no-store",
                 "X-Content-Type-Options": "nosniff",
                 "Referrer-Policy": "no-referrer",
                 "X-Frame-Options": "SAMEORIGIN",

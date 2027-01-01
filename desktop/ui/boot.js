@@ -110,7 +110,7 @@ function render(status) {
   }
   if (phase === 'first-run') {
     nodes.title.textContent = '为作品选一个位置';
-    nodes.lede.textContent = '文稿和资料都会保存在这里。之后可以从设置中切换工作区。';
+    nodes.lede.textContent = '文稿和资料都保存在这里。之后可在设置中切换。';
     showPath(lastStatus.defaultWorkspaceRoot);
     setActions([
       { label: '使用这个位置', tone: 'primary', action: desktop => desktop.confirmDefaultWorkspace() },

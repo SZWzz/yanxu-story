@@ -273,6 +273,9 @@ export async function previewDelivery(
   if (isTransport(result)) return result;
   if (result.response.status >= 400) return { kind: 'refused', message: reason(result.payload) };
   const body = (result.payload ?? {}) as Record<string, unknown>;
+  if (body.project_id !== undefined && body.project_id !== projectId) {
+    return { kind: 'failed', detail: '交付预检与当前作品不符' };
+  }
   if (body.status !== 'ready' && body.status !== 'blocked') {
     return { kind: 'failed', detail: 'delivery preview 形状不认识' };
   }
@@ -298,9 +301,14 @@ export async function previewDelivery(
 export async function listDeliveries(projectId: string): Promise<ListResult> {
   const result = await send('GET', `${BASE}?${projectParam(projectId, 'limit=50')}`);
   if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
   const rows = (result.payload as { deliveries?: unknown } | null)?.deliveries;
   if (!Array.isArray(rows)) return { kind: 'failed', detail: 'deliveries 不是一行列表' };
-  return { kind: 'ok', artifacts: rows.map(artifactOf).filter((row): row is DeliveryArtifact => row !== null) };
+  const artifacts = rows.map(artifactOf).filter((row): row is DeliveryArtifact => row !== null);
+  if (artifacts.length !== rows.length || artifacts.some(row => row.projectId !== projectId)) {
+    return { kind: 'failed', detail: '交付记录不完整或与当前作品不符' };
+  }
+  return { kind: 'ok', artifacts };
 }
 
 /**
@@ -335,10 +343,12 @@ export async function createDelivery(
   if (metadata?.coverPath?.trim()) payload.cover_path = metadata.coverPath.trim();
   const result = await send('POST', `${BASE}?${projectParam(projectId)}`, payload);
   if (isTransport(result)) return result;
+  if (result.response.status >= 500) return { kind: 'failed', detail: `http_${result.response.status}` };
   if (result.response.status === 404) return { kind: 'not-found' };
   if (result.response.status >= 400) return { kind: 'refused', message: reason(result.payload) };
   const artifact = artifactOf(result.payload);
   if (!artifact) return { kind: 'failed', detail: 'delivery 响应缺少 id' };
+  if (artifact.projectId !== projectId) return { kind: 'failed', detail: '交付回执与当前作品不符' };
   return { kind: 'ok', artifact };
 }
 

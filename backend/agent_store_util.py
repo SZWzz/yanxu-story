@@ -31,6 +31,25 @@ def _json(value: Any, default: Any) -> Any:
         return default
 
 
+def task_status_for_author(status: str, pending_json: str | None) -> str:
+    """Only the server can answer a child_wait. Leave genuine or unclear author waits visible."""
+    if status != "waiting_user":
+        return status
+    batch = _json(pending_json, None)
+    if not isinstance(batch, dict):
+        return status
+    kind = batch.get("kind")
+    items = batch.get("items")
+    if not items:
+        return "running" if kind == "child_wait" else status
+    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+        return status
+    active = [item for item in items if item.get("status") != "resolved"]
+    if active and all(item.get("kind", kind) == "child_wait" for item in active):
+        return "running"
+    return status
+
+
 def operation_effect(row: Mapping[str, Any]) -> str:
     """Resolve the effect of a stored operation, including raw history rows."""
     status = str(row.get("status") or "")

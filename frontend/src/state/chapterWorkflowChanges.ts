@@ -47,7 +47,7 @@ export function useChapterWorkflowChanges(projectId: string, reader: Reader, cha
 const toolChanges = new Map<string, Change>([
   ['run_chapter_settlement', 'settlement'], ['run_chapter_seam_review', 'seam'],
   ['run_blind_reader_review', 'blind'], ['create_story_audit', 'audit'],
-  ['propose_canon_from_settlement', 'proposal'], ['stage_story_changeset', 'proposal'],
+  ['propose_canon_from_settlement', 'proposal'], ['stage_story_changeset', 'proposal'], ['stage_material_change', 'proposal'],
   ['apply_story_proposals', 'canon'], ['reject_story_proposals', 'proposal'],
   ['create_story_narrative_run', 'narrative'], ['run_story_narrative', 'narrative'],
 ]);

@@ -1,5 +1,6 @@
 import { Button } from '../../components/ui/Button';
 import { approvalFieldLabel, formatHumanValue } from '../../lib/authorLabels';
+import { HintSummary } from './composer/ComposerHint';
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -31,8 +32,8 @@ export function ApprovalChangePreview({ preview, target, onOpenTarget }: {
     <section aria-label="变更摘要" className="flex min-w-0 flex-col gap-2">
       {summary ? <p className="whitespace-pre-wrap break-words text-body text-ink">{summary.slice(0, 240)}{summary.length > 240 ? '…（展开完整预览查看）' : ''}</p> : null}
       {target ? <div className="flex min-w-0 flex-wrap items-center gap-2 text-ui"><span className="min-w-0 break-all text-ink-2">目标：{target}</span>{onOpenTarget ? <Button size="xs" variant="quiet" onClick={onOpenTarget}>查看当前文稿</Button> : null}</div> : null}
-      {fields.length ? <details className="rounded-control bg-field p-3">
-        <summary className="cursor-pointer text-ui font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">查看修改对比（{fields.length} 项）</summary>
+      {fields.length ? <details className="group">
+        <HintSummary className="text-ui text-accent-ink">查看修改对比（{fields.length} 项）</HintSummary>
         <ol className="mt-3 flex flex-col gap-3" aria-label="逐项修改对比">
           {fields.slice(0, 30).map(field => <li key={field}>
             <h4 className="mb-2 text-ui font-medium text-ink">{approvalFieldLabel(field)}</h4>
@@ -44,8 +45,8 @@ export function ApprovalChangePreview({ preview, target, onOpenTarget }: {
         </ol>
         {fields.length > 30 ? <p className="mt-2 text-ui text-ink-2">其余修改请展开完整预览核对。</p> : null}
       </details> : null}
-      {diff ? <details className="rounded-control bg-field p-3">
-        <summary className="cursor-pointer text-ui font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">查看正文差异</summary>
+      {diff ? <details className="group">
+        <HintSummary className="text-ui text-accent-ink">查看正文差异</HintSummary>
         <p className="mt-2 text-meta text-ink-3">＋ 新增，− 移除。</p>
         <ol aria-label="正文差异预览" className="mt-2 max-h-72 overflow-auto text-ui">
           {diffLines.map((line, index) => {

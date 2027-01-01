@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 /**
@@ -14,6 +14,35 @@ test.beforeEach(async ({ request }) => {
 });
 
 test.use({ viewport: { width: 1280, height: 900 } });
+
+/** No timeline until the author saves a checkpoint. Cover both the first save and the split layout. */
+async function openTimeline(page: Page) {
+  const canon = page.getByTestId('version-canon');
+  const timeline = canon.getByPlaceholder('搜索修改说明…');
+  const firstSave = canon.getByText('还没有保存过设定版本', { exact: true });
+  await expect(timeline.or(firstSave)).toBeVisible();
+  if (await firstSave.isVisible()) {
+    await canon.getByPlaceholder('输入本版说明…').fill('核对人物关系');
+    await canon.getByRole('button', { name: '存为新版本' }).click();
+  }
+  await expect(timeline).toBeVisible();
+  return canon;
+}
+
+test('手机上不用横向寻找待审提案，四个版本入口都在首屏内', async ({ page }) => {
+  await page.goto('/');
+  await page.getByTestId('app-nav-rail').getByRole('button', { name: '版本管理' }).click();
+  const tabs = page.getByRole('tablist', { name: '版本管理视图' });
+  await expect(tabs.getByRole('tab')).toHaveCount(4);
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 680 });
+    for (const tab of await tabs.getByRole('tab').all()) {
+      await expect(tab).toBeInViewport({ ratio: 0.99 });
+    }
+  }
+  await page.getByTestId('version-tab-proposals').click();
+  await expect(page.getByTestId('version-tab-proposals')).toHaveAttribute('aria-selected', 'true');
+});
 
 test('opening version history gives it the whole centre pane', async ({ page }) => {
   await page.goto('/');
@@ -31,8 +60,7 @@ test('opening version history gives it the whole centre pane', async ({ page }) 
   // 1280 窗口扣掉 240px 轨道后，整块中栏还剩 ~1000px；以前这里只剩 408px。
   expect(paneBox!.width).toBeGreaterThan(900);
 
-  const canon = page.getByTestId('version-canon');
-  await expect(canon).toBeVisible();
+  const canon = await openTimeline(page);
   const canonBox = await canon.boundingBox();
   expect(canonBox!.width).toBeGreaterThan(900);
   expect(await canon.evaluate((node) => getComputedStyle(node).gridTemplateColumns)).toMatch(/^340px/);
@@ -58,8 +86,7 @@ test.describe('narrow container', () => {
     await page.goto('/');
     await page.getByRole('button', { name: '版本管理' }).click();
 
-    const canon = page.getByTestId('version-canon');
-    await expect(canon).toBeVisible();
+    const canon = await openTimeline(page);
     // 容器查询：<768px 时列表固定 240px、详情占剩余高度，不再留一条 68px 的详情缝。
     expect(await canon.evaluate((node) => getComputedStyle(node).gridTemplateRows)).toMatch(/^240px/);
   });
