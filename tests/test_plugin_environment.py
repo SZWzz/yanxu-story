@@ -105,6 +105,8 @@ def test_frozen_environment_skips_venv_without_wheels_and_extracts_pure_wheels(m
 
 
 def test_windows_pip_install_passes_create_no_window(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
     import backend.plugin_environment as plugin_env
 
     package = tmp_path / "pkg"
@@ -122,7 +124,9 @@ def test_windows_pip_install_passes_create_no_window(monkeypatch, tmp_path):
         captured["kwargs"] = kwargs
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(plugin_env.os, "name", "nt")
+    # Keep pathlib and path_safety on the host platform for real filesystem checks.
+    windows_os = SimpleNamespace(name="nt", environ=plugin_env.os.environ, devnull=plugin_env.os.devnull)
+    monkeypatch.setattr(plugin_env, "os", windows_os)
     monkeypatch.setattr(plugin_env.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     monkeypatch.setattr(plugin_env.subprocess, "run", fake_run)
 

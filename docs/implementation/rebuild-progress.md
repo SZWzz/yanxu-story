@@ -4,6 +4,7 @@
 - 重新运行 `npm --prefix frontend run build`，生产资源检查通过。运行 `npm --prefix desktop test`，141 项通过，1 项跳过。下文的本机测试包用于开发阶段验证，正式版安装包由 GitHub Actions 从合并后的 main 构建。
 - 在实际暂存区复测发布路径、启动、接口及样例完整性，72 项通过，1 项需原始采集文件而跳过。`scripts/prepare_commit_fixtures.py --verify-pinned`、`ruff check backend` 与 `docker compose config --quiet` 通过。
 - `scripts/p02_mutation_proof.py --check-anchors` 发现取消检查改用 `effectful` 后 W3 锚点失效，W1 同时匹配两个分支。将两条检查精确定位到网关入口，301 条预检均无失效或重复，`tests/agent_runtime/test_fault_windows.py` 在 vaultguard 下 10 项通过。
+- 跨平台复查以 POSIX 文件属性复现了插件测试全局模拟 Windows 导致的 `AttributeError`。把平台模拟限定在安装模块，保留宿主的路径与文件系统检查。Windows 下 `tests/test_plugin_environment.py tests/test_plugin_runtime.py` 共 27 项通过，2 项因平台跳过。本机 Docker 引擎未启动，Linux 回归交由 GitHub Actions。
 
 ## 2027-01-01 作者全流程与全站界面评审
 
