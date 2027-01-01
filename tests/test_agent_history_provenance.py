@@ -4,6 +4,8 @@ import json
 import hashlib
 from pathlib import Path
 
+import pytest
+
 from backend.agent_tool_contracts import AgentToolContext
 from backend.agent_core.types import TextContent, ToolResultMessage, message_from_json, message_to_json
 from backend.agent_tool_provenance import (
@@ -36,6 +38,92 @@ def _tool_result(name: str, text: str, *, call_id: str = "read-1") -> dict:
         "content": [{"type": "text", "text": text}],
         "details": {"kind": "ok"},
     }
+
+
+@pytest.mark.parametrize("name", [
+    "read_blueprint", "compile_scene_style", "check_prose_style", "analyze_style_sample", "yx_blueprint_read",
+])
+@pytest.mark.parametrize("key", ["_book_settings", "book_selection"])
+def test_book_task_does_not_restore_old_protected_material_or_dependent_reply(tmp_path, name, key):
+    store, _viewer = _story(tmp_path)
+    ctx = AgentToolContext(project_id="alpha", session_id="s", turn_id="t", run_id="r", attempt_id="a",
+                           store=store, notes_root=tmp_path, context_snapshot={"scope": "author"})
+    payload = {"content": {"author_notes": SECRET}, "compiled_text": SECRET}
+    message = _tool_result(name, json.dumps(payload))
+    message[PROVENANCE_KEY] = classify_tool_sources(
+        ctx, tool_name=name, tool_call_id="read-1", arguments={}, result=payload,
+    )
+    history = [
+        {"role": "user", "content": "只拟主题"},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "read-1", "name": name,
+                                            "arguments": {"sample_text": SECRET}}]},
+        message,
+        {"role": "assistant", "content": SECRET, "storyide_source_dependency_call_ids": ["read-1"]},
+    ]
+    projected, actions = scope_history_for_turn(
+        store, history, scope="author", purpose_applied="author_view", viewer_entity_id=None,
+        story_position_id=None, context={key: {"sections": ["themes"], "character_ids": []}},
+    )
+    assert SECRET not in json.dumps(projected)
+    assert projected[0] == history[0] and projected[2]["tool_call_id"] == "read-1"
+    assert "withheld_by_history_scope" in projected[2]["content"][0]["text"]
+    assert "history_prose_withheld" in {action["kind"] for action in actions}
+    assert history[1]["content"][0]["arguments"]["sample_text"] == SECRET
+
+
+@pytest.mark.parametrize("name", ["read_blueprint", "compile_scene_style"])
+@pytest.mark.parametrize("change", ["hidden", "edited"])
+def test_hidden_voice_material_is_not_reused_on_next_author_turn(tmp_path, name, change):
+    from tests.test_agent_blueprint_tools import _env, _invoke, _scoped_context
+
+    store, service, chapter, _ = _env(tmp_path)
+    actor = store.create_entity(kind="character", name="小满")
+    store.update_chapter(chapter["id"], pov_entity_id=actor["id"])
+    saved = store.update_character_profile(actor["id"], {"speech_traits": SECRET},
+                                           expected_revision_id=actor["revision_id"])
+    ctx = _scoped_context(store, chapter_id=chapter["id"])
+    args = {"chapter_id": chapter["id"]} if name == "compile_scene_style" else {"scope_key": "chapter:" + chapter["id"]}
+    result = _invoke(name, ctx, args, "read-1")
+    assert SECRET in str(result)
+    msg = _tool_result(name, json.dumps(result))
+    msg[PROVENANCE_KEY] = classify_tool_sources(
+        ctx, tool_name=name, tool_call_id="read-1", arguments=args, result=result,
+    )
+    assert SECRET not in str(msg[PROVENANCE_KEY])
+    if name == "read_blueprint":
+        projected, _ = scope_history_for_turn(
+            store, [msg], purpose_applied="author_view", viewer_entity_id=None,
+            story_position_id=None, scope="author", chapter_id=chapter["id"],
+        )
+        assert SECRET in str(projected)
+    if change == "edited":
+        store.update_character_profile(actor["id"], {}, expected_revision_id=saved["revision_id"])
+    else:
+        with store._connect() as db:
+            db.execute(
+                "INSERT INTO story_material_bindings(project_id, entity_id, type_id, created_at) VALUES(?,?,?,?)",
+                (store.project_id, actor["id"], "custom", "now"),
+            )
+    projected, _ = scope_history_for_turn(
+        store, [msg, {"role": "assistant", "storyide_source_dependency_call_ids": ["read-1"], "content": SECRET}],
+        purpose_applied="author_view", viewer_entity_id=None, story_position_id=None, scope="author",
+        chapter_id=chapter["id"],
+    )
+    assert SECRET not in str(projected)
+
+
+@pytest.mark.parametrize("name,payload", [
+    ("read_blueprint", {"onstage_voice_cards": [{"entity_id": "lost", "speech_traits": SECRET}]}),
+    ("compile_scene_style", {"chapter_id": "lost", "compiled_text": SECRET}),
+])
+def test_legacy_voice_history_without_source_identity_cannot_be_rechecked(tmp_path, name, payload):
+    store, _viewer = _story(tmp_path)
+    history = [_tool_result(name, json.dumps(payload))]
+    projected, _ = scope_history_for_turn(
+        store, history, purpose_applied="author_view", viewer_entity_id=None,
+        story_position_id=None, scope="author",
+    )
+    assert SECRET not in str(projected)
 
 
 def test_author_assistant_prose_and_unclassified_tool_result_do_not_cross_into_pov(tmp_path):

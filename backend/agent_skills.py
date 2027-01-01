@@ -28,6 +28,7 @@ from typing import Any, Iterable, Mapping
 import yaml
 
 from .agent_limits import bounded_value
+from .path_safety import has_link_below, is_link_or_junction
 from .resource_paths import resource_root
 from .agent_skill_routing import (
     MAX_SKILL_ROUTING_CUES,
@@ -486,7 +487,11 @@ class SkillRuntime:
         self._roots: list[tuple[Path, str, str | None]] = []
         seen: set[Path] = set()
         for root, source in roots:
-            resolved = Path(root).expanduser().resolve(strict=False)
+            candidate = Path(root).expanduser().absolute()
+            if source == "project" and candidate.is_relative_to(self.workspace_root):
+                if has_link_below(self.workspace_root, candidate):
+                    continue
+            resolved = candidate.resolve(strict=False)
             if resolved in seen:
                 continue
             seen.add(resolved)
@@ -649,7 +654,7 @@ class SkillRuntime:
         plugin_id: str | None = None,
         require_available_tools: bool = True,
     ) -> _SkillRecord:
-        if directory.is_symlink() or not directory.is_dir():
+        if is_link_or_junction(directory) or not directory.is_dir():
             raise SkillError("skill directory is not a real directory")
         skill_file = directory / "SKILL.md"
         if skill_file.is_symlink() or not skill_file.is_file():
@@ -711,7 +716,9 @@ class SkillRuntime:
         skipped: list[dict[str, str]] = []
         seen_names: set[str] = set()
         for root, source, plugin_id in self._roots:
-            if not root.is_dir() or root.is_symlink():
+            if root.is_relative_to(self.workspace_root) and has_link_below(self.workspace_root, root):
+                continue
+            if is_link_or_junction(root) or not root.is_dir():
                 continue
             try:
                 if source == "plugin" and (root / "SKILL.md").is_file():
@@ -722,7 +729,7 @@ class SkillRuntime:
             except OSError:
                 continue
             for directory in children:
-                if not directory.is_dir() or directory.is_symlink() or directory.name in seen_names:
+                if is_link_or_junction(directory) or not directory.is_dir() or directory.name in seen_names:
                     continue
                 # Python creates this beside the installed ``skills`` package
                 # after import. It is runtime cache, never an authored Skill.
@@ -958,8 +965,10 @@ class SkillRuntime:
     def _canonical_directory(self, name: str) -> Path:
         if not _SKILL_NAME_RE.fullmatch(str(name or "")):
             raise SkillError("skill name must be lowercase kebab-case")
-        skills_root = (self.workspace_root / ".storyide" / "skills").resolve(strict=False)
-        directory = (skills_root / name).resolve(strict=False)
+        target = self.workspace_root / ".storyide" / "skills" / name
+        if has_link_below(self.workspace_root, target):
+            raise SkillError("canonical Skill directory cannot be a symbolic link")
+        directory = target.resolve(strict=False)
         try:
             directory.relative_to(self.workspace_root)
         except ValueError as exc:
@@ -1554,28 +1563,9 @@ class SkillRuntime:
 
     @staticmethod
     def _stage_text_atomic(parent: Path, prefix: str, text: str) -> Path:
-        temporary: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=parent,
-                prefix=prefix,
-                suffix=".skill-tmp",
-                delete=False,
-            ) as handle:
-                temporary = Path(handle.name)
-                handle.write(text)
-                handle.flush()
-                os.fsync(handle.fileno())
-            return temporary
-        except OSError as exc:
-            if temporary is not None:
-                try:
-                    temporary.unlink()
-                except OSError:
-                    pass
-            raise SkillError("skill file could not be written") from exc
+        # The preview, routing sidecar and stored file must refer to identical
+        # bytes. Text mode on Windows rewrites LF and even doubles existing CRs.
+        return SkillRuntime._stage_bytes_atomic(parent, prefix, text.encode("utf-8"))
 
     @staticmethod
     def _stage_bytes_atomic(parent: Path, prefix: str, payload: bytes) -> Path:

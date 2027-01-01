@@ -1,0 +1,14 @@
+/* Keep the field column still when switching between short and long groups. */
+@container (width >= 48rem) {
+  .settings-group-scroll {
+    scrollbar-gutter: stable;
+  }
+}
+
+.settings-group-scroll {
+  scroll-padding-block: 1rem;
+}
+
+.settings-group-scroll :where(input, textarea, select, [data-slot="select-trigger"]) {
+  max-width: 100%;
+}

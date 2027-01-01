@@ -10,6 +10,21 @@ export const COLLECTION_LABELS: Record<string, string> = {
   entities: '人物与设定',
   relationships: '关系',
   blueprint_heads: '已采用的蓝图',
+  entity_profiles: '详细档案',
+  material_preferences: '重点与展示偏好',
+  material_tags: '资料标签',
+  material_types: '资料类型',
+  material_bindings: '条目类型与可见性',
+  material_fields: '自定义字段',
+  material_options: '字段选项',
+  material_field_bindings: '条目关联字段',
+  material_values: '字段内容',
+  material_templates: '资料模板',
+  story_entity_resources: '人物资源',
+  story_resource_deltas: '资源变化',
+  time_settings: '故事历法',
+  state_changes: '时点变化',
+  settlements: '章节结算',
   chapters: '章节',
   facts: '事实',
   threads: '故事线',
@@ -40,15 +55,12 @@ export const COLLECTION_LABELS: Record<string, string> = {
 
 export function changedFields(before: Record<string, unknown>, after: Record<string, unknown>): string[] {
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
-  return [...keys].filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]));
+  return [...keys].filter((key) => key !== 'revision_id'
+    && JSON.stringify(before[key]) !== JSON.stringify(after[key]));
 }
 
-export function dayOf(iso: string): string {
-  return iso.slice(0, 10);
-}
-
-export function timeOf(iso: string): string {
-  return iso.slice(11, 16);
+export function commitAuthor(author: string): string {
+  return author === 'author' ? '作者' : author;
 }
 
 export function blueprintWriteErrorText(

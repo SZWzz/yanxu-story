@@ -2,7 +2,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@te
 import { useChapterWorkflowChanges } from '../../state/chapterWorkflowChanges';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createCommit, fetchCommitDiff, fetchCommitPage, restoreCommit } from '../../services/history';
+import { createCommit, createCommitTag, deleteCommitTag, fetchCommitDiff, fetchCommitPage, restoreCommit } from '../../services/history';
 import {
   adoptBlueprintDraft,
   fetchBlueprintChapters,
@@ -13,6 +13,7 @@ import {
   rejectBlueprintProposal,
   restoreBlueprintRevision,
 } from '../blueprint/services';
+import { ChapterActions } from '../chapters/ChapterActions';
 import { useBlueprintStore } from '../blueprint/state';
 import { fetchPendingCanonProposals, fetchPendingProposals } from '../../services/version';
 import { fetchChapters, fetchEntity } from '../../services/story';
@@ -117,6 +118,51 @@ beforeEach(() => {
 });
 
 describe('version workspace', () => {
+  it('only moves a reused tag after confirmation and keeps the older selected version in view', async () => {
+    const newer = { ...commit, id: 'second', message: '第二次校对' };
+    vi.mocked(fetchCommitPage).mockResolvedValueOnce({
+      kind: 'ok',
+      page: { commits: [newer, commit], nextCursor: null, hasMore: false,
+        tags: [{ name: '交稿', commit_id: newer.id, created_at: newer.created_at }] },
+    });
+    vi.mocked(createCommitTag).mockResolvedValueOnce({ kind: 'ok', tag: { name: '交稿', commit_id: commit.id } });
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    const rows = await screen.findAllByTestId('version-commit-row');
+    fireEvent.click(rows[1]);
+    const trigger = screen.getByRole('button', { name: '标记这一版' });
+    fireEvent.click(trigger);
+    const input = screen.getByLabelText('标记名称');
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: '交稿' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(createCommitTag).not.toHaveBeenCalled();
+    const move = screen.getByRole('button', { name: '移到这一版' });
+    expect(screen.getByTestId('version-diff').textContent).toContain('第二次校对');
+    fireEvent.click(move);
+    await waitFor(() => expect(screen.queryByLabelText('标记名称')).toBeNull());
+    expect(createCommitTag).toHaveBeenCalledExactlyOnceWith('alpha', commit.id, '交稿', newer.id);
+    expect(screen.getByRole('heading', { name: commit.message })).toBeTruthy();
+    expect(rows[0].textContent).not.toContain('交稿');
+    expect(rows[1].textContent).toContain('交稿');
+    expect(fetchCommitPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not repeat an unconfirmed tag deletion', async () => {
+    vi.mocked(fetchCommitPage).mockResolvedValueOnce({
+      kind: 'ok', page: { commits: [commit], nextCursor: null, hasMore: false,
+        tags: [{ name: '一校 / 二校', commit_id: commit.id, created_at: commit.created_at }] },
+    });
+    vi.mocked(deleteCommitTag).mockResolvedValueOnce({ kind: 'unknown', detail: 'interrupted' });
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    const remove = await screen.findByRole('button', { name: '删除标记 一校 / 二校' });
+    fireEvent.click(remove);
+    const recheck = await screen.findByRole('button', { name: '核对版本记录' });
+    expect(remove.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(recheck);
+    await waitFor(() => expect(screen.queryByRole('button', { name: '删除标记 一校 / 二校' })).toBeNull());
+    expect(deleteCommitTag).toHaveBeenCalledExactlyOnceWith('alpha', '一校 / 二校', commit.id);
+  });
+
   it('shows an actionable empty state when there are no canon commits', async () => {
     vi.mocked(fetchCommitPage).mockResolvedValueOnce({
       kind: 'ok',
@@ -125,8 +171,44 @@ describe('version workspace', () => {
     render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
     expect(await screen.findByRole('region', { name: '设定版本说明' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: '还没有保存过设定版本' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '保存第一个版本' }));
-    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: '本版说明' }));
+    const first = screen.getByRole('region', { name: '设定版本说明' });
+    expect(screen.queryByRole('searchbox', { name: '搜索修改说明' })).toBeNull();
+    expect(screen.queryByTestId('version-timeline')).toBeNull();
+    expect(first.contains(screen.getByRole('textbox', { name: '本版说明' }))).toBe(true);
+    expect(screen.getByRole('button', { name: '存为新版本' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('切书等待期间不会显示上本书的版本或把版本说明带到另一本书', async () => {
+    const { rerender } = render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    await screen.findByTestId('version-commit-row');
+    fireEvent.change(screen.getByLabelText('本版说明'), { target: { value: '仅限上本书的记录' } });
+    vi.mocked(fetchCommitPage).mockReturnValueOnce(new Promise(() => {}));
+    rerender(<VersionWorkspace projectId="beta" onClose={() => {}} />);
+    expect(screen.queryByTestId('version-commit-row')).toBeNull();
+    expect(screen.queryByDisplayValue('仅限上本书的记录')).toBeNull();
+    expect(screen.queryByText('还没有保存过设定版本')).toBeNull();
+  });
+
+  it('groups equivalent instants on one local day and shows the same time and author as the details', async () => {
+    const iso = '2026-12-31T23:15:00-11:00';
+    const date = new Date(iso);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const local = pad(date.getHours()) + ':' + pad(date.getMinutes());
+    const dated = { ...commit, created_at: iso, author: 'author' };
+    vi.mocked(fetchCommitPage).mockResolvedValueOnce({
+      kind: 'ok',
+      page: {
+        commits: [dated, { ...dated, id: 'other', created_at: date.toISOString(), author: '苏咏' }],
+        nextCursor: null, hasMore: false, tags: [],
+      },
+    } as never);
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    const rows = await screen.findAllByTestId('version-commit-row');
+    expect(rows[0].textContent).toContain(local + ' · 作者');
+    expect(rows[0].textContent).toContain('最新');
+    expect(rows[1].textContent).toContain(local + ' · 苏咏');
+    expect(screen.getAllByText(new RegExp(local + ' · 作者$'))).toHaveLength(2);
+    expect(screen.getAllByText(/^\d{4}-\d{2}-\d{2}$/)).toHaveLength(1);
   });
 
   it('shows the three tabs and the commit timeline', async () => {
@@ -138,6 +220,74 @@ describe('version workspace', () => {
 
     await waitFor(() => expect(screen.getByTestId('version-commit-row')).toBeTruthy());
     expect(screen.getAllByText('玉佩线进度同步至第十章').length).toBeGreaterThan(0);
+  });
+
+  it('requires a successful current-state comparison and lets the author reload it without writing', async () => {
+    vi.mocked(fetchCommitDiff).mockResolvedValueOnce({ kind: 'failed', detail: '差异暂不可用' });
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    await screen.findByText(/差异暂不可用/);
+    const restore = screen.getByRole('button', { name: '确认恢复设定' });
+    expect(restore.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '重新比较' }));
+    await screen.findByTestId('version-collection-entities');
+    expect(restore.hasAttribute('disabled')).toBe(false);
+    expect(restoreCommit).not.toHaveBeenCalled();
+  });
+
+  it('does not offer restoration based on a comparison between two old versions', async () => {
+    vi.mocked(fetchCommitPage).mockResolvedValueOnce({
+      kind: 'ok', page: { commits: [commit, { ...commit, id: 'older', message: '旧版' }], nextCursor: null, hasMore: false, tags: [] },
+    } as never);
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    await screen.findByTestId('version-collection-entities');
+    fireEvent.change(screen.getByLabelText('对比对象'), { target: { value: 'older' } });
+    expect(screen.getByRole('button', { name: '确认恢复设定' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getAllByTestId('version-commit-row')[1]);
+    await waitFor(() => expect(fetchCommitDiff).toHaveBeenLastCalledWith('alpha', 'older', undefined));
+  });
+
+  it('rechecks the timeline before allowing another save after a lost receipt', async () => {
+    vi.mocked(createCommit).mockResolvedValueOnce({ kind: 'unknown', detail: 'network' } as never);
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    const input = await screen.findByLabelText('本版说明');
+    fireEvent.change(input, { target: { value: '灯塔下的谈话' } });
+    const save = screen.getByRole('button', { name: '存为新版本' });
+    fireEvent.click(save);
+    await screen.findByText(/保存结果未确认/);
+    expect(save.hasAttribute('disabled')).toBe(true);
+    expect(screen.getByDisplayValue('灯塔下的谈话')).toBeTruthy();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('button', { name: '核对版本记录' }));
+    await waitFor(() => expect(fetchCommitPage).toHaveBeenCalledTimes(2));
+    expect(createCommit).toHaveBeenCalledTimes(1);
+    expect(restoreCommit).not.toHaveBeenCalled();
+  });
+
+  it('keeps a lost restore acknowledgement separate from a refusal', async () => {
+    vi.mocked(restoreCommit).mockResolvedValueOnce({ kind: 'unknown', detail: 'network' });
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    await screen.findByTestId('version-collection-entities');
+    const open = screen.getByRole('button', { name: '确认恢复设定' });
+    fireEvent.click(open);
+    fireEvent.click(await screen.findByRole('button', { name: '确认恢复' }));
+    await screen.findByText(/恢复结果未确认/);
+    expect(open.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '核对版本记录' }));
+    await waitFor(() => expect(fetchCommitPage).toHaveBeenCalledTimes(2));
+    expect(restoreCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it('mentions deleted chapters and linked Markdown files in the restore workflow', async () => {
+    vi.mocked(restoreCommit).mockResolvedValueOnce({
+      kind: 'ok', commit, checkpoint: { ...commit, id: 'cp' }, skippedChapters: ['ch_one', 'ch_two'],
+    });
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    await screen.findByTestId('version-collection-entities');
+    fireEvent.click(screen.getByRole('button', { name: '确认恢复设定' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('Markdown');
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认恢复' }));
+    await screen.findByText(/已跳过 2 个已删除章节/);
   });
 
   it('renders the diff items, not just counts', async () => {
@@ -233,6 +383,44 @@ describe('controlled app link targeting', () => {
     fireEvent.click(screen.getByRole('button', { name: '采用这一版' }));
     expect(await screen.findByText(/先保存.*手稿/)).toBeTruthy();
     expect(adoptBlueprintDraft).not.toHaveBeenCalled();
+  });
+
+  it('声音卡按角色编号配对，只展示改变的习惯和短语，提醒采用后复核旧清单', async () => {
+    const id = 'ent_31b2f41419984561915436e15298a18d';
+    const first = { entity_id:id, speech_traits:'直说', catchphrases:[], taboo_phrases:[] };
+    const other = { ...first, entity_id:'other', speech_traits:'无关人物原句' };
+    vi.mocked(fetchBlueprintCurrent).mockResolvedValue({kind:'ok',value:{
+      project_id:'alpha',scope:{kind:'book'}, target_ref:{scope_key:'book',book_revision_id:null},
+      content:{kind:'book',character_voice_cards:[other,first]},content_hash:'h0',adopted_revision_id:null,
+    }} as never);
+    vi.mocked(fetchBlueprintDraft).mockResolvedValue({kind:'ok',value:{
+      ...pending('bp-1','第一版'),base_book_revision_id:null,
+      content:{kind:'book',character_voice_cards:[{...first,speech_traits:'用问候道谢',catchphrases:['吃了没？'],taboo_phrases:['谢谢']},other]},
+    }} as never);
+    render(<VersionWorkspace projectId="alpha" initialTab="proposals" onClose={vi.fn()} />);
+    const diff = await screen.findByTestId('version-proposal-diff');
+    await waitFor(() => expect(diff.textContent).toMatch(/顾宁.*31b2f414/));
+    expect(diff.textContent).toMatch(/说话习惯.*直说.*用问候道谢.*口头禅.*吃了没？.*禁用表达.*谢谢/);
+    expect(diff.textContent).not.toMatch(/无关人物原句|speech_traits|catchphrases|taboo_phrases/);
+    expect(diff.textContent).toMatch(/采用后.*复核.*资料清单/);
+  });
+
+  it('局部文风变化按中文字段展示，不重复展开未改的样稿和路径', async () => {
+    const book = {kind:'book', style_profile:{pov_distance:'first_person',voice_exemplars:['PRIVATE_SAMPLE']},
+      reference_isolation:{source_analysis_path:'PRIVATE_PATH',forbidden_proper_nouns:['阿宝']}};
+    vi.mocked(fetchBlueprintCurrent).mockResolvedValue({kind:'ok',value:{
+      project_id:'alpha',scope:{kind:'book'}, target_ref:{scope_key:'book',book_revision_id:null},
+      content:book,content_hash:'h0',adopted_revision_id:null,
+    }} as never);
+    vi.mocked(fetchBlueprintDraft).mockResolvedValue({kind:'ok',value:{
+      ...pending('bp-1','第一版'),base_book_revision_id:null,
+      content:{...book,style_profile:{...book.style_profile,pov_distance:'close_third'},
+        reference_isolation:{...book.reference_isolation,forbidden_proper_nouns:['阿宝','阿乐']}},
+    }} as never);
+    render(<VersionWorkspace projectId="alpha" initialTab="proposals" onClose={vi.fn()} />);
+    const diff = (await screen.findByTestId('version-proposal-diff')).textContent;
+    expect(diff).toMatch(/叙事视角距离.*第一人称.*第三人称.*隔离专名.*阿乐/);
+    expect(diff).not.toMatch(/PRIVATE|first_person|close_third/);
   });
 
   it('never copies or decides on the previous proposal while the next detail is loading', async () => {
@@ -398,6 +586,26 @@ describe('controlled app link targeting', () => {
     );
     const rows = screen.getAllByTestId('version-proposal-row');
     expect(rows[0].getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('声音卡待审提案显示中文字段，回到对应人物资料核对和采用', async () => {
+    const open = vi.fn();
+    const navigation = { projectId: 'alpha', sessionId: null, open, task: vi.fn(), document: vi.fn(), workflow: vi.fn() };
+    const profile = { 'builtin:speech_traits': '话少', 'builtin:catchphrases': ['慢点'], 'builtin:taboo_phrases': ['走开'],
+      'builtin:dialogue_example': '饭好了。' };
+    vi.mocked(fetchPendingCanonProposals).mockResolvedValueOnce({
+      kind: 'ok', proposals: [{ id: 'voice_1', kind: 'material_update', status: 'pending', source_revision: 'r1',
+        created_at: '2026-12-20T00:00:00Z', updated_at: '2026-12-20T00:00:00Z', affected: { entity_id: 'ent_1' },
+        after: { profile }, payload: { entity_id: 'ent_1', changes: { profile } } }],
+    });
+    render(<ChapterActions.Provider value={navigation}>
+      <VersionWorkspace projectId="alpha" initialTab="proposals" initialProposalId="voice_1" onClose={vi.fn()} />
+    </ChapterActions.Provider>);
+    const detail = await screen.findByTestId('version-canon-proposal-detail');
+    expect(detail.textContent).not.toContain('builtin:');
+    for (const text of ['说话习惯', '口头禅', '禁用表达', '典型对白', '饭好了。']) expect(detail.textContent).toContain(text);
+    fireEvent.click(within(detail).getByRole('button', { name: '在人物资料中审阅' }));
+    expect(open).toHaveBeenCalledWith({ kind: 'story-entity', entityId: 'ent_1' });
   });
 
   it('selects and highlights a targeted canon proposal with readable details', async () => {
@@ -758,6 +966,62 @@ describe('copy proposal to edit', () => {
 });
 
 describe('canon diff labels', () => {
+  it('retains changes after the eighth field and makes the comparison direction visible', async () => {
+    const before = {
+      id: 'profile', entity_id: 'ent_31b2f41419984561915436e15298a18d',
+      gender: '未知', appearance: '素衣', personality: '谨慎', preferences: '无', goals: '渡江',
+      background: '小岛', speech_traits: '急切', catchphrases: '再等一天', taboo_phrases: '登船',
+      dialogue_example: '码头见。',
+    };
+    const after = Object.fromEntries(Object.entries(before).map(([key, value]) => [
+      key, key.endsWith('id') ? value : key === 'dialogue_example' ? '我会把信送到。' : value + '改',
+    ]));
+    vi.mocked(fetchCommitDiff).mockResolvedValueOnce({
+      kind: 'ok', diff: {
+        baseCommitId: commit.id, targetCommitId: null, projectChanged: false, collections: [{
+          name: 'entity_profiles', added: 0, removed: 0, changed: 1, sample: ['profile'],
+          items: { added: [], removed: [], changed: [{ id: 'profile', before, after }] },
+        }],
+      },
+    });
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    const profiles = await screen.findByTestId('version-collection-entity_profiles');
+    expect(profiles.textContent).toContain('我会把信送到。');
+    expect(profiles.textContent).toContain('典型对白');
+    expect(profiles.textContent).not.toContain('personality');
+    expect(screen.getByTestId('version-diff').textContent).toContain('从所选版本到当前状态');
+  });
+
+  it('shows the character, custom field and calendar changes by name', async () => {
+    const entry = { id: 'combined', entity_id: 'ent_31b2f41419984561915436e15298a18d', field_label: '掌心记号' };
+    const change = (name: string, before: Record<string, unknown>, after: Record<string, unknown>) => ({
+      name, added: 0, removed: 0, changed: 1, sample: ['combined'],
+      items: { added: [], removed: [], changed: [{ id: 'combined', before, after }] },
+    });
+    vi.mocked(fetchCommitDiff).mockResolvedValueOnce({
+      kind: 'ok', diff: {
+        baseCommitId: commit.id, targetCommitId: null, projectChanged: false,
+        collections: [
+          change('material_values', { ...entry, value: '旧信', revision_id: 'lock-before', updated_at: '2026-10-11T10:00:00' },
+            { ...entry, value: '新信', revision_id: 'lock-after', updated_at: '2026-10-12T10:00:00' }),
+          change('time_settings', { calendar_name: '星历' }, { calendar_name: '新历' }),
+        ],
+      },
+    });
+    render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
+    const custom = await screen.findByTestId('version-collection-material_values');
+    await waitFor(() => expect(custom.textContent).toContain('顾宁 · 掌心记号'));
+    expect(custom.textContent).toContain('旧信');
+    expect(custom.textContent).toContain('新信');
+    expect(custom.textContent).not.toContain('combined');
+    expect(custom.textContent).not.toContain('lock-before');
+    expect(custom.textContent).toContain('更新时间');
+    expect(custom.textContent).not.toContain('T10:00:00');
+    const calendar = screen.getByTestId('version-collection-time_settings');
+    expect(calendar.textContent).toContain('历法名称');
+    expect(calendar.textContent).not.toContain('calendar_name');
+  });
+
   it('names the blueprint scope instead of printing a revision id', async () => {
     vi.mocked(fetchCommitDiff).mockResolvedValue({
       kind: 'ok',
@@ -1110,7 +1374,7 @@ describe('canon diff deep changes', () => {
 
     try {
       render(<VersionWorkspace projectId="alpha" onClose={() => {}} />);
-      await waitFor(() => expect(screen.getByRole('button', { name: '确认恢复设定' })).toBeTruthy());
+      await waitFor(() => expect(screen.getByRole('button', { name: '确认恢复设定' }).hasAttribute('disabled')).toBe(false));
 
       fireEvent.click(screen.getByRole('button', { name: '确认恢复设定' }));
       await screen.findByRole('dialog');

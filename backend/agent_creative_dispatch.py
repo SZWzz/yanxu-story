@@ -103,7 +103,7 @@ async def _execute(host, context, store, member, material, semaphore, independen
     row = store.get_child_run(cid)
     remaining = _deadline_remaining_seconds(row)
     try:
-        async with asyncio.timeout(remaining), semaphore:
+        async with asyncio.timeout(remaining) as timer, semaphore:
             while row["status"] not in CHILD_STATUS_TERMINAL:
                 if not _active(context):
                     await _cancel(host, context, store, [member])
@@ -121,6 +121,7 @@ async def _execute(host, context, store, member, material, semaphore, independen
                     report = await host._run_one_child_run(
                         pid, store, claimed["run"], worker_id=host.worker_id, attempt=attempt,
                         creative_material=material, dispatch_allowed=lambda: _active(context),
+                        host_timeout_expired=timer.expired,
                     )
                     member.update(provider=report.get("provider", ""), model=report.get("model", ""))
                 except Exception:

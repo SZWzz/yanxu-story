@@ -248,6 +248,21 @@ test('all native jobs exercise the packaged first-run renderer', () => {
   assert.match(workflow, /xvfb-run -a node desktop\/scripts\/smoke-first-run/);
 });
 
+test('Windows first-run smoke isolates publisher trust and checks a signed Python plugin across restart', () => {
+  const smoke = fs.readFileSync(path.join(DESKTOP_ROOT, 'scripts', 'smoke-first-run.js'), 'utf8');
+  assert.ok(smoke.includes("STORYIDE_PLUGIN_TRUST_FILE: path.join(root, 'credentials'"));
+  assert.ok(smoke.includes("process.platform === 'win32'"));
+  assert.ok(smoke.includes('/api/plugins/inspect'));
+  assert.ok(smoke.includes('/api/plugins/install'));
+  assert.ok(smoke.includes('/api/plugins/note_stats/calculate'));
+  const archive = fs.readFileSync(path.join(DESKTOP_ROOT, '..', 'plugins', 'contrib', 'note_stats-1.0.0.yxplugin'));
+  assert.ok(smoke.includes(require('node:crypto').createHash('sha256').update(archive).digest('hex')),
+    'Auto-trust in a temporary profile must be pinned to the exact signed test fixture');
+  const installed = smoke.indexOf('await installWindowsFixture(');
+  assert.ok(installed > 0 && installed < smoke.indexOf('await app.close()'));
+  assert.ok(smoke.indexOf('await verifyWindowsFixture(') > smoke.indexOf('const restored ='));
+});
+
 test('the sidecar ships the third-party license texts and the project license', () => {
   // 许可是分发义务：docs/licenses 与项目自身的 AGPL 文本都必须随安装包走，不能只留在源码树。
   const spec = fs.readFileSync(path.join(DESKTOP_ROOT, 'sidecar', 'yanxu-sidecar.spec'), 'utf8');

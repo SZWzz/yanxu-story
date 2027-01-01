@@ -1265,8 +1265,8 @@ MUTATIONS = [
     (
         "W1 网关不再看取消标志（停止之后照样开写）",
         AGENT_TOOLS,
-        "and tool_context.is_cancelled is not None and tool_context.is_cancelled():",
-        "and False:",
+        "        if effectful and tool_context.is_cancelled is not None and tool_context.is_cancelled():",
+        "        if False:",
         "tests/agent_runtime/test_fault_windows.py::test_a_durable_cancel_stops_an_unstarted_write_on_the_core_path",
     ),
     (
@@ -1279,7 +1279,7 @@ MUTATIONS = [
     (
         "W3 取消把只读工具也拦了（配平工具结果、送回模型这条路被堵死）",
         AGENT_TOOLS,
-        "        if _definition.access != \"read\" and tool_context.is_cancelled is not None and tool_context.is_cancelled():",
+        "        if effectful and tool_context.is_cancelled is not None and tool_context.is_cancelled():",
         "        if tool_context.is_cancelled is not None and tool_context.is_cancelled():",
         "tests/agent_runtime/test_fault_windows.py::test_a_cancelled_run_still_reads",
     ),

@@ -82,6 +82,29 @@ beforeEach(async () => {
 });
 
 describe('P0/P1 planning manuscript', () => {
+  it('有建议时先按原编号核对，作者可保留建议并另拟一版，超长素材禁止预填', async () => {
+    stage(suggestion);
+    const open = vi.fn();
+    render(<BlueprintEditor projectId={project} current={{...current,book_settings_available:true}} onOpenBookTask={open}
+      onRefresh={vi.fn()} presentation={labels} outline={outline}/>);
+    await ready();
+    click('全书设定');
+    await screen.findByRole('button',{name:'先审阅待审稿'});
+    click('先审阅待审稿');
+    await screen.findByTestId('blueprint-suggestion-review');
+    expect(fetchPendingProposals).toHaveBeenCalledWith(project,{scopeKey:'book',draftId:'p1'});
+    const panel = within(screen.getByRole('group',{name:'选择全书设定'}));
+    fireEvent.click(panel.getByRole('checkbox',{name:'主题'}));
+    expect(btn('只拟这几项').disabled).toBe(true);
+    fireEvent.click(panel.getByLabelText('以已采用版为基础另拟'));
+    expect(btn('只拟这几项').disabled).toBe(false);
+    fireEvent.change(screen.getByRole('textbox',{name:'创作前提'}), {target:{value:'长'.repeat(20_000)}});
+    fireEvent.click(panel.getByRole('checkbox',{name:/创作前提.*未采用/}));
+    expect(panel.getByText(/超过 20,000 字/)).toBeTruthy();
+    expect(btn('只拟这几项').disabled).toBe(true);
+    expect(btn('和助手讨论').disabled).toBe(true);
+    expect(open).not.toHaveBeenCalled();
+  });
   it('opens old chapter content for writing and preserves every field when saving direction alone', async () => {
     const chapter: ChapterBlueprintContent = {
       kind:'chapter',title:'晚饭',purpose:'试探',goals:[{id:'g1',text:'汽笛'}],outline:[{id:'o1',text:'雨声'}],
@@ -257,6 +280,29 @@ it('preserves overlong author text without sending or truncating', async () => {
   expect(field.value).toBe(text);
   expect(btn('保存草稿').disabled).toBe(true);
   expect(saveBlueprintDraft).not.toHaveBeenCalled();
+});
+
+it('核对指定建议后仍可切换其他待审稿，先放下也保留选择器', async () => {
+  const second={...suggestion,id:'p2',content:{...book,structure:'第二版晚饭'}};
+  stage(suggestion,second);
+  const load = vi.mocked(fetchPendingProposals).getMockImplementation()!;
+  vi.mocked(fetchPendingProposals).mockImplementation(async (id, args) => {
+    const result = await load(id,args);
+    return result.kind==='ok' && args?.draftId
+      ? {...result,proposals:result.proposals.filter(row => row.id === args.draftId)} : result;
+  });
+  openBook();
+  await screen.findByRole('button',{name:'助手建议'});
+  act(()=>useBlueprintStore.getState().requestReview(project,'book','p2'));
+  expect((await screen.findByTestId('blueprint-suggestion-review')).textContent).toContain('第二版晚饭');
+  const selector = await screen.findByLabelText('选择建议') as HTMLSelectElement;
+  expect(selector.options.length).toBe(2);
+  fireEvent.change(selector,{target:{value:'p1'}});
+  expect((await screen.findByTestId('blueprint-suggestion-review')).textContent).toContain('揭开锅盖');
+  click('先放下');
+  click('助手建议');
+  await screen.findByLabelText('选择建议');
+  expect(adoptBlueprintDraft).not.toHaveBeenCalled();
 });
 
 it('opens the exact requested suggestion, hides a pending detail and does not replace it from a late read', async () => {

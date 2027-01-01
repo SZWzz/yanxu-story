@@ -6,7 +6,7 @@ import logging
 import zipfile
 from pathlib import Path
 from typing import Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
@@ -233,7 +233,11 @@ async def export_note_to_html(request: Request, note_path: str, theme: Optional[
             theme_css=theme_css,
             is_dark=is_dark,
             show_print_button=not download,
-            local_assets=not download
+            local_assets=not download,
+            download_url="?" + urlencode({
+                **{key: request.query_params[key] for key in ("project_id", "theme") if key in request.query_params},
+                "download": "true",
+            }),
         )
 
         # Return as downloadable file or inline (for print preview)

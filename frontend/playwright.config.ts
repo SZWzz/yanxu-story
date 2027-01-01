@@ -1,11 +1,9 @@
 import { defineConfig } from '@playwright/test';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { backendPython } from './browser-tests/pythonCommand';
+import { backendPython, isolatedSettings, isolatedWorkspace } from './browser-tests/pythonCommand';
 
 // A throwaway vault: these runs must never point at the author's ./data.
-const vault = mkdtempSync(join(tmpdir(), 'storyide-e2e-'));
+const { vault, settingsDir } = isolatedWorkspace('storyide-e2e-');
 const port = 4173;
 // The interpreter that serves the backend comes from pythonCommand.ts: the webServer here
 // and every per-spec backend spawn must agree on it. Hard-coding it made the whole browser
@@ -45,10 +43,7 @@ export default defineConfig({
       // only said "Cannot read properties of undefined (reading 'projectId')".
       STORYIDE_IDENTITY_URL: '',
       PYDANTIC_AI_NO_BANNER: '1',
-      STORYIDE_PROVIDER_CONFIG_FILE: join(vault, 'providers.json'),
-      // Plugin trust must not leak into the author's real user config during the gate.
-      STORYIDE_PLUGIN_TRUST_FILE: join(vault, 'plugin-trust.json'),
-      OPENCODE_AUTH_FILE: join(vault, 'opencode-auth.json'),
+      ...isolatedSettings(settingsDir),
     },
     url: `http://127.0.0.1:${port}/health`,
     reuseExistingServer: false,

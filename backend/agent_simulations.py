@@ -32,6 +32,7 @@ from yanxu_harness.groups import SqliteGroupStore
 from yanxu_harness.tasks import SqliteControlStore
 
 from .bootstrap.runtime import current_runtime
+from .process_liveness import process_is_running
 from .story_simulation_rules import (
     DEFAULT_ACTOR_MAX_REQUESTS,
     ROOM_MODES as RULE_ROOM_MODES,
@@ -189,6 +190,7 @@ class SimulationStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._run_tokens: dict[tuple[str, str], str] = {}
         self.control = SqliteControlStore(self.path, enable_peer_messaging=True)
         self.groups = SqliteGroupStore.attach(self.control)
         # Attach blackboard to the exact same SQLiteControlStore so put_and_post_peer_message
@@ -517,7 +519,10 @@ class SimulationStore:
     def claim_run(self, project_id: str, group_id: str, *, ttl_seconds: float = 300.0) -> bool:
         """Cross-process room reservation with TTL and dead-owner recovery."""
         now = time.time()
+        key = (project_id, group_id)
         with self._lock:
+            if key in self._run_tokens:
+                return False
             # Reclaim expired or legacy (expires_at <= 0) reservations.
             self._meta_conn.execute(
                 "DELETE FROM story_simulation_run_reservations "
@@ -532,25 +537,22 @@ class SimulationStore:
             ).fetchone()
             if existing is not None:
                 owner = str(existing[0] or "")
-                if owner.isdigit():
-                    try:
-                        os.kill(int(owner), 0)
-                    except ProcessLookupError:
-                        self._meta_conn.execute(
-                            "DELETE FROM story_simulation_run_reservations "
-                            "WHERE project_id = ? AND group_id = ? AND owner_boot_id = ?",
-                            (project_id, group_id, owner),
-                        )
-                    except OSError:
-                        pass
+                if owner.isascii() and owner.isdigit() and len(owner) <= 10 and not process_is_running(int(owner)):
+                    self._meta_conn.execute(
+                        "DELETE FROM story_simulation_run_reservations "
+                        "WHERE project_id = ? AND group_id = ? AND owner_boot_id = ?",
+                        (project_id, group_id, owner),
+                    )
+            token = uuid.uuid4().hex
             try:
                 self._meta_conn.execute(
                     "INSERT INTO story_simulation_run_reservations "
                     "(project_id, group_id, run_token, acquired_at, owner_boot_id, expires_at) "
                     "VALUES (?, ?, ?, ?, ?, ?)",
-                    (project_id, group_id, uuid.uuid4().hex, now, str(os.getpid()), now + max(10.0, ttl_seconds)),
+                    (project_id, group_id, token, now, str(os.getpid()), now + max(10.0, ttl_seconds)),
                 )
                 self._meta_conn.commit()
+                self._run_tokens[key] = token
                 return True
             except sqlite3.IntegrityError:
                 self._meta_conn.rollback()
@@ -558,14 +560,18 @@ class SimulationStore:
 
     def release_run(self, project_id: str, group_id: str) -> None:
         with self._lock:
+            token = self._run_tokens.pop((project_id, group_id), None)
+            if token is None:
+                return
             try:
                 self._meta_conn.execute(
-                    "DELETE FROM story_simulation_run_reservations WHERE project_id = ? AND group_id = ?",
-                    (project_id, group_id),
+                    "DELETE FROM story_simulation_run_reservations "
+                    "WHERE project_id = ? AND group_id = ? AND run_token = ?",
+                    (project_id, group_id, token),
                 )
                 self._meta_conn.commit()
             except sqlite3.OperationalError:
-                pass
+                self._meta_conn.rollback()
 
     # ── Custom Agents CRUD ──────────────────────────────────────────────
 

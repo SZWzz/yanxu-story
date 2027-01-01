@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from backend.agent_runtime.runner import _routing_trace_record
 from backend.agent_tool_routing import route_agent_tools
 from backend.agent_tools import build_story_tool_registry
@@ -44,19 +46,19 @@ _TOP_LEVEL_KEYS = {
 }
 
 
-def _record(*, trace: dict) -> dict:
+def _record(*, trace: dict, snapshot=None) -> dict:
     registry = build_story_tool_registry()
     definitions = registry.visible_definitions()
     decision = route_agent_tools("读一下第三章", definitions, mode="routed")
     return _routing_trace_record(
-        context=SimpleNamespace(attempt_id="attempt-trace", authorization_mode="ask"),
+        context=SimpleNamespace(attempt_id="attempt-trace", authorization_mode="ask", context_snapshot=snapshot or {}),
         decision=decision,
         semantic_outcome=SimpleNamespace(trace=trace),
         semantic_called=True,
         router=SimpleNamespace(),
         routing_mode="routed",
-        routing_strategy="rules+semantic",
-        semantic_strategy="model",
+        routing_strategy="hybrid",
+        semantic_strategy="decision_first",
         history_evidence=["current_author", "not-a-real-evidence-kind"],
         duration_ms=3,
         catalog_version="capability-catalog-v3",
@@ -90,6 +92,31 @@ def test_the_extracted_routing_trace_drops_author_text_and_credentials():
     assert _CREDENTIAL not in text
     # 非法 choice 直接归零，而不是原样带出。
     assert record["semantic_decision"]["choice"] == ""
+
+
+def test_versioned_intent_trace_round_trip_limits_private_input_and_rejects_extra_fields():
+    from backend.agent_runtime.tool_exposure import MAX_ROUTING_TRACE_BYTES, _normalize_routing_trace
+
+    snapshot = {"_intent_policy_version": 1, "_intent_source": "author",
+                "_creation_guidance": {"phase": "blueprint_review", "draft": _SENTINEL},
+                "query": _CREDENTIAL}
+    record = _record(trace={"intent": _SENTINEL}, snapshot=snapshot)
+    assert record["trace_version"] == 3
+    assert record["intent"] == {"version": 1, "source": "author", "phase": "blueprint_review", "constraints": []}
+    record["rule_matches"] = [dict(record["rule_matches"][0], rule_id="r" * 150) for _ in range(128)]
+    stored = _normalize_routing_trace(record, truncate=True)
+    assert stored["truncated"] and stored["omitted_count"] == 128 - len(stored["rule_matches"])
+    encoded = json.dumps(stored, ensure_ascii=False, separators=(",", ":"))
+    assert len(encoded.encode()) <= MAX_ROUTING_TRACE_BYTES
+    assert _SENTINEL not in encoded and _CREDENTIAL not in encoded
+    assert _normalize_routing_trace(stored, truncate=False) == stored
+    for field, value in (("source", _SENTINEL), ("phase", _SENTINEL), ("version", True),
+                         ("constraints", [_CREDENTIAL]), ("answer", _SENTINEL)):
+        with pytest.raises(ValueError, match="routing_trace.intent"):
+            _normalize_routing_trace({**stored, "intent": {**stored["intent"], field: value}}, truncate=False)
+    hostile = _record(trace={}, snapshot={**snapshot, "_intent_source": _CREDENTIAL,
+                                          "_creation_guidance": {"phase": _SENTINEL}})
+    assert hostile["intent"]["source"] == "unknown" and hostile["intent"]["phase"] == "unknown"
 
 
 def test_the_extracted_routing_trace_refuses_ids_and_domains_it_did_not_catalog():

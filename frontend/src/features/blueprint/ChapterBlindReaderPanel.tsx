@@ -262,6 +262,8 @@ export function ChapterBlindReaderPanel({
   };
 
   const isStale = review?.freshness?.state === 'stale';
+  const coverage = review?.window_coverage ?? [];
+  const excerpts = coverage.filter(row => row.read_chars < row.total_chars).length;
 
   return (
     <section
@@ -362,6 +364,23 @@ export function ChapterBlindReaderPanel({
 
       {review ? (
         <div className="grid gap-3">
+          {coverage.length > 0 ? (
+            <details className="text-meta text-ink-2">
+              <summary className="cursor-pointer rounded-control py-1 focus-visible:ring-2 focus-visible:ring-accent">
+                实际阅读 {coverage.length} 章 · {excerpts ? `${excerpts} 章仅取首尾` : '均为全文'}
+              </summary>
+              <ul className="mt-1 grid gap-1">
+                {coverage.map(row => (
+                  <li key={row.chapter_id} className="flex flex-wrap items-baseline justify-between gap-x-2">
+                    <span className="min-w-0 break-words">{row.title || '未命名章节'}</span>
+                    <span className="numeric">{row.read_chars === row.total_chars
+                      ? `全文 · ${row.total_chars} 字符`
+                      : `首尾 · ${row.read_chars} / ${row.total_chars} 字符`}</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
           {review.summary ? (
             <p data-testid="blind-reader-summary" className="rounded-control border border-line bg-surface px-2.5 py-2 text-meta text-ink-2">
               {review.summary}
@@ -413,7 +432,7 @@ export function ChapterBlindReaderPanel({
       ) : null}
 
       <p className="text-meta text-ink-3">
-        模拟读者只读到本章为止，看不到大纲、设定和后文。盲读只提供感受和疑问，不会修改正文。
+        模拟读者只读到本章为止，看不到大纲、设定和后文。篇幅过长时会节选各章首尾。盲读只提供感受和疑问，不会修改正文。
       </p>
     </section>
   );

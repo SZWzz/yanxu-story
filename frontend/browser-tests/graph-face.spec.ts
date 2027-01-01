@@ -36,12 +36,12 @@ test('图谱工作面从轨道进入，读全项目图，并且不带输入区',
   // UI-10：作者文案只陈述当前视图的显示上限（数字来自服务端），不再说内部实现。
 
   // 页头上的数与服务端这一次的响应一致，不是写死的。
-  const summary = await face.getByTestId('graph-summary').textContent();
+  const summary = face.getByTestId('graph-summary');
   const config = await (await request.get('/api/config')).json();
   const graph = await (await request.get(
     `/api/story/graph?project_id=${encodeURIComponent(config.story.projectId)}`,
   )).json();
-  expect(summary).toContain(`${graph.nodes.length} 个节点 · ${graph.edges.length} 条关系 · 全项目`);
+  await expect(summary).toContainText(`${graph.nodes.length} 个节点 · ${graph.edges.length} 条关系 · 全项目`);
 
   // 图谱是整块工作面：在这里没有可写正文的地方（写小说不在图谱上发生）。
   await expect(page.getByRole('button', { name: '发送' })).toHaveCount(0);

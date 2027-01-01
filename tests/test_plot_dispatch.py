@@ -459,6 +459,27 @@ def test_long_chapter_has_one_verified_artifact_and_workflow_link(task):
     assert path.read_text(encoding="utf-8") == "渡船靠岸。"
 
 
+@pytest.mark.parametrize("prompt", ["不要重推剧情图", "能否重推", "假如重推这张剧情图", "她说『重推』，请翻译"])
+def test_pending_review_not_reopened_by_questions_or_negation(task, prompt):
+    from backend.agent_plot_flow import bind_plot_request
+
+    host, _, row, script, _ = task
+    context = {}
+    bind_plot_request(host, "alpha", row["session_id"], row["chapter_id"], prompt, context, None)
+    assert "_plot_phase" not in context and not script.calls
+
+
+def test_implicit_edit_preparation_binds_the_exact_graph(task):
+    host, _, row, script, _ = task
+    context = {"chapter_id": row["chapter_id"], "query": "重新推演后续剧情", "knowledge_mode": "author"}
+    preview = host.preview_context("alpha", row["session_id"], context=context)
+    saved = host._store("alpha").get_context_preparation(row["session_id"], preview["preparation_id"])
+    intent = saved["dependencies"]["intent"]
+    assert intent["task"] == "edit"
+    assert intent["graph"] == {"graph_id": row["id"], "revision": row["revision"]}
+    assert not script.calls
+
+
 def test_pending_review_prompt_cannot_bypass_via_a_new_turn(task):
     from backend.agent_plot_flow import bind_plot_request
 

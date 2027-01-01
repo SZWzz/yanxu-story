@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from path_links import directory_link, try_file_link
 from pathlib import Path
 
 import pytest
@@ -38,7 +39,7 @@ def _write_skill(
 ) -> Path:
     directory = root / parent / name
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "SKILL.md").write_text(_skill_text(name, body=body, extra=extra), encoding="utf-8")
+    (directory / "SKILL.md").write_text(_skill_text(name, body=body, extra=extra), encoding="utf-8", newline="")
     return directory
 
 
@@ -369,6 +370,23 @@ def test_create_without_any_routing_defaults_to_unclassified_and_empty_cues(tmp_
     assert descriptor["fingerprint"] == hashlib.sha256((tmp_path / ".storyide" / "skills" / "plain" / "SKILL.md").read_bytes()).hexdigest()
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_skill_update_preserves_exact_approved_bytes_and_classification(tmp_path: Path, newline: str) -> None:
+    runtime = _runtime(tmp_path)
+    directory = _write_skill(tmp_path, "portable", parent=".storyide/skills")
+    target = directory / "SKILL.md"
+    before = _skill_text("portable").replace("\n", "\r\n").encode("utf-8")
+    target.write_bytes(before)
+    _write_sidecar(directory)
+    text = _skill_text("portable", body="核对章节\n").replace("\n", newline)
+    update = dict(action="update", name="portable", content=text, expected_hash=hashlib.sha256(before).hexdigest())
+    preview = runtime.preview_manage(**update)
+    result = runtime.apply_manage(**update)
+    assert target.read_bytes() == text.encode("utf-8")
+    assert result["after_hash"] == preview["after_hash"] == hashlib.sha256(target.read_bytes()).hexdigest()
+    assert runtime.list_skills()["skills"][0]["category"] == "story-review"
+
+
 def test_update_with_explicit_category_and_cues_rewrites_sidecar_and_fingerprint(tmp_path: Path) -> None:
     runtime = _runtime(tmp_path)
     runtime.apply_manage(
@@ -601,7 +619,11 @@ def test_sidecar_symlink_is_refused_for_create_and_update(tmp_path: Path) -> Non
     outside.write_text("{}", encoding="utf-8")
     directory = _write_skill(tmp_path, "symlinked", parent=".storyide/skills")
     sidecar = directory / ".storyide-routing.json"
-    sidecar.symlink_to(outside)
+    if not try_file_link(sidecar, outside):
+        external = tmp_path / "external"
+        external.mkdir()
+        outside = outside.rename(external / "outside.json")
+        directory_link(sidecar, external)
     before = (directory / "SKILL.md").read_text(encoding="utf-8")
 
     with pytest.raises(SkillError):
@@ -661,20 +683,39 @@ def test_update_rolls_back_both_files_when_the_sidecar_replace_fails(tmp_path: P
     assert sorted(path.name for path in directory.iterdir()) == [".storyide-routing.json", "SKILL.md"]
 
 
-def test_sidecar_directory_symlink_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("linked_area", [".storyide", ".storyide/skills", ".storyide/skills/other"])
+def test_skill_directory_links_are_not_indexed_or_made_editable(tmp_path: Path, linked_area: str) -> None:
+    book = tmp_path / "book"
+    book.mkdir()
+    runtime = _runtime(book)
+    external = tmp_path / "outside"
+    skill = _write_skill(external, "other")
+    link = book / linked_area
+    link.parent.mkdir(parents=True, exist_ok=True)
+    target = external / Path(linked_area).relative_to(".storyide")
+    directory_link(link, target)
+    for view in (runtime, _runtime(book)):
+        assert view.list_skills()["skills"] == []
+        with pytest.raises(SkillError):
+            view.view_skill("other")
+    assert (skill / "SKILL.md").is_file()
+
+
+@pytest.mark.parametrize("linked_area", [".storyide", ".storyide/skills"])
+def test_sidecar_directory_symlink_is_refused(tmp_path: Path, linked_area: str) -> None:
     runtime = _runtime(tmp_path)
     external = tmp_path / "external-skills"
     external.mkdir()
-    skills_root = tmp_path / ".storyide" / "skills"
-    skills_root.parent.mkdir(parents=True)
-    skills_root.symlink_to(external)
+    skills_root = tmp_path / linked_area
+    skills_root.parent.mkdir(parents=True, exist_ok=True)
+    directory_link(skills_root, external)
 
     with pytest.raises(SkillError):
         runtime.apply_manage(
             action="create", name="under-symlink", content=_skill_text("under-symlink"),
             category="story-writing", when_to_use=["续写"],
         )
-    assert not (external / "under-symlink").exists()
+    assert list(external.iterdir()) == []
 
 
 def test_non_content_actions_reject_classification_fields_and_leave_sidecar_alone(tmp_path: Path) -> None:

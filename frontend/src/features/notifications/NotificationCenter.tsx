@@ -1,5 +1,7 @@
 import { Bell, Check, Refresh, Trash, Xmark } from 'iconoir-react';
+import { useEffect, useRef } from 'react';
 import { Button } from '../../components/ui/Button';
+import { handleFocusTrapKey } from '../../lib/focusTrap';
 import { updatedLabel } from '../../lib/time';
 import { cn } from '../../lib/utils';
 import { isMacDesktopShell } from '../../services/desktop';
@@ -46,6 +48,21 @@ export function NotificationCenter({
 }) {
   const visible = filter === 'unread' ? notifications.filter(item => !item.read) : notifications;
   const macDesktop = isMacDesktopShell();
+  const dialog = useRef<HTMLElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const opener = document.activeElement;
+    closeButton.current?.focus();
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected && document.activeElement === document.body) {
+        opener.focus();
+      }
+    };
+  }, []);
+  // An action can disappear after marking a notification read or removing it.
+  useEffect(() => {
+    if (document.activeElement === document.body) closeButton.current?.focus();
+  }, [notifications, filter]);
   return (
     <div
       role="presentation"
@@ -59,9 +76,18 @@ export function NotificationCenter({
       }}
     >
       <aside
+        ref={dialog}
         role="dialog"
         aria-modal="true"
         aria-label="通知"
+        onKeyDown={event => {
+          if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            onClose();
+          } else if (handleFocusTrapKey(event, dialog.current)) event.preventDefault();
+        }}
         data-side={side}
         className={cn(
           'flex h-full w-full max-w-[440px] flex-col border-line bg-surface text-ink shadow-overlay',
@@ -74,6 +100,7 @@ export function NotificationCenter({
           <h2 className="text-title font-semibold">通知</h2>
           <span className="text-meta text-ink-3">{unreadCount} 条未读</span>
           <button
+            ref={closeButton}
             type="button"
             aria-label="关闭通知"
             onClick={onClose}

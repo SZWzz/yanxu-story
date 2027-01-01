@@ -33,6 +33,44 @@ describe('BookBlueprintFields style compiler', () => {
     vi.clearAllMocks();
   });
 
+  it('改动文风后不显示旧输入迟到的示例结果和人数', async () => {
+    let finish!: () => void;
+    vi.mocked(previewBlueprintStyle).mockImplementationOnce(async () => new Promise(resolve => {
+      finish = () => resolve({kind:'ok',value:{ compiled_text:'旧示例',scene_type:'daily',scene_label:'日常',
+        estimated_tokens:20,voice_card_count:3,active_banned_phrases:[],forbidden_proper_nouns:[],rule_subset_labels:[] }});
+    }));
+    const {rerender}=render(<BookBlueprintFields projectId="alpha" content={emptyBook()} onChange={vi.fn()}/>);
+    fireEvent.click(screen.getByTestId('book-style-isolation-disclosure').querySelector('summary')!);
+    fireEvent.click(screen.getByRole('button',{name:'预览文风要求'}));
+    rerender(<BookBlueprintFields projectId="alpha" content={{...emptyBook(),style_requirements:'短句'}} onChange={vi.fn()}/>);
+    finish();
+    await screen.findByRole('button',{name:'预览文风要求'});
+    expect(screen.queryByTestId('style-compiler-preview')).toBeNull();
+  });
+
+  it('修改风格要求或再次预览失败后清除旧的示例', async () => {
+    const example = {kind:'ok',value:{ compiled_text:'旧示例',scene_type:'daily',scene_label:'日常',
+      estimated_tokens:20,voice_card_count:1,active_banned_phrases:[],forbidden_proper_nouns:[],rule_subset_labels:[] }} as const;
+    vi.mocked(previewBlueprintStyle).mockResolvedValueOnce(example as never).mockResolvedValueOnce(example as never)
+      .mockResolvedValueOnce({kind:'failed',detail:'offline'});
+    const form = (original: boolean) => <BookBlueprintFields projectId="alpha" content={{...emptyBook(),
+      style_requirements: original ? '原文风' : '新文风'}} onChange={vi.fn()}/>;
+    const {rerender}=render(form(true));
+    fireEvent.click(screen.getByTestId('book-style-isolation-disclosure').querySelector('summary')!);
+    const preview = () => fireEvent.click(screen.getByRole('button',{name:'预览文风要求'}));
+    preview();
+    await screen.findByText('旧示例');
+    rerender(form(false));
+    expect(screen.queryByTestId('style-compiler-preview')).toBeNull();
+    rerender(form(true));
+    expect(screen.queryByTestId('style-compiler-preview')).toBeNull();
+    preview();
+    await screen.findByText('旧示例');
+    preview();
+    await screen.findByText('暂时无法预览文风要求');
+    expect(screen.queryByTestId('style-compiler-preview')).toBeNull();
+  });
+
   it('edits style_profile custom banned phrases and previews compiled style instructions', async () => {
     const onChange = vi.fn();
     vi.mocked(previewBlueprintStyle).mockResolvedValue({
@@ -87,7 +125,7 @@ describe('BookBlueprintFields style compiler', () => {
     expect(screen.queryByText(/Style Compiler/i)).toBeNull();
   });
 
-  it('passes character voice cards and forbidden proper nouns when previewing compiled style rules', async () => {
+  it('never previews legacy book voice cards, still passes forbidden proper nouns', async () => {
     vi.mocked(previewBlueprintStyle).mockResolvedValue({
       kind: 'ok',
       value: {
@@ -95,6 +133,7 @@ describe('BookBlueprintFields style compiler', () => {
         scene_type: 'confrontation',
         scene_label: '对峙戏',
         estimated_tokens: 180,
+        voice_card_count: 1,
         active_banned_phrases: [],
         forbidden_proper_nouns: ['顾长安'],
         rule_subset_labels: ['对峙戏'],
@@ -104,7 +143,6 @@ describe('BookBlueprintFields style compiler', () => {
     render(
       <BookBlueprintFields
         projectId="alpha"
-        actors={[{ id: 'ent_lin', name: '林舟' }]}
         content={{
           ...emptyBook(),
           character_voice_cards: [
@@ -134,26 +172,23 @@ describe('BookBlueprintFields style compiler', () => {
       expect(previewBlueprintStyle).toHaveBeenCalledWith(
         'alpha',
         expect.objectContaining({
-          character_voice_cards: [
-            {
-              entity_id: 'ent_lin',
-              speech_traits: '短句冷静',
-              catchphrases: ['慢着'],
-              taboo_phrases: [],
-            },
-          ],
-          onstage_entity_ids: ['ent_lin'],
           forbidden_proper_nouns: ['顾长安'],
         }),
       );
     });
+    const sent = vi.mocked(previewBlueprintStyle).mock.calls[0][1];
+    expect(sent).not.toHaveProperty('character_voice_cards');
+    expect(sent).not.toHaveProperty('onstage_entity_ids');
+    const preview = (await screen.findByTestId('style-compiler-preview')).textContent;
+    expect(preview).toContain('示例预览');
+    expect(preview).toContain('声音卡 1 张');
+    expect(preview).toContain('当前章');
   });
 
   it('collapses voice cards and style isolation by default and drops the anchor jump bar', () => {
     render(
       <BookBlueprintFields
         projectId="alpha"
-        actors={[{ id: 'ent_lin', name: '林舟' }]}
         content={{
           ...emptyBook(),
           character_voice_cards: [
@@ -180,7 +215,7 @@ describe('BookBlueprintFields style compiler', () => {
     const styleDisclosure = screen.getByTestId('book-style-isolation-disclosure') as HTMLDetailsElement;
     expect(voiceDisclosure.open).toBe(false);
     expect(styleDisclosure.open).toBe(false);
-    expect(voiceDisclosure.querySelector('summary')?.textContent).toContain('已配 1 张');
+    expect(voiceDisclosure.querySelector('summary')?.textContent).toBe('角色声音总览');
     expect(styleDisclosure.querySelector('summary')?.textContent).toContain('禁用词 1');
     expect(styleDisclosure.querySelector('summary')?.textContent).toContain('隔离词 1');
   });

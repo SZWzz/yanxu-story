@@ -137,6 +137,30 @@ def test_pending_blueprint_draft_notifies_and_resolves_when_rejected(tmp_path, s
     assert resolved["notifications"][0]["read"] is True
 
 
+def test_waiting_for_a_child_needs_no_author_reply_or_notification(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    agent = AgentStore(store)
+    session = agent.create_session(title="核查线索")
+    turn = agent.create_turn(session["id"], request_id="check", prompt="核对小榛的铜钥匙")
+    inbox = NotificationService(store)
+    child = {"kind": "child_wait", "tool_call_id": "read", "status": "pending"}
+    question = {"kind": "question", "tool_call_id": "ask", "status": "pending"}
+
+    def attention():
+        return agent.list_sessions(limit=10)["sessions"][0]["attention"]
+
+    agent.update_turn(turn["id"], status="waiting_user", pending_interaction={"kind": "child_wait", "items": [child]})
+    assert attention() == "running"
+    assert inbox.list()["notifications"] == []
+    agent.update_turn(turn["id"], pending_interaction={"kind": "child_wait", "items": [child, question]})
+    assert attention() == "waiting"
+    assert inbox.list()["unread_count"] == 1
+    agent.update_turn(turn["id"], pending_interaction={"kind": "question", "items": [child, {**question, "status": "resolved"}]})
+    assert attention() == "running"
+    assert inbox.list()["unread_count"] == 0
+    assert agent.get_turn(turn["id"])["status"] == "waiting_user"
+
+
 def test_agent_turn_attention_and_completion_notifications_are_durable(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     agent = AgentStore(store)

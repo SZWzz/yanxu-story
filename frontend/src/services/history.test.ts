@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DIFF_COLLECTIONS,
   createCommit,
+  createCommitTag,
+  deleteCommitTag,
   fetchCommitDiff,
+  fetchCommitPage,
   fetchCommits,
   restoreCommit,
 } from './history';
@@ -59,6 +62,79 @@ afterEach(() => {
 });
 
 describe('story history client', () => {
+  it('writes a marker only to the intended version and reads exact deletion receipts', async () => {
+    const name = '一校 / 二校';
+    respond(201, { tag: { name, commit_id: 'next' } });
+    expect((await createCommitTag('alpha', 'next', name, 'previous')).kind).toBe('ok');
+    expect(calls[0].body).toEqual({ name, expected_commit_id: 'previous' });
+    respond(200, { name, deleted: true });
+    expect((await deleteCommitTag('alpha', name, 'next')).kind).toBe('ok');
+    const url = new URL(calls[1].url, 'http://localhost');
+    expect(url.pathname).toBe('/api/story/commit-tags');
+    expect(url.searchParams.get('name')).toBe(name);
+    expect(url.searchParams.get('expected_commit_id')).toBe('next');
+  });
+
+  it('treats a mismatched or interrupted tag result as unconfirmed', async () => {
+    respond(201, { tag: { name: '一校', commit_id: 'other' } });
+    expect((await createCommitTag('alpha', 'next', '一校')).kind).toBe('unknown');
+    respond(200, { name: '二校', deleted: true });
+    expect((await deleteCommitTag('alpha', '一校', 'next')).kind).toBe('unknown');
+    respond(502);
+    expect((await createCommitTag('alpha', 'next', '一校')).kind).toBe('unknown');
+    expect((await deleteCommitTag('alpha', '一校', 'next')).kind).toBe('unknown');
+  });
+
+  it('rejects a foreign or duplicated marker before it can be moved', async () => {
+    const tag = { name: '初版', commit_id: 'commit_1' };
+    for (const tags of [[{ ...tag, project_id: 'foreign' }], [tag, tag], [null]]) {
+      respond(200, { commits: [commit()], tags });
+      expect((await fetchCommitPage('alpha')).kind).toBe('failed');
+    }
+  });
+
+  it('refuses a mixed project timeline before exposing any row', async () => {
+    respond(200, { commits: [commit(), commit({ project_id: 'other', id: 'foreign' })] });
+    expect((await fetchCommits('alpha')).kind).toBe('failed');
+    expect((await fetchCommitPage('alpha')).kind).toBe('failed');
+  });
+
+  it.each([
+    { project_id: 'other' },
+    { base_commit_id: 'other' },
+    { target_commit_id: 'other' },
+    { project_changed: 'unknown' },
+    { entities: { added: [null], removed: [], changed: [] } },
+    { entities: { added: [{ id: 'ent_a' }], removed: [{ id: 'ent_a' }], changed: [] } },
+    { entities: { added: [], removed: [], changed: [{ id: 'ent_a', before: {}, after: { id: 'ent_b' } }] } },
+    { entities: { added: [], removed: [], changed: [{ id: 'ent_a', before: { project_id: 'other' }, after: {} }] } },
+  ])('rejects a malformed or unrelated comparison %j', async body => {
+    respond(200, diffBody(body));
+    expect((await fetchCommitDiff('alpha', 'commit_1')).kind).toBe('failed');
+  });
+
+  it('checks the requested comparison target and the saved message', async () => {
+    respond(200, diffBody());
+    expect((await fetchCommitDiff('alpha', 'commit_1', 'commit_2')).kind).toBe('failed');
+    respond(200, commit({ project_id: 'other' }));
+    expect((await createCommit('alpha', '第一章定稿')).kind).toBe('unknown');
+    respond(200, commit());
+    expect((await createCommit('alpha', '另一条修改')).kind).toBe('unknown');
+  });
+
+  it('requires two distinct versions in the current project after a restore', async () => {
+    for (const checkpoint of [null, commit({ id: 'before', project_id: 'other' }), commit({ id: 'after' })]) {
+      respond(200, { restored_from: 'commit_1', checkpoint, commit: commit({ id: 'after' }) });
+      expect((await restoreCommit('alpha', 'commit_1')).kind).toBe('unknown');
+    }
+  });
+
+  it.each([408, 500, 503])('leaves interrupted version writes unconfirmed (%i)', async status => {
+    respond(status, {});
+    expect((await createCommit('alpha', '交稿')).kind).toBe('unknown');
+    expect((await restoreCommit('alpha', 'commit_1')).kind).toBe('unknown');
+  });
+
   it('reads the commit list for one project and keeps the server’s order', async () => {
     respond(200, { commits: [commit({ id: 'newer' }), commit({ id: 'older' })] });
     const result = await fetchCommits('alpha');
@@ -154,14 +230,11 @@ describe('story history client', () => {
 
     // An answer that points somewhere else is not a success we get to relabel.
     respond(200, { restored_from: 'commit_other', commit: commit(), checkpoint: null });
-    await expect(restoreCommit('alpha', 'commit_1')).resolves.toMatchObject({
-      kind: 'failed',
-      detail: '恢复的答复对不上要恢复的那一条，按没成功处理',
-    });
+    await expect(restoreCommit('alpha', 'commit_1')).resolves.toMatchObject({ kind: 'unknown' });
 
     // Nor is a 200 that forgot the row.
     respond(200, { restored_from: 'commit_1' });
-    await expect(restoreCommit('alpha', 'commit_1')).resolves.toMatchObject({ kind: 'failed' });
+    await expect(restoreCommit('alpha', 'commit_1')).resolves.toMatchObject({ kind: 'unknown' });
   });
 
   it('creates a commit through the same route and reports the row the server made', async () => {

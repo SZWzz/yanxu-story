@@ -73,9 +73,10 @@ def test_pack_manifest_declares_schema_3_least_permissions_and_mit_provenance():
 
 def test_packed_package_verifies_installs_into_a_project_and_audits_then_waives(tmp_path):
     from backend.bootstrap.runtime import AppRuntime
-    from backend.plugin_chapter_audit import append_plugin_findings_to_audit, normalize_plugin_findings
-    from backend.plugin_host import dispatch_chapter_audit_for_review
+    from backend.plugin_chapter_audit import append_plugin_findings_to_audit
     from backend.plugin_packages import read_package
+    from backend.plugin_sandbox.confinement import sandbox_availability
+    from backend.plugin_sandbox.runtime import PluginProcessError
     from backend.plugin_story_api import PluginStoryApi
     from backend.plugins import PluginManager
     from backend.project_context import story_store_for_runtime
@@ -148,32 +149,16 @@ def test_packed_package_verifies_installs_into_a_project_and_audits_then_waives(
         )
         assert values["values"][gold_fields["冷却"]["id"]] == "3"
 
-        # The pack's plugin entry exposes a read-only snapshot method for the audit hook.
-        assert hasattr(plugin.manifest, "material_types")
-        assert manager.description_runtime if hasattr(manager, "description_runtime") else True
-
-        # Trigger the pack's real on_chapter_audit hook via the host manager.
-        # The test uses the real Python dependency-free plugin; when a sandbox is
-        # unavailable the hook must not break the save/audit flow.
-        audit_findings = []
-        try:
-            snapshot = PluginStoryApi(runtime).chapter_audit_snapshot(chapter["id"], "default")
-            process = manager._ensure_process(plugin)
-            result = process.hook("on_chapter_audit", snapshot=snapshot)
-            if isinstance(result, dict) and result.get("handled"):
-                payload = result.get("result")
-                if isinstance(payload, dict):
-                    payload = payload.get("findings", payload)
-                audit_findings = normalize_plugin_findings(
-                    verified.manifest.id, payload
-                )
-        except Exception as exc:  # pragma: no cover - platform sandbox absence
-            assert "sandbox" in str(exc).lower() or "appcontainer" in str(exc).lower()
-            audit_findings = []
-        if not audit_findings:
-            # Even without an OS sandbox the deterministic rule test below exercises
-            # the pack's rule module directly, so the pack itself is always tested.
-            pytest.fail("the real genre pack on_chapter_audit did not produce findings")
+        snapshot = PluginStoryApi(runtime).chapter_audit_snapshot(chapter["id"], "default")
+        audit_findings = manager.dispatch("on_chapter_audit", snapshot=snapshot, project_id="default")
+        if not sandbox_availability()["sandbox_available"]:
+            with pytest.raises(PluginProcessError) as failure:
+                manager._ensure_process(plugin)
+            assert failure.value.code == "sandbox_unavailable"
+            assert plugin.process is None and audit_findings == []
+            assert store.get_chapter(chapter["id"])["current_revision_id"] == chapter["current_revision_id"]
+            assert (notes / "第一章.md").read_text(encoding="utf-8").startswith("林砚第一次使用系统面板")
+            return
 
         assert audit_findings
         assert all(item["rule_id"].startswith("plugin.genre_male_system_mystery.") for item in audit_findings)

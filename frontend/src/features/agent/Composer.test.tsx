@@ -152,6 +152,24 @@ beforeEach(() => {
 const modeTrigger = () => screen.getByRole('button', { name: /^授权模式：/ });
 const composerInput = () => screen.getByLabelText('创作要求') as HTMLTextAreaElement;
 
+it('首页输入框跟随当前作品的新对话授权，切换作品时不沿用完全访问', () => {
+  const home = (projectId: string) => <Composer projectId={projectId} sessionId={null} onOpenSettings={vi.fn()} />;
+  const key = 'storyide.defaultAuthorizationMode.v2.alpha';
+  try {
+    const { rerender } = render(home('alpha'));
+    window.localStorage.setItem(key, 'ask');
+    act(() => { window.dispatchEvent(new Event('storyide:chat-defaults-changed')); });
+    expect(modeTrigger().getAttribute('aria-label')).toContain('请求批准');
+    window.localStorage.setItem(key, 'full');
+    act(() => { window.dispatchEvent(new Event('storyide:chat-defaults-changed')); });
+    expect(modeTrigger().getAttribute('aria-label')).toContain('完全访问');
+    rerender(home('beta'));
+    expect(modeTrigger().getAttribute('aria-label')).toContain('帮我批准');
+  } finally {
+    window.localStorage.removeItem(key);
+  }
+});
+
 it.each([true, false])('剧情图已有草稿时，简短确认只引导作者审阅，卡片可见=%s', async visible => {
   useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's1', status: 'ready', sessions: [acceptedSession()] });
   const plot = { projectId: 'alpha', sessionId: 's1', chapterId: 'ch_1', ref: { graph_id: 'g', revision: 2, node_ids: ['n'] } };
@@ -250,6 +268,26 @@ function contextState(revision: number, usedInputTokens: number, modelRequestId 
 }
 
 describe('composer task type', () => {
+  it('输入框上方的多条提示在同一组内独立关闭，保留输入和其他提示', () => {
+    useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's1', status: 'ready', sessions: [acceptedSession()] });
+    useAgentStore.getState().setWorkflow('continuity_check');
+    useAgentStore.getState().setDraft('s1', '核对灯塔出现的时间');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    fireEvent.change(screen.getByTestId('composer-document-import'), {
+      target: { files: [new File([], '资料.md'), new File([], '工具.zip')] },
+    });
+
+    const hints = within(screen.getByRole('group', { name: '对话提示' }));
+    expect(hints.getByTestId('workflow-hint').textContent).toContain('问题');
+    expect(hints.getByRole('alert').textContent).toContain('技能包');
+    expect(hints.queryByRole('textbox')).toBeNull();
+    fireEvent.click(hints.getByRole('button', { name: '关闭导入错误' }));
+    expect(hints.queryByRole('alert')).toBeNull();
+    fireEvent.click(hints.getByRole('button', { name: '退出当前写作模式' }));
+    expect(hints.queryByTestId('workflow-hint')).toBeNull();
+    expect(composerInput().value).toBe('核对灯塔出现的时间');
+  });
+
   it.each([
     { kind: 'outline_draft', chapter_id: 'ch_2', run_id: 'O1', result_hash: 'outline-hash', base_revision_id: 'r2' },
     { kind: 'blueprint_draft', chapter_id: 'ch_2', blueprint_revision_id: 'V1', blueprint_hash: 'bp-hash',
@@ -1474,6 +1512,133 @@ describe('composer 提交与草稿（F03 验收）', () => {
 });
 
 describe('composer prefill from the manuscript side (B13)', () => {
+  const settings = { sections: ['themes', 'style'], character_ids: [], base_revision_id: 'rev7' };
+  const book = { ...acceptedSession(), chapter_id: null };
+  const prompt = '请拟定全书蓝图提案，只改我选中的设定，交给我审阅。其他内容保留原样。';
+  function prefillSettings() {
+    useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's1', status: 'ready', sessions: [book] });
+    render(<Composer projectId="alpha" sessionId="s1" browsedChapterId="unrelated" onOpenSettings={vi.fn()} />);
+    act(() => useAgentStore.getState().prefillComposer(prompt, { targetSessionId: 's1', chapterTask: {
+      projectId: 'alpha', chapterId: null, title: '拟定全书设定', candidateOnly: true, bookSelection: settings,
+    } }));
+  }
+
+  function prefillVoice() {
+    useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's1', status: 'ready', sessions: [book] });
+    render(<Composer projectId="alpha" sessionId="s1" browsedChapterId="unrelated" onOpenSettings={vi.fn()} />);
+    act(() => useAgentStore.getState().prefillComposer('为小满拟声音卡', { targetSessionId: 's1', chapterTask: {
+      projectId: 'alpha', chapterId: null, title: '拟声音卡', candidateOnly: true, voiceTarget: 'ent_1', voiceName: '小满',
+    } }));
+  }
+
+  it('声音卡目标只用于本轮预览和提交，基于人物而非全书蓝图', async () => {
+    const { previewAgentContext } = await import('../../services/agent');
+    vi.mocked(previewAgentContext).mockClear();
+    vi.mocked(sendMessage).mockResolvedValueOnce({ kind: 'accepted', created: false, session: book, turn: { id: 't1' } as never });
+    prefillVoice();
+    expect(screen.getByRole('status', { name: '本次角色声音' }).textContent).toContain('小满');
+    expect(sendMessage).not.toHaveBeenCalled();
+    fireEvent.change(composerInput(), { target: { value: '补充她的语气' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
+    const expected = { query: '补充她的语气', voice_target: 'ent_1', write_policy: 'candidate_only', work_scope: 'project' };
+    expect(previewAgentContext).toHaveBeenCalledWith('alpha', 's1', expect.objectContaining(expected));
+    const sent = vi.mocked(sendMessage).mock.calls[0][1].context;
+    expect(sent).toMatchObject(expected);
+    expect(sent).not.toHaveProperty('book_selection');
+    expect(sent).not.toHaveProperty('chapter_id');
+    expect(useAgentStore.getState().composerTargets.s1.voiceTarget).toBeUndefined();
+    expect(screen.queryByRole('status', { name: '本次角色声音' })).toBeNull();
+  });
+
+  it('取消声音卡目标会保留文字并收紧到只讨论', () => {
+    prefillVoice();
+    fireEvent.click(screen.getByRole('button', { name: '取消本次选择' }));
+    expect(modeTrigger().textContent).toContain('本次只读');
+    expect(composerInput().value).toBe('为小满拟声音卡');
+    expect(useAgentStore.getState().composerTargets.s1.voiceTarget).toBeUndefined();
+  });
+
+  it('作者可复核并取消设定范围，保留文字只讨论', () => {
+    prefillSettings();
+    const scope = screen.getByRole('status', { name: '本次全书设定' });
+    expect(scope.textContent).toContain('主题');
+    expect(scope.textContent).toContain('文风');
+    expect(scope.textContent).not.toContain('角色声音卡');
+    expect(modeTrigger().textContent).toContain('本次只给候选');
+    fireEvent.click(within(scope).getByRole('button', { name: '取消本次选择' }));
+    expect(screen.queryByRole('status', { name: '本次全书设定' })).toBeNull();
+    expect(composerInput().value).toBe(prompt);
+    expect(modeTrigger().textContent).toContain('本次只读');
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('本轮设定可收紧为只读，不能切换为不受限的写入', async () => {
+    prefillSettings();
+    fireEvent.click(modeTrigger());
+    const picker = await screen.findByRole('combobox', { name: '这条消息允许的修改' }, { timeout: 4000 });
+    expect(within(picker).getAllByRole('option').map(option => option.textContent)).toEqual(['只读', '只给候选']);
+    fireEvent.change(picker, { target: { value: 'no_write' } });
+    expect(screen.getByRole('status', { name: '本次全书设定' }).textContent).toContain('只讨论');
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalled());
+    expect(vi.mocked(sendMessage).mock.calls[0][1].context).toMatchObject({ write_policy: 'no_write', book_selection: settings });
+  });
+
+  it.each(['preview', 'send'])('切项目后到达的旧设定响应不能把原输入恢复到新作品（%s）', async phase => {
+    const { previewAgentContext } = await import('../../services/agent');
+    let resume!: () => void;
+    const delayed = new Promise<void>(resolve => { resume = resolve; });
+    const failure = async () => {
+      await delayed;
+      return { kind: 'failed' as const, detail: '过期的设定请求' };
+    };
+    if (phase === 'preview') vi.mocked(previewAgentContext).mockImplementationOnce(failure);
+    else vi.mocked(sendMessage).mockImplementationOnce(failure);
+    vi.mocked(previewAgentContext).mockClear();
+    prefillSettings();
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(phase === 'preview' ? previewAgentContext : sendMessage).toHaveBeenCalledOnce());
+    await act(async () => {
+      useAgentStore.getState().forgetProject('alpha');
+      useAgentStore.setState({ projectId: 'beta', sessions: [{ ...book, project_id: 'beta' }] });
+      resume();
+    });
+    expect(useAgentStore.getState()).toMatchObject({ projectId: 'beta', drafts: {}, composerTargets: {}, detail: '' });
+    expect(useAgentStore.getState().drafts.s1).toBeUndefined();
+    expect(sendMessage).toHaveBeenCalledTimes(phase === 'preview' ? 0 : 1);
+  });
+
+  it('定向选择同时进入预览和发送，失联后核对原请求，下一条消息不继承', async () => {
+    const { previewAgentContext } = await import('../../services/agent');
+    vi.mocked(previewAgentContext).mockClear();
+    const send = vi.mocked(sendMessage);
+    send.mockResolvedValueOnce({ kind: 'failed', detail: 'network' })
+      .mockResolvedValueOnce({ kind: 'accepted', created: false, session: book, turn: { id: 't1' } as never });
+    prefillSettings();
+    expect(previewAgentContext).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await screen.findByRole('button', { name: '核对后重试' });
+    const context = { book_selection: settings, query: prompt, write_policy: 'candidate_only', work_scope: 'project' };
+    expect(previewAgentContext).toHaveBeenCalledWith('alpha', 's1', expect.objectContaining(context));
+    expect(JSON.stringify(vi.mocked(previewAgentContext).mock.calls[0])).not.toContain('小满');
+    expect(JSON.stringify(send.mock.calls[0])).not.toContain('小满');
+    expect(send.mock.calls[0][1].context).toMatchObject({ ...context, context_preparation_id: 'agentprep-ctx' });
+    expect(send.mock.calls[0][1].context).not.toHaveProperty('chapter_id');
+    expect(screen.getByRole('status', { name: '本次全书设定' }).textContent).toContain('主题、文风');
+    fireEvent.click(screen.getByRole('button', { name: '核对后重试' }));
+    await waitFor(() => expect(useAgentStore.getState().pending.s1).toBeUndefined());
+    expect(send.mock.calls[1][1]).toEqual(send.mock.calls[0][1]);
+    expect(previewAgentContext).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('status', { name: '本次全书设定' })).toBeNull();
+    fireEvent.change(composerInput(), { target: { value: '接着聊' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+    expect(send.mock.calls[2][1].context).not.toHaveProperty('book_selection');
+    expect(send.mock.calls[2][1].context).not.toHaveProperty('write_policy');
+  });
+
   it('切章时选段和 @ 资料留在原任务，不让另一章带走', async () => {
     const { fetchAgentContextSuggestions } = await import('../../services/agent');
     vi.mocked(fetchAgentContextSuggestions).mockResolvedValue({
@@ -1830,6 +1995,7 @@ describe('Wave 2D: home controls, /goal, non-blocking send & clickable context r
 });
 
 it('从起步进入正文时先保护原输入，确认后才切到原章节工作流和目标', async () => {
+  useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's1', status: 'ready', sessions: [acceptedSession()] });
   const guideService = await import('../creation-guidance/service');
   const read = vi.spyOn(guideService, 'readCreationGuide').mockResolvedValue({ kind: 'ok', value: {
     project_id: 'alpha', instance: 'guide-instance', eligible: false, phase: 'ready_to_write', fingerprint: 'f',
@@ -1854,6 +2020,35 @@ it('从起步进入正文时先保护原输入，确认后才切到原章节工�
     expect(composerInput().value).toContain('按目标章节蓝图起草正文');
     expect(composerInput().value).toContain('确认剧情图');
     expect(vi.mocked(sendMessage)).not.toHaveBeenCalled();
+  } finally { read.mockRestore(); }
+});
+
+it('已保存正文走审校工作流，作者点击发送后才提交绑定本章的只读请求', async () => {
+  useAgentStore.setState({ projectId: 'alpha', activeSessionId: 's1', status: 'ready',
+    sessions: [{ ...acceptedSession(), chapter_id: null }] });
+  const guideService = await import('../creation-guidance/service');
+  const read = vi.spyOn(guideService, 'readCreationGuide').mockResolvedValue({ kind: 'ok', value: {
+    project_id: 'alpha', instance: 'guide-instance', eligible: false, phase: 'existing_work', fingerprint: 'f',
+    control: { status: 'active', version: 3, skipped: [], source_book_revision_id: null, target_chapter_id: 'ch_1' },
+    facts: { manuscript: 'present', materials: true, book_alignment: 'empty' },
+    blueprint: { scope_key: 'book', draft_id: null, draft_revision: null, adopted_revision_id: null, content_hash: 'h', source_changed: false },
+    chapter: { id: 'ch_1', adopted_revision_id: 'c1', alignment: 'adopted', progress: {
+      version: 1, chapter_id: 'ch_1', step: 'review_consistency', fingerprint: 'review1', alignment: 'adopted',
+      blueprint_revision_id: 'c1', body: { state: 'present', revision_id: 'v1', fingerprint: 'hash' }, plot: null,
+    } },
+  } });
+  try {
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId('creation-guide-toggle'));
+    fireEvent.click(screen.getByRole('button', { name: '只读检查一致性' }));
+    await waitFor(() => expect(composerInput().value).toContain('一致性'));
+    expect(sendMessage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(sendMessage).mock.calls[0][1]).toMatchObject({
+      workflow: 'continuity_check',
+      context: { write_policy: 'no_write', work_scope: 'chapter', chapter_id: 'ch_1' },
+    });
   } finally { read.mockRestore(); }
 });
 

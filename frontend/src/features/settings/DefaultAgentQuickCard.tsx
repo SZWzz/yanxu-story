@@ -1,21 +1,19 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { cn } from '../../lib/utils';
 import type { AuthorizationMode } from '../../services/agent';
 import {
   SIMULATIONS_CHANGED_EVENT,
-  fetchAgent,
   fetchCustomAgents,
   type AgentAvatarColor,
   type AgentResponseStyle,
   type CustomAgent,
 } from '../../services/simulations';
 import {
-  CHAT_DEFAULTS_CHANGED_EVENT,
-  getDefaultNewChatAgent,
   setDefaultNewChatAgent,
-  useChatDefaultsStore,
+  useDefaultAuthorization,
+  useDefaultNewChatAgent,
 } from '../../state/chatDefaults';
 import { GroupFrame } from './settingsShared';
 
@@ -54,46 +52,61 @@ const STYLE_LABELS: Record<AgentResponseStyle, string> = {
  * Full identity, SOUL.md, model, memory and tool editing lives in the `智能体` workspace
  * so the app never maintains two competing editor forms.
  */
-export function DefaultAgentQuickCard({
-  projectId,
-  onOpenAgents,
-}: {
+interface DefaultAgentProps {
   projectId: string;
   onOpenAgents?: () => void;
-}) {
+}
+
+export function DefaultAgentQuickCard(props: DefaultAgentProps) {
+  return <ProjectAgentDefaults key={props.projectId} {...props} />;
+}
+
+function ProjectAgentDefaults({ projectId, onOpenAgents }: DefaultAgentProps) {
   const [agent, setAgent] = useState<CustomAgent | null>(null);
   const [customAgents, setCustomAgents] = useState<CustomAgent[]>([]);
-  const [defaultNewAgentId, setDefaultNewAgentId] = useState<string>(() => getDefaultNewChatAgent(projectId) ?? '');
-  const [loading, setLoading] = useState(true);
-  const defaultAuthMode = useChatDefaultsStore((state) => state.defaultAuthorizationMode);
-  const setDefaultAuthMode = useChatDefaultsStore((state) => state.setDefaultAuthorizationMode);
-
-  const load = useCallback(async () => {
-    const [agentRes, listRes] = await Promise.all([
-      fetchAgent(projectId, 'default'),
-      fetchCustomAgents(projectId),
-    ]);
-    if (agentRes.kind === 'ok') setAgent(agentRes.value);
-    if (listRes.kind === 'ok') setCustomAgents(listRes.value.agents);
-    setDefaultNewAgentId(getDefaultNewChatAgent(projectId) ?? '');
-    setLoading(false);
-  }, [projectId]);
+  const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [retry, setRetry] = useState(0);
+  const [temporary, setTemporary] = useState(false);
+  const defaultNewAgentId = useDefaultNewChatAgent(projectId) ?? '';
+  const { mode: defaultAuthMode, needsReview, setMode } = useDefaultAuthorization(projectId);
 
   useEffect(() => {
-    setLoading(true);
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    const onChanged = () => { void load(); };
-    const onDefaults = () => setDefaultNewAgentId(getDefaultNewChatAgent(projectId) ?? '');
-    window.addEventListener(SIMULATIONS_CHANGED_EVENT, onChanged);
-    window.addEventListener(CHAT_DEFAULTS_CHANGED_EVENT, onDefaults);
-    return () => {
-      window.removeEventListener(SIMULATIONS_CHANGED_EVENT, onChanged);
-      window.removeEventListener(CHAT_DEFAULTS_CHANGED_EVENT, onDefaults);
+    let revision = 0;
+    const load = () => {
+      const request = ++revision;
+      setState('loading');
+      setAgent(null);
+      setCustomAgents([]);
+      void fetchCustomAgents(projectId).then(result => {
+        if (request !== revision) return;
+        const roster = result.kind === 'ok' && result.value.project_id === projectId ? result.value : null;
+        const writer = roster?.default_agent;
+        if (!writer || writer.agent_id !== 'default' || (writer.project_id && writer.project_id !== projectId)
+          || !Array.isArray(roster?.agents)) {
+          setState('failed');
+          return;
+        }
+        setAgent(writer);
+        const seen = new Set(['default']);
+        setCustomAgents(roster.agents.filter(item => {
+          if (!item || typeof item.agent_id !== 'string' || !item.agent_id.trim() || seen.has(item.agent_id)
+            || typeof item.name !== 'string' || !item.name.trim() || item.enabled === false
+            || (item.project_id && item.project_id !== projectId)) return false;
+          seen.add(item.agent_id);
+          return true;
+        }));
+        setState('ready');
+      }).catch(() => {
+        if (request === revision) setState('failed');
+      });
     };
-  }, [load, projectId]);
+    load();
+    window.addEventListener(SIMULATIONS_CHANGED_EVENT, load);
+    return () => {
+      revision++;
+      window.removeEventListener(SIMULATIONS_CHANGED_EVENT, load);
+    };
+  }, [projectId, retry]);
 
   const color: AgentAvatarColor = agent?.avatar_color ?? 'accent';
   const style: AgentResponseStyle = agent?.response_style ?? 'default';
@@ -112,8 +125,15 @@ export function DefaultAgentQuickCard({
         </Button>
       ) : null}
     >
-      {loading ? (
+      {state === 'loading' ? (
         <p className="text-meta text-ink-3">正在读取主智能体设置…</p>
+      ) : state === 'failed' ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-ui text-ink-2">
+          <span>暂时读不到本项目的智能体，已保留原选择。</span>
+          <Button size="sm" variant="secondary" onClick={() => setRetry(count => count + 1)}>
+            重新读取
+          </Button>
+        </div>
       ) : (
         <div className="rounded-card border border-line bg-inset/40 p-4">
           <div className="flex flex-wrap items-center gap-3">
@@ -151,40 +171,40 @@ export function DefaultAgentQuickCard({
       <section aria-label="对话默认行为" className="mt-6 space-y-4 border-t border-line pt-5">
         <div>
           <h3 className="text-ui font-semibold text-ink">对话默认行为</h3>
-          <p className="text-meta text-ink-3">以下设置适用于本项目的新对话，也可以在侧栏「新建对话」中更改。</p>
+          <p className="text-meta text-ink-3">只影响本项目之后新建的对话。已有对话沿用原设置。</p>
+          {temporary && <p role="status" className="text-meta text-orange">浏览器未能保存，修改仅在本次打开期间有效。</p>}
         </div>
-        <div className="flex flex-col gap-2">
+        <div className="@container flex flex-col gap-2">
           <span className="text-meta font-medium text-ink-2">新建对话默认授权模式</span>
           <SegmentedControl
             ariaLabel="新建对话默认授权模式"
-            className="h-auto! min-h-8 [&>button]:min-w-0 [&>button]:whitespace-normal [&>button]:leading-snug"
+            className="h-auto! min-h-8 @max-sm:min-h-11 [&>button]:min-w-0 [&>button]:whitespace-normal [&>button]:leading-snug @max-sm:[&>button]:px-1 @max-[18rem]:[&>button]:px-0 @max-[18rem]:[&>button]:text-meta"
             options={['auto', 'ask', 'full'] as const}
             value={defaultAuthMode}
             labels={{ auto: '帮我批准', ask: '请求批准', full: '完全访问权限' }}
-            onChange={(mode: AuthorizationMode) => setDefaultAuthMode(mode)}
+            onChange={mode => setTemporary(!setMode(mode))}
           />
           <p className="text-meta text-ink-3">{AUTH_MODE_NOTES[defaultAuthMode]}</p>
+          {needsReview && <p className="text-meta text-orange">
+            旧版的“完全访问权限”没有区分作品。如需继续使用，请在当前项目重新选择。
+          </p>}
         </div>
         <label className="flex max-w-[320px] flex-col gap-1">
           <span className="text-meta font-medium text-ink-2">新建对话默认智能体</span>
           <select
             aria-label="新建对话默认智能体"
+            disabled={state !== 'ready'}
             value={defaultNewAgentId}
-            onChange={(event) => {
-              const nextId = event.target.value || null;
-              setDefaultNewAgentId(nextId ?? '');
-              setDefaultNewChatAgent(projectId, nextId);
-            }}
+            onChange={event => setTemporary(!setDefaultNewChatAgent(projectId, event.target.value || null))}
             className="h-9 rounded-control border border-line-strong bg-field px-2.5 text-ui text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            <option value="">{agent?.name || '主笔助手'}（默认主智能体）</option>
-            {customAgents
-              .filter((item) => item.agent_id !== 'default')
-              .map((item) => (
-                <option key={item.agent_id} value={item.agent_id}>
-                  {item.name}
-                </option>
-              ))}
+            <option value="">{agent?.name || '主执笔'}（默认主智能体）</option>
+            {defaultNewAgentId && !customAgents.some(item => item.agent_id === defaultNewAgentId) && (
+              <option value={defaultNewAgentId} disabled>
+                {state === 'ready' ? '原智能体不可用，请重新选择' : state === 'failed' ? '未能核对原选择' : '正在核对原选择'}
+              </option>
+            )}
+            {customAgents.map(item => <option key={item.agent_id} value={item.agent_id}>{item.name}</option>)}
           </select>
         </label>
       </section>

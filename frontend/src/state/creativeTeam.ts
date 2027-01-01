@@ -35,11 +35,13 @@ function withoutMaterialMentions(text: string, references: readonly MaterialLabe
 export function hasCreativeTeamIntent(text: string, preference: CreativeTeam, references: readonly MaterialLabel[] = []): boolean {
   if (preference.mode !== 'auto' || preference.exclude_agent_ids?.length || preference.custom_agent_ids?.length
       || preference.subagent_types?.length || preference.count || preference.independent_branches) return true;
-  const request = withoutMaterialMentions(text.split(/(?:^|\n)以下是我选的素材，保留原意。\r?\n「/, 1)[0], references);
+  const request = withoutMaterialMentions(text.split(/(?:^|\n)以下是我选的素材，保留原意。\r?\n「/, 1)[0], references)
+    .replace(/```[\s\S]*?```|`[^`]+`|^\s*>.*$/gm, '，')
+    .replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"/gu, '，');
   return /蓝图|大纲|章纲|卷纲|构思|走向|试写|推演|只讨论两种可能|跨章|多章|全书/.test(request)
     || /[@＠]|主执笔|你自己|只(?:要|用|让)?你|(?:别|不要|不用|禁止)(?:再)?(?:分工|协作|委派|派发|找其他|请其他|邀请)/.test(request)
     || /助手|专家|智能体|顾问|编辑|独立意见|多视角|多角度|分头(?:想|看|分析)/.test(request)
-    || /(?:请|邀请|叫|让)\s*\S{1,80}(?:来|帮|参与|看|分析|检查|核对|一起|分别|\s)/.test(request);
+    || /(?:请|邀请|叫|让)\s*[^\s，,。；;！？!?：:]{1,80}(?:来|帮|参与|看|分析|检查|核对|一起|分别|\s)/.test(request);
 }
 
 /** Explain the old empty failure only when no other invitation was present. */

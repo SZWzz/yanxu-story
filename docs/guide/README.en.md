@@ -44,7 +44,7 @@ External search services can receive search terms, manuscript passages and candi
 ## Bring in your own methods and tools
 
 - **Settings → Skill library (技能库)** lets you write a reusable set of instructions, upload a ZIP containing `SKILL.md` or search SkillHub. Read the preview before installing. You can edit and uninstall project skills. Built-in skills are read-only. A skill cannot give the assistant extra permissions.
-- **Settings → Plugins (插件)** accepts signed `.yxplugin` files. Check the publisher, fingerprint and requested permissions. A plugin may ask to read or modify prose, use the network or read a supported model service’s full API key. Install only software you trust. Windows currently supports content-only plugins that need no executable code or permissions.
+- **Settings → Plugins (插件)** accepts signed `.yxplugin` files. Check the publisher, fingerprint and requested permissions. A plugin may ask to read or modify prose, use the network or read a supported model service’s full API key. Install only software you trust. Windows runs Python plugins in AppContainer. Content-only plugins work without it. You can review permissions and the publisher fingerprint in the installed plugin list.
 
 ## Send chapters to a reader
 

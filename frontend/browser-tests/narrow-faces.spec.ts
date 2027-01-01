@@ -8,6 +8,7 @@
  */
 
 import { expect, test } from '@playwright/test';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 let project = '';
 // 名字一律带时间戳：`shell.spec.ts` 会把服务端列出的每个会话标题当正则去点侧栏，
@@ -15,6 +16,7 @@ let project = '';
 const stamp = Date.now();
 
 test.beforeEach(async ({ request }) => {
+  await ensureExistingStoryWorkspace(request);
   project = (await (await request.get('/api/config')).json()).story.projectId;
 });
 
@@ -130,6 +132,29 @@ test('slash 命令弹窗在窄视口内可达，输入区控件不横向溢出',
   expect(narrowMenuBox!.x + narrowMenuBox!.width).toBeLessThanOrEqual(390);
 });
 
+test('群聊和智能体列表延迟到达时，已显示的主执笔对话不会从点击位置移开', async ({ page, request }) => {
+  const title = `定位对话-${stamp}`;
+  expect((await request.post(`/api/agent/sessions?project_id=${project}`, { data: { title } })).ok()).toBe(true);
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/simulations', async route => {
+    const response = await route.fetch();
+    await wait;
+    await route.fulfill({ response });
+  });
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto('/');
+  const row = page.getByTestId('sidebar-task-select').filter({ hasText: title });
+  await expect(row).toBeVisible();
+  const first = (await row.boundingBox())!;
+  release();
+  await expect(page.getByText('正在读取群聊…')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '新建作者群聊' })).toBeVisible();
+  expect(Math.abs((await row.boundingBox())!.y - first.y)).toBeLessThanOrEqual(1);
+  await page.mouse.click(first.x + first.width / 2, first.y + first.height / 2);
+  await expect(page.getByRole('tab', { name: new RegExp(title), selected: true })).toBeVisible();
+});
+
 test('长文件名收在树里，不遮挡工具栏的主要动作', async ({ page, request }) => {
   const name = `${LONG_FILE}-${stamp}`;
   const seeded = await request.post(`/api/notes/${encodeURIComponent(`${name}.md`)}?project_id=${project}`, {
@@ -154,6 +179,8 @@ test('长文件名收在树里，不遮挡工具栏的主要动作', async ({ pa
   // 收起/展开侧栏与保存这些动作仍然点得到：工具栏不被一行长名字挤下线。
   const toolbar = page.getByRole('region', { name: '文稿工作区' });
   await expect(toolbar.getByRole('button', { name: '刷新', exact: true })).toBeVisible();
+  await row.click();
+  await expect(tree).toBeHidden();
   await expect(toolbar.getByRole('button', { name: '保存', exact: true })).toBeVisible();
   const saveBox = await toolbar.getByRole('button', { name: '保存', exact: true }).boundingBox();
   expect(saveBox?.x ?? 9999).toBeGreaterThanOrEqual(0);

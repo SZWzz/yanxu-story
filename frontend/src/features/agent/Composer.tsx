@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bookmark, EditPencil, Link, PasteClipboard } from 'iconoir-react';
 import { PromptBar } from '../../components/ui/PromptBar';
 import { usePlotAttachment, usePlotNavigation, type PlotRef } from '../plotNavigation';
 import { flushPlotForPrompt } from '../plot/flush';
@@ -9,8 +10,8 @@ import { QuotedPassagesBar } from './QuotedPassagesBar';
 import { ComposerFooter } from './ComposerFooter';
 import { CreativeTeamPicker, useTeamInvitation } from './CreativeTeamPicker';
 import { hasCreativeTeamIntent } from '../../state/creativeTeam';
-import { Button } from '../../components/ui/Button';
-import { InlineNotice } from '../../components/ui/InlineNotice';
+import { ComposerHint, HintAction, HintDismiss } from './composer/ComposerHint';
+import { BookSelectionHint } from './composer/BookSelectionHint';
 import { AuthorizationModeControl } from './AuthorizationModeControl';
 import { modelSummaryOf } from './modelSummary';
 import { useModelCatalogPrefetch } from './useModelCatalogPrefetch';
@@ -22,10 +23,10 @@ import { passageContext, useQuotedPassagesStore } from '../../state/quotedPassag
 import { useTreeStore } from '../../state/tree';
 import { messageWritePolicy, useAgentStore, type AgentContextSelection, type SubmitOutcome } from '../../state/agent';
 import { sourceWorkflow, workflowSourceFor } from '../../state/authorWorkflowSources';
-import { useChatDefaultsStore } from '../../state/chatDefaults';
+import { useDefaultAuthorization } from '../../state/chatDefaults';
 import { useSettingsStore } from '../../state/settings';
 import type { AuthorizationMode } from '../../services/agent';
-import { cn } from '../../lib/utils';
+import { ComposerImportStatus } from './composer/ComposerImportStatus';
 import { CreationGuidance } from '../creation-guidance/CreationGuidance';
 import { IdeaReturn } from '../creation-guidance/IdeaStarter';
 import { CREATION_START_PROMPT } from '../creation-guidance/service';
@@ -50,7 +51,7 @@ import { useComposerTarget } from './chapterTask';
 import { projectContextUsage } from '../../domain/contextUsage';
 import { DOCUMENT_IMPORT_MAX_ITEMS, DOCUMENT_IMPORT_MAX_ITEM_BYTES } from '../../services/documents';
 import {
-  CONTEXT_KIND_LABELS, IMPORT_STATUS_LABELS, LazyModelPickerDialog,
+  CONTEXT_KIND_LABELS, LazyModelPickerDialog,
   MAX_SELECTED_SKILLS,
   NOOP_OPEN_DOCUMENT, NOOP_SESSION_CREATED, WORKFLOWS,
   newContextCompressionId, nextImportBatchId, type ComposerImportFeedback, type ComposerProps,
@@ -60,6 +61,7 @@ import {
 export function Composer({
   projectId,
   sessionId,
+  sessionHints,
   onOpenSettings,
   onOpenDocument,
   onOpenBlueprint,
@@ -144,6 +146,7 @@ export function Composer({
     setShowDraftHint(!focusPlotDraft(projectId, sessionId, ref.graph_id, ref.revision));
   }, [projectId, sessionId]);
   const stopping = (runningTurnId !== null && cancelingTurnId === runningTurnId) || cancelingSubmission;
+  const lastTurn = contextProjection?.turns[contextProjection.order[contextProjection.order.length - 1]];
   useEffect(() => {
     if (cancelingTurnId && runningTurnId !== cancelingTurnId) setCancelingTurnId(null);
   }, [cancelingTurnId, runningTurnId]);
@@ -205,7 +208,7 @@ export function Composer({
   }, [pendingQuoteWorkflow, clearAuthorSource, setWorkflow, consumePendingQuoteWorkflow]);
   const [chapterOpen, setChapterOpen] = useState(false);
   useEffect(() => { if (workflow === 'continue_chapter') setChapterOpen(false); }, [workflow]);
-  const { targetSelection, setTargetSelection, writePolicy, setWritePolicy,
+  const { targetSelection, setTargetSelection, bookSelection, voiceTarget, voiceName, writePolicy, setWritePolicy,
     selectedReferences, setSelectedReferences, origin } = useComposerTarget(projectId, sessionId);
   const plot = usePlotAttachment(projectId, sessionId, !!authorSource);
   const linkedChapterId = typeof authorSource?.chapter_id === 'string' ? authorSource.chapter_id : plot?.chapterId;
@@ -225,7 +228,7 @@ export function Composer({
     draft, changeDraft, setDraft, setUnboundDraft, unboundSessionId,
     creatingUnboundSession, creatingUnboundSessionRef, setCreatingUnboundSession,
     creativeTeam, setCreativeTeam, invitedChapter, resetCreativeTeam,
-    prefillToken, requestGuideDraft, safePrefill, replacingMaterial, acceptSafePrefill, dismissSafePrefill,
+    prefillToken, requestGuideDraft, requestGuideReview, safePrefill, replacingMaterial, acceptSafePrefill, dismissSafePrefill,
     taskTitle, taskBlocked,
   } = useComposerDraft(projectId, sessionId, setTargetSelection, setWritePolicy);
 
@@ -234,7 +237,10 @@ export function Composer({
   const [selectedSkills, setSelectedSkills] = useState<AgentSkillDescriptor[]>([]);
   const [selectedReasoningEffort, setSelectedReasoningEffort] = useState<string | null>(null);
   const [compressionDialogOpen, setCompressionDialogOpen] = useState(false);
-  const [homeAuthMode, setHomeAuthMode] = useState<AuthorizationMode>(() => useChatDefaultsStore.getState().defaultAuthorizationMode);
+  const { mode: defaultMode } = useDefaultAuthorization(projectId);
+  const [homeOverride, setHomeAuthMode] = useState<AuthorizationMode>();
+  useEffect(() => setHomeAuthMode(undefined), [projectId, sessionId, defaultMode]);
+  const homeAuthMode = homeOverride ?? defaultMode;
   const activePolicy = messageWritePolicy(pendingSubmission?.context?.write_policy) ?? writePolicy;
   const compressionRequest = useCompressionDialogRequest();
   useEffect(() => {
@@ -386,7 +392,8 @@ export function Composer({
   const viewerEntityId = selectedViewer?.kind === 'character' && selectedViewer.sourceId.startsWith('entity:')
     ? selectedViewer.sourceId.slice('entity:'.length)
     : undefined;
-  const policyChapterId = effectiveTarget?.kind === 'chapter'
+  const scopedProposal = !!(bookSelection || voiceTarget);
+  const policyChapterId = scopedProposal ? null : effectiveTarget?.kind === 'chapter'
     ? effectiveTarget.id
     : effectiveTarget?.kind === 'document'
       ? null
@@ -426,6 +433,8 @@ export function Composer({
     context_version: 2,
     work_scope: workScope,
     knowledge_mode: knowledgeMode,
+    ...(bookSelection ? { book_selection: bookSelection, write_policy: writePolicy } : {}),
+    ...(voiceTarget ? { voice_target: voiceTarget, write_policy: writePolicy } : {}),
     ...(policyChapterId ? { chapter_id: policyChapterId } : {}),
     ...(authorSource ? { author_workflow_source: authorSource } : {}),
     ...(effectiveTarget
@@ -452,6 +461,9 @@ export function Composer({
   }), [
     workScope,
     knowledgeMode,
+    bookSelection,
+    voiceTarget,
+    writePolicy,
     policyChapterId,
     authorSource,
     effectiveTarget,
@@ -917,8 +929,11 @@ export function Composer({
     }
   }
 
-  const blocked =
-    status === 'unauthorized'
+  const scopeConflict = scopedProposal && !pendingSubmission && (effectiveTarget || boundChapterId || workflow ||
+    authorSource || plot || knowledgeMode !== 'author' || skillArchiveAttachment || creativeTeam.independent_branches);
+  const blocked = scopeConflict
+    ? '请回到全书任务的作者视角，或取消本次选择后继续讨论。'
+    : status === 'unauthorized'
       ? '需要登录后才能提交。'
       : status === 'loading'
         ? '任务列表读取中…'
@@ -949,7 +964,7 @@ export function Composer({
     ? '独立推演需要回到原章的作者视角。' : invitation.warning;
 
   async function send(submittedText?: string) {
-    if (invitationWarning) return;
+    if (invitationWarning || scopeConflict) return;
     if (onBeforeSubmit?.() === false) return;
     if (uploadingSkillArchive || (sessionId === null && creatingUnboundSessionRef.current)) return;
     setShowDraftHint(false);
@@ -957,6 +972,12 @@ export function Composer({
     const submittedDraft = (submittedText ?? draft).trim();
     const submittedPassages = quotedPassages.length > 0 ? quotedPassages.map((item) => ({ ...item })) : [];
     const submissionStartedAt = Date.now();
+    const generation = useAgentStore.getState().generation;
+    const currentWorkspace = () => {
+      const state = useAgentStore.getState();
+      return state.generation === generation && (!state.projectId || state.projectId === projectId)
+        && composerScope.current.projectId === projectId;
+    };
     let targetSessionId = sessionId;
     let createdConversationActivated = false;
     let optimisticMessageId: string | null = null;
@@ -992,7 +1013,7 @@ export function Composer({
     const settleOptimisticMessage = (outcome: SubmitOutcome, ref?: PlotRef) => {
       if (outcome === 'plot-draft-ready') return revealDraft(ref);
       if (outcome === 'preparing' && composerScope.current.sessionId === targetSessionId) {
-        setWritePolicy(undefined);
+        if (!scopedProposal) setWritePolicy(undefined);
         resetCreativeTeam();
       }
       if (!targetSessionId || !optimisticMessageId || outcome === 'preparing') return;
@@ -1015,7 +1036,7 @@ export function Composer({
       if (current && current !== authorSource) return;
       if (plot && usePlotNavigation.getState().attachment === plot) usePlotNavigation.getState().attach(null);
       if (composerScope.current.sessionId === targetSessionId) {
-        setWritePolicy(undefined);
+        if (!scopedProposal) setWritePolicy(undefined);
         resetCreativeTeam();
       }
       setWorkflow('');
@@ -1050,8 +1071,9 @@ export function Composer({
       if (pending) {
         activateCreatedConversation();
         const outcome = await submit(projectId, targetSessionId);
+        if (!currentWorkspace()) return;
         if (outcome === 'plot-draft-ready') revealDraft(pending.context.plot_ref);
-        if (outcome === 'preparing' && composerScope.current.sessionId === targetSessionId) setWritePolicy(undefined);
+        if (outcome === 'preparing' && !pending.context.book_selection && !pending.context.voice_target && composerScope.current.sessionId === targetSessionId) setWritePolicy(undefined);
         if (outcome === 'accepted') clearOneTurnState();
         return;
       }
@@ -1061,7 +1083,7 @@ export function Composer({
       ) } : undefined;
       if (plot && (usePlotNavigation.getState().attachment !== plot ||
           composerScope.current.sessionId !== targetSessionId || composerScope.current.projectId !== projectId)) return;
-      const requiresContextPreparation = Boolean(authorSource || workflow || knowledgeMode === 'character');
+      const requiresContextPreparation = Boolean(scopedProposal || authorSource || workflow || knowledgeMode === 'character');
       const mentionedReferences = selectedReferences.map((item) => ({
         sourceId: item.sourceId,
         kind: item.kind,
@@ -1073,6 +1095,8 @@ export function Composer({
         ...(canInvite && hasCreativeTeamIntent(submittedDraft, creativeTeam, mentionedReferences) ? { creativeTeam } : {}),
         scene: contextScene,
         writePolicy,
+        bookSelection,
+        voiceTarget,
         knowledgeMode,
         workScope,
         ...(policyChapterId ? { chapterId: policyChapterId } : {}),
@@ -1117,6 +1141,7 @@ export function Composer({
           skillArchiveAttachment ? [skillArchiveAttachment] : undefined,
           { submittedContent: submittedDraft, submittedAt, draftSnapshot: submittedDraft },
         );
+        if (!currentWorkspace()) return;
         settleOptimisticMessage(outcome, plotRef);
         if (outcome === 'accepted') clearOneTurnState();
         return;
@@ -1132,6 +1157,7 @@ export function Composer({
           ...(plotRef ? { plot_ref: plotRef } : {}),
         },
       );
+      if (!currentWorkspace()) return;
       if (request !== referenceRequest.current) {
         settleOptimisticMessage('failed');
         return;
@@ -1158,12 +1184,16 @@ export function Composer({
         submittedAt,
         draftSnapshot: submittedDraft,
       });
+      if (!currentWorkspace()) return;
       settleOptimisticMessage(outcome, plotRef);
       if (outcome === 'accepted') clearOneTurnState();
       if (outcome === 'context-stale') {
-        useAgentStore.setState({ detail: '参考资料刚有变化，请直接再点一次发送。' });
+        useAgentStore.setState({ detail: voiceTarget ? '人物资料或本次选择已变化，请重新核对角色。' : bookSelection
+          ? '全书设定或本次选择已变化，请核对后重新选择。'
+          : '参考资料刚有变化，请直接再点一次发送。' });
       }
     } catch (error) {
+      if (!currentWorkspace()) return;
       const message = error instanceof Error ? error.message : '未知错误';
       const pending = targetSessionId ? useAgentStore.getState().pending[targetSessionId] : null;
       useAgentStore.setState({
@@ -1243,39 +1273,22 @@ export function Composer({
   }
 
   return (
-    <div className="flex shrink-0 flex-col gap-2">
-      {chapterMismatch ? (
-        <div
-          role="status"
-          data-testid="chapter-mismatch-notice"
-          className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2 text-ui text-ink-2"
-        >
-          <span>这条任务对应的章节和当前蓝图不同。</span>
-          {sessionForBrowsedChapter ? (
-            <Button
-              size="xs"
-              variant="quiet"
-              onClick={() => onSelectTask?.(sessionForBrowsedChapter.id)}
-            >
-              切到本章任务
-            </Button>
-          ) : null}
-          <Button
-            size="xs"
-            variant="quiet"
-            onClick={() => {
-              if (!browsedChapterId) return;
-              void createAndOpen(projectId, '未命名任务', browsedChapterId).then((created) => {
-                if (created) onSessionCreated?.(created);
-              });
-            }}
-          >
-            新建本章对话
-          </Button>
-        </div>
-      ) : null}
-      {origin && sessionId && draft.includes(origin.text.trim()) &&
-        <IdeaReturn origin={origin} projectId={projectId} sessionId={sessionId} />}
+    <div className="flex min-w-0 shrink-0 flex-col gap-2">
+      <input
+        ref={documentImportInput}
+        type="file"
+        accept=".md,text/markdown,.zip,application/zip,application/x-zip-compressed"
+        multiple
+        aria-label="选择文档或技能包"
+        data-testid="composer-document-import"
+        className="hidden"
+        onChange={(event) => {
+          const input = event.currentTarget;
+          const files = [...(input.files ?? [])];
+          input.value = '';
+          handleSelectedFiles(files);
+        }}
+      />
       {chapterOpen ? (
         <ChapterTaskPanel
           projectId={projectId}
@@ -1292,176 +1305,140 @@ export function Composer({
           onClose={() => setChapterOpen(false)}
         />
       ) : null}
-      {authorSource ? (
-        <div role="status" aria-label="本次来源" className="flex items-center gap-2 text-meta text-ink-2">
-          <span className="min-w-0 truncate">
+      <div
+        role="group"
+        aria-label="对话提示"
+        className="max-h-[min(36dvh,18rem)] min-w-0 divide-y divide-line/70 overflow-y-auto overscroll-contain rounded-card bg-inset/75 empty:hidden"
+      >
+        {chapterMismatch && (
+          <ComposerHint role="status" tone="warning" data-testid="chapter-mismatch-notice" wrapActions actions={<>
+            {sessionForBrowsedChapter && (
+              <HintAction className="text-accent-ink" onClick={() => onSelectTask?.(sessionForBrowsedChapter.id)}>
+                切到本章任务
+              </HintAction>
+            )}
+            <HintAction onClick={() => {
+              if (!browsedChapterId) return;
+              void createAndOpen(projectId, '未命名任务', browsedChapterId).then((created) => {
+                if (created) onSessionCreated?.(created);
+              });
+            }}>新建本章对话</HintAction>
+          </>}>
+            这条任务对应的章节和当前蓝图不同。
+          </ComposerHint>
+        )}
+        {origin && sessionId && draft.includes(origin.text.trim()) &&
+          <IdeaReturn origin={origin} projectId={projectId} sessionId={sessionId} />}
+        {scopedProposal && (
+          <BookSelectionHint
+            selection={bookSelection}
+            voiceTarget={voiceTarget}
+            voiceName={voiceName}
+            discussionOnly={activePolicy === 'no_write'}
+            disabled={!!pendingSubmission || !!optimisticMessage}
+            onCancel={() => setTargetSelection(null)}
+          />
+        )}
+        {authorSource ? (
+          <ComposerHint role="status" aria-label="本次来源" icon={Link} actions={
+            <HintAction onClick={clearAuthorSource}>移除来源</HintAction>
+          }>
             {authorSource.kind === 'candidate_review' ? '修稿候选' : authorSource.kind === 'blueprint_draft' ? '采用蓝图' : '提纲'}
             {' '}{String(authorSource.candidate_id ?? authorSource.blueprint_revision_id ?? authorSource.run_id ?? '')}
-          </span>
-          <button type="button" className="shrink-0 text-accent" onClick={clearAuthorSource}>移除来源</button>
-        </div>
-      ) : !plot && targetSelection ? (
-        <div role="status" aria-label="成果目标" className="flex min-w-0 items-center gap-1 rounded-control bg-accent-tint px-2 py-1 text-ui text-ink">
-          <span className="min-w-0 flex-1 truncate" title={targetSelection.label + ' · 持续生效，直至清除'}>目标：{targetSelection.label}</span>
-          <span className="sr-only">持续生效，直至清除</span>
-          {targetSelection.kind === 'chapter' ? (
-            <button
-              type="button"
-              aria-label={chapterOpen ? '收起本章任务详情' : '打开本章任务详情'}
-              aria-expanded={chapterOpen}
-              aria-controls={chapterOpen ? 'chapter-task-panel' : undefined}
-              className="shrink-0 rounded-control px-2 py-1 text-accent-ink hover:bg-hover"
-              onClick={() => setChapterOpen((open) => !open)}
-            >
-              {chapterOpen ? '收起详情' : '本章详情'}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="shrink-0 rounded-control px-2 py-1 text-accent-ink hover:bg-hover"
-            onClick={() => setTargetSelection(null)}
-          >
-            清除目标
-          </button>
-        </div>
-      ) : null}
-      {/* 工作流、目标与 Agent 设置由 slash 菜单按需选择；常驻行保留文档导入、知识范围、授权、模型、字数和发送。 */}
-      {workflow !== '' && activeWorkflow ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex max-w-full items-center gap-2 rounded-control border border-line-soft bg-inset/70 py-1 pr-1.5 pl-2.5 text-meta">
-            <span className="shrink-0 font-medium text-accent-ink">{activeWorkflow.label}</span>
-            <span data-testid="workflow-hint" className="min-w-0 truncate text-ink-3" title={workflowHint}>
-              {workflowHint}
-            </span>
-            <button
-              type="button"
-              aria-label="退出当前写作模式"
-              title="切换回普通回答"
-              onClick={() => {
-                clearAuthorSource();
-                setWorkflow('');
-                setWorkflowNotice('');
-              }}
-              className="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-            >
-              ×
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {taskBlocked && <p role="alert" className="text-ui text-ink-2">任务目标或引用已变更，原输入已保留。请重新发起。</p>}
-      {safePrefill ? <section aria-label="保留已有创作要求" className="flex flex-wrap items-center gap-2 rounded-control border border-line bg-inset px-3 py-2 text-ui text-ink-2">
-        <p className="min-w-0 flex-1">{taskTitle ? `输入框已有内容。要放入「${taskTitle}」的新请求吗？` : replacingMaterial ? '输入框里已有一段蓝图素材。要改用这次请求吗？' : '输入框已有内容。如何放入新的创作请求？'}</p>
-        <div className="flex flex-wrap items-center gap-2">
-          {!replacingMaterial && <Button size="xs" variant="secondary" className="pointer-coarse:min-h-11" onClick={() => acceptSafePrefill(true)}>追加到末尾</Button>}
-          <Button size="xs" variant="quiet" className="pointer-coarse:min-h-11" onClick={() => acceptSafePrefill(false)}>替换输入内容</Button>
-          <Button size="xs" variant="quiet" className="pointer-coarse:min-h-11" onClick={dismissSafePrefill}>保留原内容</Button>
-        </div>
-      </section> : null}
-      {workflowNotice ? (
-        <InlineNotice tone="warning" role="alert" compact onDismiss={() => setWorkflowNotice(null)} dismissLabel="关闭模式提示">
-          {workflowNotice}
-        </InlineNotice>
-      ) : null}
-      {showDraftHint ? (
-        <InlineNotice tone="info" role="status" compact onDismiss={() => setShowDraftHint(false)}>
-          草稿已生成。请从这次对话打开右栏的「正文对照」，核对内容后再确认写入。
-        </InlineNotice>
-      ) : null}
-
-      <input
-        ref={documentImportInput}
-        type="file"
-        accept=".md,text/markdown,.zip,application/zip,application/x-zip-compressed"
-        multiple
-        aria-label="选择文档或技能包"
-        data-testid="composer-document-import"
-        className="hidden"
-        onChange={(event) => {
-          const input = event.currentTarget;
-          const files = [...(input.files ?? [])];
-          input.value = '';
-          handleSelectedFiles(files);
-        }}
-      />
-      {importingDocuments ? (
-        <p role="status" className="flex items-center gap-2 rounded-control border border-line-soft bg-inset/70 px-3 py-2 text-ui text-ink-2">
-          <span aria-hidden className="size-2 shrink-0 rounded-full bg-accent animate-pulse" />
-          正在导入文档到资料库…
-        </p>
-      ) : null}
-      {uploadingSkillArchive ? (
-        <p role="status" className="flex items-center gap-2 rounded-control border border-line-soft bg-inset/70 px-3 py-2 text-ui text-ink-2">
-          <span aria-hidden className="size-2 shrink-0 rounded-full bg-accent animate-pulse" />
-          正在上传并解析技能包…
-        </p>
-      ) : null}
-      {importError ? (
-        <InlineNotice tone="error" role="alert" compact onDismiss={() => setImportError(null)} dismissLabel="关闭导入错误">
-          {importError}
-        </InlineNotice>
-      ) : null}
-      {importResults.length ? (
-        <div className="rounded-card border border-line bg-surface p-2.5 text-ui shadow-hairline">
-          <div className="mb-1 flex items-center justify-between gap-2 px-1">
-            <span className="text-meta font-medium text-ink-2">导入反馈（{importResults.length} 项）</span>
-            <button
-              type="button"
-              aria-label="关闭导入结果"
-              onClick={() => setImportResults([])}
-              className="inline-flex size-6 items-center justify-center rounded-full text-ink-3 hover:bg-hover hover:text-ink pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-            >
-              ×
-            </button>
-          </div>
-          <ul aria-label="文档导入结果" className="max-h-28 space-y-1 overflow-auto">
-            {importResults.map((item, index) => (
-              <li key={`${index}:${item.path}`} className="flex items-center justify-between gap-2 rounded-control px-1.5 py-1 hover:bg-hover">
-                <span className="min-w-0 truncate text-ink" title={item.path}>{item.path}</span>
-                <span className={cn(
-                  'shrink-0 rounded-chip px-2 py-0.5 text-meta font-medium',
-                  item.status === 'imported' ? 'bg-green-tint text-green'
-                    : item.status === 'skipped' ? 'bg-inset text-ink-3'
-                      : item.status === 'conflict' ? 'bg-orange-tint text-orange' : 'bg-red-tint text-red',
-                )}>
-                  {item.status === 'unknown' ? '结果未确认' : IMPORT_STATUS_LABELS[item.status]}
-                  {item.error_code ? `（${item.error_code}）` : ''}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      {invitationWarning ? (
-        <div role="alert" className="flex flex-wrap items-center gap-2 text-meta text-ink-2">
-          {invitationWarning}
-          <Button variant="quiet" size="sm" onClick={() => resetCreativeTeam()}>取消邀请</Button>
-        </div>
-      ) : null}
-      {!authorSource && !plot && workflow === '' && knowledgeMode === 'author' ? <CreationGuidance
-        key={projectId + ':' + (sessionId ?? '')}
-        projectId={projectId} sessionId={sessionId}
-        refreshKey={contextProjection?.order.map(id => contextProjection.turns[id]?.outcome ?? '').join('|') ?? ''}
-        currentChapterId={targetSelection?.kind === 'chapter' ? targetSelection.id : currentTargetChapterId}
-        onRequestDraft={requestGuideDraft}
-        onOpenBlueprint={onOpenGuideBlueprint}
-        onOpenMaterials={onOpenGuideMaterials}
-      /> : null}
-      <QuotedPassagesBar
-        passages={quotedPassages}
-        disabled={submitting || retryPending}
-        onRemove={removeQuotedPassage}
-        onClear={clearQuotedPassages}
-      />
+          </ComposerHint>
+        ) : !plot && targetSelection ? (
+          <ComposerHint role="status" aria-label="成果目标" icon={Bookmark} tone="active" actions={<>
+            {targetSelection.kind === 'chapter' && (
+              <HintAction
+                aria-label={chapterOpen ? '收起本章任务详情' : '打开本章任务详情'}
+                aria-expanded={chapterOpen}
+                aria-controls={chapterOpen ? 'chapter-task-panel' : undefined}
+                className="text-accent-ink"
+                onClick={() => setChapterOpen((open) => !open)}
+              >
+                {chapterOpen ? '收起详情' : '本章详情'}
+              </HintAction>
+            )}
+            <HintDismiss label="清除目标" onClick={() => setTargetSelection(null)} />
+          </>}>
+            <span className="block truncate font-medium text-ink" title={targetSelection.label + ' · 持续生效，直至清除'}>目标：{targetSelection.label}</span>
+            <span className="sr-only">持续生效，直至清除</span>
+          </ComposerHint>
+        ) : null}
+        {workflow !== '' && activeWorkflow && (
+          <ComposerHint icon={EditPencil} tone="active" actions={
+            <HintDismiss label="退出当前写作模式" title="切换回普通回答" onClick={() => {
+              clearAuthorSource();
+              setWorkflow('');
+              setWorkflowNotice('');
+            }} />
+          }>
+            <span className="mr-2 font-medium text-ink">{activeWorkflow.label}</span>
+            <span data-testid="workflow-hint" className="text-ink-3">{workflowHint}</span>
+          </ComposerHint>
+        )}
+        {taskBlocked && (
+          <ComposerHint role="alert" tone="warning">任务目标或引用已变更，原输入已保留。请重新发起。</ComposerHint>
+        )}
+        {safePrefill && (
+          <ComposerHint role="region" aria-label="保留已有创作要求" icon={PasteClipboard} wrapActions actions={<>
+            {!replacingMaterial && <HintAction className="text-accent-ink" onClick={() => acceptSafePrefill(true)}>追加到末尾</HintAction>}
+            <HintAction onClick={() => acceptSafePrefill(false)}>替换输入内容</HintAction>
+            <HintAction onClick={dismissSafePrefill}>保留原内容</HintAction>
+          </>}>
+            {taskTitle ? `输入框已有内容。要放入「${taskTitle}」的新请求吗？` : replacingMaterial ? '输入框里已有一段蓝图素材。要改用这次请求吗？' : '输入框已有内容。如何放入新的创作请求？'}
+          </ComposerHint>
+        )}
+        {workflowNotice && (
+          <ComposerHint tone="warning" role="alert" actions={
+            <HintDismiss label="关闭模式提示" onClick={() => setWorkflowNotice(null)} />
+          }>{workflowNotice}</ComposerHint>
+        )}
+        {showDraftHint && (
+          <ComposerHint role="status" actions={<HintDismiss onClick={() => setShowDraftHint(false)} />}>
+            草稿已生成。请从这次对话打开右栏的「正文对照」，核对内容后再确认写入。
+          </ComposerHint>
+        )}
+        <ComposerImportStatus
+          importingDocuments={importingDocuments}
+          uploadingSkillArchive={uploadingSkillArchive}
+          importError={importError}
+          importResults={importResults}
+          onDismissError={() => setImportError(null)}
+          onDismissResults={() => setImportResults([])}
+        />
+        {invitationWarning && (
+          <ComposerHint role="alert" tone="warning" actions={
+            <HintAction onClick={() => resetCreativeTeam()}>取消邀请</HintAction>
+          }>{invitationWarning}</ComposerHint>
+        )}
+        {sessionHints}
+        {!authorSource && !plot && workflow === '' && knowledgeMode === 'author' ? <CreationGuidance
+          key={projectId + ':' + (sessionId ?? '')}
+          projectId={projectId} sessionId={sessionId}
+          replyTurnId={!submitting && !optimisticMessage && lastTurn?.outcome === 'succeeded' ? lastTurn.turnId : undefined}
+          refreshKey={contextProjection?.order.map(id => contextProjection.turns[id]?.outcome ?? '').join('|') ?? ''}
+          currentChapterId={targetSelection?.kind === 'chapter' ? targetSelection.id : currentTargetChapterId}
+          onRequestDraft={requestGuideDraft}
+          onRequestReview={requestGuideReview}
+          onOpenBlueprint={onOpenGuideBlueprint}
+          onOpenMaterials={onOpenGuideMaterials}
+        /> : null}
+        <QuotedPassagesBar
+          passages={quotedPassages}
+          disabled={submitting || retryPending}
+          onRemove={removeQuotedPassage}
+          onClear={clearQuotedPassages}
+        />
+      </div>
       <PromptBar
         controls={
           <>
             <AuthorizationModeControl
               value={session?.authorization_mode ?? homeAuthMode}
-              disabled={retryPending || submitting || submissionPreparing}
+              disabled={retryPending || submitting || submissionPreparing || (scopedProposal && !!optimisticMessage)}
               writePolicy={activePolicy}
+              candidateLimit={scopedProposal}
               onWritePolicy={setWritePolicy}
               onChange={(authorizationMode) => { if (sessionId) void setMode(projectId, sessionId, authorizationMode); else setHomeAuthMode(authorizationMode); }}
             />

@@ -26,11 +26,10 @@ vi.mock('../../services/plugins', () => ({
   savePluginSettings: vi.fn(),
 }));
 
-vi.mock('../../services/marketplace', () => ({
+vi.mock('../../services/marketplace', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../services/marketplace')>(),
   fetchMarketplace: vi.fn(),
   installMarketplacePlugin: vi.fn(),
-  marketSummary: (plugin: { summary?: string; description?: string }) => plugin.summary || plugin.description || '',
-  marketVersion: (plugin: { versions?: { version: string }[] }) => plugin.versions?.[0]?.version || '',
 }));
 
 const PLUGINS = [
@@ -90,7 +89,11 @@ beforeEach(() => {
   vi.mocked(installMarketplacePlugin).mockImplementation(async (_id, version, trust) => (
     trust
       ? { kind: 'ok', installed: { id: 'market_demo', version, fingerprint: 'sha256:market' } }
-      : { kind: 'untrusted', publisher: 'Yanxu Story', fingerprint: 'sha256:market' }
+      : { kind: 'review', review: {
+        id: 'market_demo', version, name: 'Market Demo', trusted: false, runtime: 'python',
+        publisher: 'Yanxu Story', fingerprint: 'sha256:market', permissions: ['notes:read', 'network'],
+        archiveSha256: 'a'.repeat(64),
+      } }
   ));
   vi.mocked(fetchPluginSettings).mockResolvedValue({
     kind: 'ok',
@@ -118,6 +121,21 @@ describe('plugins settings panel', () => {
     expect(rows[1].textContent).toContain('已停用');
   });
 
+  it('shows the publisher, confirmed key and permissions of an installed package on demand', async () => {
+    vi.mocked(fetchPlugins).mockResolvedValueOnce({
+      kind: 'ok', plugins: [{ ...PLUGINS[0], fingerprint: INSPECTION.fingerprint, runtime: 'python' }],
+    });
+    render(<PluginsSettingsPanel />);
+    const row = await screen.findByTestId('plugin-row');
+    const summary = within(row).getByLabelText('Note Statistics 权限与来源');
+    expect(summary.closest('details')?.open).toBe(false);
+    fireEvent.click(summary);
+    expect(summary.closest('details')?.open).toBe(true);
+    expect(within(row).getByText(INSPECTION.fingerprint)).toBeTruthy();
+    expect(within(row).getByText('读取正文')).toBeTruthy();
+    expect(within(row).getByText('Python 插件')).toBeTruthy();
+  });
+
   it('switches one plugin and reflects the server-confirmed state', async () => {
     render(<PluginsSettingsPanel />);
     await screen.findByText('Note Statistics');
@@ -128,7 +146,7 @@ describe('plugins settings panel', () => {
     await waitFor(() => expect(screen.getAllByTestId('plugin-row')[0].textContent).toContain('已停用'));
   });
 
-  it('keeps the old state and explains a refused switch', async () => {
+  it('explains a refused switch and refreshes the list before reporting the state', async () => {
     vi.mocked(togglePlugin).mockResolvedValueOnce({ kind: 'failed', detail: 'http_500' });
     render(<PluginsSettingsPanel />);
     await screen.findByText('Note Statistics');
@@ -136,9 +154,10 @@ describe('plugins settings panel', () => {
     fireEvent.click(screen.getByRole('button', { name: '停用 Note Statistics' }));
 
     const notice = await screen.findByRole('status');
-    expect(notice.textContent).toContain('请刷新列表');
+    expect(notice.textContent).toContain('未能确认插件状态，请核对最新列表');
     expect(notice.textContent).not.toContain('http_500');
-    expect(screen.getAllByTestId('plugin-row')[0].textContent).toContain('已启用');
+    await waitFor(() => expect(fetchPlugins).toHaveBeenCalledTimes(2));
+    expect((await screen.findAllByTestId('plugin-row'))[0].textContent).toContain('已启用');
   });
 
   it('shows a real retry when the list could not be read', async () => {
@@ -162,6 +181,68 @@ describe('plugins settings panel', () => {
     expect(empty.textContent).toContain('.yxplugin');
   });
 
+  it('does not announce installation if the requested version is missing from the received list', async () => {
+    vi.mocked(installPlugin).mockResolvedValueOnce({ kind: 'ok', plugins: PLUGINS });
+    render(<PluginsSettingsPanel />);
+    await screen.findByText('Note Statistics');
+    const file = new File(['zip'], 'demo.yxplugin', { type: 'application/zip' });
+    fireEvent.change(screen.getByLabelText('选择插件包'), { target: { files: [file] } });
+    const review = await screen.findByTestId('plugin-install-review');
+    fireEvent.click(within(review).getByRole('button', { name: '信任并安装' }));
+    await waitFor(() => expect(installPlugin).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText('已安装 Demo Plugin。')).toBeNull();
+    expect(screen.getByText(/未能确认安装/)).toBeTruthy();
+  });
+
+  it('blocks a pending uninstall confirmation when the author starts editing the settings', async () => {
+    render(<PluginsSettingsPanel />);
+    const row = (await screen.findAllByTestId('plugin-row'))[0];
+    fireEvent.click(within(row).getByRole('button', { name: '卸载 Note Statistics' }));
+    fireEvent.click(within(row).getByRole('button', { name: 'Note Statistics 设置' }));
+    fireEvent.change(await screen.findByLabelText('问候语'), { target: { value: '未保存' } });
+    const confirm = within(row).queryByRole('button', { name: '确认卸载' }) as HTMLButtonElement | null;
+    expect(!confirm || confirm.disabled).toBe(true);
+  });
+
+  it('shows the agent and writing permissions in author-facing language', async () => {
+    vi.mocked(inspectPlugin).mockResolvedValueOnce({
+      kind: 'ok',
+      inspection: { ...INSPECTION, manifest: {
+        ...INSPECTION.manifest, permissions: ['story:read', 'story:propose', 'agent:tools', 'ui:pages'],
+      } },
+    });
+    render(<PluginsSettingsPanel />);
+    await screen.findByText('Note Statistics');
+    fireEvent.change(screen.getByLabelText('选择插件包'), {
+      target: { files: [new File(['zip'], 'demo.yxplugin')] },
+    });
+    const review = await screen.findByTestId('plugin-install-review');
+    expect(review.textContent).toContain('读取故事资料');
+    expect(review.textContent).toContain('提交待审提案');
+    expect(review.textContent).toContain('为智能体提供只读工具');
+    expect(review.textContent).toContain('添加页面和设置');
+    expect(review.textContent).not.toContain('story:');
+  });
+
+  it('locks conflicting changes during local install and rechecks a lost reply once', async () => {
+    let resolve!: (value: Awaited<ReturnType<typeof installPlugin>>) => void;
+    vi.mocked(installPlugin).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    render(<PluginsSettingsPanel />);
+    await screen.findByText('Note Statistics');
+    fireEvent.change(screen.getByLabelText('选择插件包'), {
+      target: { files: [new File(['zip'], 'demo.yxplugin')] },
+    });
+    const review = await screen.findByTestId('plugin-install-review');
+    fireEvent.click(within(review).getByRole('button', { name: '信任并安装' }));
+    for (const name of ['停用 Note Statistics', '安装插件', '刷新列表']) {
+      expect(screen.getByRole<HTMLButtonElement>('button', { name }).disabled).toBe(true);
+    }
+    resolve({ kind: 'unknown', detail: '请核对状态' });
+    await waitFor(() => expect(fetchPlugins).toHaveBeenCalledTimes(2));
+    expect(installPlugin).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('plugin-install-review')).toBeNull();
+  });
+
   it('inspects a package, shows publisher fingerprint and permissions, then trusts and installs', async () => {
     render(<PluginsSettingsPanel />);
     await screen.findByText('Note Statistics');
@@ -181,7 +262,7 @@ describe('plugins settings panel', () => {
     fireEvent.click(within(review).getByRole('button', { name: '信任并安装' }));
 
     await waitFor(() => expect(installPlugin).toHaveBeenCalledWith(
-      file, INSPECTION.fingerprint, true,
+      file, INSPECTION.fingerprint, true, INSPECTION.archiveSha256,
     ));
     expect(await screen.findByText('已安装 Demo Plugin。')).toBeTruthy();
     expect(screen.queryByTestId('plugin-install-review')).toBeNull();
@@ -254,7 +335,7 @@ describe('plugins settings panel', () => {
     expect(review.textContent).toContain('发布者已信任');
     fireEvent.click(within(review).getByRole('button', { name: '安装' }));
 
-    await waitFor(() => expect(installPlugin).toHaveBeenCalledWith(file, INSPECTION.fingerprint, false));
+    await waitFor(() => expect(installPlugin).toHaveBeenCalledWith(file, INSPECTION.fingerprint, false, INSPECTION.archiveSha256));
   });
 
   it('refuses an untrusted package until the author confirms the fingerprint', async () => {
@@ -283,6 +364,46 @@ describe('plugins settings panel', () => {
     await waitFor(() => expect(uninstallPlugin).toHaveBeenCalledWith('note_stats'));
     expect(await screen.findByText('已卸载 Note Statistics。')).toBeTruthy();
     expect(screen.getAllByTestId('plugin-row')).toHaveLength(1);
+  });
+
+  it('reports a dirty row and guards closing it or refreshing the list until the author discards', async () => {
+    const dirty = vi.fn();
+    const view = render(<PluginsSettingsPanel onDirtyChange={dirty} discardToken={0} />);
+    const settings = await screen.findByRole('button', { name: 'Note Statistics 设置' });
+    fireEvent.click(settings);
+    const field = await screen.findByLabelText('问候语');
+    fireEvent.change(field, { target: { value: '未保存' } });
+    await waitFor(() => expect(dirty).toHaveBeenLastCalledWith(true));
+    fireEvent.click(settings);
+    expect(screen.getByDisplayValue('未保存')).toBeTruthy();
+    expect((screen.getByRole('button', { name: '刷新列表' }) as HTMLButtonElement).disabled).toBe(true);
+    view.rerender(<PluginsSettingsPanel onDirtyChange={dirty} discardToken={1} />);
+    await screen.findByDisplayValue('hi');
+    expect(dirty).toHaveBeenLastCalledWith(false);
+    expect(savePluginSettings).not.toHaveBeenCalled();
+  });
+
+  it('shows a disabled plugin error when the state could not be read', async () => {
+    vi.mocked(fetchPlugins).mockResolvedValueOnce({
+      kind: 'ok', plugins: [{ ...PLUGINS[1], status: 'error', error: '无法读取插件开关，请检查文件。' }],
+    });
+    render(<PluginsSettingsPanel />);
+    const row = await screen.findByTestId('plugin-row');
+    expect(row.textContent).toContain('已停用');
+    expect(row.textContent).toContain('无法读取插件开关');
+  });
+
+  it('refreshes the actual disabled state after a partial uninstall', async () => {
+    vi.mocked(uninstallPlugin).mockResolvedValueOnce({ kind: 'failed', detail: '插件已停用，部分文件未能删除。' });
+    vi.mocked(fetchPlugins).mockResolvedValueOnce({ kind: 'ok', plugins: PLUGINS })
+      .mockResolvedValueOnce({ kind: 'ok', plugins: [{ ...PLUGINS[0], enabled: false }] });
+    render(<PluginsSettingsPanel />);
+    const row = (await screen.findAllByTestId('plugin-row'))[0];
+    fireEvent.click(within(row).getByRole('button', { name: '卸载 Note Statistics' }));
+    fireEvent.click(within(row).getByRole('button', { name: '确认卸载' }));
+    await waitFor(() => expect(fetchPlugins).toHaveBeenCalledTimes(2));
+    expect((await screen.findByTestId('plugin-row')).textContent).toContain('已停用');
+    expect(screen.getByText(/部分文件/)).toBeTruthy();
   });
 
   it('edits a plugin settings document through the schema-driven form', async () => {
@@ -323,6 +444,49 @@ describe('plugins settings panel', () => {
   });
 
 
+  it('uses the first active market version and leaves content packs available without Python', async () => {
+    vi.mocked(fetchPlugins).mockResolvedValueOnce({ kind: 'ok', plugins: [], sandboxAvailable: false });
+    vi.mocked(fetchMarketplace).mockResolvedValueOnce({
+      kind: 'ok',
+      catalog: {
+        revision: 'r2', generated_at: '',
+        plugins: [
+          { id: 'content', name: '写作指南', versions: [
+            { version: '2.0', revoked: true, runtime: 'python' },
+            { version: '1.0', runtime: 'declarative' },
+          ] },
+          { id: 'old', name: '旧版目录', versions: [{ version: '1.3' }] },
+          { id: 'python', name: '需要运行', runtime: 'python', versions: [{ version: '2.1' }] },
+          { id: 'gone', name: '已撤回', versions: [{ version: '2.2', revoked: true }] },
+        ],
+      },
+    });
+    render(<PluginsSettingsPanel />);
+    await screen.findByTestId('plugin-sandbox-unavailable-banner');
+    fireEvent.click(screen.getByRole('button', { name: '发现插件' }));
+    await screen.findByText('写作指南');
+    const row = (label: string) => within(screen.getByText(label).closest('li')!);
+    expect(row('需要运行').getByText(/Python/)).toBeTruthy();
+    expect(row('需要运行').getByRole<HTMLButtonElement>('button').disabled).toBe(true);
+    expect(row('已撤回').queryByRole('button')).toBeNull();
+    expect(row('旧版目录').getByRole<HTMLButtonElement>('button').disabled).toBe(false);
+    const install = row('写作指南').getByRole<HTMLButtonElement>('button');
+    expect(install.disabled).toBe(false);
+    fireEvent.click(install);
+    await waitFor(() => expect(installMarketplacePlugin).toHaveBeenCalledWith('content', '1.0', false));
+  });
+
+  it('reads the installed list again after an interrupted market response', async () => {
+    vi.mocked(installMarketplacePlugin).mockResolvedValueOnce({ kind: 'unknown', detail: '请核对安装状态' });
+    render(<PluginsSettingsPanel />);
+    await screen.findByText('Note Statistics');
+    fireEvent.click(screen.getByRole('button', { name: '发现插件' }));
+    fireEvent.click(await screen.findByRole('button', { name: '安装' }));
+    await waitFor(() => expect(fetchPlugins).toHaveBeenCalledTimes(2));
+    expect(installMarketplacePlugin).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/已安装 Market Demo/)).toBeNull();
+  });
+
   it('browses the signed market and installs after confirming the publisher', async () => {
     render(<PluginsSettingsPanel />);
     await screen.findByText('Note Statistics');
@@ -336,13 +500,57 @@ describe('plugins settings panel', () => {
       'market_demo', '1.2.0', false,
     ));
     expect(await screen.findByText('首次安装 Market Demo 需要信任发布者')).toBeTruthy();
+    const review = within(screen.getByRole('region', { name: '安装市场插件确认' }));
+    expect(review.getByText('读取正文')).toBeTruthy();
+    expect(review.getByText('联网')).toBeTruthy();
+    expect(review.queryByText('记录运行日志')).toBeNull();
+    const market = screen.getByTestId('plugin-market');
+    expect(market.textContent?.match(/Market Demo/g)).toHaveLength(1);
+    expect(market.textContent?.match(/Yanxu Story/g)).toHaveLength(1);
+    expect(document.activeElement).toBe(screen.getByRole('region', { name: '安装市场插件确认' }));
 
     fireEvent.click(screen.getByRole('button', { name: '信任并安装' }));
     await waitFor(() => expect(installMarketplacePlugin).toHaveBeenLastCalledWith(
-      'market_demo', '1.2.0', true,
+      'market_demo', '1.2.0', true, 'sha256:market', 'a'.repeat(64),
     ));
     await waitFor(() => expect(installMarketplacePlugin).toHaveBeenCalledTimes(2));
     expect(await screen.findByText(/已安装 Market Demo/)).toBeTruthy();
+    expect(market.textContent?.match(/1\.2\.0/g)).toHaveLength(1);
+    expect(market.textContent?.match(/已安装/g)).toHaveLength(1);
+  });
+
+  it('returns to the selected install button when the author cancels by keyboard', async () => {
+    render(<PluginsSettingsPanel />);
+    await screen.findByText('Note Statistics');
+    fireEvent.click(screen.getByRole('button', { name: '发现插件' }));
+    fireEvent.click(await screen.findByRole('button', { name: '安装' }));
+    const review = await screen.findByRole('region', { name: '安装市场插件确认' });
+    fireEvent.keyDown(review, { key: 'Escape' });
+    expect(screen.queryByRole('region', { name: '安装市场插件确认' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '安装' }));
+    expect(installMarketplacePlugin).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows signed permissions even if the publisher was trusted before', async () => {
+    vi.mocked(installMarketplacePlugin).mockResolvedValueOnce({ kind: 'review', review: {
+      id: 'market_demo', name: 'Market Demo', version: '1.2.0', trusted: true, runtime: 'python',
+      publisher: 'Yanxu Story', fingerprint: 'sha256:market', permissions: ['provider:read'],
+      archiveSha256: 'd'.repeat(64),
+    } }).mockResolvedValueOnce({
+      kind: 'ok', installed: { id: 'market_demo', version: '1.2.0', fingerprint: 'sha256:market' },
+    });
+    render(<PluginsSettingsPanel />);
+    await screen.findByText('Note Statistics');
+    fireEvent.click(screen.getByRole('button', { name: '发现插件' }));
+    fireEvent.click(await screen.findByRole('button', { name: '安装' }));
+    const review = within(await screen.findByRole('region', { name: '安装市场插件确认' }));
+    expect(review.getByText('读取模型服务密钥')).toBeTruthy();
+    expect(installMarketplacePlugin).toHaveBeenCalledTimes(1);
+    fireEvent.click(review.getByRole('button', { name: '确认安装' }));
+    await waitFor(() => expect(installMarketplacePlugin).toHaveBeenLastCalledWith(
+      'market_demo', '1.2.0', false, 'sha256:market', 'd'.repeat(64),
+    ));
+    expect(await screen.findByText('已安装 Market Demo。')).toBeTruthy();
   });
 
   it('explains that an unconfigured local market is replaced by manual .yxplugin install', async () => {
@@ -367,7 +575,7 @@ describe('plugins settings panel', () => {
         { ...PLUGINS[1], id: 'decl_plugin', name: 'Decl Plugin', enabled: false, runtime: 'declarative' },
       ],
       sandboxAvailable: false,
-      sandboxUnavailableReason: 'Windows 的 AppContainer 隔离尚未实现；Python 插件暂不可用',
+      sandboxUnavailableReason: 'Windows 的 AppContainer 当前无法建立。',
     });
     render(<PluginsSettingsPanel />);
     const banner = await screen.findByTestId('plugin-sandbox-unavailable-banner');

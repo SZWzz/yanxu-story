@@ -123,6 +123,8 @@ _HOST_CONTEXT_FIELDS = frozenset({
     *_CHECKPOINT_FIELDS,
     "principal", "tool_exposure_manifest", "agent_request_options", "skill_archive_attachments",
     "agent_memory_snapshot", "prepared_context_snapshot", "recovery_source_snapshot",
+    "agent_preference_memory_prompt", "agent_memory_prompt", "agent_author_profile",
+    "agent_project_notes", "agent_memory_status",
     "recovery_artifact_spec", "recovery_continuation", "authorization_mode",
     "policy_fingerprint", "resolved_knowledge_mode", "creative_team_result",
 })
@@ -427,7 +429,7 @@ _CONTEXT_PREPARATION_INPUT_FIELDS = (
     "policy_fingerprint", "story_position_id", "reader_position_id", "viewer_entity_id",
     "viewer_entity_source", "source_ids", "excluded_source_ids", "tag_filters", "selection",
     "editor_selection", "quoted_passages", "mentioned_references", "target_selection", "workflow", "context_char_budget",
-    "context_token_budget", "max_chars", "max_tokens", "plot_ref", "author_workflow_source",
+    "context_token_budget", "max_chars", "max_tokens", "plot_ref", "author_workflow_source", "book_selection", "voice_target",
 )
 
 
@@ -1573,7 +1575,19 @@ class AgentService(
             if isinstance(memory_snapshot, Mapping)
             else 0
         )
+        extra = {}
+        if "voice_target" in context:
+            from .story_creation_guidance import validate_voice_target
+            extra["voice_revision"] = validate_voice_target(story_store, context)
+        if selection := context.get("book_selection"):
+            from .agent_blueprint_intent import book_settings_snapshot
+            from .story_canonical import canonical_hash
+            try:
+                extra["book_selection_hash"] = canonical_hash(book_settings_snapshot(story_store, selection))
+            except ValueError as exc:
+                raise AgentContextPreviewConflict("context_preview_stale", str(exc)) from exc
         return {
+            **extra,
             "project_id": str(project_id),
             "session_id": str(session_id),
             "source_generation": AgentService._knowledge_generation_for(
@@ -1597,6 +1611,10 @@ class AgentService(
         current = AgentService._context_dependencies_for(
             project_id, session_id, story_store, notes_root, context, bundle
         )
+        if "intent" in expected:
+            current["intent"] = plot_flow.intent_binding(
+                str(context.get("query") or ""), context, store=story_store, notes_root=notes_root, session_id=session_id,
+            )
         if current != dict(expected):
             raise AgentContextPreviewConflict(
                 "context_preview_stale",
@@ -1665,6 +1683,8 @@ class AgentService(
         # may supply host-generated bindings on replay.
         merged = AgentService._author_context_fields(session.get("context"))
         merged.pop("write_policy", None)
+        merged.pop("book_selection", None)
+        merged.pop("voice_target", None)
         merged.pop("creative_team", None)
         requested = dict(request_context or {})
         merged.update(requested)
@@ -1693,6 +1713,9 @@ class AgentService(
         except AgentTaskPolicyError as exc:
             raise AgentContextPreviewConflict(exc.code, str(exc)) from exc
         merged.update(policy.as_context())
+        if "voice_target" in merged:
+            from .story_creation_guidance import validate_voice_target
+            validate_voice_target(story_store, merged)
         return merged, policy
 
     def preview_context(
@@ -1719,14 +1742,13 @@ class AgentService(
             target_chapter_id = str(
                 preview_context.get("chapter_id") or session.get("chapter_id") or ""
             ).strip()
-            if not target_chapter_id and preview_context.get("query"):
-                # Freeze the same first chapter that submit_message will admit.
-                # Resolving a preview never opens the chapter queue.
-                from .agent_plot_range import resolve_range
-
-                first = resolve_range(self, project_id, session_id, None, str(preview_context["query"]), preview_context)
-                if first:
-                    target_chapter_id = preview_context["chapter_id"] = first
+        if preview_context.get("query"):
+            # Validate every chapter even when the first one was preselected.
+            from .agent_plot_range import resolve_range
+            first = resolve_range(self, project_id, session_id, target_chapter_id,
+                                  str(preview_context["query"]), preview_context)
+            if first:
+                target_chapter_id = preview_context["chapter_id"] = first
         normalized, policy = self._context_with_task_policy(
             store.story_store,
             session,
@@ -1752,6 +1774,10 @@ class AgentService(
         max_output_tokens = int(provider_snapshot.get("max_output_tokens") or 0) or None
         dependencies = self._context_dependencies_for(
             project_id, session_id, store.story_store, notes_root, normalized, bundle
+        )
+        dependencies["intent"] = plot_flow.intent_binding(
+            str(normalized.get("query") or ""), normalized,
+            store=store.story_store, notes_root=notes_root, session_id=session_id,
         )
         input_fingerprint = _context_preparation_input_fingerprint(
             project_id,
@@ -2853,6 +2879,10 @@ class AgentService(
             }
             if existing_options != request_options:
                 raise AgentConflict("request_id was already used with different request options")
+            if existing_context.get("voice_target") != request_context.get("voice_target"):
+                raise AgentConflict("request_id was already used with a different character")
+            if existing_context.get("book_selection") != request_context.get("book_selection"):
+                raise AgentConflict("request_id was already used with a different book selection")
             if existing_context.get("target_selection") != normalized_target_selection:
                 raise AgentConflict("request_id was already used with a different artifact target")
             if existing.get("status") == "queued" and existing.get("current_attempt_id"):
@@ -3006,11 +3036,6 @@ class AgentService(
             ),
         )
         turn_context["query"] = prompt
-        from .story_creation_guidance import prepare_creation_snapshot
-        turn_context["_creation_guidance"] = prepare_creation_snapshot(
-            store.story_store, Path(self.notes_root_provider(project_id)), session_id,
-            prompt=prompt, request_id=request_id, context=turn_context,
-        )
         context_window = int(provider_snapshot.get("context_window") or 0) or None
         max_output_tokens = int(provider_snapshot.get("max_output_tokens") or 0) or None
         requested_preparation_id = str(turn_context.get("context_preparation_id") or "").strip()
@@ -3135,6 +3160,13 @@ class AgentService(
             plot_flow.bind_plot_request(
                 self, project_id, session_id, bound_chapter_id, plot_prompt, turn_context, _plot_dispatch,
             )
+            if requested_preparation_id and not _plot_dispatch and not recovery_candidate_id:
+                intent = turn_context["prepared_context_snapshot"]["dependencies"].get("intent")
+                if intent and (intent.get("graph") or turn_context.get("_plot_phase") == "edit"):
+                    graph = intent.get("graph") or {}
+                    if (turn_context.get("_plot_phase") != "edit" or graph.get("graph_id") != turn_context.get("_plot_graph_id")
+                            or graph.get("revision") != turn_context.get("_plot_revision")):
+                        raise AgentContextPreviewConflict("context_preview_stale", "剧情图已变化，请重新预览。")
         # Keep only the user's references in the durable turn. Resolve the body under
         # the final preview scope now, then resolve it again when the queued run starts.
         self._resolve_selected_skill_material(
@@ -3143,6 +3175,14 @@ class AgentService(
             context=turn_context,
             selections=selected_skills,
         )
+        from .story_creation_guidance import bind_creation_intent
+        bind_creation_intent(
+            store.story_store, session_id, prompt, turn_context,
+            internal=bool(_plot_dispatch or recovery_candidate_id or turn_context.get("goal_id")),
+        )
+        from .agent_blueprint_intent import bind_blueprint_request, bind_book_settings
+        bind_blueprint_request(prompt, turn_context)
+        bind_book_settings(store.story_store, prompt, turn_context)
         try:
             turn = store.create_turn(
                 session_id,
@@ -3220,6 +3260,15 @@ class AgentService(
     @staticmethod
     def _validate_context(context: Mapping[str, Any] | None) -> dict[str, Any]:
         value = AgentService._author_context_fields(context)
+        if "voice_target" in value:
+            target = value["voice_target"]
+            if (not isinstance(target, str) or not 0 < len(target) <= 200 or not target.isprintable()
+                    or target != target.strip() or "book_selection" in value
+                    or value.get("write_policy") not in ("candidate_only", "no_write")):
+                raise ValueError("请在人物资料中选择一个角色，仅拟定待审的声音卡。")
+        if "book_selection" in value:
+            from .agent_blueprint_intent import validate_book_selection
+            value["book_selection"] = validate_book_selection(value["book_selection"])
         if "creative_team" in value:
             from .agent_creative_team import validate_preference
 

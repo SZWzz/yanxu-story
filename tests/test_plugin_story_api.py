@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
+
+from plugin_worker import local_test_worker
 
 from backend.bootstrap.runtime import AppRuntime
 from backend.plugin_story_api import PluginStoryApi
@@ -116,7 +119,15 @@ def test_plugins_can_only_propose_story_changes_never_commit(tmp_path):
     assert "作者采用" in staged["message"]
 
 
-def test_a_plugin_tool_can_call_the_story_host_api(tmp_path, monkeypatch):
+@pytest.fixture
+def story_plugin_worker(monkeypatch):
+    # The Windows production launcher rejects Python plugins. Only exercise the
+    # host bridge with the inline fixture here, and retain real confinement elsewhere.
+    if sys.platform == "win32":
+        monkeypatch.setattr("backend.plugin_sandbox.runtime.build_launch", local_test_worker)
+
+
+def test_a_plugin_tool_can_call_the_story_host_api(tmp_path, monkeypatch, story_plugin_worker):
     import asyncio
     from types import SimpleNamespace
 
@@ -176,7 +187,7 @@ def test_a_plugin_tool_can_call_the_story_host_api(tmp_path, monkeypatch):
     manager.stop_all()
 
 
-def test_a_plugin_tool_receives_the_provider_key_over_the_sandbox_bridge(tmp_path, monkeypatch):
+def test_a_plugin_tool_receives_the_provider_key_over_the_sandbox_bridge(tmp_path, monkeypatch, story_plugin_worker):
     import asyncio
     from types import SimpleNamespace
 

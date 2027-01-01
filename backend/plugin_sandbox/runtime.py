@@ -10,11 +10,17 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .confinement import SandboxUnavailable, build_launch
+from .confinement import SandboxUnavailable, WindowsLaunch, build_launch
+
+if TYPE_CHECKING:
+    from .windows_appcontainer import NotesSnapshot
+    from .windows_native import Process
 
 WORKER_PATH = Path(__file__).with_name("worker.py")
 DEFAULT_HOOK_TIMEOUT = 5.0
@@ -39,7 +45,7 @@ def _apply_posix_limits() -> None:
         pass
 
 
-def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
+def _terminate_process_tree(process: subprocess.Popen[str] | Process) -> None:
     if os.name != "nt":
         # Worker runs with start_new_session=True, so its pgid equals process.pid
         # even after the leader exits and a grandchild is still alive.
@@ -79,7 +85,12 @@ class PluginProcess:
     hook_timeout: float = DEFAULT_HOOK_TIMEOUT
     route_timeout: float = DEFAULT_ROUTE_TIMEOUT
     tool_timeout: float = DEFAULT_TOOL_TIMEOUT
-    _process: subprocess.Popen[str] | None = field(default=None, init=False, repr=False)
+    publisher_fingerprint: str = ""
+    plugins_root: Path | None = None
+    verify_worker_copy: Callable[[Path], None] | None = None
+    _process: subprocess.Popen[str] | Process | None = field(default=None, init=False, repr=False)
+    _snapshot: NotesSnapshot | None = field(default=None, init=False, repr=False)
+    _windows: ExitStack | None = field(default=None, init=False, repr=False)
     _responses: queue.Queue[dict[str, Any]] = field(default_factory=queue.Queue, init=False, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _log_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
@@ -95,8 +106,8 @@ class PluginProcess:
     def start(self) -> dict[str, Any]:
         if self._process is not None and self._process.poll() is None:
             raise PluginProcessError("already_running", f"plugin {self.plugin_id} is already running")
-        self.package_dir.mkdir(parents=True, exist_ok=True)
-        self.storage_dir.mkdir(parents=True, exist_ok=True)
+        if self._process is not None:
+            self._kill()
         try:
             command = build_launch(
                 python=sys.executable,
@@ -110,6 +121,45 @@ class PluginProcess:
         except SandboxUnavailable as exc:
             raise PluginProcessError("sandbox_unavailable", str(exc)) from exc
 
+        package, storage, notes = self.package_dir, self.storage_dir, self.notes_read_dir
+        if isinstance(command, WindowsLaunch):
+            try:
+                from . import windows_appcontainer
+
+                with ExitStack() as stack:
+                    self._process, package, storage, self._snapshot = windows_appcontainer.start(
+                        stack, frozen=command.frozen, worker_path=WORKER_PATH, package_dir=package,
+                        site_packages=self.site_packages, permissions=self.permissions, notes_read_dir=notes,
+                        storage_dir=storage, project_id=self.project_id, publisher=self.publisher_fingerprint,
+                        plugins_root=self.plugins_root, verify_worker_copy=self.verify_worker_copy,
+                    )
+                    notes = self._snapshot.target if self._snapshot else None
+                    self._windows = stack.pop_all()
+            except (OSError, ImportError, ValueError, AttributeError, KeyError) as exc:
+                raise PluginProcessError(
+                    "sandbox_unavailable", f"Windows AppContainer 无法启动插件。{exc}",
+                ) from exc
+        else:
+            self._process = self._start_subprocess(command)
+        try:
+            threading.Thread(target=self._read_stdout, name=f"plugin-{self.plugin_id}-out", daemon=True).start()
+            threading.Thread(target=self._read_stderr, name=f"plugin-{self.plugin_id}-err", daemon=True).start()
+            return self._request("initialize", {
+                "package_dir": str(package),
+                "storage_dir": str(storage),
+                "permissions": list(self.permissions),
+                "entry": self.entry,
+                "notes_dir": str(notes) if notes else "",
+                "project_id": self.project_id or "",
+                "config": self.config,
+            }, timeout=DEFAULT_INIT_TIMEOUT)
+        except BaseException:
+            self._kill()
+            raise
+
+    def _start_subprocess(self, command: list[str]) -> subprocess.Popen[str]:
+        self.package_dir.mkdir(parents=True, exist_ok=True)
+        self.storage_dir.mkdir(parents=True, exist_ok=True)
         env = {
             "PATH": os.environ.get("PATH", ""),
             "PYTHONIOENCODING": "utf-8",
@@ -118,10 +168,14 @@ class PluginProcess:
             "TMPDIR": str(self.storage_dir / "tmp"),
         }
         if os.name == "nt":
+            # An explicit Windows process environment needs SystemRoot for
+            # Winsock initialization (asyncio imports _overlapped on startup).
+            if os.environ.get("SystemRoot"):
+                env["SystemRoot"] = os.environ["SystemRoot"]
             env["USERPROFILE"] = str(self.storage_dir)
             env["APPDATA"] = str(self.storage_dir)
         (self.storage_dir / "tmp").mkdir(parents=True, exist_ok=True)
-        self._process = subprocess.Popen(
+        return subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -136,17 +190,6 @@ class PluginProcess:
             preexec_fn=_apply_posix_limits if os.name != "nt" else None,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
-        threading.Thread(target=self._read_stdout, name=f"plugin-{self.plugin_id}-out", daemon=True).start()
-        threading.Thread(target=self._read_stderr, name=f"plugin-{self.plugin_id}-err", daemon=True).start()
-        return self._request("initialize", {
-            "package_dir": str(self.package_dir),
-            "storage_dir": str(self.storage_dir),
-            "permissions": list(self.permissions),
-            "entry": self.entry,
-            "notes_dir": str(self.notes_read_dir) if self.notes_read_dir else "",
-            "project_id": self.project_id or "",
-            "config": self.config,
-        }, timeout=DEFAULT_INIT_TIMEOUT)
 
     @property
     def running(self) -> bool:
@@ -202,13 +245,7 @@ class PluginProcess:
         except subprocess.TimeoutExpired:
             _terminate_process_tree(process)
         finally:
-            _terminate_process_tree(process)
-            self._process = None
-            for stream in (process.stdin, process.stdout, process.stderr):
-                try:
-                    stream and stream.close()
-                except OSError:
-                    pass
+            self._kill()
 
     def stderr_tail(self) -> list[str]:
         with self._log_lock:
@@ -219,6 +256,12 @@ class PluginProcess:
         if process is None or process.poll() is not None or process.stdin is None:
             raise PluginProcessError("not_running", f"plugin {self.plugin_id} is not running")
         with self._lock:
+            if self._snapshot is not None and method in {"hook", "route", "tool"}:
+                try:
+                    self._snapshot.refresh()
+                except OSError as exc:
+                    self._kill()
+                    raise PluginProcessError("notes_unavailable", "无法更新插件的只读作品副本。") from exc
             request_id = self._next_id
             self._next_id += 1
             try:
@@ -239,11 +282,12 @@ class PluginProcess:
                         "timeout", f"plugin {self.plugin_id} did not answer {method} in {timeout:.0f}s"
                     )
                 try:
-                    response = self._responses.get(timeout=remaining)
+                    # Check for early worker exit even when no reply was queued.
+                    response = self._responses.get(timeout=min(remaining, 0.25))
                 except queue.Empty:
                     if process.poll() is not None:
                         raise PluginProcessError(
-                            "crashed", f"plugin {self.plugin_id} exited during {method}"
+                            "crashed", f"plugin {self.plugin_id} exited during {method} ({process.returncode})"
                         )
                     continue
                 if response.get("id") != request_id:
@@ -258,10 +302,19 @@ class PluginProcess:
                 return response.get("result")
 
     def _kill(self) -> None:
-        process = self._process
-        if process is not None and process.poll() is None:
+        process, self._process = self._process, None
+        self._snapshot = None
+        windows, self._windows = self._windows, None
+        if windows is not None:
+            windows.close()
+            return
+        if process is not None:
             _terminate_process_tree(process)
-        self._process = None
+            for stream in (process.stdin, process.stdout, process.stderr):
+                try:
+                    stream and stream.close()
+                except OSError:
+                    pass
 
     def _read_stdout(self) -> None:
         process = self._process

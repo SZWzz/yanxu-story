@@ -1261,6 +1261,7 @@ def list_configured_providers(story_store: Any) -> dict[str, Any]:
                 "timeout_seconds": float(profile.get("timeout_seconds") or 120.0),
                 "reasoning_effort": str(profile.get("reasoning_effort") or "none"),
                 "context_window": profile.get("context_window"),
+                "context_window_source": str(profile.get("context_window_source") or ""),
                 "max_output_tokens": profile.get("max_output_tokens"),
                 "endpoint_kind": str(profile.get("endpoint_kind") or OPENAI_CHAT_COMPLETIONS),
             }

@@ -15,7 +15,7 @@ from ..agent_core.types import AssistantMessage, ToolCall, ToolDeclaration
 # table assigns wire names only. No entry makes a tool available to a request.
 _FAMILIES = {
     "yx_context": "get_current_context preview_story_context search_story_context open_story_knowledge "
-                  "get_agent_runtime",
+                  "get_agent_runtime suggest_creation_step",
     "yx_goal": "create_goal update_goal",
     "yx_skills_read": "list_skills view_skill inspect_attached_skill_archive skill_store_search skill_store_inspect",
     "yx_skills_manage": "manage_skill install_attached_skill_archive",
@@ -51,10 +51,25 @@ _FAMILIES = {
 }
 _FAMILY = {op: family for family, members in _FAMILIES.items() for op in members.split()}
 _STANDALONE = frozenset({
+    "creative_workflow",
     "get_goal", "run_bash", "propose_agent_memory", "forget_agent_memory", "apply_story_proposals",
     "reject_story_proposals", "create_story_delivery", "ask_story_direction", "ask_user_question",
     "request_tool_capabilities", "tool_search", "delegate_readonly_analysis", "delegate_staged_task",
 })
+
+
+def _family(name: str, workflow: bool) -> str | None:
+    # Keep the workflow's native name without increasing the full wire
+    # catalog. Only the goal reader joins context, never a goal mutation.
+    # Legacy turns retain their original declarations and history encoding.
+    if workflow and name == "get_goal":
+        return "yx_context"
+    return _FAMILY.get(name)
+
+
+def matches_compact_operation(family: str, op: str, *, workflow: bool) -> bool:
+    """Recognize a historical wire pair for diagnostics, never for dispatch."""
+    return _family(op, workflow) == family
 
 
 @dataclass(frozen=True)
@@ -64,7 +79,7 @@ class ToolProjection:
     passthrough: frozenset[str] | None = None
 
     def encode(self, name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-        family = _FAMILY.get(name)
+        family = _family(name, self.passthrough is not None and "creative_workflow" in self.passthrough)
         # Tool-use history survives removal from the next batch. Re-render the
         # same operation even when it is no longer available for new calls.
         if family and self.passthrough is not None and not {name, family} & self.passthrough:
@@ -165,8 +180,13 @@ def _plot_branches(tools: list[ToolDeclaration], properties: dict) -> list[dict]
     return branches
 
 
-def _declaration(name: str, tools: list[ToolDeclaration]) -> ToolDeclaration:
+def _declaration(name: str, tools: list[ToolDeclaration], *, workflow: bool) -> ToolDeclaration:
     choices = [t.name for t in tools]
+    # Keep older context declarations byte-identical on resume. The extended
+    # family lists mandatory fields only; all optional bounds stay in schema.
+    required_only = "suggest_creation_step" in choices or (
+        workflow and name in {"yx_story_read", "yx_materials_read", "yx_plot_read"}
+    )
     fields: dict[str, list[dict[str, Any]]] = {}
     common_required = set(tools[0].parameters.get("required", ()))
     signatures = []
@@ -179,7 +199,8 @@ def _declaration(name: str, tools: list[ToolDeclaration]) -> ToolDeclaration:
             candidate = _field(schema)
             if candidate not in choices_for_field:
                 choices_for_field.append(candidate)
-            keys.append(key if key in required else key + "?")
+            if key in required or not required_only:
+                keys.append(key if key in required else key + "?")
         signatures.append(f"{t.name}({','.join(keys)})")
         if t.name == "stage_plot_graph":
             signatures.append(t.description)
@@ -204,7 +225,7 @@ def _declaration(name: str, tools: list[ToolDeclaration]) -> ToolDeclaration:
             ]
     return ToolDeclaration(
         name=name,
-        description="op(fields), ? optional. " + " ".join(signatures),
+        description=("op(required fields). " if required_only else "op(fields), ? optional. ") + " ".join(signatures),
         parameters=parameters,
     )
 
@@ -215,9 +236,10 @@ def project_tools(declarations: Sequence[ToolDeclaration]) -> ToolProjection:
     names = {item.name for item in original}
     if "request_tool_capabilities" not in names:
         return ToolProjection(original, {})
+    workflow = "creative_workflow" in names
     groups: dict[str, list[ToolDeclaration]] = {}
     for item in original:
-        family = _FAMILY.get(item.name)
+        family = _family(item.name, workflow)
         if (family and family not in names and "properties" in item.parameters
                 and "op" not in item.parameters["properties"] and "$defs" not in item.parameters):
             groups.setdefault(family, []).append(item)
@@ -234,6 +256,6 @@ def project_tools(declarations: Sequence[ToolDeclaration]) -> ToolProjection:
                 tool = replace(tool, parameters=_field(tool.parameters))
             projected.append(tool)
         else:
-            projected.append(_declaration(name, group))
+            projected.append(_declaration(name, group, workflow=workflow))
             members[name] = tuple(item.name for item in group)
     return ToolProjection(tuple(projected), members, frozenset(passthrough))

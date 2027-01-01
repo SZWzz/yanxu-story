@@ -93,6 +93,19 @@ it('资料清单按真实资料别名核对，作者只交选中项，未定和�
   expect(useAgentStore.getState().pending).toEqual({});
 });
 
+it('蓝图设定被误标为已有时，核对前标明待核实，核对后指出改列未定的数量', async () => {
+  answer('【已有】阿宁｜别名已建档\n- 【已有】灯塔｜仅见于蓝图\n- 【已有】渡船｜仅见于蓝图\n【未定】船票｜待讨论');
+  expect(screen.getByText(/「已有」尚未核对/)).toBeTruthy();
+  expect(fetchMaterialLibrary).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '核对资料清单' }));
+  expect(await screen.findByText(/2 项.*「已有」.*改列为「未定」/)).toBeTruthy();
+  expect(screen.queryByText(/「已有」尚未核对/)).toBeNull();
+  expect(screen.getByRole('checkbox', { name: /已有.*阿宁/ })).toBeTruthy();
+  expect(screen.getByRole('checkbox', { name: /未定.*灯塔/ })).toBeTruthy();
+  expect(screen.getAllByRole('checkbox', { checked: false })).toHaveLength(4);
+  expect(actions.openBookTask).not.toHaveBeenCalled();
+});
+
 it('已核对的资料被改名后，须重新勾选，不能把同名项直接当成新建', async () => {
   answer();
   fireEvent.click(screen.getByRole('button', { name: '核对资料清单' }));

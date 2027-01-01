@@ -1,14 +1,15 @@
 import { authorErrorDetail } from '../../lib/authorLabels';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { GitCommit, Label } from 'iconoir-react';
+import { GitCommit } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
 import { WorkspaceEmptyState } from '../../components/ui/WorkspaceEmptyState';
-import { localDateTime } from '../../lib/time';
+import { localDateTime, localDayKey, localTime } from '../../lib/time';
 import { fetchChapters, fetchEntities, fetchEntity } from '../../services/story';
 import { useStoryStore } from '../../state/story';
 import { useBlueprintStore } from '../blueprint/state';
 import { ConfirmRestoreDialog } from './ConfirmRestoreDialog';
+import { VersionTagEditor } from './VersionTagEditor';
 import {
   createCommit,
   createCommitTag,
@@ -33,8 +34,7 @@ import {
   SPLIT_LAYOUT,
   SPLIT_LIST,
   changedFields,
-  dayOf,
-  timeOf,
+  commitAuthor,
 } from './versionShared';
 
 export function CanonTab({ projectId }: { projectId: string }) {
@@ -47,6 +47,9 @@ export function CanonTab({ projectId }: { projectId: string }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [diff, setDiff] = useState<CommitDiff | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState('');
+  const [diffRefresh, setDiffRefresh] = useState(0);
+  const [unconfirmed, setUnconfirmed] = useState<'保存' | '恢复' | '标记' | '标记已更新' | null>(null);
   const [compareTarget, setCompareTarget] = useState<string | null>(null);
   const [restoring, setRestoring] = useState<string | null>(null);
   const [confirmCommit, setConfirmCommit] = useState<CommitRow | null>(null);
@@ -54,8 +57,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
   const [checkpointMessage, setCheckpointMessage] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [creatingCheckpoint, setCreatingCheckpoint] = useState(false);
-  const [tagging, setTagging] = useState('');
-  const [tagOpen, setTagOpen] = useState(false);
+  const [writingTag, setWritingTag] = useState(false);
   /** 快照行里全是 `ent_*` / `chapter_*`：用名字说话，别让作者对着 id 猜。 */
   const [labels, setLabels] = useState<DiffLabelContext>({
     entityNames: new Map(),
@@ -63,7 +65,6 @@ export function CanonTab({ projectId }: { projectId: string }) {
   });
   const generation = useRef(0);
   const diffGeneration = useRef(0);
-  const checkpointInputRef = useRef<HTMLInputElement>(null);
   const requestedEntitiesRef = useRef<Set<string>>(new Set());
 
   const load = useCallback(async () => {
@@ -71,19 +72,20 @@ export function CanonTab({ projectId }: { projectId: string }) {
     setLoading(true);
     setDetail('');
     const result = await fetchCommitPage(projectId, { limit: 50 });
-    if (mine !== generation.current) return;
+    if (mine !== generation.current) return false;
     setLoading(false);
     if (result.kind !== 'ok') {
       setDetail(result.kind === 'failed' ? authorErrorDetail(result.detail) : '读取失败');
-      return;
+      return false;
     }
     setCommits(result.page.commits);
     setTags(result.page.tags);
     setCursor(result.page.nextCursor);
     setHasMore(result.page.hasMore);
-    if (result.page.commits.length > 0) {
-      setSelected(result.page.commits[0].id);
-    }
+    setSelected(result.page.commits[0]?.id ?? null);
+    setCompareTarget(null);
+    setDiffRefresh(value => value + 1);
+    return true;
   }, [projectId]);
 
   useEffect(() => {
@@ -131,15 +133,15 @@ export function CanonTab({ projectId }: { projectId: string }) {
     async (commitId: string, target: string | null) => {
       const mine = ++diffGeneration.current;
       setDiffLoading(true);
+      setDiffError('');
       setDiff(null);
       const result = await fetchCommitDiff(projectId, commitId, target ?? undefined);
       if (mine !== diffGeneration.current) return;
       setDiffLoading(false);
       if (result.kind !== 'ok') {
-        setDetail(result.kind === 'failed' ? authorErrorDetail(result.detail) : '差异读取失败');
+        setDiffError(result.kind === 'failed' ? authorErrorDetail(result.detail) : '差异读取失败');
         return;
       }
-      setDetail('');
       setDiff(result.diff);
     },
     [projectId],
@@ -151,19 +153,30 @@ export function CanonTab({ projectId }: { projectId: string }) {
     return () => {
       diffGeneration.current += 1;
     };
-  }, [selected, compareTarget, openDiff]);
+  }, [selected, compareTarget, openDiff, diffRefresh]);
+
+  const canRestore = !!diff && diff.baseCommitId === selected && !diff.targetCommitId && !compareTarget
+    && !loading && !detail && !diffLoading && !unconfirmed && !creatingCheckpoint && !restoring && !writingTag;
 
   const restore = useCallback(
     async (commitId: string) => {
+      if (!canRestore || commitId !== selected) return;
       setRestoring(commitId);
       const result = await restoreCommit(projectId, commitId);
       setRestoring(null);
       setConfirmCommit(null);
+      if (result.kind === 'unknown') {
+        setNotice(null);
+        setUnconfirmed('恢复');
+        return;
+      }
       if (result.kind !== 'ok') {
         setNotice(result.kind === 'failed' ? authorErrorDetail(result.detail) : '恢复没有完成');
         return;
       }
-      setNotice(`已恢复设定，并新增修改记录「${humanCommitMessage(result.commit.message)}」`);
+      const skipped = result.skippedChapters?.length || 0;
+      setNotice(`已恢复设定，并新增修改记录「${humanCommitMessage(result.commit.message)}」。`
+        + (skipped ? `已跳过 ${skipped} 个已删除章节。` : ''));
       await load();
       const storyState = useStoryStore.getState();
       if (storyState.projectId === projectId) {
@@ -176,52 +189,57 @@ export function CanonTab({ projectId }: { projectId: string }) {
       }
       window.dispatchEvent(new CustomEvent('storyide:story-changed', { detail: { projectId } }));
     },
-    [projectId, load],
+    [projectId, load, canRestore, selected],
   );
 
-  const addTag = useCallback(
-    async (commitId: string, name: string) => {
-      const clean = name.trim();
-      if (!clean) return;
-      const result = await createCommitTag(projectId, commitId, clean);
-      if (result.kind !== 'ok') {
-        setNotice(result.kind === 'failed' ? authorErrorDetail(result.detail) : '标记没有保存');
-        return;
-      }
-      setTagging('');
-      setTagOpen(false);
-      await load();
-    },
-    [projectId, load],
-  );
+  const tagDisabled = writingTag || !!unconfirmed || creatingCheckpoint || !!restoring || loading || !!detail;
 
-  const removeTag = useCallback(
-    async (name: string) => {
-      const result = await deleteCommitTag(projectId, name);
-      if (result.kind !== 'ok') {
-        setNotice(result.kind === 'failed' ? authorErrorDetail(result.detail) : '标记没有删除');
-        return;
-      }
-      await load();
-    },
-    [projectId, load],
-  );
+  async function writeTag(commitId: string, name: string, previousId: string, remove = false) {
+    if (tagDisabled) return false;
+    setWritingTag(true);
+    setNotice(null);
+    const result = remove
+      ? await deleteCommitTag(projectId, name, commitId)
+      : await createCommitTag(projectId, commitId, name, previousId);
+    setWritingTag(false);
+    if (result.kind === 'unknown') {
+      setUnconfirmed('标记');
+      return false;
+    }
+    if (result.kind === 'refused' && result.code === 'commit_tag_changed') {
+      setUnconfirmed('标记已更新');
+      return false;
+    }
+    if (result.kind !== 'ok') {
+      setNotice(result.kind === 'refused' ? result.message : '无法更新标记，请重新读取版本记录。');
+      return false;
+    }
+    setTags(current => {
+      const other = current.filter(tag => tag.name !== name);
+      return remove ? other : [...other, result.tag];
+    });
+    return true;
+  }
 
   const saveCheckpoint = useCallback(async () => {
     const submitted = checkpointMessage.trim();
-    if (!submitted || creatingCheckpoint) return;
+    if (!submitted || creatingCheckpoint || restoring || unconfirmed || writingTag) return;
     setCreatingCheckpoint(true);
     setNotice(null);
     const result = await createCommit(projectId, submitted);
     setCreatingCheckpoint(false);
+    if (result.kind === 'unknown') {
+      setUnconfirmed('保存');
+      return;
+    }
     if (result.kind !== 'ok') {
       setNotice(result.kind === 'refused' ? result.message : result.kind === 'failed' ? authorErrorDetail(result.detail) : '存为新版本未能完成');
       return;
     }
-    setCheckpointMessage((current) => (current === submitted ? '' : current));
+    setCheckpointMessage((current) => (current.trim() === submitted ? '' : current));
     setNotice(`已保存设定版本「${result.row.message}」；正文不会被改动。`);
     await load();
-  }, [checkpointMessage, creatingCheckpoint, projectId, load]);
+  }, [checkpointMessage, creatingCheckpoint, projectId, load, restoring, unconfirmed, writingTag]);
 
   const tagsByCommit = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -298,35 +316,82 @@ export function CanonTab({ projectId }: { projectId: string }) {
   const selectedCommit = commits.find((row) => row.id === selected) ?? null;
   const changed = diff?.collections.filter((item) => item.added + item.removed + item.changed > 0) ?? [];
 
+  function selectVersion(id: string) {
+    setSelected(id);
+    setCompareTarget(null);
+  }
+
+  const recheck = unconfirmed && (
+    <div role="alert" className="flex flex-wrap items-center gap-2 rounded-control bg-orange-tint p-2 text-ui text-ink">
+      <span>{unconfirmed === '标记已更新' ? '标记已在别处更改，请核对最新记录。' : unconfirmed + '结果未确认，请先查看最新记录。'}</span>
+      <Button size="sm" variant="secondary" disabled={loading} onClick={async () => {
+        if (await load()) {
+          setUnconfirmed(null);
+          setNotice('已重新读取版本记录，请核对后再决定是否重试。');
+        }
+      }}>核对版本记录</Button>
+    </div>
+  );
+
+  const checkpoint = (
+    <div className="flex w-full min-w-0 flex-wrap items-center gap-2">
+      <input
+        type="text"
+        aria-label="本版说明"
+        placeholder="输入本版说明…"
+        value={checkpointMessage}
+        onChange={(event) => setCheckpointMessage(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+          event.preventDefault();
+          void saveCheckpoint();
+        }}
+        className="h-11 min-w-0 flex-1 sm:h-8 rounded-control border border-line bg-field px-2.5 text-ui text-ink placeholder:text-ink-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      />
+      <Button
+        size="sm"
+        variant={commits.length ? 'secondary' : 'accent'}
+        className="h-11 shrink-0 sm:h-8"
+        disabled={!checkpointMessage.trim() || creatingCheckpoint || !!unconfirmed || !!restoring || writingTag}
+        onClick={() => void saveCheckpoint()}
+      >
+        {creatingCheckpoint ? '保存中…' : '存为新版本'}
+      </Button>
+    </div>
+  );
+
+  if (!commits.length) {
+    return (
+      <div data-testid="version-canon" className="flex h-full min-h-0 flex-col overflow-auto bg-surface">
+        {loading ? (
+          <p role="status" className="p-5 text-ui text-ink-2">正在读取设定版本…</p>
+        ) : detail ? (
+          <div className="m-auto flex flex-col items-center gap-3 p-5">
+            <p role="alert" className="text-ui text-orange">无法读取设定版本：{detail}</p>
+            {recheck || <Button size="sm" variant="secondary" onClick={() => void load()}>重新读取</Button>}
+          </div>
+        ) : (
+          <WorkspaceEmptyState
+            className="min-h-fit"
+            label="设定版本说明"
+            title="还没有保存过设定版本"
+            description="写下这次改动，保存后就能对比或恢复设定。正文版本单独保存。"
+            icon={<GitCommit className="size-8" />}
+          >
+            {checkpoint}
+            {recheck}
+            {notice && <p role="status" className="mt-2 text-ui text-ink-2">{notice}</p>}
+          </WorkspaceEmptyState>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className={SPLIT_LAYOUT} data-testid="version-canon">
       <div className={SPLIT_LIST}>
         <div className="shrink-0 space-y-2 border-b border-line-soft px-3 py-2">
-          <div className="flex items-center gap-2">
-            <input
-              ref={checkpointInputRef}
-              type="text"
-              aria-label="本版说明"
-              placeholder="输入本版说明…"
-              value={checkpointMessage}
-              onChange={(event) => setCheckpointMessage(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-                event.preventDefault();
-                void saveCheckpoint();
-              }}
-              className="h-8 min-w-0 flex-1 rounded-control border border-line bg-field px-2.5 text-ui text-ink placeholder:text-ink-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            />
-            <Button
-              size="sm"
-              variant="secondary"
-              className="h-8 shrink-0"
-              disabled={!checkpointMessage.trim() || creatingCheckpoint}
-              onClick={() => void saveCheckpoint()}
-            >
-              {creatingCheckpoint ? '保存中…' : '存为新版本'}
-            </Button>
-          </div>
+          {checkpoint}
           <input
             type="search"
             aria-label="搜索修改说明"
@@ -343,19 +408,24 @@ export function CanonTab({ projectId }: { projectId: string }) {
                   row.message.toLowerCase().includes(needle)
                   || humanCommitMessage(row.message).toLowerCase().includes(needle),
               );
-              if (hit) setSelected(hit.id);
+              if (hit) selectVersion(hit.id);
             }}
           />
         </div>
         <div role="listbox" aria-label="设定版本" className="min-h-0 flex-1 overflow-auto py-1" data-testid="version-timeline">
           {loading ? <p className="px-3 py-2 text-ui text-ink-3">读取中…</p> : null}
-          {detail ? <p className="px-3 py-2 text-ui text-orange">{detail}</p> : null}
+          {detail ? (
+            <div role="alert" className="px-3 py-2 text-ui text-orange">
+              {detail}
+              {!unconfirmed && <Button size="sm" variant="secondary" onClick={() => void load()}>重新读取</Button>}
+            </div>
+          ) : null}
           {searchQuery.trim() && filteredCommits.length === 0 ? (
             <p className="px-3 py-2 text-ui text-ink-3">没有匹配「{searchQuery.trim()}」的修改记录。</p>
           ) : null}
           {filteredCommits.map((row, index) => {
             const previous = filteredCommits[index - 1];
-            const showDay = !previous || dayOf(previous.created_at) !== dayOf(row.created_at);
+            const showDay = !previous || localDayKey(previous.created_at) !== localDayKey(row.created_at);
             const isHead = commits[0]?.id === row.id;
             const active = row.id === selected;
             // 机器后缀只留给排查；作者读的是动作句（2026-12-13 评审 P1）。
@@ -367,7 +437,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
                     <span className="relative">
                       <span className="absolute left-1/2 top-0 h-full w-px -translate-x-1/2 bg-line" />
                     </span>
-                    <span>{dayOf(row.created_at)}</span>
+                    <span>{localDayKey(row.created_at)}</span>
                   </div>
                 ) : null}
                 <button
@@ -376,7 +446,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
                   data-testid="version-commit-row"
                   aria-selected={active}
                   title={label}
-                  onClick={() => setSelected(row.id)}
+                  onClick={() => selectVersion(row.id)}
                   className={
                     active
                       ? 'grid w-full grid-cols-[28px_1fr] gap-2 bg-accent-tint px-2.5 py-1.5 text-left'
@@ -400,7 +470,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
                       <span className="truncate">{label}</span>
                       {isHead ? (
                         <span className="shrink-0 rounded-chip bg-accent-tint px-1 text-meta text-accent-ink">
-                          HEAD
+                          最新
                         </span>
                       ) : null}
                       {(tagsByCommit.get(row.id) ?? []).map((name) => (
@@ -413,7 +483,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
                       ))}
                     </span>
                     <span className="flex items-center gap-1 text-meta text-ink-3">
-                      {timeOf(row.created_at)} · {row.author}
+                      {localTime(row.created_at)} · {commitAuthor(row.author)}
                     </span>
                   </span>
                 </button>
@@ -431,6 +501,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
       </div>
 
       <div className="min-h-0 min-w-0 overflow-auto px-5 py-4" data-testid="version-diff">
+        {recheck}
         {notice ? (
           <p role="status" className="mb-3 text-ui text-ink-2">
             {notice}
@@ -438,7 +509,14 @@ export function CanonTab({ projectId }: { projectId: string }) {
         ) : null}
         {selectedCommit ? (
           <>
-            <div className="flex items-start gap-3 border-b border-line-soft pb-3">
+            <VersionTagEditor
+              key={selectedCommit.id}
+              commits={commits}
+              currentId={selectedCommit.id}
+              tags={tags}
+              disabled={tagDisabled}
+              save={(name, previousId) => writeTag(selectedCommit.id, name, previousId)}
+            >
               <div className="min-w-0">
                 <h2
                   className="break-words text-body font-semibold text-ink [overflow-wrap:anywhere]"
@@ -447,41 +525,16 @@ export function CanonTab({ projectId }: { projectId: string }) {
                   {humanCommitMessage(selectedCommit.message)}
                 </h2>
                 <p className="text-meta text-ink-3">
-                  {localDateTime(selectedCommit.created_at)} · {selectedCommit.author}
+                  {localDateTime(selectedCommit.created_at)} · {commitAuthor(selectedCommit.author)}
                 </p>
               </div>
-              <span className="flex-1" />
-              <div className="relative">
-                <Button size="xs" variant="secondary" onClick={() => setTagOpen((open) => !open)}>
-                  <Label width={12} height={12} aria-hidden="true" />
-                  标记这一版
-                </Button>
-                {tagOpen ? (
-                  <div className="absolute right-0 top-8 z-10 flex w-56 gap-1 rounded-card bg-surface p-2 shadow-card">
-                    <input
-                      aria-label="标记名称"
-                      value={tagging}
-                      onChange={(event) => setTagging(event.target.value)}
-                      placeholder="完稿 / 投稿版"
-                      className="h-7 min-w-0 flex-1 rounded-control border border-line bg-field px-2 text-ui"
-                    />
-                    <Button
-                      size="xs"
-                      variant="primary"
-                      onClick={() => void addTag(selectedCommit.id, tagging)}
-                    >
-                      保存
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            </div>
+            </VersionTagEditor>
 
             <div className="flex items-center gap-2 py-3 text-ui text-ink-2">
               对比
               <select
                 aria-label="对比对象"
-                className="h-7 rounded-control border border-line bg-field px-2 text-ui"
+                className="h-8 min-w-0 max-w-full rounded-control border border-line bg-field px-2 text-ui pointer-coarse:min-h-11"
                 value={compareTarget ?? ''}
                 onChange={(event) => setCompareTarget(event.target.value || null)}
               >
@@ -498,6 +551,19 @@ export function CanonTab({ projectId }: { projectId: string }) {
             </div>
 
             {diffLoading ? <p className="text-ui text-ink-3">正在比较两个版本…</p> : null}
+            {diff && changed.length > 0 && (
+              <p className="pb-2 text-meta text-ink-3">
+                {compareTarget ? '从所选版本到对比版本的变化' : '从所选版本到当前状态的变化'}
+              </p>
+            )}
+            {diffError && (
+              <div role="alert" className="flex flex-wrap items-center gap-2 py-2 text-ui text-orange">
+                <span>{diffError}</span>
+                <Button size="sm" variant="secondary" onClick={() => void openDiff(selectedCommit.id, compareTarget)}>
+                  重新比较
+                </Button>
+              </div>
+            )}
             {!diffLoading && diff && changed.length === 0 && !diff.projectChanged ? (
               <p className="text-ui text-ink-3">这一版与对比对象没有差异。</p>
             ) : null}
@@ -518,13 +584,13 @@ export function CanonTab({ projectId }: { projectId: string }) {
               <Button
                 size="sm"
                 variant="primary"
-                disabled={restoring !== null}
+                disabled={!canRestore}
                 onClick={() => setConfirmCommit(selectedCommit)}
               >
                 {restoring ? '正在恢复…' : '确认恢复设定'}
               </Button>
               <span className="text-meta text-ink-3">
-                恢复故事设定和章节信息。正文、修订历史和提案都不变。
+                {compareTarget ? '要恢复这一版，请先与当前状态对比。' : '恢复故事设定和章节信息。正文、修订历史和提案都不变。'}
               </span>
             </div>
             <ConfirmRestoreDialog
@@ -535,7 +601,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
                   ? `${humanCommitMessage(confirmCommit.message)}（${localDateTime(confirmCommit.created_at)}）`
                   : ''
               }
-              impact="故事资料、关系、事实、故事线和采用的蓝图将恢复到所选版本。章节标题、状态、视角和出场人物等信息也会恢复。正文不会改变。这次恢复会记入修改记录。"
+              impact="故事资料、关系、事实、故事线和采用的蓝图将恢复到所选版本。章节标题、状态、视角和出场人物等信息也会恢复。已删除的章节会跳过。正文不会改变，资料关联的 Markdown 文件保持原样。恢复前会自动保存一个版本。"
               confirmLabel="确认恢复"
               busy={restoring !== null}
               onCancel={() => setConfirmCommit(null)}
@@ -550,8 +616,10 @@ export function CanonTab({ projectId }: { projectId: string }) {
                   <button
                     key={name}
                     type="button"
-                    onClick={() => void removeTag(name)}
-                    className="rounded-chip bg-inset px-1.5 py-0.5 text-meta text-ink-2 shadow-[0_0_0_1px_var(--line)] hover:bg-hover"
+                    onClick={() => void writeTag(selectedCommit.id, name, selectedCommit.id, true)}
+                    aria-label={`删除标记 ${name}`}
+                    disabled={tagDisabled}
+                    className="max-w-full rounded-chip bg-inset px-1.5 py-0.5 text-meta text-ink-2 shadow-[0_0_0_1px_var(--line)] hover:bg-hover disabled:opacity-50 [overflow-wrap:anywhere] pointer-coarse:min-h-11"
                     title="删除这个标记"
                   >
                     {name} ×
@@ -560,19 +628,7 @@ export function CanonTab({ projectId }: { projectId: string }) {
               </div>
             ) : null}
           </>
-        ) : detail ? (
-          <p role="alert" className="text-ui text-orange">无法读取设定版本：{detail}</p>
-        ) : (
-          <div className="flex h-full min-h-[240px] flex-col">
-            <WorkspaceEmptyState
-              label="设定版本说明"
-              title="还没有保存过设定版本"
-              description="写下这次改动，保存第一个版本。之后可以在这里对比或恢复设定。"
-              icon={<GitCommit className="size-8" aria-hidden />}
-              action={{ label: '保存第一个版本', onClick: () => checkpointInputRef.current?.focus() }}
-            />
-          </div>
-        )}
+        ) : null}
       </div>
     </div>
   );
@@ -630,8 +686,7 @@ function CollectionBlock({
           const before = item.before ?? {};
           const after = item.after ?? {};
           const lines = changedFields(before, after)
-            .flatMap((field) => describeChange(collection.name, field, before[field], after[field], labels))
-            .slice(0, 8);
+            .flatMap((field) => describeChange(collection.name, field, before[field], after[field], labels));
           return (
             <div key={`mod-${item.id}`} className="rounded-control bg-inset px-2 py-1.5 text-ui">
               <p className="flex items-center gap-1">

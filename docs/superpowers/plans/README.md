@@ -1,3 +1,13 @@
+2027-01-01 [创作工作流输入隔离与第二章试写](../../implementation/rebuild-progress.md#2027-01-01-创作工作流输入隔离与第二章试写)。逐请求核对首章编排开销，分开记录固定输入回放和真实跨章用量。原会话已生成第二章待审稿，正文未应用。
+
+2027-01-01 [全书蓝图设定与智能体协作](2027-01-01-book-blueprint-settings-plan.md)（[B0–B5 实施记录](../../implementation/rebuild-progress.md#2027-01-01-全书蓝图设定与智能体协作)）。按栏目拟定前提、梗概、主题、备注和文风参考。后续[角色声音卡迁入人物资料](../../implementation/rebuild-progress.md#2027-01-01-角色声音卡迁入人物资料)，单独审阅，蓝图提供只读总览。含问答恢复与禁写边界的实测记录。
+
+2027-01-01 [从章纲到首章审查](../../implementation/rebuild-progress.md#2027-01-01-从章纲到首章审查)。创作工作流接入章节规划、剧情编排、正文起草与一致性审查，保留章纲采用、剧情确认与正文应用三个独立决定。
+
+2027-01-01 [P8–P10 创作工作流](../../implementation/rebuild-progress.md#2027-01-01-p8p10-创作工作流)。主模型可直接准备全书、蓝图或开篇资料，讨论跨轮接续，授权、版本和执行仍交由宿主管理。
+
+2026-12-31 [Agent 意图识别与工具调用改造](2026-12-31-agent-intent-tool-ownership-plan.md)（[工具盘点](2026-12-31-agent-intent-tool-inventory.md) · [P0–P7 实施记录](../../implementation/rebuild-progress.md#2026-12-31-agent-意图与执行分工)）。主模型建议创作步骤，宿主校验范围、作者决定和操作回执。书名起步可以从当前回复转到全书蓝图。
+
 2026-12-31 [蓝图改造方案｜从一句话到一章故事](2026-12-31-blueprint-creative-collaboration-plan.md)（[P0–P5 实施记录](../../implementation/creative-p0-p5-progress.md)）。合并全书入口，在原文旁审阅建议。剧情图承接分支对比，复用项目自定义智能体和受控子任务，保留作者对采用、起草和正文写入的决定权。
 
 2026-12-31 [章节剧情编排与作者确认](2026-12-30-chapter-plot-workflow-plan.md)（**独立模块，P0 至 P9 [实施记录](../../implementation/chapter-plot-host-progress.md)**）。先准备蓝图，在右侧逐步生成可编辑的剧情图。支持按授权审查、跨章承接、分批编排与失败恢复。作者可调整节点、选分支、要求局部重推，确认指定版本后才启动正文起草。

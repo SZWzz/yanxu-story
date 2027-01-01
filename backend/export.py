@@ -394,7 +394,8 @@ def generate_export_html(
     theme_css: str,
     is_dark: bool = False,
     show_print_button: bool = False,
-    local_assets: bool = False
+    local_assets: bool = False,
+    download_url: str = "?download=true",
 ) -> str:
     """
     Generate a standalone HTML document for a note.
@@ -406,6 +407,7 @@ def generate_export_html(
         theme_css: CSS content for theming
         is_dark: Whether using a dark theme (for Mermaid/Highlight.js)
         show_print_button: Whether to show a print button (for preview mode)
+        download_url: Same-note download query, scoped to the current project
         local_assets: Load libraries from this server's /static/vendor/ instead of
             CDNs. Only safe when the page is served by us (shared links, print
             preview), never for a file the user downloads and opens elsewhere.
@@ -413,14 +415,9 @@ def generate_export_html(
     Returns:
         Complete HTML document as string
     """
-    # Escape content for JavaScript string
-    escaped_content = (
-        content
-        .replace('\\', '\\\\')
-        .replace('`', '\\`')
-        .replace('$', '\\$')
-        .replace('</', '<\\/')  # Prevent </script> breaking
-    )
+    # Keep a readable text layer even when scripting or a formatting library is unavailable.
+    source_text = escape(content, quote=False)
+    safe_download = escape(download_url, quote=True)
     # Filename stems are user-controlled; keep </title> / attribute breakouts out of <head>.
     safe_title = escape(title, quote=True)
     
@@ -446,25 +443,21 @@ def generate_export_html(
         mermaid_mjs = 'https://cdn.jsdelivr.net/npm/mermaid@11.12.2/dist/mermaid.esm.min.mjs'
     
     # Print toolbar HTML (only shown in preview mode)
-    print_toolbar_html = '''
-    <div class="print-toolbar">
-        <button onclick="window.print()" title="Print">
-            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    print_toolbar_html = f'''
+    <nav class="print-toolbar" aria-label="打印与导出">
+        <button type="button" onclick="window.close()">关闭</button>
+        <a href="{safe_download}" download>下载 HTML</a>
+        <button type="button" class="primary" onclick="window.print()">
+            <svg aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"></path>
             </svg>
-            Print
+            打印
         </button>
-        <button onclick="window.close()" title="Close">
-            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-            </svg>
-            Close
-        </button>
-    </div>
+    </nav>
 ''' if show_print_button else ''
-    
+
     html = f'''<!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -472,13 +465,13 @@ def generate_export_html(
     
     <!-- Highlight.js for code syntax highlighting -->
     <link rel="stylesheet" href="{hljs_css}">
-    <script src="{hljs_js}"></script>
+    <script defer src="{hljs_js}"></script>
     
     <!-- Marked.js for markdown parsing -->
-    <script src="{marked_js}"></script>
+    <script defer src="{marked_js}"></script>
     
     <!-- DOMPurify for HTML sanitization (XSS prevention) -->
-    <script src="{purify_js}"></script>
+    <script defer src="{purify_js}"></script>
     
     <!-- MathJax for LaTeX math rendering -->
     <script>
@@ -492,60 +485,11 @@ def generate_export_html(
             options: {{
                 skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
             }},
-            startup: {{
-                pageReady: () => {{
-                    return MathJax.startup.defaultPageReady().then(() => {{
-                        // Highlight code blocks after MathJax is done
-                        document.querySelectorAll('pre code:not(.language-mermaid)').forEach((block) => {{
-                            hljs.highlightElement(block);
-                        }});
-                    }});
-                }}
-            }}
+            startup: {{ typeset: false }}
         }};
     </script>
-    <script src="{mathjax_js}"></script>
-    
-    <!-- Mermaid.js for diagrams -->
-    <script type="module">
-        import mermaid from '{mermaid_mjs}';
-        mermaid.initialize({{ 
-            startOnLoad: false,
-            theme: '{mermaid_theme}',
-            securityLevel: 'strict',
-            fontFamily: 'inherit',
-            flowchart: {{ useMaxWidth: true }},
-            sequence: {{ useMaxWidth: true }},
-            gantt: {{ useMaxWidth: true }},
-            state: {{ useMaxWidth: true }},
-            er: {{ useMaxWidth: true }},
-            pie: {{ useMaxWidth: true }},
-            mindmap: {{ useMaxWidth: true }},
-            gitGraph: {{ useMaxWidth: true }}
-        }});
-        
-        // Render Mermaid diagrams after page load
-        document.addEventListener('DOMContentLoaded', async () => {{
-            const mermaidBlocks = document.querySelectorAll('pre code.language-mermaid');
-            for (let i = 0; i < mermaidBlocks.length; i++) {{
-                const block = mermaidBlocks[i];
-                const pre = block.parentElement;
-                try {{
-                    const code = block.textContent;
-                    const id = 'mermaid-diagram-' + i;
-                    const {{ svg }} = await mermaid.render(id, code);
-                    const container = document.createElement('div');
-                    container.className = 'mermaid-rendered';
-                    container.style.cssText = 'background-color: transparent; padding: 20px; text-align: center; overflow-x: auto;';
-                    container.innerHTML = svg;
-                    pre.parentElement.replaceChild(container, pre);
-                }} catch (error) {{
-                    console.error('Mermaid rendering error:', error);
-                }}
-            }}
-        }});
-    </script>
-    
+    <script defer src="{mathjax_js}"></script>
+
     <style>
         /* Theme CSS */
         {theme_css}
@@ -555,93 +499,77 @@ def generate_export_html(
             box-sizing: border-box;
         }}
         
+        :root {{
+            --reader-sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+            --reader-mono: "JetBrains Mono", Consolas, monospace;
+            --reader-rule: var(--border-primary, #dedee6);
+            --reader-accent: var(--accent-primary, #5146ad);
+            --reader-paper: var(--bg-primary, #fff);
+        }}
         body {{
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-            margin: 0;
-            padding: 2rem;
-            max-width: 900px;
-            margin-left: auto;
-            margin-right: auto;
-            background-color: var(--bg-primary, #ffffff);
-            color: var(--text-primary, #333333);
+            margin: auto;
+            padding: 0 clamp(20px, 5vw, 48px) 4rem;
+            max-width: 50rem;
+            background: var(--reader-paper);
+            color: var(--text-primary, #242330);
+            font: 16px/1.95 var(--reader-sans);
+            -webkit-font-smoothing: antialiased;
         }}
-        
-        /* Markdown content styles */
         .markdown-preview {{
-            line-height: 1.6;
+            padding-top: clamp(28px, 6vw, 64px);
+            overflow-wrap: anywhere;
+            line-break: strict;
         }}
-        
-        .markdown-preview h1,
-        .markdown-preview h2,
-        .markdown-preview h3,
-        .markdown-preview h4,
-        .markdown-preview h5,
-        .markdown-preview h6 {{
-            margin-top: 1.5em;
-            margin-bottom: 0.5em;
+        .markdown-preview > :first-child {{ margin-top: 0; }}
+        .markdown-source {{ white-space: pre-wrap; }}
+        .markdown-preview :is(h1, h2, h3, h4, h5, h6) {{
+            margin: 1.6em 0 .65em;
             font-weight: 600;
-            line-height: 1.25;
+            line-height: 1.45;
+            text-wrap: balance;
         }}
-        
-        .markdown-preview h1 {{ font-size: 2em; border-bottom: 1px solid var(--border-color, #e1e4e8); padding-bottom: 0.3em; }}
-        .markdown-preview h2 {{ font-size: 1.5em; border-bottom: 1px solid var(--border-color, #e1e4e8); padding-bottom: 0.3em; }}
-        .markdown-preview h3 {{ font-size: 1.25em; }}
+        .markdown-preview h1 {{
+            font: 600 clamp(26px, 4vw, 36px)/1.45 "Noto Serif SC", "Songti SC", "SimSun", serif;
+            letter-spacing: .04em;
+        }}
+        .markdown-preview h2 {{ font-size: 1.35em; }}
+        .markdown-preview h3 {{ font-size: 1.15em; }}
         .markdown-preview h4 {{ font-size: 1em; }}
-        
-        .markdown-preview p {{
-            margin: 1em 0;
-        }}
-        
+        .markdown-preview p {{ margin: 1em 0; }}
         .markdown-preview a {{
-            color: var(--accent-primary, #0366d6);
-            text-decoration: none;
+            color: var(--reader-accent);
+            text-underline-offset: .2em;
         }}
-        
-        .markdown-preview a:hover {{
-            text-decoration: underline;
-        }}
-        
-        .markdown-preview img {{
-            max-width: 100%;
-            height: auto;
+        .markdown-preview :is(img, svg, video) {{ max-width: 100%; height: auto; }}
+        .markdown-preview code:not(pre code) {{
+            background: var(--bg-tertiary, #f3f3f7);
             border-radius: 4px;
+            padding: .1em .3em;
+            font: .9em var(--reader-mono);
         }}
-        
-        /* Inline code */
-        .markdown-preview code:not(pre code) {{ 
-            background-color: var(--bg-tertiary, #f6f8fa);
-            color: var(--accent-primary, #0366d6);
-            padding: 0.2rem 0.4rem;
-            border-radius: 0.25rem;
-            font-size: 0.875rem;
-            font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
-            font-weight: 500;
-        }}
-        
-        /* Code blocks */
-        .markdown-preview pre {{ 
-            background-color: var(--bg-tertiary, #f6f8fa);
-            margin-bottom: 1.5rem;
-            border-radius: 0.5rem;
+        .markdown-preview pre {{
+            position: relative;
+            max-width: 100%;
+            background-color: var(--bg-secondary, #f7f7fa);
+            margin: 1.5em 0;
+            border-radius: 10px;
             overflow-x: auto;
-            border: 1px solid var(--border-primary, #e1e4e8);
+            border: 1px solid var(--reader-rule);
         }}
-        
         .markdown-preview pre code {{
             background: transparent;
             padding: 1rem;
             display: block;
-            font-size: 0.875rem;
-            line-height: 1.6;
-            font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+            overflow-x: auto;
+            font: 14px/1.65 var(--reader-mono);
             color: inherit;
         }}
-        
+        .markdown-preview pre:has(.copy-btn) code {{ padding-top: 2.75rem; }}
         .markdown-preview blockquote {{
-            margin: 1em 0;
-            padding: 0 1em;
-            border-left: 4px solid var(--accent-primary, #0366d6);
-            color: var(--text-secondary, #6a737d);
+            margin: 1.5em 0;
+            padding-left: 1em;
+            border-left: 2px solid var(--reader-accent);
+            color: var(--text-secondary, #575667);
         }}
 
         /* Callouts — mirror the in-app preview. */
@@ -725,178 +653,83 @@ def generate_export_html(
             margin-left: -1.25em;
         }}
         
-        /* Enhanced Shell/Bash Syntax Highlighting */
-        .markdown-preview pre code.language-shell .hljs-meta,
-        .markdown-preview pre code.language-bash .hljs-meta,
-        .markdown-preview pre code.language-sh .hljs-meta {{
-            color: #7c3aed !important;
-            font-weight: 600;
+        .print-toolbar {{
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+            padding: 12px 0;
+            border-bottom: 1px solid var(--reader-rule);
         }}
-        
-        .markdown-preview pre code.language-shell .hljs-built_in,
-        .markdown-preview pre code.language-bash .hljs-built_in,
-        .markdown-preview pre code.language-sh .hljs-built_in {{
-            color: #10b981 !important;
-            font-weight: 500;
+        .print-toolbar :is(button, a), .copy-btn {{
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            min-height: 36px;
+            padding: 0 12px;
+            border: 0;
+            border-radius: 8px;
+            font: 500 14px/1.4 var(--reader-sans);
+            text-decoration: none;
+            color: inherit;
+            background: transparent;
+            cursor: pointer;
         }}
-        
-        .markdown-preview pre code.language-shell .hljs-string,
-        .markdown-preview pre code.language-bash .hljs-string,
-        .markdown-preview pre code.language-sh .hljs-string {{
-            color: #f59e0b !important;
+        .print-toolbar svg {{ width: 16px; height: 16px; }}
+        .print-toolbar .primary {{
+            background: var(--reader-accent);
+            color: var(--on-accent, #fff);
         }}
-        
-        .markdown-preview pre code.language-shell .hljs-variable,
-        .markdown-preview pre code.language-bash .hljs-variable,
-        .markdown-preview pre code.language-sh .hljs-variable {{
-            color: #06b6d4 !important;
-            font-weight: 500;
+        .print-toolbar :is(button, a):hover, .copy-btn:hover {{
+            background: var(--bg-hover, #eeeef5);
+            color: var(--text-primary, #242330);
         }}
-        
-        .markdown-preview pre code.language-shell .hljs-comment,
-        .markdown-preview pre code.language-bash .hljs-comment,
-        .markdown-preview pre code.language-sh .hljs-comment {{
-            color: #6b7280 !important;
-            font-style: italic;
-        }}
-        
-        .markdown-preview pre code.language-shell .hljs-keyword,
-        .markdown-preview pre code.language-bash .hljs-keyword,
-        .markdown-preview pre code.language-sh .hljs-keyword {{
-            color: #ec4899 !important;
-            font-weight: 600;
-        }}
-        
-        /* Enhanced PowerShell Syntax Highlighting */
-        .markdown-preview pre code.language-powershell .hljs-built_in,
-        .markdown-preview pre code.language-ps1 .hljs-built_in {{
-            color: #10b981 !important;
-            font-weight: 600;
-        }}
-        
-        .markdown-preview pre code.language-powershell .hljs-variable,
-        .markdown-preview pre code.language-ps1 .hljs-variable {{
-            color: #06b6d4 !important;
-            font-weight: 500;
-        }}
-        
-        .markdown-preview pre code.language-powershell .hljs-string,
-        .markdown-preview pre code.language-ps1 .hljs-string {{
-            color: #f59e0b !important;
-        }}
-        
-        .markdown-preview pre code.language-powershell .hljs-keyword,
-        .markdown-preview pre code.language-ps1 .hljs-keyword {{
-            color: #ec4899 !important;
-            font-weight: 600;
-        }}
-        
-        .markdown-preview pre code.language-powershell .hljs-comment,
-        .markdown-preview pre code.language-ps1 .hljs-comment {{
-            color: #6b7280 !important;
-            font-style: italic;
-        }}
-        
-        /* Copy button for code blocks */
-        .markdown-preview pre {{
-            position: relative;
-        }}
-        
+        :focus-visible {{ outline: 2px solid var(--reader-accent); outline-offset: 2px; }}
         .copy-btn {{
             position: absolute;
-            top: 0.5rem;
-            right: 0.5rem;
-            padding: 0.25rem 0.5rem;
-            font-size: 0.75rem;
-            background-color: var(--bg-secondary, #e1e4e8);
-            color: var(--text-secondary, #586069);
-            border: 1px solid var(--border-primary, #d0d7de);
-            border-radius: 0.25rem;
-            cursor: pointer;
-            opacity: 0;
-            transition: opacity 0.2s ease;
-            font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+            top: 4px;
+            right: 4px;
+            color: var(--reader-accent);
+            font-size: 13px;
         }}
-        
-        .markdown-preview pre:hover .copy-btn {{
-            opacity: 1;
+        .markdown-preview :is(table, mjx-container[display]) {{
+            max-width: 100%;
+            overflow-x: auto;
         }}
-        
-        .copy-btn:hover {{
-            background-color: var(--accent-primary, #0366d6);
-            color: white;
-            border-color: var(--accent-primary, #0366d6);
+        @media (max-width: 640px), (pointer: coarse) {{
+            .print-toolbar :is(button, a), .copy-btn {{ min-height: 44px; padding: 0 10px; }}
+            .markdown-preview pre:has(.copy-btn) code {{ padding-top: 3.25rem; }}
         }}
-        
-        .copy-btn.copied {{
-            background-color: #10b981;
-            color: white;
-            border-color: #10b981;
+        @media (max-width: 480px) {{
+            .print-toolbar {{ justify-content: space-between; gap: 4px; padding: 8px 0; }}
+            .markdown-preview table {{ display: block; }}
         }}
-        
-        @media (max-width: 768px) {{
-            body {{
-                padding: 1rem;
-            }}
-        }}
-        
         @media print {{
-            body {{
-                padding: 0.5in;
-                max-width: none;
+            @page {{ margin: 18mm; }}
+            body {{ padding: 0; max-width: none; color: #111; background: white; font-size: 11pt; }}
+            .markdown-preview {{ padding: 0; }}
+            .print-toolbar, .copy-btn {{ display: none !important; }}
+            .markdown-preview :is(h1, h2, h3, h4) {{ break-after: avoid; }}
+            .markdown-preview :is(p, li) {{ orphans: 2; widows: 2; }}
+            .markdown-preview pre, .markdown-preview pre code {{
+                white-space: pre-wrap;
+                overflow: visible;
+                background: transparent;
             }}
-            .print-toolbar {{
-                display: none !important;
-            }}
-        }}
-        
-        /* Print toolbar (only shown in preview mode) */
-        .print-toolbar {{
-            position: fixed;
-            top: 1rem;
-            right: 1rem;
-            z-index: 1000;
-            display: flex;
-            gap: 0.5rem;
-            background: var(--bg-secondary, #f8f9fa);
-            padding: 0.5rem;
-            border-radius: 0.5rem;
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
-            border: 1px solid var(--border-primary, #dee2e6);
-        }}
-        
-        .print-toolbar button {{
-            display: flex;
-            align-items: center;
-            gap: 0.375rem;
-            padding: 0.5rem 0.75rem;
-            border: 1px solid var(--border-primary, #dee2e6);
-            border-radius: 0.375rem;
-            background: var(--bg-primary, #ffffff);
-            color: var(--text-primary, #333333);
-            cursor: pointer;
-            font-size: 0.875rem;
-            font-family: inherit;
-            transition: background-color 0.15s, border-color 0.15s;
-        }}
-        
-        .print-toolbar button:hover {{
-            background: var(--bg-tertiary, #e9ecef);
-            border-color: var(--accent-primary, #0366d6);
-        }}
-        
-        .print-toolbar button svg {{
-            width: 1rem;
-            height: 1rem;
+            .markdown-preview pre:has(.copy-btn) code {{ padding: 1rem; }}
+            .markdown-preview, .markdown-preview * {{ color: #111 !important; }}
         }}
     </style>
 </head>
 <body>
     {print_toolbar_html}
-    <div class="markdown-preview" id="content"></div>
+    <main class="markdown-preview" id="content"><div class="markdown-source">{source_text}</div></main>
 
     <script>
-        // Protect LaTeX delimiters \\(...\\) and \\[...\\] from marked.js escaping
+    document.addEventListener('DOMContentLoaded', () => {{
+        const content = document.getElementById('content');
+        if (!window.marked || !window.DOMPurify) return;
+        // Preserve TeX delimiters through Markdown parsing.
         marked.use({{
             extensions: [{{
                 name: 'protectLatexMath',
@@ -919,8 +752,7 @@ def generate_export_html(
             mangle: false
         }});
 
-        // Raw markdown content
-        const markdown = `{escaped_content}`;
+        const markdown = content.textContent;
 
         // GFM/GLFM callouts. Runs BEFORE code-block extraction so fences
         // nested in a callout blockquote lose their `> ` prefix on the closer
@@ -932,7 +764,7 @@ def generate_export_html(
         {{
             const CALLOUT_RE = /^>\\s*\\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\]\\s*(.*)$/i;
             const CALLOUT_ICONS = {{ note: 'ℹ️', tip: '💡', important: '❗', warning: '⚠️', caution: '🛑' }};
-            const CALLOUT_TITLES = {{ note: 'Note', tip: 'Tip', important: 'Important', warning: 'Warning', caution: 'Caution' }};
+            const CALLOUT_TITLES = {{ note: '笔记', tip: '提示', important: '重要', warning: '警告', caution: '注意' }};
             const FENCE_OPEN_RE = /^\\s{{0,3}}(`{{3,}}|~{{3,}})/;
             const escapeAttr = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -1000,7 +832,7 @@ def generate_export_html(
         // DOMPurify strips scripts, iframes, and event handlers while allowing safe HTML/SVG
         const rawHtml = marked.parse(processed);
         const safeHtml = DOMPurify.sanitize(rawHtml);
-        document.getElementById('content').innerHTML = safeHtml;
+        content.innerHTML = safeHtml;
 
         // Apply Obsidian-style inline image sizing to images whose alt text
         // carries a `|<w>` or `|<w>x<h>` suffix. Wikilink images with a size
@@ -1030,35 +862,58 @@ def generate_export_html(
             if (img.getAttribute('title') === rawAlt) img.setAttribute('title', cleanAlt);
         }});
         
-        // Typeset math after content is inserted
-        if (typeof MathJax !== 'undefined' && MathJax.typeset) {{
-            MathJax.typeset();
-        }}
-        
-        // Add copy buttons to code blocks
-        document.querySelectorAll('.markdown-preview pre').forEach(pre => {{
+        content.querySelectorAll('pre code:not(.language-mermaid)').forEach(code => {{
+            const pre = code.parentElement;
             const btn = document.createElement('button');
+            btn.type = 'button';
             btn.className = 'copy-btn';
-            btn.textContent = 'Copy';
+            btn.textContent = '复制代码';
+            btn.setAttribute('aria-live', 'polite');
+            let reset;
             btn.addEventListener('click', async () => {{
-                const code = pre.querySelector('code');
-                if (code) {{
-                    try {{
-                        await navigator.clipboard.writeText(code.textContent);
-                        btn.textContent = 'Copied!';
-                        btn.classList.add('copied');
-                        setTimeout(() => {{
-                            btn.textContent = 'Copy';
-                            btn.classList.remove('copied');
-                        }}, 2000);
-                    }} catch (err) {{
-                        btn.textContent = 'Failed';
-                        setTimeout(() => btn.textContent = 'Copy', 2000);
-                    }}
+                clearTimeout(reset);
+                try {{
+                    await navigator.clipboard.writeText(code.textContent);
+                    btn.textContent = '已复制';
+                }} catch {{
+                    btn.textContent = '请手动复制';
+                    const range = document.createRange();
+                    range.selectNodeContents(code);
+                    window.getSelection()?.removeAllRanges();
+                    window.getSelection()?.addRange(range);
                 }}
+                reset = setTimeout(() => {{ btn.textContent = '复制代码'; }}, 2000);
             }});
             pre.appendChild(btn);
+            window.hljs?.highlightElement(code);
         }});
+
+        // Formatting extras must not be prerequisites for reading the text.
+        if (window.MathJax?.startup?.promise) {{
+            MathJax.startup.promise.then(() => MathJax.typesetPromise([content]))
+                .catch(() => console.warn('公式未能排版，已保留原文。'));
+        }}
+        const diagrams = content.querySelectorAll('pre code.language-mermaid');
+        if (diagrams.length) {{
+            import('{mermaid_mjs}').then(async ({{ default: mermaid }}) => {{
+                mermaid.initialize({{
+                    startOnLoad: false, securityLevel: 'strict', theme: '{mermaid_theme}',
+                    fontFamily: 'inherit', suppressErrorRendering: true
+                }});
+                for (const [index, block] of diagrams.entries()) {{
+                    try {{
+                        const {{ svg }} = await mermaid.render('mermaid-diagram-' + index, block.textContent);
+                        const figure = document.createElement('div');
+                        figure.className = 'mermaid-rendered';
+                        figure.innerHTML = svg;
+                        block.parentElement.replaceWith(figure);
+                    }} catch {{
+                        console.warn('图表未能绘制，已保留原文。');
+                    }}
+                }}
+            }}).catch(() => console.warn('图表组件未能载入，已保留原文。'));
+        }}
+    }});
     </script>
 </body>
 </html>'''

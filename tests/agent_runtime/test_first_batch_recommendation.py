@@ -197,6 +197,185 @@ def test_jev_cannot_change_the_discoverable_set(workspace):
         assert eligible <= deployment
 
 
+def test_new_turn_preferences_and_deployment_do_not_follow_recommendations(workspace):
+    from backend.agent_core.types import Model
+
+    _store, _journal, context = workspace
+    context = replace(context, context_snapshot={
+        "_intent_policy_version": 1, "_intent_source": "author", "scope": "author",
+        "agent_preference_memory_prompt": "偏好保留人物的沉默。",
+        "agent_memory_prompt": "其他记忆不自动注入。", "write_policy": "no_write",
+    })
+    surfaces = []
+    first_batches = set()
+    for strategy, status, profiles, window in (
+        ("rules_only", "ready", (), 65536), ("decision_first", "none", (), 65536),
+        ("decision_first", "ready", ("style_analysis",), 65536),
+        ("decision_first", "ready", ("context_compare",), 65536),
+        ("decision_first", "timeout", (), 65536), ("off", "ready", (), 8192),
+    ):
+        router = FakeRouter(_outcome(status=status, profile_ids=profiles))
+        harness = _harness(router, semantic_priority=strategy, model=Model(
+            id="fixture", provider="openai", context_window=window, max_output_tokens=1024,
+        ))
+        exposed, _, manifest = _run(harness._prepare_exposure(context, "这个感觉对了"))
+        assert exposed.context_snapshot["agent_memory_prompt"] == "偏好保留人物的沉默。"
+        assert manifest.author_constraints == ("no_write",)
+        assert manifest.routing_trace["intent"]["constraints"] == ["no_write"]
+        first_batches.add(tuple(manifest.selected_tool_names))
+        surfaces.append(exposed.declaration_plan.catalog(set(manifest.selected_tool_names)))
+    assert len(first_batches) > 1
+    assert all(surface == surfaces[0] for surface in surfaces)
+
+
+def test_selected_preview_cannot_make_current_context_undiscoverable(workspace):
+    _store, _journal, context = workspace
+    context = replace(context, context_snapshot={"_intent_policy_version": 1, "_intent_source": "author"})
+    harness = _harness()
+    exposed, _, manifest = _run(harness._prepare_exposure(context, "续写第三章，先预览另一个 POV 的上下文。"))
+    assert "preview_story_context" in manifest.selected_tool_names
+    assert "get_current_context" not in manifest.selected_tool_names
+    _, _, _, additions, outcomes = harness._expand_exposure(exposed, manifest, ["story.context"])
+    assert outcomes["story.context"] and "get_current_context" in additions
+
+
+@pytest.mark.parametrize("status,allowed", [("complete", True), ("partial", False)])
+def test_selected_team_can_recover_only_the_bound_proposal_after_a_miss(workspace, status, allowed):
+    from backend.agent_creative_team import restrict_parent
+
+    _store, _journal, context = workspace
+    harness = _harness()
+    prompt = "请将本对话当前讨论的全书蓝图草案保存为可审阅的蓝图提案，先核对当前版本。"
+    snapshot = {"scope": "author", "creative_team": {"mode": "selected"},
+                "_intent_policy_version": 1, "_intent_source": "author",
+                "_blueprint_request": {"scope_key": "book", "outline_only": False}}
+    context = restrict_parent(replace(context, context_snapshot=snapshot), harness.registry, prompt,
+                              {"status": status, "members": [{"status": "succeeded"}]})
+    # A shortened retry prompt with no routing hit must not revoke the original binding.
+    exposed, _, manifest = _run(harness._prepare_exposure(context, "继续"))
+    assert "stage_blueprint_proposal" not in manifest.selected_tool_names
+    _, _, _, additions, outcomes = harness._expand_exposure(exposed, manifest, ["story.blueprint.propose"])
+    assert outcomes["story.blueprint.propose"] is allowed
+    assert ("stage_blueprint_proposal" in additions) is allowed
+    assert not {"run_chapter_settlement", "propose_canon_from_settlement"} & additions
+
+
+@pytest.mark.parametrize("mode,window", [("full", 65536), ("auto", 8192)])
+def test_creation_suggestion_search_and_discovery_obey_scope_and_window(workspace, mode, window):
+    from backend.agent_core.types import Model
+    from backend.agent_runtime.tool_exposure import declaration_budget_tokens
+    from backend.agent_tool_schemas import ToolSearchArgs
+    from backend.agent_tool_search import search_deployable_tools
+
+    _store, _journal, context = workspace
+    harness = _harness(model=Model(id="fixture", provider="openai", context_window=window, max_output_tokens=1024))
+    snapshot = {"_intent_policy_version": 1, "_intent_source": "author", "scope": "author",
+                "_intent_task": "chat", "_creation_request": {"instance": "test"}}
+    for scope in ("author", "pov"):
+        turn = replace(context, context_snapshot={**snapshot, "scope": scope}, authorization_mode=mode)
+        exposed, _, manifest = _run(harness._prepare_exposure(turn, "从哪里入手呢"))
+        hits = search_deployable_tools(exposed, ToolSearchArgs(query="创作阶段 下一步"))["matches"]
+        if scope == "author":
+            assert hits and hits[0] == {"tool": "suggest_creation_step", "group": "story.context", "declared": False}
+        else:
+            assert not any(hit["tool"] == "suggest_creation_step" for hit in hits)
+        _, _, expanded, additions, outcomes = harness._expand_exposure(exposed, manifest, ["story.context"])
+        assert outcomes["story.context"] and "get_current_context" in additions
+        assert ("suggest_creation_step" in additions) is (scope == "author")
+        assert expanded.schema_estimated_tokens <= declaration_budget_tokens(window)
+
+
+def test_optional_suggestion_does_not_displace_the_context_readers_at_the_budget_boundary(workspace, monkeypatch):
+    from backend.agent_runtime import tool_exposure_controller
+    from backend.agent_runtime.declaration_plan import DeclarationPlan
+
+    _, _, context = workspace
+    harness = _harness()
+    snapshot = {"_intent_policy_version": 1, "_intent_source": "author", "scope": "author",
+                "_intent_task": "chat", "_creation_request": {"instance": "test"}}
+    context = replace(context, context_snapshot=snapshot, authorization_mode="full")
+    definitions = harness.registry.visible_definitions(context)
+    group = next(cap for cap in ROUTING_CAPABILITIES if cap.id == "story.context")
+    required = set(group.required_members) | {"tool_search", "request_tool_capabilities"}
+    limit = DeclarationPlan(definitions).tokens(required)
+    monkeypatch.setattr(tool_exposure_controller, "declaration_budget_tokens", lambda _: limit)
+    keep, limited = harness._exposure_controller.fit_declarations_to_window(
+        required | {"suggest_creation_step"}, definitions, preferred_capability_ids=("story.context",),
+    )
+    assert keep == required and "story.context" in limited
+
+
+def test_context_dependency_needs_only_readers_even_when_a_suggestion_is_available(workspace):
+    _, _, context = workspace
+    harness = _harness()
+    context = replace(context, context_snapshot={
+        "_intent_policy_version": 1, "_intent_source": "author", "scope": "author",
+        "_intent_task": "chat", "_creation_request": {"instance": "test"},
+    })
+    exposed, _, manifest = _run(harness._prepare_exposure(context, "这种感觉对了"))
+    readers = {name for cap in ROUTING_CAPABILITIES if cap.id in {"story.context", "story.blueprint"}
+               for name in cap.required_members}
+    limit = exposed.declaration_plan.tokens(readers | set(manifest.selected_tool_names))
+    exposed.context_snapshot["_tool_routing_capacity"]["max_schema_estimated_tokens"] = limit
+    _, _, expanded, added, outcomes = harness._expand_exposure(exposed, manifest, ["story.blueprint"])
+    assert outcomes["story.blueprint"] and added == readers
+    assert expanded.schema_estimated_tokens <= limit
+
+
+def test_legacy_catalog_can_still_declare_context_without_optional_suggestion():
+    from backend.agent_tool_routing import capability_catalog_text
+
+    text = capability_catalog_text(
+        discoverable_ids=("story.context",), legacy_resume=True,
+        declared_tool_names=("get_current_context", "search_story_context", "open_story_knowledge"),
+    )
+    assert "story.context [read, declared]" in text
+
+
+@pytest.mark.parametrize("routing", ["off", "shadow", "routed"])
+def test_full_mode_manifest_is_readable_with_optional_suggestions(workspace, routing):
+    from backend.agent_runtime.tool_exposure import ToolExposureManifest
+
+    _, _, context = workspace
+    harness = CoreHarness(build_story_tool_registry(), stream_fn=None, routing_mode=routing)
+    context = replace(context, authorization_mode="full", context_snapshot={
+        "_intent_policy_version": 1, "_intent_source": "author", "scope": "author",
+        "_intent_task": "chat", "_creation_request": {"instance": "test"},
+    })
+    _, _, manifest = _run(harness._prepare_exposure(context, "当前上下文"))
+    restored = ToolExposureManifest.from_record(manifest.to_record())
+    assert restored == manifest
+    assert len(restored.proposed_tool_names) <= 128
+    assert set(restored.selected_tool_names) >= {"get_current_context", "suggest_creation_step"}
+
+
+def test_large_mixed_request_trims_diagnostic_rows_without_changing_permissions(workspace):
+    from backend.agent_runtime.tool_exposure import ToolExposureManifest
+
+    _, _, context = workspace
+    harness = CoreHarness(build_story_tool_registry(), stream_fn=None, routing_mode="off")
+    context = replace(context, authorization_mode="ask", context_snapshot={
+        "_intent_policy_version": 1, "_intent_source": "author", "scope": "author",
+        "_intent_task": "chat", "_creation_request": {"instance": "test"}, "write_policy": "no_write",
+    })
+    prompt = ("读取第三章，人物关系，角色资源，全书蓝图，故事时间线，章节结算，检查伏笔，"
+              "读者盲审，阅读文风设定，查询世界观，创建人物资料，更新人物资料，采用设定，驳回候选，"
+              "生成全书蓝图，续写第三章，保存文风，查询记忆，查看当前上下文，搜索文件，联网搜索")
+    _, _, manifest = _run(harness._prepare_exposure(context, prompt))
+    record = manifest.to_record()
+    trace = record["routing_trace"]
+    assert trace["truncated"] and trace["omitted_count"] > 0
+    assert trace["authorization"]["mode"] == "ask"
+    assert len(trace["authorization"]["requirements"]) < len(manifest.routing_trace["authorization"]["requirements"])
+    assert trace["intent"] == manifest.routing_trace["intent"]
+    restored = ToolExposureManifest.from_record(record)
+    assert restored.to_record() == record
+    assert restored.author_constraints == manifest.author_constraints == ("no_write",)
+    assert restored.selected_tool_names == manifest.selected_tool_names
+    assert restored.declarations_fingerprint == manifest.declarations_fingerprint
+    assert restored.execution_contract_fingerprint == manifest.execution_contract_fingerprint
+
+
 def test_jev_cannot_change_the_authorization_result(workspace):
     """Jev 选中的 profile 不会让任何写工具变成"已批准"。"""
 
@@ -456,6 +635,7 @@ def test_capacity_gap_is_also_reported_by_discovery(workspace):
     assert result["groups"][0]["reason_code"] == "capacity_limit"
     assert result["groups"][0]["next_action"] == "stop"
     assert "不是作者不允许" in result["next_step"]
+    assert group in result["next_step"] and "不要重复申请" in result["next_step"]
 
 
 # ── 正文正典写：Jev 与管线都不能代替作者确认 ─────────────────────────────────────

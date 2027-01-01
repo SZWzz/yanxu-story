@@ -74,4 +74,25 @@ describe('首页起步卡片的提交', () => {
 
     expect(outcome).toEqual({ kind: 'submit-failed', reason: 'unauthorized' });
   });
+
+  it('预览期间作者已换会话或开始手写，不设置工作流也不提交', async () => {
+    const agent = fakeAgent();
+    let current = true;
+    const pending = submitWorkflowStarter(agent, 'alpha', 'sess-1', write, previewOk, () => current);
+    current = false;
+    expect(await pending).toEqual({ kind: 'cancelled' });
+    expect(agent.calls).toEqual([]);
+  });
+
+  it('预览异常可重试，提交后失联则按结果未知处理', async () => {
+    const agent = fakeAgent();
+    const failed = await submitWorkflowStarter(agent, 'alpha', 'sess-1', write, async () => {
+      throw new Error('offline');
+    });
+    expect(failed).toEqual({ kind: 'prepare-failed', reason: 'failed' });
+    expect(agent.calls).toEqual([]);
+    vi.mocked(agent.submit).mockRejectedValueOnce(new Error('offline'));
+    expect(await submitWorkflowStarter(agent, 'alpha', 'sess-1', write, previewOk))
+      .toEqual({ kind: 'submit-failed', reason: 'outcome-unknown' });
+  });
 });

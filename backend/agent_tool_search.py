@@ -19,6 +19,7 @@ _LABELS = {
     "blind": "盲读", "seam": "接缝 章界", "review": "审稿 审阅", "audit": "审计",
     "relationship": "关系", "relationships": "关系", "thread": "伏笔 故事线",
     "context": "上下文", "preview": "预览", "goal": "目标", "skill": "技能",
+    "creation": "创作阶段 开书 构思", "suggest": "建议", "step": "下一步 引导",
 }
 _GROUPS = {cap.id: cap for cap in ROUTING_CAPABILITIES}
 

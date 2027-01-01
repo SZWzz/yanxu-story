@@ -1,10 +1,22 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createDelivery, fetchDeliveryAudit, fetchWordCount, previewDelivery, uploadDeliveryCover } from '../../services/delivery';
+import { createDelivery, fetchDeliveryAudit, fetchWordCount, listDeliveries, previewDelivery, uploadDeliveryCover } from '../../services/delivery';
 import { ChapterActions } from '../chapters/ChapterActions';
+import { fetchChapters } from '../../services/story';
 import { useDeliveryStore } from '../../state/delivery';
 import { DeliveryPanel } from './DeliveryPanel';
+
+vi.mock('../../services/story', async importOriginal => ({
+  ...await importOriginal<typeof import('../../services/story')>(),
+  fetchChapters: vi.fn(async () => ({ kind: 'ok', chapters: [] })),
+}));
+
+vi.mock('../../services/retrieval', async importOriginal => ({
+  ...await importOriginal<typeof import('../../services/retrieval')>(),
+  fetchStoryProject: vi.fn(async (id: string) => ({ kind: 'ok', project: { id } })),
+  saveStoryProject: vi.fn(async (id: string) => ({ kind: 'ok', settings: { id } })),
+}));
 
 vi.mock('../../services/delivery', () => ({
   previewDelivery: vi.fn(),
@@ -44,12 +56,82 @@ const preview = (over: Record<string, unknown> = {}) => ({
 });
 
 beforeEach(() => {
+  window.localStorage.clear();
   useDeliveryStore.getState().reset();
   vi.clearAllMocks();
   vi.mocked(previewDelivery).mockResolvedValue(preview() as never);
 });
 
 describe('delivery panel', () => {
+  it('章节目录读取失败时说明当前为全书，重试可选章且不生成文件', async () => {
+    vi.mocked(fetchChapters).mockResolvedValueOnce({ kind: 'failed', detail: 'offline' })
+      .mockResolvedValueOnce({ kind: 'ok', chapters: [
+        { id: 'one', title: '渡口' }, { id: 'two', title: '桥上' },
+      ] } as never);
+    render(<DeliveryPanel projectId="alpha" />);
+    expect((await screen.findByRole('alert')).textContent).toContain('当前范围为全书');
+    fireEvent.click(screen.getByRole('button', { name: '重试读取章节' }));
+    const scope = await screen.findByTestId('delivery-chapter-scope');
+    expect(scope.textContent).toContain('全部 2 章');
+    expect(within(scope).getByRole('button').getAttribute('aria-haspopup')).toBe('dialog');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(createDelivery).not.toHaveBeenCalled();
+  });
+
+  it('没有历史读取结果时不声称从未生成，不显示空预览或可用的生成操作', async () => {
+    vi.mocked(listDeliveries).mockResolvedValueOnce({ kind: 'failed', detail: 'offline' });
+    render(<DeliveryPanel projectId="alpha" />);
+    await screen.findByRole('alert');
+    expect(screen.queryByText('还没有生成过交付文件。')).toBeNull();
+    expect(screen.queryByTestId('delivery-preview')).toBeNull();
+    expect(screen.getByTestId('delivery-generate')).toHaveProperty('disabled', true);
+  });
+
+  it('空书有文稿入口时可以直接建章，取消不写入也不触发导航', async () => {
+    const onOpenDocument = vi.fn();
+    vi.mocked(previewDelivery).mockResolvedValueOnce(
+      preview({ status: 'blocked', chapterCount: 0, issues: [{ code: 'no_chapters' }] }) as never,
+    );
+    render(<DeliveryPanel projectId="alpha" onOpenDocument={onOpenDocument} />);
+    fireEvent.click(await screen.findByRole('button', { name: '新建章节' }));
+    const dialog = await screen.findByRole('dialog', { name: '新建章节' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(createDelivery).not.toHaveBeenCalled();
+    expect(onOpenDocument).not.toHaveBeenCalled();
+  });
+
+  it('封面异步上传后切换作品，不把上一作品的封面写入新作品', async () => {
+    window.localStorage.clear();
+    let finish!: (value: Awaited<ReturnType<typeof uploadDeliveryCover>>) => void;
+    vi.mocked(uploadDeliveryCover).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const { rerender } = render(<DeliveryPanel projectId="book-a" />);
+    await screen.findByTestId('delivery-publication-metadata');
+    const input = screen.getByLabelText('上传封面图片文件');
+    fireEvent.change(input, { target: { files: [new File(['a'], 'a.png', { type: 'image/png' })] } });
+    rerender(<DeliveryPanel projectId="book-b" />);
+    await waitFor(() => expect(useDeliveryStore.getState().projectId).toBe('book-b'));
+    await act(async () => finish({ kind: 'ok', cover: {
+      path: 'covers/secret.png', name: 'secret.png', sizeBytes: 1, mediaType: 'image/png',
+    } }));
+    expect(useDeliveryStore.getState().publicationMetadata.coverPath).toBeUndefined();
+    expect(screen.queryByAltText('导出封面预览')).toBeNull();
+  });
+
+  it('空书聚焦建章，不显示无内容的预览和全书复盘', async () => {
+    vi.mocked(previewDelivery).mockResolvedValueOnce(
+      preview({ status: 'blocked', chapterCount: 0, issues: [{ code: 'no_chapters' }] }) as never,
+    );
+    render(<ChapterActions.Provider value={{ projectId: 'alpha', sessionId: 's', task: vi.fn(),
+      document: vi.fn(), open: vi.fn(), workflow: vi.fn(), openBookTask: vi.fn() }}>
+      <DeliveryPanel projectId="alpha" onOpenBlueprintBook={vi.fn()} />
+    </ChapterActions.Provider>);
+    expect(await screen.findByRole('button', { name: '去建章节' })).toBeTruthy();
+    expect(screen.queryByTestId('delivery-preview')).toBeNull();
+    expect(screen.queryByRole('button', { name: '请助手复盘全书' })).toBeNull();
+    expect(screen.getByTestId('delivery-generate')).toHaveProperty('disabled', true);
+  });
+
   it('窄栏内复盘和交付成组，预检标题独占一行，章节操作不拆字', async () => {
     vi.mocked(previewDelivery).mockResolvedValueOnce(preview({
       status: 'blocked',

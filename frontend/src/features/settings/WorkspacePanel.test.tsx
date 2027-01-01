@@ -1,13 +1,22 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WorkspacePanel } from './WorkspacePanel';
 import { fetchAppConfig, fetchHealth, type AppConfig } from '../../services/config';
-import { fetchProjectCatalog } from '../../services/projects';
+import { fetchProjectCatalog, invalidateProjectCatalog } from '../../services/projects';
+import * as backupApi from '../../services/backups';
 import type { DesktopBridge, DesktopStatus } from '../../services/desktop';
 
 vi.mock('../../services/config', () => ({ fetchAppConfig: vi.fn(), fetchHealth: vi.fn() }));
-vi.mock('../../services/projects', () => ({ fetchProjectCatalog: vi.fn() }));
+vi.mock('../../services/projects', () => ({ fetchProjectCatalog: vi.fn(), invalidateProjectCatalog: vi.fn() }));
+
+const snapshot = {
+  filename: 'alpha-old.zip',
+  path: 'D:\\author\\.storyide\\backups\\alpha-old.zip',
+  sizeBytes: 2048,
+  createdAt: '2026-12-25T10:00:00Z',
+  projectMatch: true,
+};
 
 const config: AppConfig = {
   name: 'Yanxu Story',
@@ -58,6 +67,8 @@ function fakeBridge(status: DesktopStatus) {
 }
 
 beforeEach(() => {
+  vi.mocked(invalidateProjectCatalog).mockReset();
+  vi.spyOn(backupApi, 'fetchProjectBackups').mockResolvedValue({ kind: 'ok', backups: [snapshot] });
   vi.mocked(fetchAppConfig).mockReset().mockResolvedValue({ kind: 'ok', config });
   vi.mocked(fetchHealth).mockReset().mockResolvedValue({
     kind: 'ok',
@@ -76,6 +87,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   delete window.yanxuDesktop;
 });
 
@@ -172,6 +184,51 @@ describe('WorkspacePanel', () => {
     expect((await screen.findByTestId('workspace-notice')).textContent).toContain('/readonly 不可写');
   });
 
+  it('桌面工作区临时可用时保留位置未保存的提示，迟到的启动快照不覆盖实时状态', async () => {
+    const bridge = fakeBridge(desktopStatus());
+    let resolve!: (value: DesktopStatus) => void;
+    bridge.getStatus.mockReturnValueOnce(new Promise<DesktopStatus>(done => { resolve = done; }));
+    window.yanxuDesktop = bridge as DesktopBridge;
+    render(<WorkspacePanel />);
+    const receive = bridge.onStatus.mock.calls[0][0];
+    act(() => receive(desktopStatus({ notice: '本次可以使用这个文件夹，但未能保存位置。' })));
+    await act(async () => resolve(desktopStatus({ phase: 'booting' })));
+    expect(screen.getByTestId('workspace-desktop-status').textContent).toContain('运行中');
+    expect(screen.getByText(/未能保存位置/)).toBeTruthy();
+  });
+
+  it('桌面工作区服务没有启动时，切换和重启都不能显示为成功', async () => {
+    const bridge = fakeBridge(desktopStatus());
+    const failed = { kind: 'failed', status: desktopStatus({ phase: 'error',
+      error: { code: 'sidecar-failed', message: '本地服务启动失败。', detail: '' },
+    }) };
+    bridge.switchWorkspace.mockResolvedValueOnce(failed);
+    bridge.restartServer.mockResolvedValueOnce(failed);
+    window.yanxuDesktop = bridge as DesktopBridge;
+    render(<WorkspacePanel />);
+    fireEvent.click(await screen.findByTestId('workspace-switch'));
+    expect((await screen.findByTestId('workspace-notice')).textContent).toContain('本地服务启动失败');
+    fireEvent.click(screen.getByTestId('workspace-restart-engine'));
+    await waitFor(() => expect(bridge.restartServer).toHaveBeenCalledOnce());
+    expect((await screen.findByTestId('workspace-notice')).textContent).toContain('本地服务启动失败');
+  });
+
+  it('桌面工作区通信断开时保留未知结果，不把切换推断为没有发生', async () => {
+    const bridge = fakeBridge(desktopStatus());
+    bridge.getStatus.mockRejectedValueOnce(new Error('IPC unavailable'));
+    bridge.switchWorkspace.mockRejectedValueOnce(new Error('IPC closed'));
+    bridge.revealWorkspace.mockRejectedValueOnce(new Error('IPC closed'));
+    window.yanxuDesktop = bridge as DesktopBridge;
+    render(<WorkspacePanel />);
+    await screen.findByText(/无法读取桌面状态/);
+    fireEvent.click(screen.getByTestId('workspace-switch'));
+    expect((await screen.findByTestId('workspace-notice')).textContent).toMatch(/无法确认.*切换.*核对/);
+    fireEvent.click(screen.getByRole('button', { name: '在文件管理器中打开' }));
+    await screen.findByText(/无法打开这个文件夹/);
+    fireEvent.click(screen.getByTestId('workspace-refresh'));
+    await waitFor(() => expect(screen.getByTestId('workspace-desktop-status').textContent).toContain('运行中'));
+  });
+
   it('shows a crashed engine as a named error, not as a healthy workspace', async () => {
     const bridge = fakeBridge(
       desktopStatus({
@@ -191,7 +248,7 @@ describe('WorkspacePanel', () => {
     const backups = await import('../../services/backups');
     const spy = vi.spyOn(backups, 'createProjectBackup').mockResolvedValue({
       kind: 'ok',
-      path: '/Users/author/Documents/Yanxu Story/.storyide/backups/alpha-20261225-153000.zip',
+      path: snapshot.path,
       projectId: 'alpha',
     });
     render(<WorkspacePanel projectId="alpha" />);
@@ -200,9 +257,76 @@ describe('WorkspacePanel', () => {
     fireEvent.click(button);
 
     await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
-    expect((await screen.findByTestId('workspace-notice')).textContent).toContain('.storyide/backups/');
+    expect(spy).toHaveBeenCalledWith('alpha');
+    expect((await screen.findByTestId('workspace-backup-notice')).textContent).toContain('.storyide/backups/');
+    expect(screen.getByTestId('workspace-backup-notice').textContent).not.toContain('author');
     expect(fetchHealth).toHaveBeenCalledTimes(2);
     spy.mockRestore();
+  });
+
+  it('选择恢复或外部导入前即说明项目副本范围', async () => {
+    render(<WorkspacePanel projectId="alpha" />);
+    const area = await screen.findByTestId('workspace-backups');
+    expect(area.textContent).toContain('文稿、故事资料和交付文件');
+    expect(area.textContent).toContain('不会导入旧对话和授权记录');
+  });
+
+  it('恢复中锁定备份和目录切换，结果不明时提醒核对并收起确认表单', async () => {
+    window.yanxuDesktop = fakeBridge(desktopStatus());
+    let resolve!: (value: backupApi.RestoreBackupResult) => void;
+    const restore = vi.spyOn(backupApi, 'restoreProjectBackup').mockImplementation(
+      () => new Promise((finish) => { resolve = finish; }),
+    );
+    const switchTo = vi.fn();
+    render(<WorkspacePanel projectId="alpha" onSwitchProject={switchTo} />);
+    fireEvent.click(await screen.findByRole('button', { name: '恢复为新副本…' }));
+    const name = screen.getByLabelText('新副本名称') as HTMLInputElement;
+    expect(document.activeElement).toBe(name);
+    fireEvent.change(name, { target: { value: '雾钟核对稿' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认恢复' }));
+    expect(name.disabled).toBe(true);
+    expect((screen.getByTestId('workspace-switch') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('workspace-backup-now') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '导入外部备份…' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => resolve({ kind: 'unconfirmed', detail: '无法确认恢复结果。请先刷新项目列表核对。' }));
+    expect(restore).toHaveBeenCalledExactlyOnceWith('alpha', snapshot.path, '雾钟核对稿');
+    expect(screen.getByRole('alert').textContent).toMatch(/^无法确认恢复结果/);
+    expect(screen.queryByLabelText('新副本名称')).toBeNull();
+    expect(screen.queryByText(/已恢复|立即切换/)).toBeNull();
+    expect(switchTo).not.toHaveBeenCalled();
+    expect(invalidateProjectCatalog).toHaveBeenCalled();
+  });
+
+  it('刷新时目标已失效就停止确认，迟到的列表不能覆盖新列表', async () => {
+    let finish!: (value: backupApi.ListBackupsResult) => void;
+    vi.mocked(backupApi.fetchProjectBackups)
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce({ kind: 'ok', backups: [snapshot] })
+      .mockResolvedValueOnce({ kind: 'ok', backups: [] });
+    render(<WorkspacePanel projectId="alpha" />);
+    fireEvent.click(screen.getByTestId('workspace-refresh'));
+    await screen.findByText(snapshot.filename);
+    await act(async () => finish({ kind: 'ok', backups: [] }));
+    fireEvent.click(screen.getByRole('button', { name: '恢复为新副本…' }));
+    fireEvent.click(screen.getByRole('button', { name: '刷新列表' }));
+    await screen.findByText(/还没有备份/);
+    expect(screen.queryByRole('button', { name: '确认恢复' })).toBeNull();
+  });
+
+  it('切换项目以后不显示旧的恢复目标，列表较长时能按文件名查找', async () => {
+    vi.mocked(backupApi.fetchProjectBackups).mockResolvedValue({
+      kind: 'ok',
+      backups: Array.from({ length: 10 }, (_, i) => ({ ...snapshot, filename: `book-${i}.zip`, path: `/vault/book-${i}.zip` })),
+    });
+    const view = render(<WorkspacePanel projectId="alpha" />);
+    const search = await screen.findByRole('searchbox', { name: '搜索备份' });
+    fireEvent.change(search, { target: { value: 'book-9' } });
+    expect(screen.queryByText('book-0.zip')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '恢复为新副本…' }));
+    expect(screen.getByLabelText('新副本名称')).toBeTruthy();
+    view.rerender(<WorkspacePanel projectId="beta" />);
+    expect(screen.queryByLabelText('新副本名称')).toBeNull();
+    expect(await screen.findByText('book-0.zip')).toBeTruthy();
   });
 
   it('offers switch button after restoring a backup and supports backup download/import', async () => {
@@ -234,6 +358,7 @@ describe('WorkspacePanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认恢复' }));
 
     const switchBtn = await screen.findByRole('button', { name: '立即切换到恢复的项目' });
+    expect(invalidateProjectCatalog).toHaveBeenCalled();
     fireEvent.click(switchBtn);
     expect(onSwitchProject).toHaveBeenCalledWith('alpha-restored');
   });

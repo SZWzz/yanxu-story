@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from backend.plugin_environment import ensure_plugin_environment
 from backend.plugin_sandbox.runtime import PluginProcess, PluginProcessError
 
 
@@ -49,8 +48,8 @@ def _server() -> tuple[socket.socket, int, threading.Thread]:
 
 
 @pytest.mark.skipif(
-    not (sys.platform == "darwin" or sys.platform.startswith("linux")),
-    reason="OS-level sandbox is only implemented on macOS/Linux",
+    not (sys.platform in {"darwin", "win32"} or sys.platform.startswith("linux")),
+    reason="no OS-level sandbox on this platform",
 )
 def test_network_permission_is_enforced_by_the_sandbox(tmp_path):
     package = _package(tmp_path)
@@ -66,6 +65,8 @@ def test_network_permission_is_enforced_by_the_sandbox(tmp_path):
             try:
                 process.start()
             except PluginProcessError as exc:
+                if sys.platform == "win32":
+                    raise
                 pytest.skip(f"sandbox unavailable here: {exc.code}")
             result = process.hook("on_note_load", note_path="a.md", content=str(port))
             return str(result.get("result"))
@@ -75,8 +76,8 @@ def test_network_permission_is_enforced_by_the_sandbox(tmp_path):
             thread.join(timeout=2)
 
     assert call(("notes:read",)).startswith("BLOCKED:")
-    # Even with outbound network permission, macOS SBPL denies loopback so plugins
+    # Even with outbound network permission, macOS SBPL and Windows AppContainer deny loopback so plugins
     # cannot reach the local Yanxu API directly. Linux bwrap only supports all-or-nothing
     # `--unshare-net` and cannot block loopback alone without a separate netns helper.
-    if sys.platform == "darwin":
+    if sys.platform in {"darwin", "win32"}:
         assert call(("notes:read", "network")).startswith("BLOCKED:")

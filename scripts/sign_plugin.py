@@ -9,8 +9,8 @@ Usage::
     python scripts/sign_plugin.py inspect note_stats-1.0.0.yxplugin
 
 `plugin-src/` must contain ``manifest.json`` and the ``plugin/`` package (plus optional
-``wheels/``, README/LICENSE). The private key file is written with 0600 and must never
-be committed or copied into a project vault.
+``wheels/``, README/LICENSE). Generate the publisher key once, outside the plugin
+source and project vault. Keep it private and reuse it for updates.
 """
 
 from __future__ import annotations
@@ -30,12 +30,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend.plugin_packages import (  # noqa: E402
-    PACKAGE_SUFFIX,
     canonical_json,
     fingerprint_of,
     parse_manifest,
     verify_package,
 )
+from backend.private_files import private_temp_file  # noqa: E402
 
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
@@ -67,8 +67,22 @@ def _key_material(private_key: Ed25519PrivateKey) -> dict[str, str]:
 def keygen(out: Path) -> None:
     material = _key_material(Ed25519PrivateKey.generate())
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(material, indent=2) + "\n", encoding="utf-8")
-    os.chmod(out, 0o600)
+    fd, temporary = private_temp_file(out)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(material, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        # Publish the complete, private file without overwriting an existing
+        # publisher identity, even when two keygen commands run together.
+        if os.name == "nt":
+            os.rename(temporary, out)
+        else:
+            os.link(temporary, out)
+    except FileExistsError:
+        raise SystemExit("私钥文件已存在。请用原密钥签名，或选择新的输出路径。") from None
+    finally:
+        Path(temporary).unlink(missing_ok=True)
     print(f"私钥：{out}")
     print(f"公钥指纹：{material['fingerprint']}")
     print("把私钥留在本机，不要提交；公钥指纹用于让作者确认发布者。")
@@ -81,13 +95,42 @@ def _read_key(path: Path) -> Ed25519PrivateKey:
     return Ed25519PrivateKey.from_private_bytes(base64.b64decode(data["private_key"]))
 
 
+def _contains_publisher_key(content: bytes, private_marker: bytes) -> bool:
+    if private_marker in content:
+        return True
+    # A backup from a different release can contain an older publisher key.
+    if b'"private_key"' not in content:
+        return False
+    try:
+        data = json.loads(content)
+    except (UnicodeDecodeError, ValueError):
+        return False
+    return (
+        isinstance(data, dict)
+        and data.get("algorithm") == "ed25519"
+        and isinstance(data.get("private_key"), str)
+    )
+
+
 def pack(source: Path, key_path: Path, out: Path) -> None:
+    source_root = source.resolve()
+    if key_path.resolve().is_relative_to(source_root):
+        raise SystemExit("请把签名私钥移到插件源码目录之外。")
+    if out.exists() and out.samefile(key_path):
+        raise SystemExit("输出文件会覆盖签名私钥，请选择其他路径。")
+    if out.is_symlink() or (out.exists() and (
+        out.stat().st_nlink > 1 or out.resolve().is_relative_to(source_root)
+    )):
+        raise SystemExit("输出文件可能覆盖源码或其他链接文件，请选择其他路径。")
     manifest_path = source / "manifest.json"
     if not manifest_path.is_file():
         raise SystemExit(f"缺少 {manifest_path}")
     manifest_raw = manifest_path.read_bytes()
     manifest = parse_manifest(manifest_raw)  # validates schema/id/permissions/entry shape
 
+    private_key = _read_key(key_path)
+    material = _key_material(private_key)
+    private_marker = material["private_key"].encode("ascii")
     files: dict[str, bytes] = {}
     for path in sorted(source.rglob("*")):
         if not path.is_file() or path.name == "signature.json":
@@ -99,19 +142,18 @@ def pack(source: Path, key_path: Path, out: Path) -> None:
             "manifest.json", "README.md", "README.txt", "LICENSE", "LICENSE.md", "NOTICE",
         }:
             raise SystemExit(f"插件源里有不允许的顶层文件：{relative}")
-        files[relative] = path.read_bytes()
+        content = path.read_bytes()
+        if _contains_publisher_key(content, private_marker):
+            raise SystemExit(f"插件文件中包含签名私钥，请先移除：{relative}")
+        files[relative] = content
 
     if not manifest.is_declarative:
         entry_path = manifest.entry.split(":", 1)[0].replace(".", "/")
         if f"{entry_path}.py" not in files and f"{entry_path}/__init__.py" not in files:
             raise SystemExit(f"entry 指向的模块不存在：{entry_path}")
 
-    private_key = _read_key(key_path)
-    public_key = private_key.public_key().public_bytes(
-        serialization.Encoding.Raw, serialization.PublicFormat.Raw
-    )
-    public_b64 = base64.b64encode(public_key).decode("ascii")
-    fingerprint = fingerprint_of(public_b64)
+    public_b64 = material["public_key"]
+    fingerprint = material["fingerprint"]
 
     payload = {
         "schema": 1,

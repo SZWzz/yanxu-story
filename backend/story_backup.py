@@ -8,6 +8,7 @@ import logging
 import os
 import sqlite3
 import time
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 import shutil
 import tempfile
@@ -33,6 +34,7 @@ from .delivery_paths import (
     resolve_delivery_path,
 )
 from .document_store import DocumentStore
+from .path_safety import has_link_below, is_link_or_junction
 from .story_rag_index_repository import RagIndexRepository
 from .provider_credentials import secret_file_paths
 from .story_state import SCHEMA_NAME, SCHEMA_VERSION, StoryStateError, StoryStateStore
@@ -372,15 +374,11 @@ def _backup_connection(source: sqlite3.Connection, destination: Path) -> None:
         target.close()
 
 
-def _make_restored_agent_database_self_contained(database: Path) -> None:
-    """把恢复出来的 agent.sqlite3 收敛成**自包含**的日志模式。
+def _make_snapshot_self_contained(database: Path) -> None:
+    """Finalize a disposable SQLite image before hashing, archiving or restoring it.
 
-    备份镜像只有一个主文件；而 WAL 模式的数据库在缺少 `-shm`/`-wal` 旁文件时**不能被
-    只读连接打开**（`sqlite3.connect("file:...?mode=ro")` 直接报 `unable to open database
-    file`）。`agent_database.ensure_agent_database` 恰恰用只读连接核对“这个库到底有没有
-    迁移标记”，于是：一旦控制面把 agent.sqlite3 切到 WAL（H50-04 打开控制库就会），恢复
-    就会在还原完成到一半时失败。恢复出来的是一份**新副本**，把它写回 DELETE 模式是安全的；
-    应用下次按自己的需要再切回 WAL。
+    The ZIP carries only the main database. A WAL header can require new sidecars
+    on first open even after SQLite's last checkpoint. Never switch the live vault.
     """
 
     connection = sqlite3.connect(database)
@@ -388,7 +386,7 @@ def _make_restored_agent_database_self_contained(database: Path) -> None:
         mode = connection.execute("PRAGMA journal_mode=DELETE").fetchone()
         connection.commit()
         if mode is None or str(mode[0]).lower() != "delete":
-            raise BackupError(f"restored Agent database kept a sidecar journal mode: {mode}")
+            raise BackupError(f"{database.name} snapshot kept a sidecar journal mode: {mode}")
     finally:
         connection.close()
 
@@ -1054,6 +1052,26 @@ def _simulation_counts(database: Path) -> dict[str, int]:
         connection.close()
 
 
+def _backup_files(root: Path, *, include_hidden: bool) -> Iterator[Path]:
+    """Fail before following a redirect or silently omitting a user file."""
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        if is_link_or_junction(directory) or not directory.resolve().is_relative_to(root):
+            raise BackupError(f"backup directory is a link: {directory.relative_to(root)}")
+        for path in sorted(directory.iterdir()):
+            if not include_hidden and path.name.startswith("."):
+                continue
+            if is_link_or_junction(path):
+                raise BackupError(f"backup contains a link: {path.relative_to(root)}")
+            if path.is_dir():
+                pending.append(path)
+            elif path.is_file() and path.resolve().is_relative_to(root):
+                yield path
+            else:
+                raise BackupError(f"backup contains a special file: {path.relative_to(root)}")
+
+
 def _agent_environment_members(
     env: Any,
     prefix: str,
@@ -1063,22 +1081,16 @@ def _agent_environment_members(
     """Collect only one project's agent environment, refusing links outside it."""
 
     root = env.root
+    if has_link_below(env.vault_root, root):
+        raise BackupError(f"agent environment contains a link: {prefix}")
     if not root.exists():
         return
-    if root.is_symlink() or not root.is_dir():
+    if not root.is_dir():
         raise BackupError(f"agent environment is not a regular directory: {prefix}")
-    resolved_root = root.resolve()
-    for path in sorted(root.rglob("*")):
-        if path.is_dir():
-            continue
-        if path.is_symlink() or not path.is_file():
-            raise BackupError(f"agent environment contains a link or special file: {prefix}")
+    for path in _backup_files(root, include_hidden=True):
         relative = path.relative_to(root).as_posix()
         if not relative or not _safe_member(relative):
             raise BackupError(f"agent environment contains an unsafe path: {prefix}")
-        resolved = path.resolve()
-        if resolved_root not in resolved.parents:
-            raise BackupError(f"agent environment path escapes its root: {prefix}")
         member = f"{prefix}/{relative}"
         payload = path.read_bytes()
         if member in files:
@@ -1100,11 +1112,11 @@ def create_story_backup(
     leaked = [path for path in secret_file_paths() if path.is_file() and notes_root in path.resolve().parents]
     if leaked:
         raise BackupError(
-            "secret material (provider or MCP) must live outside the vault: "
+            "secret material (provider, MCP or session) must live outside the vault: "
             + ", ".join(str(path) for path in leaked)
             + " would be archived as writing; move it out or point"
             " STORYIDE_PROVIDER_CONFIG_FILE / STORYIDE_MCP_CONFIG_FILE /"
-            " STORYIDE_MCP_SECRETS_FILE / OPENCODE_AUTH_FILE outside it"
+            " STORYIDE_MCP_SECRETS_FILE / OPENCODE_AUTH_FILE / STORYIDE_SESSION_SECRET_FILE outside it"
         )
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination in {
@@ -1208,6 +1220,8 @@ def create_story_backup(
                 scoped_goal = temporary_path / name
                 _scope_goal_snapshot(source_goal, scoped_goal, store.project_id)
                 goal_members[member] = scoped_goal
+        for snapshot in (database, agent_database, knowledge_database, *goal_members.values()):
+            _make_snapshot_self_contained(snapshot)
         files: dict[str, dict[str, Any]] = {
             "story.sqlite3": {"sha256": _digest(database), "size": database.stat().st_size},
             "agent.sqlite3": {"sha256": _digest(agent_database), "size": agent_database.stat().st_size},
@@ -1253,6 +1267,7 @@ def create_story_backup(
                     files,
                     agent_payloads,
                 )
+            _make_snapshot_self_contained(simulation_database)
             files["simulations.sqlite3"] = {
                 "sha256": _digest(simulation_database),
                 "size": simulation_database.stat().st_size,
@@ -1296,9 +1311,7 @@ def create_story_backup(
             }
         document_paths: list[tuple[Path, str]] = []
         if notes_root.exists():
-            for path in sorted(notes_root.rglob("*")):
-                if not path.is_file() or any(part.startswith(".") for part in path.relative_to(notes_root).parts):
-                    continue
+            for path in _backup_files(notes_root, include_hidden=False):
                 if path.resolve() == destination:
                     continue
                 relative = path.relative_to(notes_root).as_posix()
@@ -1362,6 +1375,8 @@ def create_story_backup(
             for member, path in goal_members.items():
                 archive.write(path, member)
             for path, member in document_paths:
+                if has_link_below(notes_root, path) or not path.resolve().is_relative_to(notes_root):
+                    raise BackupError(f"document changed to a link during backup: {member}")
                 archive.write(path, member)
             for member, payload in delivery_payloads.items():
                 archive.writestr(member, payload)
@@ -1553,7 +1568,7 @@ def restore_story_backup(
         shutil.copy2(staging / "story.sqlite3", restored_root / ".storyide" / "story.sqlite3")
         if has_agent_database:
             shutil.copy2(staging / "agent.sqlite3", restored_root / ".storyide" / "agent.sqlite3")
-            _make_restored_agent_database_self_contained(
+            _make_snapshot_self_contained(
                 restored_root / ".storyide" / "agent.sqlite3"
             )
         if has_knowledge_database:
@@ -1682,7 +1697,12 @@ def restore_story_backup(
                 restored_account_path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(staging / "agent-memory" / "account.json", restored_account_path)
         actual_counts = _counts(restored_store)
-        if not _counts_match(manifest.get("counts"), actual_counts, manifest.get("counted_tables")):
+        # A legacy book can supply a first profile for a character. Reconcile
+        # only rows actually inserted by this restore's one-time schema upgrade.
+        archive_counts = dict(actual_counts)
+        if restored_store.migrated_voice_profile_count:
+            archive_counts["story_entity_profiles"] -= restored_store.migrated_voice_profile_count
+        if not _counts_match(manifest.get("counts"), archive_counts, manifest.get("counted_tables")):
             raise BackupError("restored state counts do not match manifest")
         # A copied worker lease cannot be trusted after restore. Keep the job
         # record but require explicit recovery rather than resending a model

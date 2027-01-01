@@ -220,6 +220,53 @@ def test_resolve_endpoint_returns_override_metadata_for_configured_provider(
     assert resolved["fallback_used"] is False
 
 
+def test_secondary_provider_context_window_round_trip_and_agent_use(monkeypatch, tmp_path: Path) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend.http.routers import simulations as sim_router
+
+    _configure_provider_store(monkeypatch, tmp_path)
+    story_store, _ = _bind_proj1_router(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        "backend.agent_environment.get_model_settings",
+        lambda _store: {"provider": "openai", "model": "gpt-5-mini"},
+    )
+    app = FastAPI()
+    app.include_router(sim_router.simulations_api_router, prefix="/api")
+    pool = "/api/projects/proj-1/simulations/providers"
+    url = f"{pool}/deepseek"
+    with TestClient(app) as client:
+        def read_entry():
+            response = client.get(pool)
+            assert response.status_code == 200
+            assert response.json()["default_provider"] == "openai"
+            return next(p for p in response.json()["providers"] if p["id"] == "deepseek")
+
+        saved = client.put(url, json={
+            "api_key": "test-only-key", "default_model": "deepseek-chat", "context_window": 8192,
+        })
+        assert saved.status_code == 200
+        assert "test-only-key" not in saved.text
+        assert read_entry()["context_window"] == 8192
+        assert read_entry()["context_window_source"] == "manual"
+        assert client.put(url, json={"timeout_seconds": 60}).status_code == 200
+        resolved = resolve_endpoint_for_agent(
+            story_store, provider_route="deepseek", model="deepseek-chat", model_profile={},
+        )
+        assert resolved["context_window"] == 8192
+        assert resolved["context_window_source"] == "manual"
+        for invalid in (0, -1, 1023, 1024.5, True):
+            rejected = client.put(url, json={"api_key": "must-not-replace", "context_window": invalid})
+            assert rejected.status_code == 422
+            assert get_provider_api_key("deepseek") == "test-only-key"
+        assert read_entry()["context_window"] == 8192
+        assert client.put(url, json={"context_window": None}).status_code == 200
+        cleared = read_entry()
+        assert cleared["context_window"] is None
+        assert cleared["context_window_source"] != "manual"
+
+
 def test_verifiers_run_deterministic_checks() -> None:
     bad_json = run_agent_verifiers("not json", ["json_valid"])
     assert bad_json[0]["passed"] is False

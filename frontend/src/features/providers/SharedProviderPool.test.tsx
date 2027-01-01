@@ -71,6 +71,88 @@ beforeEach(() => {
 });
 
 describe('SharedProviderPool', () => {
+  it('服务读取失败时提供重试，不把不可用误报为尚未配置', async () => {
+    vi.mocked(fetchProvidersPool).mockResolvedValueOnce({ kind: 'failed', detail: 'network_error' });
+    render(<SharedProviderPool projectId="alpha" />);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/模型服务/);
+    expect(screen.queryByTestId('no-global-default-banner')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重新读取模型服务' }));
+    expect(await screen.findByLabelText('服务默认模型')).toBeTruthy();
+  });
+
+  it('大目录默认收起，可按模型和服务商检索，选中后直接编辑', () => {
+    const catalog = Array.from({ length: 10 }, (_, i) => ({
+      ...providers[1], id: 'cloud-' + i, label: '云服务 ' + i, configured: false, has_api_key: false, default_model: 'writer-' + i,
+    }));
+    render(<SharedProviderPool projectId="alpha" providers={[...providers, ...catalog]} />);
+    const toggle = screen.getByRole('button', { name: /添加模型服务/ });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(toggle);
+    fireEvent.change(screen.getByRole('searchbox', { name: '查找模型服务' }), { target: { value: 'WRITER-7' } });
+    expect(screen.queryByRole('button', { name: /云服务 6/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /云服务 7/ }));
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect((screen.getByLabelText('服务默认模型') as HTMLInputElement).value).toBe('writer-7');
+  });
+
+  it('非默认服务保存和清除手动上下文长度，不影响全局默认模型', async () => {
+    const pool = [{ ...providers[0], is_global_default: true }, providers[1]];
+    const { rerender } = render(<SharedProviderPool projectId="alpha" providers={pool} />);
+    fireEvent.click(screen.getByRole('button', { name: /DeepSeek/ }));
+    const field = screen.getByLabelText('上下文长度上限');
+    fireEvent.change(field, { target: { value: '8192' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+    await waitFor(() => expect(updateProviderPoolEntry).toHaveBeenCalledWith(
+      'alpha', 'deepseek', expect.objectContaining({ context_window: 8192 }),
+    ));
+    rerender(<SharedProviderPool projectId="alpha" providers={[pool[0], { ...pool[1], context_window: 8192 }]} />);
+    fireEvent.change(field, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+    await waitFor(() => expect(updateProviderPoolEntry).toHaveBeenLastCalledWith(
+      'alpha', 'deepseek', expect.objectContaining({ context_window: null }),
+    ));
+  });
+
+  it('不把服务商的上下文元数据写成手动覆盖，也不默默修正无效的数值', async () => {
+    const pool = [{ ...providers[0], context_window: 65536, context_window_source: 'provider' }];
+    render(<SharedProviderPool projectId="alpha" providers={pool} allowSetGlobalDefault={false} />);
+    const field = screen.getByLabelText('上下文长度上限') as HTMLInputElement;
+    expect(field.value).toBe('');
+    fireEvent.change(field, { target: { value: '100' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+    expect(screen.getByRole('alert').textContent).toContain('1024');
+    expect(updateProviderPoolEntry).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: '' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: /最长等待时间/ }), { target: { value: '400' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+    expect(screen.getByRole('alert').textContent).toContain('300');
+    expect(updateProviderPoolEntry).not.toHaveBeenCalled();
+  });
+
+  it('未保存服务切换需要确认，放弃后不带入另一个服务的密钥', () => {
+    render(<SharedProviderPool projectId="alpha" providers={providers} />);
+    const key = screen.getByLabelText('模型服务 API 密钥') as HTMLInputElement;
+    fireEvent.change(key, { target: { value: 'only-a-draft' } });
+    fireEvent.click(screen.getByRole('button', { name: /DeepSeek/ }));
+    expect(key.value).toBe('only-a-draft');
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(key.value).toBe('only-a-draft');
+    fireEvent.click(screen.getByRole('button', { name: /DeepSeek/ }));
+    fireEvent.click(screen.getByRole('button', { name: '放弃并切换' }));
+    expect(key.value).toBe('');
+    expect((screen.getByLabelText('服务默认模型') as HTMLInputElement).value).toBe('deepseek-chat');
+    expect(updateProviderPoolEntry).not.toHaveBeenCalled();
+  });
+
+  it('连接结论只对应实际测试过的地址、密钥和模型', async () => {
+    render(<SharedProviderPool projectId="alpha" providers={providers} />);
+    fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
+    expect(await screen.findByText(/连接正常/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('服务默认模型'), { target: { value: 'other-model' } });
+    expect(screen.queryByTestId('connection-verdict')).toBeNull();
+    expect(screen.getByText('本地服务（未检测）')).toBeTruthy();
+  });
+
   it('explains a failed connection before offering the original diagnostic', async () => {
     vi.mocked(testProviderPoolEntry).mockResolvedValueOnce({
       kind: 'ok', value: { status: 'failed', code: 'provider_unavailable', message: 'provider connection failed' },

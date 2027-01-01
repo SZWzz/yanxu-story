@@ -197,6 +197,40 @@ class _NoArgs(StrictToolArgs):
     """Schema for tools that need no arguments."""
 
 
+class OpeningWorkflowArgs(StrictToolArgs):
+    # Replay the P8–P10 declaration verbatim for an already admitted turn.
+    model_config = ConfigDict(title="CreativeWorkflowArgs")
+    action: Literal["inspect", "prepare", "propose"]
+    workflow: Literal["book_creation", "book_blueprint", "material_building"] = "book_creation"
+
+
+class CreativeWorkflowArgs(StrictToolArgs):
+    action: Literal["inspect", "prepare", "propose"]
+    workflow: Literal["book_creation", "book_blueprint", "material_building", "chapter_planning",
+                      "plot_orchestration", "chapter_drafting", "consistency_review"] = "book_creation"
+
+
+class PreparePlotArgs(StrictToolArgs):
+    action: Literal["prepare"]
+    workflow: Literal["plot_orchestration"]
+
+
+class PrepareDraftArgs(StrictToolArgs):
+    action: Literal["prepare"]
+    workflow: Literal["chapter_drafting"]
+
+
+class PrepareReportArgs(StrictToolArgs):
+    action: Literal["prepare"]
+    workflow: Literal["consistency_review"]
+
+
+class SuggestCreationStepArgs(StrictToolArgs):
+    step: Literal["discuss_book", "review_book", "discuss_materials", "plan_chapter", "review_plot",
+                  "trial_excerpt", "choose_chapter", "choose_range", "choose_plot"]
+    reason: str = Field(default="", max_length=120, pattern=r"^[^\x00-\x1f]*$")
+
+
 class GetStoryRulesArgs(StrictToolArgs):
     modules: list[str] | None = Field(
         default=None,
@@ -1393,8 +1427,7 @@ class StageBlueprintProposalArgs(StrictToolArgs):
     content: dict[str, Any] = Field(
         description=(
             "完整蓝图内容（book 或 chapter 形状）；字段与预算由服务端校验，超限整份拒绝。"
-            "全书蓝图支持可选 `style_profile`（pov_distance/sentence_rhythm/default_scene_type/anti_ai_strictness/custom_banned_phrases）、"
-            "`character_voice_cards`（[{entity_id,speech_traits,catchphrases,taboo_phrases}]，上限 12 张）"
+            "全书蓝图支持可选 `style_profile`（pov_distance/sentence_rhythm/default_scene_type/anti_ai_strictness/custom_banned_phrases）"
             "与 `reference_isolation`（forbidden_proper_nouns/template_name）；"
             "章节蓝图支持可选 `summary`（≤500 字章节摘要）、`mentioned_entity_ids`（仅提及未出场人物 ID 列表）、"
             "`scene_beats`（[{id,title,beat_kind,action,outcome,emotion,subtext,active_entity_id,hook_label}]，"
@@ -1418,6 +1451,30 @@ class StageBlueprintProposalArgs(StrictToolArgs):
         max_length=200,
         description="read_blueprint 返回的 target.book_revision_id，原样回传（没有已采用全书版本时传 null）",
     )
+
+    @field_validator("content")
+    @classmethod
+    def validate_chapter_cards(cls, content: dict[str, Any]) -> dict[str, Any]:
+        # Reject common outline/scene mixups before asking for approval. The
+        # domain normalizer otherwise drops text/note from a scene silently.
+        for key in ("goals", "outline"):
+            items = content.get(key)
+            if isinstance(items, list) and any(not isinstance(item, dict) for item in items):
+                raise ValueError(f"{key} 每项须为含 id 和 text 的对象，不能用字符串。")
+        beats = content.get("scene_beats")
+        if isinstance(beats, list) and any(
+            isinstance(beat, dict) and ("text" in beat or "note" in beat) for beat in beats
+        ):
+            raise ValueError("scene_beats 使用 id、title、action、outcome 等字段，不支持 text 或 note。")
+        return content
+
+
+class StageBookSettingsArgs(StageBlueprintProposalArgs):
+    scope_key: Literal["book"] = "book"
+    content: dict[str, Any] = Field(description=(
+        "只提交 read_blueprint 返回的 allowed_fields 中有依据的非空变化。省略项保留，不传 kind。"
+        "短语和隔离专名只追加，样稿、清空和删除请作者手工操作。"
+    ))
 
 
 class CompileSceneStyleArgs(StrictToolArgs):

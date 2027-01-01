@@ -12,6 +12,7 @@ import {
   type StoryCharacterProfile,
   type StoryEntityRow,
 } from '../../../services/story';
+import { useChapterActions } from '../../chapters/ChapterActions';
 import { presentFilledFields } from '../material-library/materialPresentation';
 import { PROFILE_SECTION_ID, StructuredProfileReadView } from '../profile/StructuredProfileEditor';
 import {
@@ -27,6 +28,8 @@ import {
 } from '../material-editing/materialDrafts';
 import {
   CHARACTER_PROFILE_FIELDS,
+  VOICE_FIELDS,
+  phraseError,
   characterProfileFromDraft,
   characterProfileToDraft,
   emptyCharacterProfileDraft,
@@ -40,8 +43,11 @@ const READING_FIELDS = ['personality', 'goals', 'appearance', 'preferences', 'ba
 type LoadState<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed'; detail: string };
 
 /** 只有作者「保留草稿」过的那几份输入才会落盘，所以恢复时也只认自己声明过的字段。 */
-function storableCharacterDraft(stored: MaterialDraft): CharacterProfileDraft {
+function storableCharacterDraft(stored: MaterialDraft, saved: StoryCharacterProfile): CharacterProfileDraft {
   const draft = emptyCharacterProfileDraft();
+  // Older local drafts predate voices. Retain migrated values unless the author explicitly cleared them.
+  const current = characterProfileToDraft(saved.profile);
+  for (const { id } of VOICE_FIELDS) draft[id] = current[id];
   for (const field of CHARACTER_PROFILE_FIELDS) {
     const value = stored.payload[field.id];
     if (typeof value === 'string') draft[field.id] = value;
@@ -66,6 +72,7 @@ export function CharacterProfileEditor({
   entity: StoryEntityRow;
   onEntityReloaded: (entity: StoryEntityRow) => void;
 }) {
+  const actions = useChapterActions();
   const [loaded, setLoaded] = useState<LoadState<StoryCharacterProfile>>({ kind: 'loading' });
   const [draft, setDraft] = useState<CharacterProfileDraft>(emptyCharacterProfileDraft);
   const [mode, setMode] = useState<'read' | 'edit'>('read');
@@ -93,7 +100,7 @@ export function CharacterProfileEditor({
         if (stored === null) {
           setDraft(characterProfileToDraft(result.profile.profile));
         } else {
-          setDraft(storableCharacterDraft(stored));
+          setDraft(storableCharacterDraft(stored, result.profile));
           setMode('edit');
           if (stored.baseRevision === result.profile.revision_id) {
             setNotice('已恢复上次保留的人物设定草稿；确认后再保存。');
@@ -110,8 +117,9 @@ export function CharacterProfileEditor({
     return () => { active = false; };
   }, [projectId, entity.id, entity.revision_id, reloadToken]);
 
+  const invalidPhrases = phraseError(draft, loaded.kind === 'ready' ? loaded.value.profile : {});
   const save = async (): Promise<MaterialSaveOutcome> => {
-    if (loaded.kind !== 'ready' || saving) return 'failed';
+    if (loaded.kind !== 'ready' || saving || invalidPhrases) return 'failed';
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -150,7 +158,7 @@ export function CharacterProfileEditor({
     if (loaded.kind !== 'ready') return 'failed';
     const result = saveDraft(projectId, entity.id, PROFILE_SECTION_ID, {
       baseRevision: loaded.value.revision_id,
-      payload: characterProfileFromDraft(draft),
+      payload: { ...draft },
     });
     if (result.kind === 'too-large') return 'too-large';
     if (result.kind === 'too-many') return 'too-many';
@@ -195,8 +203,16 @@ export function CharacterProfileEditor({
   };
   useMaterialEditAction('profile', () => beginEdit(true), loaded.kind === 'ready' && !saving);
 
-  const hasFilledFields = loaded.kind === 'ready'
-    && presentFilledFields(CHARACTER_PROFILE_FIELDS, loaded.value.profile).length > 0;
+  const display = loaded.kind === 'ready' ? characterProfileToDraft(loaded.value.profile) : null;
+  const hasFilledFields = presentFilledFields(CHARACTER_PROFILE_FIELDS, display).length > 0;
+  const openTask = actions?.projectId === projectId && entity.project_id === projectId && entity.status === 'active'
+    && entity.kind === 'character' && loaded.kind === 'ready' && loaded.value.voice_available === true
+    ? actions.openBookTask : undefined;
+  const editField = (id: keyof CharacterProfileDraft, value: string) => {
+    setDraft((current) => ({ ...current, [id]: value }));
+    setError(null);
+    setNotice(null);
+  };
 
   const cancelEdit = () => {
     if (loaded.kind === 'ready') setDraft(characterProfileToDraft(loaded.value.profile));
@@ -227,7 +243,7 @@ export function CharacterProfileEditor({
             <Button size="sm" variant="quiet" onClick={cancelEdit}>取消编辑</Button>
             <Button
               size="sm"
-              disabled={loaded.kind !== 'ready' || saving || (loaded.kind === 'ready' && sameCharacterProfileDraft(draft, loaded.value.profile))}
+              disabled={loaded.kind !== 'ready' || saving || !!invalidPhrases || (loaded.kind === 'ready' && sameCharacterProfileDraft(draft, loaded.value.profile))}
               onClick={() => void save()}
             >
               {saving ? '正在保存…' : '保存人物设定'}
@@ -236,17 +252,29 @@ export function CharacterProfileEditor({
         )}
       </div>
       {mode === 'read' ? (
-        loaded.kind === 'ready'
-          ? <StructuredProfileReadView title="人物设定" fields={READING_FIELDS} profile={loaded.value.profile} />
-          : null
+        display && <>
+          {(!hasFilledFields || presentFilledFields(READING_FIELDS, display).length > 0) &&
+            <StructuredProfileReadView title="人物设定" fields={READING_FIELDS} profile={display} />}
+          <div className="mt-4 border-t border-line-soft pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-ui font-medium text-ink">说话方式</h4>
+              {openTask && <Button size="sm" variant="quiet" onClick={() => openTask({
+                title: '为「' + entity.name + '」拟声音卡', candidateOnly: true, replaceOnly: true,
+                voiceTarget: entity.id, voiceName: entity.name,
+                text: '请为「' + entity.name + '」拟一份待审的人物资料提案，只修改声音卡。先核对已保存的资料和说话方式，' +
+                  '有依据再补充说话习惯、口头禅、禁用表达与典型对白。资料不足先问我，等我确认后再采用。',
+              })}>为该角色拟声音卡</Button>}
+            </div>
+            <p className="my-1 text-meta text-ink-3">{loaded.kind === 'ready' && loaded.value.voice_available === true
+              ? '角色出场时，助手会参考已保存的声音卡。' : '可在人物设定中记录说话习惯、常用语和典型对白。'}</p>
+            {presentFilledFields(VOICE_FIELDS, display).length > 0 &&
+              <StructuredProfileReadView title="说话方式" fields={VOICE_FIELDS} profile={display} />}
+          </div>
+        </>
       ) : (
         <div className="min-w-0 space-y-4 pt-2">
           {READING_FIELDS.map((field) => {
-            const onChange = (value: string) => {
-              setDraft((current) => ({ ...current, [field.id]: value }));
-              setError(null);
-              setNotice(null);
-            };
+            const onChange = (value: string) => editField(field.id, value);
             return field.id === 'gender' ? (
               <ProjectTextField
                 key={field.id}
@@ -272,6 +300,16 @@ export function CharacterProfileEditor({
               />
             );
           })}
+          <fieldset className="grid min-w-0 gap-3 border-t border-line-soft pt-3">
+            <legend className="pr-2 text-ui font-medium text-ink">说话方式</legend>
+            {VOICE_FIELDS.map(field => (
+              <ProjectTextAreaField key={field.id} label={field.label} value={draft[field.id]}
+                description={field.maxLength ? undefined : '每行一条，最多 6 条，每条不超过 80 字。'}
+                placeholder="可留空" autoComplete="off" rows={2} maxLength={field.maxLength}
+                disabled={loaded.kind !== 'ready' || saving} onChange={value => editField(field.id, value)} />
+            ))}
+            {invalidPhrases && <p role="alert" className="text-ui text-red">{invalidPhrases}</p>}
+          </fieldset>
         </div>
       )}
       {loaded.kind === 'loading' ? <p role="status" className="text-meta text-ink-3">正在读取人物设定…</p> : null}

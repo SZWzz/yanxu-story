@@ -19,6 +19,16 @@ afterEach(() => {
 });
 
 describe('blueprint client', () => {
+  it('仅当前项目的全书响应显式开启定向设定，保留内容摘要', async () => {
+    for (const flag of [true, false, undefined, 'true']) {
+      stubJson(200, { project_id:'alpha', scope:{kind:'book'}, content_hash:'h', book_settings_available:flag });
+      expect(await fetchBlueprintCurrent('alpha','book')).toMatchObject({
+        kind:'ok', value:{content_hash:'h', book_settings_available:flag === true},
+      });
+    }
+    stubJson(200, {project_id:'other',scope:{kind:'book'},book_settings_available:true});
+    expect(await fetchBlueprintCurrent('alpha','book')).toMatchObject({kind:'failed'});
+  });
   it('衔接检查限定章对时传递上章 ID，未指定时仍读取本章最新结果', async () => {
     const get = stubJson(200, {seam_review: null});
     await fetchLatestSeamReview('alpha', 'two', undefined, 'one/A');

@@ -43,6 +43,10 @@ test.describe('本地密码模式', () => {
     await expect(page.getByRole('heading', { name: '输入访问密码' })).toBeVisible();
     await expect(page.locator('input[name="password"]')).toBeVisible();
 
+    for (const control of [page.locator('input[name="password"]'), page.getByRole('button')]) {
+      expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    }
+
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
@@ -79,6 +83,15 @@ test.describe('账号模式', () => {
     await expect(page.getByRole('heading', { name: '邀请码注册' })).toBeVisible();
     await expect(page.locator('input[name="invite_code"]')).toBeVisible();
     await expect(page.locator('input[name="password"]')).toBeVisible();
+  });
+
+  test('邀请码表单在小屏可触控且不横向溢出', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.goto(`http://127.0.0.1:${IDENTITY_PORT}/login?mode=register`);
+    for (const control of await page.locator('form :is(input:not([type="hidden"]), button, a)').all()) {
+      expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   });
 
   test('shows the readable error for an invalid invite', async ({ page }) => {

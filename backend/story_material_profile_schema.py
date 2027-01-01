@@ -11,7 +11,12 @@ import json
 from collections.abc import Mapping
 from typing import Any, Callable
 
-from .story_character_profile_rules import CHARACTER_PROFILE_LIMITS, normalize_character_profile
+from .story_character_profile_rules import (
+    CHARACTER_PROFILE_LIMITS,
+    VOICE_LIST_LIMIT,
+    normalize_character_profile,
+    validate_voice_change,
+)
 from .story_faction_profile_rules import FACTION_PROFILE_LIMITS, normalize_faction_profile
 from .story_object_profile_rules import OBJECT_PROFILE_LIMITS, normalize_object_profile
 from .story_organization_profile_rules import ORGANIZATION_PROFILE_LIMITS, normalize_organization_profile
@@ -30,6 +35,10 @@ PROFILE_FIELDS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("preferences", "偏好", "text"),
         ("goals", "目标", "text"),
         ("background", "经历", "text"),
+        ("speech_traits", "说话习惯", "text"),
+        ("catchphrases", "口头禅", "string_list"),
+        ("taboo_phrases", "禁用表达", "string_list"),
+        ("dialogue_example", "典型对白", "text"),
     ),
     "place": (
         ("place_type", "地点类别", "text"),
@@ -162,6 +171,7 @@ def material_profile_schema(kind: str) -> dict[str, Any]:
                 "label": label,
                 "value_type": value_type,
                 "max_length": limits.get(field),
+                **({"max_items": VOICE_LIST_LIMIT} if clean_kind == "character" and value_type == "string_list" else {}),
                 "read_only": False,
                 "proposal_allowed": True,
                 "options": [],
@@ -194,6 +204,8 @@ def normalize_profile_patch(kind: str, raw: Any) -> dict[str, Any]:
         if field not in result:
             raise StoryStateError(f"material_change_empty_profile_field: {path}")
         normalized[str(path)] = result[field]
+    if clean_kind == "character":
+        validate_voice_change(merge_profile_values({}, normalized), {})
     return normalized
 
 

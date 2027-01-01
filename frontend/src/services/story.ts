@@ -12,11 +12,11 @@
 export * from './storyTypes';
 export * from './storyAssets';
 export * from './storyReview';
+export * from './storyChapters';
 export * from './storyProfilesAndVisibility';
 export * from './storyTimelineAndTargets';
 
 import type {
-  ChaptersResult,
   CognitionsResult,
   EntitiesResult,
   EntityDeleteResult,
@@ -216,6 +216,7 @@ export async function deleteRelationType(
 export async function fetchEntities(
   projectId: string,
   args: { kind?: string; q?: string; status?: string; limit?: number; offset?: number },
+  signal?: AbortSignal,
 ): Promise<EntitiesResult> {
   const result = await send(
     'GET',
@@ -226,6 +227,7 @@ export async function fetchEntities(
       limit: args.limit,
       offset: args.offset,
     })}`,
+    undefined, signal,
   );
   if (isTransport(result)) return result;
   const entities = rowsOf<StoryEntityRow>(result.payload, 'entities');
@@ -234,37 +236,6 @@ export async function fetchEntities(
   const payload = result.payload as { has_more?: unknown } | null;
   const hasMore = typeof payload?.has_more === 'boolean' ? payload.has_more : undefined;
   return { kind: 'ok', entities, options, hasMore };
-}
-
-/**
- * 章节列表的短时去重（2026-11-23 第三轮审计 P3）。
- *
- * `DocumentDock` / `ChapterTaskPanel` / `ChapterActivityHeatmap` 各读一次，
- * 打的是同一个端点 —— 冷启动 8 个 API 调用里 2 个是 14KB 的章节列表。
- *
- * 只合并**同一份参数**的紧邻重复读（`status` 不同是不同的读法，不能合并），
- * 窗口 1 秒；失败不进窗口，下一次要重新试。
- */
-const CHAPTERS_REUSE_MS = 1000;
-const chaptersRecent = new Map<string, { at: number; value: ChaptersResult }>();
-
-export async function fetchChapters(projectId: string, status?: string): Promise<ChaptersResult> {
-  const key = `${projectId}\u0000${status ?? ''}`;
-  const recent = chaptersRecent.get(key);
-  if (recent && Date.now() - recent.at < CHAPTERS_REUSE_MS) return recent.value;
-
-  const result = await send('GET', `${ENDPOINT}/chapters?${query(projectId, { status, order: 'manuscript' })}`);
-  if (isTransport(result)) return result;
-  const chapters = rowsOf<StoryChapterRow>(result.payload, 'chapters');
-  if (chapters === null) return { kind: 'failed', detail: 'chapters 不是一行列表' };
-  const value: ChaptersResult = { kind: 'ok', chapters };
-  chaptersRecent.set(key, { at: Date.now(), value });
-  return value;
-}
-
-/** 章节被写入之后必须让下一次读真的打到服务端。 */
-export function invalidateChapters(): void {
-  chaptersRecent.clear();
 }
 
 export async function fetchChapterActivity(

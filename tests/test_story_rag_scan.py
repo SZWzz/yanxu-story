@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 from contextlib import contextmanager
+from path_links import directory_link
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -99,7 +100,7 @@ def test_absolute_exclusion_path_through_symlink_is_canonicalized(tmp_path):
     rag.ensure_rag_index(root, store, full=True)
 
     alias = tmp_path / "notes-alias"
-    alias.symlink_to(root, target_is_directory=True)
+    directory_link(alias, root)
     hits, trace, _index = rag._dense_search(
         root, store, "灯塔潮汐灯火", limit=5, exclude_paths=[alias / "private"]
     )

@@ -1069,6 +1069,14 @@ export function noteAcceptedTurn(
   });
 }
 
+/** Background delegation shares the wait protocol, but the server supplies its answer. */
+export function isChildWaitOnly(waiting: TurnView['waiting']): boolean {
+  if (!waiting) return false;
+  if (!Array.isArray(waiting.items) || !waiting.items.length) return waiting.kind === 'child_wait';
+  const pending = waiting.items.filter(item => item?.status !== 'resolved');
+  return pending.length > 0 && pending.every(item => (item?.kind ?? waiting.kind) === 'child_wait');
+}
+
 /** What the central column may do right now: only `idle` unlocks the composer. */
 export function streamStatus(state: StreamProjection): SessionStatus {
   if (state.missingFrom !== null) return 'running';

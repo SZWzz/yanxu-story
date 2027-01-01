@@ -34,6 +34,7 @@ from .agent_chapter_drafts import (
     stage_chapter_draft_segment as _stage_chapter_draft_segment_store,
 )
 
+from .agent_author_constraints import snapshot_constraints
 from .agent_authorization import decide_tool_authorization, live_authorization_mode, normalize_authorization_mode
 from .agent_capability_status import DiscoveryResult, stable_capability_request_id, status_fields
 from .agent_child_policy import CHILD_PROFILE_STAGED, child_staging_restriction, readonly_tool_subset
@@ -60,13 +61,18 @@ from .agent_tool_blueprints import (
 )
 from .agent_runtime.neutral_result import neutral_outcome
 from .agent_tool_contracts import (
+    DOMAIN_RECEIPT_KEYS,
     EXTERNAL_PREFETCH_LIMIT,
+    JOURNALED_REPORTS,
     AgentToolContext,
     ToolAccess,
     ToolDefinition,
     ToolHandler,
     ToolPreview,
     _agent_idempotency_key,
+    child_receipt_id,
+    effective_tool_effects,
+    has_domain_receipt,
     validate_tool_arguments,
 )
 from .agent_tool_goals import (
@@ -90,6 +96,8 @@ from .agent_tool_schemas import (
     StrictToolArgs,
     _validate_nested_payload,
     _NoArgs,
+    CreativeWorkflowArgs,
+    SuggestCreationStepArgs,
     GetStoryRulesArgs,
     ListDirectoryArgs,
     ReadFileArgs,
@@ -309,6 +317,7 @@ from .agent_tool_story_engine import (
 from .story_material_candidates import bounded_changes as bounded_material_changes
 from .story_write_coordinator import preview_record_change
 from .agent_tool_skills import (
+    _attached_skill_archive,
     inspect_attached_skill_archive as _inspect_attached_skill_archive,
     skill_store_inspect as _skill_store_inspect,
     skill_store_search as _skill_store_search,
@@ -414,6 +423,8 @@ from .agent_tool_narrative_workflows import (
     _stage_story_draft_candidate,
     _stage_story_setting_candidates,
     _update_story_card,
+    narrative_execution_status,
+    narrative_journal_result,
 )
 
 from .agent_memory import (
@@ -467,7 +478,27 @@ logger = logging.getLogger(__name__)
 async def _get_current_context(ctx: AgentToolContext, args: _NoArgs) -> dict[str, Any]:
     """Bind the extracted handler to the legacy injectable context builder."""
 
-    return await _get_current_context_impl(ctx, args, build_context_fn=build_context)
+    result = await _get_current_context_impl(ctx, args, build_context_fn=build_context)
+    from .story_creation_guidance import can_suggest, current_creation_facts
+    if can_suggest(ctx.context_snapshot):
+        from .agent_tool_context import run_in_story_executor
+        result["creation"] = await run_in_story_executor(ctx.store, current_creation_facts, ctx)
+    return result
+
+
+async def _creative_workflow(ctx: AgentToolContext, args: CreativeWorkflowArgs) -> dict[str, Any]:
+    from .agent_tool_context import run_in_story_executor
+    if ctx.context_snapshot.get("_plot_phase"):
+        from .agent_plot_flow import prepare_plot_workflow
+        return await run_in_story_executor(ctx.store, prepare_plot_workflow, ctx, args.action, args.workflow)
+    from .story_creation_guidance import creative_workflow
+    return await run_in_story_executor(ctx.store, creative_workflow, ctx, args.action, args.workflow)
+
+
+async def _suggest_creation_step(ctx: AgentToolContext, args: SuggestCreationStepArgs) -> dict[str, Any]:
+    from .agent_tool_context import run_in_story_executor
+    from .story_creation_guidance import suggest_creation_step
+    return await run_in_story_executor(ctx.store, suggest_creation_step, ctx, args.step, args.reason)
 
 
 async def _get_story_rules(ctx: AgentToolContext, args: GetStoryRulesArgs | None = None) -> dict[str, Any]:
@@ -547,6 +578,12 @@ class AgentPlanPhaseViolation(RuntimeError):
     def __init__(self, message: str | None = None) -> None:
         self.message = message or "Agent 在读取当前上下文前尝试写入，已阻止本次变更。"
         super().__init__(self.message)
+
+
+class NarrativeExecutionStopped(AgentPlanPhaseViolation):
+    """A known terminal worker failure cannot satisfy the execution step."""
+
+    code = "narrative_execution_failed"
 
 
 def _empty_tool_result(value: Any) -> bool:
@@ -642,6 +679,9 @@ def _is_transient_retryable_tool_result(result: Any) -> bool:
     return code in _TRANSIENT_RETRYABLE_ERROR_CODES
 
 
+_EffectKey = tuple[str, str, str]  # registered tool, provider call, full argument fingerprint
+
+
 @dataclass
 class ToolLoopGuard:
     """Small deterministic guard for repeated or fruitless tool calls.
@@ -682,6 +722,11 @@ class ToolLoopGuard:
     _mutation_count: int = field(default=0, init=False, repr=False)
     _inspection_complete: bool = field(default=False, init=False, repr=False)
     _verification_complete: bool = field(default=False, init=False, repr=False)
+    _inspected_chapters: set[str] = field(default_factory=set, init=False, repr=False)
+    _pending_effects: set[_EffectKey] = field(default_factory=set, init=False, repr=False)
+    _partial_effects: set[_EffectKey] = field(default_factory=set, init=False, repr=False)
+    unresolved_operation: str = field(default="", init=False, repr=False)
+    verify_by_call: bool = field(default=False, init=False)
     _transient_retry_signature: str = field(default="", init=False, repr=False)
 
     def configure_plan(
@@ -700,6 +745,11 @@ class ToolLoopGuard:
         self._mutation_count = max(0, int(initial_mutations))
         self._inspection_complete = not self.require_inspection
         self._verification_complete = False
+        self._inspected_chapters.clear()
+        self._pending_effects.clear()
+        self._partial_effects.clear()
+        self.unresolved_operation = ""
+        self.verify_by_call = False
 
     @property
     def mutation_count(self) -> int:
@@ -711,7 +761,89 @@ class ToolLoopGuard:
 
     @property
     def verification_complete(self) -> bool:
-        return self._verification_complete
+        return self._verification_complete and not (self._pending_effects or self._partial_effects)
+
+    @property
+    def missing_effect_receipt(self) -> bool:
+        return bool(self._pending_effects)
+
+    @property
+    def partial_effect_count(self) -> int:
+        return len(self._partial_effects)
+
+    @property
+    def narrative_failed(self) -> bool:
+        return any(name == "run_story_narrative" for name, _, _ in self._partial_effects)
+
+    def inspected_chapter(self, chapter_id: str) -> bool:
+        return bool(chapter_id and chapter_id in self._inspected_chapters)
+
+    def record_progress(self, operation: Mapping[str, Any]) -> None:
+        """Restore partial batches and worker failures, including earlier receipts."""
+        result = operation.get("result")
+        if operation.get("tool_name") == "run_story_narrative" and operation.get("status") == "applied":
+            preview = operation.get("preview") or {}
+            status = narrative_execution_status(
+                result, project_id=operation["project_id"], run_id=preview.get("target"),
+                job_id=preview.get("job_id"),
+            )
+            if status != "succeeded":
+                # Prior applied rows are immutable. Neither verify nor re-execute
+                # one whose worker evidence contradicts that terminal label.
+                self.unresolved_operation = operation["operation_id"]
+                self._pending_effects.add((
+                    operation["tool_name"], str(operation["tool_call_id"]), str(operation["args_hash"]),
+                ))
+            return
+        if (
+            operation.get("tool_name") == "run_story_narrative"
+            and operation.get("status") == "failed"
+            and isinstance(result, Mapping)
+        ) or (
+            operation.get("status") == "applied"
+            and operation.get("tool_name") in {"apply_story_proposals", "reject_story_proposals"}
+            and isinstance(result, Mapping)
+            and (result.get("complete") is False or result.get("failed_count") or result.get("not_attempted_proposal_ids"))
+        ):
+            self._partial_effects.add((
+                operation["tool_name"], str(operation["tool_call_id"]), str(operation["args_hash"]),
+            ))
+
+    def verify_replay(self, operation: Mapping[str, Any]) -> None:
+        self.record_progress(operation)
+        if self.unresolved_operation:
+            raise AgentOutcomeUnknown(self.unresolved_operation, "叙事任务历史回执与执行状态不符。")
+        self.mark_server_verification()
+
+    def observe_effect(
+        self, key: _EffectKey, *, result: Any,
+        operation: Mapping[str, Any] | None = None,
+        raw_args: Mapping[str, Any] | None = None,
+    ) -> bool:
+        """Settle only this call. An unsuccessful attempt is not a missing write receipt."""
+        if key not in self._pending_effects:
+            return False
+        if operation is not None:
+            if not (
+                operation.get("status") == "applied" and operation.get("operation_id")
+                and operation.get("tool_name") == key[0]
+                and operation.get("tool_call_id") == key[1]
+                and operation.get("args_hash") == key[2]
+            ):
+                return False
+            self.record_progress({**operation, "result": result})
+        elif not (
+            isinstance(result, Mapping) and raw_args is not None and _tool_args_hash(raw_args) == key[2]
+            and has_domain_receipt(key[0], raw_args, result)
+        ):
+            return False
+        self._pending_effects.discard(key)
+        self.mark_server_verification()
+        return True
+
+    def failed_attempt(self, key: _EffectKey | None) -> None:
+        if key is not None:
+            self._pending_effects.discard(key)
 
     def mark_server_inspection(self) -> None:
         """Record a bounded server-side read performed before a safe write."""
@@ -743,8 +875,11 @@ class ToolLoopGuard:
         self._state_history.clear()
         self._readonly_call_window.clear()
 
-    def before_call(self, tool_name: str, raw_args: Any, *, mutating: bool = False) -> None:
-        signature = f"{str(tool_name).strip()}:{_tool_args_hash(raw_args)}"
+    def before_call(
+        self, tool_name: str, raw_args: Any, *, mutating: bool = False, effect_call_id: str | None = None,
+    ) -> _EffectKey | None:
+        args_hash = _tool_args_hash(raw_args)
+        signature = f"{str(tool_name).strip()}:{args_hash}"
         if signature == self._last_signature:
             self._identical_consecutive += 1
         else:
@@ -757,12 +892,20 @@ class ToolLoopGuard:
                 f"Agent 已连续重复调用相同工具和参数（{tool_name}），为避免原地循环已停止。",
             )
         if mutating:
-            if self.require_inspection and not self._inspection_complete:
+            # Versioned calls use the gateway's own per-target preview or the
+            # domain adapter's CAS. Only legacy plans take a turn-wide read.
+            if effect_call_id is None and self.require_inspection and not self._inspection_complete:
                 raise AgentPlanPhaseViolation()
             if self.max_mutations is not None and self._mutation_count >= self.max_mutations:
                 raise AgentPlanBudgetExceeded(self.max_mutations, self._mutation_count)
             self._mutation_count += 1
             self._verification_complete = False
+            if effect_call_id is not None:
+                self.verify_by_call = True
+                key = (tool_name, effect_call_id, args_hash)
+                self._pending_effects.add(key)
+                return key
+        return None
 
     def observe_result(
         self,
@@ -774,6 +917,12 @@ class ToolLoopGuard:
     ) -> None:
         if read_only:
             self._inspection_complete = True
+            if isinstance(result, Mapping) and not result.get("withheld") and not result.get("error"):
+                chapter = result.get("chapter")
+                if tool_name == "read_chapter" and isinstance(chapter, Mapping) and "content" in result:
+                    self._inspected_chapters.add(str(chapter.get("id") or ""))
+                elif tool_name == "get_current_context" and result.get("fingerprint") and result.get("model_input"):
+                    self._inspected_chapters.add(str(result.get("chapter_id") or ""))
         elif (
             tool_name == "write_chapter"
             and isinstance(result, Mapping)
@@ -1225,28 +1374,91 @@ def _freeze_approval_baseline(preview: Mapping[str, Any], raw_args: Any) -> dict
 
 
 def _author_constraints(tool_context: AgentToolContext) -> frozenset[str]:
-    """Author-declared boundaries from the server-owned exposure manifest.
-
-    These come from the author's own message, never from model output, and they
-    are checks, not approvals: an already-discovered tool still cannot cross
-    them.
-    """
-
-    manifest = tool_context.context_snapshot.get("tool_exposure_manifest")
-    if not isinstance(manifest, Mapping):
-        return frozenset()
-    values = manifest.get("author_constraints")
-    if not isinstance(values, (list, tuple)):
-        return frozenset()
-    return frozenset(str(item) for item in values)
+    """A frozen declaration can never override a later answer or a parent veto."""
+    limits = snapshot_constraints(tool_context.context_snapshot)
+    # Durable turns (including plan steps and children) share the interaction
+    # journal. Standalone domain calls keep their own source verification.
+    read = getattr(tool_context.operation_journal, "live_author_constraints", None)
+    if not callable(read):
+        return limits
+    try:
+        return limits.union(read(tool_context.session_id, tool_context.turn_id))
+    except Exception as exc:
+        raise ToolRejected("author_constraint_unavailable: 无法核对本轮作者限制，写入已暂停。") from exc
 
 
-def _author_constraint_rejection(definition: ToolDefinition, constraints: frozenset[str]) -> str:
+def _narrative_kind_for_limits(name: str, context: AgentToolContext | None, args: Any) -> str:
+    if name == "create_story_setting_run":
+        return "setting"
+    if name == "create_story_narrative_run":
+        return str(getattr(args, "kind", ""))
+    if context is None or not getattr(args, "run_id", None):
+        return ""
+    # Read the project's durable target without syncing a job before permission.
+    try:
+        run = _narrative_store(context).get_run(args.run_id, sync_job=False)
+        job = run.get("job")
+        kind = str(run.get("kind") or "")
+        if isinstance(job, Mapping) and job.get("task") == f"story.{kind}":
+            return kind
+    except Exception:
+        pass
+    return ""
+
+
+def _author_constraint_rejection(
+    definition: ToolDefinition, constraints: frozenset[str], *,
+    context: AgentToolContext | None = None, args: Any = None,
+) -> str:
+    if context is not None and context.context_snapshot.get("voice_target") and definition.name == "stage_material_change":
+        from .story_character_profile_rules import VOICE_FIELDS
+        from .story_creation_guidance import validate_voice_target
+
+        target = context.context_snapshot["voice_target"]
+        profile = args.changes.get("profile")
+        if (args.entity_id != target or args.effective_position_id is not None or set(args.changes) != {"profile"}
+                or not isinstance(profile, Mapping) or not profile
+                or not set(profile).issubset({f"builtin:{key}" for key in VOICE_FIELDS})):
+            return "voice_scope_invalid: 本轮只能为所选角色拟定声音卡。"
+        try:
+            revision = validate_voice_target(context.store, context.context_snapshot)
+        except ValueError as exc:
+            return str(exc)
+        if args.source_revision != revision:
+            return "voice_source_stale: 请重新核对角色资料和版本。"
     if not constraints or definition.access == "read":
         return ""
-    effects = set(definition.side_effects or ())
+    effects = set(effective_tool_effects(definition) or ())
     if "no_write" in constraints:
-        return "author_constraint_no_write: the author explicitly forbade writing in this turn"
+        return "author_constraint_no_write: 作者已要求本轮不写入，不能暂存或修改内容。"
+    narrative_kind = ""
+    if (
+        definition.name in {"create_story_narrative_run", "create_story_setting_run", "run_story_narrative"}
+        and constraints & {"no_manuscript_write", "no_material_write", "no_blueprint_write"}
+    ):
+        narrative_kind = _narrative_kind_for_limits(definition.name, context, args)
+        if narrative_kind not in {"draft", "setting", "outline", "direction", "review"}:
+            return "author_constraint_unavailable: 无法核对叙事任务的写入目标，已暂停执行。"
+    if "no_manuscript_write" in constraints and (
+        narrative_kind == "draft"
+        or definition.category in {"story.chapter.drafts", "story.write", "story.chapters"}
+        or "document_write" in effects
+        or definition.name in {
+            "stage_chapter_change", "stage_semantic_refactor", "stage_story_draft_candidate",
+            "write_file", "apply_patch", "run_bash",
+        }
+    ):
+        return "author_constraint_no_manuscript_write: 作者已要求本轮不写正文。"
+    if "no_material_write" in constraints and (
+        narrative_kind == "setting"
+        or definition.category in {"story.materials.write", "story.materials.apply", "story.proposals", "story.propose"}
+        or definition.name in {"stage_story_setting_candidates", "write_file", "apply_patch", "run_bash"}
+    ):
+        return "author_constraint_no_material_write: 作者已要求本轮不写资料。"
+    if "no_blueprint_write" in constraints and (
+        narrative_kind == "outline" or definition.category in {"blueprint.propose", "story.style.propose"}
+    ):
+        return "author_constraint_no_blueprint_write: 作者已要求本轮不写蓝图。"
     if "candidate_only" in constraints and (
         effects not in ({"candidate_write"}, {"audit_write"}) or definition.name == "reject_story_proposals"
     ):
@@ -1300,6 +1512,7 @@ def _confirmed_adoption_baseline(
 
 _VERSION_BOUND_TOOLS = frozenset(
     {
+        "create_material_extension_field",
         "stage_entity_change",
         "stage_relationship_change",
         "stage_fact_change",
@@ -1329,7 +1542,9 @@ def _bind_approved_revision_args(
     expected_hash = str(baseline.get("args_hash") or "")
     if not expected_hash or expected_hash != _tool_args_hash(raw_args):
         raise ToolRejected("approval_stale: approved arguments no longer match the frozen preview")
-    requested_target = next(
+    # Semantic edits target the chapter. The referenced entity is independently
+    # bound by the full argument hash and semantic input fingerprint.
+    requested_target = args.chapter_id if isinstance(args, StageSemanticRefactorArgs) else next(
         (
             str(getattr(args, field) or "")
             for field in ("entity_id", "relationship_id", "fact_id", "thread_id", "chapter_id")
@@ -1557,6 +1772,11 @@ class AgentToolRegistry:
                 "risk": definition.risk_level,
                 "reversible": definition.access == "propose",
             }
+            if definition.name in JOURNALED_REPORTS and context.context_snapshot.get("_intent_policy_version") == 1:
+                target = str(args.chapter_id or context.context_snapshot.get("chapter_id") or "").strip()
+                if not target:
+                    raise ToolRejected("chapter_id_required: 请指定本次报告的目标章节。")
+                preview = {**preview, "target": target}
         else:
             preview = definition.preview(context, args)
         binding_metadata = dict(getattr(definition, "binding_metadata", None) or {})
@@ -1618,6 +1838,12 @@ class AgentToolRegistry:
         if _capability and capability_denied(_capability):
             _detail = denial_detail(_capability)
             raise ToolRejected(f"license_required: {_detail['message']}")
+        from .story_creation_guidance import workflow_allows_tool
+        if not workflow_allows_tool(tool_context.context_snapshot, _definition):
+            raise ToolRejected("workflow_read_only: 当前正在讨论创作步骤，请使用作者选定的审阅或维护入口。")
+        if _definition.name in {"stage_blueprint_proposal", "stage_style_profile", "read_blueprint"}:
+            from .agent_tool_blueprints import verify_book_turn
+            verify_book_turn(tool_context)
         args = validate_tool_arguments(_definition, raw_args)
         from .agent_plot_flow import check_plot_tool
         check_plot_tool(tool_context, _definition, args)
@@ -1625,8 +1851,20 @@ class AgentToolRegistry:
             from .agent_creative_team import check_creative_tool
 
             check_creative_tool(tool_context, _definition)
+        versioned = tool_context.context_snapshot.get("_intent_policy_version") == 1
+        effectful = _definition.access != "read" or (
+            versioned and bool(effective_tool_effects(_definition, raw_args))
+        )
+        journal_report = versioned and _definition.name in JOURNALED_REPORTS
+        needs_journal = _definition.requires_approval or _definition.access == "author_action" or journal_report
         inspected_receipt: Mapping[str, Any] | None = None
-        if tool_context.loop_guard is not None:
+        if versioned and _definition.name in {"ask_story_direction", "draw_cards"}:
+            chapter_id = str(args.chapter_id or tool_context.context_snapshot.get("chapter_id") or "").strip()
+            if tool_context.loop_guard is None or not tool_context.loop_guard.inspected_chapter(chapter_id):
+                raise AgentPlanPhaseViolation(
+                    "Agent 在读取本章上下文前尝试生成故事走向问题，已阻止本次提问。"
+                )
+        if tool_context.loop_guard is not None and not versioned:
             # A model can have the current target in a previous turn's
             # history and still skip the fresh read required by the
             # current write plan. Every mutating tool with a bounded
@@ -1662,7 +1900,12 @@ class AgentToolRegistry:
         # 停几分钟、期间把 `ask` 改成 `full` —— 那之后的调用该按新模式判定。
         authorization = decide_tool_authorization(
             _definition,
-            live_authorization_mode(tool_context),
+            live_authorization_mode(
+                tool_context,
+                require_live=_definition.access != "read" and (
+                    versioned or "_child_artifact_scope" in tool_context.context_snapshot
+                ),
+            ),
         )
         # A previously declared command can outlive full access. No approval
         # card can restore that scope, so reject only this call before journaling.
@@ -1709,7 +1952,8 @@ class AgentToolRegistry:
                         )
                     raise ToolRejected("approved interaction is missing or stale")
         constraint_rejection = _author_constraint_rejection(
-            _definition, _author_constraints(tool_context)
+            _definition, _author_constraints(tool_context) if _definition.access != "read" else frozenset(),
+            context=tool_context, args=args,
         )
         if constraint_rejection:
             # An explicit author boundary is not a routing decision: it holds
@@ -1719,7 +1963,7 @@ class AgentToolRegistry:
         # 服务端记录「模型被允许看见什么」的唯一凭据。**外部工具（MCP）读写都受这条约束**：
         # 远端调用即使只读也带着凭据与网络成本，未声明就不该发出去；本地读工具维持既有行为
         # （它们不改变授权面，且历史回合里被裁剪的声明不应让已发生的读无法重放）。
-        enforce_declaration = _definition.access != "read" or _definition.category in {"mcp.external", "plugin"}
+        enforce_declaration = effectful or _definition.category in {"mcp.external", "plugin"}
         if enforce_declaration:
             declared = tool_context.context_snapshot.get("tool_exposure_manifest")
             selected = declared.get("selected_tool_names") if isinstance(declared, Mapping) else None
@@ -1727,7 +1971,13 @@ class AgentToolRegistry:
                 raise ToolRejected(
                     f"tool_not_declared: {_definition.name} is not part of this turn's declared batch"
                 )
-        if _definition.access != "read" and tool_context.operation_journal is not None:
+        if versioned and effectful and tool_context.loop_guard is not None and tool_context.loop_guard.unresolved_operation:
+            # A domain write might have no gateway operation row. The harness
+            # still drains sibling calls before it sees the terminal outcome.
+            raise ToolRejected("outcome_unknown: 本轮已有操作缺少可核对的回执，后续操作已停止。")
+        if versioned and effectful and tool_context.loop_guard is not None and tool_context.loop_guard.narrative_failed:
+            raise NarrativeExecutionStopped("叙事任务未完成，本轮后续操作已停止。")
+        if effectful and tool_context.operation_journal is not None:
             # 本回合已经有一笔「效果未知」的写：在它拿到业务证据之前，任何后续写都不发。
             # 读仍然允许（证据核对要读），模型也不会在这一跑里被继续驱动。
             has_unknown = getattr(
@@ -1738,7 +1988,7 @@ class AgentToolRegistry:
                     "outcome_unknown: an earlier write in this turn may have happened; "
                     "reconcile it with business evidence before dispatching more writes"
                 )
-        if _definition.access != "read" and tool_context.is_cancelled is not None and tool_context.is_cancelled():
+        if effectful and tool_context.is_cancelled is not None and tool_context.is_cancelled():
             # 作者按了停止之后，**还没开始**的写不许开始。放在授权判定之后、`create_operation`
             # 之前，而且在 journal 分支之外：这条规则不该只在「要审批」的工具上成立，
             # 也不该由 handler 自觉 —— 今天全仓只有 `run_bash` 自己看了这个标志。
@@ -1759,6 +2009,12 @@ class AgentToolRegistry:
         approval_preview: Mapping[str, Any] = {}
         journal = tool_context.operation_journal
 
+        if versioned and _definition.access != "read":
+            if needs_journal and (journal is None or (not journal_report and _definition.preview is None)):
+                raise ToolRejected("operation_journal_unavailable: 缺少可验证的操作记录或预览。")
+            if not needs_journal and (_definition.name not in DOMAIN_RECEIPT_KEYS or not tool_call_id):
+                raise ToolRejected("effect_binding_missing: 这次写入没有可核对的领域操作标识。")
+
         if _definition.access == "author_action" and journal is None:
             raise ToolRejected("durable author approval is unavailable for this action")
 
@@ -1774,9 +2030,7 @@ class AgentToolRegistry:
         def lease_is_valid() -> bool:
             return tool_context.lease_is_valid is None or bool(tool_context.lease_is_valid())
 
-        if journal is not None and (
-            _definition.requires_approval or _definition.access == "author_action"
-        ):
+        if journal is not None and needs_journal:
             expected_args_hash = _tool_args_hash(raw_args)
             confirmation_baseline = _confirmed_adoption_baseline(
                 tool_context, _definition, journal
@@ -1883,6 +2137,10 @@ class AgentToolRegistry:
                 args_hash=expected_args_hash,
             )
             if prior_applied is not None:
+                if (_definition.name == "stage_blueprint_proposal" and tool_context.context_snapshot.get("_book_settings")
+                        and prior_applied["attempt_id"] == tool_context.attempt_id
+                        and prior_applied["tool_call_id"] != tool_call_id):
+                    raise ToolRejected("本轮全书设定已有待审稿，请打开原提案核对。")
                 # Provider call IDs are transport labels. Replaying the exact
                 # same registered tool and complete argument fingerprint in a
                 # retry must return its receipt even if the provider generated
@@ -1896,8 +2154,11 @@ class AgentToolRegistry:
                         "reconciled_from_evidence": True,
                         "evidence": dict(result.get("evidence") or {}),
                     }
-                if tool_context.loop_guard is not None:
+                if versioned:
+                    (tool_context.loop_guard or ToolLoopGuard()).verify_replay(prior_applied)
+                elif tool_context.loop_guard is not None:
                     tool_context.loop_guard.mark_server_verification()
+                if tool_context.loop_guard is not None:
                     tool_context.loop_guard.observe_result(
                         result,
                         tool_name=_definition.name,
@@ -2040,7 +2301,9 @@ class AgentToolRegistry:
             if operation.get("status") == "stale":
                 raise ToolRejected("approval_stale: approved preview is stale; reapproval required")
             if operation.get("status") == "applied":
-                if tool_context.loop_guard is not None:
+                if versioned:
+                    (tool_context.loop_guard or ToolLoopGuard()).verify_replay(operation)
+                elif tool_context.loop_guard is not None:
                     tool_context.loop_guard.mark_server_verification()
                 return operation.get("result")
             baseline = approval_preview.get("approval_baseline")
@@ -2055,16 +2318,18 @@ class AgentToolRegistry:
                 operation_id=operation_id,
                 approval_baseline=dict(baseline) if isinstance(baseline, Mapping) else {},
             )
+        effect_key: _EffectKey | None = None
         if tool_context.loop_guard is not None:
             # Admission counts attempts after authorization/preview validation,
             # not commits. A later stale-version rejection still consumes one.
             # Keep intent planned until this gate passes: a stopped call has
             # never reached the handler and must not look like an in-flight write.
             try:
-                tool_context.loop_guard.before_call(
+                effect_key = tool_context.loop_guard.before_call(
                     _definition.name,
                     raw_args,
                     mutating=_definition.access != "read" and _definition.category != "agent.delegation",
+                    effect_call_id=tool_call_id if versioned else None,
                 )
             except (AgentLoopCircuitOpen, AgentPlanBudgetExceeded, AgentPlanPhaseViolation) as stop:
                 if journal is not None and operation_id and lease_is_valid():
@@ -2084,6 +2349,7 @@ class AgentToolRegistry:
                 **lease_kwargs(),
             )
         operation_status: str | None = None
+        receipt: Mapping[str, Any] | None = None
         try:
             if journal is not None and operation_id:
                 frozen_preview = _freeze_approval_baseline(approval_preview, raw_args)
@@ -2092,14 +2358,25 @@ class AgentToolRegistry:
                     tool_context.approval_baseline.get("preview_hash") or ""
                 ):
                     raise ToolRejected("approval_stale: approved preview integrity changed; reapproval required")
+                if _definition.name == "install_attached_skill_archive":
+                    # The attachment can be implicit in the turn, so the model
+                    # argument hash alone does not identify the approved ZIP.
+                    archive_id, archive_hash = _attached_skill_archive(tool_context, args)
+                    if (
+                        archive_id != approval_preview.get("archive_id")
+                        or archive_hash != approval_preview.get("after_hash")
+                    ):
+                        raise ToolRejected("approval_stale: Skill archive changed after preview")
                 args = _bind_approved_revision_args(
                     _definition.name,
                     args,
                     tool_context.approval_baseline,
                     raw_args,
                 )
-            if journal is not None and operation_id and not lease_is_valid():
+            if ((journal is not None and operation_id) or (versioned and effectful)) and not lease_is_valid():
                 raise ToolRejected("approved operation lease is no longer active")
+            if versioned and effectful and tool_context.is_cancelled is not None and tool_context.is_cancelled():
+                raise ToolCancelled("The Agent run was cancelled before dispatch.")
             result = _definition.handler(tool_context, args)
             if inspect.isawaitable(result):
                 result = await result
@@ -2117,7 +2394,7 @@ class AgentToolRegistry:
                 )
                 if journal is not None and operation_id and lease_is_valid():
                     if neutral.succeeded:
-                        journal.update_operation(
+                        receipt = journal.update_operation(
                             operation_id,
                             status="applied",
                             result=_operation_result(projected),
@@ -2165,6 +2442,10 @@ class AgentToolRegistry:
                         raise ToolArgsInvalid(neutral.detail or f"{_definition.name}: invalid arguments")
                     raise ToolRejected(neutral.detail or f"{_definition.name} failed")
                 if tool_context.loop_guard is not None:
+                    if effect_key is not None and not tool_context.loop_guard.observe_effect(
+                        effect_key, result=projected, operation=receipt,
+                    ):
+                        raise AgentOutcomeUnknown(operation_id or tool_call_id, "无法核对外部操作回执。")
                     tool_context.loop_guard.observe_result(
                         projected,
                         tool_name=_definition.name,
@@ -2184,6 +2465,9 @@ class AgentToolRegistry:
                         else payload_too_large(_definition.max_result_chars)
                     )
                 return _bounded(projected, _definition.max_result_chars)
+            # Reports return structured failures without throwing. A failed
+            # generation can still leave an audit row, never a completed report.
+            failed_report = journal_report and isinstance(result, Mapping) and result.get("status") == "failed"
             if journal is not None and operation_id:
                 if not lease_is_valid():
                     raise ToolRejected("approved operation lease is no longer active")
@@ -2200,8 +2484,49 @@ class AgentToolRegistry:
                         **lease_kwargs(),
                     )
                     operation_status = "outcome_unknown"
+                    if versioned:
+                        raise AgentOutcomeUnknown(operation_id, "写入结果与已批准的预览不符，请先核对目标版本。")
                     raise ToolRejected("approved operation result does not match the preview")
-                if isinstance(result, Mapping) and result.get("timed_out"):
+                if versioned and _definition.name == "run_story_narrative":
+                    status = narrative_execution_status(
+                        result, project_id=tool_context.project_id, run_id=args.run_id,
+                        job_id=approval_preview.get("job_id"),
+                    )
+                    journal_result = narrative_journal_result(result)
+                    if status != "succeeded":
+                        operation_status = "outcome_unknown" if status == "outcome_unknown" else "failed"
+                        operation = journal.update_operation(
+                            operation_id, status=operation_status, result=_operation_result(journal_result),
+                            error={"code": "narrative_" + status},
+                            expected_statuses=("running",), **lease_kwargs(),
+                        )
+                        if status == "outcome_unknown":
+                            raise AgentOutcomeUnknown(operation_id, "叙事任务尚无确定结果，请先核对作业状态。")
+                        if tool_context.loop_guard is not None:
+                            tool_context.loop_guard.failed_attempt(effect_key)
+                            tool_context.loop_guard.record_progress(operation)
+                        raise NarrativeExecutionStopped(f"叙事任务未完成（{status}），本轮后续操作已停止。")
+                else:
+                    journal_result = result
+                if failed_report:
+                    journal.update_operation(
+                        operation_id, status="failed", result=_operation_result(result),
+                        error={"code": result.get("error_code") or "report_failed"},
+                        expected_statuses=("running",), **lease_kwargs(),
+                    )
+                    operation_status = "failed"
+                elif journal_report and not (
+                    isinstance(result, Mapping)
+                    and result.get("chapter_id") == tool_context.approval_baseline.get("target_id")
+                    and has_domain_receipt(_definition.name, raw_args, result)
+                ):
+                    journal.update_operation(
+                        operation_id, status="outcome_unknown", error={"code": "missing_report_receipt"},
+                        expected_statuses=("running",), **lease_kwargs(),
+                    )
+                    operation_status = "outcome_unknown"
+                    raise AgentOutcomeUnknown(operation_id, "报告回执缺失，不能确认执行结果。")
+                elif isinstance(result, Mapping) and result.get("timed_out"):
                     journal.update_operation(
                         operation_id,
                         status="outcome_unknown",
@@ -2212,17 +2537,27 @@ class AgentToolRegistry:
                     )
                     operation_status = "outcome_unknown"
                 else:
-                    journal.update_operation(
+                    receipt = journal.update_operation(
                         operation_id,
                         status="applied",
-                        result=_operation_result(result),
+                        result=_operation_result(journal_result),
                         expected_statuses=("running",),
                         **lease_kwargs(),
                     )
                     operation_status = "applied"
-                    if tool_context.loop_guard is not None:
+                    if tool_context.loop_guard is not None and effect_key is None:
                         tool_context.loop_guard.mark_server_verification()
             if tool_context.loop_guard is not None:
+                if effect_key is not None:
+                    if failed_report or (
+                        _definition.name == "propose_canon_from_settlement"
+                        and isinstance(result, Mapping) and result.get("status") in {"unmatched", "failed"}
+                    ):
+                        tool_context.loop_guard.failed_attempt(effect_key)
+                    elif not tool_context.loop_guard.observe_effect(
+                        effect_key, result=result, operation=receipt, raw_args=None if needs_journal else raw_args,
+                    ):
+                        raise AgentOutcomeUnknown(operation_id or tool_call_id, "操作回执缺失或与目标不符，请先核对结果。")
                 tool_context.loop_guard.observe_result(
                     result,
                     tool_name=_definition.name,
@@ -2241,16 +2576,20 @@ class AgentToolRegistry:
                 )
                 return offloaded if offloaded is not None else payload_too_large(_definition.max_result_chars)
             return _bounded(result, _definition.max_result_chars)
-        except AgentLoopCircuitOpen:
+        except (AgentLoopCircuitOpen, NarrativeExecutionStopped):
             # This is a harness-level stop signal, not a recoverable
             # tool failure.  Let the service finalize the run with a
             # dedicated code instead of giving the model another retry.
             raise
-        except AgentOutcomeUnknown:
+        except AgentOutcomeUnknown as unknown:
+            if versioned and tool_context.loop_guard is not None:
+                tool_context.loop_guard.unresolved_operation = unknown.operation_id or _definition.name
             # 中立 unknown 已经写进账本（outcome_unknown）。它是整停信号，不是可重试的工具失败，
             # 不许被下面的通用失败转换折成 ToolRejected。
             raise
         except ToolOutcome as exc:
+            if tool_context.loop_guard is not None:
+                tool_context.loop_guard.failed_attempt(effect_key)
             if (
                 tool_context.loop_guard is not None
                 and str(exc).startswith("blueprint_stale:")
@@ -2261,7 +2600,9 @@ class AgentToolRegistry:
                     marker in str(exc).lower()
                     for marker in ("hash", "changed", "preview", "target was not found", "revision", "fingerprint", "approval_stale", "candidate_stale", "proposal_stale")
                 )
-                if stale:
+                stale_job = _definition.name == "run_story_narrative" and str(exc).startswith("approval_stale:")
+                if stale or stale_job:
+                    reason = str(exc) if stale_job else "approved preview is stale; file hash changed; reapproval required"
                     journal.update_operation(
                         operation_id,
                         status="stale",
@@ -2274,16 +2615,16 @@ class AgentToolRegistry:
                             journal.mark_interaction_stale(
                                 turn_id=tool_context.turn_id,
                                 tool_call_id=tool_call_id,
-                                reason="approved preview is stale; file hash changed; reapproval required",
+                                reason=reason,
                             )
                         except (KeyError, AgentConflict):
                             # Direct registry unit tests may not have an
                             # interaction row; the operation journal is
                             # still the authoritative stale fact.
                             pass
-                    raise ToolRejected(
-                        "approval_stale: approved preview is stale; file hash changed; reapproval required"
-                    ) from exc
+                    if stale_job:
+                        raise
+                    raise ToolRejected(f"approval_stale: {reason}") from exc
                 else:
                     outcome_unknown = "outcome unknown" in str(exc).lower()
                     journal.update_operation(
@@ -2295,6 +2636,8 @@ class AgentToolRegistry:
                     )
             raise
         except Exception as exc:
+            if tool_context.loop_guard is not None:
+                tool_context.loop_guard.failed_attempt(effect_key)
             if journal is not None and operation_id and operation_status is None and lease_is_valid():
                 stale = _definition.name in ({"write_file", "apply_patch", "manage_skill", "install_attached_skill_archive", "write_chapter"} | _VERSION_BOUND_TOOLS) and any(
                     marker in str(exc).lower()
@@ -2346,10 +2689,31 @@ class AgentToolRegistry:
         """
 
         allowed_names = getattr(context, "allowed_tool_names", None) if context is not None else None
+        from .story_creation_guidance import workflow_allows_tool
         visible: list[ToolDefinition] = []
         for definition in self._definitions.values():
             if allowed_names is not None and definition.name not in allowed_names:
                 continue
+            if context is not None and not workflow_allows_tool(context.context_snapshot, definition):
+                continue
+            if (definition.name == "stage_blueprint_proposal" and context is not None
+                    and context.context_snapshot.get("_book_settings")):
+                from .agent_tool_schemas import StageBookSettingsArgs
+                definition = replace(definition, args_model=StageBookSettingsArgs, description=(
+                    "仅暂存一份全书设定提案供作者审阅。先读 read_blueprint(book)，回传 target 三项指纹。"
+                    "content 只写选定范围内的变化，其余内容由服务端保留。"
+                ))
+            if definition.name == "creative_workflow" and context is not None:
+                from .agent_plot_flow import active_plot_workflow
+                from .story_creation_guidance import can_use_workflow
+                if not (can_use_workflow(context.context_snapshot) or active_plot_workflow(context.context_snapshot)):
+                    continue
+                from .story_creation_guidance import workflow_definition
+                definition = workflow_definition(context.context_snapshot, definition)
+            if definition.name == "suggest_creation_step" and context is not None:
+                from .story_creation_guidance import can_suggest
+                if not can_suggest(context.context_snapshot):
+                    continue
             authorization = decide_tool_authorization(
                 definition,
                 normalize_authorization_mode(getattr(context, "authorization_mode", "auto")),
@@ -2370,6 +2734,11 @@ class AgentToolRegistry:
 def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[str, Any]:
     """Build a concrete, server-owned preview for approved domain actions."""
 
+    if ctx.context_snapshot.get("_book_settings"):
+        from .agent_tool_schemas import StageBlueprintProposalArgs
+        if isinstance(args, StageBlueprintProposalArgs):
+            from .agent_tool_blueprints import preview_selected_book
+            return preview_selected_book(ctx, args)
     data = args.model_dump(exclude_none=True)
     action = str(data.get("action") or "").strip().lower()
 
@@ -3567,10 +3936,12 @@ async def _request_tool_capabilities(
         None,
     )
     if capacity_row is not None:
+        blocked = [item["capability"] for item in results if item.get("reason_code") == "capacity_limit"]
         result["next_step"] = (
             "本回合的工具声明容量已到上限（capacity_limit）：这既不是作者不允许，也不是 Provider 或网络故障。"
+            f"不要重复申请 {', '.join(blocked)}。"
             "请用当前已声明的工具完成可完成的部分，如实说明哪一部分因声明容量未能完成；"
-            "需要更多工具时由作者缩小任务范围或改用更大上下文窗口的模型。"
+            f"可另开一轮只处理 {blocked[0]} 对应的一项任务，或改用更大上下文窗口的模型。"
         )
     elif apply_status == "already_available":
         result["next_step"] = (
@@ -3717,9 +4088,17 @@ async def _delegate_child_task(
     status = str(started.get("status") or "")
     if status == "refused":
         raise ToolRejected(str(started.get("reason") or "这次委派被服务端拒绝。"))
+    child_id = ""
+    if tool_context.context_snapshot.get("_intent_policy_version") == 1 and (
+        status == "waiting" or (status == "succeeded" and profile == "staged-collaboration")
+    ):
+        child_id = child_receipt_id(started, parent_turn_id=tool_context.turn_id)
+        if not child_id or (status == "waiting" and not started.get("child_run_id")):
+            raise AgentOutcomeUnknown(tool_context.tool_call_id or "", "子任务登记缺少可核对的运行编号。")
     if status == "succeeded":
         return {
             "status": "ok",
+            **({"child_run_id": child_id} if child_id else {}),
             "findings": str(started.get("findings") or ""),
             "sources": list(started.get("sources") or []),
             "source": dict(started.get("source") or {}),
@@ -4115,6 +4494,8 @@ def _story_tool_handlers() -> dict[str, ToolHandler]:
         ('_get_agent_memory', _get_agent_memory),
         ('_get_agent_runtime', _get_agent_runtime),
         ('_get_current_context', _get_current_context),
+        ('_creative_workflow', _creative_workflow),
+        ('_suggest_creation_step', _suggest_creation_step),
         ('_create_goal', _create_goal_tool),
         ('_get_goal', _get_goal_tool),
         ('_preview_create_goal', _preview_create_goal),

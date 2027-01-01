@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from path_links import directory_link
 from pathlib import Path
 
 import pytest
@@ -40,7 +41,7 @@ def test_upload_rejects_an_escaping_parent_before_creating_attachment_directory(
     outside.mkdir()
 
     if destination_kind == "symlink":
-        (notes / "chapter").symlink_to(outside, target_is_directory=True)
+        directory_link(notes / "chapter", outside)
         note_path = "chapter/note.md"
     else:
         note_path = "../outside/note.md"
@@ -82,7 +83,7 @@ def test_upload_media_route_does_not_create_outside_attachments(monkeypatch, tmp
         )
         assert created.status_code == 200
         notes = Path(main.get_project_notes_dir("alpha", create=True))
-        (notes / "chapter").symlink_to(outside, target_is_directory=True)
+        directory_link(notes / "chapter", outside)
 
         response = client.post(
             "/api/upload-media?project_id=alpha",

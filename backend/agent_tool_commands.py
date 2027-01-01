@@ -39,6 +39,21 @@ def _decode_process_output(value: bytes, max_chars: int) -> tuple[str, bool]:
     return _bounded_text(value.decode("utf-8", errors="replace"), max_chars)
 
 
+def _windows_machine_directory(key: str, name: str) -> Path | None:
+    """Read a system installation path without consulting the user environment."""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as handle:
+            value, kind = winreg.QueryValueEx(handle, name)
+    except OSError:
+        return None
+    if kind != winreg.REG_SZ or not value:
+        return None
+    path = Path(value)
+    return path if path.is_absolute() and not path.drive.startswith("\\\\") and path.is_dir() else None
+
+
 def _safe_process_environment(root: Path) -> dict[str, str]:
     """Return a small, deterministic environment for an approved command.
 
@@ -54,20 +69,27 @@ def _safe_process_environment(root: Path) -> dict[str, str]:
         virtual_bin = Path(sys.prefix) / ("Scripts" if os.name == "nt" else "bin")
         if virtual_bin.is_dir():
             search_dirs.append(virtual_bin)
-    for raw_path in (
-        "/usr/local/bin",
-        "/opt/homebrew/bin",
-        "/usr/bin",
-        "/bin",
-        "/usr/local/sbin",
-        "/usr/sbin",
-        "/sbin",
-    ):
-        path = Path(raw_path)
-        if path.is_dir():
-            search_dirs.append(path)
-    if not search_dirs:
-        search_dirs.extend(Path(path) for path in os.defpath.split(os.pathsep) if path)
+    system_root = None
+    if os.name == "nt":
+        system_root = _windows_machine_directory(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "SystemRoot")
+        git_root = _windows_machine_directory(r"SOFTWARE\GitForWindows", "InstallPath")
+        if git_root:
+            search_dirs.extend(path for path in (git_root / "cmd", git_root / "usr" / "bin") if path.is_dir())
+    else:
+        for raw_path in (
+            "/usr/local/bin",
+            "/opt/homebrew/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/local/sbin",
+            "/usr/sbin",
+            "/sbin",
+        ):
+            path = Path(raw_path)
+            if path.is_dir():
+                search_dirs.append(path)
+        if not search_dirs:
+            search_dirs.extend(Path(path) for path in os.defpath.split(os.pathsep) if path)
 
     unique_paths: list[str] = []
     seen_paths: set[str] = set()
@@ -92,6 +114,8 @@ def _safe_process_environment(root: Path) -> dict[str, str]:
         "GIT_TERMINAL_PROMPT": "0",
         "PAGER": "cat",
     }
+    if system_root:
+        environment["SystemRoot"] = str(system_root)
     if sys.prefix != sys.base_prefix:
         environment["VIRTUAL_ENV"] = sys.prefix
     return environment
@@ -301,11 +325,27 @@ def _reject_high_risk_command(
     return tokens
 
 
+def _find_executable(executable: str, search_path: str) -> str | None:
+    if os.name != "nt":
+        return shutil.which(executable, path=search_path)
+    # Windows which() may also inspect the working directory and PATHEXT.
+    # Resolve only native executables directly under the fixed directories.
+    if executable not in _SAFE_COMMANDS and executable != "git":
+        return None
+    for directory in search_path.split(os.pathsep):
+        if not directory or not Path(directory).is_absolute():
+            continue
+        candidate = Path(directory) / (executable + ".exe")
+        if candidate.is_file() and candidate.resolve().parent == Path(directory).resolve():
+            return str(candidate)
+    return None
+
+
 def _resolve_safe_executable(executable: str, root: Path) -> str:
     """Resolve an allowlisted executable from the deterministic command PATH."""
 
     environment = _safe_process_environment(root)
-    resolved = shutil.which(executable, path=environment["PATH"])
+    resolved = _find_executable(executable, environment["PATH"])
     if not resolved:
         raise StoryStateError(f"allowlisted executable is not available: {executable}")
     path = Path(resolved).resolve(strict=False)
@@ -471,6 +511,7 @@ async def _get_agent_runtime(ctx: AgentToolContext, _args: _NoArgs) -> dict[str,
         (root / candidate).is_file()
         for candidate in (".venv/bin/python", ".venv/Scripts/python.exe", "venv/bin/python", "venv/Scripts/python.exe")
     )
+    search_path = _safe_process_environment(root)["PATH"]
     return {
         "project_id": ctx.project_id,
         "workspace_root": ".",
@@ -482,7 +523,7 @@ async def _get_agent_runtime(ctx: AgentToolContext, _args: _NoArgs) -> dict[str,
         },
         "command_runner": {
             "available": any(
-                shutil.which(name, path=_safe_process_environment(root)["PATH"])
+                _find_executable(name, search_path)
                 for name in _SAFE_COMMANDS
             ),
             "mode": "direct_argv_no_shell",
@@ -491,7 +532,7 @@ async def _get_agent_runtime(ctx: AgentToolContext, _args: _NoArgs) -> dict[str,
         # Keep the legacy key for older clients, but make the actual contract
         # explicit: host Bash availability is not used by run_bash anymore.
         "bash": {"available": False, "mode": "not used; direct argv only"},
-        "git": {"available": bool(shutil.which("git"))},
+        "git": {"available": bool(_find_executable("git", search_path))},
         "environment_policy": "fixed PATH and isolated Git config; provider secrets are not passed to commands",
     }
 

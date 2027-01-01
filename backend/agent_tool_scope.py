@@ -14,6 +14,7 @@ from .agent_tool_provenance import (
     provenance_sources_current,
 )
 from .scope_projection import project_cognitive_record
+from .story_character_profile_rules import VOICE_FIELDS
 from .story_state import COGNITION_BEARING_RECORD_TYPES, StoryStateError, StoryStateStore
 
 
@@ -128,7 +129,43 @@ def _chapter_verdict(
 ) -> dict[str, Any] | None:
     """Use the shared record verdict for chapter-scoped read and workflow tools."""
 
-    return _record_verdict(ctx, active, "chapter", chapter_id)
+    from .story_style_compiler import reader_disclosure_allows
+
+    blocked = _record_verdict(ctx, active, "chapter", chapter_id)
+    if blocked is None and not reader_disclosure_allows(ctx.store, active, "chapter", chapter_id):
+        return {"record_type": "chapter", "record_id": chapter_id, "reason": "本章尚未向读者披露。"}
+    return blocked
+
+
+MATERIAL_VOICE_KEYS = frozenset(f"builtin:{field}" for field in VOICE_FIELDS)
+
+
+def material_voice_allowed(
+    store: StoryStateStore, active: Mapping[str, Any], context: Mapping[str, Any],
+    entity_id: str, chapter_id: str | None,
+) -> bool:
+    """Apply the speaking-role boundary to explicit profile reads and replay alike."""
+    from .story_style_compiler import chapter_voice_ids, reader_disclosure_allows, visible_voice_names
+
+    if "_book_settings" in context or "book_selection" in context:
+        return False
+    if target := context.get("voice_target"):
+        if target != entity_id:
+            return False
+    elif chapter_id and context.get("workflow", "") in {
+        "", "continue_chapter", "rewrite_selection", "continuity_check",
+    }:
+        chapter = store.get_chapter(chapter_id)
+        if not chapter or entity_id not in chapter_voice_ids(chapter):
+            return False
+        verdict = store.record_scope(
+            record_type="chapter", record_id=chapter_id, viewer_entity_id=active.get("viewer_entity_id") or None,
+            at_position_id=active.get("story_position_id") or None,
+            reader_position_id=active.get("reader_position_id") or None,
+        )
+        if not verdict["allowed"] or not reader_disclosure_allows(store, active, "chapter", chapter_id):
+            return False
+    return entity_id in visible_voice_names(store, active, [entity_id])
 
 
 def _record_scope_details(
@@ -417,6 +454,140 @@ def _assistant_for_stale_sources(message: dict[str, Any]) -> tuple[dict[str, Any
     return message, changed
 
 
+def _workflow_revision_reader(ctx: AgentToolContext | None, fingerprint: str):
+    """Compare author-only results once per distinct read, fail closed on changes."""
+    from .agent_tool_provenance import _source_hash
+    from .story_creation_guidance import creative_workflow, guided_discussion
+
+    cache: dict[tuple[str, str], str | None] = {}
+
+    def current(provenance: Mapping[str, Any]) -> bool:
+        tool = provenance.get("tool_name")
+        if (ctx is None or tool not in ("creative_workflow", "read_chapter")
+                or provenance.get("policy_fingerprint") != fingerprint
+                or provenance.get("source_revision_kind") != "tool_result_sha256"
+                or not guided_discussion(ctx.context_snapshot)):
+            return False
+        identity = provenance.get("source_identity")
+        key = identity.get("workflow_read") if isinstance(identity, Mapping) else None
+        if (not isinstance(key, Mapping) or key.get("session_id") != ctx.session_id
+                or key.get("project_id") != ctx.project_id):
+            return False
+        args = (("read_chapter", str(key.get("chapter_id") or "")) if tool == "read_chapter"
+                else (str(key.get("action")), str(key.get("workflow"))))
+        if args not in cache:
+            try:
+                if tool == "read_chapter":
+                    from .agent_tool_story_reads import scoped_chapter_read
+
+                    scope = tool_scope(ctx, chapter_id=args[1])
+                    live = scoped_chapter_read(ctx, args[1], scope)
+                    cache[args] = None if live["withheld"] else _source_hash(live)
+                else:
+                    cache[args] = _source_hash(creative_workflow(ctx, *args))
+            except Exception:
+                cache[args] = None
+        return bool(cache[args] and cache[args] == provenance.get("source_revision"))
+
+    return current
+
+
+_BOOK_HISTORY_TOOLS = frozenset({
+    "read_blueprint", "stage_blueprint_proposal", "stage_style_profile", "compile_scene_style",
+    "check_prose_style", "analyze_style_sample", "yx_blueprint_read", "yx_chapter_stage",
+})
+
+
+def _history_for_field_scope(
+    history: list[dict[str, Any]], stale: set[str], store: StoryStateStore,
+    policy: Mapping[str, Any], context: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Keep the provider call/result pairs but drop earlier unrestricted arguments and results."""
+    restricted = "_book_settings" in context or "book_selection" in context or bool(context.get("voice_target"))
+
+    def omit_call(block: Mapping[str, Any]) -> bool:
+        name = block.get("name")
+        if restricted and name in _BOOK_HISTORY_TOOLS:
+            return True
+        if name not in {"stage_material_change", "write_material_change", "yx_materials_stage", "yx_materials_write"}:
+            return False
+        # The candidate result carries only an ID. The proposed words are
+        # embedded in the provider call, including on the compact wire.
+        args = block.get("arguments")
+        changes = args.get("changes") if isinstance(args, Mapping) else None
+        profile = changes.get("profile") if isinstance(changes, Mapping) else None
+        if not isinstance(profile, Mapping) or MATERIAL_VOICE_KEYS.isdisjoint(profile):
+            return False
+        if policy["purpose"] != "author_view":
+            return True
+        try:
+            return not material_voice_allowed(
+                store, policy, context, str(args.get("entity_id") or ""), policy.get("chapter_id"),
+            )
+        except StoryStateError:
+            return True
+
+    projected = []
+    for item in history:
+        if item.get("role") == "assistant" and isinstance(item.get("content"), list):
+            content = []
+            for block in item["content"]:
+                if isinstance(block, Mapping) and block.get("type") == "toolCall" and omit_call(block):
+                    stale.add(str(block.get("id") or ""))
+                    block = {**block, "arguments": {}}
+                content.append(block)
+            item = {**item, "content": content}
+        elif restricted and item.get("role") in ("toolResult", "tool"):
+            provenance = provenance_from_message(item) or {}
+            call_id = str(item.get("tool_call_id") or provenance.get("tool_call_id") or "")
+            if (call_id in stale or item.get("tool_name") in _BOOK_HISTORY_TOOLS
+                    or provenance.get("tool_name") in _BOOK_HISTORY_TOOLS):
+                if call_id:
+                    stale.add(call_id)
+                item = _neutral_history_result(item, reason="请按本轮选定的范围重新读取。")
+        projected.append(item)
+    return projected
+
+
+def _voice_history_unverifiable(
+    item: Mapping[str, Any], provenance: Mapping[str, Any], fingerprint: str,
+    store: StoryStateStore, policy: Mapping[str, Any], context: Mapping[str, Any],
+) -> bool:
+    name = provenance.get("tool_name") or item.get("tool_name")
+    if name in {"get_material_detail", "yx_story_read"}:
+        for payload in _history_payloads_of(item):
+            profile = payload.get("profile") if isinstance(payload, Mapping) else None
+            if not isinstance(profile, Mapping) or MATERIAL_VOICE_KEYS.isdisjoint(profile):
+                continue
+            if provenance.get("policy_fingerprint") != fingerprint:
+                return True
+            try:
+                if not material_voice_allowed(
+                    store, policy, context, str(payload.get("entity_id") or ""), policy.get("chapter_id"),
+                ):
+                    return True
+            except StoryStateError:
+                return True
+        return False
+    if name not in {
+        "read_blueprint", "compile_scene_style", "yx_blueprint_read",
+    }:
+        return False
+    identity = provenance.get("source_identity")
+    if isinstance(identity, Mapping) and "voice_source" in identity:
+        return provenance.get("policy_fingerprint") != fingerprint
+    for payload in _history_payloads_of(item):
+        if isinstance(payload, Mapping):
+            content = payload.get("content")
+            # Rendered dialogue directions carry names without attributable actor IDs.
+            if payload.get("compiled_text") and (payload.get("chapter_id") or payload.get("voice_card_count")):
+                return True
+            if (payload.get("onstage_voice_cards") or payload.get("characters")
+                    or isinstance(content, Mapping) and content.get("character_voice_cards")):
+                return True
+    return False
+
+
 def scope_history_for_turn(
     store: StoryStateStore,
     history: list[dict[str, Any]],
@@ -435,6 +606,7 @@ def scope_history_for_turn(
     narration: str | None = None,
     task_policy_fingerprint: str | None = None,
     context: Mapping[str, Any] | None = None,
+    workflow_context: AgentToolContext | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """把上一回合读进来的资料按**本回合**的视角重判一遍（§6 K06：旧历史不许把秘密带回本轮）。
 
@@ -475,13 +647,24 @@ def scope_history_for_turn(
     actions: list[dict[str, Any]] = []
 
     stale_source_call_ids: set[str] = set()
+    history = _history_for_field_scope(history, stale_source_call_ids, store, current_policy, context or {})
+    current_workflow = _workflow_revision_reader(
+        workflow_context if purpose_applied == "author_view" and scope == "author"
+        and workflow_context is not None and workflow_context.store is store else None,
+        current_fingerprint,
+    )
     for item in history:
         if str(item.get("role") or "") not in {"toolResult", "tool"}:
             continue
         provenance = provenance_from_message(item)
+        if _voice_history_unverifiable(item, provenance or {}, current_fingerprint, store, current_policy, context or {}):
+            call_id = str(item.get("tool_call_id") or (provenance or {}).get("tool_call_id") or "")
+            if call_id:
+                stale_source_call_ids.add(call_id)
+            continue
         if not isinstance(provenance, Mapping):
             continue
-        if not provenance_sources_current(
+        if not current_workflow(provenance) and not provenance_sources_current(
             store,
             provenance,
             notes_root=notes_root,
@@ -689,11 +872,10 @@ def scope_history_for_turn(
         )
         branch_matches = bool(source_policy_fingerprint) and source_policy_fingerprint == current_fingerprint
 
-        if isinstance(provenance, Mapping) and not provenance_sources_current(
-            store,
-            provenance,
-            notes_root=notes_root,
-            workspace_root=workspace_root,
+        if message.get("tool_call_id") in stale_source_call_ids or (
+            isinstance(provenance, Mapping) and not provenance_sources_current(
+                store, provenance, notes_root=notes_root, workspace_root=workspace_root,
+            )
         ):
             kept.append(_neutral_history_result(message, reason="来源版本已变化"))
             actions.append({"kind": "history_withheld", "index": index, "reason": "历史来源版本已变化"})

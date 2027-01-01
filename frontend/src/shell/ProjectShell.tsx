@@ -202,6 +202,7 @@ export function ProjectShell({
    * 不吃焦点、不吃快捷键。
    */
   const [settingsMountedFor, setSettingsMountedFor] = useState<string | null>(null);
+  const [connectionRequest, setConnectionRequest] = useState(0);
   const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('task');
   const [selectedStageGroupId, setSelectedStageGroupId] = useState<string | null>(null);
   const [groupChatCreateRequest, setGroupChatCreateRequest] = useState(false);
@@ -345,6 +346,11 @@ export function ProjectShell({
     }
   }, [setSidebarCollapsed]);
 
+  function openModelSettings() {
+    setConnectionRequest(request => request + 1);
+    openSettings();
+  }
+
   function openSettings() {
     initialSectionApplied.current = true;
     onAuthorNavigate?.();
@@ -407,7 +413,7 @@ export function ProjectShell({
     const opener = settingsOpener.current;
     settingsOpener.current = null;
     if (opener?.isConnected) opener.focus();
-    else regionRef.current?.querySelector<HTMLButtonElement>('aside[aria-label="项目与创作任务"] button[aria-label="设置"]')?.focus();
+    else regionRef.current?.querySelector<HTMLButtonElement>('aside[aria-label="全局导航"] button[aria-label="设置"]')?.focus();
   }, [settingsOpen]);
 
   const setSettingsPageRef = useCallback((element: HTMLElement | null) => {
@@ -716,7 +722,7 @@ export function ProjectShell({
   const openGuideBlueprint = useCallback((target: GuideBlueprintTarget) => {
     withMaterialGuard('switch-workspace', () => {
       const store = useBlueprintStore.getState();
-      store.requestNavigation(projectId, target.scopeKey);
+      store.requestNavigation(projectId, target.scopeKey, 'plan');
       void store.loadCurrent(projectId, target.scopeKey);
       if (target.draftId) store.requestReview(projectId, target.scopeKey, target.draftId);
       enterWorkspace('blueprint');
@@ -876,24 +882,22 @@ export function ProjectShell({
     (showTask && workspaceSection === 'delivery') ||
     (showTask && workspaceSection === 'graph' && !darkGraphUsesV2Canvas);
 
-  /**
-   * 标签页标题跟着当前工作面走（2026-11-22 审计 P2-9）。
-   *
-   * 原来 `document.title` 从不更新：开着某一章时标签页还是应用名，多标签的作者
-   * 分不清哪个窗口是哪一章。格式 `任务 · 作品 · 应用名`，缺哪段就省哪段。
-   */
+  const documentsFullscreen = showDock && !showTask;
+  const statusModeLabel = settingsOpen ? '设置'
+    : versionOpen ? '版本管理'
+    : documentsFullscreen ? (dockView === 'documents' ? '文稿' : dockSectionLabel(dockView, pluginPages))
+    : workspaceSection === 'task' ? WORKSPACE_SECTION_LABELS.task : dockSectionLabel(workspaceSection, pluginPages);
+  const surfaceTitle = showTask && centerSurface === 'task' && workspaceSection === 'task'
+    ? activeTitle?.trim() : statusModeLabel;
   useEffect(() => {
     const parts = [
-      activeTitle?.trim() || null,
-      // `task` 是默认面，标题里不重复写「任务」；其余面带上名字，
-      // 否则多标签的作者分不清哪个窗口是图谱、哪个是蓝图。
-      workspaceSection === 'task' ? null : WORKSPACE_SECTION_LABELS[workspaceSection],
+      surfaceTitle,
       projectName?.trim() || null,
       config.name,
     ].filter((part): part is string => Boolean(part));
     const next = parts.join(' · ');
     if (document.title !== next) document.title = next;
-  }, [activeTitle, workspaceSection, projectName, config.name]);
+  }, [surfaceTitle, projectName, config.name]);
   const isChatSurface = workspaceSection === 'task' && !settingsOpen && !versionOpen;
   const showConversationColumn = isChatSurface && !focused && !sidebarCollapsed;
   const navRailMode = useLayoutStore((state) => state.navRailMode);
@@ -1009,7 +1013,7 @@ export function ProjectShell({
               onOpenChat={() => activateWorkspace('task')}
               onOpenDocument={openDocumentsDock}
               onOpenDocuments={openDocumentsDock}
-              onOpenSettings={openSettings}
+              onOpenSettings={openModelSettings}
               onOpenVersion={openVersionDocked}
               onOpenBlueprint={openChapterBlueprint}
               onOpenBlueprintBook={openBookBlueprint}
@@ -1214,14 +1218,6 @@ export function ProjectShell({
   );
 
   const documentsTabActive = showDock && dockView === 'documents' && !dockStartPage && !settingsOpen && !versionOpen;
-  const documentsFullscreen = showDock && !showTask && !settingsOpen && !versionOpen;
-  const statusModeLabel = settingsOpen
-    ? '设置'
-    : versionOpen
-      ? '版本管理'
-      : documentsFullscreen
-        ? '文稿'
-        : WORKSPACE_SECTION_LABELS[workspaceSection] ?? '创作';
 
   return (
     <ChapterActions.Provider value={{
@@ -1303,6 +1299,7 @@ export function ProjectShell({
       {/* Second-column Conversation Panel: shown EXCLUSIVELY on the 对话 surface. */}
       {showConversationColumn ? (
         <div
+          id="conversation-column"
           data-rail-mode={sidebarIsDrawer ? 'drawer' : 'inline'}
           data-rail-side={rightSideRail ? 'right' : 'left'}
           data-rail-collapsed={sidebarCollapsed}
@@ -1364,7 +1361,8 @@ export function ProjectShell({
               <Suspense fallback={<LazyFeatureLoading area="设置" onReturn={closeSettings} />}>
                 <InitialSettingsPage
                   projectId={projectId}
-                  projectName={config.name}
+                  projectName={projectName ?? config.name}
+                  connectionRequest={connectionRequest}
                   onClose={closeSettings}
                   onSwitchProject={onSwitchProject}
                   onNavigateSection={(section) => {
@@ -1437,7 +1435,7 @@ export function ProjectShell({
               documentsOpen={showDock}
               onCloseDocuments={closeDock}
               onSelectTask={selectTask}
-              onOpenSettings={openSettings}
+              onOpenSettings={openModelSettings}
               onOpenVersion={openVersionDocked}
               onOpenNarrativeTarget={openNarrativeTarget}
               onOpenAppLink={handleOpenAppLink}

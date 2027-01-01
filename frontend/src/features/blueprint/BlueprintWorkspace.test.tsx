@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 vi.mock('../../services/version', async () => ({
   ...(await vi.importActual<typeof import('../../services/version')>('../../services/version')),
@@ -53,6 +53,7 @@ vi.mock('../../services/documents', async () => ({
 
 vi.mock('../../services/story', async () => ({
   ...(await vi.importActual<typeof import('../../services/story')>('../../services/story')),
+  fetchEntities: vi.fn(async () => ({ kind: 'ok', entities: [], options: [], hasMore: false })),
   createStoryChapter: vi.fn(),
   fetchStoryChapter: vi.fn(),
   fetchEntity: vi.fn(),
@@ -84,6 +85,7 @@ import {
 } from '../../services/story';
 import { fetchDocumentOperation } from '../../services/documents';
 import { BlueprintWorkspace } from './BlueprintWorkspace';
+import { ChapterActions } from '../chapters/ChapterActions';
 import { useBlueprintStore } from './state';
 import { useEditorDrafts, removeEditorDraft, blueprintEditorIdentity } from './editorDrafts';
 import { usePlotNavigation } from '../plotNavigation';
@@ -167,6 +169,125 @@ beforeEach(async () => {
 });
 
 describe('BlueprintWorkspace', () => {
+  async function settings(available?: boolean, alignment: BlueprintAlignment = 'adopted') {
+    const row = bookCurrent('alpha', 'baseline', alignment);
+    row.target_ref.adopted_revision_id = row.target_ref.book_revision_id = row.adopted_revision_id;
+    row.content.author_notes = 'PRIVATE_NOTE';
+    vi.mocked(fetchBlueprintCurrent).mockResolvedValue({ kind: 'ok', value: { ...row, book_settings_available: available } });
+    const openBookTask = vi.fn();
+    const navigation = { projectId: 'alpha', sessionId: 's', openBookTask,
+      task: vi.fn(), open: vi.fn(), document: vi.fn(), workflow: vi.fn() };
+    render(<ChapterActions.Provider value={navigation}>
+      <BlueprintWorkspace projectId="alpha" sessionId="s" onOpenDocument={vi.fn()} />
+    </ChapterActions.Provider>);
+    const toggle = await screen.findByRole('button', { name: '全书设定' });
+    fireEvent.click(toggle);
+    await waitFor(() => expect((screen.getByRole('textbox',{name:'创作前提'}) as HTMLTextAreaElement).disabled).toBe(false));
+    return openBookTask;
+  }
+
+  it('只预填选定栏目并单独确认本地选段，未选择的文字和备注留在原稿中', async () => {
+    const open = await settings(true);
+    const area = screen.getByRole('textbox',{name:'创作前提'}) as HTMLTextAreaElement;
+    fireEvent.change(area, { target: { value: '钟声响起。PRIVATE_SCENE' } });
+    area.focus();
+    area.setSelectionRange(0, 5);
+    fireEvent.select(area);
+    const panel = within(screen.getByRole('group', { name: '选择全书设定' }));
+    fireEvent.click(panel.getByRole('checkbox', { name: '主题' }));
+    fireEvent.click(panel.getByRole('checkbox', { name: '创作前提' }));
+    const propose = panel.getByRole('button', { name: '只拟这几项' }) as HTMLButtonElement;
+    expect(propose.disabled).toBe(true);
+    fireEvent.click(panel.getByLabelText('以已采用版为基础另拟'));
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(panel.getByRole('button', { name: '和助手讨论' }));
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ readOnly: true, replaceOnly: true, text: expect.stringContaining('创作前提、主题') }));
+    expect(open.mock.calls[0][0].text).not.toMatch(/PRIVATE|钟声|素材/);
+    fireEvent.click(panel.getByRole('checkbox', { name: /创作前提.*未采用/ }));
+    fireEvent.click(propose);
+    expect(open).toHaveBeenLastCalledWith(expect.objectContaining({
+      candidateOnly: true, bookSelection: { sections: ['premise', 'themes'], character_ids: [], base_revision_id: 'rev_1' },
+    }));
+    const text = open.mock.calls[1][0].text;
+    expect(text).toMatch(/以下是我选的素材，保留原意。.*创作前提.*未采用.*钟声响起。/s);
+    expect(text).not.toContain('PRIVATE');
+    expect(area.value).toBe('钟声响起。PRIVATE_SCENE');
+    expect(useAgentStore.getState().composerRequest).toBeNull();
+  });
+
+  it('旧服务可讨论，蓝图在别处变动时不开放定向预填', async () => {
+    const open = await settings();
+    const panel = within(screen.getByRole('group', { name: '选择全书设定' }));
+    expect(panel.queryByRole('button', { name: '只拟这几项' })).toBeNull();
+    fireEvent.click(panel.getByRole('checkbox', { name: '文风' }));
+    fireEvent.click(panel.getByRole('button', { name: '和助手讨论' }));
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ readOnly: true, text: expect.stringContaining('文风') }));
+    const stale = { ...bookCurrent('alpha', 'next', 'external-change'), book_settings_available: true };
+    act(() => useBlueprintStore.setState({ current: stale }));
+    expect(screen.queryByRole('button', { name: '只拟这几项' })).toBeNull();
+    expect(screen.getByText(/请先核对当前全书版本/)).toBeTruthy();
+  });
+
+  it('全书设定不再选择人物声音，保留独立的只读资料入口', async () => {
+    const open = await settings(true, 'empty');
+    const panel = within(screen.getByRole('group', { name:'选择全书设定' }));
+    expect(panel.queryByRole('checkbox', { name: '角色声音卡' })).toBeNull();
+    expect(screen.getByText('角色声音总览')).toBeTruthy();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('从对话返回同一份手稿仍能核对选区，换稿后不沿用勾选', async () => {
+    await settings(true);
+    const field = screen.getByRole('textbox',{name:'大纲原文'}) as HTMLTextAreaElement;
+    fireEvent.change(field,{target:{value:'选中这句。未选的原句。'}});
+    field.focus();
+    field.setSelectionRange(0, 5);
+    fireEvent.select(field);
+    const quote = () => screen.getByRole('checkbox',{name:/整体结构.*未采用选段/}) as HTMLInputElement;
+    fireEvent.click(quote());
+    cleanup();
+    await settings(true);
+    expect(quote().checked).toBe(false);
+    expect(quote().closest('label')?.textContent).not.toContain('未选的原句');
+    fireEvent.click(quote());
+    fireEvent.change(screen.getByRole('textbox',{name:'大纲原文'}),{target:{value:'原句已删'}});
+    expect(screen.queryByRole('checkbox',{name:/整体结构.*未采用选段/})).toBeNull();
+    expect((screen.getByRole('checkbox',{name:/整体结构.*未采用/}) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('已有定向草稿时拟全书大纲不拼接、不改写本轮目标', async () => {
+    await settings(true);
+    const bookSelection = {sections:['themes'], character_ids:[], base_revision_id:'rev_1'};
+    act(() => useAgentStore.setState({
+      drafts:{s:'已有设定'}, composerTargets:{s:{projectId:'alpha',bookSelection}},
+    }));
+    fireEvent.click(screen.getByText('帮我构思'));
+    fireEvent.click(screen.getByRole('button',{name:'拟定全书大纲'}));
+    const state = useAgentStore.getState();
+    expect(state.drafts.s).toBe('已有设定');
+    expect(state.composerTargets.s.bookSelection).toEqual(bookSelection);
+    expect(state.composerRequest).toMatchObject({preserveDraft:true,targetSessionId:'s'});
+    expect(state.composerRequest?.text).not.toContain('已有设定');
+    act(() => useAgentStore.getState().reset());
+  });
+
+  it('停靠面板再次显示时重读采用版，声音总览不参与选项', async () => {
+    const row = bookCurrent('alpha','h0','empty');
+    vi.mocked(fetchBlueprintCurrent).mockResolvedValue({kind:'ok',value:{...row,book_settings_available:true}});
+    const view = (visible: boolean) => <ChapterActions.Provider value={{projectId:'alpha',sessionId:'s',
+      openBookTask:vi.fn(), task:vi.fn(), open:vi.fn(), document:vi.fn(), workflow:vi.fn()}}>
+      <BlueprintWorkspace projectId="alpha" sessionId="s" docked visible={visible} onOpenDocument={vi.fn()}/>
+    </ChapterActions.Provider>;
+    const { rerender } = render(view(true));
+    fireEvent.click(await screen.findByRole('button',{name:'全书设定'}));
+    await screen.findByText('角色声音总览');
+    rerender(view(false));
+    vi.mocked(fetchBlueprintCurrent).mockClear();
+    rerender(view(true));
+    await waitFor(() => expect(fetchBlueprintCurrent).toHaveBeenCalled());
+    expect(screen.queryByRole('checkbox', { name: '角色声音卡' })).toBeNull();
+  });
+
   it('omits the top tab bar and puts secondary tools under the 更多 menu', async () => {
     const onOpenStory = vi.fn();
     vi.mocked(fetchBlueprintChapters).mockResolvedValue({

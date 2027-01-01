@@ -2,7 +2,7 @@ import { create } from 'zustand';
 
 import { recoveryStore } from '../../services/recovery';
 import { notifyChapterWorkflow } from '../../state/chapterWorkflowChanges';
-import type { BlueprintContent } from './types';
+import type { BlueprintCharacterVoiceCard, BlueprintContent } from './types';
 
 /**
  * 蓝图工作副本缓冲（B07）。
@@ -153,6 +153,25 @@ export async function removeEditorDraft(identity: EditorDraftIdentity): Promise<
   await writeRecovery(identity, () => recoveryStore.remove(identity.projectId, editorRecoveryDocumentId(identity)));
 }
 
+const LOCAL_VOICE_ARCHIVE = 'blueprint:legacy-character-voices';
+
+export async function loadLocalVoiceArchive(projectId: string): Promise<BlueprintCharacterVoiceCard[]> {
+  const row = await recoveryStore.load(projectId, LOCAL_VOICE_ARCHIVE);
+  if (!row || row.kind !== 'blueprint' || row.projectId !== projectId || row.documentId !== LOCAL_VOICE_ARCHIVE) return [];
+  const cards = JSON.parse(row.draft);
+  return Array.isArray(cards) ? cards.filter(card =>
+    typeof card?.entity_id === 'string' && typeof card.speech_traits === 'string' &&
+    [card.catchphrases, card.taboo_phrases].every(values => values === undefined ||
+      (Array.isArray(values) && values.every(value => typeof value === 'string')))) : [];
+}
+
+function editableContent(content: BlueprintContent): BlueprintContent {
+  if (content.kind !== 'book' || !('character_voice_cards' in content)) return content;
+  const copy = { ...content };
+  delete copy.character_voice_cards;
+  return copy;
+}
+
 /** 读取本地未保存的蓝图工作副本；读不出来（损坏/不是 blueprint）就是没有。 */
 export async function loadEditorDraft(
   identity: EditorDraftIdentity,
@@ -173,30 +192,36 @@ export async function loadEditorDraft(
   const row = await recoveryStore.load(identity.projectId, editorRecoveryDocumentId(identity));
   if (!row || row.kind !== 'blueprint' || row.projectId !== identity.projectId
     || row.documentId !== editorRecoveryDocumentId(identity)) return null;
+  let decoded;
   try {
-    // Older records stored only the content. Never forward recovery metadata
-    // to the server, or treat a recovered edit as a saved draft to adopt.
-    const { __basis, ...content } = JSON.parse(row.draft);
-    if (content.kind !== (identity.scopeKey === 'book' ? 'book' : 'chapter')) return null;
-    const manual = __basis?.manual;
-    const validManual = manual?.base?.kind === content.kind && typeof manual.id === 'string'
-      && Number.isSafeInteger(manual.revision) && manual.revision > 0 && typeof manual.hash === 'string';
-    return {
-      ...(validManual ? {
-        baseContent: manual.base, serverDraftId: manual.id,
-        serverRevision: manual.revision, serverContentHash: manual.hash,
-      } : {}),
-      content: content as BlueprintContent,
-      baseFingerprint: row.baseFingerprint,
-      baseAdoptedRevisionId: __basis?.baseAdoptedRevisionId,
-      baseBookRevisionId: __basis?.baseBookRevisionId,
-      reviewRequired: __basis?.reviewRequired,
-      pending: typeof __basis?.pending?.operationId === 'string' && __basis.pending.operationId
-        ? __basis.pending : undefined,
-    };
+    decoded = JSON.parse(row.draft);
   } catch {
     return null;
   }
+  if (!decoded || typeof decoded !== 'object') return null;
+  // Preserve old unsent cards locally before recovery rewrites the editable draft.
+  // A failed archive write must leave the original recovery record intact.
+  const { __basis, ...content } = decoded;
+  if (content.kind !== (identity.scopeKey === 'book' ? 'book' : 'chapter')) return null;
+  if (content.kind === 'book' && Array.isArray(content.character_voice_cards) && content.character_voice_cards.length) {
+    await recoveryStore.save({ ...row, documentId: LOCAL_VOICE_ARCHIVE, draft: JSON.stringify(content.character_voice_cards) });
+  }
+  const manual = __basis?.manual;
+  const validManual = manual?.base?.kind === content.kind && typeof manual.id === 'string'
+    && Number.isSafeInteger(manual.revision) && manual.revision > 0 && typeof manual.hash === 'string';
+  return {
+    ...(validManual ? {
+      baseContent: editableContent(manual.base), serverDraftId: manual.id,
+      serverRevision: manual.revision, serverContentHash: manual.hash,
+    } : {}),
+    content: editableContent(content as BlueprintContent),
+    baseFingerprint: row.baseFingerprint,
+    baseAdoptedRevisionId: __basis?.baseAdoptedRevisionId,
+    baseBookRevisionId: __basis?.baseBookRevisionId,
+    reviewRequired: __basis?.reviewRequired,
+    pending: typeof __basis?.pending?.operationId === 'string' && __basis.pending.operationId
+      ? __basis.pending : undefined,
+  };
 }
 
 function contentChanged(a: BlueprintContent, b: BlueprintContent): boolean {
@@ -236,10 +261,12 @@ interface EditorDraftsState {
 }
 
 function seeded(identity: EditorDraftIdentity, seed: EditorDraftSeed): EditorDraftBuffer {
+  const content = editableContent(seed.content);
+  const baseContent = seed.baseContent ? editableContent(seed.baseContent) : content;
   return {
     identity,
-    content: seed.content,
-    baseContent: seed.baseContent ?? seed.content,
+    content,
+    baseContent,
     baseContentHash: seed.baseContentHash,
     baseAdoptedRevisionId: seed.baseAdoptedRevisionId,
     baseBookRevisionId: seed.baseBookRevisionId,
@@ -248,7 +275,7 @@ function seeded(identity: EditorDraftIdentity, seed: EditorDraftSeed): EditorDra
     serverRevision: seed.serverRevision ?? null,
     serverContentHash: seed.serverContentHash ?? null,
     generation: 0,
-    dirty: seed.baseContent !== undefined && contentChanged(seed.content, seed.baseContent),
+    dirty: contentChanged(content, baseContent),
     inFlight: false,
     pendingOperationId: seed.pendingOperationId ?? null,
     unknown: Boolean(seed.pendingOperationId),
@@ -273,7 +300,8 @@ export const useEditorDrafts = create<EditorDraftsState>()((set, get) => ({
     set({ buffers: { ...get().buffers, [key]: seeded(identity, seed) } });
   },
 
-  edit: (identity, content) => {
+  edit: (identity, next) => {
+    const content = editableContent(next);
     const key = editorDraftKey(identity);
     const existing = get().buffers[key];
     if (!existing) return;

@@ -43,6 +43,7 @@ vi.mock('../../services/story', async (importOriginal) => ({
 }));
 vi.mock('../../services/storyMaterials', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
+  fetchMaterialCandidates: vi.fn(async () => ({ kind: 'ok', value: [] })),
   fetchMaterialFields: vi.fn(async () => ({ kind: 'ok', value: [] })),
   fetchMaterialValues: vi.fn(async () => ({ kind: 'ok', value: { definitions: [], values: {}, revision_id: 'rev_empty' } })),
   fetchMaterialTemplates: vi.fn(async () => ({ kind: 'ok', value: [] })),

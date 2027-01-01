@@ -117,3 +117,105 @@ button:disabled { opacity: 0.55; cursor: progress; }
   .shell:is([data-phase="first-run"], [data-phase="error"], [data-phase="unavailable"]) .brand-subtitle { margin: 0; }
   button, .diagnostics summary { min-height: 44px; }
 }
+
+/* The workspace picker runs before the server starts. Keep its artwork and
+   palette local, and leave the compact loading and recovery views alone. */
+.welcome-greeting, .welcome-river { display: none; }
+body:has(.shell[data-phase="first-run"]) {
+  --paper: light-dark(oklch(0.958 0.006 282), oklch(0.198 0.014 282));
+  --ink: light-dark(oklch(0.224 0.02 282), oklch(0.955 0.006 282));
+  --ink-soft: light-dark(oklch(0.42 0.02 282), oklch(0.785 0.016 282));
+  --surface: light-dark(white, oklch(0.262 0.015 282));
+  --line: light-dark(oklch(0.916 0.008 282), oklch(0.37 0.016 282));
+  --line-strong: light-dark(oklch(0.858 0.014 282), oklch(0.475 0.016 282));
+  --hover: light-dark(oklch(0.958 0.006 282), oklch(0.325 0.018 282));
+  --accent: light-dark(oklch(0.515 0.165 279), oklch(0.705 0.142 280));
+  --accent-ink: light-dark(white, oklch(0.195 0.014 282));
+  padding: 32px 16px;
+  font-size: 14px;
+}
+.shell[data-phase="first-run"] {
+  --inset: 32px;
+  width: min(660px, 100%);
+  gap: 0;
+  align-items: stretch;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--line), 0 12px 32px rgb(19 22 55 / .1);
+}
+.shell[data-phase="first-run"] .brand {
+  display: grid;
+  grid-template-columns: 32px 1fr;
+  align-self: stretch;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 28px var(--inset) 32px;
+  gap: 12px 8px;
+  background: linear-gradient(105deg, color-mix(in oklch, var(--paper), var(--surface)), var(--surface) 62%);
+}
+.shell[data-phase="first-run"] .brand-name { display: none; }
+.shell[data-phase="first-run"] .welcome-river {
+  display: block;
+  position: absolute;
+  z-index: -1;
+  bottom: 0;
+  right: 0;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+}
+.shell[data-phase="first-run"] .brand-mark {
+  grid-row: 1;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  border-radius: 8px;
+}
+.shell[data-phase="first-run"] .brand-subtitle {
+  grid-area: 1 / 2;
+  margin: 0;
+  font: 15px/1.75 Georgia, serif;
+  letter-spacing: .04em;
+}
+.shell[data-phase="first-run"] .welcome-greeting {
+  display: block;
+  grid-area: 2 / 1 / auto / 3;
+  padding: 0;
+  font: 700 24px/1.4 'Songti SC', 'STSong', 'Noto Serif SC', 'SimSun', serif;
+  letter-spacing: .04em;
+}
+.shell[data-phase="first-run"] .panel { padding: 28px var(--inset) 20px; gap: 8px; }
+.shell[data-phase="first-run"] .title { font-size: 20px; }
+.shell[data-phase="first-run"] .path {
+  border: 1px solid var(--line);
+  background: color-mix(in oklch, var(--paper), var(--surface));
+  border-radius: 10px;
+  margin-block: 8px;
+  gap: 4px;
+}
+.shell[data-phase="first-run"] .path-label { font-size: 12px; }
+.shell[data-phase="first-run"] .actions { flex-direction: row-reverse; justify-content: flex-start; }
+.shell[data-phase="first-run"] button { min-height: 44px; }
+.shell[data-phase="first-run"] .foot {
+  width: auto;
+  flex-direction: row;
+  justify-content: space-between;
+  margin: 0 var(--inset);
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+  text-align: left;
+  font-size: 13px;
+}
+.shell[data-phase="first-run"] .link { flex-shrink: 0; }
+@media (width < 540px), (height < 600px) {
+  body:has(.shell[data-phase="first-run"]) { padding: 16px; }
+  .shell[data-phase="first-run"] { --inset: 20px; }
+  .shell[data-phase="first-run"] .brand { padding-block: 16px; row-gap: 6px; }
+  .shell[data-phase="first-run"] .welcome-greeting { font-size: 20px; }
+  .shell[data-phase="first-run"] .panel { padding-block: 16px; }
+  .shell[data-phase="first-run"] .actions button { flex: 1 1 auto; padding-inline: 8px; }
+  .shell[data-phase="first-run"] .foot { padding-block: 4px; }
+  .shell[data-phase="first-run"] .link { padding-inline: 8px; }
+}

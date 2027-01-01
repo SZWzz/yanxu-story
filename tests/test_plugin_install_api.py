@@ -8,6 +8,8 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
@@ -90,13 +92,67 @@ def _manager(tmp_path: Path) -> PluginManager:
     )
 
 
+def test_upload_checks_verified_runtime_before_trusting_or_installing(monkeypatch, tmp_path):
+    from backend import main
+    from backend.http.routers import discovery
+    from backend.plugin_packages import verify_package
+    from backend.plugin_sandbox import confinement
+
+    manager = _manager(tmp_path)
+    monkeypatch.setattr(discovery, "get_plugin_manager", lambda: manager)
+    built = []
+    monkeypatch.setattr("backend.plugin_installation.ensure_plugin_environment", lambda *args: built.append(args))
+    monkeypatch.setattr(confinement, "sandbox_availability", lambda: {
+        "sandbox_available": False, "sandbox_unavailable_reason": "Windows 隔离不可用",
+    })
+    blob = _signed_zip()
+    verified = verify_package(blob)
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/api/plugins/install",
+            files={"file": ("demo.yxplugin", blob, "application/zip")},
+            data={"fingerprint": verified.fingerprint, "trust": "true"},
+        )
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "sandbox_unavailable"
+    assert not built
+    assert not manager.trust_store.is_trusted(verified.fingerprint, verified.public_key_b64)
+    assert not (manager.packages_dir / verified.manifest.id).exists()
+
+
+def test_enable_refuses_unavailable_runtime_without_changing_saved_switch(monkeypatch, tmp_path):
+    from backend import main
+    from backend.http.routers import discovery
+    from backend.plugin_packages import extract_verified, verify_package
+    from backend.plugin_sandbox import confinement
+
+    manager = _manager(tmp_path)
+    verified = verify_package(_signed_zip())
+    plugin_id = verified.manifest.id
+    extract_verified(verified, manager.packages_dir / plugin_id)
+    manager.reload()
+    manager.disable_plugin(plugin_id)
+    monkeypatch.setattr(discovery, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(confinement, "sandbox_availability", lambda: {
+        "sandbox_available": False, "sandbox_unavailable_reason": "Windows 隔离不可用",
+    })
+    response = TestClient(main.app).post(f"/api/plugins/{plugin_id}/toggle", json={"enabled": True})
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "sandbox_unavailable"
+    manager.reload()
+    assert not manager.get(plugin_id).enabled
+
+
 def test_inspect_install_trust_and_uninstall_round_trip(monkeypatch, tmp_path):
+    from backend.plugin_sandbox import confinement
+
+    monkeypatch.setattr(confinement, "sandbox_availability", lambda: {"sandbox_available": True})
     from backend import main
     from backend.http.routers import discovery as discovery_router
 
     manager = _manager(tmp_path)
     monkeypatch.setattr(discovery_router, "get_plugin_manager", lambda: manager)
-    monkeypatch.setattr(discovery_router, "ensure_plugin_environment", lambda *args: ())
+    monkeypatch.setattr("backend.plugin_installation.ensure_plugin_environment", lambda *args: ())
     blob = _signed_zip()
     client = TestClient(main.app)
 
@@ -143,7 +199,7 @@ def test_install_refuses_a_fingerprint_that_does_not_match(monkeypatch, tmp_path
 
     manager = _manager(tmp_path)
     monkeypatch.setattr(discovery_router, "get_plugin_manager", lambda: manager)
-    monkeypatch.setattr(discovery_router, "ensure_plugin_environment", lambda *args: ())
+    monkeypatch.setattr("backend.plugin_installation.ensure_plugin_environment", lambda *args: ())
     client = TestClient(main.app)
 
     response = client.post(
@@ -227,6 +283,27 @@ def _install_declared_plugin(tmp_path: Path, manager: PluginManager) -> PluginMa
     return manager
 
 
+def test_corrupted_plugin_settings_are_not_replaced_by_defaults(monkeypatch, tmp_path):
+    from backend import main
+    from backend.http.routers import discovery as discovery_router
+
+    manager = _install_declared_plugin(tmp_path, _manager(tmp_path))
+    monkeypatch.setattr(discovery_router, "get_plugin_manager", lambda: manager)
+    client = TestClient(main.app)
+    path = manager.get("api_demo").data_dir / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    endpoint = "/api/plugins/api_demo/settings"
+    for contents in (b"[]", b'{"greeting":"sensitive value', b"\xff"):
+        path.write_bytes(contents)
+        for result in (client.get(endpoint), client.put(endpoint, json={"greeting": "new", "limit": 12})):
+            assert result.status_code == 400
+            assert result.json()["detail"]["code"] == "plugin_settings_unavailable"
+            assert "sensitive" not in result.text
+        assert path.read_bytes() == contents
+    path.write_text('{"greeting":"repair","limit":4}', encoding="utf-8")
+    assert client.get(endpoint).json()["values"] == {"greeting": "repair", "limit": 4}
+
+
 def test_settings_are_declared_validated_and_persisted(monkeypatch, tmp_path):
     from backend import main
     from backend.http.routers import discovery as discovery_router
@@ -297,9 +374,12 @@ def test_market_proxy_lists_installed_state_and_installs(monkeypatch):
             "versions": [{"version": "1.0.0"}],
         }],
     })
-    monkeypatch.setattr(plugin_market, "install", lambda runtime, plugin_id, version, *, trust: {
-        "id": plugin_id, "version": version or "1.0.0", "fingerprint": "sha256:abc",
-    })
+    def install(runtime, plugin_id, version, *, trust, fingerprint, archive_sha256):
+        assert archive_sha256 == "1" * 64
+        assert trust and fingerprint == "sha256:abc"
+        return {"id": plugin_id, "version": version or "1.0.0", "fingerprint": fingerprint}
+
+    monkeypatch.setattr(plugin_market, "install", install)
     client = TestClient(main.app)
 
     catalog = client.get("/api/plugins/market")
@@ -308,7 +388,94 @@ def test_market_proxy_lists_installed_state_and_installs(monkeypatch):
 
     installed = client.post(
         "/api/plugins/market/install",
-        json={"id": "note_stats", "version": "1.0.0", "trust": True},
+        json={"id": "note_stats", "version": "1.0.0", "trust": True,
+              "fingerprint": "sha256:abc", "archive_sha256": "1" * 64},
     )
     assert installed.status_code == 200
     assert installed.json()["installed"]["fingerprint"] == "sha256:abc"
+
+
+def test_adding_a_content_pack_keeps_running_plugins_and_project_state(monkeypatch, tmp_path):
+    from backend import main
+    from backend.http.routers import discovery
+    from backend.plugin_packages import verify_package
+    from tests.test_plugin_declarative import _declarative_files, _declarative_manifest
+    from tests.test_plugin_declarative import _signed_zip as content_zip
+    from tests.test_plugin_system import install_package
+
+    manager = _manager(tmp_path)
+    install_package(manager.plugins_dir, "active")
+    manager.reload()
+    manager.dispatch("on_search", query="雨", results=[], notes_dir=tmp_path, project_id="current")
+    active = manager.get("active").process
+    assert active.running and active.project_id == "current"
+    monkeypatch.setattr(discovery, "get_plugin_manager", lambda: manager)
+    blob = content_zip(_declarative_manifest(), _declarative_files())
+    response = TestClient(main.app).post(
+        "/api/plugins/install", files={"file": ("content.yxplugin", blob, "application/zip")},
+        data={"fingerprint": verify_package(blob).fingerprint, "trust": "true"},
+    )
+    assert response.status_code == 200
+    assert manager.get("active").process is active and active.running
+
+
+def test_changed_upload_is_rejected_before_trusting_publisher(monkeypatch, tmp_path):
+    from backend import main
+    from backend.http.routers import discovery
+
+    manager = _manager(tmp_path)
+    monkeypatch.setattr(discovery, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(discovery, "require_runtime", lambda **_: None)
+    client = TestClient(main.app)
+    files = {"file": ("test.yxplugin", _signed_zip(), "application/zip")}
+    inspected = client.post("/api/plugins/inspect", files=files).json()
+    result = client.post("/api/plugins/install", files=files, data={
+        "trust": "true", "fingerprint": inspected["fingerprint"], "archive_sha256": "0" * 64,
+    })
+    assert result.status_code == 409 and result.json()["detail"]["code"] == "package_mismatch"
+    assert not manager.list_plugins()
+    assert not manager.trust_store.is_trusted(inspected["fingerprint"], inspected["public_key"])
+
+
+def test_slow_market_read_runs_outside_the_main_event_loop(monkeypatch, tmp_path):
+    import asyncio
+    from backend import main, plugin_market
+    from backend.http.routers import discovery
+
+    manager = _manager(tmp_path)
+    monkeypatch.setattr(discovery, "get_plugin_manager", lambda: manager)
+
+    def load(runtime):
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        return {"revision": "r1", "generated_at": "", "plugins": []}
+
+    monkeypatch.setattr(plugin_market, "fetch_catalog", load)
+    assert TestClient(main.app).get("/api/plugins/market").status_code == 200
+
+
+@pytest.mark.parametrize("invalid", ["{", "[]", '{"schema":2,"keys":{}}', '{"schema":1,"keys":{"k":null}}'])
+def test_broken_trust_file_is_reported_without_replacing_saved_publishers(monkeypatch, tmp_path, invalid):
+    from backend import main
+    from backend.http.routers import discovery
+    from backend.plugin_packages import verify_package
+
+    manager = _manager(tmp_path)
+    monkeypatch.setattr(discovery, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(discovery, "require_runtime", lambda **_: None)
+    path = manager.trust_store.path
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_text(invalid, encoding="utf-8")
+    blob = _signed_zip()
+    verified = verify_package(blob)
+    client = TestClient(main.app)
+    files = {"file": ("test.yxplugin", blob, "application/zip")}
+    inspection = client.post("/api/plugins/inspect", files=files)
+    result = client.post("/api/plugins/install", files=files, data={
+        "trust": "true", "fingerprint": verified.fingerprint, "archive_sha256": verified.archive_sha256,
+    })
+    assert path.read_text(encoding="utf-8") == invalid
+    assert not manager.list_plugins()
+    for response in (inspection, result):
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "trust_store_unavailable"

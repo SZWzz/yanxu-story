@@ -17,6 +17,8 @@ import importlib.util
 import json
 import signal
 import subprocess
+import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -36,6 +38,19 @@ class _bounded_main:
         self.seconds = seconds
 
     def __enter__(self):
+        if not hasattr(signal, "SIGALRM"):
+            # All external probes are stubbed. Bound the Python retry loop
+            # on platforms without interval timers, including Windows.
+            self.previous_trace = sys.gettrace()
+            end = time.monotonic() + self.seconds
+
+            def check_time(_frame, _event, _arg):
+                if time.monotonic() >= end:
+                    self._expire()
+                return check_time
+
+            sys.settrace(check_time)
+            return self
         self.previous = signal.signal(signal.SIGALRM, self._expire)
         signal.setitimer(signal.ITIMER_REAL, self.seconds)
         return self
@@ -45,6 +60,9 @@ class _bounded_main:
         raise Deadline("the gauge did not terminate")
 
     def __exit__(self, *_exc):
+        if not hasattr(signal, "SIGALRM"):
+            sys.settrace(self.previous_trace)
+            return False
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, self.previous)
         return False

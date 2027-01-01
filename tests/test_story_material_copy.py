@@ -51,6 +51,98 @@ def _rich_source(store, fields, preferences):
     return store.get_entity(hero["id"]), field, reference, relationship, cognition
 
 
+def test_copy_preserves_custom_author_only_type_instead_of_reclassifying_as_canon(tmp_path):
+    from backend.story_material_type_service import MaterialTypeService
+
+    store, copies, fields = _setup(tmp_path)
+    types = MaterialTypeService(store)
+    custom = types.create_type("作者备忘", "character")
+    source = types.create_material(custom["id"], "未公布的角色", "作者备忘里的别名")
+    field = fields.create_field(custom["id"], "出场顺序", "text")
+    fields.write_values(source["id"], {field["id"]: "第三场"}, source["revision_id"])
+    source = store.get_entity(source["id"])
+    args = (source["id"], "第二版备忘", ["summary", "fields"], source["revision_id"])
+    preview = copies.preview(*args)
+    result = copies.execute(*args, preview["preview_hash"], "custom-author-copy")
+    target = types.type_for_entity(result["entity_id"])
+    assert target["model_policy"] == "author_only"
+    assert target["id"] == custom["id"]
+    snapshot = fields.read_values(result["entity_id"])
+    assert snapshot["values"] == {field["id"]: "第三场"}
+    fields.write_values(result["entity_id"], {field["id"]: "第二场"}, snapshot["revision_id"])
+    assert fields.read_values(source["id"])["values"] == {field["id"]: "第三场"}
+
+
+def test_copy_keeps_private_fields_private_and_editable_on_each_entry(tmp_path):
+    store, copies, fields = _setup(tmp_path)
+    source = store.create_entity(kind="character", name="引路人")
+    secret = fields.create_field("builtin:character", "个别备注", "text", owner_entity_id=source["id"])
+    fields.write_values(source["id"], {secret["id"]: "原稿"}, source["revision_id"])
+    source = store.get_entity(source["id"])
+    args = (source["id"], "新引路人", ["fields"], source["revision_id"])
+    preview = copies.preview(*args)
+    result = copies.execute(*args, preview["preview_hash"], "copy-private")
+    snapshot = fields.read_values(result["entity_id"])
+    field, = snapshot["definitions"]
+    assert field["id"] != secret["id"]
+    assert field["owner_entity_id"] == result["entity_id"]
+    assert field["label"] == secret["label"]
+    assert snapshot["values"] == {field["id"]: "原稿"}
+    fields.write_values(result["entity_id"], {field["id"]: "改稿"}, snapshot["revision_id"])
+    assert fields.read_values(source["id"])["values"] == {secret["id"]: "原稿"}
+    assert copies.execute(*args, preview["preview_hash"], "copy-private")["entity_id"] == result["entity_id"]
+
+
+def test_copy_does_not_include_an_empty_reference_binding_without_permission(tmp_path):
+    store, copies, fields = _setup(tmp_path)
+    source = store.create_entity(kind="character", name="司钟人")
+    reference = fields.create_field("builtin:character", "联系人", "reference")
+    fields.attach_fields(source["id"], [reference["id"]], source["revision_id"])
+    source = store.get_entity(source["id"])
+    args = (source["id"], "新司钟人", ["fields"], source["revision_id"])
+    preview = copies.preview(*args)
+    assert preview["copy_payload"]["fields"] == []
+    result = copies.execute(*args, preview["preview_hash"], "empty-reference")
+    assert fields.read_values(result["entity_id"])["definitions"] == []
+    selected = copies.preview(source["id"], "带引用", ["reference_fields"], source["revision_id"])
+    assert [row["field_id"] for row in selected["copy_payload"]["reference_fields"]] == [reference["id"]]
+
+
+def test_copy_remaps_private_choices_along_with_the_selected_option(tmp_path):
+    store, copies, fields = _setup(tmp_path)
+    source = store.create_entity(kind="character", name="守门人")
+    field = fields.create_field("builtin:character", "班次", "choice", owner_entity_id=source["id"])
+    dawn = fields.create_option(field["id"], "清晨", field["revision_id"])
+    dusk = fields.create_option(field["id"], "黄昏", dawn["field_revision_id"])
+    fields.write_values(source["id"], {field["id"]: dusk["option"]["id"]}, source["revision_id"])
+    source = store.get_entity(source["id"])
+    args = (source["id"], "副手", ["fields"], source["revision_id"])
+    result = copies.execute(*args, copies.preview(*args)["preview_hash"], "copy-choice")
+    snapshot = fields.read_values(result["entity_id"])
+    copied, = snapshot["definitions"]
+    choices = snapshot["options"][copied["id"]]
+    assert [item["label"] for item in choices] == ["清晨", "黄昏"]
+    assert snapshot["values"][copied["id"]] == choices[1]["id"] != dusk["option"]["id"]
+    fields.write_values(result["entity_id"], {copied["id"]: choices[0]["id"]}, snapshot["revision_id"])
+    assert fields.read_values(source["id"])["values"] == {field["id"]: dusk["option"]["id"]}
+
+
+def test_a_copy_of_an_author_only_entry_is_unavailable_to_the_agent(tmp_path):
+    from backend.story_material_candidates import stage
+    from backend.story_material_type_service import MaterialTypeService
+
+    store, copies, _ = _setup(tmp_path)
+    types = MaterialTypeService(store)
+    custom = types.create_type("秘密线索", "organization")
+    source = types.create_material(custom["id"], "线索甲", "仅作者可见的原文")
+    args = (source["id"], "甲的副本", ["summary"], source["revision_id"])
+    result = copies.execute(*args, copies.preview(*args)["preview_hash"], "copy-author-only")
+    with pytest.raises(StoryStateError, match="author-only") as exc:
+        stage(store, result["entity_id"], None, {"summary": "候选简介"})
+    assert "甲的副本" not in str(exc.value)
+    assert "仅作者可见的原文" not in str(exc.value)
+
+
 def test_only_the_selected_paths_are_copied(tmp_path):
     store, copies, fields = _setup(tmp_path)
     preferences = MaterialPreferencesService(store)

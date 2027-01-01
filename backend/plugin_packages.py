@@ -39,6 +39,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from yanxu_plugin_sdk import PackageError as SdkPackageError
 from yanxu_plugin_sdk import verify_package as sdk_verify_package
 
+from .path_safety import portable_member
+
 PACKAGE_SUFFIX = ".yxplugin"
 # The signature payload format is independent of the manifest schema: bumping the
 # manifest must not invalidate packages that were signed under the old payload.
@@ -277,15 +279,6 @@ def fingerprint_of(public_key_b64: str) -> str:
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def _safe_name(name: str) -> bool:
-    if name.startswith(("/", "\\")) or "\\" in name or "\x00" in name:
-        return False
-    if re.match(r"^[A-Za-z]:", name):
-        return False
-    parts = name.split("/")
-    return all(part not in ("", ".", "..") for part in parts)
-
-
 def _entry_path(entry: str) -> str:
     module = entry.split(":", 1)[0]
     return module.replace(".", "/")
@@ -309,8 +302,8 @@ def _parse_manifest(raw: bytes) -> tuple[PluginManifest, dict[str, Any]]:
         return value.strip()
 
     plugin_id = text("id")
-    if not _ID_RE.match(plugin_id):
-        raise PluginPackageError("invalid_manifest", "插件 id 只能是小写字母、数字与下划线")
+    if not _ID_RE.match(plugin_id) or not portable_member(plugin_id):
+        raise PluginPackageError("invalid_manifest", "插件 id 只能是小写字母、数字与下划线，且不能是系统保留名")
     version = text("version")
     if not _VERSION_RE.match(version):
         raise PluginPackageError("invalid_manifest", "插件 version 不是合法的版本号")
@@ -860,11 +853,12 @@ def _read_files(archive: zipfile.ZipFile) -> tuple[dict[str, str], list[str]]:
     total = 0
     hashes: dict[str, str] = {}
     names: list[str] = []
+    portable_names: set[str] = set()
     for info in archive.infolist():
         name = info.filename
         if info.is_dir():
             continue
-        if not _safe_name(name):
+        if not portable_member(name) or info.orig_filename != name:
             raise PluginPackageError("unsafe_path", f"插件包含不安全路径：{name}")
         if info.flag_bits & 0x1:
             raise PluginPackageError("encrypted_archive", "不支持加密的插件包")
@@ -874,8 +868,9 @@ def _read_files(archive: zipfile.ZipFile) -> tuple[dict[str, str], list[str]]:
         total += info.file_size
         if info.file_size > MAX_FILE_BYTES or total > MAX_UNCOMPRESSED_BYTES:
             raise PluginPackageError("too_large", "插件包解压后过大")
-        if name in hashes or name in names:
+        if name.casefold() in portable_names:
             raise PluginPackageError("duplicate_entry", f"插件包有重复条目：{name}")
+        portable_names.add(name.casefold())
         if not (name in ROOT_FILES or name in ROOT_EXTRA or name.startswith(ROOT_PREFIXES)):
             raise PluginPackageError("unsafe_path", f"插件包里有不允许的顶层文件：{name}")
         if name.startswith("wheels/") and not name.lower().endswith(".whl"):
@@ -975,6 +970,20 @@ def verify_package(archive_bytes: bytes) -> VerifiedPackage:
         ):
             raise PluginPackageError("entry_missing", f"entry 指向的模块不存在：{entry_path}")
 
+    fingerprint = _verify_signature(signature, manifest_raw, hashes)
+    return VerifiedPackage(
+        manifest=manifest,
+        fingerprint=fingerprint,
+        key_id=signature["key_id"] or fingerprint,
+        public_key_b64=signature["public_key"],
+        archive=archive_bytes,
+        files=hashes,
+    )
+
+
+def _verify_signature(
+    signature: dict[str, str], manifest_raw: dict[str, Any], hashes: dict[str, str],
+) -> str:
     payload = {
         "schema": SIGNATURE_SCHEMA,
         "manifest": manifest_raw,
@@ -996,14 +1005,29 @@ def verify_package(archive_bytes: bytes) -> VerifiedPackage:
     if signature["key_id"] and signature["key_id"] != fingerprint:
         raise PluginPackageError("invalid_signature", "签名里的 key_id 与公钥指纹不一致")
 
-    return VerifiedPackage(
-        manifest=manifest,
-        fingerprint=fingerprint,
-        key_id=signature["key_id"] or fingerprint,
-        public_key_b64=signature["public_key"],
-        archive=archive_bytes,
-        files=hashes,
-    )
+    return fingerprint
+
+
+def verify_installed_copy(
+    directory: Path, manifest: PluginManifest, fingerprint: str, public_key: str | None
+) -> None:
+    """Recheck the actual read-only worker copy. Never take the install ledger as proof."""
+    if not public_key:
+        raise PluginPackageError("untrusted_publisher", "此设备未信任该发布者，请重新核对插件包。")
+    try:
+        current, raw = _parse_manifest((directory / "manifest.json").read_bytes())
+        signature = _load_signature((directory / "signature.json").read_bytes())
+    except OSError as exc:
+        raise PluginPackageError("missing_signature", "缺少插件清单或签名，请重新安装。") from exc
+    if current != manifest or signature["public_key"] != public_key:
+        raise PluginPackageError("invalid_signature", "插件清单或签名已改动，请重新安装。")
+    hashes = {
+        path.relative_to(directory).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in directory.rglob("*")
+        if path.is_file() and path != directory / ".installed.json"
+    }
+    if _verify_signature(signature, raw, hashes) != fingerprint:
+        raise PluginPackageError("invalid_signature", "已安装插件的发布者指纹已改动。")
 
 
 def read_package(path: str | Path) -> VerifiedPackage:

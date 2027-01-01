@@ -1,14 +1,14 @@
-import type {
-  ActionOutcome, AgentContextSelection, ComposerPrefillOptions, OptimisticAgentMessage, PendingSubmission, SubmitOutcome,
-} from './agentSubmission';
+import type { ActionOutcome, PendingSubmission, SubmitOutcome } from './agentSubmission';
+import type { AgentState, StreamState } from './agentState';
+export type { StreamState } from './agentState';
 export { messageWritePolicy, type ActionOutcome, type AgentContextSelection, type OptimisticAgentMessage, type SubmitOutcome } from './agentSubmission';
 import { create } from 'zustand';
 
 import {
   applyEvent,
   emptyProjection,
+  isChildWaitOnly,
   noteAcceptedTurn,
-  type AgentEventPayload,
   type StreamProjection,
 } from '../domain/agentStream';
 import {
@@ -32,18 +32,15 @@ import {
   type AgentMessageSubmissionSnapshot,
   type SendResult,
   type TurnResult,
-  type AgentSkillArchiveAttachment,
   type AgentWorkflow,
-  type ArchiveFilter,
   type AuthorizationMode,
 } from '../services/agent';
-import { useChatDefaultsStore } from './chatDefaults';
-import type { SelectionContext } from './documents';
-import { passageContext, type QuotedPassage } from './quotedPassages';
+import { defaultAuthorizationMode, getDefaultNewChatAgent } from './chatDefaults';
+import { fetchAgent } from '../services/simulations';
+import { passageContext } from './quotedPassages';
 import { usePlotNavigation } from './plotNavigation';
-import type { DraftTarget } from '../features/agent/chapterTask';
 import { createSessionOpenCoordinator } from './agentSessionOpen';
-import { selectWorkflowSource, sourceWorkflow, workflowSourceFor, type SourceSelection } from './authorWorkflowSources';
+import { selectWorkflowSource, sourceWorkflow, workflowSourceFor } from './authorWorkflowSources';
 
 /**
  * The Agent workspace's own state owner (T14, main plan §8).
@@ -54,139 +51,12 @@ import { selectWorkflowSource, sourceWorkflow, workflowSourceFor, type SourceSel
  * dropped, and only one session's stream is open at a time.
  */
 
-export interface StreamState {
-  projection: StreamProjection;
-  status: 'connecting' | 'live' | 'retry' | 'closed' | 'unauthorized' | 'failed';
-  detail: string | null;
-  sessionId: string;
-  /**
-   * Plan 控制变化的唤醒计数（2026-11-26）。
-   *
-   * 唤醒帧**不是**事件位置：它没有 sequence，也不进 `projection.events`。
-   * 它只说明「持久日志有新东西，去重读」。`PlanPanel` 监听这个计数，
-   * 变了就重读权威 DTO。
-   *
-   * 为什么不用 `projection.lastSequence`：唤醒帧若带 sequence，要么是 0
-   * （`lastSequence` 不变，界面不重读），要么和刚写的 `plan_changed` 撞号
-   * （`applyEvent` 的重复丢弃把**真事件**丢了）。
-   */
-  planWake?: number;
-}
-
 const PAGE_SIZE = 20;
 
 export function newRequestId(): string {
   const random = globalThis.crypto;
   if (random && typeof random.randomUUID === 'function') return random.randomUUID();
   return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-}
-
-interface AgentState extends SourceSelection {
-  generation: number;
-
-  status: 'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized';
-  detail: string;
-  sessions: AgentSessionRow[];
-  nextCursor: string | null;
-  hasMore: boolean;
-  loadingMore: boolean;
-  search: string;
-  archive: ArchiveFilter;
-
-  streams: Record<string, StreamState>;
-  drafts: Record<string, string>;
-  composerTargets: Record<string, DraftTarget>;
-  homeDrafts: Record<string, string>;
-  optimisticMessages: Record<string, OptimisticAgentMessage>;
-  submittedAtByTurn: Record<string, number>;
-  submissions: Record<string, AgentMessageSubmissionSnapshot>;
-  /** Immutable request snapshot retained after a transport loss until idempotent retry resolves it. */
-  pending: Record<string, PendingSubmission>;
-  /** Network activity is separate from a retained idempotency snapshot. */
-  submitting: Record<string, boolean>;
-  /**
-   * 文稿侧的就近动作只**预填**一句话（B13）：写进这条请求，Composer 落到当前草稿槽
-   * （有会话落会话草稿、没会话落未绑定草稿）。token 递增，所以同一句话可重复预填。
-   * 这里**不是**发送通道：预填之后要不要发，由作者按发送键决定。
-   */
-  composerRequest: ({ text: string; token: number } & ComposerPrefillOptions) | null;
-  prefillComposer: (text: string, options?: boolean | ComposerPrefillOptions) => void;
-  clearComposerRequest: () => void;
-  setAuthorWorkflowSource: (source: Record<string, unknown> | null, projectId?: string, sessionId?: string | null) => void;
-
-  reset: () => void;
-  forgetProject: (projectId: string) => void;
-
-  loadSessions: (projectId: string, options?: { archive?: ArchiveFilter }) => Promise<void>;
-  refreshBackgroundAttention: (projectId: string, signal: AbortSignal) => Promise<void>;
-  loadMore: () => Promise<void>;
-  setSearch: (projectId: string, needle: string) => Promise<void>;
-  setArchive: (projectId: string, archive: ArchiveFilter) => Promise<void>;
-
-  openSession: (projectId: string, sessionId: string) => Promise<void>;
-  closeStream: (sessionId: string) => void;
-  setStreamStatus: (sessionId: string, status: StreamState['status'], detail?: string | null) => void;
-  ingestEvent: (sessionId: string, event: AgentEventPayload) => StreamProjection;
-  /** Plan 控制变化的唤醒：只 bump 计数，不碰 projection（见 `StreamState.planWake`）。 */
-  notePlanWake: (sessionId: string) => void;
-  refreshSession: (projectId: string, sessionId: string) => Promise<void>;
-
-  setDraft: (sessionId: string, text: string) => void;
-  beginOptimisticMessage: (
-    sessionId: string,
-    prompt: string,
-    submittedAt?: number,
-    quotedPassages?: readonly QuotedPassage[],
-  ) => string;
-  setOptimisticMessageStatus: (sessionId: string, id: string, status: OptimisticAgentMessage['status']) => void;
-  clearOptimisticMessage: (sessionId: string, id?: string) => void;
-  /** The task selected for the next message; the server applies its matching run policy. */
-  workflow: AgentWorkflow;
-  setWorkflow: (workflow: AgentWorkflow) => void;
-  submit: (
-    projectId: string,
-    sessionId: string,
-    selection?: SelectionContext | null,
-    contextSelection?: AgentContextSelection,
-    skillArchives?: AgentSkillArchiveAttachment[],
-    options?: { submittedContent?: string; submittedAt?: number; draftSnapshot?: string },
-  ) => Promise<SubmitOutcome>;
-  refreshPendingSubmission: (projectId: string, sessionId: string) => Promise<SubmitOutcome>;
-  cancelPendingSubmission: (projectId: string, sessionId: string) => Promise<ActionOutcome>;
-
-  setMode: (projectId: string, sessionId: string, mode: AuthorizationMode) => Promise<void>;
-  /** The three turn actions are per row: a button acts on the turn it sits under. */
-  requestCancel: (projectId: string, sessionId: string, turnId: string) => Promise<ActionOutcome>;
-  requestRetry: (projectId: string, sessionId: string, turnId: string) => Promise<ActionOutcome>;
-  requestRegenerate: (projectId: string, sessionId: string, turnId: string) => Promise<ActionOutcome>;
-  requestInteraction: (
-    projectId: string,
-    sessionId: string,
-    turnId: string,
-    interaction: {
-      decision?: 'approve' | 'reject';
-      answer?: string;
-      interactionId?: string;
-      toolCallId?: string;
-      version?: number;
-    },
-  ) => Promise<ActionOutcome>;
-
-  createAndOpen: (
-    projectId: string,
-    title: string,
-    chapterId?: string | null,
-    options?: { authorizationMode?: AuthorizationMode; context?: Record<string, unknown> },
-  ) => Promise<string | null>;
-  createSession: (
-    projectId: string,
-    title: string,
-    chapterId?: string | null,
-    context?: Record<string, unknown>,
-  ) => Promise<string | null>;
-  renameSession: (projectId: string, sessionId: string, title: string) => Promise<'ok' | 'conflict' | 'failed'>;
-  setArchived: (projectId: string, sessionId: string, archived: boolean) => Promise<'ok' | 'running' | 'conflict' | 'failed'>;
-  deleteSession: (projectId: string, sessionId: string) => Promise<'ok' | 'not-found' | 'not-archived' | 'running' | 'conflict' | 'failed'>;
 }
 
 /**
@@ -208,7 +78,8 @@ function projectedAttention(projection: StreamProjection): SessionAttention | nu
   const turn = last ? projection.turns[last] : undefined;
   if (!turn || turn.outcome === 'none') return undefined;
   if (turn.outcome === 'running') return turn.queued ? 'queued' : 'running';
-  if (turn.outcome === 'waiting' || turn.outcome === 'unknown' || turn.outcome === 'failed') return turn.outcome;
+  if (turn.outcome === 'waiting') return isChildWaitOnly(turn.waiting) ? 'running' : 'waiting';
+  if (turn.outcome === 'unknown' || turn.outcome === 'failed') return turn.outcome;
   return null;
 }
 
@@ -263,7 +134,24 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     authorizationModeOverride?: AuthorizationMode,
   ) {
     const generation = get().generation;
-    const authorizationMode = authorizationModeOverride ?? useChatDefaultsStore.getState().defaultAuthorizationMode;
+    const initialDefault = defaultAuthorizationMode(projectId);
+    const authorizationMode = authorizationModeOverride ?? initialDefault;
+    const defaultId = context?.custom_agent_id ? null : getDefaultNewChatAgent(projectId);
+    if (defaultId) {
+      const target = await fetchAgent(projectId, defaultId).catch(() => null);
+      if (get().generation !== generation || (get().projectId !== null && get().projectId !== projectId)) return null;
+      if (defaultId !== getDefaultNewChatAgent(projectId) || initialDefault !== defaultAuthorizationMode(projectId)) {
+        set({ detail: '对话设置已变化，请核对后重新开始。' });
+        return null;
+      }
+      const agent = target?.kind === 'ok' ? target.value : null;
+      if (!agent || agent.project_id !== projectId || agent.agent_id !== defaultId || agent.enabled === false
+        || typeof agent.name !== 'string' || !agent.name.trim()) {
+        set({ detail: '无法确认默认智能体。请重试或在设置中重新选择。' });
+        return null;
+      }
+      context = { ...context, custom_agent_id: defaultId, custom_agent_name: agent.name, custom_agent_role_kind: agent.role_kind };
+    }
     const result = await createAgentSession(projectId, {
       title,
       authorizationMode,
@@ -274,6 +162,10 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     if (get().generation !== generation || (activeProjectId !== null && activeProjectId !== projectId)) return null;
     if (result.kind !== 'ok') {
       set({ detail: result.kind === 'failed' ? result.detail : result.kind });
+      return null;
+    }
+    if (result.session.project_id !== projectId || result.session.context?.custom_agent_id !== context?.custom_agent_id) {
+      set({ detail: '未确认新对话所属的作品或智能体，请刷新并核对对话列表。' });
       return null;
     }
     if (activeProjectId === null) set({ projectId });
@@ -304,6 +196,32 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     set({ pending, submissions, submitting: { ...get().submitting, [sessionId]: false } });
   }
 
+  // Polling and retries can finish after the author has opened another draft.
+  // Only consume the selection object attached to this particular request.
+  function consumeProposalScope(state: AgentState, sessionId: string, request: PendingSubmission, canceled = false) {
+    const entry = state.composerTargets[sessionId];
+    if (!(request.context.book_selection || request.context.voice_target) || entry?.projectId !== request.projectId ||
+        entry.voiceTarget !== request.context.voice_target ||
+        entry.bookSelection !== request.context.book_selection) return {};
+    return { composerTargets: { ...state.composerTargets, [sessionId]: {
+      ...entry, bookSelection: undefined, voiceTarget: undefined, voiceName: undefined,
+      writePolicy: canceled ? 'no_write' as const : undefined,
+    } } };
+  }
+
+  function cancelPreparedSubmission(sessionId: string, request: PendingSubmission) {
+    if (request.context.book_selection || request.context.voice_target) {
+      set(state => ({
+        ...consumeProposalScope(state, sessionId, request, true),
+        ...(!state.drafts[sessionId] && request.originalDraft
+          ? { drafts: { ...state.drafts, [sessionId]: request.originalDraft } } : {}),
+      }));
+      get().clearOptimisticMessage(sessionId);
+    }
+    removePendingSubmission(sessionId);
+    set({ detail: '' });
+  }
+
   function acceptPendingSubmission(
     projectId: string,
     sessionId: string,
@@ -331,6 +249,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       : currentDraft;
     set(state => ({
       drafts: { ...state.drafts, [sessionId]: nextDraft },
+      ...consumeProposalScope(state, sessionId, request),
       ...(isActiveSession(projectId, sessionId) && request.workflow && state.workflow === request.workflow
         && (!request.plotAttachment || consumed) && !nextDraft && !workflowSourceFor(state, projectId, sessionId)
         ? { workflow: '' as const } : {}),
@@ -374,6 +293,11 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
 
   function submissionOutcome(sessionId: string, submission: AgentMessageSubmissionSnapshot): SubmitOutcome {
     const request = get().pending[sessionId];
+    if ((request?.context.book_selection || request?.context.voice_target) && submission.status === 'canceled') {
+      cancelPreparedSubmission(sessionId, request);
+      set({ detail: '已取消发送。原输入已保留，请重新选择要拟定的设定。' });
+      return 'failed';
+    }
     const ref = request?.context.plot_ref;
     if (ref && request.requestId === submission.request_id && submission.session_id === sessionId
         && submission.status === 'failed' && submission.error_code === 'plot_draft_ready' && !submission.turn && !submission.turn_id) {
@@ -400,6 +324,11 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     const optimisticMessage = get().optimisticMessages[sessionId];
     if (submission.status === 'outcome_unknown') {
       if (optimisticMessage) get().setOptimisticMessageStatus(sessionId, optimisticMessage.id, 'checking');
+      if (request?.context.book_selection || request?.context.voice_target) {
+        if (request.originalDraft && !get().drafts[sessionId]) get().setDraft(sessionId, request.originalDraft);
+        set({ detail: submission.error_message || '发送结果尚未确认。请先核对原请求。' });
+        return 'outcome-unknown';
+      }
     } else {
       const currentDraft = get().drafts[sessionId] ?? '';
       if (request?.originalDraft && currentDraft === '') {
@@ -719,6 +648,17 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       if (!existing && contextSelection?.authorWorkflowSource !== undefined &&
           contextSelection.authorWorkflowSource !== source) return 'context-stale';
       const workflow = sourceWorkflow(source, get().workflow);
+      const target = get().composerTargets[sessionId];
+      if (!existing && (target?.bookSelection || contextSelection?.bookSelection || target?.voiceTarget || contextSelection?.voiceTarget)) {
+        const attached = usePlotNavigation.getState().attachment;
+        const session = get().sessions.find(row => row.id === sessionId);
+        if (get().projectId !== projectId || session?.project_id !== projectId || session.archived || session.chapter_id
+          || workflow || source || target?.target || target?.projectId !== projectId
+          || (attached?.projectId === projectId && attached.sessionId === sessionId)
+          || (target.voiceTarget && target.bookSelection) || target.voiceTarget !== contextSelection?.voiceTarget
+          || target.bookSelection !== contextSelection?.bookSelection || target.writePolicy !== contextSelection?.writePolicy
+          || (target.writePolicy !== 'candidate_only' && target.writePolicy !== 'no_write')) return 'context-stale';
+      }
       const scene =
         contextSelection?.scene ??
         (workflow === 'continuity_check' ? 'continuity_review' : 'chapter_generation');
@@ -737,6 +677,8 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         ...(contextSelection?.creativeTeam && !workflow && knowledgeMode === 'author' && !source && !contextSelection.plotRef
           ? { creative_team: contextSelection.creativeTeam } : {}),
         ...(contextSelection?.writePolicy ? { write_policy: contextSelection.writePolicy } : {}),
+        ...(contextSelection?.voiceTarget ? { voice_target: contextSelection.voiceTarget } : {}),
+        ...(contextSelection?.bookSelection ? { book_selection: contextSelection.bookSelection } : {}),
         work_scope: workScope,
         knowledge_mode: knowledgeMode,
         ...(contextSelection?.chapterId ? { chapter_id: contextSelection.chapterId } : {}),
@@ -932,8 +874,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       if (get().pending[sessionId]?.requestId !== request.requestId) return 'ok';
       if (result.kind === 'not-found') {
         // The server confirms it never accepted the request; leave the text editable.
-        removePendingSubmission(sessionId);
-        set({ detail: '' });
+        cancelPreparedSubmission(sessionId, request);
         return 'ok';
       }
       if (result.kind !== 'ok') {
@@ -955,8 +896,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         }
       }
       if (snapshot.status === 'canceled') {
-        removePendingSubmission(sessionId);
-        set({ detail: '' });
+        cancelPreparedSubmission(sessionId, request);
         return 'ok';
       }
       set({ detail: snapshot.error_message || '请求尚未取消，请稍后查看状态。' });

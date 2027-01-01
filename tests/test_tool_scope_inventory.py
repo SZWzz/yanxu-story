@@ -217,7 +217,7 @@ from backend.agent_tools import (
 )
 from backend.story_engine_queries import StoryEngineQueryError
 from backend.story_review import ReviewService
-from backend.story_state import SCOPE_RECORD_TYPES, StoryStateStore  # noqa: E402
+from backend.story_state import SCOPE_RECORD_TYPES, StoryStateError, StoryStateStore  # noqa: E402
 from backend.utils import save_note
 
 SECRET_FACT = "示例人物乙把钥匙藏进了灯座夹层"
@@ -298,6 +298,8 @@ def _git_unescaped(text: str) -> str:
 # 这里的每个查询词都是**故意挑在被挡材料里出现过**的：否则"没漏"只是因为没问到，
 # 那种空读数不能当判据（本轮第一次量就是这样：`search_files` 传了个不命中任何文件的词）。
 ARGS = {
+    "creative_workflow": {"action": "prepare", "workflow": "consistency_review"},
+    "suggest_creation_step": ("step", "choose_chapter"),
     "read_file": ("path", "章节/0002.md"),
     "read_chapter": ("chapter_id", "later"),
     "search_files": ("query", "第9幕"),
@@ -401,6 +403,7 @@ PLOT_READS = frozenset({"read_plot_graph", "read_plot_node", "get_plot_changes",
 # 再要求 POV 档问不到 —— 少了前一半，后一句"没漏"就只是"没问到"。
 GATED: frozenset[str] = frozenset(
     {
+        "creative_workflow",
         "analyze_chapter_semantics", "analyze_style_sample", "check_prose_style", "compile_scene_style",
         "diff_story_commit", "find_story_semantic_references",
         "get_agent_memory", "get_entity_resources", "get_story_delivery", "get_story_entity", "get_story_fact",
@@ -464,6 +467,7 @@ _BLIND_CALL_FAILS = "实测：本轮造不出这一格的夹具参数，调用�
 # 为什么不扫"本库任何字符串"：暂停面会原样回显**这一趟绑定的那一章**的 id（可读材料，
 # 且来自快照不是这一格读出来的），拿它当靶子会把好格子冤枉成漏。
 NO_BLOCKED_MATERIAL_MEASURED: dict[str, str] = {
+    "suggest_creation_step": "作者档只返回步骤、状态与版本指纹。非作者档拒绝，不返回章节或资料。",
     "get_agent_runtime": "两档逐字节相同的 624 字节回包，内容是运行环境事实（python/git/PATH 白名单），"
     "扫不出一个库内字符串（工作区只以 `.` 出现）",
     "list_story_relation_types": "两档逐字节相同的 3277 字节回包，就是内置关系词表（schema 常量，"
@@ -615,6 +619,8 @@ def _make_delivery(store, notes, chapter_ids):
 
 def _vault(tmp_path):
     store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    # 工作流必须在明确创建的项目中核实章节。隐式项目只会触发拒绝，测不到作者档。
+    store.create_project(project_id="alpha", name="Alpha")
     notes = tmp_path / "notes"
     notes.mkdir(parents=True, exist_ok=True)
     shen = store.create_entity(kind="character", name="示例人物")["id"]
@@ -624,7 +630,6 @@ def _vault(tmp_path):
     # 项目**那一行自己**写着的自由文本（第八个标记）：作者建项目时写下的底牌句。
     # 它不指向任何可判记录（没有 chapter_id、没有实体引用）⇒ 统一范围判定对它没有答案，
     # 而 `get_story_project` 读的是整行 —— 片 23 量的就是这一格到底带不带得出去。
-    store.get_project()  # `update_project` 自己不建行（它走 `get_project(create_if_missing=False)`）
     store.update_project(description=SECRET_PROJECT)
     body_one = "# 第1章\n\n示例人物在书房整理旧账，[[示例人物]]是记账的人。\n"
     save_note(str(notes), "章节/0001.md", body_one)
@@ -969,8 +974,17 @@ def _invoke(store, notes, spec, ids, tmp_path, scope: str = "pov"):
                 "viewer_entity_id": ids["shen"],
             }
         )
+    session = "s"
+    if spec.name in {"creative_workflow", "suggest_creation_step"}:
+        session = ids["history_session"]
+        snapshot.update(
+            chapter_id=ids["later"], _intent_source="author", _intent_task="chat", _intent_policy_version=1,
+            _creative_workflow_version=1, _workflow_context_version=1,
+            _creation_request={"action": "lookup", "version": 0, "chapter_steps": 1,
+                               "chapter_id": ids["later"], "instance": store.get_project()["onboarding_instance"]},
+        )
     context = AgentToolContext(
-        project_id="alpha", session_id="s", turn_id="t", run_id="r", attempt_id="a",
+        project_id="alpha", session_id=session, turn_id="t", run_id="r", attempt_id="a",
         store=store, notes_root=notes, workspace_root=notes,
         context_snapshot=snapshot,
     )
@@ -981,6 +995,13 @@ def _invoke(store, notes, spec, ids, tmp_path, scope: str = "pov"):
     except ToolDeferred as deferred:
         # 暂停面没有"回包"：真正交给运行时的是 `metadata`，所以这一格扫的就是它
         return dict(deferred.metadata)
+    except StoryStateError as exc:
+        # 只接受这两条作者专属工具的确切拒绝，校验错误、失效绑定等仍抛出。
+        refusals = {"creative_workflow": "本轮不能调用该创作流程或动作。",
+                    "suggest_creation_step": "当前范围没有可核对的创作建议，请先和作者确认。"}
+        if scope == "author" or str(exc) != refusals.get(spec.name):
+            raise
+        return {"message": str(exc)}
     if scope != "author" and isinstance(outcome, Mapping):
         # 清单验证模型实际能收到的投影；作者审计数据不算模型消息。
         unavailable = scope_lookup_unavailable_for_model(context, spec.name, result=outcome)
@@ -1188,9 +1209,9 @@ def test_the_probe_reaches_the_blocked_material(tmp_path):
     for name in sorted(set(GATED) | set(IDENTITY_LABEL_OPEN) | set(TEXT_LEAK_OPEN)):
         markers, rows = _reached(store, notes, tools, ids, tmp_path, name)
         assert markers or rows, f"{name} 在作者档也问不出被挡材料：这条判据是空的，不许算通过"
-        if name in {"read_plot_graph", "read_plot_node"}:
+        if name in {"read_plot_graph", "read_plot_node", "creative_workflow"}:
             # 读单节点时请求已携带节点 ID。回显这一参数不足以证明读到了剧情。
-            assert "未披露章的正文" in markers, f"{name} 在作者档没有读到节点内容"
+            assert "未披露章的正文" in markers, f"{name} 在作者档没有读到被挡文本"
         if name in {"get_plot_changes", "validate_plot_graph"}:
             assert "未登场人物的名字" in markers, f"{name} 没有命中被挡节点的变更或问题"
 

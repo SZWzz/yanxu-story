@@ -50,16 +50,17 @@ def test_story_state_exposes_schema_migration_and_safe_backup(tmp_path):
     # 2026-12-23：项目级通知收件箱（已读/移除状态），版本 12 → 13。
     # 2026-12-30：剧情编排稿、来源和确认状态，版本 13 → 14。
     # 15 增加按版本保存的剧情图审查任务。
-    assert info["schema_version"] == 15
+    # 16 迁移已采用的角色声音卡，防止旧客户端继续写入全书蓝图。
+    assert info["schema_version"] == 16
     assert info["project_id"] == "alpha"
 
     report = store.dry_run_migration()
     assert report["status"] == "up_to_date"
-    assert report["current_version"] == report["target_version"] == 15
+    assert report["current_version"] == report["target_version"] == 16
     assert report["project_id"] == "alpha"
 
     backup = store.backup_to(tmp_path / "backups" / "story.sqlite3")
-    assert backup["schema_version"] == 15
+    assert backup["schema_version"] == 16
     assert Path(backup["path"]).exists()
     assert Path(backup["path"]).read_bytes()
 

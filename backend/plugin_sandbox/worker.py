@@ -99,8 +99,10 @@ class Runtime:
         self.entry = entry
         self.permissions = set(permissions)
         sys.path.insert(0, package_dir)
-        if storage_dir:
-            os.makedirs(storage_dir, exist_ok=True)
+        # The host creates storage before launch. AppContainer has no access
+        # to its parents, so even a recursive makedirs(exist_ok=True) can fail.
+        if storage_dir and not os.path.isdir(storage_dir):
+            raise WorkerError("storage_unavailable", "无法打开插件自己的数据目录")
 
         module_name, _, class_name = entry.partition(":")
         module = importlib.import_module(module_name)
@@ -113,6 +115,7 @@ class Runtime:
             "host": HostBridge(self.stdin, self.stdout),
             "notes_dir": notes_dir,
             "plugins_dir": package_dir,
+            "storage_dir": storage_dir,
             "config": dict(config),
             "logger": _StderrLogger("plugin"),
         })()

@@ -12,6 +12,7 @@ import { CopyDiagnosticsButton } from './UnknownRecovery';
 import { useArtifactsStore } from '../../../state/artifacts';
 import { focusPlotDraft, pendingPlotDraft } from '../plotDraftFocus';
 import { isMaterialMentionFailure } from '../../../state/creativeTeam';
+import type { ApplyReceipt } from './storyApplyReceipt';
 
 const FAILURE_CATEGORY_LABEL: Partial<Record<TurnFailureKind, string>> = {
   context_overflow: '内容过长',
@@ -113,6 +114,8 @@ export function TurnOutcomeCard({
   isLatestTurn,
   finished,
   retryNeedsReview,
+  incompleteApplies = [],
+  onReviewProposals,
   onCompressContext,
   onOpenSettings,
   onRetry,
@@ -124,6 +127,8 @@ export function TurnOutcomeCard({
   isLatestTurn: boolean;
   finished: boolean;
   retryNeedsReview: boolean;
+  incompleteApplies?: ApplyReceipt[];
+  onReviewProposals?: (proposalId: string | null) => void;
   onCompressContext: () => void;
   onOpenSettings?: () => void;
   onRetry: () => void;
@@ -138,7 +143,10 @@ export function TurnOutcomeCard({
     && typeof ref?.graph_id === 'string' && typeof ref.revision === 'number'
     ? pendingPlotDraft(state.rows, projectId, sessionId, ref.graph_id, ref.revision) : undefined);
   const mistakenInvite = isMaterialMentionFailure(turn);
-  const displayError = mistakenInvite
+  const hasReceipts = incompleteApplies.length > 0;
+  const displayError = hasReceipts && turn.errorCode === 'agent_plan_phase_violation'
+    ? '已写入的内容会保留，请核对剩余提案。'
+    : mistakenInvite
     ? '上次把资料引用误当成了助手邀请。' + (isLatestTurn ? '点「重试」可保留原问题和引用。' : '如需继续，请重新引用资料并发送。')
     : draft
     ? '这次操作重复尝试后已停止。之前的草稿仍在，可在右栏核对后确认写入。'
@@ -146,7 +154,7 @@ export function TurnOutcomeCard({
   const showCompress = failureKind === 'context_overflow';
   const showSettings = isProviderConfigFailure(turn.errorCode) && Boolean(onOpenSettings);
   const retryBlocked = (turn.errorCode === 'provider_invalid_output' && turn.retryable === false) || (mistakenInvite && !isLatestTurn);
-  const showRetry = finished && !draft && turn.outcome !== 'unknown' && !retryNeedsReview && failureKind !== 'conflict' && !retryBlocked;
+  const showRetry = finished && !draft && !hasReceipts && turn.outcome !== 'unknown' && !retryNeedsReview && failureKind !== 'conflict' && !retryBlocked;
   const hasPrimaryFix = showCompress || showSettings;
   const hasActions = showCompress || showSettings || showRetry;
   const hasDiagnostics = Boolean(turn.errorCode || turn.errorMessage);
@@ -174,7 +182,9 @@ export function TurnOutcomeCard({
                 isDanger ? 'text-red' : isWarning ? 'text-orange' : 'text-ink',
               )}
             >
-              {outcomeLabel(turn.outcome)}
+              {hasReceipts
+                ? incompleteApplies.every(row => row.partial) ? '部分采用' : '采用结果暂无法确认'
+                : outcomeLabel(turn.outcome)}
             </span>
             {categoryLabel ? (
               <span className="rounded-chip border border-line-soft bg-surface/85 px-1.5 py-0.5 text-meta text-ink-3">
@@ -187,11 +197,20 @@ export function TurnOutcomeCard({
               </span>
             ) : null}
           </div>
+          {incompleteApplies.map((row, index) => (
+            <p key={index} className="text-ui text-ink">{row.summary}</p>
+          ))}
           {displayError ? (
             <p className="min-w-0 whitespace-pre-wrap break-words text-ui leading-relaxed text-ink">
               {displayError}
             </p>
           ) : null}
+          {hasReceipts && onReviewProposals && (
+            <Button size="sm" variant="secondary" className="self-start"
+              onClick={() => onReviewProposals(incompleteApplies[0].nextId)}>
+              核对剩余提案
+            </Button>
+          )}
           {draft && (
             <Button size="sm" variant="secondary" className="self-start"
               onClick={() => focusPlotDraft(projectId, sessionId, String(ref?.graph_id), Number(ref?.revision))}>

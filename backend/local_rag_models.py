@@ -18,6 +18,8 @@ from typing import Any, BinaryIO
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 
+from .path_safety import is_link_or_junction
+
 
 EMBEDDING_BASE_URL = "http://127.0.0.1:8080/v1"
 RERANKER_BASE_URL = "http://127.0.0.1:8000"
@@ -828,7 +830,7 @@ class LocalRagModelManager:
 
     def _storage_path_is_safe(self) -> bool:
         return not any(
-            path.is_symlink()
+            is_link_or_junction(path)
             for path in (
                 self.vault_root / ".storyide",
                 self.vault_root / ".storyide" / "models",

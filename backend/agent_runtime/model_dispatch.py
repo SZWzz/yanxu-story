@@ -136,6 +136,7 @@ class ModelDispatch:
         self.context = context
         self.options = dict(options or {})
         self.retry_delays = retry_delays
+        self.overflow_projector = harness._overflow_projector or harness.context_projector
         self.request_id = uuid.uuid4().hex
         self.next_ordinal = 2
         self.retry_ordinal = 0
@@ -433,7 +434,7 @@ class ModelDispatch:
 
     async def _recover_overflow(self, final: AssistantMessage, saw_frame: bool) -> Any | None:
         model, context, report = self.model, self.context, self.report
-        project_context = self.harness.context_projector
+        project_context = self.overflow_projector
         if not has_context_overflow_code(final):
             return None
 

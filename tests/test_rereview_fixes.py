@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import os
 import sqlite3
 import zipfile
 from pathlib import Path
@@ -168,6 +169,48 @@ def test_b5_delete_binding_lease_wildcard_and_claim_run_recovery(tmp_path: Path)
         assert store.claim_run("alpha", "room_dead") is True
     finally:
         store.close()
+
+
+def test_a_second_simulation_cannot_signal_or_unlock_the_active_writer(tmp_path, monkeypatch):
+    if os.name == "nt":
+        def forbidden(*_args):
+            pytest.fail("Windows process liveness must not use os.kill")
+
+        monkeypatch.setattr(os, "kill", forbidden)
+    path = tmp_path / "sim.sqlite3"
+    first = SimulationStore(path)
+    second = SimulationStore(path)
+    try:
+        assert first.claim_run("alpha", "room")
+        assert not second.claim_run("alpha", "room")
+        second.release_run("alpha", "room")
+        assert not second.claim_run("alpha", "room")
+        first.release_run("alpha", "room")
+        assert second.claim_run("alpha", "room")
+    finally:
+        first.close()
+        second.close()
+
+
+def test_late_simulation_cleanup_cannot_unlock_a_new_run_after_expiration(tmp_path):
+    path = tmp_path / "sim.sqlite3"
+    first = SimulationStore(path)
+    second = SimulationStore(path)
+    try:
+        assert first.claim_run("alpha", "room")
+        first._meta_conn.execute("UPDATE story_simulation_run_reservations SET expires_at=0")
+        first._meta_conn.commit()
+        assert second.claim_run("alpha", "room")
+        first.release_run("alpha", "room")
+        remaining = first._meta_conn.execute(
+            "SELECT COUNT(*) FROM story_simulation_run_reservations WHERE project_id='alpha' AND group_id='room'"
+        ).fetchone()
+        assert remaining[0] == 1
+        second.release_run("alpha", "room")
+        assert first.claim_run("alpha", "room")
+    finally:
+        first.close()
+        second.close()
 
 
 def test_b6_wheel_validation_account_namespace_and_goal_fail_closed(tmp_path: Path, monkeypatch) -> None:

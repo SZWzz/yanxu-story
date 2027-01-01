@@ -527,16 +527,12 @@ async function exerciseAiProposalFlow(
     };
     const proposal = scope === 'book'
       ? {
-        kind: 'book',
+        // Full-book author turns now submit only supported nonempty changes.
         premise: '模型提案：灯塔守夜人等待失踪的姐姐。',
         themes: '等待与和解',
         synopsis: '守夜人通过灯光找到姐姐留下的航路。',
         structure: '发现信号；追查航路；在风暴后重逢。',
         style_requirements: '短句，克制。',
-        author_notes: '',
-        references: [],
-        thread_plans: [],
-        chapter_notes: [],
       }
       : {
         kind: 'chapter',
@@ -567,7 +563,10 @@ async function exerciseAiProposalFlow(
               expected_adopted_revision_id: current.target_ref.adopted_revision_id,
               expected_book_revision_id: current.target_ref.book_revision_id,
               // The model may overreach. Only the requested outline should enter these proposals.
-              content: outline ? { ...proposal, structure: outlineSuggestion } : proposal,
+              content: outline
+                ? { ...proposal, kind: 'book', structure: outlineSuggestion, author_notes: '', references: [],
+                    thread_plans: [], chapter_notes: [] }
+                : proposal,
             },
           },
         }],

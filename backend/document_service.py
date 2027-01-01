@@ -10,6 +10,7 @@ interrupted operation stays queryable instead of being guessed at.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import logging
 import os
@@ -19,7 +20,9 @@ from pathlib import Path, PurePosixPath
 from shutil import rmtree
 from typing import Any, Callable, Mapping
 
+from backend import share
 from backend.document_store import DocumentStore
+from backend.path_safety import is_link_or_junction
 from backend.story_documents import content_fingerprint
 from backend.story_state import StoryStateError, StoryStateStore
 
@@ -157,18 +160,22 @@ class DocumentService:
     def _walk_markdown(self, summary: dict[str, int]) -> list[str]:
         found: list[str] = []
         for dirpath, dirnames, filenames in os.walk(self.notes_root, followlinks=False):
-            dirnames[:] = sorted(
-                name
-                for name in dirnames
-                if name not in IGNORED_DIRECTORY_NAMES and not os.path.islink(Path(dirpath) / name)
-            )
+            children = []
+            for name in sorted(dirnames):
+                if name in IGNORED_DIRECTORY_NAMES:
+                    continue
+                if is_link_or_junction(Path(dirpath) / name):
+                    summary["skipped_links"] += 1
+                    continue
+                children.append(name)
+            dirnames[:] = children
             for filename in sorted(filenames):
                 full = Path(dirpath) / filename
                 if Path(full).suffix.lower() not in MARKDOWN_SUFFIXES:
                     continue
                 # A symlink is not an author document: registering it would let a
                 # link into the identity table and later into a backup or write.
-                if full.is_symlink():
+                if is_link_or_junction(full):
                     summary["skipped_links"] += 1
                     continue
                 if not full.is_file():
@@ -342,6 +349,10 @@ class DocumentService:
         A path a chapter owns carries a second precondition (its revision), because a
         chapter body without a `chapter_revisions` row is a version that never happened.
         """
+        # Reads (including the editor's version probe) use universal newlines.
+        # Normalise before journalling and writing so a pasted CRLF document
+        # verifies against the same text and the revision records that text too.
+        content = content.replace("\r\n", "\n").replace("\r", "\n")
         normalized = self.normalize_path(relative_path)
         target = self.notes_root / normalized
         args_payload = {
@@ -484,9 +495,13 @@ class DocumentService:
                 if pre_write_check is not None:
                     pre_write_check()
                 previous_text = self._read_text_or_none(target)
-                write_attempted = True
                 try:
-                    self._atomic_write(target, content)
+                    with (share.changing_note_path(self.notes_root, None, target) if if_absent else nullcontext()):
+                        write_attempted = True
+                        self._atomic_write(target, content)
+                except share.ShareIndexError as exc:
+                    failure_code = "share_update_failed"
+                    raise StoryStateError("无法核对分享记录，未新建文稿") from exc
                 except OSError:
                     # The rename may or may not have landed; preserve the bytes and
                     # report unknown so the author can inspect before using a new ID.
@@ -821,6 +836,14 @@ class DocumentService:
             return None
         return tuple(sorted(records))
 
+    def _move_with_shares(self, source: Path, destination: Path, operation_id: str) -> None:
+        try:
+            with share.changing_note_path(self.notes_root, source, destination):
+                os.replace(source, destination)
+        except share.ShareIndexError as exc:
+            self.documents.finish_operation(operation_id, "failed", error_code="share_update_failed")
+            raise StoryStateError("无法更新分享记录，未移动文稿") from exc
+
     def _move_path_back_if_untouched(
         self, destination: Path, source: Path, *, expected_token: tuple[tuple[Any, ...], ...] | None
     ) -> bool:
@@ -831,7 +854,8 @@ class DocumentService:
             return False
         try:
             source.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(destination, source)
+            with share.changing_note_path(self.notes_root, destination, source):
+                os.replace(destination, source)
         except OSError:
             logger.exception("document move compensation failed: %s -> %s", destination, source)
             return False
@@ -930,7 +954,7 @@ class DocumentService:
 
         try:
             dst_path.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(src_path, dst_path)
+            self._move_with_shares(src_path, dst_path, operation_id)
         except OSError:
             self.documents.finish_operation(
                 operation_id, "outcome_unknown", error_code="move_interrupted"
@@ -1026,7 +1050,7 @@ class DocumentService:
 
         try:
             dst_path.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(src_path, dst_path)
+            self._move_with_shares(src_path, dst_path, operation_id)
         except OSError:
             self.documents.finish_operation(
                 operation_id, "outcome_unknown", error_code="move_interrupted"
@@ -1275,7 +1299,7 @@ class DocumentService:
         source_token = self._filesystem_token(source)
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(source, destination)
+            self._move_with_shares(source, destination, operation_id)
         except OSError:
             self.documents.finish_operation(
                 operation_id, "outcome_unknown", error_code="trash_interrupted"
@@ -1423,7 +1447,7 @@ class DocumentService:
                 source = self._trash_target(stored)
                 source_token = self._filesystem_token(source)
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(source, destination)
+                self._move_with_shares(source, destination, operation_id)
                 moved_paths.append((destination, source, source_token))
         except OSError:
             self.documents.finish_operation(

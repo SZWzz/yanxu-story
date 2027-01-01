@@ -9,7 +9,10 @@ import {
   type DeliveryPreview,
   type DeliveryPublicationMetadata,
 } from '../services/delivery';
-import { fetchStoryProject, saveStoryProject } from '../services/retrieval';
+import { fetchStoryProject } from '../services/retrieval';
+import {
+  hasAnyPublicationMeta, readPublication, savePublication, storePublication, type PublicationSaveState,
+} from './deliveryPublication';
 
 /**
  * The delivery face (T18 第 4 步).
@@ -21,63 +24,6 @@ import { fetchStoryProject, saveStoryProject } from '../services/retrieval';
  */
 
 export type DeliveryOutcome = 'ok' | 'refused' | 'not-found' | 'unauthorized' | 'failed';
-
-const PUB_META_STORAGE_PREFIX = 'yanxu.delivery.pubmeta.v1:';
-
-function readStoredPublicationMetadata(projectId: string): DeliveryPublicationMetadata {
-  if (typeof window === 'undefined' || !window.localStorage) return {};
-  try {
-    const raw = window.localStorage.getItem(`${PUB_META_STORAGE_PREFIX}${projectId}`);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
-    if (!parsed || typeof parsed !== 'object') return {};
-    const next: DeliveryPublicationMetadata = {};
-    if (typeof parsed.title === 'string') next.title = parsed.title;
-    if (typeof parsed.author === 'string') next.author = parsed.author;
-    if (typeof parsed.description === 'string') next.description = parsed.description;
-    if (typeof parsed.language === 'string') next.language = parsed.language;
-    if (typeof parsed.coverPath === 'string') next.coverPath = parsed.coverPath;
-    return next;
-  } catch {
-    return {};
-  }
-}
-
-function writeStoredPublicationMetadata(projectId: string | null, metadata: DeliveryPublicationMetadata): void {
-  if (!projectId || typeof window === 'undefined' || !window.localStorage) return;
-  try {
-    window.localStorage.setItem(`${PUB_META_STORAGE_PREFIX}${projectId}`, JSON.stringify(metadata));
-  } catch {
-    /* ignore storage quota / private mode failures */
-  }
-}
-
-function hasAnyPublicationMeta(meta: DeliveryPublicationMetadata): boolean {
-  return Boolean(
-    meta.title?.trim()
-    || meta.author?.trim()
-    || meta.description?.trim()
-    || meta.coverPath?.trim(),
-  );
-}
-
-let pubMetaSaveTimer: ReturnType<typeof setTimeout> | null = null;
-
-function scheduleSavePublicationMetadata(projectId: string | null, metadata: DeliveryPublicationMetadata): void {
-  if (!projectId) return;
-  if (pubMetaSaveTimer) clearTimeout(pubMetaSaveTimer);
-  pubMetaSaveTimer = setTimeout(() => {
-    void saveStoryProject(projectId, {
-      publication: {
-        title: metadata.title ?? '',
-        author: metadata.author ?? '',
-        description: metadata.description ?? '',
-        language: metadata.language || 'zh-CN',
-        cover_path: metadata.coverPath ?? '',
-      },
-    }).catch(() => {});
-  }, 250);
-}
 
 interface DeliveryState {
   projectId: string | null;
@@ -95,8 +41,11 @@ interface DeliveryState {
   /** 空数组 = 整本；非空 = 只导这几章（2026-12-08 选章导出）。 */
   selectedChapterIds: string[];
   publicationMetadata: DeliveryPublicationMetadata;
+  publicationSaveState: PublicationSaveState;
+  retryPublicationSave: () => void;
   preview: DeliveryPreview | null;
   artifacts: DeliveryArtifact[];
+  historyFailed: boolean;
   loading: boolean;
   creating: boolean;
   detail: string;
@@ -113,8 +62,39 @@ interface DeliveryState {
 }
 
 export const useDeliveryStore = create<DeliveryState>()((set, get) => {
+  // Changing the preview must not discard a generation already submitted.
+  // Leaving the book invalidates both, even when the same book is reopened.
+  let session = 0;
+  let editedFields: DeliveryPublicationMetadata = {};
   const mine = (projectId: string, generation: number) =>
     get().projectId === projectId && get().generation === generation;
+
+  const persist = (project: string, values: DeliveryPublicationMetadata, patch: DeliveryPublicationMetadata) => {
+    set({ publicationMetadata: values, publicationSaveState: 'saving' });
+    savePublication(project, values, patch, status => {
+      if (get().projectId === project) set({ publicationSaveState: status });
+    });
+  };
+
+  function hydrate(project: string, owner: number, local: DeliveryPublicationMetadata) {
+    void fetchStoryProject(project).then(res => {
+      if (owner !== session || res.kind !== 'ok' || res.project.id !== project) return;
+      const pub = res.project.publication;
+      if (!pub) return;
+      const remote: DeliveryPublicationMetadata = {
+        title: pub.title, author: pub.author, description: pub.description,
+        language: pub.language || 'zh-CN', coverPath: pub.cover_path,
+      };
+      if (hasAnyPublicationMeta(remote)) {
+        const values = { ...remote, ...editedFields };
+        storePublication(project, values, readPublication(project).pending);
+        set({ publicationMetadata: values });
+      } else if (hasAnyPublicationMeta(local) && !Object.keys(editedFields).length) {
+        // Migrate a legacy local-only record once, never retry a failed write automatically.
+        persist(project, local, local);
+      }
+    }).catch(() => {});
+  }
 
   return {
     projectId: null,
@@ -124,8 +104,10 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
     allowDrafts: false,
     selectedChapterIds: [],
     publicationMetadata: {},
+    publicationSaveState: 'idle',
     preview: null,
     artifacts: [],
+    historyFailed: false,
     loading: false,
     creating: false,
     detail: '',
@@ -150,24 +132,32 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
 
     setSelectedChapterIds: (chapterIds) => set({ selectedChapterIds: chapterIds, preview: null }),
 
-    setPublicationMetadata: (patch) =>
-      set((state) => {
-        const next = { ...state.publicationMetadata, ...patch };
-        writeStoredPublicationMetadata(state.projectId, next);
-        scheduleSavePublicationMetadata(state.projectId, next);
-        return { publicationMetadata: next };
-      }),
+    setPublicationMetadata: (patch) => {
+      const { projectId, publicationMetadata } = get();
+      if (!projectId) return;
+      editedFields = { ...editedFields, ...patch };
+      persist(projectId, { ...publicationMetadata, ...patch }, patch);
+    },
+
+    retryPublicationSave: () => {
+      const { projectId, publicationMetadata, publicationSaveState } = get();
+      if (!projectId || publicationSaveState !== 'failed') return;
+      const pending = readPublication(projectId).pending;
+      persist(projectId, publicationMetadata, Object.keys(pending).length ? pending : editedFields);
+    },
 
     load: async (projectId) => {
+      const previous = get().projectId;
+      if (previous && previous !== projectId) get().reset();
       const generation = get().generation + 1;
-      const format = get().format;
-      const allowDrafts = get().allowDrafts;
-      const selectedChapterIds = get().selectedChapterIds;
-      const isNewProject = get().projectId !== projectId;
-      const localMeta = isNewProject
-        ? readStoredPublicationMetadata(projectId)
-        : get().publicationMetadata;
-      set({ projectId, generation, publicationMetadata: localMeta, loading: true, detail: '' });
+      const { format, allowDrafts, selectedChapterIds, artifacts } = get();
+      if (previous !== projectId) {
+        const local = readPublication(projectId);
+        editedFields = local.pending;
+        set({ projectId, publicationMetadata: local.values, publicationSaveState: local.status });
+        hydrate(projectId, ++session, local.values);
+      }
+      set({ generation, preview: null, loading: true, detail: '' });
       // 空选择 = 整本：**不传**第三个参数（不是传 undefined），调用形状与没有选章功能时一致。
       const [preview, list] = await Promise.all([
         allowDrafts
@@ -178,46 +168,29 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
         listDeliveries(projectId),
       ]);
       if (!mine(projectId, generation)) return;
-      set({ loading: false });
+      if (list.kind === 'ok') {
+        const additions = get().artifacts.filter(row =>
+          !artifacts.some(old => old.id === row.id) && !list.artifacts.some(next => next.id === row.id));
+        set({ artifacts: [...additions, ...list.artifacts] });
+      }
+      set({ loading: false, historyFailed: list.kind !== 'ok' });
       if (preview.kind !== 'ok' || list.kind !== 'ok') {
         const problem = preview.kind === 'failed' ? preview.detail : list.kind === 'failed' ? list.detail : '读取失败';
         set({ detail: preview.kind === 'refused' ? preview.message : problem });
         return;
       }
-      set({ preview: preview.preview, artifacts: list.artifacts });
-
-      if (isNewProject) {
-        void fetchStoryProject(projectId).then((res) => {
-          if (!mine(projectId, generation) || res.kind !== 'ok') return;
-          const serverPub = res.project.publication;
-          if (!serverPub) return;
-          const serverMeta: DeliveryPublicationMetadata = {
-            title: serverPub.title,
-            author: serverPub.author,
-            description: serverPub.description,
-            language: serverPub.language || 'zh-CN',
-            coverPath: serverPub.cover_path,
-          };
-          if (hasAnyPublicationMeta(serverMeta)) {
-            writeStoredPublicationMetadata(projectId, serverMeta);
-            set({ publicationMetadata: serverMeta });
-          } else if (hasAnyPublicationMeta(localMeta)) {
-            // One-time automatic migration from localStorage -> story.sqlite3
-            scheduleSavePublicationMetadata(projectId, localMeta);
-          }
-        }).catch(() => {});
-      }
+      set({ preview: preview.preview });
     },
 
     create: async () => {
       const { projectId, format, allowDrafts, preview, selectedChapterIds, publicationMetadata } = get();
-      if (!projectId || !preview) return 'failed';
+      if (!projectId || !preview || get().loading || get().creating) return 'failed';
       if (preview.status !== 'ready') {
         // 服务器会自己再算一次 preflight；界面不替它猜"这次也许可以"。
         set({ notice: '预检还没通过，先生成不了交付文件。' });
         return 'refused';
       }
-      const generation = get().generation;
+      const owner = session;
       set({ creating: true });
       const hasMeta = hasAnyPublicationMeta(publicationMetadata);
       const result = allowDrafts
@@ -234,7 +207,7 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
             selectedChapterIds.length ? selectedChapterIds : undefined,
             hasMeta ? publicationMetadata : undefined,
           );
-      if (!mine(projectId, generation)) return 'failed';
+      if (session !== owner || get().projectId !== projectId) return 'failed';
       set({ creating: false });
       if (result.kind === 'refused') {
         set({ notice: `未生成交付文件：${authorErrorDetail(result.message)}` });
@@ -256,8 +229,12 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
       get().reset();
     },
 
-    reset: () =>
+    reset: () => {
+      session++;
+      editedFields = {};
       set((state) => ({
+        publicationMetadata: {},
+        publicationSaveState: 'idle',
         projectId: null,
         generation: state.generation + 1,
         focusTarget: null,
@@ -266,10 +243,12 @@ export const useDeliveryStore = create<DeliveryState>()((set, get) => {
         selectedChapterIds: [],
         preview: null,
         artifacts: [],
+        historyFailed: false,
         loading: false,
         creating: false,
         detail: '',
         notice: null,
-      })),
+      }));
+    },
   };
 });

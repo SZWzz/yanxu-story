@@ -20,7 +20,7 @@ from .story_state import StoryStateError
 PROVENANCE_VERSION = 1
 PROVENANCE_KEY = "storyide_source_provenance"
 
-_PROJECT_TEXT_TOOLS = frozenset({"get_story_rules", "view_skill"})
+_PROJECT_TEXT_TOOLS = frozenset({"get_story_rules", "view_skill", "creative_workflow"})
 
 
 def _fingerprint(value: Any) -> str:
@@ -208,6 +208,24 @@ def provenance_sources_current(
         return True
 
     identity = provenance.get("source_identity")
+    voice = identity.get("voice_source") if isinstance(identity, Mapping) else None
+    if voice is not None:
+        from .story_style_compiler import visible_voice_names
+
+        if not isinstance(voice, Mapping) or not isinstance(voice.get("ids"), list):
+            return False
+        try:
+            with store.transaction():
+                live = store.blueprint_service().current(voice["scope_key"])
+                target = live["target_ref"]
+                if (live["alignment"] == "external-change" or target["book_revision_id"] != voice["book_revision_id"]
+                        or target["current_content_hash"] != voice["current_content_hash"]):
+                    return False
+                names = visible_voice_names(store, provenance["knowledge_policy"], voice["ids"])
+                if len(names) != len(voice["ids"]):
+                    return False
+        except Exception:
+            return False
     refs = identity.get("records") if isinstance(identity, Mapping) else None
     if isinstance(refs, list) and refs:
         for row in refs:
@@ -286,9 +304,38 @@ def classify_tool_sources(
         if source_class != "chapter_note":
             source_class = "story_records"
         source_identity["records"] = record_refs
+    if name == "read_blueprint" and isinstance(payload, Mapping):
+        # A material binding can hide a character without changing the entity revision.
+        # Keep only IDs and the edition used by this read, never a name or card body.
+        content = payload.get("content")
+        cards = payload.get("onstage_voice_cards") or (
+            content.get("character_voice_cards") if isinstance(content, Mapping) else None
+        )
+        ids = [row["entity_id"] for row in cards or () if isinstance(row, Mapping) and row.get("entity_id")]
+        if isinstance(payload.get("characters"), Mapping):
+            ids.extend(payload["characters"])
+        if ids:
+            target = payload.get("target") if isinstance(payload.get("target"), Mapping) else {}
+            source_class = "story_records"
+            source_identity["voice_source"] = {
+                "scope_key": payload.get("scope_key"), "ids": list(dict.fromkeys(ids)),
+                "current_content_hash": target.get("current_content_hash"),
+                "book_revision_id": target.get("book_revision_id"),
+            }
     if name in _PROJECT_TEXT_TOOLS:
         source_class = "project_free_text"
         source_identity.setdefault("relative_path", relative_path)
+    if (name in {"creative_workflow", "read_chapter"} and isinstance(payload, Mapping)
+            and context.context_snapshot.get("_workflow_context_version") == 1
+            and not context.context_snapshot.get("_plot_phase") and policy["scope"] == "author"):
+        # These reads combine live content and metadata. Retain just the
+        # lookup key needed to compare the full result on the next author turn.
+        chapter = payload.get("chapter")
+        source_identity["workflow_read"] = {
+            "session_id": context.session_id, "project_id": context.project_id,
+            "workflow": payload.get("workflow"), "action": payload.get("action"),
+            "chapter_id": chapter.get("id") if isinstance(chapter, Mapping) else None,
+        }
 
     content_hash = _source_hash(payload)
     file_hash = ""

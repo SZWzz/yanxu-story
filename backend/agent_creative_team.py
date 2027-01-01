@@ -10,6 +10,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .agent_author_constraints import author_write_constraints
+from .agent_blueprint_intent import author_can_propose_blueprint
 from .agent_child_policy import CHILD_PROFILE_READONLY, DELEGATION_TOOLS, DEFAULT_CHILD_POLICY, READONLY_DELEGATION_TOOL
 from .agent_experts import EXPERTS, PROSE_REVIEWERS
 from .agent_tool_routing import analyze_agent_tool_routing, bound_author_intent_text
@@ -407,12 +409,21 @@ def restrict_parent(context, registry, prompt, result=None, findings=()):
     if result is not None:
         snapshot["creative_team_result"] = result
         snapshot["_creative_team_findings"] = findings
-    route = analyze_agent_tool_routing(prompt)
     independent = snapshot["creative_team"].get("independent_branches")
-    planning = "blueprint_propose" in route.profile_ids
-    restricted = (automatic or independent or result["members"] or planning or "no_write" in route.author_constraints)
-    proposal = (planning and not independent and (automatic or result["status"] in {"complete", "solo"})
-                and snapshot.get("write_policy") not in {"no_candidate", "no_write"})
+    legacy = "_intent_policy_version" not in snapshot
+    if legacy:
+        # Reproduce the declaration for pre-policy turns, including suspended approvals.
+        route = analyze_agent_tool_routing(prompt)
+        planning = "blueprint_propose" in route.profile_ids
+        limits = route.author_constraints
+        permitted = snapshot.get("write_policy") not in {"no_candidate", "no_write"}
+    else:
+        planning = isinstance(snapshot.get("_blueprint_request"), Mapping)
+        limits = author_write_constraints(prompt, (snapshot.get("write_policy", ""),))
+        permitted = (snapshot.get("_intent_policy_version") == 1 and author_can_propose_blueprint(snapshot)
+                     and not {"no_write", "no_candidate", "no_blueprint_write"}.intersection(limits))
+    restricted = (automatic or independent or result["members"] or planning or "no_write" in limits)
+    proposal = (planning and permitted and not independent and (automatic or result["status"] in {"complete", "solo"}))
     names = set()
     for definition in registry.visible_definitions(context):
         if definition.name in DELEGATION_TOOLS:
@@ -420,6 +431,8 @@ def restrict_parent(context, registry, prompt, result=None, findings=()):
                 names.add(definition.name)
             continue
         if restricted and (definition.bound_external or definition.name == "run_bash"):
+            continue
+        if not legacy and definition.name == "stage_blueprint_proposal" and not proposal:
             continue
         if restricted and definition.access != "read":
             if definition.name not in {"ask_user_question", "ask_story_direction", "request_tool_capabilities", "tool_search"}:

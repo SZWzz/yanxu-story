@@ -1,8 +1,11 @@
 import { type Ref, useCallback, useEffect, useId, useState } from 'react';
 import { Disclosure } from '@heroui/react';
+import { Search } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
+import { PROJECT_FIELD_CLASS } from '../../components/forms/fieldStyles';
+import './settings-page.css';
 import { CapabilityGate } from '../../components/licensing/CapabilityNotice';
 import { pluginSection, type WorkspaceSection } from '../../domain/workspace';
 import { fetchPlugins, type PluginPageSummary } from '../../services/plugins';
@@ -19,35 +22,16 @@ import { AppearanceGroup, ProjectGroup } from './SettingsProjectAndAppearance';
 import { ProviderGroup } from './SettingsProviderSection';
 import { RetrievalGroup } from './SettingsRetrievalSection';
 import { SemanticRoutingGroup } from './SettingsSemanticRoutingGroup';
-import { type SettingsGroup } from './settingsShared';
+import { settingsNavigation, type PluginSettingsPage, type SettingsEntry } from './settingsNavigation';
 import { SkillsSettingsPanel } from './SkillsSettingsPanel';
 import { WorkspacePanel } from './WorkspacePanel';
 
-export type { SettingsGroup };
-
-const GROUPS: { id: SettingsGroup; label: string; scope: 'project' | 'global' }[] = [
-  { id: 'project', label: '项目与工作区', scope: 'project' },
-  { id: 'agent', label: '对话与默认智能体', scope: 'project' },
-  { id: 'skills', label: '技能库', scope: 'project' },
-  { id: 'connection', label: '模型服务', scope: 'global' },
-  { id: 'knowledge', label: '知识检索与工具选择', scope: 'global' },
-  { id: 'integrations', label: '网页搜索与外部工具', scope: 'global' },
-  { id: 'appearance', label: '外观与排版', scope: 'global' },
-  { id: 'plugins', label: '插件', scope: 'global' },
-  { id: 'about', label: '关于', scope: 'global' },
-];
-
-interface PluginSettingsPage {
-  section: WorkspaceSection;
-  title: string;
-  pluginId: string;
-}
-
-/** One entry in the settings sidebar: a built-in group or an enabled plugin page. */
-type SettingsEntry = SettingsGroup | WorkspaceSection;
+export type { SettingsGroup } from './settingsShared';
 
 export function SettingsPage({
   projectId,
+  projectName,
+  connectionRequest = 0,
   onClose,
   onNavigateSection,
   onSwitchProject,
@@ -58,6 +42,8 @@ export function SettingsPage({
 }: {
   projectId: string;
   projectName: string;
+  /** 仅模型选择器等明确指向模型服务的入口递增，普通设置入口保留上次位置。 */
+  connectionRequest?: number;
   onClose: () => void;
   onNavigateSection?: (section: WorkspaceSection) => void;
   onSwitchProject?: (projectId: string) => void;
@@ -71,10 +57,16 @@ export function SettingsPage({
 }) {
   const [group, setGroup] = useState<SettingsEntry>('connection');
   const [visitedGroups, setVisitedGroups] = useState<SettingsEntry[]>(['connection']);
-  const selectGroup = (next: SettingsEntry) => {
+  const [query, setQuery] = useState('');
+  const selectGroup = useCallback((next: SettingsEntry) => {
+    setQuery('');
     setVisitedGroups((groups) => groups.includes(next) ? groups : [...groups, next]);
     setGroup(next);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (connectionRequest > 0) selectGroup('connection');
+  }, [connectionRequest, selectGroup]);
 
   // Plugin pages with `nav: "settings"` sit right before 关于.
   const [pluginPages, setPluginPages] = useState<PluginSettingsPage[]>([]);
@@ -112,20 +104,9 @@ export function SettingsPage({
     if (group.startsWith('plugin:') && !pluginPages.some((page) => page.section === group)) {
       selectGroup('connection');
     }
-  }, [group, pluginPages]);
+  }, [group, pluginPages, selectGroup]);
 
-  const projectEntries: { id: SettingsEntry; label: string }[] = GROUPS
-    .filter((row) => row.scope === 'project')
-    .map((row) => ({ id: row.id, label: row.label }));
-  const globalEntries: { id: SettingsEntry; label: string }[] = [
-    ...GROUPS.filter((row) => row.scope === 'global' && row.id !== 'about').map((row) => ({ id: row.id, label: row.label })),
-    ...pluginPages.map((page) => ({ id: page.section, label: page.title })),
-    ...GROUPS.filter((row) => row.id === 'about').map((row) => ({ id: row.id, label: row.label })),
-  ];
-  const mobileOptions = [
-    ...projectEntries.map((row) => ({ id: row.id, label: `当前项目 · ${row.label}` })),
-    ...globalEntries.map((row) => ({ id: row.id, label: `全局 · ${row.label}` })),
-  ];
+  const { mobileOptions, projectMatches, globalMatches, results } = settingsNavigation(pluginPages, query);
 
   const [advancedRetrievalOpen, setAdvancedRetrievalOpen] = useState(false);
   const [advancedRetrievalMounted, setAdvancedRetrievalMounted] = useState(false);
@@ -140,13 +121,17 @@ export function SettingsPage({
     setDirtyGroups((prev) => (prev[key] === dirty ? prev : { ...prev, [key]: dirty }));
   }, []);
   const anyDirty = Object.values(dirtyGroups).some(Boolean);
+  const groupDirty = (id: SettingsEntry) => {
+    if (id === 'knowledge') return ['embedding', 'reranker', 'agentic', 'semantic'].some(key => dirtyGroups[key]);
+    return dirtyGroups[id] || Object.keys(dirtyGroups).some(key => key.startsWith(id + '/') && dirtyGroups[key]);
+  };
   useEffect(() => {
     onDirtyChange?.(anyDirty);
   }, [anyDirty, onDirtyChange]);
 
   const openAgents = onNavigateSection ? () => onNavigateSection('agents') : undefined;
 
-  const renderPluginSettings = (autoSave: boolean, showHeader = true) => ({ plugin, slot }: PluginSlotContribution) => (
+  const renderPluginSettings = (owner: SettingsEntry, autoSave: boolean, showHeader = true) => ({ plugin, slot }: PluginSlotContribution) => (
     plugin.settingsSchema ? (
       <section aria-label={`${plugin.name} · ${slot.title}`} className="rounded-card border border-line bg-surface px-4 py-3">
         {showHeader ? (
@@ -160,6 +145,8 @@ export function SettingsPage({
           pluginName={plugin.name}
           schema={plugin.settingsSchema}
           autoSave={autoSave}
+          onDirtyChange={dirty => reportDirty([owner, plugin.id, slot.id].join('/'), dirty)}
+          discardToken={discardToken}
         />
       </section>
     ) : null
@@ -171,6 +158,8 @@ export function SettingsPage({
       type="button"
       aria-label={row.label}
       aria-pressed={group === row.id}
+      aria-description={groupDirty(row.id) ? '有未保存的修改' : undefined}
+      title={groupDirty(row.id) ? row.label + ' · 未保存' : row.label}
       onClick={() => selectGroup(row.id)}
       className={
         'flex h-9 w-full items-center rounded-control px-3 text-left text-ui font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ' +
@@ -179,7 +168,8 @@ export function SettingsPage({
           : 'text-ink-2 hover:bg-hover hover:text-ink')
       }
     >
-      {row.label}
+      <span className="truncate">{row.label}</span>
+      {groupDirty(row.id) && <span aria-hidden className="ml-auto size-2 shrink-0 rounded-full bg-orange" />}
     </button>
   );
 
@@ -193,7 +183,7 @@ export function SettingsPage({
         pluginId={selectedGroup.split(':')[1] ?? ''}
         projectId={projectId}
         className="mt-4 shrink-0 border-t border-line-soft pt-4"
-        renderSettings={renderPluginSettings(true, false)}
+        renderSettings={renderPluginSettings(selectedGroup, true, false)}
       />
     </div>
   ) : selectedGroup === 'connection' ? (
@@ -277,7 +267,7 @@ export function SettingsPage({
   ) : selectedGroup === 'integrations' ? (
     <SettingsIntegrationsGroup
       projectId={projectId}
-      onDirtyChange={(dirty) => reportDirty('webSearch', dirty)}
+      onDirtyChange={(dirty) => reportDirty('integrations', dirty)}
       discardToken={discardToken}
     />
   ) : selectedGroup === 'agent' ? (
@@ -303,9 +293,9 @@ export function SettingsPage({
         projectId={projectId}
         excludePluginIds={pluginPages.map((page) => page.pluginId)}
         className="mb-6 space-y-3"
-        renderSettings={renderPluginSettings(false)}
+        renderSettings={renderPluginSettings(selectedGroup, false)}
       />
-      <PluginsSettingsPanel />
+      <PluginsSettingsPanel onDirtyChange={dirty => reportDirty('plugins', dirty)} discardToken={discardToken} />
     </>
   ) : selectedGroup === 'about' ? (
     <AboutPanel />
@@ -324,9 +314,10 @@ export function SettingsPage({
       data-theme-frame="theme-v2-canvas"
       className="@container flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-surface text-ui"
     >
-      <div className="mx-auto flex h-full min-h-0 w-full max-w-[1160px] flex-col gap-4 p-4 md:p-6">
-        <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line-soft pb-3">
+      <div className="mx-auto flex h-full min-h-0 w-full max-w-[1160px] flex-col gap-3 px-4 pt-3 @3xl:gap-5 @3xl:px-6 @3xl:pt-5">
+        <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-line-soft pb-3">
           <h1 className="text-display font-semibold tracking-tight">设置</h1>
+          {anyDirty && <span className="text-meta text-orange">有未保存的修改</span>}
           <Button className="ml-auto h-8 shrink-0 rounded-control! bg-field px-3.5 text-ui text-ink-2 shadow-none hover:bg-hover" size="sm" variant="quiet" onClick={onClose}>
             返回工作区
           </Button>
@@ -336,33 +327,54 @@ export function SettingsPage({
             label="设置分组"
             value={group}
             options={mobileOptions}
-            className="@3xl:hidden shrink-0 rounded-control bg-surface p-2"
+            className="@3xl:hidden shrink-0"
+            labelClassName="sr-only"
             triggerClassName="h-9"
             onChange={(next) => {
               if (next !== null) selectGroup(next as SettingsEntry);
             }}
           />
-          <nav aria-label="设置分组" className="hidden h-fit max-h-full shrink-0 overflow-y-auto rounded-card bg-page p-2 @3xl:block @3xl:w-[216px]">
-            <p className="px-3 pt-1 pb-1 text-meta font-medium text-ink-3">当前项目</p>
-            <div className="space-y-1">
-              {projectEntries.map(renderNavButton)}
-            </div>
-            <p className="mt-3 border-t border-line-soft px-3 pt-3 pb-1 text-meta font-medium text-ink-3">全局</p>
-            <div className="space-y-1">
-              {globalEntries.map(renderNavButton)}
-            </div>
+          <nav aria-label="设置分组" className="hidden shrink-0 overflow-y-auto border-r border-line-soft pr-4 pb-4 @3xl:block @3xl:w-[216px]">
+            <label className="relative mb-4 flex items-center">
+              <Search aria-hidden className="pointer-events-none absolute left-3 size-4 text-ink-3" />
+              <input
+                type="search" aria-label="查找设置" placeholder="查找设置"
+                className={`${PROJECT_FIELD_CLASS} h-9 min-w-0 flex-1 pr-2 pl-9`}
+                value={query}
+                onChange={event => setQuery(event.target.value)}
+                onKeyDown={event => {
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key === 'Escape' && query) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setQuery('');
+                  }
+                  if (event.key === 'Enter' && results.length === 1) selectGroup(results[0].id);
+                }}
+              />
+            </label>
+            {projectMatches.length > 0 && <>
+              <p className="truncate px-3 pb-1 text-meta font-medium text-ink-3" title={projectName}>当前项目 · {projectName}</p>
+              {projectMatches.map(renderNavButton)}
+            </>}
+            {globalMatches.length > 0 && <>
+              <p className="mt-3 px-3 pb-1 text-meta font-medium text-ink-3">全局</p>
+              {globalMatches.map(renderNavButton)}
+            </>}
+            {!results.length && <p role="status" className="px-3 text-ui text-ink-2">没有匹配的设置</p>}
           </nav>
-          <div className="min-h-0 min-w-0 flex-1 overflow-auto pb-6">
+          <div className="min-h-0 min-w-0 flex-1">
             {visitedGroups.filter((id) => !id.startsWith('plugin:')
               || pluginPages.some((page) => page.section === id)).map((id) => (
               <div
                 key={`${projectId}:${id}`}
                 hidden={id !== group}
                 inert={!visible || id !== group}
+                className="settings-group-scroll h-full min-h-0 overflow-auto overscroll-contain pb-6"
               >
                 <div
                   data-settings-plugin-page={id.startsWith('plugin:') ? '' : undefined}
-                  className="w-full rounded-card border border-line bg-surface p-4 md:p-6"
+                  className="w-full bg-surface px-1 pt-1 @3xl:pr-4"
                 >
                   {groupContent(id)}
                 </div>

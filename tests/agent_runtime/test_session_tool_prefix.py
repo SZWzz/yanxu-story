@@ -157,6 +157,7 @@ def test_live_expansion_reaches_the_following_turn_as_a_stable_prefix(tmp_path, 
 
 @pytest.mark.parametrize("boundary", [
     "project", "session", "compaction", "visibility", "greeting", "empty_history", "authorization", "custom_agent",
+    "pov", "reader_position", "story_position",
 ])
 def test_retention_is_scoped_and_never_restores_a_hidden_group(tmp_path, boundary):
     context = _setup(tmp_path)[-1]
@@ -176,6 +177,11 @@ def test_retention_is_scoped_and_never_restores_a_hidden_group(tmp_path, boundar
         changes["authorization_mode"] = "auto"
     if boundary == "custom_agent":
         changes["context_snapshot"] = {"_custom_agent_id": "other"}
+    if boundary in {"pov", "reader_position", "story_position"}:
+        scope_change = {"scope": "pov", "viewer_entity_id": "other"} if boundary == "pov" else {
+            f"{boundary}_id": "earlier"
+        }
+        changes["context_snapshot"] = {**context.context_snapshot, **scope_change}
     if boundary == "visibility":
         changes["allowed_tool_names"] = frozenset(
             d.name for d in harness.registry.visible_definitions() if d.name != "list_story_chapters"
@@ -200,6 +206,18 @@ def test_retention_discards_writes_and_rechecks_the_reader_slot(tmp_path):
         harness, _next(context, 3), "续写第三章，先预览另一个 POV 的上下文。", [UserMessage(content="当前上下文")],
     )
     assert "preview_story_context" in third and "get_current_context" not in third
+
+
+def test_cache_does_not_retain_outbound_skill_store_access_as_a_local_read(tmp_path):
+    context = _setup(tmp_path)[-1]
+    harness = CoreHarness(build_story_tool_registry(), stream_fn=None, routing_mode="routed")
+    stream = stepping(_said(_call("search", "request_tool_capabilities", {"groups": ["skills.store"]}),
+                            stop=StopReason.TOOL_USE), _said(_text("完成")))
+    harness.stream_fn = stream
+    result = run(harness.run(prompt="读取第三章", context=context, on_event=_Sink()))
+    assert result.status == "completed" and "skill_store_search" in _declarations(stream, 1)[0]
+    after, _, _ = _turn(harness, _next(context), "查看目标", [UserMessage(content="读取第三章")])
+    assert "skill_store_search" not in after and "skill_store_inspect" not in after
 
 
 def test_current_turn_budget_wins_over_warm_and_historical_discovery(tmp_path, monkeypatch):

@@ -4,6 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef,
 
 import { Composer } from '../features/agent/Composer';
 import { IdeaStarter } from '../features/creation-guidance/IdeaStarter';
+import { STARTER_ICON_TONE, WorkflowStarterIcon } from './WorkflowStarterIcon';
 import { PlotReviewCard } from '../features/agent/PlotReviewCard';
 import { ChapterActivityHeatmap } from '../features/agent/ChapterActivityHeatmap';
 import { ResumeWriting } from '../features/agent/ResumeWriting';
@@ -95,6 +96,7 @@ export type PreviewOutcome =
 
 export type WorkflowStarterOutcome =
   | { kind: 'started' }
+  | { kind: 'cancelled' }
   | { kind: 'prepare-failed'; reason: string }
   | { kind: 'submit-failed'; reason: string };
 
@@ -104,9 +106,16 @@ export async function submitWorkflowStarter(
   sessionId: string,
   preset: AgentWorkflowPreset,
   preview: (context: StarterContext) => Promise<PreviewOutcome>,
+  canSubmit: () => boolean = () => true,
 ): Promise<WorkflowStarterOutcome> {
   const context = starterContext(preset);
-  const prepared = await preview(context);
+  let prepared: PreviewOutcome;
+  try {
+    prepared = await preview(context);
+  } catch {
+    prepared = { kind: 'failed', reason: 'failed' };
+  }
+  if (!canSubmit()) return { kind: 'cancelled' };
   if (prepared.kind !== 'ok') return { kind: 'prepare-failed', reason: prepared.reason };
   agent.setWorkflow(preset.id);
   const outcome = await agent.submit(
@@ -124,9 +133,41 @@ export async function submitWorkflowStarter(
     },
     undefined,
     { submittedContent: preset.prompt },
-  );
+  ).catch(() => 'outcome-unknown');
   if (outcome === 'accepted' || outcome === 'preparing') return { kind: 'started' };
   return { kind: 'submit-failed', reason: outcome };
+}
+
+type StarterRequest = { projectId: string; sessionId: string; preset: AgentWorkflowPreset };
+type StarterProblem = StarterRequest & { message: string; retry: boolean };
+
+function starterFailureMessage(outcome: Extract<WorkflowStarterOutcome, { reason: string }>) {
+  if (outcome.reason === 'unauthorized') return '登录状态已失效，请重新登录。';
+  if (outcome.kind === 'prepare-failed') {
+    return outcome.reason === 'timeout'
+      ? '暂时无法准备写作资料，请求超时。'
+      : '暂时无法准备写作资料，本轮尚未发送。';
+  }
+  if (outcome.reason === 'outcome-unknown') return '发送结果未知，请先核对本轮状态，避免重复发送。';
+  return '本轮未能开始，请检查对话中的提示。';
+}
+
+function StarterFeedback({ problem, retry, dismiss }: {
+  problem: StarterProblem;
+  retry: () => void;
+  dismiss: () => void;
+}) {
+  const id = problem.sessionId;
+  const busy = useAgentStore(state => Boolean(state.drafts[id] || state.pending[id]
+    || state.submitting[id] || state.streams[id]?.projection.order.length));
+  if (busy && problem.retry) return null;
+  return (
+    <div role="alert" className="mb-2 flex flex-wrap items-center gap-2 rounded-control bg-orange-tint px-3 py-2 text-ui text-ink">
+      <span className="min-w-0 flex-1">{problem.message}</span>
+      {problem.retry && <Button size="sm" onClick={retry}>重新准备</Button>}
+      <Button size="sm" variant="quiet" onClick={dismiss}>关闭</Button>
+    </div>
+  );
 }
 
 function createLazyStoryGraphWorkspace() {
@@ -166,57 +207,6 @@ const InitialAgentsWorkspace = lazy(() =>
   })),
 );
 
-
-function WorkflowStarterIcon({ workflow }: { workflow: AgentWorkflowPreset['id'] }) {
-  const iconClassName = 'size-[18px]';
-  const sharedProps = {
-    'aria-hidden': true as const,
-    className: iconClassName,
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
-    strokeWidth: 1.7,
-    viewBox: '0 0 24 24',
-  };
-
-  if (workflow === 'continue_chapter') {
-    return (
-      <svg {...sharedProps}>
-        <path d="M12 6.5c-1.6-1.05-3.6-1.5-6-1.5v12c2.4 0 4.4.45 6 1.5m0-12c1.6-1.05 3.6-1.5 6-1.5v12c-2.4 0-4.4.45-6 1.5m0-12v12" />
-        <path d="M8.5 9h1.25M14.25 9h1.25M8.5 12h1.25M14.25 12h1.25" />
-      </svg>
-    );
-  }
-
-  if (workflow === 'continuity_check') {
-    return (
-      <svg {...sharedProps}>
-        <path d="M6.5 4.75h8l3 3v3" />
-        <path d="M14.5 4.75v3h3" />
-        <path d="M8.5 11h4M8.5 14h3" />
-        <circle cx="16.5" cy="16.5" r="4" />
-        <path d="m14.9 16.5 1.1 1.1 2.15-2.2" />
-      </svg>
-    );
-  }
-
-  return (
-    <svg {...sharedProps}>
-      <path d="M6.5 4.75h8l3 3v3" />
-      <path d="M14.5 4.75v3h3" />
-      <path d="M8.5 11h4M8.5 14h2" />
-      <circle cx="16.5" cy="16.5" r="4" />
-      <path d="M16.5 14.75v3.5M14.75 16.5h3.5" />
-    </svg>
-  );
-}
-
-const STARTER_ICON_TONE: Record<AgentWorkflowPreset['id'], string> = {
-  continue_chapter: 'bg-accent-tint text-accent-ink',
-  continuity_check: 'bg-orange-tint text-orange',
-  canon_completion: 'bg-green-tint text-green',
-};
 
 /**
  * The centre pane. It lays out the transcript and the composer; it never scrolls or
@@ -367,13 +357,14 @@ export function AgentWorkspace({
   const [moreOpen, setMoreOpen] = useState(false);
   /** 正在"点一下就跑"的起步卡片；同一时刻只允许一张，避免连点建出两条对话。 */
   const [startingWorkflow, setStartingWorkflow] = useState<string | null>(null);
-  const [starterNotice, setStarterNotice] = useState<string | null>(null);
+  const [creationFailure, setCreationFailure] = useState<string | null>(null);
+  const [starterProblem, setStarterProblem] = useState<StarterProblem | null>(null);
   /**
    * 待提交的起步卡片：**必须等 `sessionId` 真的切到这条会话之后再提交**。
    * 在还停在家页（sessionId 为 null）时就 submit，会对未绑定的输入区发一轮更新，
    * 实测会撞上 React 的 "Maximum update depth exceeded"。
    */
-  const [starterPending, setStarterPending] = useState<{ sessionId: string; preset: AgentWorkflowPreset } | null>(null);
+  const [starterPending, setStarterPending] = useState<StarterRequest | null>(null);
 
   const deferStoryNavigation = useCallback((
     expectedSection: WorkspaceSection,
@@ -408,15 +399,17 @@ export function AgentWorkspace({
     }
     if (startingWorkflow !== null) return;
     setStartingWorkflow(preset.id);
-    setStarterNotice(null);
-    const created = await useAgentStore.getState().createAndOpen(projectId, preset.title);
+    setCreationFailure(null);
+    setStarterProblem(null);
+    const generation = storyNavigationContext.current.generation;
+    const created = await useAgentStore.getState().createAndOpen(projectId, preset.title).catch(() => null);
+    setStartingWorkflow(null);
+    if (storyNavigationContext.current.generation !== generation) return;
     if (!created) {
-      setStartingWorkflow(null);
-      setStarterNotice('没能新建对话，稍后再试。');
+      setCreationFailure(projectId);
       return;
     }
-    // 先把工作面切到这条会话；提交放在 effect 里，等 sessionId 落地。
-    setStarterPending({ sessionId: created, preset });
+    setStarterPending({ projectId, sessionId: created, preset });
     onSelectTask(created);
   }, [onOpenVersion, onRequireProject, onSelectTask, projectId, startingWorkflow]);
 
@@ -427,8 +420,12 @@ export function AgentWorkspace({
    * 输入区在"有会话"和"没会话"两种状态之间来回触发更新（实测 React #185）。
    */
   useEffect(() => {
-    if (!starterPending || sessionId !== starterPending.sessionId) return;
+    if (!starterPending || sessionId !== starterPending.sessionId || projectId !== starterPending.projectId) return;
     const { sessionId: target, preset } = starterPending;
+    const generation = storyNavigationContext.current.generation;
+    const stillHere = () => storyNavigationContext.current.generation === generation
+      && useAgentStore.getState().projectId === projectId
+      && useAgentStore.getState().activeSessionId === target;
     setStarterPending(null);
     void submitWorkflowStarter(
       useAgentStore.getState(),
@@ -436,29 +433,28 @@ export function AgentWorkspace({
       target,
       preset,
       async (context) => {
-            const preview = await previewAgentContext(projectId, target, { ...context });
+        const preview = await previewAgentContext(projectId, target, { ...context });
         if (preview.kind === 'ok') {
           return {
-            kind: 'ok' as const,
+            kind: 'ok',
             preparationId: preview.preview.preparation_id,
             fingerprint: preview.preview.fingerprint,
           };
         }
-        return {
-          kind: 'failed' as const,
-          reason: preview.kind === 'refused' ? preview.message : preview.kind,
-        };
+        return { kind: 'failed', reason: preview.kind };
+      },
+      () => {
+        const state = useAgentStore.getState();
+        return stillHere() && !state.drafts[target] && !state.pending[target] && !state.submitting[target]
+          && !state.streams[target]?.projection.order.length;
       },
     ).then((outcome) => {
-      setStartingWorkflow(null);
-      if (outcome.kind === 'started') return;
-      setStarterNotice(
-        outcome.reason === 'unauthorized'
-          ? '登录状态已失效，重新登录后再跑这一项。'
-          : outcome.kind === 'prepare-failed'
-            ? `暂时无法准备写作资料：${outcome.reason}`
-            : '这一轮没能开始；对话已经建好，可以直接在里面重发。',
-      );
+      if (!stillHere() || outcome.kind === 'started' || outcome.kind === 'cancelled') return;
+      setStarterProblem({
+        ...starterPending,
+        message: starterFailureMessage(outcome),
+        retry: outcome.kind === 'prepare-failed' && outcome.reason !== 'unauthorized',
+      });
     });
   }, [projectId, sessionId, starterPending]);
 
@@ -670,18 +666,6 @@ export function AgentWorkspace({
       <span data-testid="workspace-status" className="sr-only">
         项目 {projectId}
       </span>
-      {/* P0-3：后端源码在进程启动之后改过时，作者看到的是旧行为。
-          这件事以前只有运维知道（`/health`），作者只能对着一个行为不对的界面猜。
-          一条窄条，不挡操作，重启后自己消失。 */}
-      {config.codeStale ? (
-        <p
-          role="status"
-          data-testid="code-stale-notice"
-          className="shrink-0 rounded-control bg-orange-tint px-3 py-1.5 text-meta text-orange"
-        >
-          有更新尚未生效。请先保存文稿，再重启写作服务。
-        </p>
-      ) : null}
       {/* 页头（Figma 101/102）：只有任务名（有任务时）与动作 —— 团队协作 / 文稿 / 更多。
           应用名、项目 id 都从这一行拿掉：它们属于轨道那一格的读数。
           Figma 204/205 的中栏里没有这一行（那两帧只有左栏＋中栏，中栏自带页头），
@@ -820,6 +804,19 @@ export function AgentWorkspace({
         />
       ) : null}
 
+      {/* P0-3：后端源码在进程启动之后改过时，作者看到的是旧行为。
+          这件事以前只有运维知道（`/health`），作者只能对着一个行为不对的界面猜。
+          一条窄条，不挡操作，重启后自己消失。 */}
+      {config.codeStale ? (
+        <p
+          role="status"
+          data-testid="code-stale-notice"
+          className="shrink-0 rounded-control bg-orange-tint px-3 py-1.5 text-meta text-orange"
+        >
+          有更新尚未生效。请先保存文稿，再重启写作服务。
+        </p>
+      ) : null}
+
       <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
       {/* 阅读列：正文与输入区共享同一条居中的宽度上限，且**所有界面状态都从这里长出去** ——
           之前没有会话时 Timeline 提前返回一个不生长的 <p>，输入区就跟着浮到页面上四分之一处
@@ -955,21 +952,26 @@ export function AgentWorkspace({
                 />
               </>
             )}
-            {sessionId ? (
-              <>
-                <GoalBar projectId={projectId} sessionId={sessionId} onOpenDetails={() => setGoalOpen(true)} />
-                <PlotReviewCard projectId={projectId} sessionId={sessionId} onOpen={onOpenAppLink} />
-              </>
-            ) : null}
             <div
               ref={composerMotionRef}
               className={sessionId === null
                 ? 'row-start-3 mx-auto w-full max-w-[var(--reading-max)]'
                 : 'mx-auto w-full max-w-[var(--reading-max)] shrink-0'}
             >
+              {starterProblem && starterProblem.projectId === projectId && starterProblem.sessionId === sessionId && (
+                <StarterFeedback
+                  problem={starterProblem}
+                  retry={() => { setStarterProblem(null); setStarterPending(starterProblem); }}
+                  dismiss={() => setStarterProblem(null)}
+                />
+              )}
               <Composer
                 projectId={projectId}
                 sessionId={sessionId}
+                sessionHints={sessionId && <>
+                  <GoalBar projectId={projectId} sessionId={sessionId} onOpenDetails={() => setGoalOpen(true)} />
+                  <PlotReviewCard projectId={projectId} sessionId={sessionId} onOpen={onOpenAppLink} />
+                </>}
                 onOpenSettings={onOpenSettings}
                 onOpenDocument={openChapterDocument}
                 onOpenBlueprint={onOpenBlueprint}
@@ -985,8 +987,8 @@ export function AgentWorkspace({
             {sessionId === null ? (
               <section aria-label="创作起步提示" className="row-start-4 mx-auto w-full max-w-[var(--reading-max)] space-y-3 self-start">
                 <h2 className="sr-only">可以从这里开始</h2>
-                {starterNotice ? (
-                  <p role="status" className="text-center text-ui text-orange">{starterNotice}</p>
+                {creationFailure === projectId ? (
+                  <p role="alert" className="text-center text-ui text-orange">没能新建对话，稍后再试。</p>
                 ) : null}
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <IdeaStarter key={projectId} projectId={projectId} disabled={startingWorkflow !== null} />

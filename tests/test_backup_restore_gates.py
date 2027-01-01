@@ -240,6 +240,34 @@ def test_context_state_compression_revision_and_chunked_history_survive_backup_r
     assert [revision["summary"] for revision in revisions] == ["恢复后仍可读的检查点"]
 
 
+def test_sqlite_members_are_standalone_without_wal_sidecars(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    _outside_vault_credentials(monkeypatch, tmp_path)
+    store = _project(tmp_path, "portable-zip")
+    agent = AgentStore(store)
+    session = agent.create_session(title="最后送达的会话")
+    with closing(sqlite3.connect(store.agent_db_path)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        with writer:
+            writer.execute("UPDATE agent_v2_sessions SET title=? WHERE id=?", ("仅在日志的标题", session["id"]))
+        artifact = create_story_backup(store, tmp_path, tmp_path / "portable.zip")
+        assert writer.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        with zipfile.ZipFile(artifact) as archive:
+            for name in ("story.sqlite3", "agent.sqlite3", "knowledge.sqlite3"):
+                database = tmp_path / name
+                database.write_bytes(archive.read(name))
+                with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as reader:
+                    assert reader.execute("PRAGMA journal_mode").fetchone()[0] == "delete", name
+                    assert reader.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                    if name == "agent.sqlite3":
+                        title = reader.execute("SELECT title FROM agent_v2_sessions WHERE id=?", (session["id"],)).fetchone()
+                        assert title == ("仅在日志的标题",)
+                assert not Path(f"{database}-wal").exists()
+                assert not Path(f"{database}-shm").exists()
+
+
 def test_pre_context_state_agent_backup_migrates_on_restore_and_reopen(tmp_path, monkeypatch):
     _outside_vault_credentials(monkeypatch, tmp_path)
     store = _project(tmp_path, "legacy-agent-backup")

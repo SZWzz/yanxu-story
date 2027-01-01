@@ -1,7 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDelivery, listDeliveries, previewDelivery, type DeliveryArtifact } from '../services/delivery';
 import { useDeliveryStore } from './delivery';
+import { fetchStoryProject, saveStoryProject } from '../services/retrieval';
+
+vi.mock('../services/retrieval', () => ({
+  fetchStoryProject: vi.fn(),
+  saveStoryProject: vi.fn(),
+}));
 
 vi.mock('../services/delivery', () => ({
   previewDelivery: vi.fn(),
@@ -38,9 +44,106 @@ const artifact = (over: Partial<DeliveryArtifact> = {}): DeliveryArtifact => ({
 
 beforeEach(() => {
   useDeliveryStore.getState().reset();
+  window.localStorage.clear();
   vi.clearAllMocks();
+  vi.mocked(fetchStoryProject).mockResolvedValue({ kind: 'failed', detail: 'offline' });
+  vi.mocked(saveStoryProject).mockImplementation(async id => ({ kind: 'ok', settings: { id } }) as never);
   vi.mocked(previewDelivery).mockResolvedValue(preview() as never);
   vi.mocked(listDeliveries).mockResolvedValue({ kind: 'ok', artifacts: [] });
+});
+
+afterEach(() => vi.useRealTimers());
+
+function pending<T>() {
+  let finish!: (value: T) => void;
+  const promise = new Promise<T>(resolve => { finish = resolve; });
+  return { promise, finish };
+}
+
+const state = useDeliveryStore.getState;
+
+describe('交付并发与作品切换', () => {
+  it('直接加载另一作品时立即清除旧许可、选章、下载和预检，读失败也不回显', async () => {
+    vi.mocked(listDeliveries).mockResolvedValueOnce({ kind: 'ok', artifacts: [artifact()] });
+    await state().load('alpha');
+    state().setSelectedChapterIds(['alpha-only']);
+    state().setAllowDrafts(true);
+    state().setNotice('甲书的反馈');
+    vi.mocked(previewDelivery).mockResolvedValueOnce({ kind: 'failed', detail: 'offline' });
+    const load = state().load('beta');
+    expect(state()).toMatchObject({ artifacts: [], selectedChapterIds: [], allowDrafts: false, notice: null });
+    await load;
+    expect(previewDelivery).toHaveBeenLastCalledWith('beta', 'markdown');
+    expect(state().preview).toBeNull();
+    expect(await state().create()).toBe('failed');
+    expect(createDelivery).not.toHaveBeenCalled();
+  });
+
+  it('同一作品重新检查中和检查失败后都不能沿用上次的通过结果', async () => {
+    await state().load('alpha');
+    vi.mocked(previewDelivery).mockResolvedValueOnce({ kind: 'failed', detail: 'offline' });
+    const load = state().load('alpha');
+    expect(state().preview).toBeNull();
+    await load;
+    expect(await state().create()).toBe('failed');
+    expect(createDelivery).not.toHaveBeenCalled();
+  });
+
+  it('连续点击只创建一次，切换格式重查仍能收到原操作的回执并解锁', async () => {
+    await state().load('alpha');
+    const result = pending<Awaited<ReturnType<typeof createDelivery>>>();
+    vi.mocked(createDelivery).mockReturnValue(result.promise);
+    const first = state().create();
+    const second = state().create();
+    state().setFormat('epub');
+    await state().load('alpha');
+    result.finish({ kind: 'ok', artifact: artifact() });
+    await Promise.all([first, second]);
+    expect(createDelivery).toHaveBeenCalledTimes(1);
+    expect(state()).toMatchObject({ creating: false, artifacts: [artifact()], format: 'epub' });
+  });
+
+  it('历史列表的旧快照晚到不冲掉刚生成的文件', async () => {
+    await state().load('alpha');
+    vi.mocked(createDelivery).mockResolvedValueOnce({ kind: 'ok', artifact: artifact() });
+    const creation = state().create();
+    const load = state().load('alpha');
+    await Promise.all([creation, load]);
+    expect(state()).toMatchObject({ creating: false, artifacts: [artifact()] });
+  });
+
+  it('编辑早于服务器回读时保留刚录入的作者，并补全未动过的书名', async () => {
+    vi.useFakeTimers();
+    const result = pending<Awaited<ReturnType<typeof fetchStoryProject>>>();
+    vi.mocked(fetchStoryProject).mockReturnValueOnce(result.promise);
+    await state().load('alpha');
+    state().setPublicationMetadata({ author: '新笔名' });
+    result.finish({ kind: 'ok', project: { id: 'alpha', publication: { author: '旧笔名', title: '灯塔' } } } as never);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state().publicationMetadata).toMatchObject({ author: '新笔名', title: '灯塔' });
+    expect(saveStoryProject).toHaveBeenCalledWith('alpha', { publication: { author: '新笔名' } });
+  });
+
+  it('离开作品后仍按作品分开保存，切回前一本能看到失败并明确重试', async () => {
+    vi.useFakeTimers();
+    vi.mocked(saveStoryProject).mockResolvedValueOnce({ kind: 'failed', detail: 'offline' });
+    await state().load('alpha');
+    state().setPublicationMetadata({ title: '甲书' });
+    state().forgetProject('alpha');
+    expect(state().publicationMetadata).toEqual({});
+    await state().load('beta');
+    state().setPublicationMetadata({ coverPath: '乙.png' });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(saveStoryProject).toHaveBeenCalledWith('alpha', { publication: { title: '甲书' } });
+    expect(saveStoryProject).toHaveBeenCalledWith('beta', { publication: { cover_path: '乙.png' } });
+    await state().load('alpha');
+    expect(state().publicationMetadata.title).toBe('甲书');
+    expect(state().publicationSaveState).toBe('failed');
+    state().retryPublicationSave();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(saveStoryProject).toHaveBeenCalledTimes(3);
+    expect(state().publicationSaveState).toBe('saved');
+  });
 });
 
 describe('delivery store', () => {

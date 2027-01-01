@@ -1,5 +1,4 @@
 import type {
-  CharacterProfileField,
   Failure,
   NotFound,
   Refused,
@@ -136,9 +135,11 @@ function characterProfileFromPayload(payload: unknown): StoryCharacterProfile | 
     typeof profile.revision_id !== 'string' ||
     !profile.profile || typeof profile.profile !== 'object' || Array.isArray(profile.profile)
   ) return null;
-  const keys: CharacterProfileField[] = ['gender', 'appearance', 'personality', 'preferences', 'goals', 'background'];
-  for (const key of Object.keys(profile.profile)) {
-    if (!keys.includes(key as CharacterProfileField) || typeof profile.profile[key as CharacterProfileField] !== 'string') return null;
+  const keys = ['gender', 'appearance', 'personality', 'preferences', 'goals', 'background', 'speech_traits', 'dialogue_example'];
+  for (const [key, value] of Object.entries(profile.profile)) {
+    if (key === 'catchphrases' || key === 'taboo_phrases') {
+      if (!Array.isArray(value) || value.length > 6 || !value.every(item => typeof item === 'string' && [...item].length <= 80)) return null;
+    } else if (!keys.includes(key) || typeof value !== 'string') return null;
   }
   return profile as StoryCharacterProfile;
 }
@@ -155,7 +156,7 @@ export async function fetchCharacterProfile(
   if (result.response.status === 404) return { kind: 'not-found' };
   if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
   const profile = characterProfileFromPayload(result.payload);
-  return profile ? { kind: 'ok', profile } : { kind: 'failed', detail: '人物档案响应格式无效' };
+  return profile?.entity_id === entityId ? { kind: 'ok', profile } : { kind: 'failed', detail: '人物档案响应格式无效' };
 }
 
 export async function patchCharacterProfile(
@@ -177,7 +178,7 @@ export async function patchCharacterProfile(
   if (refusal) return refusal;
   if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
   const saved = characterProfileFromPayload(result.payload);
-  return saved ? { kind: 'ok', profile: saved } : { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+  return saved?.entity_id === entityId ? { kind: 'ok', profile: saved } : { kind: 'unknown-outcome', detail: 'malformed_success_response' };
 }
 
 function worldRuleProfileFromPayload(payload: unknown): StoryWorldRuleProfile | null {

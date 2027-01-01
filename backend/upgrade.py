@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .path_safety import is_link_or_junction
 from .schema_versions import AGENT_SCHEMA_VERSION
 from .sqlite_support import open_readonly
 from .story_state import (
@@ -35,6 +36,17 @@ class UpgradeError(ValueError):
 #: 临时副本里根本没有 Agent 库，于是「旧会话的 transcript 迁移会动什么、有没有解不开的历史」
 #: 一个字都报不出来。
 AGENT_DATABASE_NAME = "agent.sqlite3"
+_DATABASE_FILES = {
+    f"{name}{suffix}"
+    for name in ("story.sqlite3", AGENT_DATABASE_NAME)
+    for suffix in ("", "-wal", "-shm", "-journal")
+}
+
+
+def _check_database_paths(root: Path) -> None:
+    storage = root / ".storyide"
+    if is_link_or_junction(storage) or any(is_link_or_junction(storage / name) for name in _DATABASE_FILES):
+        raise UpgradeError("database storage must not be redirected by a link or junction")
 
 
 def _sha256(path: Path) -> str:
@@ -210,6 +222,7 @@ def diagnose_database(vault_root: str | Path, *, project_id: str = "default") ->
         raise UpgradeError(str(exc)) from exc
     root = Path(vault_root).expanduser().resolve()
     database = root / ".storyide" / "story.sqlite3"
+    _check_database_paths(root)
     if not database.exists():
         return {
             "status": "new_vault",
@@ -490,6 +503,8 @@ def preflight_upgrade(vault_root: str | Path, *, project_id: str = "default") ->
     vault_root = database.parent.parent
     source_agent = _agent_database(vault_root)
     before_hash = _sha256(database)
+    agent_path = database.with_name(AGENT_DATABASE_NAME)
+    agent_fingerprint = _source_fingerprint(agent_path)
     agent_hash_before = _sha256(source_agent) if source_agent is not None else None
     required = max(16 * 1024 * 1024, database.stat().st_size * 2)
     space = _space_report(Path(tempfile.gettempdir()), required)
@@ -543,6 +558,12 @@ def preflight_upgrade(vault_root: str | Path, *, project_id: str = "default") ->
             signature_delta = {"schema_changed": schema_changed, "data_changed_tables": changed_tables}
         after_hash = _sha256(database)
         source_fingerprint_after = _source_fingerprint(database)
+        # A live conversation may commit to WAL without changing the main file.
+        if agent_fingerprint != _source_fingerprint(agent_path):
+            agent_report.update(
+                status="manual_review",
+                blocked_reason="source agent database changed while preflight was running",
+            )
         if before_hash != after_hash or diagnosis["source_fingerprint"] != source_fingerprint_after:
             return {
                 **diagnosis,
@@ -597,15 +618,16 @@ def preflight_upgrade(vault_root: str | Path, *, project_id: str = "default") ->
 
 
 def _copy_vault_files(source: Path, target: Path) -> None:
-    db_names = {"story.sqlite3", "story.sqlite3-wal", "story.sqlite3-shm"}
+    _check_database_paths(source)
 
     def ignore(directory: str, names: list[str]) -> set[str]:
         path = Path(directory).resolve()
         if path == (source / ".storyide").resolve():
-            return db_names & set(names)
+            return _DATABASE_FILES & set(names)
         return set()
 
     shutil.copytree(source, target, symlinks=True, ignore=ignore)
+    _check_database_paths(target)
 
 
 def upgrade_vault(
@@ -623,6 +645,7 @@ def upgrade_vault(
     """
 
     source = Path(vault_root).expanduser().resolve()
+    _check_database_paths(source)
     source_db = source / ".storyide" / "story.sqlite3"
     target = Path(target_root).expanduser().resolve()
     backup = Path(backup_path).expanduser().resolve()
@@ -642,6 +665,8 @@ def upgrade_vault(
         raise UpgradeError("backup and target paths must be separate")
 
     before_fingerprint = _source_fingerprint(source_db)
+    source_agent = source_db.with_name(AGENT_DATABASE_NAME)
+    agent_fingerprint = _source_fingerprint(source_agent)
     before_sha256 = _sha256(source_db)
     preflight = preflight_upgrade(source, project_id=project_id)
     if preflight["status"] not in {"upgrade_required", "up_to_date"}:
@@ -673,6 +698,8 @@ def upgrade_vault(
         raise UpgradeError(f"pre-upgrade backup validation failed: {backup_check.get('reason')}")
     if before_fingerprint != _source_fingerprint(source_db):
         raise UpgradeError("source database changed while creating the pre-upgrade backup")
+    if agent_fingerprint != _source_fingerprint(source_agent):
+        raise UpgradeError("source agent database changed while creating the pre-upgrade backup")
 
     staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.upgrade-", dir=target.parent))
     try:
@@ -681,12 +708,16 @@ def upgrade_vault(
         staged_database = staging / ".storyide" / "story.sqlite3"
         staged_database.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(backup, staged_database)
+        if source_agent.is_file():
+            _snapshot_database(source_agent, staged_database.with_name(AGENT_DATABASE_NAME))
         migration = _migrate_database(staging, project_id=project_id)
         verification = _read_database_metadata(staged_database, project_id)
         if verification["status"] != "supported":
             raise UpgradeError(f"migrated copy validation failed: {verification.get('reason')}")
         if before_fingerprint != _source_fingerprint(source_db):
             raise UpgradeError("source database changed while the upgrade copy was running")
+        if agent_fingerprint != _source_fingerprint(source_agent):
+            raise UpgradeError("source agent database changed while the upgrade copy was running")
         staging.rename(target)
         return {
             "status": "upgraded_copy",

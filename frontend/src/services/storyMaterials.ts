@@ -1,4 +1,5 @@
 import type { StoryEntityRow } from './story';
+import { candidateApplyResultOf, candidatePreviewOf, candidateRowOf, type CandidateSelection } from './materialCandidateParsing';
 
 /**
  * 资料库列表投影的客户端（AM05）。
@@ -366,22 +367,25 @@ async function materialRequest<T>(
   url: string,
   body: unknown,
   parse: (payload: unknown) => T | null,
+  { readOnly = method === 'GET' } = {},
 ): Promise<MaterialWriteResult<T>> {
   let response: Response;
   try {
     response = await fetch(url, {
       method,
+      cache: 'no-store',
       credentials: 'same-origin',
       headers: body === undefined ? undefined : { 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch (error) {
+    if (!readOnly) return { kind: 'unknown-outcome', detail: 'network' };
     if ((error as Error)?.name === 'AbortError') throw error;
     return { kind: 'failed', detail: 'network' };
   }
   if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
   if (response.status === 404) return { kind: 'not-found' };
-  if (response.status === 503) return { kind: 'unknown-outcome', detail: 'outcome_unknown' };
+  if (!readOnly && response.status >= 500) return { kind: 'unknown-outcome', detail: 'outcome_unknown' };
   let payload: unknown = null;
   try {
     payload = await response.json();
@@ -527,7 +531,12 @@ export function createMaterialField(
       owner_entity_id: args.ownerEntityId ?? null,
       config: args.config ?? {},
     },
-    (payload) => oneOf<MaterialFieldDefinition>(payload, 'id'),
+    (payload) => {
+      const field = oneOf<MaterialFieldDefinition>(payload, 'id');
+      return field?.id && field.type_key === args.typeKey && field.label === args.label.trim()
+        && field.value_type === args.valueType && field.owner_entity_id === (args.ownerEntityId ?? null)
+        && field.active === true ? field : null;
+    },
   );
 }
 
@@ -682,6 +691,7 @@ export function previewMaterialTemplate(
       selected_field_ids: args.selectedFieldIds,
     },
     previewOf,
+    { readOnly: true },
   );
 }
 
@@ -748,7 +758,10 @@ export interface MaterialCopyResult {
 function copyPreviewOf(payload: unknown): MaterialCopyPreview | null {
   const typed = payload as Partial<MaterialCopyPreview> | null;
   if (!typed || typeof typed.preview_hash !== 'string' || !typed.copy_payload) return null;
-  if (typeof typed.copy_payload.source_id !== 'string') return null;
+  const copy = typed.copy_payload;
+  if (typeof copy.source_id !== 'string' || typeof copy.new_name !== 'string'
+    || typeof copy.summary !== 'string' || !Array.isArray(copy.fields) || !Array.isArray(copy.reference_fields)
+    || typeof typed.source_revision !== 'string' || !Array.isArray(typed.selected_paths)) return null;
   return typed as MaterialCopyPreview;
 }
 
@@ -762,6 +775,7 @@ export function previewMaterialCopy(
     `/api/story/materials/${encodeURIComponent(sourceId)}/copy-preview?project_id=${encodeURIComponent(projectId)}`,
     { new_name: args.newName, selected_paths: args.selectedPaths, source_revision: args.sourceRevision },
     copyPreviewOf,
+    { readOnly: true },
   );
 }
 
@@ -866,97 +880,6 @@ export interface MaterialCandidateApplyResult {
   preview_hash: string;
 }
 
-function isStoryEntityRow(value: unknown): value is StoryEntityRow {
-  const row = value as Partial<StoryEntityRow> | null;
-  return Boolean(
-    row
-    && typeof row === 'object'
-    && typeof row.id === 'string'
-    && typeof row.project_id === 'string'
-    && typeof row.kind === 'string'
-    && typeof row.name === 'string'
-    && typeof row.summary === 'string'
-    && Array.isArray(row.aliases)
-    && row.aliases.every((alias) => typeof alias === 'string')
-    && typeof row.status === 'string'
-    && typeof row.metadata === 'object'
-    && row.metadata !== null
-    && !Array.isArray(row.metadata)
-    && typeof row.revision_id === 'string'
-    && (row.source_stamp === null || typeof row.source_stamp === 'string')
-    && typeof row.created_at === 'string'
-    && typeof row.updated_at === 'string'
-  );
-}
-
-function candidateApplyResultOf(payload: unknown): MaterialCandidateApplyResult | null {
-  const row = payload as Partial<MaterialCandidateApplyResult> | null;
-  if (
-    !row
-    || typeof row !== 'object'
-    || typeof row.replayed !== 'boolean'
-    || typeof row.proposal_id !== 'string'
-    || typeof row.selection_proposal_id !== 'string'
-    || typeof row.story_commit_id !== 'string'
-    || !isStoryEntityRow(row.entity)
-    || !Array.isArray(row.applied_paths)
-    || !row.applied_paths.every((path) => typeof path === 'string')
-    || !Array.isArray(row.pending_suggestions)
-    || typeof row.preview_hash !== 'string'
-  ) {
-    return null;
-  }
-  return row as MaterialCandidateApplyResult;
-}
-
-function candidateRowOf(payload: unknown): MaterialCandidateRow | null {
-  const typed = payload as Partial<MaterialCandidateRow> | null;
-  if (!typed || typeof typed.proposal_id !== 'string' || typeof typed.entity_id !== 'string') {
-    return null;
-  }
-  return {
-    proposal_id: typed.proposal_id,
-    entity_id: typed.entity_id,
-    kind: typeof typed.kind === 'string' ? typed.kind : '',
-    status: typeof typed.status === 'string' ? typed.status : '',
-    source_revision: typeof typed.source_revision === 'string' ? typed.source_revision : '',
-    reason: typeof typed.reason === 'string' ? typed.reason : '',
-    changed_fields: Array.isArray(typed.changed_fields) ? typed.changed_fields.map(String) : [],
-    new_attribute_suggestions:
-      typeof typed.new_attribute_suggestions === 'number' ? typed.new_attribute_suggestions : 0,
-    applyable: typed.applyable === true,
-    created_at: typeof typed.created_at === 'string' ? typed.created_at : '',
-    updated_at: typeof typed.updated_at === 'string' ? typed.updated_at : '',
-  };
-}
-
-function candidatePreviewOf(payload: unknown): MaterialCandidatePreview | null {
-  const typed = payload as Partial<MaterialCandidatePreview> | null;
-  if (!typed || typeof typed.proposal_id !== 'string' || typeof typed.preview_hash !== 'string') {
-    return null;
-  }
-  if (typeof typed.entity_revision !== 'string' || !Array.isArray(typed.fields)) return null;
-  return {
-    proposal_id: typed.proposal_id,
-    entity_id: typeof typed.entity_id === 'string' ? typed.entity_id : '',
-    status: typeof typed.status === 'string' ? typed.status : '',
-    source_revision: typeof typed.source_revision === 'string' ? typed.source_revision : '',
-    entity_revision: typed.entity_revision,
-    updated_at: typeof typed.updated_at === 'string' ? typed.updated_at : '',
-    preview_hash: typed.preview_hash,
-    available_paths: Array.isArray(typed.available_paths) ? typed.available_paths.map(String) : [],
-    selected_paths: Array.isArray(typed.selected_paths) ? typed.selected_paths.map(String) : [],
-    fields: typed.fields,
-    requested: (typed.requested ?? {}) as Record<string, unknown>,
-    new_attribute_suggestions: Array.isArray(typed.new_attribute_suggestions)
-      ? typed.new_attribute_suggestions
-      : [],
-    suggestions_state: typeof typed.suggestions_state === 'string' ? typed.suggestions_state : '',
-    applyable: typed.applyable === true,
-    blocked_reason: typeof typed.blocked_reason === 'string' ? typed.blocked_reason : null,
-  };
-}
-
 /** 作者侧：本项目里待采用的资料候选（只读，不带任何隐藏值）。 */
 export function fetchMaterialCandidates(
   projectId: string,
@@ -976,7 +899,8 @@ export function fetchMaterialCandidates(
       const rows = (payload as { candidates?: unknown } | null)?.candidates;
       if (!Array.isArray(rows)) return null;
       const parsed = rows.map(candidateRowOf);
-      return parsed.some((row) => row === null) ? null : (parsed as MaterialCandidateRow[]);
+      return parsed.every((row): row is MaterialCandidateRow => row?.entity_id === entityId && !!row.proposal_id)
+        ? parsed : null;
     },
   );
 }
@@ -993,7 +917,10 @@ export function fetchMaterialCandidatePreview(
     'GET',
     `/api/story/materials/candidates/${encodeURIComponent(proposalId)}/preview?${query.toString()}`,
     undefined,
-    candidatePreviewOf,
+    (payload) => {
+      const preview = candidatePreviewOf(payload);
+      return preview?.proposal_id === proposalId ? preview : null;
+    },
   );
 }
 
@@ -1001,12 +928,7 @@ export function fetchMaterialCandidatePreview(
 export function applyMaterialCandidate(
   projectId: string,
   proposalId: string,
-  args: {
-    selectedPaths: string[];
-    entityRevision: string;
-    previewHash: string;
-    operationId: string;
-  },
+  args: CandidateSelection & { entityRevision: string; operationId: string },
 ): Promise<MaterialWriteResult<MaterialCandidateApplyResult>> {
   return materialRequest(
     'POST',
@@ -1017,7 +939,7 @@ export function applyMaterialCandidate(
       preview_hash: args.previewHash,
       operation_id: args.operationId,
     },
-    candidateApplyResultOf,
+    (payload) => candidateApplyResultOf(payload, projectId, proposalId, args),
   );
 }
 
@@ -1101,15 +1023,24 @@ export interface MaterialOperationReconcile {
 export function reconcileMaterialOperation(
   projectId: string,
   operationId: string,
+  sourceId?: string,
 ): Promise<MaterialWriteResult<MaterialOperationReconcile>> {
   return materialRequest(
     'GET',
     `/api/story/materials/operations/${encodeURIComponent(operationId)}/reconcile?project_id=${encodeURIComponent(projectId)}`,
     undefined,
     (payload) => {
-      const verdict = (payload as { reconcile?: Partial<MaterialOperationReconcile> } | null)?.reconcile;
-      if (!verdict || typeof verdict.operation_id !== 'string' || typeof verdict.verdict !== 'string') {
-        return null;
+      const body = payload as {
+        reconcile?: Partial<MaterialOperationReconcile>;
+        receipt?: { operation_id?: string; kind?: string; status?: string; result?: MaterialCopyResult };
+      } | null;
+      const verdict = body?.reconcile;
+      if (!verdict || verdict.operation_id !== operationId || typeof verdict.verdict !== 'string') return null;
+      if (sourceId && (verdict.verdict === 'consistent' || verdict.verdict === 'inconsistent')) {
+        const receipt = body?.receipt;
+        if (!receipt || receipt.kind !== 'material_copy' || receipt.operation_id !== operationId
+          || receipt.status !== 'completed' || receipt.result?.source_id !== sourceId
+          || !verdict.entity_id || receipt.result.entity_id !== verdict.entity_id) return null;
       }
       return {
         operation_id: verdict.operation_id,
@@ -1136,7 +1067,7 @@ export function rejectMaterialCandidate(
     { status: 'rejected' },
     (payload) => {
       const row = payload as { id?: unknown; status?: unknown } | null;
-      return row && typeof row.id === 'string' && typeof row.status === 'string'
+      return row && row.id === proposalId && row.status === 'rejected'
         ? { id: row.id, status: row.status }
         : null;
     },

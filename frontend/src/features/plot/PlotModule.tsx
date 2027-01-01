@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { GitBranch } from 'iconoir-react';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { Button } from '../../components/ui/Button';
+import { WorkspaceEmptyState } from '../../components/ui/WorkspaceEmptyState';
+import { NewManuscriptChapter } from '../chapters/NewManuscriptChapter';
 import { fetchChapters } from '../../services/story';
 import { useAgentStore } from '../../state/agent';
 import { useChapterReadVersions } from '../../state/chapterReadVersions';
@@ -38,6 +40,7 @@ function PlotPage({ projectId, sessionId, onOpenChat, onOpenDocuments }: Props) 
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const sessionChapter = useAgentStore(s => s.sessions.find(row => row.id === sessionId)?.chapter_id);
   const target = usePlotNavigation(s => s.target);
@@ -149,6 +152,12 @@ function PlotPage({ projectId, sessionId, onOpenChat, onOpenDocuments }: Props) 
         onClick={() => setBatchOpen(open => !open)}>连写</Button>}
   </div>;
   return <section aria-label="剧情图" data-testid="plot-module" className="flex h-full min-h-0 min-w-0 flex-col bg-surface">
+    {creating && actions && <NewManuscriptChapter projectId={projectId} onClose={() => setCreating(false)}
+      onCreated={path => {
+        setCreating(false);
+        setAttempt(n => n + 1);
+        actions.document(path);
+      }} />}
     {batchOpen && sessionId && <PlotBatchPanel projectId={projectId} sessionId={sessionId} chapters={chapters ?? []}
       onSelectChapter={() => setBatchOpen(false)} canPrefill={canPrefill} onPrefill={prefill} />}
     {blocked && <div role="alert" className="flex flex-wrap items-center gap-1 px-3 py-1 text-meta text-orange">
@@ -183,15 +192,19 @@ function PlotPage({ projectId, sessionId, onOpenChat, onOpenDocuments }: Props) 
           usePlotNavigation.getState().reload();
           triggerAgentStreamReconnect(projectId, sessionId);
         }}
-      /> : !error && (chapters ? <div className="flex min-h-full flex-col items-center justify-center gap-3 pb-10 text-center text-ui text-ink-2">
-        <GitBranch className="size-8 text-ink-3" aria-hidden />
-        <h2 className="font-semibold text-ink">先建一章，再编排剧情</h2>
-        <p>在文稿里新建章节，或在对话中告诉助手你想写什么。</p>
+      /> : !error && (chapters ? <WorkspaceEmptyState
+        className="min-h-full"
+        label="剧情图起步提示"
+        title="先建一章，再编排剧情"
+        icon={<GitBranch className="size-8" />}
+        description="有了章节，就可以安排场景、推演不同走向。"
+      >
         <div className="flex flex-wrap justify-center gap-2">
-          {onOpenDocuments && <Button size="sm" variant="primary" onClick={onOpenDocuments}>打开文稿</Button>}
-          <Button size="sm" variant="quiet" onClick={() => setAttempt(n => n + 1)}>刷新章节</Button>
+          {actions && <Button size="sm" className="min-h-11 sm:min-h-8" variant="accent" onClick={() => setCreating(true)}>新建章节</Button>}
+          {!actions && onOpenDocuments && <Button size="sm" className="min-h-11 sm:min-h-8" variant="accent" onClick={onOpenDocuments}>打开文稿</Button>}
+          <Button size="sm" className="min-h-11 sm:min-h-8" variant="quiet" onClick={() => setAttempt(n => n + 1)}>刷新章节</Button>
         </div>
-      </div> : <p role="status" className="text-ui text-ink-2">读取章节…</p>)}
+      </WorkspaceEmptyState> : <p role="status" className="p-4 text-ui text-ink-2">读取章节…</p>)}
     </div>
   </section>;
 }

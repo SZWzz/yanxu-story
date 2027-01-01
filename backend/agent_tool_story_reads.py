@@ -55,6 +55,7 @@ from .agent_tool_scope_filters import (
 )
 from .agent_tool_workspace import workspace_root as _workspace_root
 from .agent_tool_scope import (
+    MATERIAL_VOICE_KEYS,
     _chapter_verdict,
     _project_direct_cognitive_record,
     _record_scope_details,
@@ -64,6 +65,7 @@ from .agent_tool_scope import (
     _sliced,
     _unique_withheld,
     _withheld_record,
+    material_voice_allowed,
     tool_scope as _tool_scope,
 )
 from .story_material_candidates import load_target as _load_model_material
@@ -136,18 +138,24 @@ async def _get_material_schema(ctx: AgentToolContext, args: MaterialSchemaArgs) 
 async def _get_material_detail(ctx: AgentToolContext, args: MaterialEntityArgs) -> dict[str, Any]:
     """Read a model-eligible built-in entity and its preset profile only."""
 
-    entity = _load_model_material(ctx.store, args.entity_id)
-    active = _tool_scope(ctx)
-    blocked = _record_verdict(ctx, active, "entity", str(entity["id"]))
-    if blocked is not None:
-        return {
-            "project_id": ctx.project_id,
-            "entity_id": str(entity["id"]),
-            "entity": _scrub(entity, keep=("id", "kind", "status")),
-            "profile": {},
-            "scope": active,
-            "withheld": [blocked],
-        }
+    with ctx.store.transaction():
+        entity = _load_model_material(ctx.store, args.entity_id)
+        active = _tool_scope(ctx)
+        blocked = _record_verdict(ctx, active, "entity", str(entity["id"]))
+        if blocked is not None:
+            return {
+                "project_id": ctx.project_id,
+                "entity_id": str(entity["id"]),
+                "entity": _scrub(entity, keep=("id", "kind", "status")),
+                "profile": {},
+                "scope": active,
+                "withheld": [blocked],
+            }
+        profile = material_profile_values(ctx.store, str(entity["id"]), str(entity.get("kind") or ""))
+        if not MATERIAL_VOICE_KEYS.isdisjoint(profile) and not material_voice_allowed(
+            ctx.store, active, ctx.context_snapshot, str(entity["id"]), ctx.context_snapshot.get("chapter_id"),
+        ):
+            profile = {key: value for key, value in profile.items() if key not in MATERIAL_VOICE_KEYS}
     return {
         "project_id": ctx.project_id,
         "entity_id": str(entity["id"]),
@@ -156,7 +164,7 @@ async def _get_material_detail(ctx: AgentToolContext, args: MaterialEntityArgs) 
             for key in ("id", "kind", "name", "summary", "aliases", "status", "revision_id")
             if key in entity
         },
-        "profile": material_profile_values(ctx.store, str(entity["id"]), str(entity.get("kind") or "")),
+        "profile": profile,
         "scope": active,
         "withheld": [],
     }
@@ -1015,6 +1023,13 @@ async def _read_chapter(ctx: AgentToolContext, args: ReadChapterArgs) -> dict[st
             "scope": active,
             "withheld": [],
         }
+    return scoped_chapter_read(ctx, chapter_id, active)
+
+
+def scoped_chapter_read(ctx: AgentToolContext, chapter_id: str, active: Mapping[str, Any]) -> dict[str, Any]:
+    """Share the same live text and metadata between the read and its author-scope freshness check."""
+    if active.get("scope") == "reader":
+        raise StoryStateError("reader scope requires sanitized chapter access")
     chapter = ctx.store.get_chapter(chapter_id)
     if chapter is None:
         raise StoryStateError("chapter not found")

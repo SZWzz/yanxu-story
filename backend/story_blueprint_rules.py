@@ -833,6 +833,8 @@ def normalize_chapter_content(raw: Mapping[str, Any] | None) -> dict[str, Any]:
 
 def normalize_content(raw: Mapping[str, Any] | None, scope: Mapping[str, Any]) -> dict[str, Any]:
     if str(scope.get("kind")) == "book":
+        if isinstance(raw, Mapping) and "character_voice_cards" in raw:
+            raise BlueprintValidationError("voice_cards_moved", "请在人物资料中修改角色声音卡。")
         return normalize_book_content(raw)
     return normalize_chapter_content(raw)
 

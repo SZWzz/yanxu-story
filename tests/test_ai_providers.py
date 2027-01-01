@@ -281,6 +281,16 @@ def test_command_code_anthropic_model_uses_messages_endpoint_for_single_shot_gen
     assert result.text == "保留悬念"
 
 
+def _check_command_code_catalog_requests(urlopen):
+    # An uncached provider can fetch supplementary public limits after the
+    # authenticated catalog. That second request must never carry its key.
+    first, *supplementary = [call.args[0] for call in urlopen.call_args_list]
+    assert first.full_url == "https://api.commandcode.ai/provider/v1/models"
+    for request in supplementary:
+        assert request.full_url == "https://models.dev/api.json"
+        assert not {"authorization", "x-api-key"}.intersection(name.lower() for name, _ in request.header_items())
+
+
 def test_command_code_model_catalog_keeps_namespaced_model_and_context_metadata(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     with patch(
@@ -335,7 +345,7 @@ def test_command_code_model_catalog_keeps_namespaced_model_and_context_metadata(
         "context_window_source": "provider",
         "metadata_source": "provider",
     }
-    assert urlopen.call_args.args[0].full_url == "https://api.commandcode.ai/provider/v1/models"
+    _check_command_code_catalog_requests(urlopen)
     assert get_model_settings(store)["has_api_key"] is False
 
 
@@ -452,7 +462,7 @@ def test_command_code_catalog_uses_models_endpoint_when_base_url_includes_chat_e
         result = list_provider_models(store, provider="command-code")
 
     assert result["models"] == ["deepseek/deepseek-v4-flash"]
-    assert urlopen.call_args.args[0].full_url == "https://api.commandcode.ai/provider/v1/models"
+    _check_command_code_catalog_requests(urlopen)
 
 
 def test_command_code_model_catalog_returns_reasoning_options_per_routed_model(tmp_path):

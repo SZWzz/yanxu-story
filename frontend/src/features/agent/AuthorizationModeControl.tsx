@@ -34,12 +34,14 @@ export function AuthorizationModeControl({
   disabled,
   onChange,
   writePolicy,
+  candidateLimit,
   onWritePolicy,
 }: {
   value: AuthorizationMode;
   disabled: boolean;
   onChange: (mode: AuthorizationMode) => void;
   writePolicy?: AgentContextSelection['writePolicy'];
+  candidateLimit?: boolean;
   onWritePolicy?: (value: AgentContextSelection['writePolicy']) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -87,6 +89,7 @@ export function AuthorizationModeControl({
             disabled={disabled}
             onChange={onChange}
             writePolicy={writePolicy}
+            candidateLimit={candidateLimit}
             onWritePolicy={onWritePolicy}
             onClose={() => setOpen(false)}
           />

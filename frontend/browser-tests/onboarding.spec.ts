@@ -1,13 +1,12 @@
 import { expect, test, request as apiRequest, type APIRequestContext, type Page } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { backendPython } from './pythonCommand';
+import { backendPython, isolatedSettings, isolatedWorkspace } from './pythonCommand';
 
 // An independent, genuinely empty workspace; other browser suites may seed projects.
 const ORIGIN = 'http://127.0.0.1:4201';
-const vault = mkdtempSync(join(tmpdir(), 'yanxu-setup-modal-'));
+const { root, vault, settingsDir } = isolatedWorkspace('yanxu-setup-modal-');
 let server: ChildProcess;
 let api: APIRequestContext;
 let workspaceRoot = '';
@@ -16,7 +15,10 @@ test.beforeAll(async () => {
   api = await apiRequest.newContext({ baseURL: ORIGIN });
   server = spawn(backendPython(join(process.cwd(), '..')), ['-m', 'uvicorn', 'backend.main:app', '--host', '127.0.0.1', '--port', '4201', '--log-level', 'warning'], {
     cwd: join(process.cwd(), '..'),
-    env: { ...process.env, NOTES_DIR: vault, PLUGINS_DIR: join(vault, 'plugins'), AUTHENTICATION_ENABLED: 'false', STORYIDE_IDENTITY_URL: '', STORYIDE_PROVIDER_CONFIG_FILE: join(vault, 'providers.json'), OPENCODE_AUTH_FILE: join(vault, 'opencode-auth.json') },
+    env: {
+      ...process.env, NOTES_DIR: vault, PLUGINS_DIR: join(vault, 'plugins'),
+      AUTHENTICATION_ENABLED: 'false', STORYIDE_IDENTITY_URL: '', ...isolatedSettings(settingsDir),
+    },
     stdio: 'ignore',
   });
   for (let i = 0; i < 80; i++) {
@@ -35,13 +37,17 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  if (server && server.exitCode === null) {
+  if (server && server.exitCode === null && server.signalCode === null) {
+    const exited = new Promise<void>(resolve => server.once('exit', () => resolve()));
     server.kill('SIGTERM');
-    await Promise.race([new Promise<void>(resolve => server.once('exit', () => resolve())), new Promise<void>(resolve => setTimeout(resolve, 5000))]);
-    if (server.exitCode === null) server.kill('SIGKILL');
+    await Promise.race([exited, new Promise<void>(resolve => setTimeout(resolve, 5000))]);
+    if (server.exitCode === null && server.signalCode === null) {
+      server.kill('SIGKILL');
+      await exited;
+    }
   }
   await api?.dispose();
-  rmSync(vault, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
 });
 
 test.beforeEach(async ({}, info) => {

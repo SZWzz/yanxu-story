@@ -15,6 +15,7 @@ from backend.provider_credentials import read_provider_credentials
 from backend.provider_credentials import is_provider_disabled
 from backend.provider_credentials import set_provider_profile
 from backend.story_state import StoryStateStore
+from private_file import assert_private_file
 
 
 def test_provider_credentials_are_persisted_per_provider_and_reloaded(tmp_path, monkeypatch):
@@ -29,6 +30,8 @@ def test_provider_credentials_are_persisted_per_provider_and_reloaded(tmp_path, 
     assert resolve_provider_api_key(store, "openai") == "openai-secret"
 
     payload = json.loads(credentials_path.read_text(encoding="utf-8"))
+    assert_private_file(credentials_path)
+    assert_private_file(credentials_path.with_suffix(".key"))
     assert payload["version"] == 1
     assert set(payload["providers"]) == {"deepseek", "openai"}
     assert payload["providers"]["deepseek"]["api_key"] != "deepseek-secret"

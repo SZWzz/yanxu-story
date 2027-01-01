@@ -143,11 +143,23 @@ def test_catalog_and_execution_respect_exclusion_without_turning_off_everyone(tm
 
 
 def test_team_setting_does_not_force_invites_or_staged_delegation(tmp_path):
-    turn, rows, scripts = service_run(tmp_path, {"mode": "auto"}, text="请生成蓝图", proactive=True)
+    turn, rows, scripts = service_run(tmp_path, {"mode": "auto"}, text="请生成全书大纲", proactive=True)
     first = scripts[0].calls[0]
     assert turn["status"] == "succeeded" and not rows
     assert "Team collaboration mode is active" not in str(first)
     assert {t.name for t in get_current_tools(first.messages)}.intersection(DELEGATION_TOOLS) == {READ}
+
+
+def test_scoped_book_settings_never_invite_experts_or_advertise_unavailable_tools(tmp_path):
+    turn, rows, scripts = service_run(tmp_path, {"mode": "auto"}, text="请生成蓝图", proactive=True)
+    first = scripts[0].calls[0]
+    assert turn["status"] == "succeeded" and not rows
+    assert turn["context"]["_book_settings"]["mode"] == "compose"
+    declared = {t.name for t in get_current_tools(first.messages)}
+    assert "stage_blueprint_proposal" in declared
+    assert not declared.intersection(DELEGATION_TOOLS)
+    assert "创作按需协作" not in str(first)
+    assert "Team collaboration mode is active" not in str(first)
 
 
 def test_expert_cannot_request_tools_outside_personal_allowlist(tmp_path):

@@ -49,7 +49,7 @@ def _frontend_literals() -> list[tuple[str, str]]:
         if ".test." in path.name:
             continue
         for match in _LITERAL.finditer(path.read_text(encoding="utf-8")):
-            found.append((str(path.relative_to(FRONTEND_SRC)), match.group(1)))
+            found.append((path.relative_to(FRONTEND_SRC).as_posix(), match.group(1)))
     return found
 
 

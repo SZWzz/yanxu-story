@@ -4,10 +4,12 @@
  * 三条与后端合同一致的纪律：
  * * 秘密只写：草稿里的 `secrets` 只出现在保存请求里，读回来的只有 `secret_present`；
  * * 保存配置**不**触发发现或连接（发现是单独的显式动作）；
- * * 写入用 `expected_revision` CAS，冲突作为 `conflict` 返回，不静默覆盖。
+ * * 更新按 expected_revision 防止覆盖。冲突返回 409，结果未知时只重新读取。
  */
 
 import { sendJson as send } from './httpClient';
+import { matchingBindings, projectGrants } from './mcpGrantValidation';
+import { matchesServer, serverOf } from './mcpServerValidation';
 
 export type McpTransport = 'stdio' | 'streamable_http';
 
@@ -95,7 +97,7 @@ export interface McpVerification {
   /** 与该写工具同服务的**只读**工具；核对只调它，绝不重跑写。 */
   remote_name: string;
   /** 核对工具的实参：`{"<参数名>": "$<原调用参数名>"}` 或字面量。 */
-  arguments: Record<string, string | number | boolean | null>;
+  arguments: Record<string, string | number | boolean | null | { from_argument: string } | { literal: unknown }>;
   /** 什么算"已落地"：取 `field`（可空=整个结构化结果）与阈值/等值比较。 */
   applied_when: { field?: string; at_least?: number; equals?: unknown };
 }
@@ -120,39 +122,25 @@ export interface ProjectMcpGrant {
 export type McpResult<T> =
   | { kind: 'ok'; value: T }
   | { kind: 'unauthorized' }
+  | { kind: 'unknown'; detail: string }
   | { kind: 'failed'; detail: string }
   | { kind: 'refused'; message: string; status: number };
+
+function unconfirmed() {
+  return { kind: 'unknown' as const, detail: '更改结果未确认，请先重新读取设置。' };
+}
+
+async function write(method: 'POST' | 'PUT' | 'DELETE', url: string, body?: unknown) {
+  const sent = await send(method, url, body);
+  if ('kind' in sent) return sent.kind === 'failed' ? unconfirmed() : sent;
+  if (sent.response.status === 408 || sent.response.status >= 500) return unconfirmed();
+  return sent;
+}
 
 function detailOf(payload: unknown): string {
   const detail = (payload as { detail?: unknown } | null)?.detail;
   if (typeof detail === 'string') return detail;
   return '请求失败';
-}
-
-function serverOf(raw: unknown): McpServerSummary | null {
-  const body = raw as Record<string, unknown> | null;
-  if (!body || typeof body.server_id !== 'string' || typeof body.transport !== 'string') return null;
-  const present = body.secret_present;
-  return {
-    server_id: body.server_id,
-    display_name: typeof body.display_name === 'string' ? body.display_name : body.server_id,
-    transport: body.transport === 'streamable_http' ? 'streamable_http' : 'stdio',
-    protocol: typeof body.protocol === 'string' ? body.protocol : '2025-11-25',
-    enabled: body.enabled !== false,
-    revision: Number(body.revision ?? 1),
-    store_revision: Number(body.store_revision ?? 0),
-    command: typeof body.command === 'string' ? body.command : null,
-    args: Array.isArray(body.args) ? body.args.map(String) : [],
-    cwd: typeof body.cwd === 'string' ? body.cwd : null,
-    env: (body.env && typeof body.env === 'object' ? body.env : {}) as Record<string, string>,
-    secret_env: Array.isArray(body.secret_env) ? body.secret_env.map(String) : [],
-    inherit_default_environment: body.inherit_default_environment !== false,
-    url: typeof body.url === 'string' ? body.url : null,
-    secret_headers: Array.isArray(body.secret_headers) ? body.secret_headers.map(String) : [],
-    allow_loopback_http: body.allow_loopback_http === true,
-    limits: (body.limits && typeof body.limits === 'object' ? body.limits : {}) as Record<string, number>,
-    secret_present: (present && typeof present === 'object' ? present : {}) as Record<string, boolean>,
-  };
 }
 
 export async function fetchMcpServers(): Promise<
@@ -164,13 +152,15 @@ export async function fetchMcpServers(): Promise<
     return { kind: 'refused', message: detailOf(result.payload), status: result.response.status };
   }
   const body = result.payload as { store_revision?: unknown; servers?: unknown } | null;
-  const servers = Array.isArray(body?.servers)
-    ? body.servers.map(serverOf).filter((item): item is McpServerSummary => item !== null)
-    : [];
-  return {
-    kind: 'ok',
-    value: { store_revision: Number(body?.store_revision ?? 0), servers },
-  };
+  if (!Array.isArray(body?.servers) || typeof body.store_revision !== 'number' || !Number.isSafeInteger(body.store_revision)) {
+    return { kind: 'failed', detail: '未读取到完整的外部服务列表。' };
+  }
+  const servers = body.servers.map(serverOf);
+  if (servers.some(server => !server || server.store_revision !== body.store_revision)
+    || new Set(servers.map(server => server?.server_id)).size !== servers.length) {
+    return { kind: 'failed', detail: '外部服务配置不完整。' };
+  }
+  return { kind: 'ok', value: { store_revision: body.store_revision, servers: servers as McpServerSummary[] } };
 }
 
 export async function saveMcpServer(
@@ -178,7 +168,7 @@ export async function saveMcpServer(
   options: { expectedRevision?: number } = {},
 ): Promise<McpResult<McpServerSummary>> {
   const editing = options.expectedRevision !== undefined;
-  const result = await send(
+  const result = await write(
     editing ? 'PUT' : 'POST',
     editing ? `/api/mcp/servers/${encodeURIComponent(draft.server_id)}` : '/api/mcp/servers',
     editing ? { ...draft, expected_revision: options.expectedRevision } : draft,
@@ -188,14 +178,16 @@ export async function saveMcpServer(
     return { kind: 'refused', message: detailOf(result.payload), status: result.response.status };
   }
   const server = serverOf(result.payload);
-  return server ? { kind: 'ok', value: server } : { kind: 'failed', detail: 'malformed response' };
+  if (!server || !matchesServer(server, draft)
+    || (options.expectedRevision !== undefined && server.store_revision <= options.expectedRevision)) return unconfirmed();
+  return { kind: 'ok', value: server };
 }
 
 export async function deleteMcpServer(
   serverId: string,
   expectedRevision: number,
 ): Promise<McpResult<{ server_id: string; revoked_grants: number }>> {
-  const result = await send(
+  const result = await write(
     'DELETE',
     `/api/mcp/servers/${encodeURIComponent(serverId)}?expected_revision=${expectedRevision}`,
   );
@@ -203,8 +195,10 @@ export async function deleteMcpServer(
   if (!result.response.ok) {
     return { kind: 'refused', message: detailOf(result.payload), status: result.response.status };
   }
-  const body = result.payload as { revoked_grants?: unknown } | null;
-  return { kind: 'ok', value: { server_id: serverId, revoked_grants: Number(body?.revoked_grants ?? 0) } };
+  const body = result.payload as Record<string, unknown> | null;
+  if (body?.server_id !== serverId || body.deleted !== true || typeof body.revoked_grants !== 'number'
+    || !Number.isSafeInteger(body.revoked_grants) || body.revoked_grants < 0) return unconfirmed();
+  return { kind: 'ok', value: { server_id: serverId, revoked_grants: body.revoked_grants } };
 }
 
 export async function discoverMcpServer(serverId: string): Promise<McpResult<McpDiscovery>> {
@@ -214,23 +208,28 @@ export async function discoverMcpServer(serverId: string): Promise<McpResult<Mcp
     return { kind: 'refused', message: detailOf(result.payload), status: result.response.status };
   }
   const body = result.payload as Record<string, unknown> | null;
-  const tools = Array.isArray(body?.tools)
-    ? (body?.tools as Array<Record<string, unknown>>).map((tool) => ({
-        name: String(tool.name ?? ''),
-        title: typeof tool.title === 'string' ? tool.title : null,
-        description: typeof tool.description === 'string' ? tool.description : '',
-        schema_ok: tool.schema_ok !== false,
-        schema_error: typeof tool.schema_error === 'string' ? tool.schema_error : '',
-        annotations: (tool.annotations ?? {}) as Record<string, unknown>,
-      }))
-    : [];
+  if (body?.server_id !== serverId || body.complete !== true
+    || (body.transport !== 'stdio' && body.transport !== 'streamable_http')
+    || !Array.isArray(body.tools) || !body.tools.every(tool => tool && typeof tool.name === 'string'
+      && tool.name.trim() && typeof tool.schema_ok === 'boolean')
+    || new Set(body.tools.map(item => item.name)).size !== body.tools.length) {
+    return { kind: 'failed', detail: '工具目录不完整，请重新获取后再授权。' };
+  }
+  const tools = (body.tools as Array<Record<string, unknown>>).map((tool) => ({
+    name: String(tool.name ?? ''),
+    title: typeof tool.title === 'string' ? tool.title : null,
+    description: typeof tool.description === 'string' ? tool.description : '',
+    schema_ok: tool.schema_ok !== false,
+    schema_error: typeof tool.schema_error === 'string' ? tool.schema_error : '',
+    annotations: (tool.annotations ?? {}) as Record<string, unknown>,
+  }));
   return {
     kind: 'ok',
     value: {
-      server_id: String(body?.server_id ?? serverId),
-      transport: (body?.transport === 'streamable_http' ? 'streamable_http' : 'stdio') as McpTransport,
+      server_id: serverId,
+      transport: body.transport,
       protocol: String(body?.protocol ?? ''),
-      complete: body?.complete !== false,
+      complete: true,
       pages_read: Number(body?.pages_read ?? 1),
       duration_seconds: Number(body?.duration_seconds ?? 0),
       tools,
@@ -246,10 +245,14 @@ export async function fetchMcpStatus(serverId: string): Promise<McpResult<McpSta
     return { kind: 'refused', message: detailOf(result.payload), status: result.response.status };
   }
   const body = result.payload as Record<string, unknown> | null;
+  if (body?.server_id !== serverId || typeof body.state !== 'string'
+    || !['disabled', 'dependency_missing', 'idle', 'live', 'stale', 'failed', 'not_configured'].includes(body.state)) {
+    return { kind: 'failed', detail: '无法确认服务状态。' };
+  }
   return {
     kind: 'ok',
     value: {
-      server_id: String(body?.server_id ?? serverId),
+      server_id: serverId,
       state: String(body?.state ?? 'idle') as McpStatusState,
       reason: String(body?.reason ?? ''),
       sdk_available: body?.sdk_available === true,
@@ -273,25 +276,9 @@ export async function fetchProjectMcpBindings(
   if (!result.response.ok) {
     return { kind: 'refused', message: detailOf(result.payload), status: result.response.status };
   }
-  const body = result.payload as { project_id?: unknown; servers?: unknown } | null;
-  const servers = Array.isArray(body?.servers)
-    ? (body.servers as Array<Record<string, unknown>>).map((item) => ({
-        server_id: String(item.server_id ?? ''),
-        enabled: item.enabled === true,
-        revision: Number(item.revision ?? 0),
-        policy_revision: String(item.policy_revision ?? '1'),
-        bindings: Array.isArray(item.bindings)
-          ? (item.bindings as Array<Record<string, unknown>>).map((binding) => ({
-              remote_name: String(binding.remote_name ?? ''),
-              effects: Array.isArray(binding.effects) ? binding.effects.map(String) : [],
-              execution_mode: String(binding.execution_mode ?? 'parallel'),
-              policy_revision: String(binding.policy_revision ?? '1'),
-            }))
-          : [],
-        updated_at: String(item.updated_at ?? ''),
-      })) as ProjectMcpGrant[]
-    : [];
-  return { kind: 'ok', value: { project_id: String(body?.project_id ?? projectId), servers } };
+  const servers = projectGrants(result.payload, projectId);
+  if (!servers) return { kind: 'failed', detail: '本项目的工具授权无法核对。' };
+  return { kind: 'ok', value: { project_id: projectId, servers } };
 }
 
 export async function saveProjectMcpBinding(
@@ -304,28 +291,15 @@ export async function saveProjectMcpBinding(
     policy_revision?: string;
   },
 ): Promise<McpResult<ProjectMcpGrant[]>> {
-  const result = await send('PUT', `/api/projects/${encodeURIComponent(projectId)}/mcp-bindings`, payload);
+  const result = await write('PUT', `/api/projects/${encodeURIComponent(projectId)}/mcp-bindings`, payload);
   if ('kind' in result) return result;
   if (!result.response.ok) {
     return { kind: 'refused', message: detailOf(result.payload), status: result.response.status };
   }
-  const body = result.payload as { servers?: unknown } | null;
-  const servers = Array.isArray(body?.servers)
-    ? (body.servers as Array<Record<string, unknown>>).map((item) => ({
-        server_id: String(item.server_id ?? ''),
-        enabled: item.enabled === true,
-        revision: Number(item.revision ?? 0),
-        policy_revision: String(item.policy_revision ?? '1'),
-        bindings: Array.isArray(item.bindings)
-          ? (item.bindings as Array<Record<string, unknown>>).map((binding) => ({
-              remote_name: String(binding.remote_name ?? ''),
-              effects: Array.isArray(binding.effects) ? binding.effects.map(String) : [],
-              execution_mode: String(binding.execution_mode ?? 'parallel'),
-              policy_revision: String(binding.policy_revision ?? '1'),
-            }))
-          : [],
-        updated_at: String(item.updated_at ?? ''),
-      })) as ProjectMcpGrant[]
-    : [];
+  const servers = projectGrants(result.payload, projectId);
+  const grant = servers?.find(item => item.server_id === payload.server_id);
+  if (!servers || !grant || grant.enabled !== payload.enabled || grant.revision !== payload.expected_revision + 1
+    || grant.policy_revision !== (payload.policy_revision ?? '1')
+    || !matchingBindings(grant.bindings, payload.bindings)) return unconfirmed();
   return { kind: 'ok', value: servers };
 }

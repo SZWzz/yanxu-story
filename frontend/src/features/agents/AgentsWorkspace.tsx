@@ -176,7 +176,11 @@ export interface AgentsWorkspaceProps {
  * share the exact same identity, SOUL.md (form + Markdown), model profile, context policy,
  * memory+facts, skills/plugins, tools, approval, verifier, test sandbox, and environment views.
  */
-export function AgentsWorkspace({
+export function AgentsWorkspace(props: AgentsWorkspaceProps) {
+  return <ProjectAgents key={props.projectId} {...props} />;
+}
+
+function ProjectAgents({
   projectId,
   projectName = '本地项目',
   onChatWithAgent,
@@ -208,8 +212,23 @@ export function AgentsWorkspace({
 
   const loadAll = useCallback(async () => {
     const seq = ++loadSeqRef.current;
+    // The roster is useful without the model catalogue or the skill index.
+    // Publish it as soon as it arrives, but only for this project and refresh.
+    const roster = fetchCustomAgents(projectId).then(result => {
+      if (seq !== loadSeqRef.current) return null;
+      setLoading(false);
+      if (result.kind === 'ok' && result.value.project_id === projectId) {
+        setAgents(result.value.agents);
+        setDefaultAgent(result.value.default_agent ?? FALLBACK_DEFAULT_AGENT);
+        return null;
+      }
+      const message = result.kind === 'ok' ? '返回的作品不符' : result.detail || '未知错误';
+      const failure = `智能体列表（${message}）`;
+      setLoadError(failure);
+      return failure;
+    });
     const [agentRes, capRes, provRes, entRes, skillRes, pluginRes, modelRes] = await Promise.all([
-      fetchCustomAgents(projectId),
+      roster,
       fetchAgentCapabilities(projectId),
       fetchProvidersPool(projectId),
       fetchEntities(projectId, { limit: 100 }),
@@ -222,14 +241,7 @@ export function AgentsWorkspace({
     const errText = (res: { kind: string; detail?: string }) => (
       res.kind === 'unauthorized' ? '登录已失效' : (res.detail || '未知错误')
     );
-    if (agentRes.kind === 'ok') {
-      setAgents(agentRes.value.agents);
-      if (agentRes.value.default_agent) {
-        setDefaultAgent(agentRes.value.default_agent);
-      }
-    } else {
-      failures.push(`智能体列表（${errText(agentRes)}）`);
-    }
+    if (agentRes) failures.push(agentRes);
     if (capRes.kind === 'ok') setCapabilities(capRes.value);
     else failures.push(`能力目录（${errText(capRes)}）`);
     if (provRes.kind === 'ok') setProviders(provRes.value.providers);
@@ -248,18 +260,12 @@ export function AgentsWorkspace({
       failures.push(`默认模型（${errText(modelRes)}）`);
     }
     setLoadError(failures.length > 0 ? `部分数据读取失败：${failures.join('、')}` : null);
-    setLoading(false);
   }, [projectId]);
 
   useEffect(() => {
-    setLoading(true);
-    setSelectedId(null);
-    setSubPage(null);
-    setConfirmDelete(false);
-    setNotice(null);
-    setDefaultAgent(FALLBACK_DEFAULT_AGENT);
     void loadAll();
-  }, [loadAll, projectId]);
+    return () => { loadSeqRef.current += 1; };
+  }, [loadAll]);
 
   useEffect(() => {
     setNotice(null);

@@ -182,17 +182,20 @@ def run_case(case_id: str, tmp_path: Path) -> dict[str, Any]:
     journal = scene["journal"]
 
     async def drive() -> dict:
-        submitted = await service.submit_message(
-            "alpha", scene["session"]["id"], request_id=f"sa05-{case_id}", content="整理资料"
-        )
-        turn_id = submitted.turn["id"]
-        turn: Mapping[str, Any] = {}
-        for _ in range(1800):
-            turn = journal.get_turn(turn_id) or {}
-            if str(turn.get("status") or "") in {"succeeded", "failed", "cancelled"}:
-                break
-            await asyncio.sleep(0.01)
-        return {"turn": dict(turn), "turn_id": turn_id}
+        try:
+            submitted = await service.submit_message(
+                "alpha", scene["session"]["id"], request_id=f"sa05-{case_id}", content="整理资料"
+            )
+            turn_id = submitted.turn["id"]
+            turn: Mapping[str, Any] = {}
+            for _ in range(1800):
+                turn = journal.get_turn(turn_id) or {}
+                if str(turn.get("status") or "") in {"succeeded", "failed", "cancelled"}:
+                    break
+                await asyncio.sleep(0.01)
+            return {"turn": dict(turn), "turn_id": turn_id}
+        finally:
+            await service.shutdown()
 
     outcome = _run(drive())
     turn = outcome["turn"]

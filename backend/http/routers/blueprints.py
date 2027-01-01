@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...bootstrap.runtime import current_runtime
 from ...http.errors import blueprint_http_error
@@ -37,7 +37,7 @@ from ...project_context import (
     existing_context_for_runtime,
     notes_dir_for_runtime,
 )
-from ...story_blueprint_rules import BlueprintCursorStale, BlueprintValidationError
+from ...story_blueprint_rules import REFERENCE_COUNT_MAX, BlueprintCursorStale, BlueprintValidationError
 from ...story_blueprint_service import (
     BlueprintConflict,
     BlueprintNotFound,
@@ -131,8 +131,7 @@ class StylePreviewBody(_Body):
     viewer_name: str = ""
     temporary_override: str = ""
     forbidden_proper_nouns: list[str] = []
-    character_voice_cards: list[dict[str, Any]] | None = None
-    onstage_entity_ids: list[str] = []
+    onstage_entity_ids: list[str] = Field(default_factory=list, max_length=REFERENCE_COUNT_MAX + 1)
 
 
 class ImportAnalysisBody(_Body):
@@ -165,10 +164,25 @@ class BranchAdoptBody(_Body):
     beats_mode: Literal["append", "replace"] = "append"
 
 
+@api_router.get("/character-voices")
+async def character_voices(
+    project_id: str | None = None, query: str = Query("", max_length=200),
+    limit: int = Query(20, ge=1, le=30), offset: int = Query(0, ge=0),
+):
+    try:
+        return get_blueprint_service(project_id).character_voices(query=query, limit=limit, offset=offset)
+    except (StoryStateError, StoryRevisionError) as exc:
+        raise blueprint_http_error(exc) from exc
+
+
 @api_router.get("/current")
 async def blueprint_current(scope_key: str = Query(...), project_id: str | None = None):
     try:
-        return get_blueprint_service(project_id).current(scope_key)
+        current = get_blueprint_service(project_id).current(scope_key)
+        if current["scope"]["kind"] == "book":
+            from ...story_creation_guidance import book_settings_available
+            current["book_settings_available"] = book_settings_available(current["project_id"])
+        return current
     except (
         BlueprintValidationError,
         BlueprintConflict,
@@ -460,10 +474,9 @@ async def blueprint_style_preview(body: StylePreviewBody, project_id: str | None
     """Compile scene-scoped style instructions deterministically for blueprint/chat preview."""
 
     try:
-        # Resolve project context so caller project isolation and authorization errors still apply.
-        get_project_context(project_id)
-        from ...story_blueprint_rules import normalize_character_voice_cards, normalize_style_profile
-        from ...story_style_compiler import compile_style_rules
+        store = get_project_context(project_id).story_store
+        from ...story_blueprint_rules import normalize_style_profile
+        from ...story_style_compiler import compile_style_rules, resolve_character_voices
 
         normalized_profile = (
             normalize_style_profile(body.style_profile)
@@ -473,17 +486,16 @@ async def blueprint_style_preview(body: StylePreviewBody, project_id: str | None
         book_payload: dict[str, Any] = {"style_requirements": body.style_requirements}
         if normalized_profile is not None:
             book_payload["style_profile"] = normalized_profile
-        if body.character_voice_cards is not None:
-            normalized_cards = normalize_character_voice_cards(body.character_voice_cards)
-            if normalized_cards:
-                book_payload["character_voice_cards"] = normalized_cards
+        names, cards = resolve_character_voices(store, {"scope": "author"}, body.onstage_entity_ids)
         return compile_style_rules(
             book_payload,
             scene_type=body.scene_type,
             viewer_name=body.viewer_name,
             temporary_override=body.temporary_override,
             forbidden_proper_nouns=body.forbidden_proper_nouns,
-            onstage_entity_ids=body.onstage_entity_ids,
+            onstage_entity_ids=names,
+            voice_cards=cards,
+            entity_names=names,
         )
     except (BlueprintValidationError, StoryStateError) as exc:
         raise blueprint_http_error(exc) from exc

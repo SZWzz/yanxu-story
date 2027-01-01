@@ -13,12 +13,13 @@ import base64
 import importlib.util
 import json
 import os
-import stat
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from child_process import run_python_child
+from private_file import assert_private_file
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "issue_license.py"
@@ -40,8 +41,7 @@ def test_generate_keypair_writes_a_private_key_that_is_not_readable_by_others(tm
 
     assert len(public_hex) == 64 and int(public_hex, 16) >= 0
     assert key.read_bytes().startswith(b"-----BEGIN PRIVATE KEY-----")
-    mode = stat.S_IMODE(key.stat().st_mode)
-    assert mode == 0o600, f"私钥权限是 {oct(mode)}，应为 0600"
+    assert_private_file(key)
 
 
 def test_a_signed_license_validates_with_the_shipped_verifier(tmp_path, monkeypatch) -> None:
@@ -102,8 +102,15 @@ def test_all_expands_to_the_capability_table(tmp_path) -> None:
 def test_a_world_readable_private_key_is_refused(tmp_path) -> None:
     module = _load()
     key = tmp_path / "yanxu-license.pem"
-    module.generate_keypair(key)
-    os.chmod(key, 0o644)
+    # A rejected file must fail the permission check before its contents are parsed.
+    key.write_bytes(b"not-a-private-key")
+    if os.name == "nt":
+        subprocess.run(
+            ["icacls", str(key), "/grant", "*S-1-1-0:R"],
+            capture_output=True, encoding="utf-8", errors="replace", check=True,
+        )
+    else:
+        os.chmod(key, 0o644)
 
     with pytest.raises(module.LicenseIssueError, match="0600"):
         module.sign_payload(

@@ -14,7 +14,6 @@ import json
 import os
 import urllib.error
 import urllib.request
-import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,12 +24,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from .plugin_packages import (
     PluginPackageError,
     canonical_json,
-    extract_verified,
     verify_package,
 )
-from .plugin_environment import ensure_plugin_environment
 from .plugin_host import get_plugin_manager
-from .plugin_trust import PluginTrustStore
+from .plugin_sandbox.confinement import SandboxUnavailable, require_runtime
+from .plugin_trust import PluginTrustError
 from .remote.identity_service import IdentityError, access_token, identity_base_url
 
 APP_VERSION = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
@@ -212,7 +210,11 @@ def fetch_catalog(runtime: Any) -> dict[str, Any]:
 
 
 def _select_version(plugin: dict[str, Any], version: str | None) -> dict[str, Any]:
-    versions = [row for row in plugin.get("versions") or [] if isinstance(row, dict) and not row.get("revoked")]
+    versions = [
+        row for row in plugin.get("versions") or []
+        if isinstance(row, dict) and not row.get("revoked")
+        and isinstance(row.get("version"), str) and row["version"].strip()
+    ]
     if version:
         for row in versions:
             if row.get("version") == version:
@@ -223,7 +225,10 @@ def _select_version(plugin: dict[str, Any], version: str | None) -> dict[str, An
     return versions[0]
 
 
-def install(runtime: Any, plugin_id: str, version: str | None = None, *, trust: bool = False) -> dict[str, Any]:
+def install(
+    runtime: Any, plugin_id: str, version: str | None = None, *,
+    trust: bool = False, fingerprint: str = "", archive_sha256: str = "",
+) -> dict[str, Any]:
     catalog = fetch_catalog(runtime)
     plugin = next((row for row in catalog["plugins"] if row.get("id") == plugin_id), None)
     if plugin is None:
@@ -240,55 +245,62 @@ def install(runtime: Any, plugin_id: str, version: str | None = None, *, trust: 
         verified = verify_package(blob)
     except PluginPackageError as exc:
         raise MarketplaceError(exc.code, str(exc), 400) from exc
-    if verified.manifest.id != plugin_id:
-        raise MarketplaceError("package_mismatch", "下载的包与所选插件不一致。", 502)
+    if verified.manifest.id != plugin_id or verified.manifest.version != selected["version"]:
+        raise MarketplaceError("package_mismatch", "下载的包与所选插件或版本不一致。", 409)
+    if (trust or archive_sha256) and fingerprint != verified.fingerprint:
+        raise MarketplaceError("fingerprint_mismatch", "发布者指纹与确认时不一致，请重新核对。", 409)
+    try:
+        require_runtime(declarative=verified.manifest.is_declarative)
+    except SandboxUnavailable as exc:
+        raise MarketplaceError(exc.code, str(exc), 409) from exc
 
-    trust_store = PluginTrustStore()
-    if not trust_store.is_trusted(verified.fingerprint, verified.public_key_b64):
-        if not trust:
-            raise MarketplaceError(
-                "untrusted_publisher",
-                "发布者尚未被信任。",
-                409,
-                {
-                    "fingerprint": verified.fingerprint,
-                    "publisher": verified.manifest.publisher,
-                    "public_key": verified.public_key_b64,
-                },
-            )
-        trust_store.trust(
-            fingerprint=verified.fingerprint,
-            publisher=verified.manifest.publisher,
-            public_key=verified.public_key_b64,
-        )
+    permissions = selected.get("permissions", plugin.get("permissions"))
+    if (
+        (archive_sha256 and archive_sha256 != verified.archive_sha256)
+        or selected.get("runtime", plugin.get("runtime")) not in (None, verified.manifest.runtime)
+        or selected.get("publisher_fingerprint", plugin.get("publisher_fingerprint"))
+        not in (None, "", verified.fingerprint)
+        or (permissions is not None and (
+            not isinstance(permissions, list) or not all(isinstance(item, str) for item in permissions)
+            or sorted(permissions) != sorted(verified.manifest.permissions)
+        ))
+    ):
+        raise MarketplaceError("package_mismatch", "签名包与目录或确认内容不一致，请刷新后重新核对。", 409)
 
     manager = get_plugin_manager()
-    target = manager.packages_dir / plugin_id
-    backup: Path | None = None
-    if target.exists():
-        backup = target.with_name(f"{target.name}.backup-{uuid.uuid4().hex}")
-        target.replace(backup)
+    previous = manager.get(plugin_id)
+    if previous and previous.fingerprint != verified.fingerprint:
+        raise MarketplaceError("publisher_changed", "发布者指纹与已安装版本不一致，已保留原版本。", 409)
+    trust_store = manager.trust_store
     try:
-        extract_verified(verified, target)
-        if not verified.manifest.is_declarative:
-            ensure_plugin_environment(target, manager.data_dir / plugin_id)
-        manager.reload()
-        manager.enable_plugin(plugin_id)
-    except Exception as exc:
-        # Keep the old version installed when an update fails after the download.
-        import shutil
-
-        if target.exists():
-            shutil.rmtree(target, ignore_errors=True)
-        if backup is not None and backup.exists():
-            backup.replace(target)
-            manager.reload()
+        trusted = trust_store.is_trusted(verified.fingerprint, verified.public_key_b64)
+    except PluginTrustError as exc:
+        raise MarketplaceError(exc.code, str(exc), 409) from exc
+    if not archive_sha256 or (not trusted and not trust):
         raise MarketplaceError(
-            "install_failed", f"插件安装失败：{exc}", 400
-        ) from exc
-    else:
-        import shutil
-
-        if backup is not None:
-            shutil.rmtree(backup, ignore_errors=True)
+            "review_required" if trusted else "untrusted_publisher",
+            "请确认插件包及权限。" if trusted else "发布者尚未被信任。",
+            409,
+            {
+                "name": verified.manifest.name,
+                "fingerprint": verified.fingerprint,
+                "publisher": verified.manifest.publisher,
+                "public_key": verified.public_key_b64,
+                "permissions": list(verified.manifest.permissions),
+                "runtime": verified.manifest.runtime,
+                "archive_sha256": verified.archive_sha256,
+            },
+        )
+    try:
+        if not trusted:
+            trust_store.trust(
+                fingerprint=verified.fingerprint,
+                publisher=verified.manifest.publisher,
+                public_key=verified.public_key_b64,
+            )
+        manager.install_verified(verified, update=True)
+    except PluginTrustError as exc:
+        raise MarketplaceError(exc.code, str(exc), 409) from exc
+    except Exception as exc:
+        raise MarketplaceError("install_failed", f"插件安装失败：{exc}", 400) from exc
     return {"id": plugin_id, "version": verified.manifest.version, "fingerprint": verified.fingerprint}

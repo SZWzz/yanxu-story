@@ -7,7 +7,7 @@ import concurrent.futures
 import uuid
 from typing import Any
 
-from yanxu_harness.goals import GoalRefused, GoalService
+from yanxu_harness.goals import GOAL_DEFAULT_MAX_ROUNDS, GoalRefused, GoalService
 
 from .agent_goals import goal_payload, goal_service_for_store, snapshot_payload
 from .agent_tool_contracts import AgentToolContext
@@ -89,19 +89,20 @@ def preview_create_goal(ctx: AgentToolContext, args: CreateGoalArgs) -> dict[str
     """Preview the one persisted session goal; no store write happens here."""
 
     objective = " ".join(str(args.objective or "").split())
+    max_rounds = GOAL_DEFAULT_MAX_ROUNDS if args.max_rounds is None else args.max_rounds
     return {
         "operation": "create_goal",
-        "summary": f"创建当前会话的持久目标（最多 {args.max_rounds} 轮）：{objective}",
+        "summary": f"创建当前会话的持久目标（最多 {max_rounds} 轮）：{objective}",
         "target": f"会话目标：{ctx.session_id}",
         "risk": "low",
         "reversible": True,
         "changed_fields": ["objective", "max_rounds", "status"],
         "before": None,
-        "after": {"objective": objective, "max_rounds": int(args.max_rounds), "status": "active"},
+        "after": {"objective": objective, "max_rounds": max_rounds, "status": "active"},
         "approval_baseline": {
             "target_id": f"agent.goal:{ctx.project_id}:{ctx.session_id}",
             "objective": objective,
-            "max_rounds": int(args.max_rounds),
+            "max_rounds": max_rounds,
             "action": "create",
         },
     }

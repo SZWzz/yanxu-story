@@ -17,7 +17,8 @@ from pathlib import Path
 import re
 from typing import Any, Mapping
 
-from .agent_blueprint_intent import direct_blueprint_request, without_blueprint_material
+from .agent_author_constraints import unquoted_author_text
+from .agent_blueprint_intent import direct_blueprint_request
 from .agent_plot_handoff import bind_handoff as bind_handoff, check_handoff
 from .agent_store import AgentConflict
 
@@ -32,6 +33,7 @@ WHOLE_REWRITE_REQUEST = re.compile(
 )
 DRAFT_PHASES = ("draft", "rewrite")
 DRAFT_READ_TOOLS = frozenset({
+    "creative_workflow",
     "view_skill",
     "list_skills",
     "tool_search",
@@ -59,8 +61,32 @@ def require_generation() -> None:
         raise AgentConflict("剧情推演与章节起草已暂停。仍可手工编辑剧情图和核对已有版本。")
 
 
+def plot_workflow_name(snapshot: Mapping[str, Any]) -> str:
+    """Classify a host-bound formal task, never infer a phase from model arguments."""
+    from .story_creation_guidance import _author_view
+
+    phase = snapshot.get("_plot_phase")
+    if (not phase or snapshot.get("_intent_task") != phase or snapshot.get("_intent_policy_version") != 1
+            or snapshot.get("scope") != "author" or not _author_view(snapshot)
+            or snapshot.get("goal_id") or snapshot.get("kind") == "planstep"
+            or snapshot.get("recovery_continuation") or snapshot.get("_workflow_offer")
+            or (snapshot.get("creative_team") or {}).get("independent_branches")):
+        return ""
+    if phase in ("plan", "edit") and snapshot.get("_intent_source") in ("author", "explicit"):
+        return "plot_orchestration"
+    if (phase in DRAFT_PHASES and snapshot.get("_intent_source") == "dispatch"
+            and snapshot.get("workflow") == "continue_chapter" and snapshot.get("_plot_confirmation_id")):
+        return "chapter_drafting"
+    return ""
+
+
+def active_plot_workflow(snapshot: Mapping[str, Any]) -> str:
+    version = snapshot.get("_creative_workflow_version")
+    return plot_workflow_name(snapshot) if type(version) is int and version == 1 else ""
+
+
 def _request_text(text: str) -> str:
-    text = re.sub(r"\s+", "", without_blueprint_material(text).lower())
+    text = re.sub(r"\s+", "", unquoted_author_text(text).lower())
     return re.sub(r'《[^《》]*》|“[^“”]*”|‘[^‘’]*’|「[^「」]*」|"[^"]*"|\x60[^\x60]*\x60', "", text)
 
 
@@ -162,6 +188,10 @@ def _acknowledges_draft(prompt: str) -> bool:
 
 
 def _author_source(host, project_id, chapter_id, ref):
+    return _resolve_author_source(host.store_provider(project_id), host.notes_root_provider(project_id), chapter_id, ref)
+
+
+def _resolve_author_source(store, notes_root, chapter_id, ref):
     """Resolve the author's exact choice. The browser holds only a versioned reference."""
     from .story_workflow_sources import WorkflowSourceError, freeze_workflow_source
 
@@ -170,7 +200,7 @@ def _author_source(host, project_id, chapter_id, ref):
     if not chapter_id or ref.get("chapter_id") != chapter_id:
         raise AgentConflict("选定的编排来源与目标章节不符。")
     try:
-        snapshot = freeze_workflow_source(host.store_provider(project_id), host.notes_root_provider(project_id), ref)
+        snapshot = freeze_workflow_source(store, notes_root, ref)
     except (WorkflowSourceError, KeyError, ValueError) as exc:
         raise AgentConflict("选定的编排来源不可用或已过期，请重新选择。") from exc
     binding = {
@@ -181,14 +211,62 @@ def _author_source(host, project_id, chapter_id, ref):
     return binding, snapshot
 
 
-def _origin_binding(host, project_id, graph):
+def _origin_ref(agent_store, graph):
     if not graph.get("origin_turn_id"):
         return None
-    origin = host._store(project_id).get_turn(graph["origin_turn_id"])
+    origin = agent_store and agent_store.get_turn(graph["origin_turn_id"])
     if not origin or origin["session_id"] != graph["session_id"]:
         raise AgentConflict("剧情图的原编排任务已不可用。")
-    ref = (origin.get("context") or {}).get("author_workflow_source")
+    return (origin.get("context") or {}).get("author_workflow_source")
+
+
+def _origin_binding(host, project_id, graph):
+    ref = _origin_ref(host._store(project_id), graph)
     return _author_source(host, project_id, graph["chapter_id"], ref)[0] if ref else None
+
+
+_EDIT_GRAPH = re.compile(r"重(?:新)?(?:推演|推算|推敲|推)|改(?:动|一下)?(?:剧情图|走向图|节点)")
+_NEGATED_GRAPH = re.compile(r"(?:不|别|勿|禁止|取消)(?:要|必|用|准)?(?:再|继续)?(?:" + _EDIT_GRAPH.pattern + ")")
+
+
+def _implicit_edit(prompt: str) -> bool:
+    text = _request_text(prompt)
+    return bool(_EDIT_GRAPH.search(text) and not _NEGATED_GRAPH.search(text))
+
+
+def workflow_offer(prompt: str, context: Mapping[str, Any]) -> str:
+    """Guard the gap between considering a task and actually requesting one."""
+    if (context.get("workflow") or context.get("plot_ref") or context.get("author_workflow_source")
+            or context.get("_plot_range") or context.get("recovery_continuation")):
+        return ""
+    text = _request_text(prompt)
+    if not re.search(r"如果|假设|假如|倘若|能否|是否|能不能|要不要|该不该|可不可以|会不会|考虑|先聊|讨论|怎么|如何|你觉得|[?？]", text):
+        return ""
+    if re.search(rf"连写|连续写|{NUMBER}章?(?:写)?(?:到|至|[-~–—])第?{NUMBER}章", text):
+        return "choose_range"
+    if re.search(r"重(?:新)?(?:推演|推算|推敲|推)|剧情图|走向图|改节点", text):
+        return "choose_plot"
+    if re.search(rf"(?:写|起草|生成|创作|完成)(?:{CHAPTER}|正文)|整章重写", text):
+        return "choose_chapter"
+    return ""
+
+
+def intent_binding(prompt: str, context: Mapping[str, Any], *, store, notes_root, session_id) -> dict[str, Any]:
+    """Read-only preview/admission contract, before any graph or queue effect."""
+    mode = planning_mode(prompt, context)
+    offer = workflow_offer(prompt, context)
+    graph = context.get("plot_ref")
+    chapter = context.get("chapter_id")
+    if not graph and not offer and chapter and not context.get("workflow") and _implicit_edit(prompt):
+        from .story_plot import PlotService
+        pending = [row for row in PlotService(store, Path(notes_root)).list_session(session_id)
+                   if row["status"] == "review" and row["chapter_id"] == chapter]
+        if len(pending) == 1:
+            graph = {"graph_id": pending[0]["id"], "revision": pending[0]["revision"]}
+    task = "edit" if graph else ("plan" if mode else context.get("workflow") or "chat")
+    return {"version": 1, "task": task, "mode": mode,
+            "chapter_ids": list(context.get("_plot_range") or ()),
+            "handoff": offer, "graph": graph}
 
 
 def bind_plot_request(host, project_id, session_id, chapter_id, prompt, context, internal):
@@ -250,15 +328,14 @@ def bind_plot_request(host, project_id, session_id, chapter_id, prompt, context,
         return
     if not chapter_id and (context.get("target_selection") or {}).get("kind") == "document":
         return
+    if offer := workflow_offer(prompt, context):
+        context["_workflow_offer"] = offer
+        return
     acknowledgement = re.fullmatch(
         r"(?:好[的]?[，,]?)?(?:继续|可以|确认(?:本版|这版|走向)?|开始(?:起草|写正文)吧?)[。！!]*",
         re.sub(r"\s+", "", prompt),
     )
-    if acknowledgement or (
-        not workflow and re.search(
-            r"重(?:新)?(?:推演|推算|推敲|推)|改(?:动|一下)?(?:剧情图|走向图|节点)", _request_text(prompt)
-        )
-    ):
+    if acknowledgement or (not workflow and _implicit_edit(prompt)):
         pending = [
             item
             for item in plot_store(host, project_id).list_session(session_id)
@@ -286,6 +363,8 @@ def bind_plot_request(host, project_id, session_id, chapter_id, prompt, context,
 def planning_mode(prompt, context):
     """Use the same chapter-writing intent for context preview and turn admission."""
     workflow = context.get("workflow")
+    if workflow_offer(prompt, context):
+        return ""
     if workflow and workflow != "continue_chapter":
         return ""
     mode = plot_intent(prompt)
@@ -462,6 +541,101 @@ def validate_plot_artifact(host, project_id, session_id, manifest):
     return graph
 
 
+def _confirmed_workflow_graph(ctx, frozen):
+    from .agent_tool_outcomes import ToolRejected
+    from .agent_tool_plot import _service
+
+    snap = ctx.context_snapshot
+    graph = _service(ctx).check_confirmation(snap["_plot_graph_id"], snap["_plot_confirmation_id"], ctx.session_id)
+    if (graph["status"] not in ("confirmed_pending", "drafting")
+            or (graph.get("turn_id") and graph["turn_id"] != ctx.turn_id)
+            or graph["selected_route_id"] != snap.get("_plot_route_id")
+            or graph["mode"] != snap.get("_plot_mode")
+            or (snap["_plot_phase"] == "rewrite") != (graph["mode"] == "rewrite")
+            or any(frozen.get(k) != v for k, v in selected_content(graph).items())):
+        raise ToolRejected("确认的走向与本轮起草任务不符，请重新核对。")
+    if source := snap.get("_plot_workflow_source"):
+        ref = _origin_ref(ctx.agent_store, graph)
+        if _resolve_author_source(ctx.store, ctx.notes_root, graph["chapter_id"], ref)[0] != source:
+            raise ToolRejected("起草来源已变化，请重新核对。")
+    return graph
+
+
+def prepare_plot_workflow(ctx, action: str, workflow: str) -> dict[str, Any]:
+    """Read only the current phase's binding. Story text stays in the checked plot contract."""
+    from .agent_tool_outcomes import ToolRejected
+    from .agent_tool_plot import _graph, _phase, _translate_errors
+
+    snap = ctx.context_snapshot
+    _phase(ctx, "plan", "edit", *DRAFT_PHASES)
+    if (action != "prepare" or not workflow or workflow != active_plot_workflow(snap)
+            or any(names is not None and "creative_workflow" not in names for names in (
+                ctx.allowed_tool_names, ctx.deployable_tool_names, ctx.available_tool_names,
+            ))):
+        raise ToolRejected("当前任务只能准备本轮已绑定的创作步骤。")
+    phase = snap["_plot_phase"]
+    chapter = snap.get("chapter_id") or snap.get("_plot_handoff_chapter_id")
+    if chapter and (snap.get("_plot_handoff_chapter_id") != chapter or not snap.get("_plot_handoff_hash")):
+        raise ToolRejected("本轮章节承接未绑定，请重新核对。")
+    evidence = {"chapter_id": chapter}
+    with _translate_errors():
+        require_generation()
+        verify_request_scope(ctx)
+        frozen = json.loads(snap.get("_plot_instruction") or "{}")
+        graph = None
+        if phase == "plan":
+            if ref := snap.get("author_workflow_source"):
+                binding, _ = _resolve_author_source(ctx.store, ctx.notes_root, chapter, ref)
+                source = frozen.get("workflow_source") or {}
+                if any(source.get(k) != v for k, v in binding.items()):
+                    raise ToolRejected("编排来源已变化，请重新选择。")
+                evidence["source_kind"] = binding["kind"]
+            step = "plan_plot" if chapter else "choose_chapter"
+            version = snap.get("_workflow_context_version")
+            if not chapter:
+                instruction = "先请作者确认唯一目标章，再按编排合同核对正文和蓝图。"
+            elif type(version) is int and version == 1:
+                body_read = "read_chapter({})" if snap.get("chapter_id") else "按 evidence.chapter_id 调 read_chapter"
+                blueprint_args = json.dumps({"scope_key": f"chapter:{chapter}"}, separators=(",", ":"))
+                instruction = (
+                    f"同批用 {body_read} 和 read_blueprint({blueprint_args})。读取失败先修正，不能跳过核对。"
+                    "使用已采用版不传 blueprint_draft_id，使用提案按本轮 selected_id 或新提案回执。"
+                    "未建档的人物和线索只写进剧情文字，不填 actors 或 thread。"
+                    "已明确的 1–4 场可一批暂存。核对回执 scene_count 和版本，正常时直接校验结构，无需重读整图。交审即停。"
+                )
+            else:
+                instruction = (
+                    "核对本章正文和蓝图，使用已采用版不传 blueprint_draft_id，不沿用历史提案编号。"
+                    "未建档的人物和线索只写进剧情文字，不填 actors 或 thread。"
+                    "按编排合同逐批暂存剧情图，交审即停。"
+                )
+        else:
+            if not chapter or not snap.get("_plot_graph_id"):
+                raise ToolRejected("缺少本轮绑定的章节或剧情图。")
+            if phase == "edit":
+                graph = _graph(ctx, snap["_plot_graph_id"])
+                selection = snap.get("_plot_node_ids") or []
+                if (selection != frozen.get("selected_node_ids")
+                        or not set(selection).issubset(selected_content(graph)["route"]["node_ids"])):
+                    raise ToolRejected("选中的剧情节点已变化，请重新引用。")
+                evidence["selected_node_count"] = len(selection)
+                step, instruction = "review_plot", "读取已保存图与改动，尊重选区和锁定。仅在要求重推时提出差异。"
+            else:
+                graph = _confirmed_workflow_graph(ctx, frozen)
+                evidence.update(mode=graph["mode"], route_node_count=len(frozen["nodes"]))
+                step, instruction = "draft_chapter", "只按已确认的走向和本轮写作模式交付可审阅的正文候选。"
+            if (graph["chapter_id"] != chapter or graph["revision"] != snap.get("_plot_revision")
+                    or graph["status"] == "stale"):
+                raise ToolRejected("剧情图或章节已变化，请重新核对。")
+            evidence["revision"] = graph["revision"]
+        check_handoff(ctx, graph=graph)
+    return {
+        "workflow": workflow, "action": action, "phase": phase, "step": step, "status": "suggested",
+        "checkpoint": {"handoff": "agent" if chapter else "author", "reason": step, "writes": 0},
+        "instruction": instruction, "scope": "只读核对，不确认走向、不写入正文。", "evidence": evidence,
+    }
+
+
 def check_plot_tool(context, definition, args):
     """Restrict the actual executable batch, including dynamically discovered tools."""
     from .agent_tool_outcomes import ToolRejected
@@ -480,6 +654,8 @@ def plot_tool_rejection(snapshot, definition, args=None):
     """Share the editing rules between declaration, discovery and actual execution."""
     phase = snapshot["_plot_phase"]
     name = definition.name
+    if name == "creative_workflow" and not active_plot_workflow(snapshot):
+        return "本轮不支持读取创作流程。"
     if name.startswith(("delegate_", "continue_child", "send_subagent")):
         return "章节编排须在当前任务完成，不能转交其他任务。"
     if definition.access == "read" and not definition.bound_external:

@@ -321,10 +321,14 @@ def test_reuse_only_published_review_from_the_same_role_prompt_parent_and_scope(
     assert len(script.calls) == 1
 
 
-def test_reviewer_deadline_during_analysis_is_durable_and_charges_only_dispatched_calls(setup, monkeypatch):
+@pytest.mark.parametrize("utc_lags_timer", [False, True])
+def test_reviewer_deadline_during_analysis_is_durable_and_charges_only_dispatched_calls(setup, monkeypatch, utc_lags_timer):
     args, store, script = setup
     host, pid, sid, tid = args
     host.child_deadline_seconds = 0.45
+    if utc_lags_timer:
+        # The loop may fire within a clock tick before the wall-clock deadline.
+        monkeypatch.setattr("backend.agent_child_runner._deadline_passed", lambda row: False)
     script.waits_for_stop = True
     frames = []
     monkeypatch.setattr(host, "_publish", lambda _pid, _sid, event: frames.append(event))

@@ -54,7 +54,7 @@ def _register_one(client, notes, project_id: str, name: str):
     document = next(
         row for row in listed.json()["documents"] if row["path"] == name
     )
-    fingerprint = hashlib.sha256(target.read_bytes()).hexdigest()
+    fingerprint = hashlib.sha256(target.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
     return document["document_id"], fingerprint
 
 
@@ -96,6 +96,6 @@ def test_document_read_dispatches_on_note_load_without_changing_the_stored_finge
     assert read.status_code == 200, read.text
     document = read.json()["document"]
     assert document["content"] == "# 解密后\n# 原文\n"
-    # 指纹仍然是盘上那串字节的：插件只改"作者看到的内容"，不改版本戳。
+    # 指纹指向按文稿规则统一换行后的原文，插件只改变展示内容。
     assert document["content_fingerprint"] == fingerprint
     assert manager.calls == [("on_note_load", "章节.md", "# 原文\n")]

@@ -4,6 +4,15 @@ import { hasCreativeTeamIntent, inviteBranchTeam } from './creativeTeam';
 
 afterEach(() => useAgentStore.setState({ composerRequest: null }));
 
+it('ignores quoted invitations, titles and fenced examples without hiding explicit team choices', () => {
+  const sample = '请翻译“请@晚风 拟定蓝图”与《两位助手的意见》。\n```\n@小雪 参与\n```';
+  expect(hasCreativeTeamIntent(sample, { mode: 'auto' })).toBe(false);
+  expect(hasCreativeTeamIntent(sample + '\n请@阿成 分析', { mode: 'auto' })).toBe(true);
+  expect(hasCreativeTeamIntent(sample, { mode: 'auto', count: 2 })).toBe(true);
+  expect(hasCreativeTeamIntent(sample, { mode: 'selected' })).toBe(true);
+  expect(hasCreativeTeamIntent(sample, { mode: 'solo' })).toBe(true);
+});
+
 it('distinguishes selected material labels from invitations without losing other instructions', () => {
   const refs = [{ label: '第一章' }, { label: '第一章 顾问的来信' }, { label: '晚风[1].*' }];
   const auto = (text: string) => hasCreativeTeamIntent(text, { mode: 'auto' }, refs);

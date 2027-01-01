@@ -11,6 +11,7 @@
  */
 
 const fs = require('node:fs');
+const { randomUUID } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -52,6 +53,17 @@ function isWritableDirectory(directory) {
   }
   try {
     fs.accessSync(directory, fs.constants.W_OK);
+    if (process.platform === 'win32') {
+      // W_OK alone cannot detect an ACL that denies file creation. Do not
+      // truncate or reuse any existing file, even if a name collides.
+      const probe = path.join(directory, '.yanxu-write-' + randomUUID() + '.tmp');
+      const handle = fs.openSync(probe, 'wx', 0o600);
+      try {
+        fs.closeSync(handle);
+      } finally {
+        fs.unlinkSync(probe);
+      }
+    }
     return true;
   } catch {
     return false;
@@ -139,6 +151,13 @@ function inspectWorkspace(candidate, options = {}) {
       kind: 'invalid',
       reason: 'vault-not-directory',
       detail: `「${marker}」与工作区所需的文件夹重名。请换一个位置，保留原文件。`,
+    };
+  }
+  if (markerStat && !isWritableDirectory(marker)) {
+    return {
+      kind: 'invalid',
+      reason: 'not-writable',
+      detail: `无法在「${marker}」中保存写作记录，请检查写入权限或更换工作区。`,
     };
   }
 

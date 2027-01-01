@@ -645,6 +645,26 @@ describe('tree refresh', () => {
     expect((input as HTMLInputElement).value).toBe('未命名文稿');
   });
 
+  it('空目录不显示导出和全书替换，保留新建与导入入口', async () => {
+    service.fetchDocumentTree.mockResolvedValue(treeResult([]));
+    await rendered();
+    await screen.findByText('还没有文件');
+    expect(screen.queryByRole('button', { name: '导出全部' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '全书替换' })).toBeNull();
+    expect(screen.getByRole('button', { name: '新建文稿或目录' })).toBeTruthy();
+  });
+
+  it('筛选和折叠目录不改变全书导出范围', async () => {
+    service.fetchDocumentTree.mockResolvedValue(treeResult(['章节/第一章.md']));
+    await rendered();
+    await screen.findByRole('treeitem', { name: /章节/ });
+    const archive = screen.getByRole('button', { name: '导出全部' });
+    expect(archive.hasAttribute('disabled')).toBe(false);
+    fireEvent.change(screen.getByPlaceholderText('查找'), { target: { value: '无匹配' } });
+    await screen.findByText('没有匹配的文件');
+    expect(screen.getByRole('button', { name: '导出全部' }).hasAttribute('disabled')).toBe(false);
+  });
+
   it('labels the cross-project replace action clearly as 全书替换', async () => {
     service.fetchDocumentTree.mockResolvedValue(treeResult(['章节/第一章.md']));
     render(<DocumentTree projectId="alpha" onOpenDocument={vi.fn()} />);

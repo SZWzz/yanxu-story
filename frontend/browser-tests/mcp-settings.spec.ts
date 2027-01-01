@@ -64,13 +64,27 @@ test('the author can configure, discover and bind an external MCP server with no
     await section.getByLabel('服务 ID').fill('demo');
     await section.getByLabel('显示名').fill('演示服务');
     await section.getByLabel('可执行程序').fill(backendPython(repoRoot));
-    await section.getByLabel('参数（每行一个）').fill(`${demoServer}\n--stdio`);
-    await section.getByLabel('普通环境变量（KEY=value）').fill(`DEMO_STATE=${stateDir}`);
+    await page.setViewportSize({ width: 320, height: 640 });
+    const args = section.getByLabel('参数（每行一个）');
+    await args.fill(demoServer);
+    await args.press('End');
+    await args.press('Enter');
+    await args.pressSequentially('--stdio');
+    const env = section.getByLabel('普通环境变量（KEY=value）');
+    await env.pressSequentially('DEMO_STATE=');
+    await page.keyboard.insertText(stateDir);
+    await expect(args).toHaveValue(`${demoServer}\n--stdio`);
+    await expect(env).toHaveValue(`DEMO_STATE=${stateDir}`);
+    await expect(page.getByText('有未保存的修改')).toBeVisible();
+    await page.getByRole('tab', { name: '网页搜索', exact: true }).click();
+    await page.getByRole('tab', { name: '外部工具（MCP）', exact: true }).click();
+    await expect(env).toHaveValue(`DEMO_STATE=${stateDir}`);
     await section.getByRole('button', { name: '保存设置' }).click();
 
     // Saving configuration must not discover or connect anything.
     await expect(section.getByTestId('mcp-settings-notice')).toContainText('已保存');
     await expect(section.getByLabel('工具目录')).not.toBeVisible();
+    await expect(page.getByText('有未保存的修改')).toHaveCount(0);
     expect(existsSync(join(stateDir, 'server.pid'))).toBe(false);
 
     await section.getByRole('button', { name: '获取工具列表' }).click();
@@ -96,6 +110,34 @@ test('the author can configure, discover and bind an external MCP server with no
       expect.objectContaining({ remote_name: 'echo', effects: ['read'], execution_mode: 'parallel' }),
     ]);
 
+    // The backend normalizes $key on read. Saving an unrelated change must keep that exact rule.
+    const path = `/api/projects/${projectId}/mcp-bindings`;
+    const verification = {
+      remote_name: 'read_counter', arguments: { key: '$key' }, applied_when: { field: 'count', at_least: 2 },
+    };
+    const saved = await backend.api.put(path, { data: {
+      server_id: 'demo', expected_revision: grants.servers[0].revision, policy_revision: 'v2', enabled: true,
+      bindings: [...grants.servers[0].bindings, {
+        remote_name: 'bump', effects: ['write'], policy_revision: 'v2', execution_mode: 'sequential', verification,
+      }],
+    } });
+    expect(saved.ok()).toBe(true);
+    await page.setViewportSize({ width: 1366, height: 820 });
+    await page.reload();
+    const refreshed = await openSettings(page);
+    await refreshed.getByRole('button', { name: '获取工具列表' }).click();
+    await expect(refreshed.getByLabel('原操作中要核对的参数名')).toHaveValue('key');
+    await expect(refreshed.getByLabel('至少达到（数值）')).toHaveValue('2');
+    await refreshed.getByRole('switch', { name: 'echo' }).press('Space');
+    await refreshed.getByRole('button', { name: '保存项目授权' }).click();
+    await expect(refreshed.getByTestId('mcp-settings-notice')).toContainText('已保存本项目中 1 个工具');
+    const final = await (await backend.api.get(path)).json();
+    expect(final.servers[0].policy_revision).toBe('v2');
+    expect(final.servers[0].bindings).toEqual([expect.objectContaining({
+      remote_name: 'bump',
+      verification: { ...verification, arguments: { key: { from_argument: 'key' } } },
+    })]);
+
     // Discovery listed the directory only: no remote tool ran.
     expect(existsSync(join(stateDir, 'bump'))).toBe(false);
     const stored = readFileSync(configFile, 'utf-8');
@@ -104,6 +146,63 @@ test('the author can configure, discover and bind an external MCP server with no
 
     const status = await (await backend.api.get('/api/mcp/servers/demo/status')).json();
     expect(['live', 'idle']).toContain(status.state);
+  } finally {
+    await backend.stop();
+  }
+});
+
+test('外部工具草稿可先保留，保存回执丢失只读核对，切换项目清掉输入中的凭据', async ({ page }) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'storyide-mcp-draft-'));
+  const backend = await startIsolatedBackend(await freePort(), {
+    STORYIDE_MCP_CONFIG_FILE: join(workspace, 'agent', 'servers.json'),
+    STORYIDE_MCP_SECRETS_FILE: join(workspace, 'agent', 'secrets.json'),
+  });
+  try {
+    await page.setViewportSize({ width: 1366, height: 820 });
+    await page.goto(backend.origin);
+    const section = await openSettings(page);
+    await expect(section.getByTestId('mcp-empty')).toBeVisible();
+    const created = await backend.api.post('/api/story/projects', { data: { project_id: 'other', name: '另一部作品' } });
+    expect(created.ok()).toBe(true);
+    let writes = 0;
+    await page.route('**/api/mcp/servers', async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      writes += 1;
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.fulfill({ status: 503, json: { detail: '未收到响应' } });
+    });
+    await section.getByRole('button', { name: '添加服务' }).click();
+    await section.getByLabel('服务 ID').fill('draft-test');
+    await section.getByLabel('显示名').fill('样稿校读');
+    await section.getByLabel('可执行程序').fill(backendPython(repoRoot));
+    await section.getByRole('button', { name: '保存设置' }).click();
+    await expect(section.getByRole('alert')).toContainText('保存结果未确认');
+    await expect(section.getByRole('alert')).toBeInViewport({ ratio: 0.9 });
+    await expect(section.getByRole('button', { name: '重新读取设置' })).toBeInViewport();
+    await expect(section.getByRole('button', { name: '保存设置' })).toBeDisabled();
+    await section.getByRole('button', { name: '重新读取设置' }).click();
+    await expect(section.getByText('样稿校读', { exact: true })).toBeVisible();
+    expect(writes).toBe(1);
+
+    await section.getByRole('button', { name: '编辑' }).click();
+    await section.getByLabel('凭据（KEY=value）').fill('TEST=unsaved-draft');
+    const requestSwitch = async () => {
+      await page.getByTestId('app-nav-rail').getByRole('button', { name: '切换项目', exact: true }).click();
+      const dialog = page.getByTestId('project-switcher');
+      await dialog.getByRole('option').filter({ hasText: '另一部作品' }).click();
+      await dialog.getByRole('button', { name: '切换项目' }).click();
+      await expect(page.getByTestId('settings-switch-prompt')).toBeVisible();
+    };
+    await requestSwitch();
+    await page.getByRole('button', { name: '留在设置' }).click();
+    await expect(section.getByLabel('凭据（KEY=value）')).toHaveValue('TEST=unsaved-draft');
+    await requestSwitch();
+    await page.getByRole('button', { name: '放弃改动并切换' }).click();
+    await expect(page.getByTestId('workspace-status')).toContainText('项目 other');
+    await expect(page.getByTestId('workspace-status-bar')).toContainText('另一部作品');
+    await expect(page.getByLabel('凭据（KEY=value）')).toHaveCount(0);
+    expect(writes).toBe(1);
   } finally {
     await backend.stop();
   }

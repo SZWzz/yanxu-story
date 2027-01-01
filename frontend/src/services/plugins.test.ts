@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { fetchPlugins, fetchPluginSettings, savePluginSettings, togglePlugin } from './plugins';
+import { fetchPlugins, fetchPluginSettings, inspectPlugin, installPlugin, savePluginSettings, togglePlugin, uninstallPlugin } from './plugins';
 
 function respond(status = 200, body: unknown = {}) {
   vi.stubGlobal(
@@ -76,6 +76,27 @@ describe('plugin client', () => {
 });
 
 describe('plugin settings', () => {
+  it('requires the correct switch and complete uninstall result', async () => {
+    for (const body of [{ plugin: 'other', enabled: true }, { plugin: 'demo', enabled: false }]) {
+      respond(200, { success: true, ...body });
+      expect((await togglePlugin('demo', true)).kind).toBe('failed');
+    }
+    for (const body of [{ success: true, plugin: 'other', plugins: [] }, { plugin: 'demo', plugins: [] },
+      { plugin: 'demo', success: true, plugins: [{ id: 'demo', name: 'demo', version: '1', enabled: false }] }]) {
+      respond(200, body);
+      expect((await uninstallPlugin('demo')).kind).toBe('failed');
+    }
+  });
+
+  it('never treats a list or an incomplete write reply as a confirmed settings document', async () => {
+    respond(200, { values: [] });
+    expect((await fetchPluginSettings('demo')).kind).toBe('failed');
+    for (const [status, values] of [[503, {}], [200, []], [200, { title: 'old' }], [200, {}]] as const) {
+      respond(status, { values });
+      expect((await savePluginSettings('demo', { title: 'new' })).kind).toBe('unknown');
+    }
+  });
+
   it('reads values and the schema', async () => {
     respond(200, {
       values: { greeting: 'hi' },
@@ -137,4 +158,40 @@ describe('plugin slot contributions', () => {
       { id: 'options', slot: 'settings.section', title: '额度选项', layout: { kind: 'settings' } },
     ]);
   });
+});
+
+
+it('requires an unambiguous installation receipt matching the signed file', async () => {
+  const file = new File(['zip'], 'demo.yxplugin');
+  const row = { id: 'demo', name: 'Demo', enabled: true, version: '1.0', fingerprint: 'sha256:a' };
+  for (const body of [
+    { plugins: [row] },
+    { installed: { ...row, fingerprint: 'sha256:b' }, plugins: [row] },
+    { installed: row, plugins: [{ ...row, version: '1.1' }] },
+  ]) {
+    respond(200, body);
+    expect((await installPlugin(file, 'sha256:a', true, 'f'.repeat(64))).kind).toBe('unknown');
+  }
+  respond(503, {});
+  expect((await installPlugin(file, 'sha256:a', true, 'f'.repeat(64))).kind).toBe('unknown');
+  respond(200, { installed: row, plugins: [row] });
+  expect((await installPlugin(file, 'sha256:a', true, 'f'.repeat(64))).kind).toBe('ok');
+  const body = vi.mocked(fetch).mock.calls.at(-1)?.[1]?.body as FormData;
+  expect(body.get('archive_sha256')).toBe('f'.repeat(64));
+});
+
+it('requires the package digest, runtime and permissions before asking the author to trust a file', async () => {
+  const file = new File(['zip'], 'demo.yxplugin');
+  const manifest = { id: 'demo', version: '1.2.0', name: 'Demo', permissions: ['notes:read'], runtime: 'python' };
+  const report = { manifest, fingerprint: 'sha256:demo', archive_sha256: 'a'.repeat(64), trusted: false };
+  for (const body of [
+    { ...report, archive_sha256: null },
+    { ...report, manifest: { ...manifest, runtime: 'unsupported' } },
+    { ...report, manifest: { ...manifest, permissions: null } },
+  ]) {
+    respond(200, body);
+    expect((await inspectPlugin(file)).kind).toBe('failed');
+  }
+  respond(200, report);
+  expect((await inspectPlugin(file)).kind).toBe('ok');
 });

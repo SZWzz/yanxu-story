@@ -1,12 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { join, basename } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { startIsolatedBackend, type IsolatedBackend } from './isolatedBackend';
+import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
 import { backendPython } from './pythonCommand';
 import { selectAndSwitchProject } from './project-switcher';
 
-// Service fixtures only: no model configuration or author data. The host-model
-// snapshot contract is independently exercised in test_agent_creation_guidance.py.
+// Local scripted provider only. The answer text contains no action or markup.
 let backend: IsolatedBackend;
 const project = 'creation-guide';
 let session = '';
@@ -95,10 +94,56 @@ test('起步预填→真实草案审阅与采用→资料→首章交接；没�
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: info.outputPath('creation-guide-' + theme + '-' + width + '.png'), animations: 'disabled' });
   }
-  // Simulate the already-tested host start receipt, without a paid generation.
-  expect((await backend.api.post('/api/story/projects/' + project + '/creation-guide/actions', {
-    data: { session_id: session, action: 'start', expected_version: 0, operation_id: 'browser-start' },
-  })).ok()).toBe(true);
+  const stubPort = 4268;
+  const base = `http://127.0.0.1:${stubPort}/v1`;
+  const stub = startStubProvider(join(process.cwd(), '..'), stubPort, '先聊聊雾城里的旧信。', 0);
+  try {
+    await expect.poll(async () => {
+      try { return (await backend.api.get(base + '/models')).ok(); } catch { return false; }
+    }, { timeout: 20_000 }).toBe(true);
+    const configured = await backend.api.put('/api/story/model-settings?project_id=' + project, {
+      data: { provider: 'openai', base_url: base, model: 'stub-writer', api_key: 'local-guide-test', timeout_seconds: 30 },
+    });
+    expect(configured.ok()).toBe(true);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.reload();
+    await input.fill('请结合本书书名《雾城来信》，开始创作吧');
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    await expect(page.getByTestId('answer-body').getByText('先聊聊雾城里的旧信。')).toBeVisible({ timeout: 30_000 });
+    const offer = page.getByRole('button', { name: '开始梳理全书蓝图' });
+    await expect(offer).toBeVisible();
+    await expect(guide).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('creation-guide-reply.png'), animations: 'disabled' });
+    const guideUrl = '/api/story/projects/' + project + '/creation-guide?session_id=' + session;
+    const state = await (await backend.api.get(guideUrl)).json();
+    expect(state.control.version).toBe(0);
+    expect(state.suggestion.turn_id).toBeTruthy();
+    await input.fill('这个文风还可以');
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    await expect(page.getByTestId('answer-body').getByText('先聊聊雾城里的旧信。')).toHaveCount(2, { timeout: 30_000 });
+    await expect(offer).toBeVisible();
+    await expect(page.getByRole('button', { name: '暂不引导' })).toBeVisible();
+    await expect(guide).toHaveCount(0);
+    const latest = await (await backend.api.get(guideUrl)).json();
+    expect(latest.control.version).toBe(0);
+    expect(latest.suggestion.turn_id).toBeTruthy();
+    expect(latest.suggestion.turn_id).not.toBe(state.suggestion.turn_id);
+    await page.reload();
+    const acceptance = page.waitForRequest(request => request.method() === 'POST'
+      && request.url().includes('/projects/' + project + '/creation-guide/actions'));
+    await offer.click();
+    expect((await acceptance).postDataJSON()).toMatchObject({
+      session_id: session, action: 'start', expected_version: 0, suggestion_turn_id: latest.suggestion.turn_id,
+      instance: latest.instance, expected_fingerprint: latest.fingerprint,
+    });
+    await expect(guide).toBeVisible();
+    await expect(input).toHaveValue(/只讨论/);
+    expect(modelPosts).toBe(2);
+    await page.screenshot({ path: info.outputPath('creation-guide-accepted.png'), animations: 'disabled' });
+    await input.fill('');
+  } finally {
+    stub.kill();
+  }
   stageBook();
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.reload();
@@ -154,18 +199,21 @@ test('起步预填→真实草案审阅与采用→资料→首章交接；没�
   await inbox.getByRole('button', {name:'采用这版', exact:true}).click();
   await expect(page.getByRole('region', { name: '蓝图编辑' })).toContainText('已采用');
   await selectSession(page);
-  await expect(guide).toContainText('开篇准备就绪');
+  await expect(guide).toContainText('编排本章剧情图');
+  await expect(guide).toContainText('第一章 旧信');
+  await expect(guide.getByRole('button', { name: '起草正文草稿' })).toHaveCount(0);
   const chapterUrl = '/api/story/chapters/' + chapterId + '?project_id=' + project;
   const beforeDraft = await (await backend.api.get(chapterUrl)).json();
   await input.fill('这句创作要求要保留');
   await openGuide(page);
-  await guide.getByRole('button', { name: '起草正文草稿' }).click();
+  await guide.getByRole('button', { name: '编排本章剧情图' }).click();
   await expect(input).toHaveValue('这句创作要求要保留');
   await page.getByRole('button', { name: '保留原内容', exact: true }).click();
   await openGuide(page);
-  await guide.getByRole('button', { name: '起草正文草稿' }).click();
+  await guide.getByRole('button', { name: '编排本章剧情图' }).click();
   await page.getByRole('button', { name: '替换输入内容', exact: true }).click();
   await expect(input).toHaveValue(/按目标章节蓝图起草正文/);
+  await expect(input).toHaveValue(/等我确认剧情图后再动笔/);
   await expect(page.getByTestId('workflow-hint')).toContainText('蓝图');
   expect(await (await backend.api.get(chapterUrl)).json()).toEqual(beforeDraft);
   // Return to ordinary chat via the existing slash control, then pause.
@@ -178,8 +226,40 @@ test('起步预填→真实草案审阅与采用→资料→首章交接；没�
   await expect(guide).toHaveCount(0);
   const paused = await (await backend.api.get('/api/story/projects/' + project + '/creation-guide?session_id=' + session)).json();
   expect(paused.control.status).toBe('paused');
-  expect(modelPosts).toBe(0);
+  expect(modelPosts).toBe(2);
   expect(await (await backend.api.get('/api/story/entities?project_id=' + project)).json()).toEqual(materialsBefore);
+});
+
+test('已有正文只预填本章审校，保留作者控制权和当前正文', async ({ page }) => {
+  const pid = 'creation-review';
+  const title = '第三章 暴雨';
+  const content = '雨一直下到天明。';
+  const post = async (path: string, data: object) => {
+    const response = await backend.api.post(path, { data });
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  await post('/api/story/projects', { project_id: pid, name: '已有正文审校' });
+  const chapter = await post('/api/story/chapters?project_id=' + pid, {
+    title, content, note_path: 'chapters/rain.md', status: 'drafting',
+  });
+  const task = await post('/api/agent/sessions?project_id=' + pid, { title: '起步验证', chapter_id: chapter.id });
+  await post('/api/story/projects/' + pid + '/creation-guide/actions', {
+    session_id: task.id, action: 'start', expected_version: 0, operation_id: 'review-start',
+  });
+  let sent = 0;
+  page.on('request', req => { if (req.method() === 'POST' && /\/messages(?:\?|$)/.test(req.url())) sent++; });
+  await openProject(page, '已有正文审校');
+  await selectSession(page);
+  await openGuide(page);
+  await expect(page.getByTestId('creation-guide-toggle')).toContainText(title);
+  await page.getByRole('button', { name: '只读检查一致性' }).click();
+  await expect(page.getByRole('textbox', { name: '创作要求' })).toHaveValue(/只读检查.*一致性/);
+  await expect(page.getByRole('status', { name: '成果目标' })).toContainText(title);
+  await expect(page.getByTestId('authorization-mode-trigger')).toContainText('本次只读');
+  await expect(page.getByTestId('workflow-hint')).toContainText('问题');
+  expect(sent).toBe(0);
+  expect((await (await backend.api.get('/api/story/chapters/' + chapter.id + '?project_id=' + pid)).json()).content).toBe(content);
 });
 
 test('低高度和触屏保留输入与动作，键盘和IME不会自动发送', async ({ browser }, info) => {

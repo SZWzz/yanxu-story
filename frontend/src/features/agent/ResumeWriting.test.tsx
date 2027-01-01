@@ -9,6 +9,17 @@ vi.mock('../../services/story', () => ({ fetchChapters: vi.fn() }));
 const chapter = (id: string, at: string) => ({ id, project_id: 'a', note_path: `章节/${id}.md`, title: id, updated_at: at });
 beforeEach(() => { vi.clearAllMocks(); useDocumentsStore.getState().reset(); useAgentStore.setState({ projectId: null, sessions: [] }); });
 describe('ResumeWriting', () => {
+  it('跳过归档章和已确认无法打开的文件，继续可编辑的最近章节', async () => {
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [
+      { ...chapter('旧结局', '2026-03-03'), status: 'archived' },
+      { ...chapter('已移走', '2026-03-02'), content_available: false },
+      chapter('正文', '2026-03-01'),
+    ] } as Awaited<ReturnType<typeof fetchChapters>>);
+    const open = vi.fn();
+    render(<ResumeWriting projectId="a" onOpenDocument={open} onOpenBlueprint={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: '继续写作：正文' }));
+    expect(open).toHaveBeenCalledWith('章节/正文.md');
+  });
   it('恢复写作时把排队的任务与已开工、已完成区分开', async () => {
     vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [] });
     useAgentStore.setState({ projectId: 'a', sessions: [

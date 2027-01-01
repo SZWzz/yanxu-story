@@ -11,7 +11,27 @@ import {
   type MaterialCopyPreview,
 } from '../../../services/storyMaterials';
 
+import { sameMaterialSelection } from '../materialSelection';
+
 import '../material-management-heroui.css';
+
+const CHECK_COPY = '复制结果未知，请先核对复制结果。';
+const CHECK_FAILED = '暂时无法确认结果，请稍后再核对。';
+const fallback = new Map<string, string>();
+function readCopyOperation(key: string): string {
+  try { return sessionStorage.getItem('storyide.material-copy.v1:' + key) ?? fallback.get(key) ?? ''; }
+  catch { return fallback.get(key) ?? ''; }
+}
+function rememberCopyOperation(key: string, operation: string) {
+  fallback.delete(key);
+  const storageKey = 'storyide.material-copy.v1:' + key;
+  try {
+    if (operation) sessionStorage.setItem(storageKey, operation);
+    else sessionStorage.removeItem(storageKey);
+  } catch {
+    if (operation) fallback.set(key, operation);
+  }
+}
 
 /** 可复制的四类内容；引用属性默认**不**勾（它把副本指向别的资料，要先问过作者）。 */
 export const COPY_PATH_LABELS: ReadonlyArray<{ path: string; label: string; defaultOn?: boolean }> = [
@@ -45,22 +65,23 @@ export function MaterialCopyDialog({
   const [newName, setNewName] = useState(`${source.name}副本`);
   const [paths, setPaths] = useState<string[]>(defaultPaths);
   const [preview, setPreview] = useState<MaterialCopyPreview | null>(null);
-  const [operationId, setOperationId] = useState('');
+  const key = JSON.stringify([projectId, source.id]);
+  const [operationId, setOperationId] = useState(() => readCopyOperation(key));
+  const [unknown, setUnknown] = useState(Boolean(operationId));
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [unknown, setUnknown] = useState(false);
+  const [error, setError] = useState<string | null>(unknown ? CHECK_COPY : null);
+  const locked = busy || unknown;
 
-  /** 参数一变，旧预览就作废：指纹绑的是那一版名字与勾选，不能拿来提交。 */
   const invalidate = () => {
     setPreview(null);
     setOperationId('');
     setNotice(null);
-    setUnknown(false);
+    setError(null);
   };
 
   const toggle = (path: string) => {
-    setError(null);
+    if (locked) return;
     invalidate();
     setPaths((previous) =>
       previous.includes(path) ? previous.filter((item) => item !== path) : [...previous, path],
@@ -68,9 +89,8 @@ export function MaterialCopyDialog({
   };
 
   const openPreview = async () => {
-    setError(null);
-    setNotice(null);
-    setUnknown(false);
+    if (locked) return;
+    invalidate();
     const cleanName = newName.trim();
     if (!cleanName) {
       setError('新资料要有名字。');
@@ -83,104 +103,120 @@ export function MaterialCopyDialog({
     setBusy(true);
     try {
       const result = await previewMaterialCopy(projectId, source.id, {
-        newName: cleanName,
-        selectedPaths: paths,
-        sourceRevision: source.revision_id,
+        newName: cleanName, selectedPaths: paths, sourceRevision: source.revision_id,
       });
-      setBusy(false);
       if (result.kind === 'ok') {
-        setPreview(result.value);
+        const value = result.value;
+        const copy = value.copy_payload;
+        if (source.project_id !== projectId || value.source_revision !== source.revision_id
+          || copy.source_id !== source.id || copy.new_name !== cleanName || !value.preview_hash
+          || !sameMaterialSelection(value.selected_paths, paths)
+          || (copy.summary && !paths.includes('summary')) || (copy.profile && !paths.includes('profile'))
+          || (copy.fields.length && !paths.includes('fields'))
+          || (copy.reference_fields.length && !paths.includes('reference_fields'))) {
+          setError('预览和当前选择不一致，请重新预览。');
+          return;
+        }
+        setPreview(value);
         setOperationId(`${source.id}:${source.revision_id}:${Date.now().toString(36)}`);
         return;
       }
-      setPreview(null);
-      setError(result.kind === 'refused' ? result.message : '预览没有拿到，先不要复制。');
+      setError(result.kind === 'refused' ? result.message : '暂时无法加载复制预览。');
     } catch {
+      setError('暂时无法加载复制预览。');
+    } finally {
       setBusy(false);
-      setPreview(null);
-      setError('预览没有拿到，先不要复制。');
     }
   };
 
+  function requireCheck() {
+    setUnknown(true);
+    setError(CHECK_COPY);
+  }
+
+  function clearOperation() {
+    rememberCopyOperation(key, '');
+    setUnknown(false);
+    invalidate();
+  }
+
   const execute = async () => {
-    if (!preview || !operationId) return;
+    if (locked || !preview || !operationId || preview.source_revision !== source.revision_id) return;
     setBusy(true);
     setError(null);
     setNotice(null);
+    rememberCopyOperation(key, operationId);
+    const args = {
+      newName: preview.copy_payload.new_name, selectedPaths: preview.selected_paths,
+      sourceRevision: preview.source_revision, previewHash: preview.preview_hash, operationId,
+    };
+    let result: Awaited<ReturnType<typeof executeMaterialCopy>>;
     try {
-      const result = await executeMaterialCopy(projectId, source.id, {
-        newName: preview.copy_payload.new_name,
-        selectedPaths: preview.selected_paths,
-        sourceRevision: preview.source_revision,
-        previewHash: preview.preview_hash,
-        operationId,
-      });
-      setBusy(false);
-      if (result.kind === 'ok') {
-        const status = String(result.value.status ?? '');
-        if (status === 'running' || status === 'outcome_unknown') {
-          setUnknown(true);
-          setError('还不能确定是否复制成功。请先核对复制结果，不要重复复制。');
-          return;
-        }
-        setNotice(
-          result.value.replayed
-            ? `这份副本之前已经建好了${result.value.entity_id ? `（${result.value.entity_id}）` : ''}。`
-            : `已复制成新资料${result.value.entity_id ? `：${result.value.entity_id}` : ''}。`,
-        );
-        setPreview(null);
-        if (result.value.entity_id) onCopied?.(result.value.entity_id);
-        return;
-      }
-      if (result.kind === 'unknown-outcome') {
-        setUnknown(true);
-        setError('结果未知：请先核对复制结果，不要重复复制。');
-        return;
-      }
-      if (result.kind === 'refused') {
-        setPreview(null);
-        setError('这次复制被拒（参数可能变了），请重新预览。');
-        return;
-      }
-      setError('复制没有完成。');
+      result = await executeMaterialCopy(projectId, source.id, args);
     } catch {
+      requireCheck();
+      return;
+    } finally {
       setBusy(false);
-      setError('复制没有完成。');
     }
+    if (result.kind === 'ok') {
+      const copy = result.value;
+      if (copy.status !== 'completed' || !copy.entity_id || copy.entity_id === source.id
+        || copy.source_id !== source.id || copy.new_name !== args.newName
+        || !sameMaterialSelection(copy.selected_paths, args.selectedPaths)) {
+        requireCheck();
+        return;
+      }
+      clearOperation();
+      setNotice(copy.replayed ? '已找到之前创建的副本。' : '已复制成新资料。');
+      onCopied?.(copy.entity_id);
+      return;
+    }
+    if (result.kind === 'unknown-outcome' || (result.kind === 'failed' && result.detail === 'invalid-response')) {
+      requireCheck();
+      return;
+    }
+    clearOperation();
+    setError(result.kind === 'refused' ? '这次复制被拒，请重新预览。' : '复制请求未通过。');
   };
 
   const reconcile = async () => {
-    if (!operationId) return;
+    if (busy || !unknown || !operationId) return;
+    setBusy(true);
     setError(null);
-    setNotice(null);
+    let result: Awaited<ReturnType<typeof reconcileMaterialOperation>>;
     try {
-      const result = await reconcileMaterialOperation(projectId, operationId);
-      if (result.kind === 'not-found') {
-        setUnknown(false);
-        setError('没有查到这次复制，未新增资料。');
-        return;
-      }
-      if (result.kind !== 'ok') {
-        setError('暂时无法确认结果，请先不要重复复制。');
-        return;
-      }
-      const { verdict, entity_id: entityId } = result.value;
-      if (verdict === 'consistent') {
-        setUnknown(false);
-        setNotice(entityId ? `核对结果：已完成，新资料是 ${entityId}。` : '核对结果：已完成。');
-        return;
-      }
-      if (verdict === 'pending') {
-        setError('复制仍在进行，请稍后再核对，不要重复复制。');
-        return;
-      }
-      if (verdict === 'inconsistent') {
-        setError(`记录显示已复制，但目标资料${entityId ? `（${entityId}）` : ''}不在了。`);
-        return;
-      }
-      setError('没有查到这次复制，未新增资料。');
+      result = await reconcileMaterialOperation(projectId, operationId, source.id);
     } catch {
-      setError('暂时无法确认结果，请先不要重复复制。');
+      setError(CHECK_FAILED);
+      return;
+    } finally {
+      setBusy(false);
+    }
+    if (result.kind === 'not-found') {
+      clearOperation();
+      setError('还没有查到这次复制的记录，请先查看资料库。');
+      return;
+    }
+    if (result.kind !== 'ok' || result.value.operation_id !== operationId) {
+      setError(CHECK_FAILED);
+      return;
+    }
+    const { verdict, status, entity_id: entityId } = result.value;
+    if (verdict === 'consistent' && status === 'completed' && entityId && entityId !== source.id) {
+      clearOperation();
+      setNotice(`已核对，副本编号为 ${entityId}。`);
+      onCopied?.(entityId);
+    } else if (verdict === 'pending') {
+      setError('复制仍在进行，请稍后再核对。');
+    } else if (verdict === 'inconsistent') {
+      clearOperation();
+      setError('记录显示已复制，目标资料已不存在。');
+    } else if (verdict === 'unknown' && status === null) {
+      clearOperation();
+      setError('还没有查到这次复制的记录，请先查看资料库。');
+    } else {
+      setError(CHECK_FAILED);
     }
   };
 
@@ -206,8 +242,9 @@ export function MaterialCopyDialog({
               className="w-full"
               inputClassName="h-7 rounded-chip border border-line bg-inset px-1.5 text-ui"
               value={newName}
+              disabled={locked}
               onChange={(value) => {
-                setError(null);
+                if (locked) return;
                 invalidate();
                 setNewName(value);
               }}
@@ -218,6 +255,7 @@ export function MaterialCopyDialog({
                   <Checkbox
                     aria-label={`复制${row.label}`}
                     isSelected={paths.includes(row.path)}
+                    isDisabled={locked}
                     onChange={() => toggle(row.path)}
                     className="text-ui text-ink-2"
                   >
@@ -265,22 +303,22 @@ export function MaterialCopyDialog({
           </Modal.Body>
 
           <Modal.Footer className="flex flex-wrap items-center gap-1 px-3 pb-3 pt-1">
-            <Button size="xs" variant="quiet" disabled={busy} onClick={() => void openPreview()}>
+            <Button size="xs" variant="quiet" disabled={locked} onClick={() => void openPreview()}>
               预览复制
             </Button>
             <Button
               size="xs"
-              disabled={busy || !preview}
+              disabled={locked || !preview || preview.source_revision !== source.revision_id}
               onClick={() => void execute()}
             >
               确认复制
             </Button>
             {unknown ? (
-              <Button size="xs" variant="quiet" onClick={() => void reconcile()}>
+              <Button size="xs" variant="quiet" disabled={busy} onClick={() => void reconcile()}>
                 核对复制结果
               </Button>
             ) : null}
-            <Button size="xs" variant="quiet" onClick={onClose}>
+            <Button size="xs" variant="quiet" disabled={busy} onClick={onClose}>
               关闭复制
             </Button>
           </Modal.Footer>

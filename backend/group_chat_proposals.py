@@ -15,6 +15,22 @@ from .story_state_base import ENTITY_KINDS, THREAD_STATUSES
 
 PROPOSE_STORY_TOOL = "propose_story_changes"
 PROPOSE_BLUEPRINT_TOOL = "propose_blueprint_changes"
+
+
+def allowed_group_effects(tools: Sequence[str], limits: Sequence[str]) -> list[str]:
+    """Apply the same author ceiling to the JSON and harness proposal paths."""
+    denied = set()
+    if "no_write" in limits:
+        denied.add("blackboard_post")
+    if "no_write" in limits or "no_candidate" in limits:
+        denied.update((PROPOSE_STORY_TOOL, PROPOSE_BLUEPRINT_TOOL))
+    if "no_material_write" in limits:
+        denied.add(PROPOSE_STORY_TOOL)
+    if "no_blueprint_write" in limits:
+        denied.add(PROPOSE_BLUEPRINT_TOOL)
+    return [tool for tool in tools if tool not in denied]
+
+
 PROPOSAL_TOOLS: tuple[str, ...] = (PROPOSE_STORY_TOOL, PROPOSE_BLUEPRINT_TOOL)
 MAX_PROPOSALS_PER_TURN = 5
 

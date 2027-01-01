@@ -23,6 +23,7 @@ from backend.agent_harness import instructions_for
 from backend.agent_service import _layered_memory_blocks
 from backend.agent_tools import AgentToolContext
 from backend.story_state import StoryStateStore
+from private_file import assert_private_file
 from backend.vault_owner import bind_owner_in_vault
 
 
@@ -141,7 +142,7 @@ def test_the_file_is_owner_only_and_versioned(tmp_path, identity_store):
     payload = json.loads((tmp_path / "memory.json").read_text(encoding="utf-8"))
     assert payload["version"] == 1
     assert payload["revision"] == 1
-    assert (tmp_path / "memory.json").stat().st_mode & 0o077 == 0
+    assert_private_file(tmp_path / "memory.json")
 
 
 def test_the_project_layer_is_isolated_by_project(tmp_path, identity_store):

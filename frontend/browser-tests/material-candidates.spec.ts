@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { openStoryPanel } from './story-navigation';
+import { ensureExistingStoryWorkspace } from './existing-story-workspace';
 
 /**
  * AM22 端到端：真后端 + 真构建产物 + 真 Story Commit。
@@ -15,6 +16,7 @@ let project = '';
 let stamp = '';
 
 test.beforeEach(async ({ request }, testInfo) => {
+  await ensureExistingStoryWorkspace(request);
   project = (await (await request.get('/api/config')).json()).story.projectId;
   stamp = testInfo.title.replace(/[^\p{L}\p{N}]+/gu, '').slice(0, 8);
 });

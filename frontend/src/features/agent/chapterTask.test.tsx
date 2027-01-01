@@ -45,6 +45,146 @@ it('全书请求使用无章节的对话，原来输入的文字要经作者选�
   expect(result.current.targetSelection).toBeNull();
 });
 
+const selectedTask = {
+  title: '拟定全书设定', text: '请拟定全书蓝图提案，只改我选中的设定，交给我审阅。其他内容保留原样。',
+  candidateOnly: true, bookSelection: { sections: ['themes'], character_ids: [], base_revision_id: 'v1' },
+};
+
+it.each(['no_write', 'no_candidate'] as const)('定向设定请求不能拼接旧输入或扩大 %s 的限制', policy => {
+  useAgentStore.setState({ sessions: [row('book', null)], drafts: { book: '之前的要求' },
+    composerTargets: { book: { projectId: 'alpha', writePolicy: policy } } });
+  const { result } = setup('book');
+  act(() => result.current.openBookTask(selectedTask));
+  expect(result.current.replacingMaterial).toBe(true);
+  act(() => result.current.dismissSafePrefill());
+  expect(result.current.draft).toBe('之前的要求');
+  expect(result.current.writePolicy).toBe(policy);
+  expect(result.current.bookSelection).toBeUndefined();
+  act(() => result.current.openBookTask(selectedTask));
+  act(() => result.current.acceptSafePrefill(true));
+  expect(result.current.draft).toBe(selectedTask.text);
+  expect(result.current.writePolicy).toBe('no_write');
+  expect(result.current.bookSelection).toEqual(selectedTask.bookSelection);
+});
+
+it('讨论设定只可替换已有内容，普通任务仍可追加', () => {
+  useAgentStore.setState({ sessions: [row('book', null)], drafts: { book: '之前的要求' } });
+  const { result } = setup('book');
+  act(() => result.current.openBookTask({ title: '讨论全书设定', text: '只讨论', readOnly: true, replaceOnly: true }));
+  expect(result.current.replacingMaterial).toBe(true);
+  act(() => result.current.acceptSafePrefill(true));
+  expect(result.current.draft).toBe('只讨论');
+  act(() => result.current.openBookTask({ title: '复盘', text: '展开说说' }));
+  expect(result.current.replacingMaterial).toBe(false);
+  act(() => result.current.acceptSafePrefill(true));
+  expect(result.current.draft).toBe('只讨论\n\n展开说说');
+});
+
+it('选择范围跟着原对话，改目标或清空草稿会取消，普通预填也不能覆盖或拼接原稿', () => {
+  useAgentStore.setState({ sessions: [row('book', null), row('other', null)] });
+  const { result, rerender } = setup('book');
+  act(() => result.current.openBookTask(selectedTask));
+  rerender('other');
+  expect(result.current.bookSelection).toBeUndefined();
+  rerender('book');
+  expect(result.current.bookSelection).toEqual(selectedTask.bookSelection);
+  act(() => useAgentStore.getState().prefillComposer('另一个问题'));
+  expect(result.current.draft).toBe(selectedTask.text);
+  expect(result.current.replacingMaterial).toBe(true);
+  act(() => result.current.acceptSafePrefill(true));
+  expect(result.current.draft).toBe('另一个问题');
+  expect(result.current.bookSelection).toBeUndefined();
+  act(() => result.current.changeDraft(''));
+  act(() => result.current.openBookTask(selectedTask));
+  act(() => result.current.setTargetSelection({ kind: 'chapter', id: 'one', label: '第一章' }));
+  expect(result.current.bookSelection).toBeUndefined();
+  expect(result.current.writePolicy).toBe('no_write');
+  act(() => result.current.setTargetSelection(null));
+  act(() => result.current.openBookTask(selectedTask));
+  act(() => result.current.acceptSafePrefill(false));
+  expect(result.current.bookSelection).toEqual(selectedTask.bookSelection);
+  act(() => result.current.changeDraft(''));
+  expect(result.current.bookSelection).toBeUndefined();
+});
+
+it('设定正在预览或等候受理，不把另一条预填当成它的输入', () => {
+  useAgentStore.setState({ sessions: [row('book', null)] });
+  const { result } = setup('book');
+  act(() => result.current.openBookTask(selectedTask));
+  act(() => {
+    const agent = useAgentStore.getState();
+    agent.beginOptimisticMessage('book', selectedTask.text);
+    agent.setDraft('book', '');
+    agent.prefillComposer('另一条输入', { targetSessionId: 'book' });
+  });
+  expect(result.current.draft).toBe('');
+  expect(result.current.taskBlocked).toBe(true);
+  expect(result.current.bookSelection).toEqual(selectedTask.bookSelection);
+});
+
+it('从章节发起定向设定时冻结选择，另开全书任务，不挪用章节输入', async () => {
+  const selection = { ...selectedTask.bookSelection, sections: ['themes'] };
+  const active = row('chapter', 'one');
+  useAgentStore.setState({ sessions: [active], drafts: { chapter: '写本章' } });
+  const create = vi.spyOn(useAgentStore.getState(), 'createSession').mockImplementation(async () => {
+    useAgentStore.setState({ sessions: [active, row('book', null)] });
+    return 'book';
+  });
+  try {
+    const { result, rerender, selectSessionTab } = setup('chapter');
+    await act(async () => {
+      result.current.openBookTask({ ...selectedTask, bookSelection: selection });
+      selection.sections.push('notes');
+    });
+    expect(selectSessionTab).toHaveBeenCalledWith('book');
+    expect(result.current.draft).toBe('写本章');
+    expect(result.current.bookSelection).toBeUndefined();
+    rerender('book');
+    expect(result.current.draft).toBe(selectedTask.text);
+    expect(result.current.bookSelection).toEqual(selectedTask.bookSelection);
+  } finally { create.mockRestore(); }
+});
+
+it('创作引导核查已保存正文时保留输入，确认预填后只读绑定当前会话的具体章节', () => {
+  useAgentStore.setState({ sessions: [row('book', null)], drafts: { book: '之前的要求' } });
+  const { result, selectSessionTab } = setup('book');
+  act(() => result.current.requestGuideReview('one', '第一章 旧信'));
+  expect(result.current.safePrefill).toBe(true);
+  expect(result.current.draft).toBe('之前的要求');
+  expect(result.current.writePolicy).toBeUndefined();
+  act(() => result.current.acceptSafePrefill(false));
+  expect(result.current.targetSelection).toMatchObject({ kind: 'chapter', id: 'one', label: '第一章 旧信' });
+  expect(result.current.draft).toContain('一致性');
+  expect(result.current.writePolicy).toBe('no_write');
+  expect(useAgentStore.getState().workflow).toBe('continuity_check');
+  expect(useAgentStore.getState().pending).toEqual({});
+  expect(selectSessionTab).not.toHaveBeenCalled();
+});
+
+it('引导的剧情编排预填待确认时切换对话，不复用上一章的请求', () => {
+  useAgentStore.setState({ sessions: [row('book', null), row('other', 'two')], drafts: { book: '之前的要求', other: '第二章' } });
+  const { result, rerender } = setup('book');
+  act(() => result.current.requestGuideDraft('one'));
+  expect(result.current.safePrefill).toBe(true);
+  rerender('other');
+  expect(result.current.safePrefill).toBe(false);
+  act(() => result.current.acceptSafePrefill(false));
+  expect(result.current.draft).toBe('第二章');
+  expect(result.current.targetSelection).toBeNull();
+  expect(useAgentStore.getState().workflow).toBe('');
+});
+it('作者另选蓝图后不再套用待确认的旧章审校请求', () => {
+  useAgentStore.setState({ sessions: [row('book', null)], drafts: { book: '之前的要求' } });
+  const { result } = setup('book');
+  act(() => result.current.requestGuideReview('one'));
+  act(() => useAgentStore.getState().setAuthorWorkflowSource({ kind: 'blueprint_draft', chapter_id: 'two' }, 'alpha', 'book'));
+  act(() => result.current.acceptSafePrefill(false));
+  expect(result.current.taskBlocked).toBe(true);
+  expect(result.current.draft).toBe('之前的要求');
+  expect(result.current.writePolicy).toBeUndefined();
+  expect(result.current.targetSelection).toBeNull();
+});
+
 it('整理资料只能请求待审候选，不能把提案要求追加进上一段素材', () => {
   useAgentStore.setState({ sessions: [row('book', null)], drafts: { book: '讨论\n以下是我选的素材，保留原意。\n「素材」' } });
   const { result } = setup('book');

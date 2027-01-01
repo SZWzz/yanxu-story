@@ -232,7 +232,7 @@ async def _register(host, store, session, turn, cid, ref, role, deadline, *, fro
     return started.get("status") == "waiting" and started.get("child_run_id") == cid
 
 
-async def _execute(host, store, claimed, ref, digest, prompt, allowed):
+async def _execute(host, store, claimed, ref, digest, prompt, allowed, timer):
     row, attempt = claimed["run"], claimed["attempt"]
     pid, cid = store.project_id, row["child_run_id"]
     host._emit_child_progress(pid, row, activity="正在审查剧情图")
@@ -245,6 +245,7 @@ async def _execute(host, store, claimed, ref, digest, prompt, allowed):
             attempt=attempt,
             scoped_materials={ref: {"name": "剧情图审查快照", "version": digest, "text": prompt}},
             dispatch_allowed=allowed,
+            host_timeout_expired=timer.expired,
         )
     except Exception:
         # Endpoint setup may fail before runner.execute. Do not strand the
@@ -313,7 +314,7 @@ async def run_reviewer(host, project_id, session_id, parent_turn_id, audit_id, r
     if row["deadline_at"]:
         remaining = (datetime.fromisoformat(row["deadline_at"]) - datetime.now(timezone.utc)).total_seconds()
     try:
-        async with asyncio.timeout(remaining):
+        async with asyncio.timeout(remaining) as timer:
             while row["status"] not in CHILD_STATUS_TERMINAL:
                 if not allowed():
                     await host.cancel_child_run(project_id, session_id, tid, cid)
@@ -321,7 +322,7 @@ async def run_reviewer(host, project_id, session_id, parent_turn_id, audit_id, r
                 claimed = store.claim_child_attempt(cid, worker_id=_WORKER) if row["status"] == "planned" else None
                 if claimed:
                     await host._notify_session(project_id, session_id)
-                    await _execute(host, store, claimed, ref, digest, prompt, allowed)
+                    await _execute(host, store, claimed, ref, digest, prompt, allowed, timer)
                 else:
                     await asyncio.sleep(0.1)
                 row = store.get_child_run(cid)

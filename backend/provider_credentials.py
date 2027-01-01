@@ -16,13 +16,13 @@ import hmac
 import os
 from pathlib import Path
 import sys
-import tempfile
 import time
 from threading import RLock, local
 from typing import Any, Iterator, Mapping
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from .private_files import private_temp_file
 from .provider_protocols import normalize_endpoint_kind
 
 
@@ -228,15 +228,17 @@ def claim_legacy_credentials(account: str) -> dict[str, int]:
 
 
 def secret_file_paths() -> list[Path]:
-    """Every file this process treats as provider secret material.
+    """Every local credential file that must stay out of project backups.
 
     The registry and the Fernet key next to it are both needed to read a key, so a
     backup that carries one carries the other.  The OpenCode credential is only listed
     when it was configured explicitly: its implicit default lives outside the vault.
     """
 
+    from .local_secret import default_secret_path
+
     registry = provider_credentials_path()
-    paths = [registry, _master_key_path(registry)]
+    paths = [registry, _master_key_path(registry), default_secret_path()]
     base = base_credentials_path()
     paths.extend([base, _master_key_path(base)])
     accounts_root = base.parent / "accounts"
@@ -255,20 +257,13 @@ def secret_file_paths() -> list[Path]:
 
 
 def _ensure_private_directory(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(path, 0o700)
-    except OSError:
-        pass
+    # An override may point into a pre-existing directory the app does not own.
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
 def _atomic_write(path: Path, content: str | bytes, *, mode: int = 0o600) -> None:
     _ensure_private_directory(path.parent)
-    fd, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-        dir=str(path.parent),
-    )
+    fd, temporary_name = private_temp_file(path)
     temporary_path = Path(temporary_name)
     fd_owned = True
     try:
@@ -286,10 +281,6 @@ def _atomic_write(path: Path, content: str | bytes, *, mode: int = 0o600) -> Non
                 stream.flush()
                 os.fsync(stream.fileno())
         os.replace(temporary_path, path)
-        try:
-            os.chmod(path, mode)
-        except OSError:
-            pass
     except Exception:
         if fd_owned:
             try:

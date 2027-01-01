@@ -22,6 +22,7 @@ def pytest_configure(config):
     config.add_cleanup(storage.cleanup)
     env = pytest.MonkeyPatch()
     config.add_cleanup(env.undo)
+    env.setenv("STORYIDE_SESSION_SECRET_FILE", str(Path(storage.name) / "session-secret"))
     for variable, folder in (("NOTES_DIR", "vault"), ("PLUGINS_DIR", "plugins")):
         directory = Path(storage.name) / folder
         directory.mkdir()
@@ -155,6 +156,9 @@ def isolate_provider_credentials(monkeypatch, tmp_path):
         str(tmp_path / "agent" / "providers.json"),
     )
     monkeypatch.setenv("OPENCODE_AUTH_FILE", str(tmp_path / "opencode-auth.json"))
+    monkeypatch.setenv("STORYIDE_MODELS_DEV_CACHE_FILE", str(tmp_path / "models-dev.json"))
+    monkeypatch.setenv("STORYIDE_PLUGIN_TRUST_FILE", str(tmp_path / "plugin-trust.json"))
+    monkeypatch.setenv("STORYIDE_SESSION_SECRET_FILE", str(tmp_path / "session-secret"))
     monkeypatch.delenv("STORYIDE_API_KEY", raising=False)
     monkeypatch.delenv("STORYIDE_PROVIDER_CONFIG_KEY", raising=False)
     # MCP 的服务定义与秘密同样住在用户级配置目录（YMC01）。不给它们临时路径，

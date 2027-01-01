@@ -1,11 +1,12 @@
 import { authorErrorDetail } from '../../lib/authorLabels';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import { WarningTriangle } from 'iconoir-react';
+import { Book, WarningTriangle } from 'iconoir-react';
+import { WorkspaceEmptyState } from '../../components/ui/WorkspaceEmptyState';
+import { NewManuscriptChapter } from '../chapters/NewManuscriptChapter';
 
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
 import { Button } from '../../components/ui/Button';
-import { useDismissibleMenu } from '../../lib/useDismissibleMenu';
 import { cn } from '../../lib/utils';
 import {
   deliveryCoverPreviewUrl,
@@ -18,6 +19,7 @@ import {
 } from '../../services/delivery';
 import { fetchChapters, type StoryChapterRow } from '../../services/story';
 import { storyChapterStatusLabel } from '../story/storyLabels';
+import { DeliveryChapterScope } from './DeliveryChapterScope';
 import { DeliveryHistoryRow } from './DeliveryHistoryRow';
 import { useDeliveryStore } from '../../state/delivery';
 import { ChapterStatusAction } from '../chapters/ChapterStatusAction';
@@ -76,34 +78,36 @@ function issueKeyFor(issue: DeliveryIssue, index: number) {
 }
 
 /** `41 KB`：作者看的是"这份有多大"，不是"有多少字节"。 */
-export function DeliveryPanel({
-  projectId,
-  projectName,
-  onOpenDocument,
-  onOpenBlueprint,
-  onOpenBlueprintBook,
-  onOpenTask,
-  docked = false,
-}: {
+interface DeliveryPanelProps {
   projectId: string;
   projectName?: string;
   onOpenDocument?: (path: string) => void;
   /** 预检问题反向定位到问题章蓝图（B13）：交付不新增阻断规则，只是多一条就近入口。 */
   onOpenBlueprint?: (chapterId: string) => void;
-  /**
-   * `no_chapters` 时的就近入口：把作者送到全书蓝图，那里才有「新建章节」。
-   * 没有它，预检只说"请先创建章节"，面板上却没有地方可去（2026-11-22 审计 P2-1）。
-   */
+  /** 没有文稿入口的宿主仍可通过全书蓝图建章。 */
   onOpenBlueprintBook?: () => void;
   /** 回到任务对话查看和处理待审提案。 */
   onOpenTask?: () => void;
   /** 停靠在右侧 Dock 时隐藏页面自己的标题，避免与 Dock 标签重复。 */
   docked?: boolean;
-}) {
+}
+
+export function DeliveryPanel(props: DeliveryPanelProps) {
+  return <ProjectDelivery key={props.projectId} {...props} />;
+}
+
+function ProjectDelivery({
+  projectId, projectName, onOpenDocument, onOpenBlueprint, onOpenBlueprintBook, onOpenTask, docked = false,
+}: DeliveryPanelProps) {
+  const [newChapter, setNewChapter] = useState(false);
+  const mounted = useRef(false);
   const actions = useChapterActions();
   const openBookTask = actions?.projectId === projectId ? actions.openBookTask : undefined;
   const preview = useDeliveryStore((state) => state.preview);
   const artifacts = useDeliveryStore((state) => state.artifacts);
+  const historyFailed = useDeliveryStore(state => state.historyFailed);
+  const publicationSave = useDeliveryStore(state => state.publicationSaveState);
+  const retrySave = useDeliveryStore(state => state.retryPublicationSave);
   const format = useDeliveryStore((state) => state.format);
   const allowDrafts = useDeliveryStore((state) => state.allowDrafts);
   const loading = useDeliveryStore((state) => state.loading);
@@ -126,13 +130,18 @@ export function DeliveryPanel({
 
   // 选章导出（2026-12-08）：投稿/给编辑常常只要一卷或一章，不该被迫导整本。
   const [chapters, setChapters] = useState<StoryChapterRow[]>([]);
+  const [chapterError, setChapterError] = useState(false);
+  const [chapterAttempt, setChapterAttempt] = useState(0);
   useEffect(() => {
-    let cancelled = false;
-    void fetchChapters(projectId).then((result) => {
-      if (!cancelled && result.kind === 'ok') setChapters(result.chapters);
-    });
-    return () => { cancelled = true; };
-  }, [projectId]);
+    let live = true;
+    setChapterError(false);
+    void fetchChapters(projectId).then(result => {
+      if (!live) return;
+      if (result.kind === 'ok') setChapters(result.chapters);
+      else setChapterError(true);
+    }).catch(() => { if (live) setChapterError(true); });
+    return () => { live = false; };
+  }, [projectId, chapterAttempt]);
 
   // 全书字数（2026-11-24 创作者缺失功能 2）：长篇作者靠它决定今天写不写。
   const [wordCount, setWordCount] = useState<WordCountReport | null>(null);
@@ -143,11 +152,6 @@ export function DeliveryPanel({
   const [uploadingCover, setUploadingCover] = useState(false);
   const [coverUploadError, setCoverUploadError] = useState('');
   const coverFileInputRef = useRef<HTMLInputElement | null>(null);
-  const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
-  const scopeMenuRef = useRef<HTMLDivElement | null>(null);
-  const scopeTriggerRef = useRef<HTMLButtonElement | null>(null);
-  useDismissibleMenu(scopeMenuOpen, () => setScopeMenuOpen(false), scopeMenuRef, scopeTriggerRef);
-
   useEffect(() => {
     let live = true;
     void listDeliveryCovers(projectId).then((res) => {
@@ -158,14 +162,16 @@ export function DeliveryPanel({
 
   const refreshCovers = () => {
     void listDeliveryCovers(projectId).then((res) => {
-      if (res.kind === 'ok') setCovers(res.covers);
+      if (mounted.current && res.kind === 'ok') setCovers(res.covers);
     }).catch(() => {});
   };
 
   const handleCoverUpload = async (file: File) => {
     setUploadingCover(true);
     setCoverUploadError('');
+    const originalPath = publicationMetadata.coverPath;
     const result = await uploadDeliveryCover(projectId, file);
+    if (!mounted.current || useDeliveryStore.getState().projectId !== projectId) return;
     setUploadingCover(false);
     if (result.kind !== 'ok') {
       setCoverUploadError(
@@ -180,8 +186,10 @@ export function DeliveryPanel({
     setCovers((prev) =>
       prev.some((item) => item.path === result.cover.path) ? prev : [...prev, result.cover],
     );
-    setPublicationMetadata({ coverPath: result.cover.path });
-    setCoverPreviewError(false);
+    if (useDeliveryStore.getState().publicationMetadata.coverPath === originalPath) {
+      setPublicationMetadata({ coverPath: result.cover.path });
+      setCoverPreviewError(false);
+    }
     refreshCovers();
   };
 
@@ -189,9 +197,13 @@ export function DeliveryPanel({
     setCoverPreviewError(false);
   }, [publicationMetadata.coverPath, projectId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    mounted.current = true;
     void load(projectId);
-    return () => forgetProject(projectId);
+    return () => {
+      mounted.current = false;
+      forgetProject(projectId);
+    };
   }, [projectId, load, forgetProject]);
 
   useEffect(() => {
@@ -224,6 +236,7 @@ export function DeliveryPanel({
       issueGroups.set(issue.code, group);
     }
   }
+  const emptyBook = blocked && preview?.chapterCount === 0 && issueGroups.size === 1 && issueGroups.has('no_chapters');
   const verdictText =
     loading && !preview
       ? '预检中'
@@ -281,6 +294,13 @@ export function DeliveryPanel({
     >
       <header className={cn('flex shrink-0 flex-wrap items-center gap-3 border-b border-line-soft pb-3 text-ui', docked ? 'min-h-10' : 'min-h-12')}>
         {!docked ? <h1 className="text-display font-semibold tracking-tight">交付</h1> : null}
+        {newChapter && onOpenDocument && (
+          <NewManuscriptChapter projectId={projectId} onClose={() => setNewChapter(false)}
+            onCreated={path => {
+              setNewChapter(false);
+              onOpenDocument(path);
+            }} />
+        )}
         <ProjectSelect
           id="delivery-format"
           label="交付格式"
@@ -296,59 +316,13 @@ export function DeliveryPanel({
           labelClassName="sr-only"
           triggerClassName="h-8! rounded-control! border-0! bg-field! pl-3! pr-2! font-mono! text-meta! text-ink!"
         />
-        {chapters.length > 1 ? (
-          <div className="relative shrink-0" data-testid="delivery-chapter-scope">
-            <button
-              ref={scopeTriggerRef}
-              type="button"
-              aria-expanded={scopeMenuOpen}
-              onClick={() => setScopeMenuOpen((open) => !open)}
-              className="cursor-pointer rounded-control bg-field px-2 py-1 text-meta text-ink-2 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              {selectedChapterIds.length === 0
-                ? `全部 ${chapters.length} 章`
-                : `已选 ${selectedChapterIds.length} 章`}
-            </button>
-            {scopeMenuOpen ? (
-              <div
-                ref={scopeMenuRef}
-                role="menu"
-                className="absolute left-0 top-full z-20 mt-1 max-h-64 w-64 overflow-auto rounded-card border border-line bg-surface p-2 shadow-overlay"
-              >
-                <label className="flex items-center gap-2 px-1 py-1 text-meta text-ink-2">
-                  <input
-                    type="checkbox"
-                    checked={selectedChapterIds.length === 0}
-                    onChange={() => {
-                      setSelectedChapterIds([]);
-                      void load(projectId);
-                    }}
-                  />
-                  全部章节
-                </label>
-                {chapters.map((chapter) => {
-                  const checked = selectedChapterIds.includes(chapter.id);
-                  return (
-                    <label key={chapter.id} className="flex items-center gap-2 px-1 py-1 text-meta text-ink-2">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => {
-                          const next = checked
-                            ? selectedChapterIds.filter((id) => id !== chapter.id)
-                            : [...selectedChapterIds, chapter.id];
-                          setSelectedChapterIds(next);
-                          void load(projectId);
-                        }}
-                      />
-                      <span className="truncate">{chapter.title || chapter.note_path}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
+        {chapters.length > 1 && (
+          <DeliveryChapterScope chapters={chapters} selected={selectedChapterIds}
+            onChange={ids => {
+              setSelectedChapterIds(ids);
+              void load(projectId);
+            }} />
+        )}
         <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-control bg-field px-2 py-1 text-meta text-ink-2 @max-md:order-1">
           <input
             type="checkbox"
@@ -385,7 +359,7 @@ export function DeliveryPanel({
           </span>
         ) : null}
         <div className="ml-auto flex w-full flex-wrap items-center gap-2 @max-md:order-2 @md:w-auto">
-          {openBookTask && <Button size="sm" variant="quiet" className="whitespace-nowrap" onClick={() => openBookTask({
+          {openBookTask && preview && !emptyBook && <Button size="sm" variant="quiet" className="whitespace-nowrap" onClick={() => openBookTask({
             title: '复盘全书', readOnly: true,
             text: '请只读复盘全书，按目录顺序核对人物与时间线、章节衔接、伏笔回收和结局。列出需要优先处理的问题、对应章节及原文依据。说明实际读过和未能核对的范围。不要写入正文、创建提案或生成交付文件。',
           })}>请助手复盘全书</Button>}
@@ -407,7 +381,19 @@ export function DeliveryPanel({
         <Button size="sm" variant="quiet" disabled={loading} onClick={() => void load(projectId)}>重新加载交付信息</Button>
       </div> : null}
       {notice ? <p role="status" data-testid="delivery-notice" className="shrink-0 text-ui text-ink-2">{notice}</p> : null}
+      {chapterError && preview && !emptyBook && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-ui text-orange">
+          未能读取章节目录，{selectedChapterIds.length ? `保留已选的 ${selectedChapterIds.length} 章` : '当前范围为全书'}。
+          <Button size="sm" variant="quiet" onClick={() => setChapterAttempt(value => value + 1)}>重试读取章节</Button>
+        </div>
+      )}
 
+      {publicationSave === 'failed' && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-ui text-orange">
+          出版信息暂未保存到作品。
+          <Button size="sm" variant="quiet" onClick={retrySave}>重试保存</Button>
+        </div>
+      )}
       <details
         className={cn(
           'shrink-0 rounded-card border bg-inset px-3 py-2 text-meta',
@@ -417,6 +403,8 @@ export function DeliveryPanel({
       >
         <summary className="cursor-pointer font-medium text-ink-2">
           出版信息与封面（EPUB / DOCX）
+          {publicationSave === 'saving' && <span className="ml-2 text-ink-3" role="status">保存中…</span>}
+          {publicationSave === 'saved' && <span className="ml-2 text-ink-3" role="status">已保存</span>}
           {format === 'epub' || format === 'docx' ? <span className="ml-2 text-accent">当前格式生效</span> : null}
         </summary>
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
@@ -582,7 +570,18 @@ export function DeliveryPanel({
         </section>
       ) : null}
 
-      {blocked && preview && issueGroups.size > 0 ? (
+      {emptyBook ? (
+        <section aria-label="预检问题" data-testid="delivery-issues" className="flex min-h-56 flex-1">
+          <WorkspaceEmptyState label="交付起步提示" title="先写好第一章"
+            icon={<Book className="size-8" />} description="还没有任何章节。建章并完成正文后，就可以在这里预览和导出。"
+            action={onOpenDocument ? { label: '新建章节', onClick: () => setNewChapter(true) }
+              : onOpenBlueprintBook ? { label: '去建章节', onClick: onOpenBlueprintBook } : undefined}>
+            <Button size="sm" variant="quiet" className="mx-auto text-ink-2" onClick={() => void load(projectId)}>
+              重新检查
+            </Button>
+          </WorkspaceEmptyState>
+        </section>
+      ) : blocked && preview && issueGroups.size > 0 ? (
         <section aria-label="预检问题" data-testid="delivery-issues" className="w-full max-w-[960px] shrink-0 rounded-card border border-line bg-surface px-4 py-3 text-ui">
           <div className="mb-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1">
             <h2 className="col-span-full font-medium text-balance text-ink @sm:col-span-1">处理以下问题后即可生成交付文件</h2>
@@ -675,6 +674,7 @@ export function DeliveryPanel({
         </section>
       ) : null}
 
+      {!emptyBook && preview && (
       <section aria-label="交付预览" data-testid="delivery-preview" className="w-full max-w-[960px] min-w-0 shrink-0 rounded-card border border-line bg-surface p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-ui font-medium text-ink">交付预览</h2>
@@ -697,17 +697,23 @@ export function DeliveryPanel({
           </ol>
         ) : (
           <p className="mt-2 text-ui text-ink-3">
-            {preview
-              ? (blocked ? '完成上方预检并添加章节后，此处展示章节交付顺序。' : '还没有可交付的章节。')
-              : '正在读取交付预览…'}
+            {blocked ? '完成上方预检并添加章节后，此处展示章节交付顺序。' : '还没有可交付的章节。'}
           </p>
         )}
       </section>
+      )}
 
+      {emptyBook && !artifacts.length ? (
+        <section aria-label="已生成的交付文件" className="shrink-0 text-center text-meta text-ink-3">
+          还没有生成过交付文件。
+        </section>
+      ) : (
       <section aria-label="已生成的交付文件" className={cn('w-full max-w-[960px] min-w-0 shrink-0 rounded-card border border-line bg-surface p-4', blocked && preview?.issues.length ? 'mt-2' : '')}>
         <h2 className="text-ui font-medium text-ink">已生成的交付文件</h2>
         <ul className="mt-2 flex flex-col gap-2">
-          {artifacts.length === 0 ? (
+          {loading || historyFailed ? (
+            <li className="text-ui text-ink-2">{loading ? '正在读取交付记录…' : '交付记录暂时无法读取。'}</li>
+          ) : artifacts.length === 0 ? (
             <li className="flex min-h-14 flex-wrap items-center gap-3 rounded-control bg-inset px-4 py-3 text-ui text-ink-2">
               <span className="min-w-0 flex-1">
                 {blocked
@@ -733,6 +739,7 @@ export function DeliveryPanel({
           {artifacts.map(artifact => <DeliveryHistoryRow key={artifact.id} artifact={artifact} projectId={projectId} projectName={projectName} />)}
         </ul>
       </section>
+      )}
     </div>
   );
 }

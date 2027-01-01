@@ -182,7 +182,7 @@ def test_the_definition_version_and_guard_follow_the_frozen_catalog(tmp_path) ->
     )
 
 
-def test_the_dispatch_guard_runs_before_the_host_handler() -> None:
+def test_the_dispatch_guard_runs_before_the_host_handler(tmp_path) -> None:
     """guard 在网关记账/执行之前：拒绝时 handler 一次都不跑，且结果是被拒而不是成功。"""
 
     calls: list[str] = []
@@ -214,8 +214,8 @@ def test_the_dispatch_guard_runs_before_the_host_handler() -> None:
         turn_id="turn-1",
         run_id="run-1",
         attempt_id="attempt-1",
-        store=StoryStateStore(Path("/tmp"), project_id="alpha"),
-        notes_root=Path("/tmp"),
+        store=StoryStateStore(tmp_path, project_id="alpha"),
+        notes_root=tmp_path,
     )
 
     async def scenario():

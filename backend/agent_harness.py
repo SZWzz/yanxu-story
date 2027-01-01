@@ -69,13 +69,7 @@ def build_execution_plan(
     *,
     max_mutations: int | None = None,
 ) -> ExecutionPlan:
-    """Classify a turn before the model loop starts.
-
-    This is deliberately deterministic and cheap.  It is a harness control
-    envelope, not a claim that a model-generated plan is correct: complex
-    requests get explicit inspect/execute/verify phases while a short direct
-    question keeps the low-latency path.
-    """
+    """Keep explicit workflow phases and the server's budget for one turn."""
 
     # Only an explicit host policy may bound mutation attempts. Prompt length
     # and punctuation do not measure the size of an author-confirmed task.
@@ -111,6 +105,11 @@ def build_execution_plan(
             "plan_execute", steps, reason=f"plot_{plot_phase}", max_mutations=max_mutations,
             requires_inspection=True, requires_verification=True,
         )
+    if context.get("_intent_policy_version") == 1:
+        # Ordinary conversation is open-ended. Evidence is checked at the
+        # actual tool call, regardless of the prompt's wording or length.
+        return ExecutionPlan("direct", reason="author_request", max_mutations=max_mutations)
+    # Old suspended turns must regenerate their original instruction hash.
     if not text:
         return ExecutionPlan("direct", reason="empty_prompt", max_mutations=max_mutations)
     inspection_terms = (
@@ -856,11 +855,25 @@ _PLOT_READING_GUIDANCE = (
 def _plot_guidance(snapshot: Mapping[str, Any]) -> str:
     phase = snapshot.get("_plot_phase")
     if phase == "plan":
-        body = (
-            "\nWorkflow Skills for this task (must load before substantive work): story-plan, story-plot. "
-            "先用 view_skill 分别读取两项技能。本回合只编排剧情，不输出章节正文或正文片段。"
-            "先确认目标章。若未绑定且作者未点明唯一目标，用 ask_user_question 澄清。"
-            "读取本章正文、read_blueprint 与可见的必要证据。已有有效采用版就复用。"
+        from .agent_plot_flow import active_plot_workflow
+
+        version = snapshot.get("_workflow_context_version")
+        if type(version) is int and version == 1 and active_plot_workflow(snapshot):
+            body = (
+                "\nWorkflow Skills for this task (must load before substantive work): story-plot. "
+                "只编排剧情，不输出正文或片段。目标章不明确时先用 ask_user_question 澄清。"
+                "目标明确后，同批用 view_skill 读 story-plot、read_chapter 读正文、read_blueprint 读本章蓝图。"
+                "复用本轮有效证据和前章交接，缺漏、截断或版本变化时按需补查。"
+                "优先复用有效采用版，缺少可用蓝图时才读 story-plan。"
+            )
+        else:
+            body = (
+                "\nWorkflow Skills for this task (must load before substantive work): story-plan, story-plot. "
+                "先用 view_skill 分别读取两项技能。本回合只编排剧情，不输出章节正文或正文片段。"
+                "先确认目标章。若未绑定且作者未点明唯一目标，用 ask_user_question 澄清。"
+                "读取本章正文、read_blueprint 与可见的必要证据。已有有效采用版就复用。"
+            )
+        body += (
             "若 plot_blueprints.selection_required 为真，用 ask_user_question 提供候选标题与 ID，"
             "请作者指定一个 ID，再读蓝图。若返回 selected_id，用该提案和 selected_content。缺失时先用 "
             "stage_blueprint_proposal 暂存对应章节的完整提案，保留回执 proposal.id，不代为采用。"
@@ -1054,6 +1067,16 @@ def instructions_for(
     from .story_creation_guidance import creation_guidance_instructions
     if not plot_workflow:
         dynamic_instructions += creation_guidance_instructions(snapshot)
+        if settings := snapshot.get("_book_settings"):
+            from .story_blueprint_settings import SECTION_FIELDS
+            fields = [field for section in settings["sections"] for field in SECTION_FIELDS[section]]
+            dynamic_instructions += (
+                "\n本轮只拟一份全书设定待审稿。先用 read_blueprint(scope_key=book) 取得当前采用版目标，"
+                "将 target 的 current_content_hash、adopted_revision_id、book_revision_id 原样回传为 "
+                "expected_current_hash、expected_adopted_revision_id、expected_book_revision_id。"
+                "stage_blueprint_proposal 的 content 只提交有依据的非空变化，未提及的字段由系统保留。"
+                "不要传 kind、空值或样稿。允许的字段为 " + "、".join(fields) + "。"
+            )
     if not plot_workflow and snapshot.get("creative_team_result"):
         summary = snapshot["creative_team_result"]
         dynamic_instructions += (
@@ -1066,6 +1089,9 @@ def instructions_for(
         )
     team_licensed = snapshot.get("_team_collaboration_licensed")
     team_can_delegate = (not plot_workflow and not snapshot.get("child_run_id")
+                         and not snapshot.get("_book_settings") and not snapshot.get("book_selection")
+                         and not snapshot.get("voice_target")
+                         and tool_is_relevant("delegate_readonly_analysis", "delegate_staged_task")
                          and (team_licensed is None or bool(team_licensed)))
     team_enabled = team_can_delegate and bool(snapshot.get("_team_collaboration_enabled"))
     if team_can_delegate and snapshot.get("_creative_consultation"):
@@ -1219,6 +1245,19 @@ def instructions_for(
             "Read-only analysis and candidate-only work must not create types. "
             "Report newly created types and only the relationships that tools confirmed as saved."
         )
+    if snapshot.get("voice_target") or tool_is_relevant("stage_material_change"):
+        dynamic_instructions += (
+            "\n角色声音卡属于人物资料。先用 get_material_schema 和 get_material_detail 核对已建档角色和现有说话方式。"
+            "有作者依据再用 stage_material_change 提交待审提案，source_revision 取自当前资料。"
+            "changes.profile 只填有依据的变化，builtin:speech_traits 为说话习惯，builtin:catchphrases 和 "
+            "builtin:taboo_phrases 为口头禅与禁用表达的完整字符串列表，builtin:dialogue_example 为典型对白。"
+            "沿用原有短语，不编造。缺少依据先询问，场景临时语气留在章节。"
+        )
+        if snapshot.get("voice_target"):
+            dynamic_instructions += (
+                "本轮只限角色 " + snapshot["voice_target"] + " 的这四项，不能替作者采用。"
+                "作者只想讨论、取消或更换对象时不要暂存。"
+            )
     if tool_is_relevant("stage_entity_change", "write_entity_change"):
         dynamic_instructions += (
             "\nWhen an entity creation tool returns an entity, use its affected.entity_id in later tool calls; "
@@ -1471,7 +1510,16 @@ def instructions_for(
             ".storyide/skills with write_file."
         )
     direction_plan = plan is not None and any("ask_story_direction" in step for step in plan.steps)
-    if not artifact_workflow and (direction_plan or tool_is_relevant("ask_story_direction")):
+    if (
+        snapshot.get("_intent_policy_version") == 1 and not artifact_workflow
+        and tool_is_relevant("ask_story_direction")
+    ):
+        dynamic_instructions += (
+            "\nStory direction questions are optional. Only if an unresolved decision blocks the requested "
+            "work, read the target chapter or its current context first and offer distinct chapter-specific "
+            "options. Reuse any answer already given. A direction choice never approves a write."
+        )
+    elif not artifact_workflow and (direction_plan or tool_is_relevant("ask_story_direction")):
         dynamic_instructions += (
             "\nStory direction protocol: when asked to continue, plan, or draft a chapter without a clear direction, "
             "inspect the chapter and relevant story context, then ask one concrete question with two to four "
@@ -1508,7 +1556,8 @@ def instructions_for(
             "Do not infer approval from the original request, an assistant suggestion, or a question. "
             "Drafts, directions, blueprints, and chapter candidates remain staged for separate author action."
         )
-    if not artifact_workflow and tool_is_relevant("read_blueprint", "stage_blueprint_proposal"):
+    if (not artifact_workflow and not snapshot.get("_book_settings") and not snapshot.get("book_selection")
+            and tool_is_relevant("read_blueprint", "stage_blueprint_proposal")):
         dynamic_instructions += _TOOL_PROTOCOL_BY_KEY[frozenset({"read_blueprint", "stage_blueprint_proposal"})][1]
     # The author picked a workflow for this turn. Artifact workflows have different
     # review/apply semantics; proposal-only canon work deliberately creates no artifact.
@@ -1545,6 +1594,13 @@ def instructions_for(
         ),
     }
     if plot_workflow:
+        from .agent_plot_flow import active_plot_workflow
+        if (selected_tool_names and "creative_workflow" in selected_tool_names
+                and (step := active_plot_workflow(snapshot))):
+            dynamic_instructions += (
+                f"\n先单独调用 creative_workflow(action='prepare', workflow='{step}') 核对本步。"
+                "成功后按下列任务合同读取技能并执行。若绑定失效，请停止并报告。"
+            )
         dynamic_instructions += _plot_guidance(snapshot)
     elif workflow in workflow_guidance:
         dynamic_instructions += workflow_guidance[workflow] + (
@@ -1581,7 +1637,14 @@ def instructions_for(
             "ask_story_direction again for the same decision, and continue with the requested task."
         )
     if plan is not None and (not plot_workflow or plan.reason.startswith("plot_")):
-        if plan.mode == "direct":
+        if plan.mode == "direct" and snapshot.get("_intent_policy_version") == 1:
+            dynamic_instructions += (
+                "\nExecution mode: direct. Answer from available evidence when sufficient. "
+                "Use tools only as needed within the author's request. Distinguish discussion, pending review, "
+                "partial progress and verified changes. Only report persistence confirmed by a matching receipt. "
+                + plan_mutation_guidance(plan)
+            )
+        elif plan.mode == "direct":
             dynamic_instructions += (
                 "\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop."
             )

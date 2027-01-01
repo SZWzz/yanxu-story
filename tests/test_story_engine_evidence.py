@@ -1,4 +1,6 @@
 import json
+import os
+from pathlib import Path
 
 import pytest
 
@@ -101,31 +103,51 @@ def test_evidence_body_edit_invalidates_the_database_bound_source_hash(tmp_path)
     assert "quote" not in result
 
 
-def test_evidence_rejects_paths_outside_the_project_and_symlinks(tmp_path):
+def test_evidence_rejects_paths_outside_the_project(tmp_path):
     store = StoryStateStore(tmp_path / "vault", project_id="alpha")
     notes_root, chapter = _chapter(tmp_path, store)
     evidence = StoryEngineEvidenceService(store, notes_root)
     outside = evidence.verify_reference(
         _reference(chapter, "正文", source="../secret.md", quote="正文")
     )
-    target = tmp_path / "outside.md"
-    target.write_text("正文", encoding="utf-8")
-    (notes_root / "linked.md").symlink_to(target)
+    assert outside["status"] == "unverifiable"
+    assert "source" not in outside and "quote" not in outside
+
+
+def test_evidence_rejects_paths_outside_the_project_and_symlinks(tmp_path):
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    notes_root, chapter = _chapter(tmp_path, store)
+    evidence = StoryEngineEvidenceService(store, notes_root)
+    target = tmp_path / "outside"
+    target.mkdir()
+    (target / "secret.md").write_text("正文", encoding="utf-8")
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(notes_root / "linked"))
+    else:
+        (notes_root / "linked.md").symlink_to(target / "secret.md")
     linked = evidence.verify_reference(
-        _reference(chapter, "正文", source="linked.md", quote="正文")
+        _reference(chapter, "正文", source="linked/secret.md" if os.name == "nt" else "linked.md", quote="正文")
     )
 
-    assert outside["status"] == "unverifiable"
     assert linked["status"] == "unverifiable"
-    assert "source" not in outside and "quote" not in outside
     assert "source" not in linked and "quote" not in linked
 
 
-def test_evidence_fails_closed_when_secure_dirfd_open_is_unavailable(tmp_path, monkeypatch):
+def test_evidence_fails_closed_when_secure_open_is_unavailable(tmp_path, monkeypatch):
     store = StoryStateStore(tmp_path / "vault", project_id="alpha")
     body = "不可降级的章节来源。"
     notes_root, chapter = _chapter(tmp_path, store, body=body)
-    monkeypatch.setattr(backend.story_engine_evidence.os, "supports_dir_fd", set())
+    if os.name == "nt":
+        import _winapi
+
+        def denied(*args):
+            raise PermissionError("access denied")
+
+        monkeypatch.setattr(_winapi, "CreateFile", denied)
+    else:
+        monkeypatch.setattr(backend.story_engine_evidence.os, "supports_dir_fd", set())
 
     result = StoryEngineEvidenceService(store, notes_root).verify_reference(
         _reference(chapter, body)
@@ -133,6 +155,36 @@ def test_evidence_fails_closed_when_secure_dirfd_open_is_unavailable(tmp_path, m
 
     assert result["status"] == "unverifiable"
     assert "source" not in result and "quote" not in result
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows reparse points")
+def test_evidence_rejects_a_junction_swapped_in_after_path_validation(tmp_path, monkeypatch):
+    import _winapi
+
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    notes_root, chapter = _chapter(tmp_path, store)
+    service = StoryEngineEvidenceService(store, notes_root)
+    assert service._read_stable(chapter["note_path"])[0] == "verified"
+    # Keep the exact bytes and simulate a path swap between the precheck and the open.
+    (notes_root / "chapters").rename(notes_root / "original")
+    _winapi.CreateJunction(str(notes_root / "original"), str(notes_root / "chapters"))
+    monkeypatch.setattr(service, "_path_has_no_symlinks", lambda path: True)
+    assert service._read_stable(chapter["note_path"]) == ("unverifiable", None, None)
+
+
+def test_evidence_verifies_exact_multiline_chapter_bytes_and_enforces_byte_limit(tmp_path, monkeypatch):
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    body = "# 渡口\n\n𠮷与船夫告别。\n"
+    notes_root, chapter = _chapter(tmp_path, store, body=body)
+    service = StoryEngineEvidenceService(store, notes_root)
+    # The distributed Python 3.11 runtime predates pathlib's is_junction.
+    monkeypatch.delattr(Path, "is_junction", raising=False)
+    frozen = {"revision_id": chapter["current_revision_id"], "content_hash": content_fingerprint(body)}
+    size = len(body.encode("utf-8"))
+    monkeypatch.setattr(backend.story_engine_evidence, "MAX_EVIDENCE_DOCUMENT_BYTES", size)
+    assert service.verify_chapter_snapshot(chapter["id"], **frozen)["status"] == "verified"
+    monkeypatch.setattr(backend.story_engine_evidence, "MAX_EVIDENCE_DOCUMENT_BYTES", size - 1)
+    assert service.verify_chapter_snapshot(chapter["id"], **frozen)["status"] == "unverifiable"
 
 
 def test_evidence_scope_denial_omits_hidden_source_identity_and_text(tmp_path, monkeypatch):

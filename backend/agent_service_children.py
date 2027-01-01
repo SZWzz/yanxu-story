@@ -640,6 +640,7 @@ class AgentChildServiceMixin:
         scoped_materials: Mapping[str, Mapping[str, Any]] | None = None,
         creative_material: str = "",
         dispatch_allowed: Callable[[], bool] | None = None,
+        host_timeout_expired: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         from .agent_child_runner import ReadonlyChildRunner
         from .agent_child_scope import CHILD_SCOPE_UNPROVABLE, ChildMaterialScope, material_reader
@@ -857,6 +858,7 @@ class AgentChildServiceMixin:
             attempt=attempt,
             worker_id=worker_id,
             orphan_grace_seconds=orphan_grace_seconds,
+            host_timeout_expired=host_timeout_expired,
         )
         settled = await self._settle_child_wait(project_id, store, row, payload)
         return {

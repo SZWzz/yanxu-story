@@ -147,6 +147,9 @@ class ChildMaterialScope:
     store: Any
     fact: Mapping[str, Any]
     context_window: int | None = None
+    # Bound only by the host for a chapter review. Never infer a grant from
+    # "sequence:..." in a child task's untrusted context snapshot.
+    manuscript_reader_chapter_id: str | None = dataclasses.field(default=None, kw_only=True)
 
     @property
     def fingerprint(self) -> str:
@@ -206,7 +209,13 @@ class ChildMaterialScope:
                     "epistemic": "",
                     "believed_content": "",
                 }
-            reader_position = self.store.get_position(reader_position_id)
+            if self.manuscript_reader_chapter_id and reader_position_id == f"sequence:{self.manuscript_reader_chapter_id}":
+                anchor = self.store.get_chapter(self.manuscript_reader_chapter_id)
+                reader_position = self._chapter_position(anchor) if anchor else None
+                if not (reader_position and reader_position.get("synthetic_sequence")):
+                    reader_position = None
+            else:
+                reader_position = self.store.get_position(reader_position_id)
             if reader_position is None or reader_position.get("ordinal") is None:
                 return {
                     "allowed": False,
@@ -230,7 +239,7 @@ class ChildMaterialScope:
                     "epistemic": "",
                     "believed_content": "",
                 }
-            if chapter_position.get("synthetic_sequence"):
+            if chapter_position.get("synthetic_sequence") or reader_position.get("synthetic_sequence"):
                 reader_chapter_id = _text(reader_position.get("chapter_id"))
                 if not reader_chapter_id:
                     return {
@@ -327,6 +336,7 @@ class ChildMaterialScope:
             if str(row.get("id") or "") == chapter_id:
                 return {
                     "id": f"sequence:{chapter_id}",
+                    "chapter_id": chapter_id,
                     "ordinal": index + 1.0,
                     "synthetic_sequence": True,
                 }

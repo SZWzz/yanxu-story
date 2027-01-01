@@ -11,7 +11,7 @@ import {
 import { MaterialTemplatePreview } from './MaterialTemplatePreview';
 
 async function chooseOption(field: string, option: string) {
-  fireEvent.click(await screen.findByRole('button', { name: new RegExp(field) }));
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(field), expanded: false }));
   fireEvent.click(await screen.findByRole('option', { name: option }));
 }
 
@@ -55,7 +55,14 @@ function stubHappyPath() {
       { id: 'mfield_2', type_key: 'builtin:place', owner_entity_id: null, label: '气候', value_type: 'text', config: {}, active: true, sort_order: 2, revision_id: 'r2', is_private: false } as never,
     ],
   });
-  vi.mocked(previewMaterialTemplate).mockResolvedValue({ kind: 'ok', value: PREVIEW });
+  vi.mocked(previewMaterialTemplate).mockImplementation(async (_, __, args) => {
+    const selection = args.selectedFieldIds ?? TEMPLATE.field_ids;
+    return { kind: 'ok', value: {
+      ...PREVIEW, selected_field_ids: selection,
+      add_fields: PREVIEW.add_fields.filter((id) => selection.includes(id)),
+      existing_fields: PREVIEW.existing_fields.filter((id) => selection.includes(id)),
+    } };
+  });
 }
 
 function renderSection() {
@@ -161,6 +168,49 @@ describe('MaterialTemplatePreview（AM18）', () => {
 
     expect((await screen.findByRole('alert')).textContent).toContain('已重新读取');
     expect(onApplied).toHaveBeenCalled();
+  });
+
+  it('改选后不允许拿旧指纹提交，迟到的错误范围不能生效', async () => {
+    stubHappyPath();
+    renderSection();
+    await chooseOption('模板', '港口模板');
+    await screen.findByText(/会补上 1 个字段绑定/);
+    let finish!: () => void;
+    vi.mocked(previewMaterialTemplate).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ kind: 'ok', value: PREVIEW });
+    }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '气候' }));
+    const apply = screen.getByRole('button', { name: '应用模板' }) as HTMLButtonElement;
+    expect(apply.disabled).toBe(true);
+    fireEvent.click(apply);
+    expect(applyMaterialTemplate).not.toHaveBeenCalled();
+    await act(async () => finish());
+    expect((await screen.findByRole('alert')).textContent).toContain('预览');
+    expect(screen.queryByRole('button', { name: '应用模板' })).toBeNull();
+  });
+
+  it('应用时断线不保证字段没变，只重读模板与属性，不重复应用', async () => {
+    stubHappyPath();
+    vi.mocked(applyMaterialTemplate).mockResolvedValue({ kind: 'unknown-outcome', detail: 'network' });
+    const { onApplied } = renderSection();
+    await chooseOption('模板', '港口模板');
+    fireEvent.click(await screen.findByRole('button', { name: '应用模板' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('结果未知');
+    expect(screen.queryByText(/字段没有改动/)).toBeNull();
+    expect(screen.queryByRole('button', { name: '应用模板' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '核对字段' }));
+    await waitFor(() => expect(onApplied).toHaveBeenCalledTimes(1));
+    expect(fetchMaterialTemplates).toHaveBeenCalledTimes(2);
+    expect(applyMaterialTemplate).toHaveBeenCalledTimes(1);
+  });
+
+  it('目录没读到时说明问题，可以单独重读', async () => {
+    stubHappyPath();
+    vi.mocked(fetchMaterialTemplates).mockResolvedValueOnce({ kind: 'failed', detail: 'network' });
+    renderSection();
+    fireEvent.click(await screen.findByRole('button', { name: '重新读取模板' }));
+    await chooseOption('模板', '港口模板');
+    expect(await screen.findByText(/会补上 1 个字段绑定/)).toBeTruthy();
   });
 
   it('一个字段都不勾时应用按钮不可点', async () => {

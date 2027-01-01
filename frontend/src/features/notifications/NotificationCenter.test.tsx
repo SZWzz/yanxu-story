@@ -46,6 +46,24 @@ function renderCenter(overrides: Partial<Parameters<typeof NotificationCenter>[0
 }
 
 describe('NotificationCenter', () => {
+  it('keeps focus in the drawer and returns to the bell after Escape', () => {
+    const bell = document.createElement('button');
+    document.body.append(bell);
+    bell.focus();
+    const props = renderCenter();
+    const close = screen.getByRole('button', { name: '关闭通知' });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /移除通知/ }));
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(close, { key: 'Escape' });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    cleanup();
+    expect(document.activeElement).toBe(bell);
+    bell.remove();
+  });
+
   it('shows unread state, opens a notification, and exposes mark-read and dismiss actions', () => {
     const props = renderCenter();
     const dialog = screen.getByRole('dialog', { name: '通知' });

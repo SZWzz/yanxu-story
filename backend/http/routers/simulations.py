@@ -30,8 +30,9 @@ from ...agent_environment import (
     resolve_endpoint_for_agent,
     run_agent_verifiers,
 )
-from ...agent_simulation_runner import GroupChatBusy, GroupChatConflict, SimulationRunner
+from ...agent_simulation_runner import ActorRequestFailed, GroupChatBusy, GroupChatConflict, SimulationRunner
 from ...agent_simulations import simulation_store_for_runtime
+from ...group_chat_proposals import allowed_group_effects
 from ...group_chat_context import (
     build_readonly_project_snapshot,
     compact_actor_messages,
@@ -267,6 +268,8 @@ async def _run_group_chat_harness(
     memory_write_mode: str,
     custom_stream_fn: Any = None,
     on_progress: Any = None,
+    author_constraints: tuple[str, ...] = (),
+    is_cancelled: Any = None,
 ) -> dict[str, Any] | None:
     """Run a strictly narrowed ``CoreHarness`` tool loop for authorized group-chat members.
 
@@ -276,11 +279,15 @@ async def _run_group_chat_harness(
     from ...agent_runtime.provider import OpenAICompatStreamFn
     from ...agent_runtime.runner import CoreHarness
     from ...agent_tool_contracts import AgentToolContext
-    from ...agent_tools import build_story_tool_registry
+    from ...agent_tools import _author_constraint_rejection, build_story_tool_registry
     from yanxu_harness.core.types import Model
 
     registry = build_story_tool_registry()
     safe_tools = filter_group_chat_harness_tools(registry, effective_tools)
+    safe_tools = frozenset(
+        name for name in safe_tools
+        if not _author_constraint_rejection(registry.get(name), frozenset(author_constraints))
+    )
     if not safe_tools:
         return None
 
@@ -305,6 +312,7 @@ async def _run_group_chat_harness(
         context_snapshot=context_snapshot,
         allowed_tool_names=safe_tools,
         available_tool_names=safe_tools,
+        is_cancelled=is_cancelled,
         # Safe read + reviewable propose tools only (zero mutate/author_action/workspace/MCP).
         authorization_mode="auto",
         authorization_mode_ceiling="auto",
@@ -426,6 +434,8 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
         store = simulation_store_for_runtime()
         story_store = get_story_store(project_id)
         saved_agent = _resolve_saved_agent(store, project_id, member.actor_id)
+        if (saved_agent or {}).get("enabled") is False:
+            raise RuntimeError("group_member_disabled: 当前成员已停用。")
         is_default = bool((saved_agent or {}).get("is_default")) or member.actor_id == DEFAULT_AGENT_ENV_ID
         provider_route = member.provider_route or str((saved_agent or {}).get("provider_route") or "")
         model_override = member.model.strip() or str((saved_agent or {}).get("model") or "").strip()
@@ -454,6 +464,24 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
             if room_mode in {"collaboration", "group_chat"}
             else list(member.allowed_tools or (saved_agent or {}).get("allowed_tools") or ())
         )
+        limits = tuple(context.get("author_constraints") or ())
+        effective_tools = allowed_group_effects(effective_tools, limits)
+        remaining_requests = max(0, int(context.get("remaining_requests", member.max_requests or 6)))
+        is_cancelled = context.get("is_cancelled")
+
+        def member_stopped() -> bool:
+            if callable(is_cancelled) and is_cancelled():
+                return True
+            if saved_agent is None:
+                return False
+            current = _resolve_saved_agent(store, project_id, member.actor_id)
+            if current is None or current.get("enabled") is False:
+                return True
+            now_allowed = effective_group_chat_tools(member.allowed_tools, current, is_default=is_default)
+            return not set(effective_tools).issubset(now_allowed)
+
+        if not remaining_requests:
+            raise RuntimeError("actor_budget_exhausted: 当前成员已用完请求额度。")
         effective_max_tokens = (
             member.max_output_tokens
             or model_profile.get("max_output_tokens")
@@ -629,7 +657,7 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
         )
 
         raw_text = ""
-        model_requests_used = 1
+        model_requests_used = 0
         harness_used = False
         if use_harness:
             notes_root = (
@@ -648,10 +676,12 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
                 effective_tools=effective_tools,
                 endpoint=endpoint,
                 effective_max_tokens=effective_max_tokens,
-                max_turns=min(6, max(1, int(member.max_requests or 6))),
+                max_turns=min(6, remaining_requests),
                 viewer_entity_id=viewer_entity_id,
                 chapter_id=str(context.get("chapter_id") or ""),
                 memory_write_mode=memory_write_mode,
+                author_constraints=limits,
+                is_cancelled=member_stopped,
                 custom_stream_fn=custom_stream_fn,
                 on_progress=context.get("on_progress"),
             )
@@ -661,7 +691,9 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
                     if harness_out.get("unsupported_tools") and not callable(custom_stream_fn):
                         resource_warnings.append("当前模型无法使用工具，接下来只能用文字讨论。")
                     else:
-                        raise RuntimeError(str(harness_out.get("error") or "group_chat_harness_failed"))
+                        raise ActorRequestFailed(
+                            str(harness_out.get("error") or "group_chat_harness_failed"), model_requests_used,
+                        )
                 else:
                     raw_text = str(harness_out.get("text") or "").strip()
                     harness_used = True
@@ -698,20 +730,29 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
             )
 
             async def _call_provider(model_req: ModelRequest) -> Any:
-                if hasattr(provider, "generate_streaming"):
-                    progress_cb = context.get("on_progress")
-                    return await asyncio.to_thread(
-                        lambda: provider.generate_streaming(
-                            model_req,
+                nonlocal model_requests_used
+                if callable(is_cancelled) and is_cancelled():
+                    raise asyncio.CancelledError("group_chat_cancelled")
+                if model_requests_used >= remaining_requests:
+                    raise ActorRequestFailed("actor_budget_exhausted: 当前成员已用完请求额度。", model_requests_used)
+                if room_mode in {"group_chat", "collaboration"} and member_stopped():
+                    raise ActorRequestFailed("group_member_disabled: 当前成员授权已变更。", model_requests_used)
+                model_requests_used += 1
+                try:
+                    if hasattr(provider, "generate_streaming"):
+                        progress_cb = context.get("on_progress")
+                        return await asyncio.to_thread(
+                            provider.generate_streaming, model_req,
                             on_progress=progress_cb if callable(progress_cb) else None,
                         )
-                    )
-                return await asyncio.to_thread(provider.generate, model_req)
+                    return await asyncio.to_thread(provider.generate, model_req)
+                except Exception as exc:
+                    raise ActorRequestFailed(str(exc) or type(exc).__name__, model_requests_used) from exc
 
             try:
                 result = await _call_provider(req)
-            except Exception as exc:
-                if not _is_context_overflow_error(exc):
+            except ActorRequestFailed as exc:
+                if model_requests_used >= remaining_requests or not _is_context_overflow_error(exc):
                     raise
                 forced_messages, forced_meta = compact_actor_messages(
                     system_prompt,
@@ -735,7 +776,6 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
                     project_id=project_id,
                 )
                 result = await _call_provider(retry_req)
-                model_requests_used = 2
             raw_text = str(result.text or "").strip()
 
         public_text = raw_text
@@ -771,13 +811,23 @@ def _default_actor_invoker(project_id: str, actor: SimulationCastMember):
             converge = bool(parsed.get("converge", False))
             reason = str(parsed.get("reason") or "").strip()
             memory_note = str(parsed.get("memory_note") or "").strip()
-            if memory_note:
-                if memory_write_mode == "read_only":
+            if memory_note and not skipped and public_text:
+                if (
+                    "no_write" in limits or "candidate_only" in limits
+                    or model_requests_used > remaining_requests or member_stopped()
+                ):
+                    resource_warnings.append("本轮不允许写入成员记忆，本次笔记没有保存。")
+                elif memory_write_mode == "read_only":
                     resource_warnings.append("这个成员只能查看记忆，本次笔记没有保存。")
                 elif memory_write_mode == "auto" and saved_agent is not None:
-                    env = _agent_env(store, member.actor_id, project_id)
-                    env.ensure_initialized(None if is_default else saved_agent)
-                    env.add_fact(memory_note, kind="observation")
+                    current = _resolve_saved_agent(store, project_id, member.actor_id)
+                    live_policy = normalize_context_policy((current or {}).get("context_policy"))
+                    if current and current.get("enabled") is not False and live_policy.get("memory_write_mode") == "auto":
+                        env = _agent_env(store, member.actor_id, project_id)
+                        env.ensure_initialized(None if is_default else current)
+                        env.add_fact(memory_note, kind="observation")
+                    else:
+                        resource_warnings.append("成员的记忆权限已变更，本次笔记没有保存。")
                 else:
                     resource_warnings.append("成员建议记住这条笔记，等你确认后才会保存。")
         if not skipped and verifier_id:
@@ -923,14 +973,19 @@ def update_provider_pool_entry(
             set_provider_api_key(pid, body.api_key.strip())
         if body.disabled is not None:
             set_provider_disabled(pid, bool(body.disabled))
+        window_changed = "context_window" in body.model_fields_set
         if (
             body.base_url is not None
             or body.default_model is not None
             or body.timeout_seconds is not None
             or body.reasoning_effort is not None
+            or window_changed
         ):
             existing = get_provider_profile(pid)
             defaults = PROVIDER_DEFAULTS[pid]
+            window_source = existing.get("context_window_source") or ""
+            if window_changed:
+                window_source = "manual" if body.context_window is not None else ""
             set_provider_profile(
                 pid,
                 {
@@ -938,9 +993,9 @@ def update_provider_pool_entry(
                     "model": str(body.default_model).strip() if body.default_model is not None else str(existing.get("model") or defaults.get("model") or ""),
                     "endpoint_kind": existing.get("endpoint_kind"),
                     "timeout_seconds": float(body.timeout_seconds) if body.timeout_seconds is not None else float(existing.get("timeout_seconds") or 30.0),
-                    "context_window": existing.get("context_window"),
+                    "context_window": body.context_window if window_changed else existing.get("context_window"),
                     "max_output_tokens": existing.get("max_output_tokens"),
-                    "context_window_source": existing.get("context_window_source") or "",
+                    "context_window_source": window_source,
                     "reasoning_effort": str(body.reasoning_effort).strip().lower() if body.reasoning_effort is not None else str(existing.get("reasoning_effort") or "none"),
                 },
             )

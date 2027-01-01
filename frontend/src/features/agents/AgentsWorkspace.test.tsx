@@ -12,6 +12,28 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 describe('AgentsWorkspace L1/L2/L3 drill-down', () => {
+  it('模型目录在等待时仍能读取本书智能体，切换作品立即清除旧身份', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/simulations/providers')) return new Promise<Response>(() => {});
+      if (url.endsWith('/simulations/agents')) {
+        const first = url.includes('/projects/alpha/');
+        return jsonResponse({
+          project_id: first ? 'alpha' : 'beta',
+          agents: [{ agent_id: 'consultant', name: first ? '渡口顾问' : '长安顾问', role_kind: 'analyst' }],
+        });
+      }
+      if (url.includes('/entities')) return jsonResponse({ entities: [] });
+      return jsonResponse({});
+    }));
+    const props = { onChatWithAgent: vi.fn() };
+    const { rerender } = render(<AgentsWorkspace projectId="alpha" {...props} />);
+    expect(await screen.findByRole('button', { name: /渡口顾问/ })).toBeTruthy();
+    rerender(<AgentsWorkspace projectId="beta" {...props} />);
+    expect(screen.queryByText('渡口顾问')).toBeNull();
+    expect(await screen.findByRole('button', { name: /长安顾问/ })).toBeTruthy();
+  });
+
   it('lets an existing project expert opt out of automatic invitations while keeping their specialties', async () => {
     let agent = { agent_id: 'team', name: '顾问', role_kind: 'analyst' };
     const patches: unknown[] = [];

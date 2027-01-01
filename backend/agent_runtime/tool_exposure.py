@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass, replace
 from threading import Lock
 from typing import Any, Mapping, Sequence
 
+from ..agent_author_constraints import AUTHOR_LIMITS
 from ..agent_core.messages import to_tool_declaration
 from ..agent_core.types import ToolDeclaration, ToolSpec
 from ..agent_tool_contracts import AgentToolContext
@@ -75,6 +76,11 @@ class SessionToolCache:
         return (
             str(snapshot.get("agent_compressed_context_version") or 0),
             str(snapshot.get("_custom_agent_id") or ""),
+            str(snapshot.get("policy_fingerprint") or ""),
+            str(snapshot.get("scope") or "author"),
+            str(snapshot.get("viewer_entity_id") or ""),
+            str(snapshot.get("reader_position_id") or ""),
+            str(snapshot.get("story_position_id") or ""),
             context.authorization_mode,
             context.model_provider,
             context.model_id,
@@ -154,6 +160,29 @@ def projected_schema_bytes(records: Sequence[dict[str, Any]]) -> int:
     ]))
 
 
+_INTENT_SOURCES = ("author", "explicit", "dispatch", "unknown")
+_CREATION_PHASES = (
+    "exploring", "existing_work", "blueprint_review", "materials_discussion",
+    "chapter_planning", "ready_to_write", "unknown",
+)
+
+
+def intent_trace(snapshot: Mapping[str, Any], constraints: Sequence[str]) -> dict[str, Any] | None:
+    """Record only host enums. Never copy the guide, prompt, answers or target identifiers."""
+    version = snapshot.get("_intent_policy_version")
+    if type(version) is not int or version != 1:
+        return None
+    source = snapshot.get("_intent_source")
+    guide = snapshot.get("_creation_guidance")
+    phase = guide.get("phase") if isinstance(guide, Mapping) else None
+    return {
+        "version": version,
+        "source": source if source in _INTENT_SOURCES else "unknown",
+        "phase": phase if phase in _CREATION_PHASES else "unknown",
+        "constraints": [code for code in AUTHOR_LIMITS if code in constraints],
+    }
+
+
 def _normalize_routing_trace(value: Any, *, truncate: bool) -> dict[str, Any]:
     def mapping(item: Any, name: str, allowed: set[str]) -> Mapping[str, Any]:
         if not isinstance(item, Mapping) or set(item) - allowed:
@@ -190,13 +219,15 @@ def _normalize_routing_trace(value: Any, *, truncate: bool) -> dict[str, Any]:
             "trace_version", "attempt_id", "routing_mode", "routing_strategy", "semantic_strategy",
             "router_backend", "policy_version", "catalog_version", "rule_matches", "semantic_decision",
             "history_evidence", "final", "duration_ms", "truncated", "rule_coverage",
-            "semantic_dispatch", "discovery", "authorization", "omitted_count",
+            "semantic_dispatch", "discovery", "authorization", "omitted_count", "intent",
         },
     )
     version = trace.get("trace_version")
     duration = trace.get("duration_ms")
-    if isinstance(version, bool) or version not in {1, 2}:
+    if type(version) is not int or version not in {1, 2, 3}:
         raise ValueError("invalid tool exposure field: routing_trace.trace_version")
+    if version < 3 and "intent" in trace:
+        raise ValueError("invalid tool exposure field: routing_trace.intent")
     if not isinstance(duration, int) or isinstance(duration, bool) or not 0 <= duration <= 60_000:
         raise ValueError("invalid tool exposure field: routing_trace.duration_ms")
     if not isinstance(trace.get("truncated"), bool):
@@ -365,7 +396,15 @@ def _normalize_routing_trace(value: Any, *, truncate: bool) -> dict[str, Any]:
         "duration_ms": duration,
         "truncated": trace["truncated"],
     }
-    if version == 2:
+    if version == 3:
+        intent = mapping(trace.get("intent"), "intent", {"version", "source", "phase", "constraints"})
+        limits = strings(intent.get("constraints"), "intent.constraints", maximum=len(AUTHOR_LIMITS))
+        if (type(intent.get("version")) is not int or intent["version"] != 1
+                or intent.get("source") not in _INTENT_SOURCES or intent.get("phase") not in _CREATION_PHASES
+                or not set(limits).issubset(AUTHOR_LIMITS)):
+            raise ValueError("invalid tool exposure field: routing_trace.intent")
+        normalized["intent"] = {**intent, "constraints": limits}
+    if version >= 2:
         normalized["semantic_decision"].update({
             "accepted_profile_ids": accepted_profile_ids,
             "uncertain_profile_ids": uncertain_profile_ids,
@@ -445,13 +484,16 @@ def _normalize_routing_trace(value: Any, *, truncate: bool) -> dict[str, Any]:
                 normalized["semantic_decision"].get("candidate_assessments", []),
                 normalized["semantic_decision"]["candidate_profile_ids"],
                 normalized["semantic_decision"].get("uncertain_profile_ids", []),
-                normalized["discovery"]["pending_capability_requests"] if version == 2 else [],
+                normalized["discovery"]["pending_capability_requests"] if version >= 2 else [],
+                # These are diagnostic copies. The manifest and live gateway
+                # retain all declarations, author constraints and approvals.
+                normalized["authorization"]["requirements"] if version >= 2 else [],
             )
             collection = next((items for items in collections if items), None)
             if collection is None:
                 raise ValueError("tool exposure routing_trace exceeds its bounded storage size")
             collection.pop()
-            if version == 2:
+            if version >= 2:
                 normalized["omitted_count"] += 1
                 if normalized["omitted_count"] > 10_000:
                     raise ValueError("tool exposure routing_trace omitted count exceeds its bounded size")

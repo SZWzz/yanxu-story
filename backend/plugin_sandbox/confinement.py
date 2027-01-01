@@ -4,13 +4,14 @@ The rule is: if the platform cannot establish confinement, the plugin does not r
 There is no silent fallback to an unsandboxed subprocess — a "sandbox" that only
 promises good behaviour is worse than no sandbox, because the UI would claim isolation.
 
-Verified here: macOS (`sandbox-exec`). Linux uses `bwrap` when installed. Windows
-needs an AppContainer helper that is not implemented yet, so it raises
-``sandbox_unavailable`` instead of pretending.
+macOS uses sandbox-exec, Linux uses bwrap, and Windows requires a native
+AppContainer launch. A Windows plan is deliberately not a Popen argv.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from functools import lru_cache
 import os
 import shutil
 import sys
@@ -156,6 +157,22 @@ def _bwrap(python: str, args: list[str], *, package_dir: Path, storage_dir: Path
     return command
 
 
+@dataclass(frozen=True)
+class WindowsLaunch:
+    frozen: bool
+
+
+@lru_cache(maxsize=1)
+def _windows_issue() -> str | None:
+    try:
+        from .windows_appcontainer import probe
+
+        probe()
+        return None
+    except (OSError, ImportError, AttributeError, ValueError) as exc:
+        return f"Windows 无法建立 AppContainer 隔离，暂时不能运行 Python 插件。{exc}"
+
+
 def sandbox_availability() -> dict[str, object]:
     """Return whether OS-level plugin confinement is available on this host."""
     if sys.platform == "darwin":
@@ -173,14 +190,24 @@ def sandbox_availability() -> dict[str, object]:
             "sandbox_unavailable_reason": "没有找到 bubblewrap（bwrap），无法在 Linux 上隔离插件；请安装 bwrap 后再试",
         }
     if sys.platform == "win32" or os.name == "nt":
-        return {
-            "sandbox_available": False,
-            "sandbox_unavailable_reason": "Windows 的 AppContainer 隔离尚未实现；为避免无隔离运行，插件在 Windows 上暂不可用",
-        }
+        reason = _windows_issue()
+        return {"sandbox_available": reason is None, "sandbox_unavailable_reason": reason}
     return {
         "sandbox_available": False,
         "sandbox_unavailable_reason": f"当前平台 {sys.platform} 没有可用的插件隔离机制",
     }
+
+
+def require_runtime(*, declarative: bool) -> None:
+    """Check the signed manifest before changing trust, switches or the environment."""
+    if declarative:
+        return
+    status = sandbox_availability()
+    if status.get("sandbox_available") is not True:
+        raise SandboxUnavailable(
+            "sandbox_unavailable",
+            str(status.get("sandbox_unavailable_reason") or "无法安全运行 Python 插件。"),
+        )
 
 
 def build_launch(
@@ -193,8 +220,8 @@ def build_launch(
     site_packages: tuple[Path, ...] = (),
     notes_read_dir: Path | None = None,
     frozen: bool | None = None,
-) -> list[str]:
-    """Return the argv that runs the worker under OS confinement, or raise."""
+) -> list[str] | WindowsLaunch:
+    """Return the platform launch plan, or raise if confinement cannot be built."""
     package_dir = package_dir.resolve()
     storage_dir = storage_dir.resolve()
     if notes_read_dir is not None:
@@ -217,10 +244,9 @@ def build_launch(
     if sys.platform.startswith("linux"):
         return _bwrap(python, args, package_dir=package_dir, storage_dir=storage_dir, worker_path=worker_path, permissions=granted, site_packages=tuple(site_packages), notes_read_dir=notes_read_dir)
     if sys.platform == "win32" or os.name == "nt":
-        raise SandboxUnavailable(
-            "windows_appcontainer_unavailable",
-            "Windows 的 AppContainer 隔离尚未实现；为避免无隔离运行，插件在 Windows 上暂不可用",
-        )
+        if reason := _windows_issue():
+            raise SandboxUnavailable("windows_appcontainer_unavailable", reason)
+        return WindowsLaunch(is_frozen)
     raise SandboxUnavailable(
         "sandbox_unavailable", f"当前平台 {sys.platform} 没有可用的插件隔离机制"
     )

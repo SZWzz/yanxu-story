@@ -115,6 +115,8 @@ class ProviderPoolUpdateBody(BaseModel):
     disabled: bool | None = None
     timeout_seconds: float | None = Field(None, ge=5.0, le=300.0)
     reasoning_effort: str | None = None
+    # Missing leaves the stored limit alone. Explicit null removes the override.
+    context_window: int | None = Field(None, ge=1024, strict=True)
 
 
 class ProviderPoolModelsBody(BaseModel):

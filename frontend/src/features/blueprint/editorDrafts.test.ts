@@ -312,3 +312,28 @@ it('restores the last edited manual revision for a guarded update after reloadin
   });
   await removeEditorDraft(identity);
 });
+
+it('本地恢复、历史版本复制和再编辑都不复用旧蓝图声音卡，原始记录保持可读', () => {
+  const target = { projectId: 'alpha', scopeKey: 'book', draftId: null };
+  const legacy = { ...book('原稿'), character_voice_cards: [{ entity_id: 'id_1', speech_traits: '慢', catchphrases: [], taboo_phrases: [] }] };
+  store().seed(target, { content: legacy, baseContent: book('原稿'), baseContentHash: 'h', baseAdoptedRevisionId: null }, { replace: true });
+  expect(store().read(target)?.content).toEqual(book('原稿'));
+  expect(store().read(target)?.dirty).toBe(false);
+  store().edit(target, { ...legacy, premise: '更新' });
+  expect(store().read(target)?.content).toEqual(book('更新'));
+  expect(store().read(target)?.dirty).toBe(true);
+  expect(legacy.character_voice_cards[0].speech_traits).toBe('慢');
+});
+
+it('保留旧本地草稿中未采用的声音卡，仅作只读恢复，不能带入新草稿或其他项目', async () => {
+  const target = { projectId: 'alpha', scopeKey: 'book', draftId: null };
+  const cards = [{ entity_id: 'id_1', speech_traits: '慢' }];
+  await recoveryStore.save({ kind: 'blueprint', projectId: 'alpha', documentId: editorRecoveryDocumentId(target),
+    path: '', draft: JSON.stringify({ ...book('旧草稿'), character_voice_cards: cards }), baseFingerprint: null,
+    savedAt: new Date().toISOString() });
+  expect((await loadEditorDraft(target))?.content).toEqual(book('旧草稿'));
+  await removeEditorDraft(target);
+  const { loadLocalVoiceArchive } = await import('./editorDrafts');
+  expect(await loadLocalVoiceArchive('alpha')).toEqual(cards);
+  expect(await loadLocalVoiceArchive('beta')).toEqual([]);
+});

@@ -291,6 +291,9 @@ def public_pending(value: Any) -> dict[str, Any] | None:
 
 
 _PRIVATE_ROUTING_FIELDS = frozenset({
+    "_intent_policy_version", "_intent_source", "_intent_task", "_blueprint_request", "_book_settings",
+    "_creation_request", "_creation_guidance", "_workflow_offer", "_creative_workflow_version",
+    "_agent_answer_constraints", "_workflow_context_version",
     "_agent_tool_exposure_manifest",
     "_agent_tool_routing_trace_history",
     CAPABILITY_STATUS_CONTEXT_KEY,

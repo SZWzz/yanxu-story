@@ -28,8 +28,8 @@ desktop/
 ```bash
 npm --prefix desktop install
 npm --prefix desktop test                     # unit + sidecar lifecycle (node:test)
-npm --prefix frontend run build               # the shell loads frontend/dist through FastAPI
 python scripts/vendor_assets.py               # offline browser libraries (share page / print preview)
+npm --prefix frontend run build               # the shell loads frontend/dist through FastAPI
 npm --prefix desktop start                    # dev mode: runs .venv/bin/python desktop/sidecar/main.py
 ```
 
@@ -41,12 +41,38 @@ plus desktop preferences — never provider keys or project content.
 
 ## Package
 
+Use the project environment and build the frontend first. The sidecar and
+llama-server must both match the target OS and architecture. For a native
+Windows x64 build, run these commands from the repository root.
+
+```powershell
+$python = (Resolve-Path '.venv\Scripts\python.exe').Path
+& $python -m pip install -r desktop/requirements-sidecar.txt
+& $python desktop/scripts/prepare-llama-server.py --platform win32 --arch x64 --clean
+& $python desktop/scripts/build-sidecar.py --clean --require-native-rag
+& $python desktop/scripts/smoke-sidecar.py --llama-server desktop/resources/llama/llama-server.exe --require-llama --require-native-rag --plan-loop
+npm --prefix desktop run make -- --arch=x64
+& $python desktop/scripts/verify-artifacts.py --platform win32 --arch x64
+$app = 'desktop/out/Yanxu Story-win32-x64/Yanxu Story.exe'
+node desktop/scripts/smoke-first-run.js --app $app
+node desktop/scripts/smoke-packaged-app.js --app $app
+& $python desktop/scripts/smoke-agent-turn.py --command 'desktop/out/Yanxu Story-win32-x64/resources/sidecar/yanxu-sidecar.exe'
+```
+
+The Windows first-run check uses a disposable profile, workspace and publisher
+trust file. It verifies the exact signed Note Statistics fixture, installs it
+through the packaged API, reopens the workspace, counts three words and removes
+the plugin. A working AppContainer is required for this check. The agent smoke
+uses a local protocol fixture. These checks leave the OS installation untouched.
+
+For a macOS arm64 build, use the matching runtime and sidecar.
+
 ```bash
 python -m pip install -r desktop/requirements-sidecar.txt
+python desktop/scripts/prepare-llama-server.py --platform darwin --arch arm64 --clean
 python desktop/scripts/build-sidecar.py --clean     # desktop/resources/sidecar (this machine's arch)
 python desktop/scripts/smoke-sidecar.py             # packaged binary, cwd outside the repo
 npm --prefix desktop run make -- --arch=arm64       # or x64; DMG maker only on macOS
-npm --prefix desktop run make -- --platform=win32 --arch=x64   # NSIS installer; works on macOS too
 node desktop/scripts/smoke-packaged-app.js          # packaged app: ready gate, project+note via bundled sidecar, restart
 python desktop/scripts/write-artifact-manifest.py --arch arm64 --platform-name darwin
 ```

@@ -319,6 +319,14 @@ describe('story services', () => {
     }
   });
 
+  it('passes cancellation to the request for an obsolete entity search', async () => {
+    const fetcher = vi.fn().mockResolvedValue(Response.json({entities:[]}));
+    vi.stubGlobal('fetch', fetcher);
+    const { signal } = new AbortController();
+    await fetchEntities('alpha', {kind:'character', status:'active'}, signal);
+    expect(fetcher.mock.calls[0][1].signal).toBe(signal);
+  });
+
   it('requests the next entity page with the server-owned offset', async () => {
     respond(200, { entities: [ENTITY], options: [], has_more: true });
 
@@ -571,6 +579,16 @@ describe('story services', () => {
       body: { profile: { gender: '男', appearance: '银发' }, expected_revision_id: 'rev_1' },
     });
     expect(after).toMatchObject({ kind: 'ok', profile: { revision_id: 'rev_2' } });
+  });
+
+  it('reads character voices with ordered phrase lists and rejects malformed phrases', async () => {
+    const profile = { speech_traits: '冷静', catchphrases: ['慢点', '再想想'], taboo_phrases: ['走开'], dialogue_example: '吃了没？' };
+    respond(200, { entity_id: 'ent_1', profile, revision_id: 'rev_1' });
+    expect(await fetchCharacterProfile('alpha', 'ent_1')).toMatchObject({ kind: 'ok', profile: { profile } });
+    for (const catchphrases of ['错', [42], Array(7).fill('词'), ['字'.repeat(81)]]) {
+      respond(200, { entity_id: 'ent_1', profile: { catchphrases }, revision_id: 'rev_1' });
+      expect(await fetchCharacterProfile('alpha', 'ent_1')).toMatchObject({ kind: 'failed' });
+    }
   });
 
   it('does not trust malformed character profile fields', async () => {
@@ -1359,6 +1377,39 @@ describe('事实与伏笔的写入口', () => {
  * 这里钉住「同一轮渲染里的重复读只发一次」，同时钉住「过了窗口仍然真的重新请求」。
  */
 describe('章节读取的短时去重', () => {
+  it.each([200, 503])('建章回复 %i 后重新读取章节，晚到的建章前响应不能覆盖新目录', async status => {
+    const row = { id: 'c1', project_id: 'alpha', title: '潮', note_path: '章节/潮.md' };
+    let deliver!: (value: Response) => void;
+    const before = new Promise<Response>(resolve => { deliver = resolve; });
+    const fetcher = vi.fn()
+      .mockReturnValueOnce(before)
+      .mockResolvedValueOnce(Response.json(row, { status }))
+      .mockResolvedValueOnce(Response.json({ chapters: [row] }));
+    vi.stubGlobal('fetch', fetcher);
+    const oldRead = fetchChapters('alpha');
+    await createStoryChapter('alpha', { title: row.title, note_path: row.note_path, operation_id: 'manual-1' });
+    deliver(Response.json({ chapters: [] }));
+    await oldRead;
+    expect(await fetchChapters('alpha')).toEqual({ kind: 'ok', chapters: [row] });
+  });
+
+  it('写入后目录立即失效，另一作品的缓存仍可使用', async () => {
+    respond(200, { chapters: [] });
+    await fetchChapters('alpha');
+    await fetchChapters('beta');
+    const row = { id: 'c1', project_id: 'alpha', title: '潮', note_path: '章节/潮.md' };
+    respond(200, row);
+    await createStoryChapter('alpha', { title: row.title, note_path: row.note_path, operation_id: 'manual-1' });
+    respond(200, { chapters: [row] });
+    expect(await fetchChapters('alpha')).toEqual({ kind: 'ok', chapters: [row] });
+    expect(await fetchChapters('beta')).toEqual({ kind: 'ok', chapters: [] });
+  });
+
+  it('错误状态附带空目录也不当成成功的空书', async () => {
+    respond(503, { chapters: [] });
+    expect(await fetchChapters('alpha')).toMatchObject({ kind: 'failed' });
+  });
+
   it('紧挨着的两次 fetchChapters 只发一次请求', async () => {
     respond(200, { chapters: [] });
     await fetchChapters('alpha');

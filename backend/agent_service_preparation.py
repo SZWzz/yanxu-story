@@ -56,7 +56,8 @@ class AgentPreparationServiceMixin:
         char_budget: int,
     ) -> tuple[dict[str, Any], ResolvedTaskPolicy, dict[str, Any]]:
         turn_context = dict(turn.get("context") or {})
-        if not turn_context.get("_plot_phase") and not turn_context.get("recovery_continuation"):
+        if ("_intent_task" not in turn_context and not turn_context.get("_plot_phase")
+                and not turn_context.get("recovery_continuation")):
             plot_flow.bind_plot_request(
                 self,
                 project_id,
@@ -273,6 +274,12 @@ class AgentPreparationServiceMixin:
             notes_root=str(Path(self.notes_root_provider(project_id)).resolve()),
             workspace_root=str(Path(self.workspace_root_provider(project_id)).resolve()),
             context=turn_context,
+            workflow_context=AgentToolContext(
+                project_id=project_id, session_id=session_id, turn_id=turn_id, attempt_id=attempt_id,
+                run_id=run_id, store=story_store, notes_root=Path(self.notes_root_provider(project_id)),
+                context_snapshot=turn_context,
+            ) if (turn_context.get("_workflow_context_version") == 1
+                  and not (session.get("context") or {}).get("custom_agent_id")) else None,
         )
         history, compressed_context_snapshot, compression_restore_history = (
             self._context_history_after_checkpoint(
@@ -404,6 +411,29 @@ class AgentPreparationServiceMixin:
             task_policy=task_policy,
             resume_prompt=resume_prompt,
         )
+        # A rejected submission, a lost lease or a failed skill binding must
+        # never start a guide. Resume with exactly the original instructions.
+        request = turn_context.get("_creation_request")
+        if request and "_creation_guidance" not in turn_context and not resume_prompt:
+            from .story_creation_guidance import follow_creation_request
+            request = follow_creation_request(store.story_store, session_id, turn_id, turn_context) or request
+        if request and request.get("action") != "lookup" and "_creation_guidance" not in turn_context:
+            from .story_creation_guidance import settle_creation_request
+            if token.cancelled or not store.is_attempt_lease_valid(
+                attempt_id, worker_id=self.worker_id, lease_token=lease_token,
+            ):
+                raise AgentConflict("引导请求已取消或失效。")
+            guidance = settle_creation_request(
+                store.story_store, Path(self.notes_root_provider(project_id)), session_id,
+                turn_id, request,
+            )
+            current = store.get_turn(turn_id)
+            frozen = {**current["context"], "_creation_request": request, "_creation_guidance": guidance}
+            store.update_turn(turn_id, attempt_id=attempt_id, worker_id=self.worker_id,
+                              lease_token=lease_token, context=frozen)
+            turn["context"] = frozen
+            turn_context["_creation_request"] = request
+            turn_context["_creation_guidance"] = guidance
         memory_snapshot = prepare_memory(
             store=store,
             project_id=project_id,

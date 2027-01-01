@@ -19,7 +19,7 @@ from .story_cognition_hints import compute_onstage_cognition_gaps
 from .story_model_call import ModelCallError, call_configured_model_text
 from .story_resource_repository import previous_chapter_id_for, project_entity_resources
 from .story_state_base import StoryStateError, _now
-from .story_style_compiler import compile_style_rules, infer_scene_type_for_chapter
+from .story_style_compiler import chapter_voice_ids, compile_style_rules, infer_scene_type_for_chapter, resolve_character_voices
 
 BRANCH_SANDBOX_MODES = frozenset({"auto", "model", "template"})
 
@@ -44,13 +44,7 @@ def build_branch_context_manifest(
     ]
 
     prev_chapter_id = previous_chapter_id_for(store, chapter_id)
-    onstage_ids: list[str] = []
-    if chapter.get("pov_entity_id"):
-        onstage_ids.append(str(chapter["pov_entity_id"]))
-    for participant in chapter.get("participant_entity_ids") or ():
-        pid = str(participant or "").strip()
-        if pid and pid not in onstage_ids:
-            onstage_ids.append(pid)
+    onstage_ids = chapter_voice_ids(chapter)
 
     resource_items: list[dict[str, Any]] = []
     depleted_items: list[dict[str, Any]] = []
@@ -101,12 +95,15 @@ def build_branch_context_manifest(
         prompt_hint or str(chapter.get("title") or ""),
         chapter_content=chapter_content,
     )
-    pov_entity = store.get_entity(str(chapter.get("pov_entity_id") or "")) if chapter.get("pov_entity_id") else None
+    names, cards = resolve_character_voices(store, {"scope": "author"}, onstage_ids)
     compiled_style = compile_style_rules(
         book_content,
         chapter_content=chapter_content,
         scene_type=scene_hint,
-        viewer_name=str(pov_entity.get("name") or "") if pov_entity else "",
+        viewer_name=names.get(chapter.get("pov_entity_id"), ""),
+        onstage_entity_ids=names,
+        voice_cards=cards,
+        entity_names=names,
     )
 
     return {

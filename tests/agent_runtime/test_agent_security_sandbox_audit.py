@@ -6,6 +6,7 @@ import asyncio
 import io
 import json
 import zipfile
+from path_links import linked_file
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -306,33 +307,34 @@ def test_run_bash_rejects_cwd_relative_symlink_escape_and_hidden_target(tmp_path
     notes = tmp_path / "notes"
     sub = notes / "sub"
     sub.mkdir(parents=True)
-    outside = tmp_path / "secret.txt"
+    outside = tmp_path / "outside" / "secret.txt"
+    outside.parent.mkdir()
     outside.write_text("TOP_SECRET", encoding="utf-8")
     hidden_dir = notes / ".storyide"
     hidden_dir.mkdir()
     hidden_file = hidden_dir / "story.sqlite3"
     hidden_file.write_text("DB_DATA", encoding="utf-8")
 
-    (sub / "esc.txt").symlink_to(outside)
-    (sub / "db_link.txt").symlink_to(hidden_file)
+    escaped = linked_file(sub / "esc.txt", outside).relative_to(sub).as_posix()
+    hidden = linked_file(sub / "db_link.txt", hidden_file).relative_to(sub).as_posix()
 
     ctx = _make_ctx(tmp_path, notes=notes)
 
     with pytest.raises(StoryStateError, match="workspace|hidden|sensitive"):
-        _preview_run_bash(ctx, RunBashArgs(command="cat esc.txt", cwd="sub"))
+        _preview_run_bash(ctx, RunBashArgs(command=f"cat {escaped}", cwd="sub"))
     with pytest.raises(StoryStateError, match="workspace|hidden|sensitive"):
-        asyncio.run(_run_bash(ctx, RunBashArgs(command="cat esc.txt", cwd="sub")))
+        asyncio.run(_run_bash(ctx, RunBashArgs(command=f"cat {escaped}", cwd="sub")))
 
     with pytest.raises(StoryStateError, match="hidden|sensitive|workspace"):
-        _preview_run_bash(ctx, RunBashArgs(command="cat db_link.txt", cwd="sub"))
+        _preview_run_bash(ctx, RunBashArgs(command=f"cat {hidden}", cwd="sub"))
     with pytest.raises(StoryStateError, match="hidden|sensitive|workspace"):
-        asyncio.run(_run_bash(ctx, RunBashArgs(command="cat db_link.txt", cwd="sub")))
+        asyncio.run(_run_bash(ctx, RunBashArgs(command=f"cat {hidden}", cwd="sub")))
 
     # Direct helper check with cwd
     with pytest.raises(StoryStateError):
-        _validate_workspace_argument("esc.txt", notes.resolve(), cwd=sub.resolve())
+        _validate_workspace_argument(escaped, notes.resolve(), cwd=sub.resolve())
     with pytest.raises(StoryStateError):
-        _reject_high_risk_command("cat db_link.txt", root=notes.resolve(), cwd=sub.resolve())
+        _reject_high_risk_command(f"cat {hidden}", root=notes.resolve(), cwd=sub.resolve())
 
 
 def test_run_bash_blocked_in_pov_and_missing_viewer_scope(tmp_path: Path) -> None:

@@ -173,7 +173,12 @@ test('an unexpected exit is reported as crashed, not as a running sidecar', asyn
   const info = await instance.waitForExit();
   await waitFor(() => instance.state === 'crashed');
 
-  assert.equal(info.signal, 'SIGKILL');
+  if (process.platform === 'win32') {
+    assert.equal(info.signal, null);
+    assert.ok(Number.isInteger(info.code) && info.code !== 0);
+  } else {
+    assert.equal(info.signal, 'SIGKILL');
+  }
   assert.equal(exits.length, 1);
   assert.equal(instance.state, 'crashed');
   assert.equal(isAlive(pid), false);
@@ -226,8 +231,9 @@ test('on Windows the whole process tree is stopped with taskkill /T /F', async (
   const result = await launch(instance, 'healthy');
   const pid = instance.child.pid;
 
-  await instance.stop({ timeoutMs: 2000 });
+  const stopped = await instance.stop({ timeoutMs: 2000 });
 
+  assert.equal(stopped.forced, true);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].command, 'taskkill');
   assert.deepEqual(calls[0].args, ['/pid', String(pid), '/T', '/F']);

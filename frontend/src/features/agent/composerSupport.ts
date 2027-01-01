@@ -1,4 +1,4 @@
-import { lazy } from 'react';
+import { lazy, type ReactNode } from 'react';
 
 import type { AgentContextPreview, AgentContextSuggestionKind, AgentWorkflow } from '../../services/agent';
 import type { ImportItemResult } from '../../services/documents';
@@ -117,6 +117,7 @@ export const WORKFLOWS: ReadonlyArray<{
 export type ComposerProps = {
   projectId: string;
   sessionId: string | null;
+  sessionHints?: ReactNode;
   /** 未配置模型时打开连接设置；已配置时可从当前服务商清单中选择模型。 */
   onOpenSettings: () => void;
   onOpenDocument?: (path: string) => void;

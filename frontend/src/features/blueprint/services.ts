@@ -1,3 +1,4 @@
+import type { CharacterVoice } from '../../services/storyTypes';
 import { authorErrorDetail } from '../../lib/authorLabels';
 /**
  * 蓝图 HTTP 客户端（B06 起用；写侧在 B07 接入）。
@@ -11,7 +12,6 @@ import type {
   BlueprintAdoptionReceipt,
   BlueprintAnalysisImportResult,
   BlueprintChapterPage,
-  BlueprintCharacterVoiceCard,
   BlueprintCurrent,
   BlueprintDraftDetail,
   BlueprintDraftPage,
@@ -66,7 +66,11 @@ export async function fetchBlueprintCurrent(
   }
   if (result.response.status === 404) return { kind: 'not-found' };
   if (!result.response.ok) return { kind: 'refused', message: detailOf(result.payload) };
-  return { kind: 'ok', value: result.payload as BlueprintCurrent };
+  const value = result.payload as BlueprintCurrent;
+  if (value?.project_id !== projectId) return { kind:'failed', detail:'无法核对蓝图所属作品。' };
+  return { kind: 'ok', value: scopeKey === 'book'
+    ? { ...value, book_settings_available: value.scope?.kind === 'book' && value.book_settings_available === true }
+    : value };
 }
 
 /** 章节目录（既有稿件顺序），游标是服务端的版本化锚点。 */
@@ -331,6 +335,34 @@ export async function fetchBlueprintOperation(
   return { kind: 'ok', value: (result.payload ?? {}) as Record<string, unknown> };
 }
 
+export interface CharacterVoicePage {
+  project_id: string;
+  items: Array<CharacterVoice & { entity_id: string; name: string }>;
+  total: number;
+}
+
+export async function fetchCharacterVoices(
+  projectId: string,
+  options: { query: string; limit: number; offset: number },
+  signal?: AbortSignal,
+): Promise<BlueprintResult<CharacterVoicePage>> {
+  const result = await send('GET', endpoint('/character-voices', projectId, options), undefined, signal);
+  if (isTransportFailure(result)) {
+    return result.kind === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'failed', detail: result.detail };
+  }
+  if (!result.response.ok) return { kind: 'refused', message: detailOf(result.payload) };
+  const page = result.payload as CharacterVoicePage;
+  if (page?.project_id !== projectId || !Number.isSafeInteger(page.total) || page.total < 0 ||
+      !Array.isArray(page.items) || page.items.length > options.limit || page.items.some(row =>
+        typeof row?.entity_id !== 'string' || !row.entity_id || typeof row.name !== 'string' || !row.name ||
+        [row.speech_traits, row.dialogue_example].some(text => text !== undefined && typeof text !== 'string') ||
+        [row.catchphrases, row.taboo_phrases].some(values => values !== undefined &&
+          (!Array.isArray(values) || !values.every(item => typeof item === 'string'))))) {
+    return { kind: 'failed', detail: '人物声音列表格式无效。' };
+  }
+  return { kind: 'ok', value: page };
+}
+
 export async function previewBlueprintStyle(
   projectId: string,
   payload: {
@@ -340,7 +372,6 @@ export async function previewBlueprintStyle(
     viewer_name?: string;
     temporary_override?: string;
     forbidden_proper_nouns?: string[];
-    character_voice_cards?: BlueprintCharacterVoiceCard[];
     onstage_entity_ids?: string[];
   },
   signal?: AbortSignal,

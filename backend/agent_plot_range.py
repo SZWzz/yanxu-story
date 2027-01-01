@@ -6,7 +6,7 @@ import re
 import unicodedata
 from pathlib import PurePosixPath
 
-from .agent_blueprint_intent import without_blueprint_material
+from .agent_author_constraints import unquoted_author_text
 from .agent_store import AgentConflict
 from .document_store import trashed_document_paths
 from .story_canonical import canonical_hash
@@ -32,7 +32,7 @@ def _number(value: str) -> int:
 
 
 def _bounds(prompt: str) -> tuple[int, int] | None:
-    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", without_blueprint_material(prompt)))
+    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", unquoted_author_text(prompt)))
     text = re.sub(r'“[^“”]*”|‘[^‘’]*’|「[^「」]*」|"[^"]*"|`[^`]*`', "", text)
     if _EXCLUDE.search(text):
         return None
@@ -72,6 +72,9 @@ def resolve_range(host, project_id, session_id, chapter_id, prompt, context) -> 
         or context.get("_plot_phase") in ("draft", "rewrite", "edit")
         or (context.get("target_selection") or {}).get("kind") == "document"
     ):
+        return None
+    from .agent_plot_flow import workflow_offer
+    if workflow_offer(prompt, context):
         return None
     bounds = _bounds(prompt)
     if bounds is None:

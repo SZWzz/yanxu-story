@@ -1,8 +1,6 @@
 import { expect, test } from '@playwright/test';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { backendPython } from './pythonCommand';
+import { backendPython, isolatedSettings, isolatedWorkspace } from './pythonCommand';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { cpus, totalmem } from 'node:os';
 import { request as apiRequest, type APIRequestContext } from '@playwright/test';
@@ -38,7 +36,7 @@ let server: ChildProcess;
 let api: APIRequestContext;
 let project = '';
 const repoRoot = join(process.cwd(), '..');
-const vault = mkdtempSync(join(tmpdir(), 'storyide-perf-'));
+const { vault, settingsDir } = isolatedWorkspace('storyide-perf-');
 
 function percentile(values: number[], fraction = 0.95): number {
   const sorted = [...values].sort((left, right) => left - right);
@@ -75,8 +73,7 @@ test.beforeAll(async () => {
         // engine demands an account session and every request here answers 401.
         STORYIDE_IDENTITY_URL: '',
         PYDANTIC_AI_NO_BANNER: '1',
-        STORYIDE_PROVIDER_CONFIG_FILE: join(vault, 'credentials', 'providers.json'),
-        OPENCODE_AUTH_FILE: join(vault, 'opencode-auth.json'),
+        ...isolatedSettings(settingsDir),
       },
       stdio: 'ignore',
     },

@@ -47,6 +47,42 @@ def test_a_template_is_bounded_and_only_references_its_own_type(tmp_path):
         templates.create_template("builtin:place", "又一个", [place_fields[0]["id"]])
 
 
+def test_template_cannot_bind_place_fields_to_a_character(tmp_path):
+    store, fields, templates = _services(tmp_path)
+    hero = store.create_entity(kind="character", name="顾宁")
+    field = fields.create_field("builtin:place", "气候", "text")
+    template = templates.create_template("builtin:place", "港口", [field["id"]])
+    with pytest.raises(MaterialError, match="type"):
+        templates.preview(hero["id"], template["id"], hero["revision_id"], template["revision_id"])
+    with pytest.raises(MaterialError, match="type"):
+        templates.patch_template(template["id"], {"type_key": "builtin:character"}, template["revision_id"])
+    assert fields.read_values(hero["id"])["definitions"] == []
+
+
+def test_shared_template_cannot_include_an_entry_private_field(tmp_path):
+    store, fields, templates = _services(tmp_path)
+    port = store.create_entity(kind="place", name="雾港")
+    private = fields.create_field("builtin:place", "本港备注", "text", owner_entity_id=port["id"])
+    with pytest.raises(MaterialError, match="private"):
+        templates.create_template("builtin:place", "港口", [private["id"]])
+    assert templates.list_templates("builtin:place") == []
+
+
+@pytest.mark.parametrize("patch", [{"active": False}, {"label": "天气变更"}])
+def test_template_must_revalidate_the_reviewed_field_definitions(tmp_path, patch):
+    store, fields, templates = _services(tmp_path)
+    port = store.create_entity(kind="place", name="雾港")
+    field = fields.create_field("builtin:place", "气候", "text")
+    template = templates.create_template("builtin:place", "港口", [field["id"]])
+    args = (port["id"], template["id"], port["revision_id"], template["revision_id"])
+    preview = templates.preview(*args)
+    fields.patch_field(field["id"], patch, field["revision_id"])
+    with pytest.raises(StoryRevisionError):
+        templates.apply(*args, preview["preview_hash"])
+    assert fields.read_values(port["id"])["definitions"] == []
+    assert store.get_entity(port["id"])["revision_id"] == port["revision_id"]
+
+
 def test_preview_and_apply_add_bindings_without_writing_values(tmp_path):
     store, fields, templates = _services(tmp_path)
     entity = store.create_entity(kind="place", name="雾港")

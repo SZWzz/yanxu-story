@@ -22,6 +22,15 @@ test('the runtime PNG preserves the existing project mark', () => {
   assert.equal(digest(path.join(assets, 'icon.png')), digest(path.resolve(__dirname, '../../frontend/public/icon-512.png')));
 });
 
+test('the welcome banner ships with both offline entries', () => {
+  const name = 'welcome-river.svg';
+  const local = fs.readFileSync(path.join(assets, name), 'utf8');
+  const web = fs.readFileSync(path.resolve(__dirname, '../../frontend/public', name), 'utf8');
+  assert.equal(local, web);
+  assert.equal(config.packagerConfig.ignore.some((pattern) => pattern.test('/assets/' + name)), false);
+  assert.doesNotMatch(local, /<(script|foreignObject)\b|href=["'](?!#)/i);
+});
+
 test('the real BrowserWindow receives the bundled PNG for Linux and window icons', () => {
   const filename = path.resolve(__dirname, '../src/main.js');
   const nativeRequire = createRequire(filename);

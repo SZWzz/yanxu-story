@@ -11,6 +11,7 @@ import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -108,9 +109,18 @@ class _MutationArgs(BaseModel):
 
 
 def _approval_registry(calls: list[str]) -> AgentToolRegistry:
+    def fingerprint(values: list[str]) -> str:
+        return hashlib.sha256(json.dumps(values).encode("utf-8")).hexdigest()
+
+    def preview(_context, args: _MutationArgs):
+        return {
+            "operation": "mutate_story", "target": "fixture.calls",
+            "before_hash": fingerprint(calls), "after_hash": fingerprint([*calls, args.value]),
+        }
+
     async def mutate(_context, args: _MutationArgs):
         calls.append(args.value)
-        return {"applied": True, "value": args.value}
+        return {"applied": True, "value": args.value, "after_hash": fingerprint(calls)}
 
     return AgentToolRegistry(
         [
@@ -121,6 +131,8 @@ def _approval_registry(calls: list[str]) -> AgentToolRegistry:
                 category="test.mutate",
                 access="mutate",
                 requires_approval=True,
+                side_effects=("canon_write",),
+                preview=preview,
                 handler=mutate,
             )
         ]
@@ -162,6 +174,7 @@ def test_approval_decision_and_deferred_results_survive_restart(tmp_path):
 
     submission, waiting = _run(submit())
     item = waiting["pending_interaction"]["items"][0]
+    assert not calls, "批准前不能发生写入"
 
     second = AgentService(
         lambda project_id: stores[project_id],
@@ -247,7 +260,7 @@ def test_duplicate_and_conflicting_approval_decisions_use_cas(tmp_path):
         )
 
 
-def _deferred_author_action(tmp_path, *, kind="approval"):
+def _deferred_author_action(tmp_path, *, kind="approval", deadline=None):
     story = StoryStateStore(tmp_path, project_id="alpha")
     service = AgentService(lambda _pid: story, lambda _pid: tmp_path)
     service._schedule_turn = lambda *_args, **_kwargs: None
@@ -263,8 +276,40 @@ def _deferred_author_action(tmp_path, *, kind="approval"):
             "items": [{"tool_call_id": "current", "tool_name": "write_file" if kind == "approval" else "wait"}],
         },
         result_history=[],
+        checkpoint=None if deadline is None else {
+            "schema_version": 1, "engine_id": "core", "outcome_status": "suspended",
+            "payload": {"deadline_at": deadline.timestamp()},
+        },
     )
     return service, store, session_id, turn["id"], waiting["pending_interaction"]["items"][0]
+
+
+@pytest.mark.parametrize("kind", ["approval", "question"])
+def test_author_interaction_cannot_outlive_the_original_run(tmp_path, monkeypatch, kind):
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=75)
+    _, store, _, turn_id, item = _deferred_author_action(tmp_path, kind=kind, deadline=deadline)
+    expected = deadline.isoformat(timespec="microseconds")
+    assert store.get_turn(turn_id)["pending_interaction"]["expires_at"] == expected
+    assert item["expires_at"] == expected
+    assert store.get_interaction(item["interaction_id"])["expires_at"] == expected
+    monkeypatch.setattr(store, "_store_now", lambda: expected)
+    with pytest.raises(AgentExpired):
+        store.resolve_interaction(
+            turn_id=turn_id,
+            interaction_id=item["interaction_id"],
+            decision={"approved": True} if kind == "approval" else {"answer": "继续"},
+        )
+    assert store.get_turn(turn_id)["status"] == "expired"
+    assert len(store.list_attempts(turn_id)) == 1
+
+
+def test_long_run_does_not_extend_author_ttl_or_expire_server_owned_child_wait(tmp_path):
+    deadline = datetime.now(timezone.utc) + timedelta(hours=2)
+    _, _, _, _, approval = _deferred_author_action(tmp_path / "author", deadline=deadline)
+    left = datetime.fromisoformat(approval["expires_at"]) - datetime.now(timezone.utc)
+    assert 1700 < left.total_seconds() <= 1800
+    _, _, _, _, child = _deferred_author_action(tmp_path / "child", kind="child_wait", deadline=deadline)
+    assert child["expires_at"] is None
 
 
 @pytest.mark.parametrize("with_id", [False, True])

@@ -6,7 +6,7 @@ import logging
 from typing import Any, Callable, Mapping
 
 from .agent_links import blueprint_link, delivery_link
-from .agent_limits import bounded_value as _bounded
+from .agent_limits import bounded_value as _bounded, serialized_size
 from .agent_tool_context import _context_bundle_async, run_in_story_executor
 from .agent_tool_contracts import AgentToolContext, _agent_idempotency_key
 from .agent_tool_outcomes import ToolDeferred, ToolRejected
@@ -40,7 +40,7 @@ from .story_workflow_sources import (
 
 
 def _preview_run_story_narrative(ctx: AgentToolContext, args: RunNarrativeArgs) -> Mapping[str, Any]:
-    run = _narrative_store(ctx).get_run(args.run_id)
+    run = _narrative_store(ctx).get_run(args.run_id, sync_job=False)
     job = run.get("job") if isinstance(run, Mapping) else None
     return {
         "operation": "run_story_narrative",
@@ -48,11 +48,53 @@ def _preview_run_story_narrative(ctx: AgentToolContext, args: RunNarrativeArgs) 
         "target": args.run_id,
         "run_status": run.get("status") if isinstance(run, Mapping) else None,
         "job_id": job.get("id") if isinstance(job, Mapping) else None,
+        "approval_baseline": {"job_id": job.get("id") if isinstance(job, Mapping) else None},
         "job_status": job.get("status") if isinstance(job, Mapping) else None,
         "risk": "high",
         "reversible": False,
         "side_effect": "调用已配置的模型提供方；结果只进入任务记录，不直接修改正典。",
         "project_id": ctx.project_id,
+    }
+
+
+def narrative_execution_status(result: Any, *, project_id: str, run_id: str, job_id: str) -> str:
+    """Only a terminal, matching run and worker job can close a paid execution."""
+    if not isinstance(result, Mapping) or result.get("project_id") != project_id:
+        return "outcome_unknown"
+    run, job = result.get("run"), result.get("job")
+    if not isinstance(run, Mapping) or not isinstance(job, Mapping):
+        return "outcome_unknown"
+    if (not job_id or not run_id or run.get("id") != run_id or run.get("project_id") != project_id
+            or run.get("job_id") != job_id or job.get("id") != job_id
+            or result.get("provider_execution") not in ("executed", "not_needed")):
+        # A claim miss can mean a different worker owns the lease.
+        return "outcome_unknown"
+    nested = run.get("job", job)
+    if (not isinstance(nested, Mapping) or nested.get("id") != job_id
+            or nested.get("status") != job.get("status")):
+        return "outcome_unknown"
+    if run.get("status") == "stale" and job.get("status") == "failed":
+        return "stale"
+    if run.get("status") == job.get("status") and job.get("status") in ("succeeded", "failed", "canceled"):
+        return job["status"]
+    return "outcome_unknown"
+
+
+def narrative_journal_result(result: Any) -> Any:
+    """Keep both identities and statuses ahead of potentially large model text."""
+    if not isinstance(result, Mapping) or serialized_size(result) <= 12_000:
+        return result
+    run = result.get("run")
+    if isinstance(run, Mapping):
+        # Avoid truncating midway through the duplicate worker row. Its
+        # authoritative status and ID are preserved separately below.
+        run = {key: value for key, value in run.items() if key != "job"}
+    return {
+        "project_id": result.get("project_id"),
+        "provider_execution": result.get("provider_execution"),
+        "run": _bounded(run, 7_000),
+        "job": _bounded(result.get("job"), 4_000),
+        **({"reason": result["reason"]} if "reason" in result else {}),
     }
 
 
@@ -238,6 +280,9 @@ async def _run_story_narrative(
     job = run.get("job") if isinstance(run, Mapping) else None
     if not isinstance(job, Mapping):
         raise NarrativeError("narrative run job not found")
+    if (ctx.context_snapshot.get("_intent_policy_version") == 1
+            and (not job.get("id") or job["id"] != ctx.approval_baseline.get("job_id"))):
+        raise ToolRejected("approval_stale: 叙事任务已更换执行作业，请重新核对。")
     job_status = str(job.get("status") or "queued")
     if job_status != "queued":
         synced = narrative.sync_run(args.run_id, job=job)

@@ -1,5 +1,5 @@
 import { authorErrorDetail } from '../../lib/authorLabels';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { ProjectSelect } from '../../components/forms/ProjectSelect';
@@ -39,6 +39,11 @@ export function WebSearchSettingsPanel({
   const [settings, setSettings] = useState<WebSearchSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [needsRead, setNeedsRead] = useState(false);
+  const [pendingProvider, setPendingProvider] = useState<WebSearchProvider | null>(null);
+  const keyChangePending = useRef(false);
+  const blocked = loading || saving || !settings || needsRead;
   const [provider, setProvider] = useState<WebSearchProvider>('auto');
   const [searxngBaseUrl, setSearxngBaseUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
@@ -51,6 +56,17 @@ export function WebSearchSettingsPanel({
       setLoading(false);
       if (result.kind === 'ok') {
         setSettings(result.settings);
+        setNeedsRead(false);
+        setApiKey('');
+        if (revision) {
+          setNotice({
+            kind: 'status',
+            text: keyChangePending.current
+              ? '已重新读取，只能确认是否存有密钥，无法核对密钥内容。请检查当前状态。'
+              : '已重新读取网页搜索设置，请核对当前选择。',
+          });
+        }
+        keyChangePending.current = false;
         setProvider(result.settings.provider);
         setSearxngBaseUrl(result.settings.searxngBaseUrl);
       } else {
@@ -60,7 +76,7 @@ export function WebSearchSettingsPanel({
     return () => {
       live = false;
     };
-  }, []);
+  }, [revision]);
 
   const dirty = settings !== null && (
     provider !== settings.provider
@@ -77,7 +93,8 @@ export function WebSearchSettingsPanel({
     setProvider(settings.provider);
     setSearxngBaseUrl(settings.searxngBaseUrl);
     setApiKey('');
-    setNotice(null);
+    setPendingProvider(null);
+    if (!needsRead) setNotice(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [discardToken]);
 
@@ -95,26 +112,43 @@ export function WebSearchSettingsPanel({
       { id: 'duckduckgo', label: 'DuckDuckGo（备用）', status: '免密钥可用', ready: true },
     ];
     const hitId = entries.find((item) => item.ready)?.id ?? 'duckduckgo';
-    return entries.map((item) => ({ ...item, active: item.id === hitId }));
+    return entries.map((item) => ({ ...item, active: !settings.providerFromEnvironment && settings.provider === 'auto' && item.id === hitId }));
   })() : [];
 
+  const switchProvider = (next: WebSearchProvider) => {
+    setPendingProvider(null);
+    setProvider(next);
+    setApiKey('');
+    setSearxngBaseUrl(settings?.searxngBaseUrl ?? '');
+    setNotice(null);
+  };
+
   const save = async (clearApiKey = false) => {
+    if (blocked || !settings || pendingProvider || (clearApiKey && !selectedApiProvider)) return;
+    const replaceKey = selectedApiProvider && apiKey.trim() && !clearApiKey;
     setSaving(true);
     setNotice(null);
-    const result = await saveWebSearchSettings({
-      provider,
-      searxngBaseUrl,
-      ...(selectedApiProvider ? { apiKeyProvider: selectedApiProvider } : {}),
-      ...(selectedApiProvider && apiKey.trim() && !clearApiKey ? { apiKey } : {}),
-      ...(clearApiKey && selectedApiProvider ? { clearApiKey: true } : {}),
+    const result = await saveWebSearchSettings(clearApiKey && selectedApiProvider ? {
+      apiKeyProvider: selectedApiProvider, clearApiKey: true,
+    } : {
+      ...(provider !== settings.provider ? { provider } : {}),
+      ...(provider === 'searxng' && searxngBaseUrl !== settings.searxngBaseUrl ? { searxngBaseUrl } : {}),
+      ...(replaceKey && selectedApiProvider ? { apiKeyProvider: selectedApiProvider, apiKey } : {}),
     });
     setSaving(false);
+    if (result.kind === 'unknown' || result.kind === 'failed') {
+      keyChangePending.current = Boolean(replaceKey || clearApiKey);
+      setApiKey('');
+      setNeedsRead(true);
+      setNotice({ kind: 'alert', text: '保存结果未确认。请重新读取网页搜索设置，核对已保存的选择。不会重新发送密钥。' });
+      return;
+    }
     if (result.kind !== 'ok') {
       setNotice({ kind: 'alert', text: outcomeMessage(result) });
       return;
     }
     setSettings(result.settings);
-    setProvider(result.settings.provider);
+    if (!clearApiKey || provider === settings.provider) setProvider(result.settings.provider);
     setSearxngBaseUrl(result.settings.searxngBaseUrl);
     setApiKey('');
     setNotice({ kind: 'status', text: clearApiKey ? '已清除本机保存的密钥。' : '网页搜索设置已保存。' });
@@ -137,12 +171,26 @@ export function WebSearchSettingsPanel({
         </p>
       ) : null}
 
+      {!loading && (!settings || needsRead) ? (
+        <Button
+          size="sm"
+          className="mt-2"
+          onClick={() => {
+            setLoading(true);
+            setNotice(null);
+            setRevision(current => current + 1);
+          }}
+        >
+          重新读取网页搜索设置
+        </Button>
+      ) : null}
+
       <div className="mt-4 grid gap-x-4 gap-y-4 sm:grid-cols-2">
         <ProjectSelect
           label="搜索服务"
           value={provider}
           options={PROVIDER_OPTIONS}
-          disabled={loading || saving}
+          disabled={blocked}
           description={settings?.providerFromEnvironment ? (
             <span className="text-orange">系统已指定搜索服务，这里的选择暂不生效。</span>
           ) : provider === 'auto' ? (
@@ -151,10 +199,12 @@ export function WebSearchSettingsPanel({
             '无需填写 API 密钥即可使用。'
           ) : undefined}
           onChange={(next) => {
-            if (next === null) return;
-            setProvider(next as WebSearchProvider);
-            setApiKey('');
-            setNotice(null);
+            if (!next || next === provider || blocked) return;
+            if (apiKey.trim() || searxngBaseUrl !== settings?.searxngBaseUrl) {
+              setPendingProvider(next as WebSearchProvider);
+              return;
+            }
+            switchProvider(next as WebSearchProvider);
           }}
         />
 
@@ -165,7 +215,7 @@ export function WebSearchSettingsPanel({
             autoComplete="new-password"
             value={apiKey}
             placeholder={selectedKeyStatus?.saved ? '已安全保存；输入新密钥可替换' : '粘贴 API 密钥'}
-            disabled={loading || saving || selectedKeyStatus?.environment === true}
+            disabled={blocked || selectedKeyStatus?.environment === true}
             description={selectedKeyStatus?.environment ? (
               <span className="text-orange">当前使用系统提供的密钥，这里填写的密钥暂不生效。</span>
             ) : selectedKeyStatus?.saved ? (
@@ -173,7 +223,7 @@ export function WebSearchSettingsPanel({
             ) : (
               '密钥会加密保存在本机。'
             )}
-            onChange={setApiKey}
+            onChange={value => { setApiKey(value); setNotice(null); }}
           />
         ) : provider === 'searxng' ? (
           <ProjectTextField
@@ -181,18 +231,26 @@ export function WebSearchSettingsPanel({
             type="url"
             value={searxngBaseUrl}
             placeholder="https://search.example.com"
-            disabled={loading || saving || settings?.searxngUrlFromEnvironment === true}
+            disabled={blocked || settings?.searxngUrlFromEnvironment === true}
             description={settings?.searxngUrlFromEnvironment ? (
               <span className="text-orange">当前使用系统指定的地址，这里填写的地址暂不生效。</span>
             ) : (
               '远程服务需使用 HTTPS。本机地址可使用 HTTP。'
             )}
-            onChange={setSearxngBaseUrl}
+            onChange={value => { setSearxngBaseUrl(value); setNotice(null); }}
           />
         ) : null}
       </div>
 
-      {provider === 'auto' && autoChain.length > 0 ? (
+      {pendingProvider && (
+        <div role="group" aria-label="切换搜索服务" className="mt-3 flex flex-wrap items-center gap-2 text-ui">
+          <span>切换搜索服务会清空未保存的密钥或地址。</span>
+          <Button size="sm" onClick={() => setPendingProvider(null)}>继续填写</Button>
+          <Button size="sm" variant="secondary" onClick={() => switchProvider(pendingProvider)}>放弃输入并切换</Button>
+        </div>
+      )}
+
+      {provider === 'auto' && !needsRead && autoChain.length > 0 ? (
         <div
           data-testid="web-search-auto-status"
           className="mt-4 rounded-card border border-line bg-inset/40 p-3"
@@ -227,7 +285,7 @@ export function WebSearchSettingsPanel({
           size="sm"
           variant="accent"
           onClick={() => void save()}
-          disabled={loading || saving}
+          disabled={blocked || !!pendingProvider}
         >
           {saving ? '保存中…' : '保存网页搜索设置'}
         </Button>
@@ -237,7 +295,7 @@ export function WebSearchSettingsPanel({
             size="sm"
             variant="quiet"
             onClick={() => void save(true)}
-            disabled={loading || saving}
+            disabled={blocked || !!pendingProvider || !!apiKey.trim()}
           >
             清除本机密钥
           </Button>

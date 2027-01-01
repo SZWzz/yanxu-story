@@ -22,7 +22,7 @@ import {
  *    the server's reason instead of quietly leaving the list as it was.
  */
 
-export type HistoryOutcome = 'ok' | 'refused' | 'not-found' | 'unauthorized' | 'failed';
+export type HistoryOutcome = 'ok' | 'refused' | 'not-found' | 'unauthorized' | 'failed' | 'unknown';
 
 interface HistoryState {
   projectId: string | null;
@@ -121,7 +121,7 @@ export const useHistoryStore = create<HistoryState>()((set, get) => {
               ? `这一条版本没有被记下：${result.message}`
               : result.kind === 'unauthorized'
                 ? '登录状态已失效，这一条版本没有送达。'
-                : '这一条版本没有送达。',
+                : '版本保存结果未确认，请先核对版本记录。',
         });
         return result.kind;
       }

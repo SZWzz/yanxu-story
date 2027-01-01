@@ -151,17 +151,27 @@ class McpRuntime:
             )
         return loop_id
 
+    def _check_open(self) -> None:
+        if self._stop is not None and self._stop.is_set():
+            raise McpRuntimeError("manager_closing: wait for the active MCP connections to close")
+
     async def _ensure_manager(self) -> McpClientManager:
         loop_id = self._check_loop()
+        self._check_open()
         if self._manager is not None:
             return self._manager
         if self._ensure_lock is None:
             self._ensure_lock = asyncio.Lock()
-        async with self._ensure_lock:
+        lock = self._ensure_lock
+        async with lock:
+            if self._ensure_lock is not lock:
+                raise McpRuntimeError("manager_closing: the previous MCP runtime was closed")
+            self._check_open()
             if self._manager is not None:
                 return self._manager
             if self._supervisor is not None and not self._supervisor.done():
                 await self._await_ready()
+                self._check_open()
                 if self._manager is not None:
                     return self._manager
             self._loop_id = loop_id
@@ -172,6 +182,7 @@ class McpRuntime:
                 self._supervise(), name="storyide-mcp-runtime"
             )
             await self._await_ready()
+            self._check_open()
             if self._manager is None:
                 detail = self._startup_error
                 raise McpRuntimeError(
@@ -222,17 +233,27 @@ class McpRuntime:
             await asyncio.wait_for(asyncio.shield(supervisor), timeout=30.0)
         except asyncio.TimeoutError:  # pragma: no cover - the manager has its own grace
             supervisor.cancel()
-            with_suppress = getattr(asyncio, "suppress", None)
-            if with_suppress is not None:
-                with with_suppress(asyncio.CancelledError):
-                    await supervisor
+            _, pending = await asyncio.wait({supervisor}, timeout=5.0)
+            if pending:
+                raise McpRuntimeError("close_timeout: MCP connections have not finished closing") from None
         finally:
-            self._supervisor = None
-            self._manager = None
-            self._connections.clear()
-            self._loop_id = None
-            self._ready = None
-            self._stop = None
+            # Cancelling the request waiting here does not cancel the shielded
+            # supervisor. Keep ownership so another close can join it.
+            if supervisor.done():
+                self._release_supervisor(supervisor)
+            else:
+                supervisor.add_done_callback(self._release_supervisor)
+
+    def _release_supervisor(self, supervisor: asyncio.Task) -> None:
+        if self._supervisor is not supervisor:
+            return
+        self._supervisor = None
+        self._manager = None
+        self._connections.clear()
+        self._loop_id = None
+        self._ready = None
+        self._stop = None
+        self._ensure_lock = None
 
     # -- discovery -------------------------------------------------------
 

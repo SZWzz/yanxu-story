@@ -2509,6 +2509,9 @@ def initialize_agent_schema(connection: sqlite3.Connection, project_id: str) -> 
         # backfills below. Older code must not mutate a database owned by a
         # newer Agent schema.
         preflight_task_schema(connection)
+        # The control store opens this same database in WAL mode on the first
+        # turn. Switch before concurrent session readers can block that change.
+        connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(
             """
             CREATE TABLE IF NOT EXISTS agent_v2_sessions (

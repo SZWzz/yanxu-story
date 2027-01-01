@@ -1,11 +1,44 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { deleteProject, fetchProjectCatalog, invalidateProjectCatalog } from './projects';
+import { claimProject, createProject, deleteProject, fetchProjectCatalog, invalidateProjectCatalog } from './projects';
 import { recoveryStore } from './recovery';
 import { readStorageString, writeStorageString, removeStorageItem } from '../lib/storage';
 
 // 模块级的去重窗口会跨测试保留，每条用例前清掉。
 beforeEach(() => { invalidateProjectCatalog(); });
+
+it.each([
+  ['创建', () => createProject({ projectId: 'alpha', name: '秋江' })],
+  ['命名', () => claimProject('alpha', { name: '秋江' })],
+] as const)('%s作品区分明确拒绝与未能核对的回执', async (_label, write) => {
+  const good = { id: 'alpha', name: '秋江', is_implicit: false };
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json({ detail: 'invalid' }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ ...good, id: 'other' }))
+    .mockResolvedValueOnce(Response.json({ ...good, is_implicit: true }))
+    .mockResolvedValueOnce(Response.json({ id: 'alpha' }))
+    .mockResolvedValueOnce(Response.json(good)));
+  try {
+    expect((await write()).kind).toBe('refused');
+    for (let i = 0; i < 4; i++) expect((await write()).kind).toBe('failed');
+    expect((await write()).kind).toBe('ok');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('删除项目遇到服务端异常时要求先核对，明确的拒绝仍显示原因', async () => {
+  const send = vi.fn().mockResolvedValueOnce(Response.json({ detail: 'busy' }, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ detail: 'refused' }, { status: 409 }));
+  vi.stubGlobal('fetch', send);
+  try {
+    expect(await deleteProject('alpha')).toMatchObject({ kind: 'failed', detail: expect.stringContaining('核对') });
+    expect((await deleteProject('alpha')).kind).toBe('refused');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it('只在删除项目的回执核对成功后清理该项目的剧情图草稿、视口和操作号', async () => {
   const keys = (id: string) => [
@@ -56,6 +89,39 @@ const catalogBody = (projects: unknown[] = []) => JSON.stringify({
 });
 
 describe('项目目录读取去重', () => {
+  it('新副本注册后作废旧请求，迟到的旧目录不能盖掉新项目', async () => {
+    let finish!: (res: Response) => void;
+    const first = new Promise<Response>((resolve) => { finish = resolve; });
+    const send = vi.fn().mockReturnValueOnce(first)
+      .mockResolvedValueOnce(new Response(catalogBody([{ id: 'copy', name: '新副本' }])));
+    vi.stubGlobal('fetch', send);
+    try {
+      const stale = fetchProjectCatalog();
+      invalidateProjectCatalog();
+      const current = fetchProjectCatalog();
+      const count = send.mock.calls.length;
+      if (count > 1) await current;
+      finish(new Response(catalogBody([])));
+      await stale;
+      expect(count).toBe(2);
+      expect(await fetchProjectCatalog()).toMatchObject({ catalog: { projects: [{ id: 'copy' }] } });
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([null, {}, { projects: [null] }, { projects: [{ id: '' }] }])(
+    '目录异常时禁止用空项目列表引导新建 %#', async (body) => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(body)));
+      try {
+        expect((await fetchProjectCatalog()).kind).toBe('failed');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it('并发调用只发一次请求', async () => {
     const fetchMock = vi.fn(async () => new Response(
       catalogBody([{ id: 'alpha', name: '夜航船', conversations: 1, documents: 2 }]),

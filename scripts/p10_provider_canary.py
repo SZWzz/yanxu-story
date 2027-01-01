@@ -28,11 +28,9 @@ JSON，并且明确写清在什么条件下它拒绝发请求。`RTK.md:123` 要
 from __future__ import annotations
 
 import argparse
-import getpass
 import json
 import os
 import sqlite3
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -52,6 +50,8 @@ sys.path.insert(0, str(REPO))
 from backend.agent_core.types import AgentContext, Model, StopReason, TextContent, UserMessage  # noqa: E402
 from backend.agent_runtime.provider import OpenAICompatStreamFn  # noqa: E402
 from backend.provider_credentials import get_provider_api_key, normalize_provider_name  # noqa: E402
+
+from scripts.private_file_acl import windows_file_is_private  # noqa: E402
 
 AUTHORIZATION_ENV = "STORYIDE_PROVIDER_CANARY"
 # 不放在 `fixtures/` 底下：那棵树是「每个原件都要有对应清理版」的判据范围，
@@ -119,60 +119,6 @@ async def _drive(adapter: OpenAICompatStreamFn, model: Model, prompt: str) -> di
     }
 
 
-def _acl_principals(raw: str) -> list[tuple[str, str]]:
-    """把 PowerShell 给的 `主体|允许/拒绝` 行读成列表（坏行丢掉，不猜）。"""
-    rules: list[tuple[str, str]] = []
-    for line in raw.splitlines():
-        identity, _, kind = line.strip().partition("|")
-        if identity and kind:
-            rules.append((identity, kind.strip().lower()))
-    return rules
-
-
-def _acl_is_private(rules: list[tuple[str, str]], current: str) -> bool:
-    """ACL 里除了我自己（与系统/管理员）以外还有别人能读，就不算私有。
-
-    空 ACL 也判「不私有」：读不出主体就等于没证据，**读不到不当合规**（fail closed）。
-    """
-    allowed = {current.lower(), "nt authority\\system", "builtin\\administrators", "nt authority\\self"}
-    # `getpass.getuser()` 给裸名（shenz），而 ACL 里通常是限定名（DOMAIN\\shenz）—— 同一个账号
-    # 的两种写法，比较最后一段才对得上。只认这一条等价，不放宽成「名字里含我就算」。
-    me = current.split("\\")[-1].lower()
-
-    def _is_me(identity: str) -> bool:
-        lowered = identity.lower()
-        return lowered in allowed or lowered.split("\\")[-1] == me
-
-    # 归一大小写在这里做，不在调用方：PowerShell 给的是 `Allow`，别人传 `allow` 也一样算。
-    grantees = [(identity, kind) for identity, kind in rules if kind.lower().startswith("allow")]
-    return bool(grantees) and all(_is_me(identity) for identity, _kind in grantees)
-
-
-def _read_acl_rules(path: Path) -> tuple[list[tuple[str, str]], str]:
-    """读 NTFS DACL。读不出来就返回 (空, 原因) —— 调用方按「不私有」处理。
-
-    那句 `[Console]::OutputEncoding=UTF8` 不是装饰：PowerShell 5.1 往管道里写的是**控制台
-    代码页**（中文 Windows 上 cp936），而账户名完全可能带中文，父端按 UTF-8 解就会死在
-    reader 线程上（实测：`icacls` 的"已处理…"第一句的 0xd2 就是这个形状）。解码死掉的后果
-    是 `stdout` 变 None → 规则为空 → 判「不私有」，一个本来合规的凭据文件被误拒。
-    `errors="replace"` 兜的是另一半：万一某台机器改不了控制台编码，坏字节也只毁一个名字，
-    不毁整条判断链。
-    """
-    script = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
-              "(Get-Acl -LiteralPath $env:STORYIDE_ACL_TARGET).Access | ForEach-Object { "
-              "$_.IdentityReference.Value + '|' + $_.AccessControlType }")
-    try:
-        proc = subprocess.run(["powershell", "-NoProfile", "-Command", script],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=45,
-                              env={**os.environ, "STORYIDE_ACL_TARGET": str(path)})
-    except (OSError, subprocess.SubprocessError) as exc:
-        return [], f"读 ACL 失败（{type(exc).__name__}）"
-    if proc.returncode != 0:
-        return [], f"读 ACL 退出码 {proc.returncode}"
-    return _acl_principals(proc.stdout or ""), "acl"
-
-
 def _credential_file_is_private(path: Path) -> tuple[bool, str]:
     """凭据文件的「只有我读得到」按**本机真正生效的那套机制**判。
 
@@ -185,10 +131,7 @@ def _credential_file_is_private(path: Path) -> tuple[bool, str]:
     if os.name != "nt":
         mode = path.stat().st_mode & 0o777
         return not (mode & 0o077), f"mode {oct(mode)}"
-    rules, why = _read_acl_rules(path)
-    if why != "acl":
-        return False, why
-    return _acl_is_private(rules, getpass.getuser()), "acl " + "、".join(i for i, _k in rules)
+    return windows_file_is_private(path)
 
 
 def main(argv: list[str] | None = None) -> int:

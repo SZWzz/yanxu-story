@@ -1,52 +1,71 @@
-import { create } from 'zustand';
+import { useSyncExternalStore } from 'react';
 import type { AuthorizationMode } from '../services/agent';
 
-const AUTH_MODE_KEY = 'storyide.defaultAuthorizationMode.v1';
 export const CHAT_DEFAULTS_CHANGED_EVENT = 'storyide:chat-defaults-changed';
+const temporary = new Map<string, string | null>();
+const authKey = (projectId: string) => `storyide.defaultAuthorizationMode.v2.${projectId}`;
+const agentKey = (projectId: string) => `storyide.defaultNewChatAgent.${projectId}`;
 
-function readAuthMode(): AuthorizationMode {
+function read(key: string) {
+  if (temporary.has(key)) return temporary.get(key) ?? null;
   try {
-    const raw = window.localStorage.getItem(AUTH_MODE_KEY);
-    if (raw === 'ask' || raw === 'auto' || raw === 'full') return raw;
-    return 'auto';
-  } catch {
-    return 'auto';
-  }
-}
-
-export function getDefaultNewChatAgent(projectId: string): string | null {
-  try {
-    return window.localStorage.getItem(`storyide.defaultNewChatAgent.${projectId}`) || null;
+    return window.localStorage.getItem(key);
   } catch {
     return null;
   }
 }
 
-export function setDefaultNewChatAgent(projectId: string, agentId: string | null): void {
+function write(key: string, value: string | null, detail: Record<string, unknown>) {
   try {
-    const key = `storyide.defaultNewChatAgent.${projectId}`;
-    if (agentId) window.localStorage.setItem(key, agentId);
+    if (value) window.localStorage.setItem(key, value);
     else window.localStorage.removeItem(key);
+    temporary.delete(key);
   } catch {
-    /* ignore storage errors in restricted contexts */
+    temporary.set(key, value);
   }
-  window.dispatchEvent(new CustomEvent(CHAT_DEFAULTS_CHANGED_EVENT, { detail: { projectId, agentId } }));
+  window.dispatchEvent(new CustomEvent(CHAT_DEFAULTS_CHANGED_EVENT, { detail }));
+  return !temporary.has(key);
 }
 
-export const useChatDefaultsStore = create<{
-  defaultAuthorizationMode: AuthorizationMode;
-  hydrate: () => void;
-  setDefaultAuthorizationMode: (mode: AuthorizationMode) => void;
-}>((set) => ({
-  defaultAuthorizationMode: readAuthMode(),
-  hydrate: () => set({ defaultAuthorizationMode: readAuthMode() }),
-  setDefaultAuthorizationMode: (mode) => {
-    try {
-      window.localStorage.setItem(AUTH_MODE_KEY, mode);
-    } catch {
-      /* ignore storage errors in restricted contexts */
-    }
-    set({ defaultAuthorizationMode: mode });
-    window.dispatchEvent(new CustomEvent(CHAT_DEFAULTS_CHANGED_EVENT, { detail: { defaultAuthorizationMode: mode } }));
-  },
-}));
+function subscribe(listener: () => void) {
+  window.addEventListener(CHAT_DEFAULTS_CHANGED_EVENT, listener);
+  window.addEventListener('storage', listener);
+  return () => {
+    window.removeEventListener(CHAT_DEFAULTS_CHANGED_EVENT, listener);
+    window.removeEventListener('storage', listener);
+  };
+}
+
+function preference(projectId: string): AuthorizationMode | 'legacy-full' {
+  const current = read(authKey(projectId));
+  if (current === 'ask' || current === 'auto' || current === 'full') return current;
+  // The old key had no project identity. Never grant full access to another book.
+  const legacy = read('storyide.defaultAuthorizationMode.v1');
+  return legacy === 'full' ? 'legacy-full' : legacy === 'ask' ? 'ask' : 'auto';
+}
+
+export function defaultAuthorizationMode(projectId: string): AuthorizationMode {
+  const value = preference(projectId);
+  return value === 'legacy-full' ? 'ask' : value;
+}
+
+export function useDefaultAuthorization(projectId: string) {
+  const value = useSyncExternalStore(subscribe, () => preference(projectId));
+  return {
+    mode: value === 'legacy-full' ? 'ask' as const : value,
+    needsReview: value === 'legacy-full',
+    setMode: (mode: AuthorizationMode) => write(authKey(projectId), mode, { projectId, defaultAuthorizationMode: mode }),
+  };
+}
+
+export function getDefaultNewChatAgent(projectId: string): string | null {
+  return read(agentKey(projectId)) || null;
+}
+
+export function useDefaultNewChatAgent(projectId: string) {
+  return useSyncExternalStore(subscribe, () => getDefaultNewChatAgent(projectId));
+}
+
+export function setDefaultNewChatAgent(projectId: string, agentId: string | null) {
+  return write(agentKey(projectId), agentId, { projectId, agentId });
+}
