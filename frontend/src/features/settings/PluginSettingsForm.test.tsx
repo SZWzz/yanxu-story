@@ -84,12 +84,14 @@ describe('插件设置的读取和保存', () => {
     await waitFor(() => expect(dirty).toHaveBeenLastCalledWith(true));
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     expect((await screen.findByRole('alert')).textContent).toContain('未确认');
+    expect(screen.getByDisplayValue('新标题')).toBeTruthy();
+    expect(dirty).toHaveBeenLastCalledWith(true);
     const save = screen.queryByRole('button', { name: '保存' }) as HTMLButtonElement | null;
     expect(!save || save.disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '重新读取插件设置' }));
     await screen.findByDisplayValue('旁注');
+    await waitFor(() => expect(dirty).toHaveBeenLastCalledWith(false));
     expect(savePluginSettings).toHaveBeenCalledTimes(1);
-    expect(dirty).toHaveBeenLastCalledWith(false);
   });
 
   it('warns before closing a draft and clears it on an explicit discard', async () => {

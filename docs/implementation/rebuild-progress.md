@@ -5,6 +5,7 @@
 - 在实际暂存区复测发布路径、启动、接口及样例完整性，72 项通过，1 项需原始采集文件而跳过。`scripts/prepare_commit_fixtures.py --verify-pinned`、`ruff check backend` 与 `docker compose config --quiet` 通过。
 - `scripts/p02_mutation_proof.py --check-anchors` 发现取消检查改用 `effectful` 后 W3 锚点失效，W1 同时匹配两个分支。将两条检查精确定位到网关入口，301 条预检均无失效或重复，`tests/agent_runtime/test_fault_windows.py` 在 vaultguard 下 10 项通过。
 - 跨平台复查以 POSIX 文件属性复现了插件测试全局模拟 Windows 导致的 `AttributeError`。把平台模拟限定在安装模块，保留宿主的路径与文件系统检查。Windows 下 `tests/test_plugin_environment.py tests/test_plugin_runtime.py` 共 27 项通过，2 项因平台跳过。本机 Docker 引擎未启动，Linux 回归交由 GitHub Actions。
+- [Linux 前端首轮](https://github.com/SZWzz/yanxu-story/actions/runs/53142488683/job/164563180550)有一项时序失败。插件设置重新读取时，输入框显示保存值早于 React 通知外层。补查回执丢失后输入仍保留，等到编辑状态通知再断言只发出过一次写入。`npm --prefix frontend test -- src/features/settings/PluginSettingsForm.test.tsx` 连续 5 次均为 6 项通过。
 
 ## 2027-01-01 作者全流程与全站界面评审
 
