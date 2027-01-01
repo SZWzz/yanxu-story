@@ -673,6 +673,28 @@ def test_oversized_tool_batch_is_split_as_hashed_source_fragments(tmp_path):
     assert hashlib.sha256(source.encode("utf-8")).hexdigest() == ordered[0]["group_sha256"]
 
 
+def test_long_cjk_summary_does_not_rescan_the_remaining_transcript_for_each_fragment(monkeypatch):
+    from backend import agent_context_compaction as compaction
+
+    text = "界" * 94_000
+    scanned = 0
+    estimate = compaction._payload_tokens
+
+    def measure(payload):
+        nonlocal scanned
+        scanned += len(payload)
+        return estimate(payload)
+
+    monkeypatch.setattr(compaction, "_payload_tokens", measure)
+    chunks = chunk_transcript_for_summary([{"role": "user", "content": text}], max_tokens=3276)
+    fragments = [json.loads(chunk["content"])["source_fragments"][0] for chunk in chunks]
+    restored = json.loads("".join(part["serialized_fragment"] for part in fragments))
+    assert restored["messages"] == [{"role": "user", "content": text}]
+    assert all(chunk["estimated_tokens"] <= 3276 for chunk in chunks)
+    # Count the work instead of timing a busy CI runner. Include final validation.
+    assert scanned < 10 * len(text)
+
+
 def test_summary_chunking_refuses_an_unfinished_tool_batch():
     history = [
         {"role": "assistant", "content": [{"type": "toolCall", "id": "call-unsettled", "name": "write_chapter", "arguments": {"text": "完整参数"}}]},

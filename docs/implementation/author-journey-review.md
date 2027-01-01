@@ -114,3 +114,10 @@ $env:PYTHONPATH = 'tests'
 - 固定版本的 Harness 在 Windows 拒绝超大 MCP 消息后，读取管道可能延迟回收。已验证子进程退出。测试在事件循环结束前额外释放管道，生产依赖未变。
 - PyInstaller 提示缺少可选的 `tzdata`。本次 Windows 启动、写作、记录时间和版本恢复测试通过，未单独验证需要该数据库的地区时区转换。
 - 本次核对 Windows x64 安装包和解出的应用。没有运行系统安装向导、覆盖已有版本、验证系统卸载或发布更新，也没有在 macOS、Linux 真机上复测。
+
+### 0.6.4 发布前的长对话复测
+
+- [Linux Python 3.11 回归](https://github.com/SZWzz/yanxu-story/actions/runs/53143450772/job/164566198568)在百万 token 上下文审批重启后出现租约失效，结果保持为 `outcome_unknown`。同一用例在本机通过但耗时 74.42 秒。日志不能单独确定触发租约失效的具体调用。
+- 用 `tests/test_agent_context_compression.py -k long_cjk` 复现 94,000 字的输入累计扫描 2,833,392 字符。按 token 估算的最小字符权重收紧分块搜索区间，优先试用上一块长度，省去空队列下的重复估算。审批、超时、续租和未知结果处理保持原样。
+- 按原用例的 940,010 字样本对比，扫描量从 30,021,494 减至 4,916,233 字符，29 个分块的内容、边界和回执完全相同。另做 300 组混合文字、转义字符和不同预算对照，结果一致。
+- `python -m pytest -q -p vaultguard tests/test_agent_context_compression.py tests/agent_runtime/test_core_service_flow.py::test_one_million_cjk_context_crosses_archive_approval_restart_and_real_payload_builder` 在 Python 3.11 和 3.12 各通过 40 项，大上下文用例分别耗时 53.52 和 42.07 秒。两次都未访问受保护的作品库。

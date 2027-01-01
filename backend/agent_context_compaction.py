@@ -162,22 +162,31 @@ def _chunk_record(record: Mapping[str, Any], max_tokens: int) -> list[dict[str, 
 
     result: list[dict[str, Any]] = []
     start = 0
+    size_hint = max_tokens
     # The upper bound is deliberately larger than a real fragment count; after
     # finalization the actual count is shorter and cannot make the payload larger.
     while start < len(serialized):
-        low, high = start + 1, len(serialized)
+        low, high = start + 1, min(len(serialized), start + 4 * max_tokens)
+        middle = min(high, start + size_hint)
         best = start
         while low <= high:
-            middle = (low + high) // 2
             candidate = fragment_payload(start, middle, len(result), 9_999_999_999)
-            if _payload_tokens(candidate) <= max_tokens:
+            remaining = max_tokens - _payload_tokens(candidate)
+            # Each additional source character costs at least 1/4 token. JSON
+            # escaping and the offset_end digits can only add to that cost.
+            # Rounding up can hide at most three spare quarter tokens.
+            if remaining >= 0:
                 best = middle
                 low = middle + 1
+                high = min(high, middle + 4 * remaining + 3)
             else:
                 high = middle - 1
+                low = max(low, middle + 4 * remaining)
+            middle = (low + high) // 2
         if best == start:
             raise ValueError("summary_chunk_budget_too_small")
         result.append({"start": start, "end": best})
+        size_hint = best - start
         start = best
 
     count = len(result)
@@ -248,11 +257,12 @@ def chunk_transcript_for_summary(
             pending.append(group_record)
             continue
 
-        flush()
-        single = _json({"groups": [group_record]})
-        if _payload_tokens(single) <= max_tokens:
-            pending.append(group_record)
-            continue
+        if pending:
+            flush()
+            single = _json({"groups": [group_record]})
+            if _payload_tokens(single) <= max_tokens:
+                pending.append(group_record)
+                continue
         chunks.extend(_chunk_record(group_record, max_tokens))
 
     flush()
